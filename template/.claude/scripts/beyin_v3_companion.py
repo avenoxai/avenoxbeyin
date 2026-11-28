@@ -2144,7 +2144,11 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
             if any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys:
                 continue
             p_rel = resolved_dir.relative_to(vault).as_posix()
-            dedupe_key = (_scope_key(proj_name), dir_key(p_rel))
+            # One rule file is measured once: a .beyin-projects.json name and the folder's own
+            # name can reach the same folder; the scope mapping, listed first, keeps it. The path
+            # is compared as SessionStart finds folders (_scope_key: NFC, casefold), not with
+            # dir_key, which would also fold i and ı and drop one of two real folders.
+            dedupe_key = _scope_key(p_rel)
             if dedupe_key in seen:
                 continue
             for p_name in ('Kurallar.md', '.rules.md', 'rules.md'):

@@ -340,6 +340,52 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn('Proje Kurallar.md olcumu', entry.human_result(
             {'status': 'ok', 'companion_rules_opening': opening}, 'doctor'))
 
+    def test_doctor_measures_a_scope_named_project_folder_once(self):
+        # #893: a .beyin-projects.json name and the folder's own name reach the same rule file.
+        # It is one file to measure and count, under the scope's name as SessionStart resolves
+        # it, so the alias neither repeats a report nor pushes another file past the cap.
+        self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
+        sources = ['projects/p01/Kurallar.md', 'projects/p02/Kurallar.md']
+        for source in sources:
+            (self.vault / source).parent.mkdir(parents=True)
+            body = rules_file(16000)[0]
+            (self.vault / source).write_text(body, encoding='utf-8', newline='\n')
+            self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                               'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'projects/p01': 'Birinci Proje'}}), encoding='utf-8')
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, max_projects=2, report=scanned)
+        self.assertEqual(scanned, {'checked': 2, 'total': 2})
+        self.assertEqual(sorted((e['project'], e['source'], e['status']) for e in results),
+                         [('Birinci Proje', sources[0], 'clipped'), ('p02', sources[1], 'clipped')])
+
+    def test_doctor_keeps_folders_that_differ_by_dotless_i_apart(self):
+        # kir and kır are two folders and two rule files. SessionStart finds each by _scope_key
+        # (NFC, casefold), which keeps i and ı apart, so the dedupe must not fold them together.
+        self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
+        sources = ['projects/kir/Kurallar.md', 'projects/kır/Kurallar.md']
+        # A file system whose case-insensitive names fold ı and i together has one folder here,
+        # so the scenario cannot exist there: judge by its behaviour, not by the platform.
+        folders = [(self.vault / source).parent for source in sources]
+        folders[0].mkdir(parents=True)
+        try:
+            folders[1].mkdir()
+        except FileExistsError:
+            self.skipTest('file system treats ı and i as the same letter')
+        if os.path.samefile(*folders):
+            self.skipTest('file system treats ı and i as the same letter')
+        for source in sources:
+            body = rules_file(16000)[0]
+            (self.vault / source).write_text(body, encoding='utf-8', newline='\n')
+            self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                               'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, report=scanned)
+        self.assertEqual(scanned, {'checked': 2, 'total': 2})
+        self.assertEqual(sorted((e['project'], e['source'], e['status']) for e in results),
+                         sorted([('kir', sources[0], 'clipped'), ('kır', sources[1], 'clipped')]))
+
     def test_rules_notice_keeps_long_receipt_within_total_budget(self):
         for name, body in self.bodies.items():
             self.write(name, body)
