@@ -54,6 +54,9 @@ shared plugin directory on a multi-vault machine would use. The installer never 
 | `pre_llm_call` afterwards | `UserPromptSubmit` (`prompt` = user message) | ranked context for that turn, companion when the query asks for it |
 | `on_session_finalize` | `SessionEnd` | none; queues the checkpoint for receipt-gap tracking |
 
+A local session whose working directory is outside the vault gets none of these and queues no
+event; see *Hook çalışma dizini* below.
+
 `pre_llm_call` returning `{"context": text}` is the only Hermes channel that injects text into a
 turn; the plugin uses nothing else. `on_session_end` is a *turn* outcome in Hermes, not a chat
 close, so it is deliberately not bound.
@@ -217,17 +220,38 @@ of the synthetic CI canaries.
 
 Hook payload'ındaki açık `cwd` önceliklidir. Desteklenen Hermes sürümlerinde
 `PluginContext.session_cwd()` her turda okunur: oturumun kayıtlı dizini veya profilin
-terminal dizini kullanılır; Desktop/CLI çalışma alanı vault ile değiştirilmez.
+terminal dizini kullanılır; Desktop/CLI çalışma alanı vault ile değiştirilmez. İkisi de
+yoksa (eski Hermes'te `session_cwd` API'si yok) Hermes sürecinin kendi dizini geçerlidir;
+adaptör de proje etiketi için bu dizini kaydeder.
 Geçersiz açık dizin ve context okuma hatası başka bir projeye yönlendirilmez.
 Yeni turda dizin yoksa finalize için son seçim saklanır; bu dizin yeni tura taşınmaz.
 Açık geçersiz dizin veya context okuma hatası önceki seçimin yeniden kullanılmasını
 engeller. Finalize başka bir oturumun context'ini okumaz. Bu kayıt yalnız eklenti
 sürecinin belleğindedir; yeniden başlatma sonrası, yeni bir tur görülmeden yapılan
-finalize önceki dizini geri getiremez. Bu seçim yalnız proje ilişkilendirmesidir,
-platform yetkisi değildir.
+finalize önceki dizini geri getiremez.
 
 Dizini olmayan yerleşik gateway kanalları ve `hermes-platforms.json` içindeki özel
 kanallar vault'u kullanır. Yerel `cli/tui/gui/desktop/acp/tool/oneshot` etiketleri bu
 fallback'e dahil değildir; bilinmeyen, yapılandırılmamış etiketler gateway sayılmaz.
-Eski Hermes'te `session_cwd` API'si yoksa mevcut terminal davranışı korunur.
 Katılım/makbuz ayarları değişmez.
+
+#### Vault dışındaki yerel oturum
+
+Gateway olmayan her oturum (yerel etiketler, bilinmeyen ya da hiç gelmeyen platform) vault
+bağlamını yalnız çalışma dizini vault'un içindeyse alır. Dizin vault dışındaysa, yoksa,
+göreliyse ya da okunamıyorsa eklenti o turda hiçbir şey eklemez: Companion, notlar, makbuz
+hatırlatması ve kuyruk olayı yok. Aynı oturumun finalize'ı da `SessionEnd` yazmaz; böylece
+bu oturum vault oturumlarının makbuz sayımına girmez. Dizin her turda yeniden okunur; oturum
+vault içindeki bir klasöre geçerse o turdan itibaren bağlam gelir. Tur sayacı
+(`hermes-turns.json`) yalnız eklentinin kendi defteridir, saymaya devam eder ve hiçbir yere
+aktarılmaz.
+
+Neden: Claude, Codex, Antigravity ve OpenCode vault dışında global köprüden geçer; köprü
+yalnız kullanıcının açıkça verdiği proje köklerinde çalışır ve orada da Companion, özel
+notlar ve başka projelerin kayıtları verilmez. Hermes için böyle bir kök listesi yok. Liste
+olmadan hangi klasörün izinli olduğu bilinemez, bu yüzden kapı kapalı kalır.
+
+Güncellemeden önce vault dışındaki yerel oturum da tam bağlam alıyordu. Şimdi böyle bir
+oturumda Beyin bağlamı görünmez. Eski davranışı bilerek istiyorsan Hermes'i vault klasöründe
+başlat (`cd "VAULT_YOLU"`, sonra `hermes`) ya da Desktop'ta çalışma alanı olarak vault'u seç.
+Telegram, Discord, cron gibi gateway kanalları eskisi gibi vault'u kullanır.
