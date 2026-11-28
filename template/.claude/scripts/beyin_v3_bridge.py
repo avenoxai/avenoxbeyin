@@ -360,23 +360,31 @@ def global_opencode_settings_path(home=None):
     return global_opencode_plugin_path(home=home).parent.parent / 'beyin-v3-bridge.json'
 
 
-GEMINI_BLOCK = r"<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->"
+# The markers count only on a line of their own: an earlier release wrote project roots inside
+# the block, and a folder name may hold the literal end marker. Install, uninstall and doctor
+# share this one matcher, so a replacement never leaves a root behind that doctor calls current.
+GEMINI_BLOCK = re.compile(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
+                          re.S | re.M)
+_GEMINI_SPAN = re.compile(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
+# Every earlier writer opened its block with this line before the vault path (3.12: "Vault konumu:").
+_GEMINI_LEGACY_LINE = re.compile(r"^Vault konumu(?: \(veri\))?:", re.M)
 
 
 def gemini_md_content():
     """The user-level pointer Antigravity loads in every workspace: it names no path.
 
-    The vault location and the bound project roots stay out of it (earlier releases wrote both);
-    the bridge decides the scope in code and its startup note names the Beyin CLI only inside
-    a bound root, so a workspace without that note has no bridge."""
+    The vault location and the bound project roots stay out of it (earlier releases wrote both).
+    The bridge decides the scope in code; its own hook messages carry the Beyin CLI, and local
+    instructions (a vault's own hooks) and explicit user commands are left to stand."""
     return (
         "<!-- beyin-v3-bridge:start -->\n"
         "## İsteğe bağlı Beyin köprüsü\n"
-        "Beyin köprüsü yalnız kullanıcının kurulumda seçtiği proje klasörlerinde açılır. Orada konuşmanın "
-        "başında \"Beyin bridge active\" ile başlayan bir başlangıç notu gelir; Beyin CLI komutu o nottadır.\n"
-        "Bu konuşmada böyle bir not yoksa bu çalışma alanında Beyin köprüsü yoktur: Beyin komutu çalıştırma, "
-        "vault konumunu arama veya tahmin etme.\n"
-        "Not varsa ve kullanıcı açıkça hafıza araması isterse nottaki Beyin CLI ile context komutunu kullan. "
+        "Bu genel metin vault konumunu vermez; vault yolunu bu metinden çıkarmaya veya aramaya çalışma.\n"
+        "Köprü yalnız kullanıcının seçtiği proje klasörlerinde çalışır. Orada Beyin kanca mesajları gelebilir: "
+        "konuşma başında \"Beyin bridge active\" ile başlayan not, düzenlemeden sonra receipt hatırlatması. "
+        "Beyin CLI komutu bu mesajlardadır. Yerel yönergeler, kullanıcının açık komutları ve sonraki kanca "
+        "mesajları bu metnin önündedir.\n"
+        "Kullanıcı açıkça hafıza araması isterse bu kaynaklardan gelen Beyin CLI ile context komutunu kullan. "
         "Kaynakları okumadan bilgi iddiasında bulunma. Kayıt için kullanıcının yetkisini ve "
         "receipt komutunun gerekli alanlarını denetle. Hafıza kullanmama isteğine uy; "
         "proje dosyalarını veya konuşmaları izinsiz kopyalama.\n"
@@ -384,14 +392,24 @@ def gemini_md_content():
     )
 
 
-def gemini_md_outdated(home=None):
-    """Read only: GEMINI.md still holds a pointer block other than this release's (an earlier
-    release's block carries the vault path and the project roots)."""
+def gemini_md_has_paths(home=None):
+    """Read only: GEMINI.md still holds a managed block written by an earlier release, which
+    named the vault path (and, later, the project roots)."""
     try:
         text = global_gemini_md_path(home=home).read_text(encoding='utf-8')
     except (OSError, UnicodeError):
         return False
-    return any(block != gemini_md_content() for block in re.findall(GEMINI_BLOCK, text, flags=re.S))
+    return any(_GEMINI_LEGACY_LINE.search(match.group(0)) for match in GEMINI_BLOCK.finditer(text))
+
+
+def antigravity_pointer(vault, state, home=None):
+    """Doctor's read-only view of an earlier release's GEMINI.md block, reported whether or not
+    this vault still has an Antigravity handler (an older hooks.json can drop the handler and
+    leave the block loaded everywhere). None when there is no such block."""
+    if not gemini_md_has_paths(home=home):
+        return None
+    return {'status': 'legacy_paths',
+            'bridge_installed': bool(global_bridge_paths(vault, state, only_harness='antigravity', home=home))}
 
 
 def _backup_file(path, *, source=None):
@@ -646,7 +664,7 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
     """
     here, owner = vault.resolve(), state.resolve()
     expected = (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
-    stale, checked, antigravity = [], 0, False
+    stale, checked = [], 0
     for harness in ('claude', 'codex', 'antigravity'):
         if only_harness and harness != only_harness:
             continue
@@ -688,14 +706,10 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                     except (OSError, ValueError, RuntimeError):
                         continue
                     checked += 1
-                    antigravity = antigravity or harness == 'antigravity'
                     for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
                         entry = {'harness': harness, 'event': event, 'reason': reason}
                         if not same and entry not in stale:
                             stale.append(entry)
-    # The pointer is rewritten only by an explicit --install; an update never edits the global file.
-    if antigravity and gemini_md_outdated(home=home):
-        stale.append({'harness': 'antigravity', 'event': 'GEMINI.md', 'reason': 'old_pointer'})
     # OpenCode's global bridge is a managed plugin plus a JSON settings file,
     # rather than a hook command embedded in client settings.
     try:
@@ -793,11 +807,10 @@ def update_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
     gemini_path.parent.mkdir(parents=True, exist_ok=True)
     block = gemini_md_content()
-    pattern = r"(?:\r?\n)*<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->(?:\r?\n)*"
     if gemini_path.is_file():
         original = gemini_path.read_text(encoding="utf-8")
-        if re.search(pattern, original, flags=re.S):
-            new_content = re.sub(pattern, lambda m: "\n\n" + block + "\n\n", original, flags=re.S).strip() + "\n"
+        if _GEMINI_SPAN.search(original):
+            new_content = _GEMINI_SPAN.sub(lambda m: "\n\n" + block + "\n\n", original).strip() + "\n"
         else:
             new_content = (original.rstrip() + "\n\n" + block + "\n").lstrip()
         if original.strip() != new_content.strip():
@@ -814,11 +827,10 @@ def remove_gemini_md(home=None):
     if not gemini_path.is_file():
         return 0
     original = gemini_path.read_text(encoding="utf-8")
-    pattern = r"(?:\r?\n)*<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->(?:\r?\n)*"
-    if not re.search(pattern, original, flags=re.S):
+    if not _GEMINI_SPAN.search(original):
         return 0
     _backup_file(gemini_path)
-    new_content = re.sub(pattern, "\n\n", original, flags=re.S).strip()
+    new_content = _GEMINI_SPAN.sub("\n\n", original).strip()
     if new_content:
         gemini_path.write_text(new_content + "\n", encoding="utf-8")
     else:
@@ -1188,9 +1200,12 @@ def uninstall_bridge(harness, home=None, *, state=None):
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    if state is not None and _bridge_owner(harness, state, data)['state'] != 'mine':
+    owner = _bridge_owner(harness, state, data)['state'] if state is not None else None
+    if state is not None and owner != 'mine':
+        # With no Beyin handler left at all, the GEMINI.md block has no owner to keep it.
+        orphan = remove_gemini_md(home=home) if harness == 'antigravity' and owner == 'absent' else 0
         return {
-            'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': 0,
+            'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': orphan,
         }
     removed_count = 0
     if harness == 'opencode':

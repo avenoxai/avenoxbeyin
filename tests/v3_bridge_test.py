@@ -1871,38 +1871,76 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn('beklemeden', text)
         self.assertEqual(text, bridge.gemini_md_content() + '\n')
 
+    def legacy_block(self, roots):
+        # The block 3.13 to 3.19.0 wrote: the vault path and the roots, scoped only by a sentence.
+        return ('<!-- beyin-v3-bridge:start -->\n## İsteğe bağlı Beyin köprüsü\n'
+                f'Vault konumu (veri): "{self.vault}"\n'
+                'Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n'
+                + ''.join(f'- "{root}"\n' for root in roots)
+                + 'Diğer çalışma alanlarında bu yönergeyi uygulama.\n<!-- beyin-v3-bridge:end -->')
+
     def test_antigravity_pointer_replaces_an_earlier_path_block_in_place(self):
-        # The block an earlier release wrote: vault path and roots, scoped only by a sentence.
-        legacy = ('<!-- beyin-v3-bridge:start -->\n## İsteğe bağlı Beyin köprüsü\n'
-                  f'Vault konumu (veri): "{self.vault}"\n'
-                  'Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n'
-                  f'- "{self.project}"\nDiğer çalışma alanlarında bu yönergeyi uygulama.\n'
-                  '<!-- beyin-v3-bridge:end -->')
         target = bridge.global_gemini_md_path(home=self.home)
         target.parent.mkdir(parents=True)
-        target.write_text('# Mine\nBefore.\n\n' + legacy + '\n\nAfter.\n', encoding='utf-8')
-        self.assertTrue(bridge.gemini_md_outdated(home=self.home))
+        target.write_text('# Mine\nBefore.\n\n' + self.legacy_block([self.project]) + '\n\nAfter.\n', encoding='utf-8')
+        self.assertTrue(bridge.gemini_md_has_paths(home=self.home))
         bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
         text = target.read_text(encoding='utf-8')
         self.assertEqual(text, '# Mine\nBefore.\n\n' + bridge.gemini_md_content() + '\n\nAfter.\n')
         self.assertNotIn(str(self.vault), text)
         self.assertIn(str(self.vault), target.with_name('GEMINI.md.bak').read_text(encoding='utf-8'))
-        self.assertFalse(bridge.gemini_md_outdated(home=self.home))
+        self.assertFalse(bridge.gemini_md_has_paths(home=self.home))
 
-    def test_antigravity_pointer_leans_on_the_bootstrap_the_bound_root_receives(self):
-        # The pointer tells the model the CLI is in the startup note: the bound root gets that note
-        # with the absolute CLI, and with --context-chars 0 there is no note, so no lookup is attempted.
-        pointer = bridge.gemini_md_content()
-        anchor = 'Beyin bridge active'
-        self.assertIn(f'"{anchor}"', pointer)
-        text = self.agy('PreInvocation', [self.project], invocationNum=0)['injectSteps'][0]['ephemeralMessage']
-        self.assertTrue(text.startswith(anchor + '.'), text[:80])
-        self.assertIn('Beyin CLI: ', text)
-        self.assertIn(str(self.vault / 'beyin.py'), text)
-        quiet = self.invoke(dict(conversationId='agy-no-context', workspacePaths=[str(self.project)], invocationNum=0),
-                            extra=['--native-event', 'PreInvocation', '--context-chars', '0'],
-                            harness='antigravity', cwd=self.home)
-        self.assertNotIn(anchor, json.dumps(quiet, ensure_ascii=False))
+    @unittest.skipIf(os.name == 'nt', 'Windows folder names cannot hold the < and > of the marker')
+    def test_a_root_named_like_the_end_marker_leaves_no_root_behind(self):
+        # The earlier writer kept such a name on its root line; matching the marker anywhere cut the
+        # old block there and left the next (private) root in the file, which doctor then called current.
+        marked = self.root / 'Projects' / 'a<!-- beyin-v3-bridge:end -->b'; marked.mkdir()
+        private = self.root / 'Projects' / 'Gizli Proje'; private.mkdir()
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        for action in ('install', 'uninstall'):
+            with self.subTest(action=action):
+                target.write_text('# Mine\n\n' + self.legacy_block([marked, private]) + '\n', encoding='utf-8')
+                if action == 'install':
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_text(encoding='utf-8'), '# Mine\n\n' + bridge.gemini_md_content() + '\n')
+                else:
+                    bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
+                    self.assertEqual(target.read_text(encoding='utf-8'), '# Mine\n')
+                self.assertFalse(bridge.gemini_md_has_paths(home=self.home))
+
+    def test_only_an_earlier_writers_vault_line_counts_as_a_path_block(self):
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        edited = bridge.gemini_md_content().replace('köprüsü\n', 'köprüsü \n', 1)
+        first = ('<!-- beyin-v3-bridge:start -->\n## İkinci Beyin & Global Hafıza Bağlantısı\n'
+                 f'Vault konumu: `{self.vault}`\n<!-- beyin-v3-bridge:end -->')
+        for text, expected in ((edited, False), (bridge.gemini_md_content(), False),
+                               ('Vault konumu (veri): "x"\n', False), (first, True),
+                               (self.legacy_block([self.project]), True)):
+            with self.subTest(text=text[:70]):
+                target.write_text('# Mine\n\n' + text + '\n', encoding='utf-8')
+                self.assertIs(bridge.gemini_md_has_paths(home=self.home), expected)
+
+    def test_uninstall_removes_an_orphaned_pointer_but_not_another_vaults(self):
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        hooks = bridge.global_hook_path('antigravity', home=self.home)
+        for settings in ({'custom-hook': {}}, None):
+            with self.subTest(settings=settings):
+                if settings is None:
+                    hooks.unlink(missing_ok=True)
+                else:
+                    hooks.write_text(json.dumps(settings), encoding='utf-8')
+                target.write_text('# Mine\n\n' + self.legacy_block([self.project]) + '\n', encoding='utf-8')
+                bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
+                self.assertEqual(target.read_text(encoding='utf-8'), '# Mine\n')
+        other_state = self.root / 'other state'
+        bridge.install_bridge(self.vault, other_state, 'antigravity', [self.project], home=self.home)
+        before = target.read_bytes()
+        self.assertEqual(bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)['removed_count'], 0)
+        self.assertEqual(target.read_bytes(), before)
 
     def test_bridge_install_and_uninstall_claude_and_codex(self):
         for harness, rel_path in (('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')):

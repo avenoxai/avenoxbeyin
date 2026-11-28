@@ -401,6 +401,8 @@ def doctor_attention_count(result):
         count += 1
     if isinstance(result.get('global_bridge_paths'), dict) and result['global_bridge_paths'].get('status') == 'stale':
         count += 1
+    if isinstance(result.get('antigravity_pointer'), dict) and result['antigravity_pointer'].get('status') == 'legacy_paths':
+        count += 1
     if isinstance(result.get('omp_global_hook'), dict) and result['omp_global_hook'].get('stale'):
         count += 1
     if result.get('skill_conflicts'):
@@ -590,8 +592,11 @@ def _client_doctor_issues(result):
         if isinstance(stale_bridges, (list, tuple)):
             for row in stale_bridges:
                 if isinstance(row, dict):
-                    add(row.get('harness'), 'GEMINI.md bloğu eski' if row.get('reason') == 'old_pointer'
-                        else 'genel köprü yolu eski')
+                    add(row.get('harness'), 'genel köprü yolu eski')
+
+    pointer = result.get('antigravity_pointer')
+    if isinstance(pointer, dict) and pointer.get('status') == 'legacy_paths':
+        add('antigravity', 'GEMINI.md bloğu eski')
 
     omp_hook = result.get('omp_global_hook')
     if isinstance(omp_hook, dict):
@@ -1434,19 +1439,22 @@ def human_result(result, command, installed_version=None):
         tracked = result.get('tracked_machine_files') or {}
         bridges = result.get('global_bridge_paths') or {}
         if bridges.get('status') == 'stale':
-            rows = [row for row in bridges.get('stale', []) if isinstance(row, dict)]
-            harnesses = sorted({row.get('harness') for row in rows if row.get('reason') != 'old_pointer'
-                                and row.get('harness') in ('claude', 'codex', 'antigravity', 'opencode')})
+            harnesses = sorted({row.get('harness') for row in bridges.get('stale', [])
+                                if row.get('harness') in ('claude', 'codex', 'antigravity', 'opencode')})
             commands = ', '.join('bridge --harness ' + harness + ' ... --install' for harness in harnesses)
-            if harnesses:
-                lines.append('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): ' + commands +
-                             '. Yeni kasa içinden önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
-                             'yeniden kurun. Genel ayarlar değiştirilmedi.')
-            if any(row.get('reason') == 'old_pointer' for row in rows):
-                lines.append('Antigravity GEMINI.md köprü bloğu eski sürümden kalmış (bilgi): eski blok vault konumunu ve '
-                             'proje köklerini her Antigravity çalışma alanına gösterir. Önceki --project-root, --event ve '
-                             '--context-chars seçimlerini koruyarak bridge --harness antigravity ... --install komutunu '
-                             'yeniden çalıştırın; blok yerinde yenilenir, .bak yedeği alınır. Genel ayarlar değiştirilmedi.')
+            lines.append('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): ' + commands +
+                         '. Yeni kasa içinden önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
+                         'yeniden kurun. Genel ayarlar değiştirilmedi.')
+        pointer = result.get('antigravity_pointer') or {}
+        if pointer.get('status') == 'legacy_paths':
+            remedy = ('Önceki --project-root, --event ve --context-chars seçimlerini koruyarak bridge --harness '
+                      'antigravity ... --install komutunu yeniden çalıştırın; blok yerinde yenilenir, .bak yedeği alınır.'
+                      if pointer.get('bridge_installed') is True else
+                      'Köprüyü kullanmıyorsanız ' + py_cmd + ' beyin.py bridge --harness antigravity --uninstall '
+                      'bloğu kaldırır; kullanıyorsanız köprüyü kuran kasadan önceki seçimlerle --install ile yeniden kurun.')
+            lines.append('Antigravity GEMINI.md dosyasında eski sürümden kalan köprü bloğu var (bilgi): bu blok vault '
+                         'konumunu ve proje köklerini her Antigravity çalışma alanına gösterir. ' + remedy +
+                         ' Genel ayarlar değiştirilmedi.')
         if tracked.get('status') == 'warning':
             lines.append('Git makineye özel kurulum dosyalarını izliyor (bilgi): ' +
                          ', '.join(plain_text(name) for name in tracked.get('tracked', [])) +
