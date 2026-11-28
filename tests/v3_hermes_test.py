@@ -300,14 +300,28 @@ class HermesHarnessTest(unittest.TestCase):
         def refused():
             raise RuntimeError('scope refused')
 
-        # None: the later cwd is unknown, so neither that turn nor finalize reaches the adapter.
-        for last, explicit, expected in (
-            (lambda: None, {}, str(workspace)),
-            (lambda: '', {}, str(workspace)),
-            (lambda: None, {'cwd': 'relative/path'}, None),
-            (refused, {}, None),
-        ):
-            with self.subTest(last=last, explicit=explicit):
+        later_cwds = ((lambda: None, {}), (lambda: '', {}), (lambda: None, {'cwd': 'relative/path'}), (refused, {}))
+        # A platform-less callback keeps the cache rules: retain an absent cwd, replace it
+        # with an explicit invalid one or a refused context.
+        for (last, explicit), expected in zip(later_cwds, (str(workspace), str(workspace), 'relative/path', '')):
+            with self.subTest(platform=None, explicit=explicit, expected=expected):
+                ctx = FakeHermesContext()
+                ctx.session_cwd = lambda: str(workspace)
+                self.module.register(ctx, vault=self.vault, state=self.state)
+                before, end = ctx.hooks['pre_llm_call'][0], ctx.hooks['on_session_finalize'][0]
+                with patch.object(self.module, 'run_hook', return_value='') as run:
+                    before(session_id='desk', is_first_turn=True)
+                    ctx.session_cwd = last
+                    before(session_id='desk', **explicit)
+                    end(session_id='desk', platform='gateway')
+                later, final = (call.args[2] for call in run.call_args_list[-2:])
+                if not explicit and last is not refused:
+                    self.assertNotIn('cwd', later, 'Retain the last cwd for finalize only')
+                self.assertEqual(final['cwd'], expected)
+        # Desktop: an unknown later workspace ("" is Hermes' unknown) is refused, not the host
+        # directory. The served first turn still closes in the vault, under no refused cwd.
+        for last, explicit in later_cwds:
+            with self.subTest(platform='desktop', explicit=explicit):
                 ctx = FakeHermesContext()
                 ctx.session_cwd = lambda: str(workspace)
                 self.module.register(ctx, vault=self.vault, state=self.state)
@@ -315,14 +329,12 @@ class HermesHarnessTest(unittest.TestCase):
                 with patch.object(self.module, 'run_hook', return_value='') as run:
                     before(session_id='desk', platform='desktop', is_first_turn=True)
                     ctx.session_cwd = last
-                    before(session_id='desk', platform='desktop', **explicit)
+                    self.assertIsNone(before(session_id='desk', platform='desktop', **explicit))
                     end(session_id='desk', platform='gateway')
-                if expected is None:
-                    self.assertEqual([c.args[2]['hook_event_name'] for c in run.call_args_list], ['SessionStart'])
-                    continue
-                later, final = (call.args[2] for call in run.call_args_list[-2:])
-                self.assertNotIn('cwd', later, 'Retain the last cwd for finalize only')
-                self.assertEqual(final['cwd'], expected)
+                start, final = (call.args[2] for call in run.call_args_list)
+                self.assertEqual((start['hook_event_name'], start['cwd']), ('SessionStart', str(workspace)))
+                self.assertEqual(final['hook_event_name'], 'SessionEnd')
+                self.assertNotIn('cwd', final)
 
     def companion_canary(self):
         canary = 'KANARYA-CEKIRDEK-4F1B'
@@ -338,7 +350,7 @@ class HermesHarnessTest(unittest.TestCase):
         outside = Path(self.temp.name) / 'Başka Proje'
         outside.mkdir()
         inside = self.vault / 'notes'
-        for platform in ('cli', 'desktop', 'tui', None):
+        for platform in ('cli', 'desktop', 'tui'):
             with self.subTest(platform=platform):
                 hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(outside))
                 session = f'yerel-{platform}'
@@ -348,6 +360,10 @@ class HermesHarnessTest(unittest.TestCase):
                                               is_first_turn=False, platform=platform)
                 self.assertIsNone(first, 'No vault context, not even a partial block, outside the vault')
                 self.assertIsNone(later)
+        # The maintainer's decision covers the local surfaces; other platforms keep their behaviour.
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(outside))
+        first = hooks['pre_llm_call'](session_id='platformsuz', user_message='merhaba', is_first_turn=True)
+        self.assertIn(canary, first['context'])
         hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(inside))
         first = hooks['pre_llm_call'](session_id='vault-ici', user_message='merhaba', is_first_turn=True, platform='cli')
         self.assertIn(canary, first['context'], 'A local session inside the vault keeps full context')
@@ -368,23 +384,130 @@ class HermesHarnessTest(unittest.TestCase):
 
         cases = {'process': (None, {}), 'empty': (None, {'cwd': ''}), 'none': (None, {'cwd': None}),
                  'relative': (None, {'cwd': 'notes'}), 'missing': (None, {'cwd': str(self.vault / 'yok')}),
-                 'refused': (refused, {}), 'escape': (None, {'cwd': str(self.vault / '..' / 'Başka Proje')})}
+                 'refused': (refused, {}), 'escape': (None, {'cwd': str(self.vault / '..' / 'Başka Proje')}),
+                 'file': (None, {'cwd': str(self.vault / 'notes/klima.md')}), 'unknown': (lambda: '', {})}
         for name, (reader, explicit) in cases.items():
             with self.subTest(name):
-                hooks = self.module.make_hooks(self.vault, self.state, session_cwd=reader)
-                with self.assertNoLogs(self.module.LOGGER, level='ERROR'):
-                    first = hooks['pre_llm_call'](session_id=name, user_message='merhaba', is_first_turn=True,
-                                                  platform='cli', **explicit)
-                self.assertIsNone(first)
+                for session in (name, name + '-restart'):
+                    hooks = self.module.make_hooks(self.vault, self.state, session_cwd=reader)
+                    with self.assertNoLogs(self.module.LOGGER, level='ERROR'):
+                        first = hooks['pre_llm_call'](session_id=session, user_message='merhaba', is_first_turn=True,
+                                                      platform='cli', **explicit)
+                    self.assertIsNone(first)
                 self.assertIsNone(hooks['on_session_finalize'](session_id=name, **explicit))
-                # A finalize after a restart has no cached directory either.
-                self.module.make_hooks(self.vault, self.state)['on_session_finalize'](session_id=name)
+                # A finalize after a restart, before any other turn, has no cached decision.
+                self.module.make_hooks(self.vault, self.state)['on_session_finalize'](session_id=name + '-restart')
         self.assertEqual(list((self.state / 'hook-queue').glob('*.json')), [],
                          'No lifecycle event may enter the vault session namespace')
         os.chdir(self.vault)
         hooks = self.module.make_hooks(self.vault, self.state)
         first = hooks['pre_llm_call'](session_id='vault-terminal', user_message='merhaba', is_first_turn=True, platform='cli')
         self.assertIn(canary, first['context'], 'Starting Hermes in the vault keeps the old behaviour')
+
+    def queued(self):
+        return [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-queue').glob('*.json')]
+
+    def test_unknown_local_workspace_is_not_the_host_directory(self):
+        # The host runs in the vault, but Hermes reports "" for this session's unknown workspace.
+        canary = self.companion_canary()
+        for platform in ('desktop', 'cli'):
+            with self.subTest(platform):
+                hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: '')
+                self.assertIsNone(hooks['pre_llm_call'](session_id='bilinmez-' + platform, user_message='merhaba',
+                                                        is_first_turn=True, platform=platform))
+                hooks['on_session_finalize'](session_id='bilinmez-' + platform)
+        self.assertEqual(self.queued(), [])
+        # Older Hermes has no session_cwd: a terminal started in the vault keeps full context,
+        # an app process' directory does not speak for its sessions.
+        hooks = self.module.make_hooks(self.vault, self.state)
+        self.assertIn(canary, hooks['pre_llm_call'](session_id='eski-cli', is_first_turn=True, platform='cli')['context'])
+        self.assertIsNone(hooks['pre_llm_call'](session_id='eski-desktop', is_first_turn=True, platform='desktop'))
+
+    def test_resumed_gateway_chat_on_local_surface_is_judged_by_its_directory(self):
+        canary = self.companion_canary()
+        outside = Path(self.temp.name) / 'Başka Proje'
+        outside.mkdir()
+        reader = {'cwd': None}
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: reader['cwd'])
+        chat = hooks['pre_llm_call'](session_id='sohbet', user_message='selam', is_first_turn=True, platform='telegram')
+        self.assertIn(canary, chat['context'])
+        reader['cwd'] = str(outside)
+        resumed = hooks['pre_llm_call'](session_id='sohbet', user_message='klima kargo DHL', is_first_turn=False,
+                                        platform='cli')
+        self.assertIsNone(resumed, 'The remembered telegram platform must not authorize a local turn')
+        stored = json.loads((self.state / self.module.TURNS_FILE).read_text(encoding='utf-8'))
+        record = stored['sessions'][hashlib.sha256(b'sohbet').hexdigest()]
+        self.assertEqual((record['platform'], record['turns']), ('telegram', 1), 'attendance keeps the first platform')
+
+    def test_vault_containment_is_filesystem_identity(self):
+        vault = self.vault.resolve()
+        inside = self.module._in_vault
+        self.assertTrue(inside(str(vault), vault))
+        self.assertTrue(inside(str(vault / 'notes'), vault))
+        self.assertFalse(inside(str(vault / 'notes/klima.md'), vault), 'a regular file is not a working directory')
+        sibling = vault.parent / (vault.name + '2')
+        sibling.mkdir()
+        self.assertFalse(inside(str(sibling), vault))
+        other = vault.parent / vault.name.swapcase()
+        if other.exists() and os.path.samefile(other, vault):
+            # Case-insensitive volume: another spelling of the vault is the vault.
+            self.assertTrue(inside(str(other / 'notes'), vault))
+        else:
+            # Case-sensitive: a sibling differing only in case is another folder.
+            other.mkdir()
+            self.assertFalse(inside(str(other), vault))
+        with patch.object(self.module.os, 'stat', side_effect=PermissionError('denied')):
+            self.assertFalse(inside(str(vault / 'notes'), vault), 'a failed lookup means outside')
+
+    def test_refused_session_ends_silently_after_restart_in_vault(self):
+        self.companion_canary()
+        outside = Path(self.temp.name) / 'Başka Proje'
+        outside.mkdir()
+        reader = {'cwd': str(outside)}
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: reader['cwd'])
+        self.assertIsNone(hooks['pre_llm_call'](session_id='dis', is_first_turn=True, platform='desktop', user_message='m'))
+        reader['cwd'] = str(self.vault)
+        hooks['pre_llm_call'](session_id='once-ici', is_first_turn=True, platform='desktop', user_message='m')
+        reader['cwd'] = str(outside)
+        self.assertIsNone(hooks['pre_llm_call'](session_id='once-ici', platform='desktop', user_message='m'))
+        self.assertEqual([e['event'] for e in self.queued()], ['SessionStart'])
+        restarted = self.module.make_hooks(self.vault, self.state)  # this process runs in the vault
+        restarted['on_session_finalize'](session_id='dis')
+        self.assertEqual([e['event'] for e in self.queued()], ['SessionStart'], 'a refused session opens no checkpoint')
+        restarted['on_session_finalize'](session_id='once-ici')
+        self.assertEqual(sorted(e['event'] for e in self.queued()), ['SessionEnd', 'SessionStart'],
+                         'a served turn opened a checkpoint, so the session still closes')
+        for event in self.queued():
+            self.assertNotEqual(event.get('project'), outside.name, 'no refused directory is recorded')
+
+    def test_refused_turns_do_not_advance_receipt_reminder(self):
+        outside = Path(self.temp.name) / 'Başka Proje'
+        outside.mkdir()
+        reader = {'cwd': str(outside)}
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: reader['cwd'])
+        with patch.object(self.module, 'run_hook', return_value='ctx') as run:
+            for turn in range(1, self.module.REMINDER_EVERY):
+                self.assertIsNone(hooks['pre_llm_call'](session_id='gezen', is_first_turn=turn == 1, platform='cli'))
+            reader['cwd'] = str(self.vault)
+            result = hooks['pre_llm_call'](session_id='gezen', platform='cli')
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn('[Hafıza]', result['context'])
+        stored = json.loads((self.state / self.module.TURNS_FILE).read_text(encoding='utf-8'))
+        self.assertEqual(stored['sessions'][hashlib.sha256(b'gezen').hexdigest()]['turns'], 1)
+
+    def test_unlisted_messaging_gateway_outside_vault_keeps_context(self):
+        # Mattermost is not in the reminder list; with no cwd and the host outside the vault
+        # it received context before this change and still does.
+        canary = self.companion_canary()
+        outside = Path(self.temp.name) / 'Gateway Kurulumu'
+        outside.mkdir()
+        os.chdir(outside)
+        for reader in (None, lambda: None):
+            with self.subTest(reader=reader):
+                hooks = self.module.make_hooks(self.vault, self.state, session_cwd=reader)
+                chat = hooks['pre_llm_call'](session_id='mm', user_message='selam', is_first_turn=True,
+                                             platform='mattermost')
+                self.assertIn(canary, chat['context'])
 
     def test_receipt_reminder_every_nth_user_turn(self):
         hooks = self.module.make_hooks(self.vault, self.state)
