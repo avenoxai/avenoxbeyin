@@ -7,7 +7,6 @@ import base64
 import errno
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import re
@@ -1147,36 +1146,42 @@ class OutsideSecretRefused(ValueError):
     pass
 
 
-def _buffered_stdin():
-    """Read stdin once and leave the same input for the command that reads it after the check."""
-    stream = sys.stdin
-    if stream is None:
-        return ""
-    raw = getattr(stream, "buffer", None)
-    if raw is None:
-        text = stream.read()
-        sys.stdin = io.StringIO(text)
-        return text
-    data = raw.read()
-    # The command decodes exactly as before: strict UTF-8 with an optional BOM, and Windows
-    # consoles translate line endings on stdin.
-    sys.stdin = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig",
-                                 newline=None if os.name == "nt" else "\n")
-    return data.decode("utf-8-sig", errors="replace")
-
-
 def _outside_inputs(args, receipt_flags):
-    """The --file style inputs a covered command reads, with the name the refusal shows."""
-    if args.command == "receipt":
+    """The inputs of a covered action, one that adds caller-supplied content, as {option: kind}.
+
+    None for every other command or action: reads, previews, settings, and retry or dismiss of
+    an item already queued are never checked.
+    """
+    command = args.command
+    if command in SOURCE_WRITE_COMMANDS:
+        return {"--file": "json"}
+    if command == "checkpoint":
+        return None if args.dry_run else {"--file": "json"}
+    if command == "mutation-queue":
+        return {"--file": "json"} if args.enqueue else None
+    if command == "receipt":
         if receipt_flags:
-            return [] if args.summary_file is None else [("--summary-file", args.summary_file)]
-        return [("--file", args.file if args.file is not None else "-")]
-    if args.command == "chat-trace":
-        reads = args.action == "write" or (args.action == "backfill" and not (args.show or args.skip))
-        return [("--file", args.file)] if reads and args.file is not None else []
-    if args.command == "mutation-queue":
-        return [("--file", args.file)] if args.enqueue else []
-    return [("--file", args.file)]
+            return {} if args.summary_file is None else {"--summary-file": "text"}
+        return {"--file": "json"}
+    if command == "chat-trace":
+        summary = args.text is not None or args.file is not None
+        if args.action == "write" or (args.action == "backfill" and summary and not (args.show or args.skip)):
+            return {"--file": "trace"} if args.file is not None else {}
+    return None
+
+
+def _read_input(args, option, kind):
+    """Read one input exactly as its command does; the command then uses this value, never a second read."""
+    if kind == "json":
+        return read_json(args.file if args.file is not None else "-")
+    if kind == "text":
+        # Same as receipt flag mode: utf-8-sig drops a PowerShell BOM, line endings are kept.
+        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
+            return stream.read()
+    if args.file == "-":
+        return sys.stdin.read(4097)
+    with Path(args.file).open(encoding="utf-8") as handle:
+        return handle.read(4097)
 
 
 def outside_vault(vault):
@@ -1202,46 +1207,45 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
 
     Pure: it reads the request, the vault preferences and the optional secret-patterns.txt,
     and writes nothing, so it works before any index exists. With secret_filter on, the
-    preference masks as before, inside and outside; inside the vault nothing changes.
+    preference decides as before, inside and outside; inside the vault nothing changes.
+    Returns the inputs it read, {option: value}, for the command to use instead of reading again.
     """
-    if args.command not in OUTSIDE_SECRET_COMMANDS:
-        return
-    if not outside_vault(vault):
-        return
+    kinds = _outside_inputs(args, receipt_flags)
+    if kinds is None or not outside_vault(vault):
+        return {}
     _ensure_scripts_path()
+    bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # A refusal leaves no cache.
     try:
-        from beyin_v3_preferences import read as read_preferences
-        if read_preferences(vault)["secret_filter"]:
-            return
-    except Exception:
-        pass  # The command reports an unreadable preferences file itself; the check still runs.
-    try:
-        from beyin_v3_secrets import redact, secret_field
-    except ImportError:
-        # A partial runtime cannot screen the request, so it cannot write it either.
-        raise OutsideSecretRefused(
-            "refused: the secret check (beyin_v3_secrets.py) is missing from this installation, so a "
-            "write from a folder outside the vault cannot be checked; nothing was written. Reinstall "
-            "or update Beyin, or run the command from the vault folder.") from None
+        try:
+            from beyin_v3_preferences import read as read_preferences
+            if read_preferences(vault)["secret_filter"]:
+                return {}
+        except Exception:
+            pass  # The command reports an unreadable preferences file itself; the check still runs.
+        try:
+            from beyin_v3_secrets import secret_field
+        except ImportError:
+            # A partial runtime cannot screen the request, so it cannot write it either.
+            raise OutsideSecretRefused(
+                "refused: the secret check (beyin_v3_secrets.py) is missing from this installation, so a "
+                "write from a folder outside the vault cannot be checked; nothing was written. Reinstall "
+                "or update Beyin, or run the command from the vault folder.") from None
+    finally:
+        sys.dont_write_bytecode = bytecode
     found = None
+    # Every flag value, input file names included (named by option, never by value).
     for name, value in sorted(vars(args).items()):
-        if name not in ("vault", "state", "file", "summary_file", "command") and isinstance(value, (str, list)):
+        if isinstance(value, Path):
+            value = str(value)
+        if name not in ("vault", "state", "command") and isinstance(value, (str, list)):
             found = found or secret_field(value, state, "--" + name.replace("_", "-"))
-    for label, source in _outside_inputs(args, receipt_flags):
+    inputs = {}
+    for option, kind in kinds.items():
         if found:
             break
-        if source == "-":
-            text, label = _buffered_stdin(), "stdin"
-        else:
-            with Path(source).open("rb") as stream:
-                text = stream.read().decode("utf-8-sig", errors="replace")
-        try:
-            request = json.loads(text.lstrip("\ufeff").strip() or "{}")
-            found = secret_field(request, state, "" if isinstance(request, dict) else label)
-        except ValueError:
-            pass
-        if not found and redact(text, state)[1]:
-            found = label
+        inputs[option] = value = _read_input(args, option, kind)
+        label = "stdin" if getattr(args, option[2:].replace("-", "_")) in (None, "-") else option
+        found = secret_field(value, state, "" if isinstance(value, dict) else label)
     if found:
         raise OutsideSecretRefused(
             "refused: " + found + " holds what looks like a secret (API key, token or "
@@ -1249,11 +1253,12 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
             "applies to writes run from a folder outside the vault while secret_filter is off; if the "
             "text is not a secret, write it without the full value, or run the same command from the "
             "vault folder.")
+    return inputs
 
 
-def note_request(filename, args):
+def note_request(filename, args, read=read_json):
     """--idempotency-key/--evidence-ref fill the JSON request; a differing duplicate is refused."""
-    payload = read_json(filename)
+    payload = read(filename)
     if not isinstance(payload, dict):
         raise ValueError(args.command + " payload must be a JSON object")
     for field in ("idempotency_key", "evidence_refs"):
@@ -1680,7 +1685,7 @@ def print_error(error, stream, embedded=False):
         print(json.dumps(error, ensure_ascii=True), file=stream)
 
 
-def main(argv=None, return_result=False):
+def main(argv=None, return_result=False, outside_check=True):
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -1743,7 +1748,11 @@ def main(argv=None, return_result=False):
             sys.dont_write_bytecode = True
         # Before any index, engine or queue is opened; after the bytecode switch, since the check
         # imports runtime modules (a dry-run checkpoint must not leave a cache behind).
-        refuse_outside_secret(args, receipt_flags, vault, state)
+        # The local web page is the owner's own door, like Yakala: it passes outside_check=False.
+        inputs = refuse_outside_secret(args, receipt_flags, vault, state) if outside_check else {}
+
+        def request_json(filename):
+            return inputs.pop("--file") if "--file" in inputs else read_json(filename)
         if read_only_context and args.jev:
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:
@@ -2449,6 +2458,8 @@ def main(argv=None, return_result=False):
             def trace_text():
                 if args.file is None:
                     return args.text
+                if '--file' in inputs:
+                    return inputs.pop('--file')
                 if args.file == '-':
                     return sys.stdin.read(4097)
                 with Path(args.file).open(encoding='utf-8') as handle:
@@ -2606,9 +2617,9 @@ def main(argv=None, return_result=False):
                 # Keep the normal read validations; only shorten the output.
                 result = {key: result[key] for key in ('source', 'exists', 'sha256')}
         elif args.command == "note-edit":
-            result = sync.note_edit(note_request(args.file, args))
+            result = sync.note_edit(note_request(args.file, args, request_json))
         elif args.command == "note-create":
-            payload = note_request(args.file, args)
+            payload = note_request(args.file, args, request_json)
             source = payload.get("source")
             if not isinstance(source, str) or not source.strip():
                 raise ValueError("note-create requires 'source' (string path)")
@@ -2622,9 +2633,9 @@ def main(argv=None, return_result=False):
         elif args.command == "homepage-create":
             _ensure_scripts_path()
             from beyin_v3_homepages import create
-            result = create(sync, read_json(args.file))
+            result = create(sync, request_json(args.file))
         elif args.command == "task-create":
-            payload = read_json(args.file)
+            payload = request_json(args.file)
             if not isinstance(payload, dict):
                 raise ValueError("task-create payload must be a JSON object")
             source = payload.get("source")
@@ -2648,7 +2659,7 @@ def main(argv=None, return_result=False):
             result = usage.record_feedback(state, args.target, args.verdict, session=session)
 
         elif args.command == "checkpoint":
-            payload = read_json(args.file)
+            payload = request_json(args.file)
             _ensure_scripts_path()
             import beyin_v3_checkpoint
             result = beyin_v3_checkpoint.run_checkpoint(
@@ -2664,7 +2675,7 @@ def main(argv=None, return_result=False):
             if args.enable or args.disable:
                 result = mutation.set_enabled(state, args.enable)
             elif args.enqueue:
-                payload = read_json(args.file)
+                payload = request_json(args.file)
                 if not isinstance(payload, dict):
                     raise ValueError("enqueue file must be a JSON object {action, source, payload}")
                 result = mutation.enqueue_mutation(state, payload.get('action'), payload.get('source'), payload.get('payload'),
@@ -2825,8 +2836,11 @@ def main(argv=None, return_result=False):
                 if args.summary_file is not None:
                     # Read the same text as JSON mode; the receipt engine normalizes line endings.
                     # utf-8-sig drops the BOM from Windows PowerShell 5.1 -Encoding UTF8.
-                    with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
-                        summary = stream.read()
+                    if "--summary-file" in inputs:
+                        summary = inputs.pop("--summary-file")
+                    else:
+                        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
+                            summary = stream.read()
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
                 if args.session is not None:
                     payload["session"] = args.session
@@ -2835,7 +2849,7 @@ def main(argv=None, return_result=False):
                 if args.link:
                     payload["links"] = args.link
             else:
-                payload = read_json(args.file if args.file is not None else "-")
+                payload = request_json(args.file if args.file is not None else "-")
                 if "session" not in payload and env_session(args.harness):
                     payload["session"] = env_session(args.harness)
             result = sync.receipt(payload["event_id"], payload["summary"],
@@ -2901,7 +2915,7 @@ def main(argv=None, return_result=False):
             import beyin_v3_lint as linter
             result = linter.manage(vault, "moc", folder=args.folder, moc_file=args.file)
         else:
-            payload = read_json(args.file)
+            payload = request_json(args.file)
             if not isinstance(payload, dict):
                 raise ValueError("task-update payload must be a JSON object")
             task_id = payload.get("id")
@@ -2942,7 +2956,9 @@ def main(argv=None, return_result=False):
         if isinstance(exc, ArgumentParsingError):
             error["error"] = "SystemExit"
             code = 2
-        if args.command in NOTE_JSON_COMMANDS:
+        if args.command in NOTE_JSON_COMMANDS and isinstance(exc, OutsideSecretRefused):
+            error['status'] = 'error'  # Before the notes import: a partial runtime still says why.
+        elif args.command in NOTE_JSON_COMMANDS:
             from beyin_v3_notes import NoteConflict, NotePartialWrite
             code = 2 if isinstance(exc, NoteConflict) else 1
             error['status'] = 'conflict' if code == 2 else 'error'

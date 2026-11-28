@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import binascii
+import json
 import re
 import unicodedata
 import sqlite3
@@ -338,28 +339,30 @@ def redact(text, state):
     return result, count
 
 
-def secret_field(value, state, field):
+def secret_field(value, state, field, key=None):
     """Name the first string in a request (keys included) that holds a recognized secret.
 
     Pure: the same detectors as redact(), nothing is recorded or written. Returns None when
-    the request is clean. The secret itself is never part of the answer.
+    the request is clean; the secret itself is never part of the answer. Like the metadata
+    filter's facts walk, a string is also read with the nearest object key in front of it
+    (`password: ...`, plain and JSON-quoted), and list elements keep that key.
     """
     if isinstance(value, str):
-        return field if redact(value, state)[1] else None
+        candidates = [value] if key is None else [
+            value, key + ': ' + value, key + ': ' + json.dumps(value, ensure_ascii=False)]
+        return field if any(redact(text, state)[1] for text in candidates) else None
     if isinstance(value, dict):
-        for key, item in value.items():
-            if secret_field(key, state, 'key'):
+        for name, item in value.items():
+            if secret_field(name, state, 'key'):
                 # A field name is shown to the caller: never spell out a secret used as one.
                 return (field or 'the request') + ' (an object key)'
-            name = (field + '.' if field else '') + (str(key) or "''")
-            # Metadata lands as `key: value` front matter: `password: ...` is a secret there.
-            found = (secret_field(item, state, name) or
-                     (isinstance(key, str) and isinstance(item, str) and secret_field(key + ': ' + item, state, name)))
+            found = secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
+                                 name if isinstance(name, str) else None)
             if found:
                 return found
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
-            found = secret_field(item, state, f'{field}[{index}]')
+            found = secret_field(item, state, f'{field}[{index}]', key)
             if found:
                 return found
     return None
