@@ -37,6 +37,10 @@ class HermesTurnStateTest(unittest.TestCase):
         self.state.mkdir()
         self.vault = self.root / 'vault'
         self.vault.mkdir()
+        # Outside the vault a local session is not served; these counters model one started there.
+        previous = os.getcwd()
+        os.chdir(self.vault)
+        self.addCleanup(os.chdir, previous)
         self.module = load_module()
         self.file = self.state / self.module.TURNS_FILE
         stub = patch.object(self.module, 'run_hook', return_value='ctx')
@@ -263,6 +267,7 @@ class HermesTurnStateTest(unittest.TestCase):
                 patch.object(self.module, 'TURNS_KEEP_MAX', 2):
             hooks = self.module.make_hooks(self.vault, self.state)
             for session in ('synthetic-first', 'synthetic-second', 'synthetic-first', 'synthetic-third'):
+                (self.vault / session).mkdir(exist_ok=True)
                 self.turn(hooks, session, platform='desktop', cwd=str(self.vault / session))
             hooks['on_session_finalize'](session_id='synthetic-second')
             self.assertNotIn('cwd', self.run.call_args.args[2])

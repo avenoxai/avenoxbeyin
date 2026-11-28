@@ -50,6 +50,8 @@ DEFAULT_UNATTENDED_PLATFORMS = frozenset({"a2a", "cron", "telegram", "discord", 
 UNATTENDED_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS
 # Only cwd-less gateway sessions use the vault as a project fallback. Attendance
 # configuration can name custom channels, but never makes a local surface a bot.
+# Every other session outside the vault gets nothing: the global bridge serves only folders
+# the user bound, and Hermes has no such list. Starting Hermes in the vault keeps full context.
 GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot"})
 SETTINGS_FILE = "hermes-platforms.json"
@@ -368,6 +370,17 @@ def _update_turns(state, sessions, session_id, platform=None, first=False, final
     return candidate
 
 
+def _in_vault(cwd, vault):
+    """True only for an existing absolute directory in ``vault``; unknown is never the vault."""
+    if not isinstance(cwd, str) or not cwd:
+        return False
+    try:
+        path = Path(cwd)
+        return path.is_absolute() and path.resolve(strict=True).is_relative_to(vault)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _runtime(vault):
     """Resolve the state directory from the vault's installer-written runtime file."""
     runtime = Path(vault) / ".beyin-runtime.json"
@@ -438,11 +451,26 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
                 return {"cwd": ""}
             if cwd:
                 return {"cwd": cwd}
-        configured, _ = read_platforms(state, vault)
-        gateways = GATEWAY_PLATFORMS | set(configured["attended"]) | set(configured["unattended"])
-        if platform in gateways and platform not in LOCAL_PLATFORMS:
+        if gateway(platform):
             return {"cwd": str(vault)}
         return {}
+
+    def gateway(platform):
+        configured, _ = read_platforms(state, vault)
+        gateways = GATEWAY_PLATFORMS | set(configured["attended"]) | set(configured["unattended"])
+        return platform in gateways and platform not in LOCAL_PLATFORMS
+
+    def serves(selected, platform):
+        # Gateways keep their deliberate vault fallback. Any other surface is judged by the
+        # directory the adapter would record: the selected cwd, else this process' own.
+        if gateway(platform):
+            return True
+        if "cwd" in selected:
+            return _in_vault(selected["cwd"], vault)
+        try:
+            return _in_vault(os.getcwd(), vault)
+        except OSError:
+            return False
 
     def before(**kw):
         nonlocal session_cwds
@@ -460,6 +488,9 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
             if selected_cwd:
                 _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
                 session_cwds = _recent_turns(session_cwds, time.time())
+        if not serves(selected_cwd, platform):
+            # No context, reminder or queued event: nothing enters the vault session namespace.
+            return None
         event = "SessionStart" if first else "UserPromptSubmit"
         prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
         payload = {"hook_event_name": event, "session_id": session_id, "prompt": prompt}
@@ -486,6 +517,8 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
             payload.update(cwd_payload(kw, None))
         elif cached_cwd and 0 <= time.time() - cached_cwd["at"] <= TURNS_KEEP_SECONDS:
             payload.update(cached_cwd["payload"])
+        if not serves({"cwd": payload["cwd"]} if "cwd" in payload else {}, info["platform"] if info else None):
+            return None
         run_hook(vault, state, payload, python)
         return None
 
