@@ -313,6 +313,8 @@ birden çok düzenleme sırayla uygulanır. Mevcut dosyada tam `content` verilme
 Yeni dosyada `expected_sha256: null` ve `content` kullan, `edits` verme.
 `secret-filter` açıksa sır içeren sonuç yazımdan ve yedekten önce reddedilir;
 metin sessizce değiştirilmez. Önceden yazılmış sırrı silen düzenleme kabul edilir.
+Tercih kapalıyken vault dışındaki bir klasörden gelen istek sır içeriyorsa düzenleme
+hiç denenmeden reddedilir (`docs/v3/PREFERENCES.md`, sır süzgeci).
 `--file -` (varsayılan) JSON'u stdin'den okur. Çıktı her zaman JSON'dur:
 `written` veya `unchanged` çıkış 0, `conflict` çıkış 2, `error` çıkış 1.
 Eksik kaynak argümanı, eksik `--file` değeri ve bilinmeyen seçenek gibi komut
