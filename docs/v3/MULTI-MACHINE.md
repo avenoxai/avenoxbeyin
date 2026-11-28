@@ -33,6 +33,7 @@ kopyalama talimatı değildir.
 |---|---|---|
 | Notlar ve companion dosyaları | evet | Markdown kaynak gerçektir. |
 | `.beyin-daily-layout.json` | evet | `preferences --daily-layout flat\|v3` vault'un ortak görünüm yolunu seçer. Aynı vault'a yazan makineler aynı tercihi ve bu seçeneği destekleyen motor sürümünü kullanmalıdır. |
+| `.beyin-exclusions.json` | evet | `--exclude-component` ve `--include-component` seçimleri kurucuda da `preferences` komutunda da bu dosyada saklanır ve vault'u paylaşan her makinede geçerlidir. Değişiklik öbür makineye pull ile geçip orada bir sonraki kurulumda ya da yeni sürüme güncellemede uygulanır. O zamana kadar `doctor` farkı `pending_exclusions` alanında gösterir. |
 | `.beyin-workspaces.json` | evet | `workspace` komutlarının üstverisidir (ad, tür, yaşam döngüsü, provision durumu). Klasör bağlantıları `.beyin-projects.json` içinde kalır; ikisi birlikte eşitlenmelidir. |
 | `🔮 850-Companion/Arşiv/` | evet | `companion-compact` metni canlı dosyadan çıkarıp arşive taşır ve yerine tek bir işaret satırı bırakır. Arşiv tek makinede kalırsa öbür makine içi boş bir işaret görür. Arşivdeki `visibility: private` otomatik bağlama girmez demektir, git dışı demek değildir. |
 | `receipts/` | evet | Receipt dosyası yazıldıktan sonra değişmez ve adı `event_id` özetidir (`beyin_v3_sync.py` `receipt()`). Öbür makine yeni receipt'i bir sonraki `sync`'te kendi veritabanına alır (`_scan_receipts()`). |
@@ -47,6 +48,13 @@ kopyalama talimatı değildir.
 İnsan günlükleri de burada bulunabildiği için tüm `daily/` klasörünü Git dışında bırakma;
 yalnız üretilen dosyaları ayır. Yerel gün ve saat dilimi kuralı iki düzende de aynıdır.
 Ayrıntılar [günlük receipt düzeninde](PREFERENCES.md#günlük-receipt-düzeni).
+
+`adapters` ya da `skills` grubu kayıtlıyken bir üyeyi (ör. `adapters/hermes`) `--include-component`
+ile açmak grubu açmaz. Kurucu da `preferences` da hata ya da uyarı vermez, liste değişmez.
+Gruptan yalnız bazı üyeleri istiyorsan grubu açıp istemediğin üyeleri ayrı ayrı hariç tut.
+Bu seçim de öbür makineye geçer. Ayrı adı olmayan üyeler grupla birlikte kurulur: Pi eklentisi
+([PI.md](PI.md)), `beyin-kontrol` ve `veri-cek` skill'leri. Ayrıntılar
+[bileşen hariç tutma bölümünde](PREFERENCES.md#bileşen-ve-skill-hariç-tutma-susturma).
 
 ### Gizlilik seçimi
 
