@@ -54,8 +54,9 @@ shared plugin directory on a multi-vault machine would use. The installer never 
 | `pre_llm_call` afterwards | `UserPromptSubmit` (`prompt` = user message) | ranked context for that turn, companion when the query asks for it |
 | `on_session_finalize` | `SessionEnd` | none; queues the checkpoint for receipt-gap tracking |
 
-A local session whose working directory is outside the vault gets none of these and queues no
-event; see *Hook çalışma dizini* below.
+Yerel bir yüzeyde (`cli`, `desktop` vb.) çalışma dizini vault dışında olan ya da bilinmeyen
+oturum bunların hiçbirini almaz ve kuyruğa olay yazmaz; ayrıntı aşağıda *Hook çalışma dizini*
+bölümünde.
 
 `pre_llm_call` returning `{"context": text}` is the only Hermes channel that injects text into a
 turn; the plugin uses nothing else. `on_session_end` is a *turn* outcome in Hermes, not a chat
@@ -237,21 +238,38 @@ Katılım/makbuz ayarları değişmez.
 
 #### Vault dışındaki yerel oturum
 
-Gateway olmayan her oturum (yerel etiketler, bilinmeyen ya da hiç gelmeyen platform) vault
-bağlamını yalnız çalışma dizini vault'un içindeyse alır. Dizin vault dışındaysa, yoksa,
-göreliyse ya da okunamıyorsa eklenti o turda hiçbir şey eklemez: Companion, notlar, makbuz
-hatırlatması ve kuyruk olayı yok. Aynı oturumun finalize'ı da `SessionEnd` yazmaz; böylece
-bu oturum vault oturumlarının makbuz sayımına girmez. Dizin her turda yeniden okunur; oturum
-vault içindeki bir klasöre geçerse o turdan itibaren bağlam gelir. Tur sayacı
-(`hermes-turns.json`) yalnız eklentinin kendi defteridir, saymaya devam eder ve hiçbir yere
-aktarılmaz.
+Kural yalnız yerel yüzeyler içindir (`cli/tui/gui/desktop/acp/tool/oneshot`) ve o turun
+callback'inin bildirdiği platforma bakar; önceki bir turdan hatırlanan platform (örneğin CLI'da
+devam ettirilen bir Telegram sohbeti) yerel bir tura yetki vermez. Yerel tur vault bağlamını
+yalnız bilinen dizin vault'un içindeki gerçek bir klasörse alır. İçerme yazımla değil dosya
+sistemi kimliğiyle ölçülür (klasörün kendisi veya bir üst klasörü vault'un kendisi mi), bu
+yüzden büyük/küçük harf farkı ne yanlış bir kardeş klasörü içeri alır ne de aynı klasörün başka
+yazımını dışarıda bırakır. Dizin vault dışındaysa, yoksa, göreliyse, bir dosyaysa, okunamıyorsa
+ya da Hermes onu bilinmiyor (`""`) diye bildirdiyse eklenti o turda hiçbir şey eklemez:
+Companion, notlar, makbuz hatırlatması ve kuyruk olayı yok. Bilinmeyen dizin hiçbir zaman Hermes
+sürecinin dizinine çevrilmez; tek istisna `session_cwd` API'si olmayan eski Hermes'te bir
+terminal yüzeyidir (`cli`, `tui`, `oneshot`), çünkü orada oturumun dizini sürecin dizinidir.
+
+Reddedilen tur sayılmaz, yani vault'un makbuz hatırlatma sayacını ilerletmez. Hiçbir turu
+kabul edilmemiş oturumun finalize'ı `SessionEnd` yazmaz; eklenti yeniden başlasa bile, çünkü
+reddedilen yerel tur `hermes-turns.json` içinde sıfır turlu bir satır bırakır (yalnız
+özetlenmiş oturum anahtarı, platform ve zaman). En az bir turu kabul edilmiş oturum vault'ta
+bir kontrol noktası açtığı için finalize'da yine kapanır, ama reddedilen bir dizin altında
+kaydedilmez. Dizin her turda yeniden okunur; oturum vault içindeki bir klasöre geçerse o
+turdan itibaren bağlam gelir.
+
+Gateway kanalları ve platform bildirmeyen callback'ler değişmez. Telegram, Discord, Mattermost
+gibi kanallar dizin bildirmese ve Hermes süreci vault dışında çalışsa da eskisi gibi vault
+bağlamını alır.
 
 Neden: Claude, Codex, Antigravity ve OpenCode vault dışında global köprüden geçer; köprü
 yalnız kullanıcının açıkça verdiği proje köklerinde çalışır ve orada da Companion, özel
 notlar ve başka projelerin kayıtları verilmez. Hermes için böyle bir kök listesi yok. Liste
-olmadan hangi klasörün izinli olduğu bilinemez, bu yüzden kapı kapalı kalır.
+olmadan hangi klasörün izinli olduğu bilinemez, bu yüzden yerel kapı kapalı kalır.
 
 Güncellemeden önce vault dışındaki yerel oturum da tam bağlam alıyordu. Şimdi böyle bir
-oturumda Beyin bağlamı görünmez. Eski davranışı bilerek istiyorsan Hermes'i vault klasöründe
-başlat (`cd "VAULT_YOLU"`, sonra `hermes`) ya da Desktop'ta çalışma alanı olarak vault'u seç.
-Telegram, Discord, cron gibi gateway kanalları eskisi gibi vault'u kullanır.
+oturumda Beyin bağlamı görünmez. Değişiklik, Hermes eklentiyi yeniden yükleyince geçerli olur:
+güncellemeden sonra çalışan Desktop, gateway (`hermes serve`) ve CLI süreçlerini yeniden başlat,
+yoksa kayıtlı hook'lar eski kodla çalışmaya devam eder. Eski davranışı bilerek istiyorsan
+Hermes'i vault klasöründe başlat (`cd "VAULT_YOLU"`, sonra `hermes`) ya da Desktop'ta çalışma
+alanı olarak vault'u seç.
