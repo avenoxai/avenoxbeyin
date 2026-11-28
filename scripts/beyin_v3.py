@@ -2596,6 +2596,8 @@ def main(argv=None, return_result=False):
                 params.update(supplied)
             if args.project is not None:
                 params["project"] = args.project
+            if params["audience"] not in ("internal", "public"):
+                raise ValueError("context audience must be internal or public")
             if not isinstance(params["query"], str) or not params["query"].strip():
                 raise ValueError("context requires a nonempty query")
             named_workspaces = []
