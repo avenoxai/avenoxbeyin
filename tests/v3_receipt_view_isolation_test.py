@@ -129,7 +129,8 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                     '--vault', str(self.vault), '--state', str(self.engine.state), '--harness', 'codex'],
                     input=json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'stripped-' + str(fresh),
                                       'cwd': str(self.vault), 'prompt': 'Nebula calibration'}),
-                    text=True, capture_output=True, env=inherited_env(), timeout=20)
+                    # The index was synced above. A detached refresh can outlive this vault.
+                    text=True, capture_output=True, env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=20)
                 self.assertEqual(hook.returncode, 0, hook.stderr)
                 self.assertIn('SYNTHETIC_HEALTHY_CANARY', hook.stdout)
                 self.assertNotIn('HIDDEN_', hook.stdout)
