@@ -163,6 +163,38 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(snapshot(self.home), before_home)
         self.assertEqual(snapshot(self.old), before_vault)
 
+    def test_doctor_names_an_earlier_antigravity_pointer_without_rewriting_it(self):
+        # Installs before this release left the vault path and the roots in GEMINI.md; an update
+        # never edits that global file, so doctor names it until the user reinstalls.
+        self.bridge(self.old, 'antigravity')
+        target = self.home / '.gemini/config/GEMINI.md'
+        current = target.read_text(encoding='utf-8')
+        self.assertNotIn(str(self.old), current)
+        self.assertNotIn(str(self.project), current)
+        self.assertEqual(json.loads(self.cli(self.old, 'doctor'))['global_bridge_paths']['status'], 'ok')
+        legacy = ('<!-- beyin-v3-bridge:start -->\n## İsteğe bağlı Beyin köprüsü\n'
+                  f'Vault konumu (veri): "{self.old}"\n'
+                  'Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n'
+                  f'- "{self.project}"\nDiğer çalışma alanlarında bu yönergeyi uygulama.\n'
+                  '<!-- beyin-v3-bridge:end -->')
+        target.write_text('# Kendi kuralım\n\n' + legacy + '\n', encoding='utf-8')
+        before_home, before_vault = snapshot(self.home), snapshot(self.old)
+        report = json.loads(self.cli(self.old, 'doctor'))
+        self.assertEqual(report['global_bridge_paths']['status'], 'stale')
+        self.assertEqual(report['global_bridge_paths']['stale'],
+                         [{'harness': 'antigravity', 'event': 'GEMINI.md', 'reason': 'old_pointer'}])
+        self.assertNotIn(str(self.root), json.dumps(report['global_bridge_paths']))
+        human = self.cli(self.old, 'doctor', '--human')
+        self.assertIn('Antigravity GEMINI.md köprü bloğu eski', human)
+        self.assertIn('bridge --harness antigravity ... --install', human)
+        self.assertNotIn('Genel köprü yolları eski kuruluma', human)
+        self.assertEqual(snapshot(self.home), before_home)
+        self.assertEqual(snapshot(self.old), before_vault)
+        self.bridge(self.old, 'antigravity')
+        self.assertEqual(target.read_text(encoding='utf-8'), '# Kendi kuralım\n\n' + current)
+        self.assertEqual(json.loads(self.cli(self.old, 'doctor'))['global_bridge_paths']['status'], 'ok')
+        self.assertNotIn('GEMINI.md köprü bloğu', self.cli(self.old, 'doctor', '--human'))
+
     @unittest.skipIf(os.name == 'nt', 'POSIX file permissions required')
     def test_unreadable_optional_settings_do_not_change_doctor(self):
         self.bridge(self.old, 'claude')

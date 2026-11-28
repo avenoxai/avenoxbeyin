@@ -646,7 +646,7 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
     """
     here, owner = vault.resolve(), state.resolve()
     expected = (here / '.claude/scripts/beyin_v3_bridge.py').resolve()
-    stale, checked = [], 0
+    stale, checked, antigravity = [], 0, False
     for harness in ('claude', 'codex', 'antigravity'):
         if only_harness and harness != only_harness:
             continue
@@ -688,10 +688,14 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
                     except (OSError, ValueError, RuntimeError):
                         continue
                     checked += 1
+                    antigravity = antigravity or harness == 'antigravity'
                     for reason, same in (('other_vault', same_vault), ('other_script', same_script)):
                         entry = {'harness': harness, 'event': event, 'reason': reason}
                         if not same and entry not in stale:
                             stale.append(entry)
+    # The pointer is rewritten only by an explicit --install; an update never edits the global file.
+    if antigravity and gemini_md_outdated(home=home):
+        stale.append({'harness': 'antigravity', 'event': 'GEMINI.md', 'reason': 'old_pointer'})
     # OpenCode's global bridge is a managed plugin plus a JSON settings file,
     # rather than a hook command embedded in client settings.
     try:
