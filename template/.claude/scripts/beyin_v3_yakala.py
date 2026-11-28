@@ -6086,8 +6086,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
         else:
             close()
         return 'break'
-    for sequence in ('<Control-f>', '<Control-F>') + (('<Command-f>',) if sys.platform == 'darwin' else ()):
-        root.bind(sequence, recall)
+    for recall_key in ('<Control-f>', '<Control-F>') + (('<Command-f>',) if sys.platform == 'darwin' else ()):
+        root.bind(recall_key, recall)  # not `sequence`: that name holds the Windows clipboard sequence number
     if agent_button is not None:
         canvas.tag_bind(agent_button, '<Button-1>', send_agent)
     def dismiss(_event=None):
