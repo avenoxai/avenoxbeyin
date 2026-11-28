@@ -250,6 +250,7 @@ class OpenBotClientContractTest(unittest.TestCase):
             self.assertNotIn(secret, serialized)
         warnings_text = '\n'.join(payload['warnings'])
         self.assertIn('allowManagedHooksOnly', warnings_text)
+        self.assertIn('Use my Claude Code setup', warnings_text)
         self.assertIn('built-in agent memory', warnings_text)
         self.assertIn('Additional folders', warnings_text)
         cmds_text = '\n'.join(payload['recommended_commands'])
