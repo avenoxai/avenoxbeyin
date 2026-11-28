@@ -470,6 +470,42 @@ python3 beyin.py yakala kur --klasor "Notlar/Yakala"
   orada da aynı komutu çalıştır.
 - Kayıtlı klasör silinir ya da adı değişirse yukarıdaki kurala dönülür; `durum` kullanılan klasörü söyler.
 
+## Hatırla: kaydettiğini geri getir
+
+Aynı kısayolun ikinci fiili. Yakala penceresinde **Ctrl+F**'ye bas (ya da `beyin.py yakala hatirla`
+çalıştır; `yakala kur` sonrası Windows'ta Başlat menüsünde **Beyin Hatırla**, Linux'ta uygulama menüsünde aynı adlı giriş
+var). İki kelime yaz, Enter. Eşleşen notlar kaynaklarıyla listelenir; ↑↓ ile birini seç, altta
+eşleşen bölüm ve `Kaynak: başlık · klasör/not.md` satırı görünür. **Kopyala** (ya da ikinci Enter)
+o bölümü panoya alır, pencere kapanır, istediğin uygulamaya yapıştırırsın. Eklenti gerekmez.
+
+Ne yapar, ne yapmaz:
+
+- Pencere boş arama kutusuyla açılır; son başlık, sayı ya da öneri göstermez. Ekran paylaşırken
+  açılması bir şey göstermez.
+- Arama ajanların kullandığı salt okunur aramadır (`beyin.py context --no-sync`): görünürlük, güven
+  ve tazelik kuralları aynıdır. Pencereyi açmak ve aramak senkron yapmaz, dizine, sayaca ya da vault'a
+  yazmaz, arka plan işi başlatmaz. Son senkrondan sonra değişen not listede çıkmaz; yeni notlar bir
+  sonraki oturumda ya da `beyin.py sync` sonrası bulunur.
+- **Gizli notlar aranmaz.** `visibility: private` olan her şey, ajanlarda olduğu gibi, bu ilk sürümde
+  dışarıda kalır. Yakala'nın pano metni, mail ve dosya kartları gizli yazıldığı için onlar da çıkmaz;
+  bir kararın Hatırla'da çıkması için gizli olmayan bir notta durması gerekir.
+- Kopyala bir dışarı verme işlemidir ve bu makinede kayda geçer
+  (`<durum klasörü>/hatirla/kopyalar.jsonl`): not kimliği, yolu, içeriğin özeti (SHA-256), saat ve
+  "panoya kopyalandı". Kopyalanan metin ve arama kelimeleri yazılmaz. Kayıt en çok 200 satır ve
+  90 gün tutulur. Not, bulunduktan sonra değiştiyse kopyalanmaz; yeniden ara.
+- Beyin metnin nereye yapıştırıldığını bilemez ve böyle bir şey iddia etmez.
+
+Pano hakkında: Windows'ta kopya, pano geçmişine (`Win+V`) ve cihazlar arası bulut panosuna
+girmemesini isteyen Windows biçimleriyle yazılır. Üçüncü taraf pano yöneticileri bunu dikkate
+almayabilir ve metni yine saklayabilir; yapıştırdığın uygulama da kendi kopyasını tutar. macOS
+(`pbcopy`) ve Linux'ta (`wl-copy`, `xclip` ya da `xsel`, biri gerekli) böyle bir hariç tutma yoktur;
+pano geçmişi tutan bir araç kullanıyorsan alıntı orada da kalır.
+
+Pencere tkinter ister. tkinter olmayan Python'da (bazı Homebrew kurulumları, tk paketi olmayan Linux,
+Tk'siz Windows) Hatırla yarım bir pencere açmaz, "burada kullanılamıyor" der; terminalden aynı
+aramayı `beyin.py context --no-sync "iki kelime"` ile yapabilirsin. Kısayol başka bir uygulamada
+kayıtlıysa ya da dinleyici kurulu değilse komut ve menü girişi yine çalışır.
+
 ## İsteğe bağlı: kaydet ve ajana ver
 
 **Varsayılan kapalıdır.** Açtığında **Enter** yine yalnız kartı kaydeder. **Ctrl+Enter** veya
@@ -1642,6 +1678,7 @@ elde olanla devam edilir.
 
 ```text
 beyin.py yakala              yakalama penceresi
+beyin.py yakala hatirla      Hatırla penceresi: ara, tek alıntıyı panoya kopyala
 beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."]
 beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata]
 beyin.py yakala isle [ID ...] [--ses-yok] [--tekrar]
