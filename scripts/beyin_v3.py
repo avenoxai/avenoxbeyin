@@ -7,6 +7,7 @@ import base64
 import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -31,6 +32,11 @@ def default_state(vault: Path) -> Path:
 
 SOURCE_WRITE_COMMANDS = ("note-create", "note-edit", "homepage-create", "task-create", "task-update")
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
+# Commands that add caller-supplied content to the vault. Run from a folder outside the vault
+# while secret_filter is off, such a request is refused before anything is read from state or
+# written if any string in it holds a recognized secret (refuse_outside_secret). Nothing is
+# masked, so a retry, duplicate or conflict compares exactly what was asked, as before.
+OUTSIDE_SECRET_COMMANDS = SOURCE_WRITE_COMMANDS + ("receipt", "checkpoint", "chat-trace", "mutation-queue")
 
 # Strict allowlist of non-secret BEYIN_V3_* runtime toggle env vars (#961).
 # Never iterate arbitrary os.environ keys or expose session/token variables here.
@@ -1137,6 +1143,89 @@ def read_json(filename: str):
                              + "; nothing was written, send standard UTF-8 (lone surrogates and CESU-8 are rejected)") from exc
 
 
+class OutsideSecretRefused(ValueError):
+    pass
+
+
+def _buffered_stdin():
+    """Read stdin once and leave the same input for the command that reads it after the check."""
+    stream = sys.stdin
+    if stream is None:
+        return ""
+    raw = getattr(stream, "buffer", None)
+    if raw is None:
+        text = stream.read()
+        sys.stdin = io.StringIO(text)
+        return text
+    data = raw.read()
+    # The command decodes exactly as before: strict UTF-8 with an optional BOM, and Windows
+    # consoles translate line endings on stdin.
+    sys.stdin = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig",
+                                 newline=None if os.name == "nt" else "\n")
+    return data.decode("utf-8-sig", errors="replace")
+
+
+def _outside_inputs(args, receipt_flags):
+    """The --file style inputs a covered command reads, with the name the refusal shows."""
+    if args.command == "receipt":
+        if receipt_flags:
+            return [] if args.summary_file is None else [("--summary-file", args.summary_file)]
+        return [("--file", args.file if args.file is not None else "-")]
+    if args.command == "chat-trace":
+        reads = args.action == "write" or (args.action == "backfill" and not (args.show or args.skip))
+        return [("--file", args.file)] if reads and args.file is not None else []
+    if args.command == "mutation-queue":
+        return [("--file", args.file)] if args.enqueue else []
+    return [("--file", args.file)]
+
+
+def refuse_outside_secret(args, receipt_flags, vault, state):
+    """Refuse a covered write run outside the vault whose request holds a recognized secret.
+
+    Pure: it reads the request, the vault preferences and the optional secret-patterns.txt,
+    and writes nothing, so it works before any index exists. With secret_filter on, the
+    preference masks as before, inside and outside; inside the vault nothing changes.
+    """
+    if args.command not in OUTSIDE_SECRET_COMMANDS:
+        return
+    _ensure_scripts_path()
+    from beyin_v3_secrets import outside_vault, redact, secret_field
+    if not outside_vault(vault):
+        return
+    try:
+        from beyin_v3_preferences import read as read_preferences
+        if read_preferences(vault)["secret_filter"]:
+            return
+    except Exception:
+        pass  # The command reports an unreadable preferences file itself; the check still runs.
+    found = None
+    for name, value in sorted(vars(args).items()):
+        if name not in ("vault", "state", "file", "summary_file", "command") and isinstance(value, (str, list)):
+            found = found or secret_field(value, state, "--" + name.replace("_", "-"))
+    for label, source in _outside_inputs(args, receipt_flags):
+        if found:
+            break
+        if source == "-":
+            text, label = _buffered_stdin(), "stdin"
+        else:
+            with Path(source).open("rb") as stream:
+                text = stream.read().decode("utf-8-sig", errors="replace")
+        try:
+            request = json.loads(text.lstrip("\ufeff").strip() or "{}")
+            found = secret_field(request, state, "" if isinstance(request, dict) else label)
+        except ValueError:
+            pass
+        if not found and redact(text, state)[1]:
+            found = label
+    if found:
+        raise OutsideSecretRefused(
+            "refused: " + found + " holds what looks like a secret (API key, token or "
+            "password); nothing was written. Remove that value and run the command again. This check "
+            "applies to writes run from a folder outside the vault while secret_filter is off; if the "
+            "text is not a secret, write it without the full value, or run the same command from the "
+            "vault folder.")
+
+
 def note_request(filename, args):
     """--idempotency-key/--evidence-ref fill the JSON request; a differing duplicate is refused."""
     payload = read_json(filename)
@@ -1627,6 +1716,9 @@ def main(argv=None, return_result=False):
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
+        # Before any index, engine or queue is opened; after the bytecode switch, since the check
+        # imports runtime modules (a dry-run checkpoint must not leave a cache behind).
+        refuse_outside_secret(args, receipt_flags, vault, state)
         if read_only_context and args.jev:
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:

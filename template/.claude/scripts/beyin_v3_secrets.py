@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import binascii
+import os
 import re
 import unicodedata
 import sqlite3
@@ -336,6 +337,51 @@ def redact(text, state):
                 result = result.replace(literal, '[REDACTED]')
         count += matches
     return result, count
+
+
+def outside_vault(vault):
+    """Whether this process works in a folder outside the vault.
+
+    The resolved working folder and each of its parents are compared with the vault by file
+    identity, not by spelling, so a symlink into the vault counts as inside and a project
+    linked under the vault as outside. A lookup that fails cannot prove inside: it is outside.
+    """
+    try:
+        target = os.stat(vault)
+        folder = Path.cwd().resolve()
+        for candidate in (folder, *folder.parents):
+            if os.path.samestat(os.stat(candidate), target):
+                return False
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return True
+
+
+def secret_field(value, state, field):
+    """Name the first string in a request (keys included) that holds a recognized secret.
+
+    Pure: the same detectors as redact(), nothing is recorded or written. Returns None when
+    the request is clean. The secret itself is never part of the answer.
+    """
+    if isinstance(value, str):
+        return field if redact(value, state)[1] else None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if secret_field(key, state, 'key'):
+                # A field name is shown to the caller: never spell out a secret used as one.
+                return (field or 'the request') + ' (an object key)'
+            name = (field + '.' if field else '') + (str(key) or "''")
+            # Metadata lands as `key: value` front matter: `password: ...` is a secret there.
+            found = (secret_field(item, state, name) or
+                     (isinstance(key, str) and isinstance(item, str) and secret_field(key + ': ' + item, state, name)))
+            if found:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found = secret_field(item, state, f'{field}[{index}]')
+            if found:
+                return found
+    return None
 
 
 def record(state, count):
