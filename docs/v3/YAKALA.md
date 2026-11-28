@@ -487,28 +487,37 @@ Ne yapar, ne yapmaz:
   notlar ve Yakala'nın gizli yazdığı pano metni, mail ve dosya kartları listede başında **özel**
   etiketiyle görünür; kopyalamadan önce bunu görürsün. Bu erişim yalnız bu penceredir. Ajanların
   kullandığı `beyin.py context` gizli notları yine vermez ve `--audience private` kabul etmez.
+- Sözün sınırı: Beyin'in desteklenen kapıları (`context` komutu, hook'lar, kısayol dinleyicisinin
+  pencereyle konuşması) gizli kayıt döndürmez ve Hatırla'dan yapılan kopya kayda geçer. Ama gizli
+  notlar düz Markdown dosyalarıdır: senin kullanıcınla çalışan ve dosyalara erişebilen bir program
+  (bir ajanın kabuğu dahil) vault'u doğrudan okuyabilir, Beyin'in Python kodunu da çağırabilir.
+  Hatırla bu erişimi ne artırır ne azaltır. Gerçek bir sınır istiyorsan vault'u o programın
+  erişemediği bir yerde (sandbox dışında) tut.
 - Diğer kurallar aynıdır: hassas klasörler (kasa, şifre gibi adlar), güvenilmeyen ve reddedilmiş
   kayıtlar ve son senkrondan sonra değişen notlar çıkmaz. Pencereyi açmak ve aramak senkron yapmaz,
   dizine, sayaca ya da vault'a yazmaz, arka plan işi başlatmaz. Yeni notlar ve yeni Yakala kartları
   bir sonraki oturumda ya da `beyin.py sync` sonrası bulunur.
 - Kopyala bir dışarı verme işlemidir. Önce kaydın şimdi de aynı içerikle verilebilir olduğu
   denetlenir; not bulunduktan sonra değiştiyse ya da artık verilemiyorsa kopyalanmaz, yeniden ara.
-  Sonra bu makinede bir kayıt satırı açılır (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır
-  yazılamazsa hiçbir şey kopyalanmaz. Kopya başarılı olunca satır "panoya kopyalandı" olarak
-  işaretlenir. Satırda not kimliği, yolu, içeriğin özeti (SHA-256) ve saat vardır; kopyalanan metin
-  ve arama kelimeleri yazılmaz.
-- Kayıt en çok 200 satır ve 90 gün tutulur. Budama bir sonraki kopyada yapılır: Hatırla'yı uzun süre
-  kullanmazsan eski satırlar o zamana kadar dosyada kalır.
+  Sonra bu makinede bir kayıt satırı açılır ve diske yazıldığı doğrulanır
+  (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır yazılamazsa hiçbir şey kopyalanmaz. Kopya
+  başarılı olunca satır "panoya kopyalandı" olarak işaretlenir. Satırda yalnız notun iç kimliği,
+  içeriğin özeti (SHA-256) ve saat vardır. Kopyalanan metin, arama kelimeleri ve notun yolu
+  yazılmaz (Yakala kartının dosya adı yakalanan metinden gelir).
+- Kayıt en çok 200 satır ve 90 gün tutulur; başka bir pencerede yarım kalmış bir kopyanın satırı
+  sayı sınırıyla silinmez. Budama bir sonraki kopyada yapılır: Hatırla'yı uzun süre kullanmazsan eski
+  satırlar o zamana kadar dosyada kalır.
 - Beyin metnin nereye yapıştırıldığını bilemez ve böyle bir şey iddia etmez.
 
 Pano hakkında: Windows'ta kopya, pano geçmişine (`Win+V`) ve cihazlar arası bulut panosuna
 girmemesini isteyen Windows biçimleriyle yazılır; bu biçimler yazılamazsa metin de yazılmaz.
 Üçüncü taraf pano yöneticileri bunu dikkate almayabilir ve metni yine saklayabilir; yapıştırdığın
-uygulama da kendi kopyasını tutar. macOS (`pbcopy`) ve Linux'ta (`wl-copy`, `xclip` ya da `xsel`,
-biri gerekli) böyle bir hariç tutma yoktur; pano geçmişi tutan bir araç kullanıyorsan alıntı orada
-da kalır.
+uygulama da kendi kopyasını tutar. macOS'ta metin düz metin olarak yazılır (`pbcopy` değil: o, RTF ile
+başlayan bir metni biçimli belgeye çevirirdi). macOS ve Linux'ta (`wl-copy`, `xclip` ya da `xsel`,
+biri gerekli) pano geçmişinden hariç tutma yoktur; pano geçmişi tutan bir araç kullanıyorsan alıntı
+orada da kalır.
 
-Pencere tkinter ister. tkinter olmayan Python'da (bazı Homebrew kurulumları, tk paketi olmayan Linux,
+Pencere tkinter ister. tkinter olmayan ya da Tk'si başlamayan Python'da (bazı Homebrew kurulumları, tk paketi olmayan Linux,
 Tk'siz Windows) Hatırla yarım bir pencere açmaz, "burada kullanılamıyor" der (pencereden açıldıysa
 sistem iletişim kutusuyla); terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
 yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
