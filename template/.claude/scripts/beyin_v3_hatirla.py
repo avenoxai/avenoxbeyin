@@ -163,9 +163,11 @@ def search(vault, state, query, limit=RESULT_LIMIT, engine=None):
 def refresh(vault, state, engine=None):
     """Bring the index up to date with the vault's own sync engine. Never raises.
 
-    Returns {'status': 'guncel'} or {'status': 'guncellenemedi', 'neden': ...}: a state folder
-    that cannot be written, a sync another process holds past the database's busy timeout, or any
-    other error leaves the existing index in place for the search.
+    Returns {'status': 'guncel'}, {'status': 'kismen', 'neden': ...} when the sync ran but skipped
+    something (a note it could not read, unresolved merge markers: `degraded`), or
+    {'status': 'guncellenemedi', 'neden': ...}: a state folder that cannot be written, a sync another
+    process holds past the database's busy timeout, or any other error leaves the existing index in
+    place for the search.
     """
     try:
         _engine() if engine is None else engine
@@ -173,8 +175,11 @@ def refresh(vault, state, engine=None):
         outcome = SyncEngine(Path(vault), Path(state)).sync()
     except Exception as exc:  # noqa: BLE001 - the window must keep working on the old index
         return {'status': 'guncellenemedi', 'neden': (type(exc).__name__ + ': ' + str(exc))[:160]}
-    if isinstance(outcome, dict) and outcome.get('status') not in ('succeeded', 'degraded'):
-        return {'status': 'guncellenemedi', 'neden': str(outcome.get('status'))[:160]}
+    status = outcome.get('status') if isinstance(outcome, dict) else None
+    if status == 'degraded':
+        return {'status': 'kismen', 'neden': str(len(outcome.get('warnings') or [])) + ' uyari'}
+    if status != 'succeeded':
+        return {'status': 'guncellenemedi', 'neden': str(status)[:160]}
     return {'status': 'guncel'}
 
 
@@ -219,7 +224,9 @@ def log_path(state):
 @contextmanager
 def _locked(path):
     """Exclusive lock beside the log for read, prune and replace; gives up after LOCK_SECONDS."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.parent.is_dir():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _fsync_directory(path.parent.parent)  # the new folder's entry survives a crash too
     handle = open(path.with_name(path.name + '.lock'), 'a+b')
     try:
         deadline = time.monotonic() + LOCK_SECONDS
@@ -285,12 +292,33 @@ def _fsync_directory(folder):
         os.close(descriptor)
 
 
+def _durable_replace(source, destination, kernel32=None):
+    """os.replace, written through to disk on Windows (MOVEFILE_WRITE_THROUGH): the folder flush
+    POSIX gets from _fsync_directory has no handle-based equivalent there."""
+    if os.name != 'nt' and kernel32 is None:
+        os.replace(source, destination)
+        return
+    import ctypes
+    if kernel32 is None:
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.MoveFileExW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+        kernel32.MoveFileExW.restype = wintypes.BOOL
+    if not kernel32.MoveFileExW(str(source), str(destination), 0x1 | 0x8):  # REPLACE_EXISTING | WRITE_THROUGH
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _read_lines(path):
+    """JSONL lines split on '\\n' alone: U+2028 and friends inside a JSON string are not line ends."""
+    return [line for line in path.read_bytes().decode('utf-8').split('\n') if line.strip()]
+
+
 def _change_log(state, change):
     """Read, change and atomically replace the log under its lock. Only a missing log is empty."""
     path = log_path(state)
     with _locked(path):
         try:
-            lines = [line for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+            lines = _read_lines(path)
         except FileNotFoundError:
             lines = []
         except UnicodeDecodeError as exc:
@@ -302,7 +330,7 @@ def _change_log(state, change):
                 handle.write('\n'.join(lines) + '\n')
                 handle.flush()
                 os.fsync(handle.fileno())  # the line survives a crash or power loss after the paste
-            os.replace(temporary, path)
+            _durable_replace(temporary, path)
             _fsync_directory(path.parent)
         finally:
             if temporary.exists():
@@ -352,6 +380,14 @@ def copy(vault, state, result, clipboard=None, now=None, engine=None):
     if not still_current(vault, state, result, engine):
         raise Changed('Not bulunduktan sonra degisti; yeniden ara.')
     operation = reserve(state, result, now)
+    # The reservation can wait on another window's lock while a sync lands: ask again, last thing
+    # before the text leaves, and record the refusal.
+    if not still_current(vault, state, result, engine):
+        try:
+            settle(state, operation, FAILED)
+        except OSError:
+            pass
+        raise Changed('Not bulunduktan sonra degisti; yeniden ara.')
     try:
         method = (clipboard or set_clipboard)(result['alinti'])
     except BaseException:
@@ -630,6 +666,16 @@ def window(vault, state, ui, graphical=False):
             where.pack(fill='x', padx=pad, pady=(6, 0))
             found['shown'] = True  # no fixed height: the window grows to the list and the preview
 
+    def clear(message, colour=None):
+        listing.delete(0, 'end')
+        found['results'] = []
+        show()
+        say(message, colour)
+
+    # Retrieval runs off the Tk thread (a sync can hold the database for seconds); only the answer
+    # to the latest submitted query is applied, on the Tk thread.
+    asked = {'number': 0}
+
     def run_search(query=None):
         again = query is not None  # the refresh finished: the same query, on the fresh index
         query = clean_query(entry.get()) if query is None else query
@@ -637,47 +683,70 @@ def window(vault, state, ui, graphical=False):
             found['query'] = query
         if not query:
             if not again:
-                listing.delete(0, 'end')
-                found['results'] = []
-                show()
-                say('Önce bir şey yaz', P['accent'])
+                clear('Önce bir şey yaz', P['accent'])
             return
         if not again:
             say('Aranıyor…')
-            root.update_idletasks()
-        try:
-            answer = search(vault, state, query)
-        except Exception as exc:  # a broken index is reported, never a crash on a shared screen
+        asked['number'] += 1
+        number, box = asked['number'], {}
+
+        def work():
+            try:
+                box['answer'] = search(vault, state, query)
+            except Exception as exc:  # a broken index is reported, never a crash on a shared screen
+                box['error'] = exc
+        thread = threading.Thread(target=work, name='hatirla-ara', daemon=True)
+        thread.start()
+
+        def arrived():
+            if thread.is_alive():
+                root.after(30, arrived)
+            elif number == asked['number']:  # an older answer never replaces a newer question
+                apply(query, again, box)
+        root.after(30, arrived)
+
+    def apply(query, again, box):
+        if 'error' in box:
             if not again:
-                listing.delete(0, 'end')
-                found['results'] = []
-                show()
-                say('Aranamadı: ' + str(exc)[:80], P['accent'])
+                clear('Aranamadı: ' + str(box['error'])[:80], P['accent'])
             return
+        answer = box['answer']
         if answer['status'] == 'dizin_yok':
-            listing.delete(0, 'end')
-            found['results'] = []
-            show()
-            say('Dizin hazırlanıyor; biraz sonra sonuçlar kendiliğinden gelir.' if refreshing['on'] else
-                'Dizin henüz yok: beyin.py sync çalıştır.', P['accent'])
+            clear('Dizin hazırlanıyor; biraz sonra sonuçlar kendiliğinden gelir.' if refreshing['on'] else
+                  'Dizin henüz yok: beyin.py sync çalıştır.', P['accent'])
             return
-        if again and same_results(found['results'], answer['sonuclar']):
-            return  # nothing changed: keep the selection and the preview exactly as they are
-        before = selected()
-        found['results'] = answer['sonuclar']
+        new = answer['sonuclar']
+        if again and same_results(found['results'], new):
+            # Nothing changed on screen; only a status left from before the index existed moves on.
+            if not new:
+                say('Eşleşen not yok. Başka kelimeler dene.')
+            return
+        before, shown_before = selected(), bool(found['results'])
+        found['results'] = new
         listing.delete(0, 'end')
         reveal()
-        listing.configure(height=max(1, len(found['results'])))
-        for result in found['results']:
+        listing.configure(height=max(1, len(new)))
+        for result in new:
             listing.insert('end', row_text(result))
-        if found['results']:
-            ids = [r['id'] for r in found['results']]
-            index = ids.index(before['id']) if before and before['id'] in ids else 0
-            listing.selection_set(index)
-            listing.activate(index)
+        if not new:
+            say('Eşleşen not yok. Başka kelimeler dene.')
+        elif not again or before is None and not shown_before:
+            # A first answer, or the first results after an empty screen: no passage was shown yet,
+            # so selecting the top row replaces nothing the person was looking at.
+            listing.selection_set(0)
+            listing.activate(0)
             say('↑↓ seç · Enter ya da Kopyala')
         else:
-            say('Eşleşen not yok. Başka kelimeler dene.')
+            # A refresh never moves the selection to another record: the same id and revision stay
+            # selected, anything else waits for the person to choose again.
+            kept = [index for index, result in enumerate(new) if before and result['id'] == before['id']
+                    and result.get('revizyon') == before.get('revizyon') and result['surum'] == before['surum']]
+            if kept:
+                listing.selection_set(kept[0])
+                listing.activate(kept[0])
+                say('↑↓ seç · Enter ya da Kopyala')
+            else:
+                say('Liste güncellendi; bir sonuç seç.', P['accent'])
         show()
 
     # The index catches up in the background; typing and searching never wait for it.
@@ -686,7 +755,8 @@ def window(vault, state, ui, graphical=False):
     def background():
         refreshing['answer'] = refresh(vault, state)
 
-    worker = threading.Thread(target=background, name='hatirla-dizin', daemon=True)
+    # Not a daemon: closing the window lets a running sync finish and commit instead of cutting it.
+    worker = threading.Thread(target=background, name='hatirla-dizin')
 
     def refreshed():
         if worker.is_alive():
@@ -696,6 +766,9 @@ def window(vault, state, ui, graphical=False):
         answer = refreshing['answer'] or {'status': 'guncellenemedi'}
         if answer['status'] == 'guncel':
             freshness.configure(text='')
+        elif answer['status'] == 'kismen':
+            freshness.configure(text='Dizin kısmen güncellendi; bazı notlar atlandı (beyin.py sync ayrıntıyı gösterir).',
+                                fg=P['accent'])
         else:
             freshness.configure(text='Dizin güncellenemedi; eldeki dizinle aranıyor.', fg=P['accent'])
         if found['query']:
@@ -722,6 +795,9 @@ def window(vault, state, ui, graphical=False):
 
     def on_enter(_event=None):
         if found['results'] and clean_query(entry.get()) == found['query']:
+            if not selected():
+                say('Önce bir sonuç seç.', P['accent'])
+                return 'break'
             return do_copy()
         run_search()
         return 'break'
@@ -746,6 +822,9 @@ def window(vault, state, ui, graphical=False):
             return 'break'
 
     entry.bind('<KeyPress>', on_key)
+    # The query never leaves through the platform Copy or Cut either; paste stays.
+    entry.bind('<<Copy>>', lambda _e: 'break')
+    entry.bind('<<Cut>>', lambda _e: 'break')
     root.bind('<Return>', on_enter)
     root.bind('<KP_Enter>', on_enter)
     # Arrows on the search field only: a focused list moves itself (Tk's Listbox bindings, which
@@ -773,6 +852,7 @@ def window(vault, state, ui, graphical=False):
     worker.start()
     root.after(150, refreshed)
     root.mainloop()
-    # A sync must not be cut in the middle because the window closed; it is usually done already.
-    worker.join(60)
+    # A sync must not be cut in the middle because the window closed: the process, with no window
+    # left, waits for it to commit. It is usually done long before the window closes.
+    worker.join()
     return {'status': 'kapandi'}

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -226,6 +227,13 @@ class RefreshTest(IndexedVault):
         self.assertEqual(hatirla.refresh(self.vault, self.state)['status'], 'guncellenemedi')
         self.assertIn('festival-karar', [r['id'] for r in self.found()])
 
+    def test_a_degraded_sync_is_a_partial_refresh(self):
+        note(self.vault / 'notes/catisma.md', {'id': 'catisma', 'kind': 'note', 'visibility': 'internal'},
+             'Mor kanarya kararı\n<<<<<<< HEAD\nbir\n=======\niki\n>>>>>>> dal\n')
+        answer = hatirla.refresh(self.vault, self.state)
+        self.assertEqual(answer['status'], 'kismen', answer)
+        self.assertIn('festival-karar', [r['id'] for r in self.found()])  # the usable index still answers
+
     def test_a_refresh_between_preview_and_copy(self):
         result = next(r for r in self.found() if r['id'] == 'festival-karar')
         copied = []
@@ -262,7 +270,8 @@ class CopyTest(IndexedVault):
 
     def lines(self):
         path = hatirla.log_path(self.state)
-        return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+        return ([json.loads(line) for line in path.read_text(encoding='utf-8').split('\n') if line]
+                if path.exists() else [])
 
     def test_copy_puts_the_shown_passage_on_the_clipboard_and_logs_only_the_release(self):
         done = hatirla.copy(self.vault, self.state, self.result, clipboard=self.clipboard)
@@ -277,6 +286,37 @@ class CopyTest(IndexedVault):
         for word in ('Soyadı', 'masasında', 'Gerekçe', 'kartta', 'Kararlar'):  # no passage, query or path
             self.assertNotIn(word, raw)
         self.assertFalse(hatirla.log_path(self.state).is_relative_to(self.vault))
+
+    def test_a_sync_that_lands_while_the_reservation_waits_stops_the_release(self):
+        real = hatirla.reserve
+        path = self.vault / self.result['kaynak']
+
+        def reserve_then_sync(state, result, now=None):
+            operation = real(state, result, now)
+            # Another window held the log lock; meanwhile a sync indexed a new version of the note.
+            path.write_text(path.read_text(encoding='utf-8').replace('kayıt masasında', 'kartın arkasında'),
+                            encoding='utf-8', newline='\n')
+            self.assertEqual(hatirla.refresh(self.vault, self.state), {'status': 'guncel'})
+            return operation
+        with patch.object(hatirla, 'reserve', reserve_then_sync):
+            with self.assertRaises(hatirla.Changed):
+                hatirla.copy(self.vault, self.state, self.result, clipboard=self.clipboard)
+        self.assertEqual(self.copied, [])
+        self.assertEqual([e['eylem'] for e in self.lines()], ['kopyalanamadi'])
+
+    def test_an_id_with_a_unicode_line_separator_keeps_one_line(self):
+        odd = dict(self.result, id='kart\u2028iki')
+        hatirla.settle(self.state, hatirla.reserve(self.state, odd), hatirla.COPIED)
+        self.assertEqual([(e['kayit'], e['eylem']) for e in self.lines()], [('kart\u2028iki', 'panoya_kopyalandi')])
+
+    def test_the_first_copy_makes_its_folder_entry_durable(self):
+        flushed = []
+        real = hatirla._fsync_directory
+        with patch.object(hatirla, '_fsync_directory', side_effect=lambda folder: flushed.append(folder) or real(folder)):
+            hatirla.reserve(self.state, self.result)
+        self.assertEqual(flushed[0], self.state)  # the new hatirla/ entry inside the state folder
+        self.assertIn(hatirla.log_path(self.state).parent, flushed)
+
 
     def test_a_note_changed_after_it_was_found_is_not_copied(self):
         path = self.vault / self.result['kaynak']
@@ -511,6 +551,269 @@ class WindowsNativeClipboardTest(unittest.TestCase):
             self.assertIn(name, names)
 
 
+class DurableReplaceTest(unittest.TestCase):
+    def test_windows_replaces_with_write_through(self):
+        calls = []
+        kernel32 = types.SimpleNamespace(MoveFileExW=lambda *args: calls.append(args) or 1)
+        hatirla._durable_replace('a.tmp', 'b.jsonl', kernel32=kernel32)
+        self.assertEqual(calls, [('a.tmp', 'b.jsonl', 0x1 | 0x8)])  # REPLACE_EXISTING | WRITE_THROUGH
+
+    @unittest.skipUnless(os.name == 'nt', 'the real MoveFileExW call')
+    def test_the_real_windows_replacement(self):
+        with tempfile.TemporaryDirectory(prefix='v3-hatirla-yaz-') as tmp:
+            source, target = Path(tmp) / 'yeni.tmp', Path(tmp) / 'kopyalar.jsonl'
+            target.write_text('eski\n', encoding='utf-8')
+            source.write_text('yeni\n', encoding='utf-8')
+            hatirla._durable_replace(source, target)
+            self.assertEqual((target.read_text(encoding='utf-8'), source.exists()), ('yeni\n', False))
+
+
+class Scripted:
+    """An in-process tkinter that records widgets; a test drives the window's own callbacks."""
+
+    def __init__(self, script):
+        self.script, self.made, self.timers, self.alive = script, [], [], True
+        module = types.ModuleType('tkinter')
+        owner = self
+
+        class TclError(Exception):
+            pass
+
+        class Widget:
+            def __init__(self, master=None, **options):
+                self.options, self.handlers = dict(options), {}
+                owner.made.append(self)
+
+            def configure(self, **options):
+                self.options.update(options)
+
+            def bind(self, sequence, handler, add=None):
+                self.handlers[sequence] = handler
+
+            def __getattr__(self, name):
+                if name.startswith('__'):
+                    raise AttributeError(name)
+                return lambda *args, **options: None
+
+        class Entry(Widget):
+            text = ''
+
+            def get(self):
+                return self.text
+
+        class Listbox(Widget):
+            def __init__(self, master=None, **options):
+                super().__init__(master, **options)
+                self.items, self.chosen = [], ()
+
+            def insert(self, _index, text):
+                self.items.append(text)
+
+            def delete(self, *_args):
+                self.items = []
+                self.chosen = ()
+
+            def curselection(self):
+                return self.chosen
+
+            def selection_set(self, index):
+                self.chosen = (index,)
+
+            def selection_clear(self, *_args):
+                self.chosen = ()
+
+        class Tk(Widget):
+            def winfo_screenwidth(self):
+                return 1440
+
+            def winfo_screenheight(self):
+                return 900
+
+            def after(self, _delay, handler, *args):
+                owner.timers.append((handler, args))
+
+            def destroy(self):
+                owner.alive = False
+
+            def mainloop(self):
+                owner.root = self
+                owner.script(owner)
+
+        module.TclError, module.Tk, module.Frame, module.Label = TclError, Tk, Widget, type('Label', (Widget,), {})
+        module.Entry, module.Listbox = Entry, Listbox
+        self.module, self.Entry, self.Listbox, self.Label = module, Entry, Listbox, module.Label
+
+    def widget(self, kind):
+        return next(w for w in self.made if isinstance(w, kind))
+
+    def label(self, first_text):
+        return next(w for w in self.made if isinstance(w, self.Label) and w.options.get('initial', w.options.get('text')) == first_text)
+
+    def type(self, text):
+        self.widget(self.Entry).text = text
+
+    def key(self, sequence):
+        return self.root.handlers[sequence](None)
+
+    def idle(self, until, limit=5.0):
+        deadline = time.monotonic() + limit
+        while self.timers and not until() and time.monotonic() < deadline:
+            handler, args = self.timers.pop(0)
+            handler(*args)
+            time.sleep(0.005)
+        return until()
+
+
+class WindowCallbackTest(unittest.TestCase):
+    """The window's own callbacks with a recording tkinter; search and refresh are stand-ins."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-cb-')
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = self.state = Path(self.tmp.name)
+        self.release = threading.Event()
+        self.refresh_answer = {'status': 'guncel'}
+        self.answers = {}
+        self.copied = []
+
+    @staticmethod
+    def result(record, revision=1, passage=None):
+        return {'id': record, 'kaynak': record + '.md', 'surum': 'h' * 64, 'revizyon': revision, 'ozel': False,
+                'baslik': record, 'kaynak_satiri': record, 'ozet': record, 'alinti': passage or 'metin ' + record}
+
+    def search(self, _vault, _state, query, **_options):
+        answer = self.answers[query]
+        return answer() if callable(answer) else answer
+
+    def refresh(self, _vault, _state):
+        self.release.wait(10)
+        return self.refresh_answer
+
+    def run_window(self, script):
+        scripted = Scripted(script)
+        statuses = {}
+        real_label = scripted.Label
+
+        class Label(real_label):  # remember each label's first text so tests can find it later
+            def __init__(self, master=None, **options):
+                super().__init__(master, **options)
+                self.options['initial'] = options.get('text')
+        scripted.module.Label = scripted.Label = Label
+        with patch.dict(sys.modules, {'tkinter': scripted.module}), patch.object(hatirla, 'search', self.search), \
+                patch.object(hatirla, 'refresh', self.refresh), patch.object(yakala, '_style_mac'), \
+                patch.object(yakala, '_win_dpi'), \
+                patch.object(hatirla, 'copy', side_effect=lambda v, s, r, **k: self.copied.append(r['id']) or {'status': 'kopyalandi'}):
+            self.assertEqual(hatirla.window(self.vault, self.state, yakala)['status'], 'kapandi')
+        return scripted
+
+    def status(self, w):
+        return w.label('Yaz, Enter ile ara.').options['text']
+
+    def test_a_refresh_never_moves_the_selection_to_another_record(self):
+        a, b = self.result('a'), self.result('b')
+        self.answers['karar'] = {'status': 'tamam', 'sonuclar': [a, b]}
+
+        def script(w):
+            w.type('karar')
+            w.key('<Return>')
+            self.assertTrue(w.idle(lambda: w.widget(w.Listbox).chosen == (0,)))
+            self.answers['karar'] = {'status': 'tamam', 'sonuclar': [b]}  # the sync removed a
+            self.release.set()
+            self.assertTrue(w.idle(lambda: self.status(w) == 'Liste güncellendi; bir sonuç seç.'))
+            self.assertEqual(w.widget(w.Listbox).chosen, ())
+            w.key('<Return>')  # meant for a: copies nothing
+            self.assertEqual(self.status(w), 'Önce bir sonuç seç.')
+            w.root.destroy()
+        w = self.run_window(script)
+        self.assertEqual(self.copied, [])
+        previews = [x for x in w.made if isinstance(x, w.Label) and x.options.get('wraplength') and x.options.get('padx') == 12]
+        self.assertEqual(previews[0].options['text'], '')
+
+    def test_the_same_record_and_revision_stay_selected(self):
+        a, b = self.result('a'), self.result('b')
+        self.answers['karar'] = {'status': 'tamam', 'sonuclar': [a, b]}
+
+        def script(w):
+            w.type('karar')
+            w.key('<Return>')
+            self.assertTrue(w.idle(lambda: w.widget(w.Listbox).chosen == (0,)))
+            self.answers['karar'] = {'status': 'tamam', 'sonuclar': [self.result('c'), a, b]}
+            self.release.set()
+            self.assertTrue(w.idle(lambda: len(w.widget(w.Listbox).items) == 3))
+            self.assertEqual(w.widget(w.Listbox).chosen, (1,))
+            w.key('<Return>')
+            w.root.destroy()
+        self.run_window(script)
+        self.assertEqual(self.copied, ['a'])
+
+    def test_an_empty_first_index_does_not_say_preparing_forever(self):
+        self.answers['karar'] = {'status': 'dizin_yok', 'sonuclar': []}
+
+        def script(w):
+            w.type('karar')
+            w.key('<Return>')
+            self.assertTrue(w.idle(lambda: self.status(w).startswith('Dizin hazırlanıyor')))
+            self.answers['karar'] = {'status': 'tamam', 'sonuclar': []}
+            self.release.set()
+            self.assertTrue(w.idle(lambda: self.status(w) == 'Eşleşen not yok. Başka kelimeler dene.'))
+            w.root.destroy()
+        self.run_window(script)
+
+    def test_only_the_latest_query_is_applied_and_enter_returns_at_once(self):
+        self.release.set()
+
+        def slow():
+            time.sleep(0.4)
+            return {'status': 'tamam', 'sonuclar': [self.result('eski')]}
+        self.answers['eski'] = slow
+        self.answers['yeni'] = {'status': 'tamam', 'sonuclar': [self.result('yeni')]}
+
+        def script(w):
+            w.type('eski')
+            started = time.monotonic()
+            w.key('<Return>')
+            self.assertLess(time.monotonic() - started, 0.2)  # the Tk thread did not wait for retrieval
+            w.type('yeni')
+            w.key('<Return>')
+            time.sleep(0.6)
+            w.idle(lambda: False, limit=1.0)
+            self.assertEqual(w.widget(w.Listbox).items, [hatirla.row_text(self.result('yeni'))])
+            w.root.destroy()
+        self.run_window(script)
+
+    def test_a_partial_refresh_leaves_a_warning(self):
+        self.refresh_answer = {'status': 'kismen', 'neden': '1 uyari'}
+        self.release.set()
+
+        def script(w):
+            freshness = w.label('Dizin güncelleniyor…')
+            self.assertTrue(w.idle(lambda: freshness.options['text'] != 'Dizin güncelleniyor…'))
+            self.assertIn('kısmen', freshness.options['text'])
+            w.root.destroy()
+        self.run_window(script)
+
+    def test_the_query_cannot_leave_through_copy_or_cut(self):
+        self.release.set()
+
+        def script(w):
+            entry = w.widget(w.Entry)
+            self.assertEqual((entry.handlers['<<Copy>>'](None), entry.handlers['<<Cut>>'](None)), ('break', 'break'))
+            self.assertNotIn('<<Paste>>', entry.handlers)
+            w.root.destroy()
+        self.run_window(script)
+
+    def test_closing_waits_for_a_running_sync_to_finish(self):
+        finished = threading.Event()
+
+        def slow_refresh(_vault, _state):
+            time.sleep(0.5)
+            finished.set()
+            return {'status': 'guncel'}
+        self.refresh = slow_refresh
+        self.run_window(lambda w: w.root.destroy())  # closed at once
+        self.assertTrue(finished.is_set())
+
+
 class LaunchTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-launch-')
@@ -619,8 +922,11 @@ class NativeWindowTest(IndexedVault):
                 entry.event_generate('<Return>')
                 root.after(400, navigate)
 
-            def navigate():
+            def navigate(waited=0):
                 listing = find(root, tk.Listbox)
+                if listing.size() < 3 and waited < 50:  # the search answers from its own thread
+                    root.after(100, navigate, waited + 1)
+                    return
                 seen['rows'] = listing.size()
                 listing.focus_force()
                 root.update()
@@ -812,7 +1118,8 @@ class InstalledEntryTest(unittest.TestCase):
         if REAL_CLIPBOARD and os.name == 'nt':
             self.addCleanup(pano.set_clipboard, {})
         self.entry('yakala', '--json', 'hatirla', PYTHONPATH=str(self.stub),
-                   HATIRLA_TEST_SCRIPT=json.dumps(script or [['type', query], ['key', '<Return>'], ['key', '<Return>']]),
+                   HATIRLA_TEST_SCRIPT=json.dumps(script or [['type', query], ['key', '<Return>'], ['idle', None],
+                                                             ['key', '<Return>']]),
                    HATIRLA_TEST_REPORT=str(report), HATIRLA_TEST_CLIPBOARD=str(clipboard),
                    **({'HATIRLA_TEST_REAL_CLIPBOARD': '1'} if REAL_CLIPBOARD else {}))
         seen = json.loads(report.read_text(encoding='utf-8'))
