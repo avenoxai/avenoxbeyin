@@ -477,7 +477,8 @@ Aynı kısayolun ikinci fiili. Yakala penceresinde **Ctrl+F**'ye bas ya da termi
 ↑↓ ile birini seç, altta eşleşen bölüm ve `Kaynak: başlık · klasör/not.md` satırı görünür.
 **Kopyala** (ya da ikinci Enter) tam olarak gösterilen bölümü panoya alır, pencere kapanır,
 istediğin uygulamaya yapıştırırsın. Eklenti gerekmez. Önizlemedeki metin seçilip ayrıca
-kopyalanamaz; dışarı çıkmanın tek yolu Kopyala'dır.
+kopyalanamaz, arama kutusundaki kelimeler de kopyalanıp kesilemez (yapıştırma çalışır); dışarı
+çıkmanın tek yolu Kopyala'dır.
 
 Ne yapar, ne yapmaz:
 
@@ -499,11 +500,19 @@ Ne yapar, ne yapmaz:
   hiç ajan kullanmasan da az önce Yakala ile aldığın kart bulunur. Güncelleme sürerken altta küçük
   bir "Dizin güncelleniyor…" yazısı görünür. Güncelleme yapılamazsa (durum klasörü yazılamıyor,
   başka bir senkron sürüyor, bir hata) pencere "Dizin güncellenemedi; eldeki dizinle aranıyor."
-  der ve mevcut dizinle arar; yazmayı ya da aramayı engellemez.
+  der ve mevcut dizinle arar; yazmayı ya da aramayı engellemez. Senkron bazı notları atladıysa
+  (okunamayan ya da çözülmemiş birleştirme işaretleri olan bir not) "Dizin kısmen güncellendi"
+  uyarısı kalır; ayrıntıyı `beyin.py sync` gösterir. Arama da pencereyi dondurmaz, yalnız son
+  sorduğunun cevabı gösterilir.
+- Güncelleme biter ve liste değişirse seçtiğin not aynı içerikle hâlâ listedeyse seçili kalır;
+  değilse seçim kalkar ve yeniden seçmen istenir, böylece başka bir not senin yerine kopyalanmaz.
+- Pencereyi senkron bitmeden kapatırsan senkron arka planda bitirilir; işlem pencere kapandıktan
+  sonra biraz daha sürebilir.
 - Kopyala bir dışarı verme işlemidir. Önce kaydın şimdi de aynı içerikle verilebilir olduğu
   denetlenir; not bulunduktan sonra değiştiyse ya da artık verilemiyorsa kopyalanmaz, yeniden ara.
-  Sonra bu makinede bir kayıt satırı açılır ve diske yazıldığı doğrulanır
-  (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır yazılamazsa hiçbir şey kopyalanmaz. Kopya
+  Sonra bu makinede bir kayıt satırı açılır ve diske yazdırılır
+  (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır yazılamazsa hiçbir şey kopyalanmaz. Satır
+  açıldıktan hemen sonra, metin çıkmadan önce kayıt bir kez daha denetlenir. Kopya
   başarılı olunca satır "panoya kopyalandı" olarak işaretlenir. Satırda yalnız notun iç kimliği,
   içeriğin özeti (SHA-256) ve saat vardır. Kopyalanan metin, arama kelimeleri ve notun yolu
   yazılmaz (Yakala kartının dosya adı yakalanan metinden gelir).
@@ -521,8 +530,10 @@ biri gerekli) pano geçmişinden hariç tutma yoktur; pano geçmişi tutan bir a
 orada da kalır.
 
 Pencere tkinter ister. tkinter olmayan ya da Tk'si başlamayan Python'da (bazı Homebrew kurulumları, tk paketi olmayan Linux,
-Tk'siz Windows) Hatırla yarım bir pencere açmaz, "burada kullanılamıyor" der (pencereden açıldıysa
-sistem iletişim kutusuyla); terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
+Tk'siz Windows) Hatırla yarım bir pencere açmaz, "burada kullanılamıyor" der. Pencereden açıldıysa
+bunu sistem iletişim kutusuyla söyler; Linux'ta bunun için kdialog ya da zenity gerekir, ikisi de
+yoksa hiçbir şey görünmez ve nedeni görmek için terminalde `beyin.py yakala hatirla` çalıştırmak
+gerekir. Terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
 yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
 kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır.
 
