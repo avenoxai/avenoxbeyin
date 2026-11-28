@@ -28,8 +28,10 @@ def _create_openbot_db(db_path: Path, agents: list[dict]) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(db_path)) as conn:
         conn.execute(
-            'CREATE TABLE projection_agents (agent_id TEXT PRIMARY KEY, thread_id TEXT, model TEXT, '
-            'updated_at TEXT, deleted INTEGER, data_json TEXT, last_seq INTEGER)'
+            # Mirrors the projection_agents schema shipped by OpenBot 0.81.x.
+            'CREATE TABLE projection_agents (agent_id TEXT PRIMARY KEY, thread_id TEXT, model TEXT NOT NULL, '
+            'updated_at TEXT, sort_order INTEGER NOT NULL, '
+            'agent_json TEXT NOT NULL CHECK(json_valid(agent_json)), last_event_sequence INTEGER NOT NULL)'
         )
         for row in agents:
             conn.execute(

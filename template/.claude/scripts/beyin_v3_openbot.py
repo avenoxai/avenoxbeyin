@@ -82,7 +82,7 @@ def default_openbot_db(home: Path | None = None) -> Path:
     if home is not None:
         base = Path(home).expanduser().resolve()
         if sys.platform == "win32":
-            return base / "appdata/OpenBot/openbot.db"
+            return base / "AppData/Roaming/OpenBot/openbot.db"
         if sys.platform == "darwin":
             return base / "Library/Application Support/OpenBot/openbot.db"
         return base / ".config/OpenBot/openbot.db"
@@ -173,7 +173,7 @@ def inspect_workspace(workspace: Path, vault: Path | None = None, openbot_db: Pa
                 result["db_status"] = "unavailable"
                 return result
             result["db_status"] = "ok"
-            rows = conn.execute("SELECT agent_id, data_json FROM projection_agents").fetchall()
+            rows = conn.execute("SELECT agent_id, agent_json FROM projection_agents").fetchall()
         finally:
             conn.close()
     except (OSError, sqlite3.Error, ValueError):
