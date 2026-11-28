@@ -5,28 +5,33 @@ Yakala brings a selection into the vault; Hatırla gives one remembered passage 
 app in front of the person, with no agent and no plugin in between.
 
 - Opening the window shows an empty field: no recent titles, no counts (it may be on a shared screen).
-- Search is the existing read-only retrieval (`beyin.py context --no-sync`): the same visibility,
-  trust and freshness gates, no second index, no sync, no counters, no worker. Private records
-  stay out, exactly as they do for agents.
-- Kopyala is a release. It checks that the note has not changed since it was found, puts the
-  passage on the clipboard and writes one line to a machine-local log: record id, source, content
-  hash, time and "copied to clipboard". Never the passage, never the query. Beyin cannot know
-  where the text is pasted and does not claim to.
+- Search is the existing read-only retrieval with its trust, sensitive-folder, rejection and
+  freshness gates: no second index, no sync, no counters, no worker. The person at the window
+  owns the vault, so the audience is the owner's: notes marked private, which include what
+  Yakala captured from the clipboard, are found and carry an "özel" tag. This reach exists only
+  here; the agent-facing `context --audience` still accepts public and internal alone.
+- Kopyala is a release. It re-checks the record through the engine's current eligibility,
+  reserves a line in a machine-local log, puts exactly the shown passage on the clipboard and
+  marks the line copied: record id, source, content hash, time, "copied to clipboard". Never the
+  passage, never the query. Beyin cannot know where the text is pasted and does not claim to.
 
 Everything above the window section is plain functions, tested without a GUI.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import struct
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True  # importing the engine must not write __pycache__ into the vault
 
+OWNER = 'private'  # the engine's widest audience; passed only from this module, never from a CLI flag
 RESULT_LIMIT = 6
 EXCERPT_CHARS = 700  # a passage to paste, not the note
 QUERY_CHARS = 200
@@ -35,7 +40,8 @@ LOG_FOLDER = 'hatirla'
 LOG_NAME = 'kopyalar.jsonl'
 LOG_KEEP = 200  # lines
 LOG_DAYS = 90
-COPIED = 'panoya_kopyalandi'
+LOCK_SECONDS = 5
+RESERVED, COPIED, FAILED = 'kopyalaniyor', 'panoya_kopyalandi', 'kopyalanamadi'
 CLIP_TIMEOUT = 5
 NO_TK = ('Hatirla penceresi icin bu Python\'da tkinter gerekli; burada pencere acilamiyor. '
          'Terminalden aramak icin: beyin.py context --no-sync "iki kelime"')
@@ -43,7 +49,7 @@ NO_CLIPBOARD_TOOL = 'Panoya kopyalamak icin wl-copy, xclip ya da xsel gerekli.'
 
 
 class Changed(ValueError):
-    """The note changed (or left) after it was found: the shown passage is no longer its text."""
+    """The record changed, left or became ineligible after it was found: the shown passage is stale."""
 
 
 # ---------------------------------------------------------------- search
@@ -68,18 +74,51 @@ def source_line(record):
     return title + ' · ' + source if source and title != source else source or title
 
 
-def excerpt(engine, record, query):
-    """The matched passage of one record, centred on the query words, at most EXCERPT_CHARS."""
-    text, _cut = engine._list_snippet(str(record.get('text') or ''), query=query, max_chars=EXCERPT_CHARS)
-    return text.strip()
+def _around(text, start, end):
+    """Up to EXCERPT_CHARS of `text` around [start, end), cut at whitespace, '...' where it is cut."""
+    if end - start >= EXCERPT_CHARS:
+        left, right = start, start + EXCERPT_CHARS
+    else:
+        spare = EXCERPT_CHARS - (end - start)
+        left = max(0, start - spare // 2)
+        right = min(len(text), left + EXCERPT_CHARS)
+        left = max(0, right - EXCERPT_CHARS)
+    if left > 0 and not text[left - 1].isspace():
+        space = re.search(r'\s', text[left:start])
+        left = left + space.end() if space else left
+    if right < len(text) and not text[right].isspace():
+        space = max(text.rfind(' ', end, right), text.rfind('\n', end, right))
+        right = space if space >= end else right
+    body = text[left:right].strip()
+    return ('...' if text[:left].strip() else '') + body + ('...' if text[right:].strip() else '')
+
+
+def excerpt(engine, record, query, shown=''):
+    """The passage around the snippet the engine already matched for this row.
+
+    The row snippet is centred on the engine's own terms (typo fixes and roots included), so the
+    passage widens that snippet instead of matching the raw query again. Without a usable
+    snippet the passage is centred on the query, as `context --list` centres its rows.
+    """
+    text = str(record.get('text') or '')
+    words = str(shown or '').strip()
+    words = words[3:] if words.startswith('...') else words
+    words = words[:-3] if words.endswith('...') else words
+    words = words.split()
+    if words:
+        found = re.search(r'\s+'.join(re.escape(word) for word in words), text)
+        if found:
+            return _around(text, found.start(), found.end())
+    passage, _cut = engine._list_snippet(text, query=query, max_chars=EXCERPT_CHARS)
+    return passage.strip()
 
 
 def search(vault, state, query, limit=RESULT_LIMIT, engine=None):
     """Read-only search over the whole vault for its owner.
 
     Returns {'status': 'bos' | 'dizin_yok' | 'tamam', 'sonuclar': [...]}. Each result carries
-    what the window shows (title, source line, short snippet, passage) and what Kopyala needs
-    to check freshness (id, source, content hash). Nothing is written anywhere.
+    what the window shows (title, source line, row snippet, passage, private tag) and what
+    Kopyala re-checks (id, source, content hash, revision). Nothing is written anywhere.
     """
     query = clean_query(query)
     if not query:
@@ -92,146 +131,247 @@ def search(vault, state, query, limit=RESULT_LIMIT, engine=None):
         return {'status': 'dizin_yok', 'sonuclar': []}
     stripped = engine.strip_query_fillers(query) if hasattr(engine, 'strip_query_fillers') else query
     query = stripped.strip() or query
-    packed = store.retrieve(query, audience='internal', explicit=True, list_mode=True,
+    packed = store.retrieve(query, audience=OWNER, explicit=True, list_mode=True,
                             limit=limit, budget_chars=SEARCH_BUDGET)
     results = []
     for item, record in zip(packed['records'], getattr(packed, 'sources', ())):
         if item['id'] != record['id']:
             continue
         results.append({'id': record['id'], 'kaynak': record['source'], 'surum': record.get('source_sha256'),
+                        'revizyon': record.get('revision'), 'ozel': engine.effective_visibility(record) == 'private',
                         'baslik': item.get('title') or Path(record['source']).stem,
-                        'kaynak_satiri': source_line(record),
+                        'kaynak_satiri': source_line(dict(record, title=record.get('title') or item.get('title'))),
                         'ozet': re.sub(r'\s+', ' ', item.get('text') or '').strip(),
-                        'alinti': excerpt(engine, record, query)})
+                        'alinti': excerpt(engine, record, query, item.get('text'))})
     return {'status': 'tamam', 'sonuclar': results}
+
+
+def row_text(result):
+    """One list row: the private tag first, so it is seen before anything is copied."""
+    return ('  özel · ' if result.get('ozel') else '  ') + result['baslik'][:60] + '   ·   ' + result['ozet'][:80]
 
 
 # ---------------------------------------------------------------- release
 
-def _note_path(vault, source):
-    vault = Path(vault).resolve()
-    if not isinstance(source, str) or not source or Path(source).is_absolute() or '..' in Path(source).parts:
-        raise Changed('Kaynak gecersiz.')
-    path = (vault / source).resolve()
-    if vault not in path.parents:
-        raise Changed('Kaynak vault disinda.')
-    return path
+def still_current(vault, state, result, engine=None):
+    """True when the engine, now, would still deliver this record with the bytes that were shown.
 
-
-def still_current(vault, result):
-    """True when the note's bytes still hash to what the index held when it was found."""
+    Same id, source, content hash and revision, through the current eligibility gates (trust,
+    sensitive folders, rejection, source freshness, homepage policy) and not superseded.
+    """
+    engine = engine or _engine()
     try:
-        data = _note_path(vault, result.get('kaynak')).read_bytes()
-    except (OSError, Changed):
+        store = engine.MemoryStore(Path(state), Path(vault), read_only=True)
+        records = store._records()
+        same = [record for record in records if record.get('id') == result.get('id')]
+        eligible, _stale = store._eligible(OWNER, records=same)
+        if result.get('id') in store._superseded_ids(records):
+            return False
+    except (ValueError, OSError):
         return False
-    return bool(result.get('surum')) and hashlib.sha256(data).hexdigest() == result['surum']
+    return bool(result.get('surum')) and any(
+        record.get('source') == result.get('kaynak') and record.get('source_sha256') == result['surum']
+        and record.get('revision') == result.get('revizyon') for record in eligible)
 
 
 def log_path(state):
     return Path(state) / LOG_FOLDER / LOG_NAME
 
 
-def _entries(path, now):
-    """Kept lines of the log: parseable, younger than LOG_DAYS, newest LOG_KEEP - 1."""
+@contextmanager
+def _locked(path):
+    """Exclusive lock beside the log for read, prune and replace; gives up after LOCK_SECONDS."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path.with_name(path.name + '.lock'), 'a+b')
     try:
-        lines = path.read_text(encoding='utf-8').splitlines()
-    except (OSError, UnicodeDecodeError):
-        return []
-    kept, oldest = [], now - timedelta(days=LOG_DAYS)
+        deadline = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError('Hatirla kaydi baska bir pencerede kilitli.')
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def _kept(lines, now):
+    """Lines that stay: an entry older than LOG_DAYS goes, then the newest LOG_KEEP - 1 remain.
+
+    A line that cannot be read is not dropped for being unreadable; only the count limit removes it.
+    """
+    oldest, kept = now - timedelta(days=LOG_DAYS), []
     for line in lines:
         try:
-            entry = json.loads(line)
-            when = datetime.fromisoformat(entry['zaman'])
+            when = datetime.fromisoformat(json.loads(line)['zaman'])
+            if when.tzinfo is not None and when < oldest:
+                continue
         except (ValueError, KeyError, TypeError):
-            continue
-        if when.tzinfo is not None and when >= oldest:
-            kept.append(line)
+            pass
+        kept.append(line)
     return kept[-(LOG_KEEP - 1):]
 
 
-def record_release(state, result, now=None):
-    """Append one release line, trimming the log. Never the passage, never the query."""
-    now = now or datetime.now(timezone.utc)
-    entry = {'zaman': now.isoformat(timespec='seconds'), 'eylem': COPIED, 'kayit': result['id'],
-             'kaynak': result['kaynak'], 'surum': result['surum']}
+def _change_log(state, change):
+    """Read, change and atomically replace the log under its lock. Only a missing log is empty."""
     path = log_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lines = _entries(path, now) + [json.dumps(entry, ensure_ascii=False)]
-    temporary = path.with_name('.' + path.name + '.' + str(os.getpid()) + '.tmp')
-    try:
-        temporary.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-    return entry
+    with _locked(path):
+        try:
+            lines = [line for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+        except FileNotFoundError:
+            lines = []
+        except UnicodeDecodeError as exc:
+            raise OSError('Hatirla kaydi okunamadi: ' + str(exc)) from None
+        lines = change(lines)
+        temporary = path.with_name('.' + path.name + '.' + str(os.getpid()) + '.tmp')
+        try:
+            temporary.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+            os.replace(temporary, path)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
 
-def copy(vault, state, result, clipboard=None, now=None):
-    """Kopyala: freshness check, clipboard, log line. Raises Changed when the note moved on."""
-    if not still_current(vault, result):
+def reserve(state, result, now=None):
+    """Write the pending release line before anything leaves. Returns its operation id."""
+    now = now or datetime.now(timezone.utc)
+    entry = {'zaman': now.isoformat(timespec='seconds'), 'eylem': RESERVED, 'kayit': result['id'],
+             'kaynak': result['kaynak'], 'surum': result['surum'], 'islem': secrets.token_hex(8)}
+    _change_log(state, lambda lines: _kept(lines, now) + [json.dumps(entry, ensure_ascii=False)])
+    return entry['islem']
+
+
+def settle(state, operation, action):
+    """Mark the reserved line as copied (or failed). Raises OSError when the line cannot be written."""
+    def change(lines):
+        changed = []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                entry = None
+            if isinstance(entry, dict) and entry.get('islem') == operation:
+                line = json.dumps(dict(entry, eylem=action), ensure_ascii=False)
+            changed.append(line)
+        return changed
+    _change_log(state, change)
+
+
+def copy(vault, state, result, clipboard=None, now=None, engine=None):
+    """Kopyala: eligibility re-check, reserved log line, clipboard, then the line marked copied.
+
+    Raises Changed when the record moved on, OSError when the log cannot take the reservation
+    (nothing is copied then) or when the clipboard refuses the text.
+    """
+    if not still_current(vault, state, result, engine):
         raise Changed('Not bulunduktan sonra degisti; yeniden ara.')
-    method = (clipboard or set_clipboard)(result['alinti'])
+    operation = reserve(state, result, now)
+    try:
+        method = (clipboard or set_clipboard)(result['alinti'])
+    except BaseException:
+        try:
+            settle(state, operation, FAILED)
+        except OSError:
+            pass
+        raise
     done = {'status': 'kopyalandi', 'kaynak': result['kaynak'], 'yontem': method}
     try:
-        record_release(state, result, now)
+        settle(state, operation, COPIED)
     except OSError as exc:
-        done['kayit_hatasi'] = str(exc)  # the text is on the clipboard: say the log line is missing
+        done['kayit_hatasi'] = str(exc)  # the reserved line stays: the release is still on record
     return done
 
 
 # ---------------------------------------------------------------- clipboard
 
 def _windows_formats(text, register):
-    """(format, bytes) pairs: the text, then the documented opt-outs from history and cloud sync."""
-    pairs = [(13, (text.replace('\r\n', '\n').replace('\n', '\r\n') + '\0').encode('utf-16-le'))]  # CF_UNICODETEXT
+    """(format, bytes) pairs: the documented opt-outs from history and cloud sync first, then the text.
+
+    learn.microsoft.com/windows/win32/dataxchg/clipboard-formats, Cloud Clipboard and Clipboard
+    History Formats. A format the system will not register is an error: the text never goes out
+    without its markers.
+    """
     zero = struct.pack('<I', 0)
-    # learn.microsoft.com/windows/win32/dataxchg/clipboard-formats: Cloud Clipboard and Clipboard History Formats.
+    pairs = []
     for name, value in (('ExcludeClipboardContentFromMonitorProcessing', b'\0'),
                         ('CanIncludeInClipboardHistory', zero), ('CanUploadToCloudClipboard', zero)):
         number = register(name)
-        if number:
-            pairs.append((number, value))
+        if not number:
+            raise OSError('Pano bicimi kaydedilemedi: ' + name)
+        pairs.append((number, value))
+    pairs.append((13, (text.replace('\r\n', '\n').replace('\n', '\r\n') + '\0').encode('utf-16-le')))  # CF_UNICODETEXT
     return pairs
 
 
-def _windows_set_clipboard(text, tries=20):
+def _windows_set_clipboard(text, tries=40):
+    """Own the clipboard through a hidden window (EmptyClipboard without an owner makes
+    SetClipboardData fail), publish the markers, then the text; all or nothing."""
     import ctypes
     from ctypes import wintypes
-    import time
     user32, kernel32 = ctypes.WinDLL('user32', use_last_error=True), ctypes.WinDLL('kernel32', use_last_error=True)
+    user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD] + \
+        [ctypes.c_int] * 4 + [wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.DestroyWindow.argtypes, user32.DestroyWindow.restype = [wintypes.HWND], wintypes.BOOL
     user32.OpenClipboard.argtypes, user32.OpenClipboard.restype = [wintypes.HWND], wintypes.BOOL
-    user32.EmptyClipboard.restype = user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes, user32.EmptyClipboard.restype = [], wintypes.BOOL
+    user32.CloseClipboard.argtypes, user32.CloseClipboard.restype = [], wintypes.BOOL
     user32.SetClipboardData.argtypes, user32.SetClipboardData.restype = [wintypes.UINT, wintypes.HANDLE], wintypes.HANDLE
     user32.RegisterClipboardFormatW.argtypes, user32.RegisterClipboardFormatW.restype = [wintypes.LPCWSTR], wintypes.UINT
     kernel32.GlobalAlloc.argtypes, kernel32.GlobalAlloc.restype = [wintypes.UINT, ctypes.c_size_t], wintypes.HGLOBAL
-    kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = [wintypes.HGLOBAL], ctypes.c_void_p
-    kernel32.GlobalUnlock.argtypes = kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = [wintypes.HGLOBAL], wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes, kernel32.GlobalUnlock.restype = [wintypes.HGLOBAL], wintypes.BOOL
+    kernel32.GlobalFree.argtypes, kernel32.GlobalFree.restype = [wintypes.HGLOBAL], wintypes.HGLOBAL
     pairs = _windows_formats(text, user32.RegisterClipboardFormatW)
-    for _ in range(tries):  # another program may hold the clipboard for a moment
-        if user32.OpenClipboard(None):
-            break
-        time.sleep(0.05)
-    else:
-        raise OSError('Pano baska bir uygulamada acik; tekrar dene.')
+    owner = user32.CreateWindowExW(0, 'STATIC', None, 0, 0, 0, 0, 0, None, None, None, None)
+    if not owner:
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
-        if not user32.EmptyClipboard():
-            raise ctypes.WinError(ctypes.get_last_error())
-        for number, data in pairs:
-            handle = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE: the clipboard owns it after SetClipboardData
-            pointer = kernel32.GlobalLock(handle) if handle else None
-            if not pointer:
-                if handle:
-                    kernel32.GlobalFree(handle)
+        for _ in range(tries):  # another program may hold the clipboard for a moment
+            if user32.OpenClipboard(owner):
+                break
+            time.sleep(0.05)
+        else:
+            raise OSError('Pano baska bir uygulamada acik; tekrar dene.')
+        try:
+            if not user32.EmptyClipboard():
                 raise ctypes.WinError(ctypes.get_last_error())
-            ctypes.memmove(pointer, data, len(data))
-            kernel32.GlobalUnlock(handle)
-            if not user32.SetClipboardData(number, handle):
-                kernel32.GlobalFree(handle)
-                if number == 13:
+            for number, data in pairs:
+                handle = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE; the system owns it once set
+                pointer = kernel32.GlobalLock(handle) if handle else None
+                if not pointer:
+                    if handle:
+                        kernel32.GlobalFree(handle)
                     raise ctypes.WinError(ctypes.get_last_error())
+                ctypes.memmove(pointer, data, len(data))
+                kernel32.GlobalUnlock(handle)
+                if not user32.SetClipboardData(number, handle):
+                    error = ctypes.get_last_error()
+                    kernel32.GlobalFree(handle)
+                    user32.EmptyClipboard()  # never markers without the text, or the text without markers
+                    raise ctypes.WinError(error)
+        finally:
+            user32.CloseClipboard()
     finally:
-        user32.CloseClipboard()
+        user32.DestroyWindow(owner)  # the data stays on the clipboard; only the owner window goes
     return 'windows'
 
 
@@ -273,11 +413,16 @@ def set_clipboard(text):
 # ---------------------------------------------------------------- hand-off from the capture window
 
 def command(vault):
-    """The Hatırla command for this vault, from the vault's own module (an update reaches it)."""
-    script = Path(vault) / '.claude/scripts/beyin_v3_yakala.py'
-    if not script.is_file():
-        return None
-    return [sys.executable, str(script), 'hatirla', '--vault', str(vault)]
+    """The Hatırla command for this vault: the installed entry when there is one, so the window
+    resolves its state exactly as `beyin.py` does; the module itself in a standalone vault."""
+    vault = Path(vault)
+    entry = vault / 'beyin.py'
+    if entry.is_file():
+        return [sys.executable, str(entry), 'yakala', 'hatirla', '--grafik']
+    script = vault / '.claude/scripts/beyin_v3_yakala.py'
+    if script.is_file():
+        return [sys.executable, str(script), 'hatirla', '--grafik', '--vault', str(vault)]
+    return None
 
 
 def launch(vault, state, popen=None):
@@ -310,13 +455,33 @@ def launch(vault, state, popen=None):
     return True
 
 
+def tell(message):
+    """The 'not available here' line for a launch with no terminal: a native dialog where one exists."""
+    try:
+        if os.name == 'nt' and sys.platform == 'win32':
+            import ctypes
+            ctypes.WinDLL('user32').MessageBoxW(None, message, 'Hatırla', 0x40)  # MB_ICONINFORMATION
+        elif sys.platform == 'darwin':
+            subprocess.run(['osascript', '-e', 'on run argv', '-e',
+                            'display dialog (item 1 of argv) with title "Hatırla" buttons {"Tamam"} default button 1',
+                            '-e', 'end run', message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+        elif _which('kdialog'):
+            subprocess.run([_which('kdialog'), '--title', 'Hatırla', '--sorry', message], timeout=300)
+        elif _which('zenity'):
+            subprocess.run([_which('zenity'), '--info', '--title', 'Hatırla', '--text', message], timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 # ---------------------------------------------------------------- window (thin; logic above)
 
-def window(vault, state, ui):
+def window(vault, state, ui, graphical=False):
     """The Hatırla window. `ui` is the capture module: its palette, fonts and platform helpers."""
     try:
         import tkinter as tk
     except ImportError:
+        if graphical:
+            tell(NO_TK)
         return {'status': 'kullanilamaz', 'neden': NO_TK}
     windows = os.name == 'nt'
     if windows:
@@ -338,17 +503,19 @@ def window(vault, state, ui):
                      relief='flat', bd=8, highlightthickness=1, highlightbackground=P['card_line'],
                      highlightcolor=P['accent'], selectbackground=P['selected'], selectforeground=P['text'])
     entry.pack(fill='x', padx=pad)
-    listing = tk.Listbox(frame, height=RESULT_LIMIT, width=1, activestyle='none', exportselection=False, relief='flat', bd=0,
-                         highlightthickness=0, font=ui._font(12), bg=P['bg'], fg=P['soft'],
+    listing = tk.Listbox(frame, height=RESULT_LIMIT, width=1, activestyle='none', exportselection=False, relief='flat',
+                         bd=0, highlightthickness=0, font=ui._font(12), bg=P['bg'], fg=P['soft'],
                          selectbackground=P['selected'], selectforeground=P['text'])
-    preview = tk.Text(frame, height=8, width=1, wrap='word', relief='flat', bd=10, highlightthickness=0, font=ui._font(13),
-                      bg=P['card'], fg=P['text'], state='disabled', cursor='arrow')
+    # A Label, not a Text: the passage cannot be selected, so Kopyala is the only way out (no native
+    # copy without the log, no X11 PRIMARY selection).
+    preview = tk.Label(frame, bg=P['card'], fg=P['text'], font=ui._font(13), anchor='nw', justify='left',
+                       wraplength=W - 2 * pad - 24, padx=12, pady=10, text='')
     where = tk.Label(frame, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w', justify='left',
                      wraplength=W - 2 * pad)
     footer = tk.Frame(frame, bg=P['bg'])
     footer.pack(fill='x', side='bottom', padx=pad, pady=(10, 14))
     status = tk.Label(footer, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w',
-                      text='Yaz, Enter ile ara. Gizli notlar aranmaz.')
+                      text='Yaz, Enter ile ara.')
     status.pack(side='left')
     button = tk.Label(footer, text='Kopyala', bg=P['key'], fg=P['faint'], font=ui._font(12, 'bold'), padx=12, pady=4,
                       cursor='hand2')
@@ -364,12 +531,9 @@ def window(vault, state, ui):
 
     def show(_event=None):
         result = selected()
-        preview.configure(state='normal')
-        preview.delete('1.0', 'end')
-        if result:
-            preview.insert('1.0', result['alinti'])
-        preview.configure(state='disabled')
-        where.configure(text=('Kaynak: ' + result['kaynak_satiri']) if result else '')
+        preview.configure(text=result['alinti'] if result else '')
+        where.configure(text=('Kaynak: ' + result['kaynak_satiri'] + (' · özel' if result['ozel'] else ''))
+                        if result else '')
         button.configure(fg=P['text'] if result else P['faint'])
 
     def reveal():
@@ -401,7 +565,7 @@ def window(vault, state, ui):
         reveal()
         listing.configure(height=max(1, len(found['results'])))
         for result in found['results']:
-            listing.insert('end', '  ' + result['baslik'][:60] + '   ·   ' + result['ozet'][:80])
+            listing.insert('end', row_text(result))
         if found['results']:
             listing.selection_set(0)
             say('↑↓ seç · Enter ya da Kopyala')
@@ -419,10 +583,10 @@ def window(vault, state, ui):
             say('Not bulunduktan sonra değişti; yeniden ara.', P['accent'])
             return 'break'
         except Exception as exc:
-            say('Kopyalanamadı: ' + str(exc)[:90], P['accent'])
+            say('Kopyalanmadı: ' + str(exc)[:90], P['accent'])
             return 'break'
         if done.get('kayit_hatasi'):
-            say('Panoda · kayıt yazılamadı', P['accent'])
+            say('Panoda · kayıt tamamlanamadı', P['accent'])
         else:
             say('✓  Panoya kopyalandı', P['ok'])
         root.after(700, root.destroy)
@@ -475,6 +639,5 @@ def window(vault, state, ui):
     root.lift()
     root.focus_force()
     entry.focus_set()
-
     root.mainloop()
     return {'status': 'kapandi'}

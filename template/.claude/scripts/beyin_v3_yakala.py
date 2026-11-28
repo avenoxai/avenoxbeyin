@@ -8120,8 +8120,7 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
              '$l = (New-Object -ComObject Shell.Application).NameSpace(' + _ps_quote(path.parent) + ').ParseName(' +
              _ps_quote(path.name) + ').GetLink',
              '$l.Path = ' + _ps_quote(target), '$l.Arguments = ' + _ps_quote(arguments),
-             '$l.Description = ' + _ps_quote(RECALL_DESCRIPTION if destination.name == RECALL_LINK else
-                                             'Beyne at: ikinci beyne kaynak yakala'), '$l.ShowCommand = 7']
+             '$l.Description = ' + _ps_quote('Beyne at: ikinci beyne kaynak yakala'), '$l.ShowCommand = 7']
     if hotkey:  # only to rebuild what 3.9.0 left; `kur` gives the key to the listener instead
         lines.append('$l.Hotkey = ' + str(_windows_link_hotkey(hotkey)))
     lines.append('$l.Save()')
@@ -8142,19 +8141,16 @@ def _argline(values):
 
 
 DESKTOP_NAME = 'beyne-at.desktop'
-RECALL_DESKTOP = 'beyin-hatirla.desktop'  # a launcher entry only; the hotkey stays with the capture window
-RECALL_LINK = 'Beyin Hatırla.lnk'
-RECALL_DESCRIPTION = 'Beyin Hatırla: kaydettiğini ara, tek alıntıyı panoya kopyala'
 GNOME_KEYS = 'org.gnome.settings-daemon.plugins.media-keys'
 GNOME_PATH = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/beyne-at/'
 KGLOBAL = ['gdbus', 'call', '--session', '-d', 'org.kde.kglobalaccel']
 KDE_ACTION = "['beyne-at.desktop','_launch','Beyne At','Beyne At']"
 
 
-def _desktop_file(name=DESKTOP_NAME):
+def _desktop_file():
     data = os.environ.get('XDG_DATA_HOME') or ''
     # The basedir spec: a relative XDG_DATA_HOME is invalid and ignored (it would land under the working directory).
-    return (Path(data) if os.path.isabs(data) else Path.home() / '.local/share') / 'applications' / name
+    return (Path(data) if os.path.isabs(data) else Path.home() / '.local/share') / 'applications' / DESKTOP_NAME
 
 
 def _linux_desktop():
@@ -8175,9 +8171,9 @@ def _desktop_quote(arg):
     return _desktop_string(arg)
 
 
-def _desktop_entry(argv, vault, name='Beyne at', comment='İkinci beyne kaynak yakala'):
+def _desktop_entry(argv, vault):
     """The launcher file. X-Beyin-Vault names the vault it serves; `kaldir` and `durum` touch only their own."""
-    return ('[Desktop Entry]\nType=Application\nName=' + name + '\nComment=' + comment + '\n'
+    return ('[Desktop Entry]\nType=Application\nName=Beyne at\nComment=İkinci beyne kaynak yakala\n'
             'Exec=' + ' '.join(_desktop_quote(a) for a in argv) + '\nTerminal=false\nCategories=Utility;\n'
             'X-Beyin-Vault=' + _desktop_string(vault) + '\n')
 
@@ -8379,10 +8375,6 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
             done['onceki_vault'] = previous  # the hotkey moves to this vault
         entry.parent.mkdir(parents=True, exist_ok=True)
         entry.write_text(_desktop_entry(argv, vault), encoding='utf-8', newline='\n')
-        # Hatırla from the application menu as well, for when the key is taken or not bound.
-        _desktop_file(RECALL_DESKTOP).write_text(
-            _desktop_entry([sys.executable, str(script), 'hatirla', '--vault', str(vault)], vault, 'Beyin Hatırla',
-                           'Kaydettiğini ara, tek alıntıyı panoya kopyala'), encoding='utf-8', newline='\n')
         import shlex
         command = shlex.join(argv)
         running = _linux_hotkey_install(kde_key, qt_key, gnome_key, command)
@@ -8401,8 +8393,6 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         # No .Hotkey on the Start menu entry: the listener owns the combination. One combination has
         # one owner, so with both either Explorer or the listener would fail after the next logon.
         _windows_shortcut(programs / 'Beyne At.lnk', target, _argline([script, 'pencere', '--vault', vault]))
-        # Hatırla from the Start menu too: it works when the key is taken or the listener is not running.
-        _windows_shortcut(programs / RECALL_LINK, target, _argline([script, 'hatirla', '--vault', vault]))
         _windows_shortcut(sendto / 'Beyne At.lnk', target, _argline([script, 'ekle', '--vault', vault, '--arac', 'gonder-menusu']))
         # One listener per logon session, like the single LaunchAgent: the key moves to this vault.
         runner = state / 'yakala' / script.name
@@ -8442,9 +8432,6 @@ def uninstall(vault, state):
     elif sys.platform.startswith('linux') and _desktop_owner(_desktop_file()) == str(Path(vault).resolve()):
         _desktop_file().unlink()
         removed.append(DESKTOP_NAME)
-        if _desktop_owner(_desktop_file(RECALL_DESKTOP)) == str(Path(vault).resolve()):
-            _desktop_file(RECALL_DESKTOP).unlink()
-            removed.append(RECALL_DESKTOP)
         desktop = _linux_desktop()
         if desktop == 'kde':
             writer = _which('kwriteconfig6', 'kwriteconfig5')
@@ -8464,7 +8451,7 @@ def uninstall(vault, state):
         programs, sendto, startup = _windows_dirs()
         own = _windows_listener_link(vault)
         moved = not own.exists() and any(startup.glob(WIN_LISTENER + '*.lnk'))
-        for link in ([] if moved else [programs / 'Beyne At.lnk', sendto / 'Beyne At.lnk', programs / RECALL_LINK]) + [own]:
+        for link in ([] if moved else [programs / 'Beyne At.lnk', sendto / 'Beyne At.lnk']) + [own]:
             if link.exists():
                 link.unlink()
                 removed.append(str(link.name))
@@ -13521,7 +13508,8 @@ def main(argv=None, vault=None, state=None):
     add.add_argument('--metin')
     add.add_argument('--baslik')
     add.add_argument('--arac', default='komut')
-    command_parser('hatirla', help='Hatirla penceresi: kaydettigini ara, tek alintiyi panoya kopyala (gizli notlar aranmaz)')
+    recall = command_parser('hatirla', help='Hatirla penceresi: kaydettigini ara, tek alintiyi panoya kopyala')
+    recall.add_argument('--grafik', action='store_true', help=argparse.SUPPRESS)  # started from a window, not a terminal
     window = command_parser('pencere', help='Yakalama penceresini ac')
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
@@ -13634,7 +13622,7 @@ def main(argv=None, vault=None, state=None):
         result = release_agent_card(vault, state, args.id)
     elif command == 'hatirla':
         import beyin_v3_hatirla as hatirla
-        result = hatirla.window(vault, state, sys.modules[__name__])
+        result = hatirla.window(vault, state, sys.modules[__name__], graphical=args.grafik)
     elif command == 'pencere':
         if argv is None and sys.platform.startswith('linux'):
             _hand_over(vault, state)  # started by the hotkey from the state copy
