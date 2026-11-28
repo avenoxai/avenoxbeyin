@@ -15,7 +15,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import binascii
-import os
 import re
 import unicodedata
 import sqlite3
@@ -337,24 +336,6 @@ def redact(text, state):
                 result = result.replace(literal, '[REDACTED]')
         count += matches
     return result, count
-
-
-def outside_vault(vault):
-    """Whether this process works in a folder outside the vault.
-
-    The resolved working folder and each of its parents are compared with the vault by file
-    identity, not by spelling, so a symlink into the vault counts as inside and a project
-    linked under the vault as outside. A lookup that fails cannot prove inside: it is outside.
-    """
-    try:
-        target = os.stat(vault)
-        folder = Path.cwd().resolve()
-        for candidate in (folder, *folder.parents):
-            if os.path.samestat(os.stat(candidate), target):
-                return False
-    except (OSError, RuntimeError, ValueError):
-        pass
-    return True
 
 
 def secret_field(value, state, field):

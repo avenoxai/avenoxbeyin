@@ -309,6 +309,34 @@ class FirstCommandTest(unittest.TestCase):
             self.assertEqual((tree(vault), tree(state)), before)
 
 
+class PartialRuntimeTest(unittest.TestCase):
+    """A CLI copied without the runtime modules (as the bridge-only and read-only checkout tests
+    model) cannot screen a request: an outside covered write is refused, never let through."""
+
+    def test_missing_detector_refuses_outside_and_leaves_inside_as_before(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault, state, repo, scripts = root / 'vault', root / 'state', root / 'repo', root / 'only-cli'
+            for folder in (vault, repo, scripts):
+                folder.mkdir()
+            shutil.copyfile(ROOT / 'scripts/beyin_v3.py', scripts / 'beyin_v3_cli.py')
+            env = isolated_env(root / 'home')
+            request = {'source': 'notes/partial.md', 'text': 'Temiz metin.'}
+            args = ['--vault', vault, '--state', state, 'note-create']
+            done = run_python(scripts / 'beyin_v3_cli.py', args, repo, env, payload=request)
+            self.assertEqual(done.returncode, 1)
+            error = json.loads(done.stderr.decode('utf-8'))
+            self.assertEqual(error['error'], 'OutsideSecretRefused')
+            self.assertIn('beyin_v3_secrets.py) is missing', error['message'])
+            # Inside the vault the check does not run: the command fails as it always did here.
+            done = run_python(scripts / 'beyin_v3_cli.py', args, vault, env, payload=request)
+            self.assertEqual(done.returncode, 1)
+            self.assertNotIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
+            self.assertFalse((vault / 'notes/partial.md').exists())
+            self.assertFalse(state.exists())
+
+
 class DecisionTest(unittest.TestCase):
     def test_every_command_is_declared_covered_or_not(self):
         commands = set(cli.parser()._subparsers._group_actions[0].choices)
@@ -331,9 +359,9 @@ class DecisionTest(unittest.TestCase):
                 pass
             for cwd, outside in cases:
                 with self.subTest(cwd=cwd), patch.object(Path, 'cwd', return_value=cwd):
-                    self.assertIs(secrets.outside_vault(vault), outside)
+                    self.assertIs(cli.outside_vault(vault), outside)
             with patch.object(Path, 'cwd', side_effect=FileNotFoundError):
-                self.assertIs(secrets.outside_vault(vault), True)
+                self.assertIs(cli.outside_vault(vault), True)
 
     def test_secret_field_names_the_field_never_the_value(self):
         with tempfile.TemporaryDirectory() as state:

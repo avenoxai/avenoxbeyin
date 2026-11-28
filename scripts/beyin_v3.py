@@ -1179,6 +1179,24 @@ def _outside_inputs(args, receipt_flags):
     return [("--file", args.file)]
 
 
+def outside_vault(vault):
+    """Whether this process works in a folder outside the vault.
+
+    The resolved working folder and each of its parents are compared with the vault by file
+    identity, not by spelling, so a symlink into the vault counts as inside and a project
+    linked under the vault as outside. A lookup that fails cannot prove inside: it is outside.
+    """
+    try:
+        target = os.stat(vault)
+        folder = Path.cwd().resolve()
+        for candidate in (folder, *folder.parents):
+            if os.path.samestat(os.stat(candidate), target):
+                return False
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return True
+
+
 def refuse_outside_secret(args, receipt_flags, vault, state):
     """Refuse a covered write run outside the vault whose request holds a recognized secret.
 
@@ -1188,16 +1206,23 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
     """
     if args.command not in OUTSIDE_SECRET_COMMANDS:
         return
-    _ensure_scripts_path()
-    from beyin_v3_secrets import outside_vault, redact, secret_field
     if not outside_vault(vault):
         return
+    _ensure_scripts_path()
     try:
         from beyin_v3_preferences import read as read_preferences
         if read_preferences(vault)["secret_filter"]:
             return
     except Exception:
         pass  # The command reports an unreadable preferences file itself; the check still runs.
+    try:
+        from beyin_v3_secrets import redact, secret_field
+    except ImportError:
+        # A partial runtime cannot screen the request, so it cannot write it either.
+        raise OutsideSecretRefused(
+            "refused: the secret check (beyin_v3_secrets.py) is missing from this installation, so a "
+            "write from a folder outside the vault cannot be checked; nothing was written. Reinstall "
+            "or update Beyin, or run the command from the vault folder.") from None
     found = None
     for name, value in sorted(vars(args).items()):
         if name not in ("vault", "state", "file", "summary_file", "command") and isinstance(value, (str, list)):
