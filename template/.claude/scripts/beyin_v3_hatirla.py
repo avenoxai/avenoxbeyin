@@ -8,12 +8,19 @@ app in front of the person, with no agent and no plugin in between.
 - Search is the existing read-only retrieval with its trust, sensitive-folder, rejection and
   freshness gates: no second index, no sync, no counters, no worker. The person at the window
   owns the vault, so the audience is the owner's: notes marked private, which include what
-  Yakala captured from the clipboard, are found and carry an "özel" tag. This reach exists only
-  here; the agent-facing `context --audience` still accepts public and internal alone.
+  Yakala captured from the clipboard, are found and carry an "özel" tag.
+- What this promises, and what it does not: Beyin's supported doors (the `context` CLI, which
+  still accepts only public and internal; the hooks; the listener's IPC) never return private
+  records, and a release through this window is logged. These functions are ordinary Python in
+  the vault: a program running as the same user with file access can import them, or simply
+  read the private Markdown files, which are plain text. Hatırla neither adds to nor removes
+  from that reach. A real boundary needs the vault outside that program's sandbox, not a hidden
+  helper here.
 - Kopyala is a release. It re-checks the record through the engine's current eligibility,
-  reserves a line in a machine-local log, puts exactly the shown passage on the clipboard and
-  marks the line copied: record id, source, content hash, time, "copied to clipboard". Never the
-  passage, never the query. Beyin cannot know where the text is pasted and does not claim to.
+  reserves a durable line in a machine-local log, puts exactly the shown passage on the clipboard
+  and marks the line copied: opaque record id, content hash, time, "copied to clipboard". Never the
+  passage, the query or the note's path (Yakala names a card after the captured text). Beyin
+  cannot know where the text is pasted and does not claim to.
 
 Everything above the window section is plain functions, tested without a GUI.
 """
@@ -45,6 +52,8 @@ RESERVED, COPIED, FAILED = 'kopyalaniyor', 'panoya_kopyalandi', 'kopyalanamadi'
 CLIP_TIMEOUT = 5
 NO_TK = ('Hatirla penceresi icin bu Python\'da tkinter gerekli; burada pencere acilamiyor. '
          'Terminalden aramak icin: beyin.py context --no-sync "iki kelime"')
+NO_TK_START = ('Hatirla penceresi acilamadi: tkinter var ama Tk baslatilamadi. '
+               'Terminalden aramak icin: beyin.py context --no-sync "iki kelime"')
 NO_CLIPBOARD_TOOL = 'Panoya kopyalamak icin wl-copy, xclip ya da xsel gerekli.'
 
 
@@ -216,18 +225,35 @@ def _locked(path):
 def _kept(lines, now):
     """Lines that stay: an entry older than LOG_DAYS goes, then the newest LOG_KEEP - 1 remain.
 
-    A line that cannot be read is not dropped for being unreadable; only the count limit removes it.
+    A reservation younger than LOG_DAYS is never cut by the count limit: another window may be
+    between its reservation and its settlement. A line that cannot be read is not dropped for
+    being unreadable; only the count limit removes it.
     """
-    oldest, kept = now - timedelta(days=LOG_DAYS), []
-    for line in lines:
+    oldest, kept, live = now - timedelta(days=LOG_DAYS), [], set()
+    for index, line in enumerate(lines):
         try:
-            when = datetime.fromisoformat(json.loads(line)['zaman'])
+            entry = json.loads(line)
+            when = datetime.fromisoformat(entry['zaman'])
             if when.tzinfo is not None and when < oldest:
                 continue
-        except (ValueError, KeyError, TypeError):
+            if entry.get('eylem') == RESERVED:
+                live.add(len(kept))
+        except (ValueError, KeyError, TypeError, AttributeError):
             pass
         kept.append(line)
-    return kept[-(LOG_KEEP - 1):]
+    cut = max(0, len(kept) - (LOG_KEEP - 1))
+    return [line for index, line in enumerate(kept) if index >= cut or index in live]
+
+
+def _fsync_directory(folder):
+    """Make a rename durable on POSIX; Windows has no directory handle to flush this way."""
+    if os.name == 'nt':
+        return
+    descriptor = os.open(str(folder), os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _change_log(state, change):
@@ -243,8 +269,12 @@ def _change_log(state, change):
         lines = change(lines)
         temporary = path.with_name('.' + path.name + '.' + str(os.getpid()) + '.tmp')
         try:
-            temporary.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+            with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
+                handle.write('\n'.join(lines) + '\n')
+                handle.flush()
+                os.fsync(handle.fileno())  # the line survives a crash or power loss after the paste
             os.replace(temporary, path)
+            _fsync_directory(path.parent)
         finally:
             if temporary.exists():
                 temporary.unlink()
@@ -254,13 +284,19 @@ def reserve(state, result, now=None):
     """Write the pending release line before anything leaves. Returns its operation id."""
     now = now or datetime.now(timezone.utc)
     entry = {'zaman': now.isoformat(timespec='seconds'), 'eylem': RESERVED, 'kayit': result['id'],
-             'kaynak': result['kaynak'], 'surum': result['surum'], 'islem': secrets.token_hex(8)}
+             'surum': result['surum'], 'islem': secrets.token_hex(8)}
     _change_log(state, lambda lines: _kept(lines, now) + [json.dumps(entry, ensure_ascii=False)])
     return entry['islem']
 
 
 def settle(state, operation, action):
-    """Mark the reserved line as copied (or failed). Raises OSError when the line cannot be written."""
+    """Mark this operation's reserved line as copied (or failed).
+
+    Raises OSError when the line cannot be written or is no longer there: a settlement that
+    matched nothing is a failure, never a success.
+    """
+    matched = []
+
     def change(lines):
         changed = []
         for line in lines:
@@ -268,11 +304,14 @@ def settle(state, operation, action):
                 entry = json.loads(line)
             except ValueError:
                 entry = None
-            if isinstance(entry, dict) and entry.get('islem') == operation:
+            if isinstance(entry, dict) and entry.get('islem') == operation and entry.get('eylem') == RESERVED:
                 line = json.dumps(dict(entry, eylem=action), ensure_ascii=False)
+                matched.append(operation)
             changed.append(line)
         return changed
     _change_log(state, change)
+    if len(matched) != 1:
+        raise OSError('Hatirla kaydinda bu islemin satiri bulunamadi.')
 
 
 def copy(vault, state, result, clipboard=None, now=None, engine=None):
@@ -383,8 +422,10 @@ def _which(name):
 def _clipboard_command():
     """(argv, environment) for the platform's own copy tool, or None."""
     if sys.platform == 'darwin':
-        # pbcopy decodes its input through the locale; without a UTF-8 one Turkish letters break.
-        return ['pbcopy'], dict(os.environ, LANG='en_US.UTF-8', LC_ALL='en_US.UTF-8')
+        # Not pbcopy: it publishes input that starts with an RTF or EPS header as that format, so a
+        # rich-text app would paste a formatted document instead of the shown text. AppleScript's
+        # `set the clipboard to` with a string argument publishes plain text only.
+        return ['osascript', '-e', 'on run argv', '-e', 'set the clipboard to (item 1 of argv)', '-e', 'end run'], None
     if os.environ.get('WAYLAND_DISPLAY') and _which('wl-copy'):
         return [_which('wl-copy')], None
     if _which('xclip'):
@@ -402,8 +443,12 @@ def set_clipboard(text):
     if not found:
         raise OSError(NO_CLIPBOARD_TOOL)
     argv, env = found
+    if argv[0] == 'osascript':  # the text is the script's argument; '--' keeps a leading '-' an argument
+        argv, data = argv + ['--', text.replace('\0', '')], None
+    else:
+        data = text.encode('utf-8')
     # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
-    done = subprocess.run(argv, input=text.encode('utf-8'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    done = subprocess.run(argv, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           env=env, timeout=CLIP_TIMEOUT)
     if done.returncode:
         raise OSError('Panoya kopyalanamadi (' + Path(argv[0]).name + ' cikis ' + str(done.returncode) + ').')
@@ -437,8 +482,10 @@ def launch(vault, state, popen=None):
         return False
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
                'close_fds': True}
-    home = Path(state) if Path(state).is_dir() else Path.home()
-    options['cwd'] = str(home)  # never inside the vault: a process standing there blocks moves and renames
+    # The user's home, never the vault (a process standing there blocks moves and renames) and never
+    # the state pin: a synced pin can name another user's folder this user cannot enter. The
+    # installed entry resolves the state itself.
+    options['cwd'] = str(Path.home())
     if os.name == 'nt' and sys.platform == 'win32':
         try:
             import ctypes
@@ -475,18 +522,26 @@ def tell(message):
 
 # ---------------------------------------------------------------- window (thin; logic above)
 
+def unavailable(message, graphical):
+    """No window here: say so on the terminal, and in a native dialog for a launch from a window."""
+    if graphical:
+        tell(message)
+    return {'status': 'kullanilamaz', 'neden': message}
+
+
 def window(vault, state, ui, graphical=False):
     """The Hatırla window. `ui` is the capture module: its palette, fonts and platform helpers."""
     try:
         import tkinter as tk
     except ImportError:
-        if graphical:
-            tell(NO_TK)
-        return {'status': 'kullanilamaz', 'neden': NO_TK}
+        return unavailable(NO_TK, graphical)
     windows = os.name == 'nt'
     if windows:
         ui._win_dpi()
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:  # tkinter imports, but Tcl/Tk cannot start (no init.tcl, no display)
+        return unavailable(NO_TK_START + ' (' + str(exc).splitlines()[0][:120] + ')', graphical)
     root.withdraw()
     root.title('Hatırla')
     P = ui.PALETTE
@@ -501,7 +556,8 @@ def window(vault, state, ui, graphical=False):
         fill='x', padx=pad, pady=(18, 10))
     entry = tk.Entry(frame, font=ui._font(15), fg=P['text'], bg=P['field'], insertbackground=P['accent'],
                      relief='flat', bd=8, highlightthickness=1, highlightbackground=P['card_line'],
-                     highlightcolor=P['accent'], selectbackground=P['selected'], selectforeground=P['text'])
+                     highlightcolor=P['accent'], selectbackground=P['selected'], selectforeground=P['text'],
+                     exportselection=False)  # a selected query never reaches X11 PRIMARY
     entry.pack(fill='x', padx=pad)
     listing = tk.Listbox(frame, height=RESULT_LIMIT, width=1, activestyle='none', exportselection=False, relief='flat',
                          bd=0, highlightthickness=0, font=ui._font(12), bg=P['bg'], fg=P['soft'],
@@ -605,6 +661,7 @@ def window(vault, state, ui, graphical=False):
                 index = max(0, min(len(found['results']) - 1, (current[0] if current else -1) + step))
                 listing.selection_clear(0, 'end')
                 listing.selection_set(index)
+                listing.activate(index)  # a later arrow in the list itself starts from here
                 listing.see(index)
                 show()
             return 'break'
@@ -619,8 +676,10 @@ def window(vault, state, ui, graphical=False):
     entry.bind('<KeyPress>', on_key)
     root.bind('<Return>', on_enter)
     root.bind('<KP_Enter>', on_enter)
-    root.bind('<Down>', move(1))
-    root.bind('<Up>', move(-1))
+    # Arrows on the search field only: a focused list moves itself (Tk's Listbox bindings, which
+    # fire <<ListboxSelect>>), so one press never moves two rows.
+    entry.bind('<Down>', move(1))
+    entry.bind('<Up>', move(-1))
     root.bind('<Escape>', lambda _e: root.destroy())
     listing.bind('<<ListboxSelect>>', show)
     listing.bind('<Double-Button-1>', do_copy)

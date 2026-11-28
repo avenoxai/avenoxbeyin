@@ -33,8 +33,13 @@ isolate_user_state(yakala)
 DECISION = ('Yaka kartına büyük puntoda sadece ad yazılacak. Soyadı kayıt masasında kalacak.\n\n'
             'Gerekçe: misafirler kart üstünde tam adlarını görmek istemedi.')
 QUERY = 'kartta soyadı'
-REAL_CLIPBOARD = bool(os.environ.get('CI') or os.environ.get('BEYIN_TEST_PANO')) and (
-    sys.platform == 'darwin' or os.name == 'nt')
+def clipboard_opt_in():
+    """Only the documented local value `1`, or a CI that says true, may replace the real clipboard."""
+    return (os.environ.get('BEYIN_TEST_PANO') == '1' or
+            os.environ.get('CI', '').strip().lower() in ('true', '1', 'yes'))
+
+
+REAL_CLIPBOARD = clipboard_opt_in() and (sys.platform == 'darwin' or os.name == 'nt')
 
 
 def note(path, meta, body):
@@ -178,6 +183,18 @@ class CapturedCardTest(unittest.TestCase):
             hatirla.copy(vault, state, results[0], clipboard=lambda text: copied.append(text) or 'test')
             self.assertEqual(copied, [results[0]['alinti']])
 
+    def test_a_card_named_after_its_text_keeps_the_text_out_of_the_log(self):
+        with tempfile.TemporaryDirectory(prefix='v3-hatirla-kart-') as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'Örnek Beyin', root / 'state'
+            vault.mkdir()
+            card = yakala.capture(vault, text='mavikutu47', state=state)
+            self.assertIn('mavikutu47', card['path'])  # the filename carries the captured text
+            self.assertEqual(cli(vault, state, 'sync').returncode, 0)
+            result = hatirla.search(vault, state, 'mavikutu47')['sonuclar'][0]
+            hatirla.copy(vault, state, result, clipboard=lambda _text: 'test')
+            self.assertNotIn('mavikutu47', hatirla.log_path(state).read_text(encoding='utf-8'))
+
 
 class CopyTest(IndexedVault):
     def setUp(self):
@@ -199,11 +216,11 @@ class CopyTest(IndexedVault):
         self.assertEqual(self.copied, [self.result['alinti']])
         raw = hatirla.log_path(self.state).read_text(encoding='utf-8')
         entry = json.loads(raw)
-        self.assertEqual(set(entry), {'zaman', 'eylem', 'kayit', 'kaynak', 'surum', 'islem'})
+        self.assertEqual(set(entry), {'zaman', 'eylem', 'kayit', 'surum', 'islem'})
         self.assertEqual((entry['eylem'], entry['kayit'], entry['surum']),
                          ('panoya_kopyalandi', 'festival-karar', self.result['surum']))
         self.assertIsNotNone(datetime.fromisoformat(entry['zaman']).tzinfo)
-        for word in ('Soyadı', 'masasında', 'Gerekçe', 'kartta'):  # neither passage nor query
+        for word in ('Soyadı', 'masasında', 'Gerekçe', 'kartta', 'Kararlar'):  # no passage, query or path
             self.assertNotIn(word, raw)
         self.assertFalse(hatirla.log_path(self.state).is_relative_to(self.vault))
 
@@ -309,6 +326,33 @@ class CopyTest(IndexedVault):
         self.assertNotIn(json.dumps(old), lines)
         self.assertEqual(sorted(p.name for p in path.parent.iterdir()), [path.name, path.name + '.lock'])
 
+    def test_a_live_reservation_outlasts_later_copies_and_settles_only_itself(self):
+        waiting = hatirla.reserve(self.state, self.result)  # a window paused between reserve and settle
+        for _ in range(hatirla.LOG_KEEP + 10):
+            hatirla.settle(self.state, hatirla.reserve(self.state, self.result), hatirla.COPIED)
+        self.assertIn(waiting, [e['islem'] for e in self.lines()])
+        hatirla.settle(self.state, waiting, hatirla.COPIED)
+        self.assertEqual(next(e for e in self.lines() if e['islem'] == waiting)['eylem'], 'panoya_kopyalandi')
+        self.assertLessEqual(len(self.lines()), hatirla.LOG_KEEP + 1)
+        for operation in ('bilinmeyen', waiting):  # unknown, or already settled: never a silent success
+            with self.assertRaises(OSError):
+                hatirla.settle(self.state, operation, hatirla.COPIED)
+
+    def test_the_reservation_is_on_disk_before_the_clipboard(self):
+        synced = []
+        real = os.fsync
+
+        def fsync(descriptor):
+            synced.append(descriptor)
+            return real(descriptor)
+
+        def clipboard(text):
+            self.assertGreaterEqual(len(synced), 1 if os.name == 'nt' else 2)  # the file, then its folder
+            self.assertEqual([e['eylem'] for e in self.lines()], ['kopyalaniyor'])
+            return 'test'
+        with patch.object(hatirla.os, 'fsync', fsync):
+            hatirla.copy(self.vault, self.state, self.result, clipboard=clipboard)
+
 
 class ClipboardTest(unittest.TestCase):
     def test_windows_markers_go_before_the_text(self):
@@ -339,12 +383,14 @@ class ClipboardTest(unittest.TestCase):
             method = hatirla.set_clipboard('Soyadı kayıt masasında')
         return method, calls
 
-    def test_macos_pbcopy_reads_utf8(self):
+    def test_macos_publishes_plain_text_not_pbcopy(self):
+        # pbcopy turns input that starts with an RTF or EPS header into that format.
         method, calls = self.run_copy('darwin', {'PATH': '/usr/bin'}, {})
         argv, options = calls[0]
-        self.assertEqual((method, argv), ('pbcopy', ['pbcopy']))
-        self.assertEqual(options['input'], 'Soyadı kayıt masasında'.encode('utf-8'))
-        self.assertEqual(options['env']['LC_ALL'], 'en_US.UTF-8')
+        self.assertEqual(method, 'osascript')
+        self.assertEqual(argv[-2:], ['--', 'Soyadı kayıt masasında'])
+        self.assertIn('set the clipboard to (item 1 of argv)', argv)
+        self.assertIsNone(options['input'])
         self.assertEqual(options['stdout'], subprocess.DEVNULL)
 
     def test_linux_prefers_the_wayland_tool_then_x11(self):
@@ -396,7 +442,7 @@ def windows_clipboard_read():
         user32.CloseClipboard()
 
 
-@unittest.skipUnless(os.name == 'nt' and (os.environ.get('CI') or os.environ.get('BEYIN_TEST_PANO')),
+@unittest.skipUnless(os.name == 'nt' and clipboard_opt_in(),
                      'replaces the real Windows clipboard: CI runners, or BEYIN_TEST_PANO=1')
 class WindowsNativeClipboardTest(unittest.TestCase):
     def setUp(self):
@@ -434,7 +480,7 @@ class LaunchTest(unittest.TestCase):
         self.assertTrue(hatirla.launch(self.vault, self.state, popen=self.popen))  # installed vault
         argv, options = self.started[-1]
         self.assertEqual(argv[1:], [str(self.vault / 'beyin.py'), 'yakala', 'hatirla', '--grafik'])
-        self.assertEqual(Path(options['cwd']), self.state)
+        self.assertEqual(Path(options['cwd']), Path.home())  # never the (possibly foreign) state pin
         self.assertEqual((options['stdin'], options['stdout'], options['stderr']), (subprocess.DEVNULL,) * 3)
 
     def test_windows_leaves_the_capture_window_job(self):
@@ -452,6 +498,95 @@ class LaunchTest(unittest.TestCase):
             tell.assert_called_once_with(hatirla.NO_TK)
             hatirla.window(self.vault, self.state, yakala, graphical=False)
             tell.assert_called_once()  # a terminal reads the printed line instead
+
+    def test_tk_that_cannot_start_says_so_too(self):
+        class TclError(Exception):
+            pass
+
+        def broken():
+            raise TclError("Can't find a usable init.tcl")
+        fake = types.SimpleNamespace(Tk=broken, TclError=TclError)
+        with patch.dict(sys.modules, {'tkinter': fake}), patch.object(hatirla, 'tell') as tell, \
+                patch.object(yakala, '_win_dpi'):
+            answer = hatirla.window(self.vault, self.state, yakala, graphical=True)
+        self.assertEqual(answer['status'], 'kullanilamaz')
+        self.assertIn('init.tcl', answer['neden'])
+        tell.assert_called_once_with(answer['neden'])
+
+
+def real_tk():
+    """The real tkinter when a window can open here, else None (headless CI, no Tk)."""
+    if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        return None
+    try:
+        import tkinter
+        tkinter.Tk().destroy()
+    except Exception:
+        return None
+    return tkinter
+
+
+class NativeWindowTest(IndexedVault):
+    """The real window, briefly: it maps, and one Down in the clicked list moves one row."""
+
+    def setUp(self):
+        self.tk = real_tk()
+        if self.tk is None:
+            self.skipTest('no window toolkit or display here')
+        super().setUp()
+        for number in (1, 2):
+            note(self.vault / ('notes/kart-%d.md' % number),
+                 {'id': 'kart-%d' % number, 'title': 'Kart notu %d' % number, 'kind': 'note', 'visibility': 'internal'},
+                 'Kartta soyadı kuralı, %d. not.' % number)
+        self.sync()
+
+    def test_maps_searches_and_moves_one_row_per_arrow(self):
+        tk, seen = self.tk, {}
+        real = tk.Tk
+
+        def find(widget, kind):
+            for child in widget.winfo_children():
+                if isinstance(child, kind):
+                    return child
+                found = find(child, kind)
+                if found is not None:
+                    return found
+            return None
+
+        def scripted():
+            root = real()
+
+            def search():
+                root.update()
+                seen['mapped'] = root.winfo_ismapped()
+                entry = find(root, tk.Entry)
+                entry.focus_force()
+                entry.insert(0, QUERY)
+                entry.event_generate('<Return>')
+                root.after(400, navigate)
+
+            def navigate():
+                listing = find(root, tk.Listbox)
+                seen['rows'] = listing.size()
+                listing.focus_force()
+                root.update()
+                x, y, _w, h = listing.bbox(0)
+                listing.event_generate('<Button-1>', x=x + 5, y=y + h // 2)
+                listing.event_generate('<ButtonRelease-1>', x=x + 5, y=y + h // 2)
+                root.update()
+                seen['clicked'] = listing.curselection()
+                listing.event_generate('<Down>')
+                root.update()
+                seen['after_down'] = listing.curselection()
+                root.destroy()
+            root.after(300, search)
+            root.after(10000, root.destroy)  # never hang the suite
+            return root
+        with patch.object(tk, 'Tk', scripted), patch.object(yakala, '_style_mac'):
+            self.assertEqual(hatirla.window(self.vault, self.state, yakala)['status'], 'kapandi')
+        self.assertTrue(seen.get('mapped'))
+        self.assertGreaterEqual(seen.get('rows', 0), 3)
+        self.assertEqual((seen.get('clicked'), seen.get('after_down')), ((0,), (1,)))
 
 
 class CaptureWindowKeyTest(pano.ScreenshotFiles, unittest.TestCase):
