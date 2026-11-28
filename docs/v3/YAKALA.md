@@ -494,9 +494,12 @@ Ne yapar, ne yapmaz:
   Hatırla bu erişimi ne artırır ne azaltır. Gerçek bir sınır istiyorsan vault'u o programın
   erişemediği bir yerde (sandbox dışında) tut.
 - Diğer kurallar aynıdır: hassas klasörler (kasa, şifre gibi adlar), güvenilmeyen ve reddedilmiş
-  kayıtlar ve son senkrondan sonra değişen notlar çıkmaz. Pencereyi açmak ve aramak senkron yapmaz,
-  dizine, sayaca ya da vault'a yazmaz, arka plan işi başlatmaz. Yeni notlar ve yeni Yakala kartları
-  bir sonraki oturumda ya da `beyin.py sync` sonrası bulunur.
+  kayıtlar çıkmaz. Pencere açılınca dizini arka planda günceller (oturumların ve `beyin.py sync`'in
+  kullandığı aynı senkron); sen yazarken bu sürer, bitince aradığın şey yeniden aranır. Böylece
+  hiç ajan kullanmasan da az önce Yakala ile aldığın kart bulunur. Güncelleme sürerken altta küçük
+  bir "Dizin güncelleniyor…" yazısı görünür. Güncelleme yapılamazsa (durum klasörü yazılamıyor,
+  başka bir senkron sürüyor, bir hata) pencere "Dizin güncellenemedi; eldeki dizinle aranıyor."
+  der ve mevcut dizinle arar; yazmayı ya da aramayı engellemez.
 - Kopyala bir dışarı verme işlemidir. Önce kaydın şimdi de aynı içerikle verilebilir olduğu
   denetlenir; not bulunduktan sonra değiştiyse ya da artık verilemiyorsa kopyalanmaz, yeniden ara.
   Sonra bu makinede bir kayıt satırı açılır ve diske yazıldığı doğrulanır
