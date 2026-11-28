@@ -50,7 +50,7 @@ def _legacy_root(vault):
 
 
 def _inventory(vault):
-    from beyin_v3_sync import EXCLUDED_FILES
+    from beyin_v3_source_paths import EXCLUDED_FILES
     sources = {}
     for directory, dirs, files in os.walk(vault, followlinks=False):
         dirs[:] = [name for name in dirs if not name.startswith('.') and name != 'node_modules' and not (Path(directory)/name).is_symlink()]
@@ -255,7 +255,6 @@ def migration_guard(vault_root, state_dir):
 
 
 def finalize_migration(vault_root, state_dir, plan):
-    from beyin_v3_sync import atomic
     vault, state = Path(vault_root).resolve(), Path(state_dir).resolve()
     kept = set(plan.get('kept_legacy', []))
     for name in LEGACY_RUNNERS:
@@ -286,7 +285,8 @@ def finalize_migration(vault_root, state_dir, plan):
             destination.chmod(0o600)
         result = dict(plan, status='succeeded', historical_replay=False,
                       compiler_policy='New outcomes use explicit semantic receipts and knowledge notes; no automatic model compiler. External schedules require operator review.')
-        atomic(state/'v2-migration.json', json.dumps(result, ensure_ascii=False, indent=2))
+        from beyin_v3_update import atomic
+        atomic(state/'v2-migration.json', json.dumps(result, ensure_ascii=False, indent=2).encode('utf-8'))
         return result
     except Exception:
         # Rollback partial state copy

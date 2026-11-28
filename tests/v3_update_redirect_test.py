@@ -23,7 +23,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import INSTALLER, ROOT, build_package, install, isolated_env, rewrite_zip
+from v3_package_helpers import INSTALLER, ROOT, changed_runtime_release, install, isolated_env
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 ORIGINAL_RESOLVE = Path.resolve
@@ -64,16 +64,9 @@ class RedirectedChildrenTest(unittest.TestCase):
         except OSError:
             self.skipTest('symlinks unavailable on this runner')
 
-    def package(self, version='3.0.1'):
-        path = build_package(self.base / 'release.zip', version, self.env)
-        def changed_runtime(files):
-            import hashlib
-            name = 'template/.claude/scripts/beyin_v3.py'
-            files[name] += b'\n# Synthetic offline release change.\n'
-            metadata = json.loads(files['manifest.json'])
-            metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
-            files['manifest.json'] = json.dumps(metadata).encode()
-        rewrite_zip(path, path, changed_runtime)
+    def package(self):
+        path = self.base / 'release.zip'
+        path.write_bytes(changed_runtime_release())
         return path
 
     def redirected(self):

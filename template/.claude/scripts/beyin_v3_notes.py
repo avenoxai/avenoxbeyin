@@ -263,7 +263,7 @@ def refuse_unicode_alias(root, source):
 
 
 def _checked_source(engine, source):
-    from beyin_v3_sync import EXCLUDED_DIRS, EXCLUDED_FILES
+    from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
     _source_name(source, creating=False)
     parts = source.split('/')
     folded = [part.casefold() for part in parts]

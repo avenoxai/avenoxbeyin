@@ -13,7 +13,7 @@ from unittest.mock import patch
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import ROOT, build_package, clean_environ, install, isolated_env, rewrite_zip, snapshot, run_python
+from v3_package_helpers import ROOT, build_package, changed_runtime_release, clean_environ, install, isolated_env, rewrite_zip, snapshot, run_python
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -42,14 +42,8 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(self.version(), '3.0.0')
         self.note = self.vault / 'user-note.md';self.note.write_text('Synthetic original user note.\n')
-        self.package = build_package(self.base / 'release.zip', '3.0.1', self.env)
-        def changed_runtime(files):
-            name = 'template/.claude/scripts/beyin_v3.py'
-            files[name] += b'\n# Synthetic offline release change.\n'
-            metadata = json.loads(files['manifest.json'])
-            metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
-            files['manifest.json'] = json.dumps(metadata).encode()
-        rewrite_zip(self.package, self.package, changed_runtime)
+        self.package = self.base / 'release.zip'
+        self.package.write_bytes(changed_runtime_release())
 
     def version(self):
         return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
