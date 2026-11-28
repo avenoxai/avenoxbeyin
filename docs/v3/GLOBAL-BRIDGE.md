@@ -28,7 +28,10 @@ python3 beyin.py bridge --harness opencode --project-root "/tam/yol/Projelerim" 
 Windows'ta `python3` yerine `py -3` ve gerçek Windows yollarınızı kullanın.
 State, kurulu `.beyin-runtime.json` dosyasından bulunur; özel kullanımda `--state`
 ile verilebilir. `--project-root` tekrarlanabilir ve alt klasörleri kapsar.
-Tüm home/disk yerine gerçekten istediğiniz proje köklerini seçin.
+Ev klasörünüz, onun üst klasörleri, disk kökü ve vault'u içeren klasörler proje
+kökü olarak kabul edilmez: `--install` ve `--print-config` hata vererek durur.
+Daha önce böyle bir kökle kurulmuş köprü çalışmaya devam eder; yeniden kurulumda
+aynı kök reddedilir.
 
 Otomatik kurulum (`--install`):
 - İlgili harness'in global ayar dosyasını otomatik tespit eder ve köprü hook'larını güvenle ekler:

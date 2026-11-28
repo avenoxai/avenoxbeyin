@@ -1042,6 +1042,20 @@ def _managed_opencode_file(path):
     return isinstance(data, dict) and data.get('managed_by') == OPENCODE_MANAGED
 
 
+def refused_root(root, vault, home=None):
+    # A project root this broad would make the bridge active across the whole machine.
+    root = Path(root)
+    vault = Path(vault)
+    home = Path(home).expanduser().resolve() if home is not None else Path.home().resolve()
+    if root == Path(root.anchor):
+        return 'filesystem root'
+    if home.is_relative_to(root):
+        return 'home directory or one of its parents'
+    if vault.is_relative_to(root):
+        return 'contains the vault'
+    return None
+
+
 def install_bridge(vault, state, harness, roots, events=None, context_chars=1500, home=None, *, replace=False):
     vault = Path(vault).expanduser().resolve()
     if not vault.is_dir() or not 0 <= context_chars <= 4000:
@@ -1052,6 +1066,10 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     roots = [Path(p).expanduser().resolve() for p in roots]
     if not roots or any(not p.is_dir() for p in roots):
         raise ValueError('Project roots must exist')
+    for p in roots:
+        reason = refused_root(p, vault, home)
+        if reason:
+            raise ValueError(f'Project root is too broad ({reason}): {p}')
     events = list(dict.fromkeys(events or EVENTS))
 
     target = global_hook_path(harness, home=home)
@@ -1352,6 +1370,11 @@ def _main(argv=None):
         roots = [p.expanduser().resolve() for p in args.project_root]
         if any(not p.is_dir() for p in roots):
             raise ValueError('Project roots must exist')
+        if args.install or args.print_config:
+            for p in roots:
+                reason = refused_root(p, vault)
+                if reason:
+                    raise ValueError(f'Project root is too broad ({reason}): {p}')
         events = list(dict.fromkeys(args.event or EVENTS))
         if args.harness == 'antigravity':
             events = [event for event in events if event in ANTIGRAVITY.values()]
