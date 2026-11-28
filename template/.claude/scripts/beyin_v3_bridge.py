@@ -1042,16 +1042,24 @@ def _managed_opencode_file(path):
     return isinstance(data, dict) and data.get('managed_by') == OPENCODE_MANAGED
 
 
+def _same_directory(a, b):
+    # Two spellings of one directory (case-insensitive volumes, Windows short names) must agree.
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return Path(a) == Path(b)
+
+
 def refused_root(root, vault, home=None):
     # A project root this broad would make the bridge active across the whole machine.
     root = Path(root)
     vault = Path(vault)
     home = Path(home).expanduser().resolve() if home is not None else Path.home().resolve()
-    if root == Path(root.anchor):
-        return 'filesystem root'
-    if home.is_relative_to(root):
+    if root == Path(root.anchor) or os.path.ismount(root):
+        return 'filesystem root or mount point'
+    if any(_same_directory(root, p) for p in (home, *home.parents)):
         return 'home directory or one of its parents'
-    if vault.is_relative_to(root):
+    if any(_same_directory(root, p) for p in (vault, *vault.parents)):
         return 'contains the vault'
     return None
 
