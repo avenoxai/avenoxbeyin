@@ -183,7 +183,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         target.write_text('# Kendi kuralım\n\n' + self.legacy_pointer() + '\n', encoding='utf-8')
         before_home, before_vault = snapshot(self.home), snapshot(self.old)
         report = json.loads(self.cli(self.old, 'doctor'))
-        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'bridge_installed': True})
+        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'owner': 'mine'})
         self.assertEqual(report['global_bridge_paths']['status'], 'ok')
         human = self.cli(self.old, 'doctor', '--human')
         self.assertIn('Antigravity GEMINI.md dosyasında eski sürümden kalan köprü bloğu var', human)
@@ -205,7 +205,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         target.write_text('# Kendi kuralım\n\n' + self.legacy_pointer() + '\n', encoding='utf-8')
         before = snapshot(self.home)
         report = json.loads(self.cli(self.old, 'doctor'))
-        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'bridge_installed': False})
+        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'owner': 'absent'})
         self.assertNotIn('global_bridge_paths', report)  # bridge_installed update steps stay tied to handlers
         self.assertIn('bridge --harness antigravity --uninstall', self.cli(self.old, 'doctor', '--human'))
         self.assertEqual(snapshot(self.home), before)
@@ -213,6 +213,20 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(target.read_text(encoding='utf-8'), '# Kendi kuralım\n')
         self.assertEqual(json.loads(hooks.read_text(encoding='utf-8')), {'custom-hook': {}})
         self.assertNotIn('antigravity_pointer', json.loads(self.cli(self.old, 'doctor')))
+
+    def test_doctor_points_to_the_owning_vault_when_another_vault_holds_the_handler(self):
+        other, other_state = self.root / 'Other Brain', self.root / 'other state'
+        other.mkdir()
+        done = install(other, other_state, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.bridge(other, 'antigravity')
+        target = self.home / '.gemini/config/GEMINI.md'
+        target.write_text(self.legacy_pointer() + '\n', encoding='utf-8')
+        report = json.loads(self.cli(self.old, 'doctor'))
+        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'owner': 'other'})
+        human = self.cli(self.old, 'doctor', '--human')
+        self.assertIn('Antigravity köprüsü bu kasaya ait değil', human)
+        self.assertNotIn('--uninstall bloğu kaldırır', human)
 
     def run_installed_startup(self, workspaces, conversation):
         # Run the PreInvocation command exactly as the scratch install wrote it, from the hooks.json folder.

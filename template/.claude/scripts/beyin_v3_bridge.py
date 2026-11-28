@@ -368,6 +368,19 @@ GEMINI_BLOCK = re.compile(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- bey
 _GEMINI_SPAN = re.compile(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
 # Every earlier writer opened its block with this line before the vault path (3.12: "Vault konumu:").
 _GEMINI_LEGACY_LINE = re.compile(r"^Vault konumu(?: \(veri\))?:", re.M)
+# Left outside every complete block, a marker or the earlier vault line means an old install was cut
+# short (a root named with the end marker, installed twice): which lines are ours is unclear there.
+_GEMINI_STRAY = re.compile(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
+
+
+def _read_gemini_md(path):
+    """('\\ufeff' or '', text) of a regular GEMINI.md (a symlink to one counts), None when absent.
+    A FIFO or other special file is never opened, so doctor cannot block on it; a leading BOM
+    (Notepad) is split off so the line-anchored markers see line 1, and written back."""
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding='utf-8')
+    return ('\ufeff', text[1:]) if text.startswith('\ufeff') else ('', text)
 
 
 def gemini_md_content():
@@ -396,20 +409,49 @@ def gemini_md_has_paths(home=None):
     """Read only: GEMINI.md still holds a managed block written by an earlier release, which
     named the vault path (and, later, the project roots)."""
     try:
-        text = global_gemini_md_path(home=home).read_text(encoding='utf-8')
+        read = _read_gemini_md(global_gemini_md_path(home=home))
     except (OSError, UnicodeError):
         return False
-    return any(_GEMINI_LEGACY_LINE.search(match.group(0)) for match in GEMINI_BLOCK.finditer(text))
+    return bool(read) and any(_GEMINI_LEGACY_LINE.search(m.group(0)) for m in GEMINI_BLOCK.finditer(read[1]))
 
 
-def antigravity_pointer(vault, state, home=None):
-    """Doctor's read-only view of an earlier release's GEMINI.md block, reported whether or not
-    this vault still has an Antigravity handler (an older hooks.json can drop the handler and
-    leave the block loaded everywhere). None when there is no such block."""
-    if not gemini_md_has_paths(home=home):
+def gemini_md_unclear(home=None):
+    """Read only: install and uninstall leave GEMINI.md alone and the user cleans it by hand.
+
+    True for a path that exists but is no regular file, and for a marker or an earlier vault line
+    outside every complete block (what belongs to the bridge is ambiguous there)."""
+    path = global_gemini_md_path(home=home)
+    try:
+        read = _read_gemini_md(path)
+    except (OSError, UnicodeError):
+        return path.exists()
+    if read is None:
+        return path.exists()
+    return bool(_GEMINI_STRAY.search(GEMINI_BLOCK.sub('', read[1])))
+
+
+def _antigravity_owner(state, home=None):
+    target = global_hook_path('antigravity', home=home)
+    if not target.exists():
+        return 'absent'
+    try:
+        data = json.loads(target.read_text(encoding='utf-8')) if target.is_file() else None
+    except (OSError, ValueError, UnicodeError):
+        data = None
+    return _bridge_owner('antigravity', state, data)['state'] if isinstance(data, dict) else 'unidentified'
+
+
+def antigravity_pointer(state, home=None):
+    """Doctor's read-only view of GEMINI.md: an earlier release's path block, or text the bridge
+    will not edit, reported whether or not a handler remains (an older hooks.json can drop it and
+    leave the paths loaded everywhere), with the hook owner for the hint. None when clean."""
+    if gemini_md_unclear(home=home):
+        status = 'manual_cleanup'
+    elif gemini_md_has_paths(home=home):
+        status = 'legacy_paths'
+    else:
         return None
-    return {'status': 'legacy_paths',
-            'bridge_installed': bool(global_bridge_paths(vault, state, only_harness='antigravity', home=home))}
+    return {'status': status, 'owner': _antigravity_owner(state, home=home)}
 
 
 def _backup_file(path, *, source=None):
@@ -807,15 +849,17 @@ def update_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
     gemini_path.parent.mkdir(parents=True, exist_ok=True)
     block = gemini_md_content()
+    if gemini_md_unclear(home=home):
+        return gemini_path  # left alone; install reports the manual cleanup
     if gemini_path.is_file():
-        original = gemini_path.read_text(encoding="utf-8")
+        bom, original = _read_gemini_md(gemini_path)
         if _GEMINI_SPAN.search(original):
             new_content = _GEMINI_SPAN.sub(lambda m: "\n\n" + block + "\n\n", original).strip() + "\n"
         else:
             new_content = (original.rstrip() + "\n\n" + block + "\n").lstrip()
         if original.strip() != new_content.strip():
             _backup_file(gemini_path)
-            gemini_path.write_text(new_content, encoding="utf-8")
+            gemini_path.write_text(bom + new_content, encoding="utf-8")
     else:
         new_content = block + "\n"
         gemini_path.write_text(new_content, encoding="utf-8")
@@ -824,15 +868,15 @@ def update_gemini_md(home=None):
 
 def remove_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
-    if not gemini_path.is_file():
-        return 0
-    original = gemini_path.read_text(encoding="utf-8")
+    if not gemini_path.is_file() or gemini_md_unclear(home=home):
+        return 0  # an unclear file is left alone; uninstall reports the manual cleanup
+    bom, original = _read_gemini_md(gemini_path)
     if not _GEMINI_SPAN.search(original):
         return 0
     _backup_file(gemini_path)
     new_content = _GEMINI_SPAN.sub("\n\n", original).strip()
     if new_content:
-        gemini_path.write_text(new_content + "\n", encoding="utf-8")
+        gemini_path.write_text(bom + new_content + "\n", encoding="utf-8")
     else:
         gemini_path.unlink()
     return 1
@@ -1189,6 +1233,8 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         'events': handled_events(harness, events) if harness != 'antigravity' else events,
         'project_roots': [str(r) for r in roots],
     }
+    if gemini_path and gemini_md_unclear(home=home):
+        result['gemini_md_manual_cleanup'] = str(gemini_path)
     if replaced_owner:
         result['replaced_owner'] = replaced_owner
     return result
@@ -1204,9 +1250,12 @@ def uninstall_bridge(harness, home=None, *, state=None):
     if state is not None and owner != 'mine':
         # With no Beyin handler left at all, the GEMINI.md block has no owner to keep it.
         orphan = remove_gemini_md(home=home) if harness == 'antigravity' and owner == 'absent' else 0
-        return {
+        result = {
             'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': orphan,
         }
+        if harness == 'antigravity' and owner == 'absent' and gemini_md_unclear(home=home):
+            result['gemini_md_manual_cleanup'] = str(global_gemini_md_path(home=home))
+        return result
     removed_count = 0
     if harness == 'opencode':
         plugin_snapshot = _global_json_snapshot(target)
@@ -1260,12 +1309,15 @@ def uninstall_bridge(harness, home=None, *, state=None):
     if harness == 'antigravity':
         removed_count += remove_gemini_md(home=home)
 
-    return {
+    result = {
         'status': 'uninstalled',
         'harness': harness,
         'hook_file': str(target),
         'removed_count': removed_count,
     }
+    if harness == 'antigravity' and gemini_md_unclear(home=home):
+        result['gemini_md_manual_cleanup'] = str(global_gemini_md_path(home=home))
+    return result
 
 
 class _ParserExit(SystemExit):
