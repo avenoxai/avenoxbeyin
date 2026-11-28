@@ -867,6 +867,20 @@ def human_result(result, command, installed_version=None):
     elif command == 'bridge':
         status = result.get('status')
         harness = result.get('harness', 'bilinmiyor')
+        if status == 'installed' and harness == 'openbot':
+            lines = ['OpenBot çalışma alanı köprüsü kuruldu:']
+            for path in result.get('agent_files') or []:
+                lines.append('  Ajan talimatı: ' + plain_text(path))
+            for path in result.get('skill_files') or []:
+                lines.append('  Skill: ' + plain_text(path))
+            if result.get('project_roots'):
+                lines.append('  Kapsanan ajan alanları: ' + ', '.join(plain_text(r) for r in result['project_roots']))
+            for warning in result.get('warnings') or []:
+                lines.append('  Uyarı: ' + plain_text(warning))
+            for cmd in result.get('recommended_commands') or []:
+                lines.append('  Sağlayıcı köprüsü önerisi: ' + plain_text(cmd))
+            lines.append('Mevcut ajan talimatları korundu; değişiklik öncesi .bak yedeği alındı.')
+            return '\n'.join(lines)
         if status == 'installed':
             lines = ['Global kopru kuruldu (' + harness + '):']
             if result.get('hook_file'):
@@ -881,6 +895,15 @@ def human_result(result, command, installed_version=None):
                 lines.append('Mevcut kullanici ayarlari korundu; .bak yedegi alindi.')
             return '\n'.join(lines)
         elif status == 'uninstalled':
+            if harness == 'openbot':
+                lines = ['OpenBot çalışma alanı köprüsü kaldırıldı:']
+                for path in result.get('agent_files') or []:
+                    lines.append('  Temizlenen talimat: ' + plain_text(path))
+                for path in result.get('skill_files') or []:
+                    lines.append('  Kaldırılan skill: ' + plain_text(path))
+                lines.append('  Kaldırılan öğe sayısı: ' + str(result.get('removed_count', 0)))
+                lines.append('Kullanıcıya ait talimat ve skill dosyaları korundu.')
+                return '\n'.join(lines)
             lines = ['Global kopru kaldirildi (' + harness + '):']
             if result.get('hook_file'):
                 lines.append('  Hook ayari: ' + plain_text(result['hook_file']))

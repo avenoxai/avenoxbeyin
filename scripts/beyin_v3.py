@@ -1326,7 +1326,7 @@ def parser(note_namespace=None, is_json=False):
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
     context.add_argument("--file", help="JSON retrieval arguments, or - for stdin")
-    context.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh"), default="codex")
+    context.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot"), default="codex")
     context.add_argument("--project")
     context.add_argument("--audience", choices=("internal", "public"), default="internal")
     context.add_argument("--status", action="append", dest="statuses")
@@ -1360,7 +1360,7 @@ def parser(note_namespace=None, is_json=False):
     answer.add_argument("--project", required=True)
     receipt = sub.add_parser("receipt", help="Submit an idempotent source-linked receipt")
     receipt.add_argument("--file", help="JSON input path, or - for stdin (default without receipt flags)")
-    receipt.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh"), default="codex")
+    receipt.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot"), default="codex")
     receipt.add_argument("--event-id", help="Required receipt event identifier in flag mode")
     receipt.add_argument("--summary", help="Receipt summary text, preserving literal newlines")
     receipt.add_argument("--summary-file", type=Path, metavar="PATH", help="Read the receipt summary from a UTF-8 file")
@@ -1393,8 +1393,9 @@ def parser(note_namespace=None, is_json=False):
     ingest_server.add_argument("--port", type=int, default=8484, help="Port to listen on (default 8484)")
     ingest_server.add_argument("--token", help="Optional Bearer token for authentication")
     bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
-    bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode"), required=True)
+    bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
     bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")
+    bridge.add_argument("--openbot-db", type=Path, help="Optional read-only path to openbot.db for workspace checks")
     bridge.add_argument("--install", action="store_true", help="Install global bridge hooks")
     bridge.add_argument("--uninstall", action="store_true", help="Uninstall global bridge hooks")
     bridge.add_argument("--print-config", action="store_true", help="Print global hook JSON without installing")
@@ -1565,12 +1566,18 @@ def main(argv=None, return_result=False):
                 if not events:
                     argument_parser.error("Antigravity offers only SessionStart and Stop")
             if args.uninstall:
-                result = bridge_mod.uninstall_bridge(args.harness, state=state)
+                if args.harness == "openbot":
+                    if not args.project_root:
+                        argument_parser.error("--project-root is required with --uninstall for openbot")
+                    roots = [p.expanduser().resolve() for p in args.project_root]
+                    result = bridge_mod.uninstall_bridge(args.harness, state=state, roots=roots)
+                else:
+                    result = bridge_mod.uninstall_bridge(args.harness, state=state)
             elif args.install:
                 if not args.project_root:
                     argument_parser.error("--project-root is required with --install")
                 roots = [p.expanduser().resolve() for p in args.project_root]
-                result = bridge_mod.install_bridge(vault, state, args.harness, roots, events, args.context_chars, replace=args.replace)
+                result = bridge_mod.install_bridge(vault, state, args.harness, roots, events, args.context_chars, replace=args.replace, openbot_db=args.openbot_db)
             elif args.print_config:
                 if not args.project_root:
                     argument_parser.error("--project-root is required with --print-config")
@@ -1578,6 +1585,8 @@ def main(argv=None, return_result=False):
                 bridge_args = ["--vault", str(vault), "--state", str(state), "--harness", args.harness,
                                "--context-chars", str(args.context_chars), "--print-config"]
                 for r in roots: bridge_args.extend(["--project-root", str(r)])
+                if args.openbot_db is not None:
+                    bridge_args.extend(["--openbot-db", str(args.openbot_db)])
                 for event in events: bridge_args.extend(["--event", event])
                 code = bridge_mod.main(bridge_args)
                 if return_result:
