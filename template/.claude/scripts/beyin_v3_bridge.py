@@ -360,29 +360,38 @@ def global_opencode_settings_path(home=None):
     return global_opencode_plugin_path(home=home).parent.parent / 'beyin-v3-bridge.json'
 
 
-def _gemini_md_path(path):
-    text = str(path)
-    # Markdown paths need native backslashes; keep quotes/control characters on one data line.
-    if '"' in text or any(ord(char) < 32 for char in text):
-        return json.dumps(text, ensure_ascii=False)
-    return f'"{text}"'
+GEMINI_BLOCK = r"<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->"
 
 
-def gemini_md_content(vault, roots):
-    vault = Path(vault).resolve()
+def gemini_md_content():
+    """The user-level pointer Antigravity loads in every workspace: it names no path.
+
+    The vault location and the bound project roots stay out of it (earlier releases wrote both);
+    the bridge decides the scope in code and its startup note names the Beyin CLI only inside
+    a bound root, so a workspace without that note has no bridge."""
     return (
         "<!-- beyin-v3-bridge:start -->\n"
         "## İsteğe bağlı Beyin köprüsü\n"
-        f"Vault konumu (veri): {_gemini_md_path(vault)}\n"
-        "Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n"
-        + ''.join('- ' + _gemini_md_path(root) + '\n' for root in roots)
-        + "Diğer çalışma alanlarında bu yönergeyi uygulama.\n"
-        "Kullanıcı açıkça hafıza araması isterse vault içindeki beyin.py context komutunu kullan. "
+        "Beyin köprüsü yalnız kullanıcının kurulumda seçtiği proje klasörlerinde açılır. Orada konuşmanın "
+        "başında \"Beyin bridge active\" ile başlayan bir başlangıç notu gelir; Beyin CLI komutu o nottadır.\n"
+        "Bu konuşmada böyle bir not yoksa bu çalışma alanında Beyin köprüsü yoktur: Beyin komutu çalıştırma, "
+        "vault konumunu arama veya tahmin etme.\n"
+        "Not varsa ve kullanıcı açıkça hafıza araması isterse nottaki Beyin CLI ile context komutunu kullan. "
         "Kaynakları okumadan bilgi iddiasında bulunma. Kayıt için kullanıcının yetkisini ve "
         "receipt komutunun gerekli alanlarını denetle. Hafıza kullanmama isteğine uy; "
         "proje dosyalarını veya konuşmaları izinsiz kopyalama.\n"
         "<!-- beyin-v3-bridge:end -->"
     )
+
+
+def gemini_md_outdated(home=None):
+    """Read only: GEMINI.md still holds a pointer block other than this release's (an earlier
+    release's block carries the vault path and the project roots)."""
+    try:
+        text = global_gemini_md_path(home=home).read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return False
+    return any(block != gemini_md_content() for block in re.findall(GEMINI_BLOCK, text, flags=re.S))
 
 
 def _backup_file(path, *, source=None):
@@ -776,10 +785,10 @@ def _without_bridge(groups):
     return cleaned, removed
 
 
-def update_gemini_md(vault, roots, home=None):
+def update_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
     gemini_path.parent.mkdir(parents=True, exist_ok=True)
-    block = gemini_md_content(vault, roots)
+    block = gemini_md_content()
     pattern = r"(?:\r?\n)*<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->(?:\r?\n)*"
     if gemini_path.is_file():
         original = gemini_path.read_text(encoding="utf-8")
@@ -1154,7 +1163,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
 
     gemini_path = None
     if harness == 'antigravity':
-        gemini_path = update_gemini_md(vault, roots, home=home)
+        gemini_path = update_gemini_md(home=home)
 
     result = {
         'status': 'installed',
