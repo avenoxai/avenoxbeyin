@@ -37,7 +37,7 @@ Otomatik kurulum (`--install`):
   - Antigravity: `~/.gemini/config/hooks.json`.
   - OpenCode: `~/.config/opencode/plugins/beyin-v3-bridge.js` (`XDG_CONFIG_HOME` varsa `$XDG_CONFIG_HOME/opencode/plugins`). OpenCode'un proje eklentisi yalnız vault içinde yüklendiği için köprü, dört yaşam döngüsü olayını `beyin_v3_bridge.py`'ye ileten yönetilen bir global eklenti yazar. Python yolu, köprü komutu ve proje kökleri eklentinin bir üst klasöründeki yönetilen `beyin-v3-bridge.json` dosyasındadır (`~/.config/opencode/beyin-v3-bridge.json`); eklenti bu dosyayı her olayda okur. Çalışan bir OpenCode 2.2.6 servisi, yerinde yeniden yazılan eklenti dosyasına rağmen önceden içe aktardığı modülü kullanmaya devam etti; kökler bu yüzden modülde tutulmaz. Kökleri daraltan yeniden kurulum ve `--uninstall` servisi yeniden başlatmadan bir sonraki olaydan itibaren geçerli olur. Vault ve proje kökleri dışında sessizdir; Companion verisi taşımaz. İki yoldan birinde kullanıcıya ait bir dosya varsa hiçbiri yazılmaz, kurulum hata vererek durur. `--uninstall` yalnız yönetilen iki dosyayı siler. Yolu `opencode debug paths` çıktısındaki `config` satırıyla karşılaştırın (1.19.5 ve 2.2.6'da var); OpenCode servisi başka bir `XDG_CONFIG_HOME` ile çalışıyorsa kurulumu aynı değerle yapın.
 - **Otomatik `.bak` yedeği**: Var olan herhangi bir konfigürasyon dosyası değiştirilmeden önce yanına `.bak` uzantılı yedeği kaydedilir (örn. `hooks.json.bak`, `settings.json.bak`).
-- **Antigravity `GEMINI.md` işaretçisi**: `--harness antigravity --install` çalıştırıldığında, hook kaydına ek olarak kullanıcı ana dizinindeki `~/.gemini/config/GEMINI.md` dosyasına vault konumunu ve temel yönergeleri işaret eden idempotent bir blok (`<!-- beyin-v3-bridge:start --> ... <!-- beyin-v3-bridge:end -->`) eklenir veya güncellenir. Mevcut dosya varsa önce `GEMINI.md.bak` olarak yedeklenir.
+- **Antigravity `GEMINI.md` işaretçisi**: `--harness antigravity --install` çalıştırıldığında, hook kaydına ek olarak kullanıcı ana dizinindeki `~/.gemini/config/GEMINI.md` dosyasına temel yönergeleri taşıyan idempotent bir blok (`<!-- beyin-v3-bridge:start --> ... <!-- beyin-v3-bridge:end -->`) eklenir veya güncellenir. Mevcut dosya varsa önce `GEMINI.md.bak` olarak yedeklenir. Antigravity bu dosyayı her çalışma alanında yükler; bu yüzden blokta vault konumu ve proje kökleri yazmaz. Blok, modeli seçilen proje köklerinde gelen başlangıç notuna yönlendirir: mutlak Beyin CLI yolu o nottadır, not gelmeyen çalışma alanında köprü yoktur. `--context-chars 0`, tam talimata yetmeyen küçük bir bütçe ya da kapalı `context_mode` ile başlangıç notu gelmez; Antigravity oturumu o durumda Beyin CLI yolunu bilmez, hafıza araması için yolu kullanıcı verir. Önceki sürümlerin bloğu vault konumunu ve proje köklerini içeriyordu; güncelleme genel dosyalara dokunmaz, eski blok `--install` yeniden çalıştırılana kadar kalır ve `doctor` bunu söyler.
 
 Bozuk JSON veya beklenmeyen hook listesi biçimi korunur; kurulum hata vererek durur.
 Claude Code, Codex ve Antigravity hook JSON dosyalarında kurulum ve kaldırma
@@ -46,8 +46,9 @@ izinleri korunarak geçici dosya üzerinden değiştirilir. Windows'ta erişim
 bilgileri farklıysa veya dosyada alternatif veri akışı varsa işlem durur.
 Birden çok sabit bağlantısı (hardlink) olan dosyalar yerinde güncellenir.
 Yerinde yazma kesilirse önceki içeriği geri yüklemek için `.bak` yedeği kullanılabilir.
-Antigravity yönergesi de yalnız seçilen proje köklerinde geçerlidir; Companion
-dosyalarını otomatik okuma veya değiştirme talimatı vermez.
+Antigravity köprüsü de yalnız seçilen proje köklerinde çalışır; bu sınırı
+`GEMINI.md` metni değil köprünün kendisi uygular. Yönerge Companion dosyalarını
+otomatik okuma veya değiştirme talimatı vermez.
 
 Global istemci ayarları vault güncellemesinin rollback kapsamına girmez.
 Antigravity harness adı ve receipt biçimi 3.11.0'da zaten desteklenir; bu değişiklik
@@ -129,7 +130,8 @@ yolunu çağırmaya devam eder ([#618](https://github.com/avenoxai/avenoxbeyin/i
   kullanılır. İstemcinin kullandığı hesap ve varsa özel `CLAUDE_CONFIG_DIR` /
   `CODEX_HOME` ile çalıştır. İlgili genel ayarda
   Beyin köprü handler'ları yenilenir, ilgisiz ayarlar korunur. Antigravity'nin
-  `GEMINI.md` köprü işaretçisi de yeni vault yoluyla güncellenir.
+  `GEMINI.md` köprü işaretçisi yol taşımadığı için değişmez; önceki bir sürümün
+  bloğu kaldıysa bu kurulum onu da yeniler.
 - Elle kurduysan aynı kapsam, olay ve bütçe seçenekleriyle yeni konumdan
   `--print-config` çıktısını üret ve genel ayarda yalnız eski Beyin köprü
   handler'larını değiştir. Dosyanın tamamını ezme.

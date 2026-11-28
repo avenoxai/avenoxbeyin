@@ -28,6 +28,11 @@ yalnızca son kullanıcı-asistan alışverişini işler, konuşma başına bir 
 ikinci kez günlük loga yazmaz. Özet ve derleme mevcut `agy -p` oturumunu kullanır; doğrudan Gemini
 API anahtarı veya ikinci bir motor kopyası yoktur.
 
+Vault dışındaki proje klasörleri için isteğe bağlı köprü `docs/v3/GLOBAL-BRIDGE.md` içinde
+anlatılır. Köprünün `~/.gemini/config/GEMINI.md` dosyasına yazdığı blok her çalışma alanında
+yüklenir, bu yüzden vault konumunu ve proje köklerini içermez; Beyin CLI yolu yalnız seçilen
+proje köklerindeki başlangıç notunda gelir.
+
 Kurulumdan sonra Antigravity'yi doğrudan vault kökünde aç. İlk gerçek konuşmadan sonra
 `daily/YYYY-MM-DD.md` oluşmasını bekle; oluşmazsa `beyin doktor` çalıştır ve
 `.claude/scripts/.state/health.json` dosyasındaki son motor hatasını raporla.
