@@ -37,10 +37,6 @@ class HermesTurnStateTest(unittest.TestCase):
         self.state.mkdir()
         self.vault = self.root / 'vault'
         self.vault.mkdir()
-        # Outside the vault a local session is not served; these counters model one started there.
-        previous = os.getcwd()
-        os.chdir(self.vault)
-        self.addCleanup(os.chdir, previous)
         self.module = load_module()
         self.file = self.state / self.module.TURNS_FILE
         stub = patch.object(self.module, 'run_hook', return_value='ctx')
@@ -53,6 +49,8 @@ class HermesTurnStateTest(unittest.TestCase):
         }}), encoding='utf-8')
 
     def turn(self, hooks, session='synthetic-session', **kw):
+        # Only an admitted turn is counted: these sessions report a working directory in the vault.
+        kw.setdefault('cwd', str(self.vault))
         return hooks['pre_llm_call'](session_id=session, user_message='synthetic prompt', **kw)
 
     def stored(self):
@@ -269,8 +267,9 @@ class HermesTurnStateTest(unittest.TestCase):
             for session in ('synthetic-first', 'synthetic-second', 'synthetic-first', 'synthetic-third'):
                 (self.vault / session).mkdir(exist_ok=True)
                 self.turn(hooks, session, platform='desktop', cwd=str(self.vault / session))
+            calls = self.run.call_count
             hooks['on_session_finalize'](session_id='synthetic-second')
-            self.assertNotIn('cwd', self.run.call_args.args[2])
+            self.assertEqual(self.run.call_count, calls, 'an evicted session has no admitted evidence left')
             for session in ('synthetic-first', 'synthetic-third'):
                 hooks['on_session_finalize'](session_id=session)
                 self.assertEqual(self.run.call_args.args[2]['cwd'], str(self.vault / session))
