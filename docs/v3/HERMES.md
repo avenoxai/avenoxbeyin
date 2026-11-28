@@ -54,9 +54,10 @@ shared plugin directory on a multi-vault machine would use. The installer never 
 | `pre_llm_call` afterwards | `UserPromptSubmit` (`prompt` = user message) | ranked context for that turn, companion when the query asks for it |
 | `on_session_finalize` | `SessionEnd` | none; queues the checkpoint for receipt-gap tracking |
 
-Yerel bir yüzeyde (`cli`, `desktop` vb.) çalışma dizini vault dışında olan ya da bilinmeyen
-oturum bunların hiçbirini almaz ve kuyruğa olay yazmaz; ayrıntı aşağıda *Hook çalışma dizini*
-bölümünde.
+Bir tur bunları yalnız olumlu bir kanıtla alır: Hermes'in bildirdiği çalışma dizini vault'un
+içindedir ya da tur bir mesajlaşma kanalından gelir. Kanıtı olmayan tur (vault dışı veya
+bilinmeyen dizin, boş platform) hiçbir şey almaz ve kuyruğa olay yazmaz; ayrıntı aşağıda *Hook
+çalışma dizini* bölümünde.
 
 `pre_llm_call` returning `{"context": text}` is the only Hermes channel that injects text into a
 turn; the plugin uses nothing else. `on_session_end` is a *turn* outcome in Hermes, not a chat
@@ -95,8 +96,9 @@ Hermes passes `platform` to `pre_llm_call`. Sessions on platforms nobody sits in
 `sms`, `webhook`; see `DEFAULT_UNATTENDED_PLATFORMS`) still receive context, but their finalize does **not**
 queue `SessionEnd`. Those sessions never submit receipts, so counting them as checkpoints would
 make every later interactive start warn about "missing receipts". The platform is remembered
-from the first turn because Hermes reports a generic value at finalize. Unknown or absent
-platforms are tracked normally.
+from the first admitted turn because Hermes reports a generic value at finalize. Other
+admitted sessions are tracked normally; a session with no admitted turn queues nothing (see
+*Hook çalışma dizini*).
 
 #### Customizing platforms (`state/hermes-platforms.json`)
 
@@ -219,57 +221,69 @@ of the synthetic CI canaries.
 
 ### Hook çalışma dizini
 
-Hook payload'ındaki açık `cwd` önceliklidir. Desteklenen Hermes sürümlerinde
-`PluginContext.session_cwd()` her turda okunur: oturumun kayıtlı dizini veya profilin
-terminal dizini kullanılır; Desktop/CLI çalışma alanı vault ile değiştirilmez. İkisi de
-yoksa (eski Hermes'te `session_cwd` API'si yok) Hermes sürecinin kendi dizini geçerlidir;
-adaptör de proje etiketi için bu dizini kaydeder.
-Geçersiz açık dizin ve context okuma hatası başka bir projeye yönlendirilmez.
-Yeni turda dizin yoksa finalize için son seçim saklanır; bu dizin yeni tura taşınmaz.
-Açık geçersiz dizin veya context okuma hatası önceki seçimin yeniden kullanılmasını
-engeller. Finalize başka bir oturumun context'ini okumaz. Bu kayıt yalnız eklenti
-sürecinin belleğindedir; yeniden başlatma sonrası, yeni bir tur görülmeden yapılan
-finalize önceki dizini geri getiremez.
+Her callback aynı kuraldan geçer (`make_hooks` içindeki `admit`). Tam vault bağlamı için iki
+olumlu kanıttan biri gerekir:
 
-Dizini olmayan yerleşik gateway kanalları ve `hermes-platforms.json` içindeki özel
-kanallar vault'u kullanır. Yerel `cli/tui/gui/desktop/acp/tool/oneshot` etiketleri bu
-fallback'e dahil değildir; bilinmeyen, yapılandırılmamış etiketler gateway sayılmaz.
-Katılım/makbuz ayarları değişmez.
+1. **Vault içinde bilinen dizin.** Turun dizini (hook payload'ındaki açık `cwd`, yoksa
+   `PluginContext.session_cwd()`) vault'un içinde, bu kullanıcının listeleyip girebildiği gerçek
+   bir klasördür. İçerme yazımla değil dosya sistemi kimliğiyle ölçülür (klasörün kendisi veya
+   bir üst klasörü vault'un kendisi mi); büyük/küçük harf farkı ne yanlış bir kardeş klasörü içeri
+   alır ne de aynı klasörün başka yazımını dışarıda bırakır.
+2. **Mesajlaşma kanalı.** Turun platformu (callback'in bildirdiği, boşsa
+   `PluginContext.session_surface()`) Hermes'in yerleşik mesajlaşma kanallarından biridir
+   (`telegram`, `discord`, `slack`, `mattermost`, `matrix`, `signal`, `whatsapp`, `email`, `sms`,
+   `webhook`, `api_server` ve diğerleri; liste `MESSAGING_PLATFORMS`), `a2a` veya `cron`'dur ya
+   da `hermes-platforms.json` içinde adı geçen bir kanaldır. Yerel bir etiket
+   (`cli/tui/gui/desktop/acp/tool/oneshot/local`) hiçbir zaman kanal sayılmaz. Bir sohbetin
+   çalışma alanı yoktur; Hermes onun için profilin terminal dizinini bildirir ve bu dizin yalnız
+   proje etiketi olarak kullanılır. Dizin bildirmeyen kanal vault'u etiket olarak kullanır.
 
-#### Vault dışındaki yerel oturum
+Başka her şey hiçbir şey almaz: boş veya hiç gelmeyen platform, yerel ya da tanınmayan bir yüzey,
+bilinmeyen (`""`), okunamayan, göreli, eksik, dosya olan veya vault dışındaki dizin. Hermes
+sürecinin kendi dizini hiçbir zaman bir oturumun dizini yerine geçmez; klasik CLI sürecinin
+başlatıldığı dizini Hermes zaten `session_cwd()` ile bildirir. Karar her turda o turun
+callback'ine göre verilir; önceki bir turdan hatırlanan platform (örneğin CLI'da devam ettirilen
+bir Telegram sohbeti) yeni bir tura yetki vermez.
 
-Kural yalnız yerel yüzeyler içindir (`cli/tui/gui/desktop/acp/tool/oneshot`) ve o turun
-callback'inin bildirdiği platforma bakar; önceki bir turdan hatırlanan platform (örneğin CLI'da
-devam ettirilen bir Telegram sohbeti) yerel bir tura yetki vermez. Yerel tur vault bağlamını
-yalnız bilinen dizin vault'un içindeki gerçek bir klasörse alır. İçerme yazımla değil dosya
-sistemi kimliğiyle ölçülür (klasörün kendisi veya bir üst klasörü vault'un kendisi mi), bu
-yüzden büyük/küçük harf farkı ne yanlış bir kardeş klasörü içeri alır ne de aynı klasörün başka
-yazımını dışarıda bırakır. Dizin vault dışındaysa, yoksa, göreliyse, bir dosyaysa, okunamıyorsa
-ya da Hermes onu bilinmiyor (`""`) diye bildirdiyse eklenti o turda hiçbir şey eklemez:
-Companion, notlar, makbuz hatırlatması ve kuyruk olayı yok. Bilinmeyen dizin hiçbir zaman Hermes
-sürecinin dizinine çevrilmez; tek istisna `session_cwd` API'si olmayan eski Hermes'te bir
-terminal yüzeyidir (`cli`, `tui`, `oneshot`), çünkü orada oturumun dizini sürecin dizinidir.
+Kabul edilmeyen tur hiçbir iz bırakmaz: bağlam, makbuz hatırlatması, tur sayımı ve kuyruk olayı
+yok. Katılım (makbuz hatırlatması ve `SessionEnd` takibi) oturumun ilk **kabul edilen** turunun
+platformuyla belirlenir. Finalize yalnız kabul edilmiş bir turu olan oturum için `SessionEnd`
+yazar: bu süreçte kabul edilmiş bir tur ya da `hermes-turns.json` içinde sayılmış bir tur gerekir.
+Hiç yazılmamış, süresi dolmuş, taşmadan atılmış veya zaten tüketilmiş bir kayıt kanıt sayılmaz.
+`SessionEnd` oturumun son kabul edilen dizinini taşır; finalize'da gelen açık bir dizin yalnız
+kendisi de kabul edilecek bir dizinse onun yerine geçer. Bilinen bir dizin yoksa kanal
+oturumları vault'u, diğerleri boş bir `cwd` gönderir; böylece Hermes sürecinin dizini hiçbir
+zaman etiket olmaz. Bu kayıt yalnız eklenti sürecinin belleğindedir.
 
-Reddedilen tur sayılmaz, yani vault'un makbuz hatırlatma sayacını ilerletmez. Hiçbir turu
-kabul edilmemiş oturumun finalize'ı `SessionEnd` yazmaz; eklenti yeniden başlasa bile, çünkü
-reddedilen yerel tur `hermes-turns.json` içinde sıfır turlu bir satır bırakır (yalnız
-özetlenmiş oturum anahtarı, platform ve zaman). En az bir turu kabul edilmiş oturum vault'ta
-bir kontrol noktası açtığı için finalize'da yine kapanır, ama reddedilen bir dizin altında
-kaydedilmez. Dizin her turda yeniden okunur; oturum vault içindeki bir klasöre geçerse o
-turdan itibaren bağlam gelir.
+Neden: Claude, Codex, Antigravity ve OpenCode vault dışında global köprüden geçer; köprü yalnız
+kullanıcının açıkça verdiği proje köklerinde çalışır ve orada da Companion, özel notlar ve
+başka projelerin kayıtları verilmez. Hermes için böyle bir kök listesi yok. Liste olmadan hangi
+klasörün izinli olduğu bilinemez; bu yüzden kapı yalnız olumlu kanıtla açılır.
 
-Gateway kanalları ve platform bildirmeyen callback'ler değişmez. Telegram, Discord, Mattermost
-gibi kanallar dizin bildirmese ve Hermes süreci vault dışında çalışsa da eskisi gibi vault
-bağlamını alır.
+#### Güncellemeden sonra kim bağlam kaybeder
 
-Neden: Claude, Codex, Antigravity ve OpenCode vault dışında global köprüden geçer; köprü
-yalnız kullanıcının açıkça verdiği proje köklerinde çalışır ve orada da Companion, özel
-notlar ve başka projelerin kayıtları verilmez. Hermes için böyle bir kök listesi yok. Liste
-olmadan hangi klasörün izinli olduğu bilinemez, bu yüzden yerel kapı kapalı kalır.
+Güncellemeden önce her Hermes oturumu tam bağlam alıyordu. Değişiklik, Hermes eklentiyi yeniden
+yükleyince geçerli olur: güncellemeden sonra çalışan Desktop, gateway (`hermes serve`) ve CLI
+süreçlerini yeniden başlat, yoksa kayıtlı hook'lar eski kodla çalışmaya devam eder. Sonra:
 
-Güncellemeden önce vault dışındaki yerel oturum da tam bağlam alıyordu. Şimdi böyle bir
-oturumda Beyin bağlamı görünmez. Değişiklik, Hermes eklentiyi yeniden yükleyince geçerli olur:
-güncellemeden sonra çalışan Desktop, gateway (`hermes serve`) ve CLI süreçlerini yeniden başlat,
-yoksa kayıtlı hook'lar eski kodla çalışmaya devam eder. Eski davranışı bilerek istiyorsan
-Hermes'i vault klasöründe başlat (`cd "VAULT_YOLU"`, sonra `hermes`) ya da Desktop'ta çalışma
-alanı olarak vault'u seç.
+- **Vault dışındaki bir klasörde açılan CLI, TUI veya Desktop oturumu** bağlam almaz. İstiyorsan
+  Hermes'i vault klasöründe başlat (`cd "VAULT_YOLU"`, sonra `hermes`) ya da Desktop'ta çalışma
+  alanı olarak vault'u veya içindeki bir klasörü seç.
+- **v0.22.3'ten eski Hermes** (2026-10-21 öncesi; `PluginContext.session_cwd()` yok): yerel
+  oturumlar vault'ta başlatılsa bile bağlam almaz, çünkü eski Hermes'te gateway de `cli`/`tui`
+  etiketli oturum çalıştırır ve sürecin dizini oturumun dizinini kanıtlamaz. Hermes'i güncelle.
+  Mesajlaşma kanalları eskisi gibi çalışır.
+- **Tek sorguluk `hermes-agent` girişi** platformu boş gönderir. Hermes bu oturum için vault
+  içinde bir dizin bildirmiyorsa bağlam almaz; günlük kullanım için `hermes`'i vault klasöründe
+  başlat.
+- **Çalışma alanı bilinmeyen Desktop oturumu** (Hermes `""` bildirir) Hermes süreci vault'ta
+  çalışsa bile bağlam almaz; çalışma alanı olarak vault'u seç.
+- **Yerleşik listede olmayan bir eklenti mesajlaşma kanalı** (örneğin `irc`) vault içinde bir
+  dizin bildirmiyorsa bağlam almaz. Kanalı tanıt:
+  `python3 beyin.py preferences --hermes-attended-platform irc` (kişisel sohbet) ya da
+  `--hermes-unattended-platform irc` (bot).
+- **Hiç kabul edilmiş turu olmayan oturumun finalize'ı** artık `SessionEnd` yazmaz. Güncellemeden
+  önce başlamış oturumların sayılmış turları kanıt sayılır, onlar normal kapanır.
+
+Telegram, Discord, Slack, Mattermost gibi yerleşik kanallar ve `hermes-platforms.json`
+içindeki kanallar eskisi gibi vault bağlamını alır.
