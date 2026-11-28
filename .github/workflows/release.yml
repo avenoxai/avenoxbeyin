@@ -109,7 +109,7 @@ jobs:
       # Standalone release dispatches must verify the full suite themselves.
       - name: Offline contracts
         if: github.event_name == 'workflow_dispatch'
-        run: python scripts/run_v3_tests.py
+        run: python scripts/run_v3_tests.py --jobs 4
       - name: Retrieval gates
         if: github.event_name == 'workflow_dispatch'
         run: python scripts/evaluate_v3.py

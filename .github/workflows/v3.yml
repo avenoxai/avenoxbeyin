@@ -61,6 +61,6 @@ jobs:
         shell: pwsh
         run: ./scripts/setup_v3_poppler.ps1
       - name: Offline source, runtime, lifecycle and skill contracts
-        run: python scripts/run_v3_tests.py
+        run: python scripts/run_v3_tests.py --jobs 4
       - name: Frozen development and holdout retrieval gates
         run: python scripts/evaluate_v3.py

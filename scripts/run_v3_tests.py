@@ -25,8 +25,8 @@ def run_tests(filename):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('-j', '--jobs', type=int, default=min(4, os.cpu_count() or 1),
-                        help='maximum concurrent test modules (default: up to 4)')
+    parser.add_argument('-j', '--jobs', type=int, default=8,
+                        help='maximum concurrent test modules (default: up to 8, capped at the CPU count)')
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
@@ -46,11 +46,16 @@ def main():
     if not sizes:
         parser.error(f'no tests matched {PATTERN}')
 
+    # These modules exercise a large install/rollback matrix even though
+    # their test files are short. Starting them late leaves other cores idle.
+    install_matrices = {'v3_line_endings_test.py', 'v3_update_test.py', 'v3_homepage_policy_test.py'}
+    order = sorted(sizes, key=lambda name: (name in install_matrices, sizes[name]), reverse=True)
+    jobs = min(args.jobs, os.cpu_count() or 1, len(order))
     started = time.monotonic()
     failed = []
-    print(f'Running {len(sizes)} test modules with up to {args.jobs} workers', flush=True)
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        pending = {pool.submit(run_tests, name): name for name in sorted(sizes, key=sizes.get, reverse=True)}
+    print(f'Running {len(sizes)} test modules with up to {jobs} workers', flush=True)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = {pool.submit(run_tests, name): name for name in order}
         try:
             for future in as_completed(pending):
                 name = pending[future]
