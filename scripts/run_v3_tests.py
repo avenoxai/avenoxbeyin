@@ -48,6 +48,7 @@ def main():
 
     started = time.monotonic()
     failed = []
+    print(f'Running {len(sizes)} test modules with up to {args.jobs} workers', flush=True)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         pending = {pool.submit(run_tests, name): name for name in sorted(sizes, key=sizes.get, reverse=True)}
         try:
