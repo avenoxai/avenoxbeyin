@@ -196,6 +196,60 @@ class CapturedCardTest(unittest.TestCase):
             self.assertNotIn('mavikutu47', hatirla.log_path(state).read_text(encoding='utf-8'))
 
 
+class RefreshTest(IndexedVault):
+    def test_refresh_indexes_what_arrived_since_the_last_sync(self):
+        note(self.vault / 'notes/yeni.md', {'id': 'yeni', 'kind': 'note', 'visibility': 'internal'},
+             'Zümrüt kanarya kararı yeni yazıldı.')
+        self.assertEqual(hatirla.search(self.vault, self.state, 'zümrüt kanarya')['sonuclar'], [])
+        self.assertEqual(hatirla.refresh(self.vault, self.state), {'status': 'guncel'})
+        self.assertEqual([r['id'] for r in self.found('zümrüt kanarya')], ['yeni'])
+
+    def test_a_refresh_that_cannot_run_keeps_the_old_index(self):
+        import sqlite3
+        import beyin_v3_sync
+        for error in (PermissionError('salt okunur durum klasoru'), sqlite3.OperationalError('database is locked')):
+            with patch.object(beyin_v3_sync, 'SyncEngine', side_effect=error):
+                answer = hatirla.refresh(self.vault, self.state)
+            self.assertEqual(answer['status'], 'guncellenemedi')
+            self.assertIn(str(error), answer['neden'])
+        self.assertIn('festival-karar', [r['id'] for r in self.found()])
+
+    @unittest.skipIf(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
+                     'folder permissions do not bind here')
+    def test_an_unwritable_state_folder_is_a_short_line_not_a_crash(self):
+        note(self.vault / 'notes/yeni.md', {'id': 'yeni', 'kind': 'note', 'visibility': 'internal'},
+             'Zümrüt kanarya kararı yeni yazıldı.')
+        database = self.state / 'memory.sqlite3'
+        for path, locked in ((self.state, 0o500), (database, 0o400)):
+            self.addCleanup(path.chmod, path.stat().st_mode)
+            path.chmod(locked)
+        self.assertEqual(hatirla.refresh(self.vault, self.state)['status'], 'guncellenemedi')
+        self.assertIn('festival-karar', [r['id'] for r in self.found()])
+
+    def test_a_refresh_between_preview_and_copy(self):
+        result = next(r for r in self.found() if r['id'] == 'festival-karar')
+        copied = []
+        # Nothing changed: the refresh keeps id, hash and revision, so the copy goes through.
+        self.assertEqual(hatirla.refresh(self.vault, self.state), {'status': 'guncel'})
+        hatirla.copy(self.vault, self.state, result, clipboard=lambda text: copied.append(text) or 'test')
+        self.assertEqual(copied, [result['alinti']])
+        # The note changed and the refresh indexed the change: the shown passage is refused.
+        path = self.vault / result['kaynak']
+        path.write_text(path.read_text(encoding='utf-8').replace('kayıt masasında', 'kartın arkasında'),
+                        encoding='utf-8', newline='\n')
+        self.assertEqual(hatirla.refresh(self.vault, self.state), {'status': 'guncel'})
+        with self.assertRaises(hatirla.Changed):
+            hatirla.copy(self.vault, self.state, result, clipboard=lambda text: copied.append(text) or 'test')
+        self.assertEqual(len(copied), 1)
+
+    def test_an_unchanged_refresh_keeps_the_screen(self):
+        before = self.found()
+        hatirla.refresh(self.vault, self.state)
+        self.assertTrue(hatirla.same_results(before, self.found()))
+        self.assertFalse(hatirla.same_results(before, before[1:] + before[:1]) if len(before) > 1 else
+                         hatirla.same_results(before, []))
+
+
 class CopyTest(IndexedVault):
     def setUp(self):
         super().setUp()
@@ -620,7 +674,7 @@ class CaptureWindowKeyTest(pano.ScreenshotFiles, unittest.TestCase):
 # A tkinter that plays a script: type into the field, press keys, then report what it showed.
 # It also keeps the developer's clipboard out of the test unless the real one is asked for.
 FAKE_TK = textwrap.dedent('''
-    import json, os, sys
+    import json, os, sys, time
 
     class TclError(Exception):
         pass
@@ -703,6 +757,12 @@ FAKE_TK = textwrap.dedent('''
             for action, value in SCRIPT:
                 if action == 'type':
                     entry.text = value
+                elif action == 'idle':  # let the background index refresh finish and report back
+                    while self.alive and self.timers:
+                        handler, args = self.timers.pop(0)
+                        handler(*args)
+                        time.sleep(0.01)
+                    SEEN['status'].append(Label.status.options.get('text'))
                 elif action == 'key':
                     self.handlers[value](None)
                     SEEN['status'].append(Label.status.options.get('text'))
@@ -745,14 +805,14 @@ class InstalledEntryTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return done
 
-    def recall(self, query):
+    def recall(self, query, script=None):
         """The installed `beyin.py yakala hatirla` with the scripted window: type, Enter, Enter."""
         (self.stub / 'tkinter/__init__.py').write_text(FAKE_TK, encoding='utf-8')
         report, clipboard = self.root / 'report.json', self.root / 'clipboard.txt'
         if REAL_CLIPBOARD and os.name == 'nt':
             self.addCleanup(pano.set_clipboard, {})
         self.entry('yakala', '--json', 'hatirla', PYTHONPATH=str(self.stub),
-                   HATIRLA_TEST_SCRIPT=json.dumps([['type', query], ['key', '<Return>'], ['key', '<Return>']]),
+                   HATIRLA_TEST_SCRIPT=json.dumps(script or [['type', query], ['key', '<Return>'], ['key', '<Return>']]),
                    HATIRLA_TEST_REPORT=str(report), HATIRLA_TEST_CLIPBOARD=str(clipboard),
                    **({'HATIRLA_TEST_REAL_CLIPBOARD': '1'} if REAL_CLIPBOARD else {}))
         seen = json.loads(report.read_text(encoding='utf-8'))
@@ -772,6 +832,19 @@ class InstalledEntryTest(unittest.TestCase):
         self.assertIn('Soyadı kayıt masasında kalacak.', pasted)
         self.assertIn(pasted, seen['labels'])  # exactly the passage that was shown
         self.assertEqual([(e['kayit'], e['eylem']) for e in log], [('festival-karar', 'panoya_kopyalandi')])
+        self.assertEqual(seen['status'][-1], '✓  Panoya kopyalandı')
+
+    def test_yakala_then_hatirla_without_any_sync(self):
+        # A person with no agent: nothing else ever syncs. The window's own refresh finds the card.
+        self.entry('yakala', '--json', 'ekle', '--metin', 'Bahçe kapısı kodu değil, teslim saati: cuma 17:00.',
+                   '--neden', 'teslim kararı')
+        self.assertFalse((self.state / 'memory.sqlite3').exists() and
+                         'teslim' in (self.state / 'memory.sqlite3').read_bytes().decode('latin-1'))
+        seen, pasted, log = self.recall('teslim saati', script=[
+            ['type', 'teslim saati'], ['key', '<Return>'], ['idle', None], ['key', '<Return>']])
+        self.assertTrue(seen['rows'][0].startswith('  özel · '), seen['rows'])
+        self.assertIn('teslim saati: cuma 17:00', pasted)
+        self.assertEqual([e['eylem'] for e in log], ['panoya_kopyalandi'])
         self.assertEqual(seen['status'][-1], '✓  Panoya kopyalandı')
 
     def test_yakala_then_hatirla_with_a_private_card(self):

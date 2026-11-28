@@ -5,8 +5,12 @@ Yakala brings a selection into the vault; Hatırla gives one remembered passage 
 app in front of the person, with no agent and no plugin in between.
 
 - Opening the window shows an empty field: no recent titles, no counts (it may be on a shared screen).
+- Opening the window brings the index up to date in the background with the vault's own sync
+  (the engine `beyin.py sync` and the hooks run), then runs the current query again: a person who
+  uses no agent still finds what Yakala captured a minute ago. If that refresh cannot run, the
+  window says so in one line and searches the index it has.
 - Search is the existing read-only retrieval with its trust, sensitive-folder, rejection and
-  freshness gates: no second index, no sync, no counters, no worker. The person at the window
+  freshness gates: no second index, no counters, no worker. The person at the window
   owns the vault, so the audience is the owner's: notes marked private, which include what
   Yakala captured from the clipboard, are found and carry an "özel" tag.
 - What this promises, and what it does not: Beyin's supported doors (the `context` CLI, which
@@ -34,6 +38,7 @@ import secrets
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 sys.dont_write_bytecode = True  # importing the engine must not write __pycache__ into the vault
@@ -153,6 +158,30 @@ def search(vault, state, query, limit=RESULT_LIMIT, engine=None):
                         'ozet': re.sub(r'\s+', ' ', item.get('text') or '').strip(),
                         'alinti': excerpt(engine, record, query, item.get('text'))})
     return {'status': 'tamam', 'sonuclar': results}
+
+
+def refresh(vault, state, engine=None):
+    """Bring the index up to date with the vault's own sync engine. Never raises.
+
+    Returns {'status': 'guncel'} or {'status': 'guncellenemedi', 'neden': ...}: a state folder
+    that cannot be written, a sync another process holds past the database's busy timeout, or any
+    other error leaves the existing index in place for the search.
+    """
+    try:
+        _engine() if engine is None else engine
+        from beyin_v3_sync import SyncEngine
+        outcome = SyncEngine(Path(vault), Path(state)).sync()
+    except Exception as exc:  # noqa: BLE001 - the window must keep working on the old index
+        return {'status': 'guncellenemedi', 'neden': (type(exc).__name__ + ': ' + str(exc))[:160]}
+    if isinstance(outcome, dict) and outcome.get('status') not in ('succeeded', 'degraded'):
+        return {'status': 'guncellenemedi', 'neden': str(outcome.get('status'))[:160]}
+    return {'status': 'guncel'}
+
+
+def same_results(old, new):
+    """True when a refreshed search shows exactly what is on screen (ids, sources, hashes, passages)."""
+    keys = ('id', 'kaynak', 'surum', 'revizyon', 'ozel', 'alinti')
+    return [tuple(r.get(k) for k in keys) for r in old] == [tuple(r.get(k) for k in keys) for r in new]
 
 
 def row_text(result):
@@ -573,6 +602,8 @@ def window(vault, state, ui, graphical=False):
     status = tk.Label(footer, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w',
                       text='Yaz, Enter ile ara.')
     status.pack(side='left')
+    freshness = tk.Label(footer, bg=P['bg'], fg=P['faint'], font=ui._font(10), anchor='w', text='Dizin güncelleniyor…')
+    freshness.pack(side='left', padx=(12, 0))
     button = tk.Label(footer, text='Kopyala', bg=P['key'], fg=P['faint'], font=ui._font(12, 'bold'), padx=12, pady=4,
                       cursor='hand2')
     button.pack(side='right')
@@ -599,35 +630,76 @@ def window(vault, state, ui, graphical=False):
             where.pack(fill='x', padx=pad, pady=(6, 0))
             found['shown'] = True  # no fixed height: the window grows to the list and the preview
 
-    def run_search():
-        query = clean_query(entry.get())
-        found['query'] = query
-        listing.delete(0, 'end')
-        found['results'] = []
+    def run_search(query=None):
+        again = query is not None  # the refresh finished: the same query, on the fresh index
+        query = clean_query(entry.get()) if query is None else query
+        if not again:
+            found['query'] = query
         if not query:
-            show()
-            return say('Önce bir şey yaz', P['accent'])
-        say('Aranıyor…')
-        root.update_idletasks()
+            if not again:
+                listing.delete(0, 'end')
+                found['results'] = []
+                show()
+                say('Önce bir şey yaz', P['accent'])
+            return
+        if not again:
+            say('Aranıyor…')
+            root.update_idletasks()
         try:
             answer = search(vault, state, query)
         except Exception as exc:  # a broken index is reported, never a crash on a shared screen
-            show()
-            return say('Aranamadı: ' + str(exc)[:80], P['accent'])
+            if not again:
+                listing.delete(0, 'end')
+                found['results'] = []
+                show()
+                say('Aranamadı: ' + str(exc)[:80], P['accent'])
+            return
         if answer['status'] == 'dizin_yok':
+            listing.delete(0, 'end')
+            found['results'] = []
             show()
-            return say('Dizin henüz yok: önce beyin.py sync çalıştır.', P['accent'])
+            say('Dizin hazırlanıyor; biraz sonra sonuçlar kendiliğinden gelir.' if refreshing['on'] else
+                'Dizin henüz yok: beyin.py sync çalıştır.', P['accent'])
+            return
+        if again and same_results(found['results'], answer['sonuclar']):
+            return  # nothing changed: keep the selection and the preview exactly as they are
+        before = selected()
         found['results'] = answer['sonuclar']
+        listing.delete(0, 'end')
         reveal()
         listing.configure(height=max(1, len(found['results'])))
         for result in found['results']:
             listing.insert('end', row_text(result))
         if found['results']:
-            listing.selection_set(0)
+            ids = [r['id'] for r in found['results']]
+            index = ids.index(before['id']) if before and before['id'] in ids else 0
+            listing.selection_set(index)
+            listing.activate(index)
             say('↑↓ seç · Enter ya da Kopyala')
         else:
             say('Eşleşen not yok. Başka kelimeler dene.')
         show()
+
+    # The index catches up in the background; typing and searching never wait for it.
+    refreshing = {'on': True, 'answer': None}
+
+    def background():
+        refreshing['answer'] = refresh(vault, state)
+
+    worker = threading.Thread(target=background, name='hatirla-dizin', daemon=True)
+
+    def refreshed():
+        if worker.is_alive():
+            root.after(150, refreshed)
+            return
+        refreshing['on'] = False
+        answer = refreshing['answer'] or {'status': 'guncellenemedi'}
+        if answer['status'] == 'guncel':
+            freshness.configure(text='')
+        else:
+            freshness.configure(text='Dizin güncellenemedi; eldeki dizinle aranıyor.', fg=P['accent'])
+        if found['query']:
+            run_search(found['query'])
 
     def do_copy(_event=None):
         result = selected()
@@ -698,5 +770,9 @@ def window(vault, state, ui, graphical=False):
     root.lift()
     root.focus_force()
     entry.focus_set()
+    worker.start()
+    root.after(150, refreshed)
     root.mainloop()
+    # A sync must not be cut in the middle because the window closed; it is usually done already.
+    worker.join(60)
     return {'status': 'kapandi'}
