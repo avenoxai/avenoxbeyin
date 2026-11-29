@@ -32,7 +32,7 @@ from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_confli
                                   _record_excluded_dirs, _record_unreadable_sources,
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
-from beyin_v3_secrets import redact as redact_secrets, record as record_redactions
+from beyin_v3_secrets import OutsideSecretRefused, redact as redact_secrets, record as record_redactions, refusal
 from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked,
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
@@ -545,6 +545,10 @@ class SyncEngine:
     # Sources that scan could not read or parse, so it indexed no record and no visibility for
     # them; None until a scan has run on this engine.
     unreadable_sources = None
+    # None: the secret_filter preference decides at each write (base). A CLI write run outside
+    # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
+    # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
+    secret_policy = None
 
     def projection_helpers(self):
         return _hash, atomic, render
@@ -572,13 +576,23 @@ class SyncEngine:
     def snapshot_context(self, **kwargs):
         return self.store.snapshot_context(**kwargs)
 
+    def _screens(self):
+        return read_preferences(self.root)['secret_filter'] if self.secret_policy is None else True
+
+    def _refuse_or(self, original, protected, count):
+        if self.secret_policy != 'refuse':
+            return protected, count
+        if count:
+            raise OutsideSecretRefused(refusal('the text being written'))
+        return original, 0
+
     def _protect(self, text):
-        if not read_preferences(self.root)['secret_filter']:
+        if not self._screens():
             return text, 0
-        return redact_secrets(text, self.state)
+        return self._refuse_or(text, *redact_secrets(text, self.state))
 
     def _protect_metadata(self, metadata):
-        if not read_preferences(self.root)['secret_filter'] or not metadata:
+        if not self._screens() or not metadata:
             return metadata, 0
         total_redacted = 0
         protected = dict(metadata)
@@ -636,7 +650,7 @@ class SyncEngine:
 
             protected['facts'] = _walk_facts(protected['facts'])
 
-        return protected, total_redacted
+        return self._refuse_or(metadata, protected, total_redacted)
 
     def _record_redactions(self, count):
         if count:

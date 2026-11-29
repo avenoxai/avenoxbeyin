@@ -7,6 +7,7 @@ string in it holds a recognized secret. Nothing is masked, so what is stored alw
 was asked. Inside the vault, and with the preference on, behaviour is unchanged.
 All keys below are synthetic.
 """
+import base64
 import importlib.util
 import json
 import os
@@ -102,8 +103,8 @@ class OutsideSecretRefusalTest(unittest.TestCase):
     def test_preferences_view_says_outside_writes_with_a_secret_are_refused(self):
         done = run_python(self.vault / 'beyin.py', ['preferences', '--human'], self.repo, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('Sır süzgeci: kapalı (vault dışından gelen not, görev, receipt ve checkpoint yazmasında sır varsa '
-                      'yazma reddedilir; Yakala ve ingest-server kapsamda değil)',
+        self.assertIn('Sır süzgeci: kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır '
+                      'varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)',
                       done.stdout.decode('utf-8'))
 
     def test_human_output_names_the_field(self):
@@ -334,8 +335,86 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         self.assertIn('never a transcript', results[1][1])
 
     def test_chat_trace_session_value_is_checked(self):
-        self.assert_refused('--session', 'chat-trace', 'write', '--harness', 'codex', '--session', KEY,
-                            '--text', 'Temiz ozet.')
+        # A valid session id the owner registered as a literal in secret-patterns.txt.
+        session = 'c0ffee0123456789abcdef42'
+        patterns = self.state / 'secret-patterns.txt'
+        patterns.write_text(session + '\n', encoding='utf-8')
+        try:
+            self.assert_refused('--session', 'chat-trace', 'write', '--harness', 'codex', '--session', session,
+                                '--text', 'Temiz ozet.')
+        finally:
+            patterns.unlink()
+
+    # review round 2 --------------------------------------------------------------------
+    def test_a_numeric_fact_is_read_in_its_field(self):
+        self.assert_refused('metadata.facts.password', 'note-create', payload={
+            'source': 'notes/numeric-fact.md', 'text': 'Temiz.', 'metadata': {'facts': {'password': 123456789}}})
+
+    def test_a_header_the_trace_writer_folds_is_refused_by_the_writer(self):
+        # Split over two lines the request shows no Basic header; the trace folds it into one.
+        header = 'Basic\n' + base64.b64encode(b'synthetic-user:synthetic-pass').decode()
+        encoded = header.split('\n')[1]
+        before = tree(self.vault)
+        code, result, err = self.run_cli(self.repo, 'chat-trace', 'write', '--harness', 'codex',
+                                         '--session', '0123456789abcdef0123456d', '--text', 'Giris: ' + header)
+        self.assertEqual((code, result.get('error')), (1, 'OutsideSecretRefused'), (result, err))
+        self.assertEqual(tree(self.vault), before)
+        code, result, err = self.run_cli(self.repo, 'checkpoint', '--harness', 'codex', '--session',
+                                         '0123456789abcdef0123456e', payload={'chat_trace': 'Giris: ' + header})
+        self.assertIn('refused:', json.dumps(result), (result, err))
+        self.assertEqual(tree(self.vault), before)
+        self.assertNotIn(encoded, json.dumps(result))
+
+    def test_the_writer_refuses_what_the_request_check_missed(self):
+        # With the request check blinded, every field the existing filter masks is refused by
+        # the sync engine itself, before the note, task or receipt exists.
+        import io
+        cases = (
+            ('note-create', {'source': 'notes/backstop.md', 'text': 'Deploy ' + KEY}, 'notes/backstop.md'),
+            ('task-create', {'source': 'tasks/backstop.md', 'text': 'Temiz.',
+                             'metadata': {'id': 'backstop-task', 'title': 'Kur ' + KEY, 'status': 'active',
+                                          'owner': 'Synthetic Owner'}}, 'tasks/backstop.md'),
+            ('receipt', {'event_id': 'backstop-r1', 'summary': 'Bitti ' + KEY, 'refs': ['notes/reference.md']}, None))
+        for command, request, source in cases:
+            with self.subTest(command=command):
+                before = tree(self.vault)
+                argv = ['--vault', str(self.vault), '--state', str(self.state), command]
+                with patch('beyin_v3_secrets.secret_field', return_value=None), \
+                        patch('sys.stdin', io.StringIO(json.dumps(request))):
+                    result, code = cli.main(argv, return_result=True)
+                self.assertEqual((code, result.get('error')), (1, 'OutsideSecretRefused'), result)
+                self.assertIn('the text being written', result['message'])
+                self.assertEqual(tree(self.vault), before)
+
+    def test_a_key_in_the_vault_or_state_path_is_refused_by_option_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / ('vault-' + KEY), root / 'state'
+            vault.mkdir()
+            done = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', vault, '--state', state, 'note-create'],
+                              self.repo, self.env, payload={'source': 'notes/a.md', 'text': 'Temiz.'})
+            self.assertEqual(done.returncode, 1)
+            error = json.loads(done.stderr.decode('utf-8'))
+            self.assertEqual(error['error'], 'OutsideSecretRefused')
+            self.assertIn('refused: --vault holds', error['message'])
+            self.assertNotIn(KEY, done.stderr.decode('utf-8') + done.stdout.decode('utf-8'))
+            self.assertFalse(state.exists())
+
+    def test_a_preflight_error_writes_no_bytecode_on_direct_entry(self):
+        env = {key: value for key, value in self.env.items() if key != 'PYTHONDONTWRITEBYTECODE'}
+        scripts = self.vault / '.claude/scripts'
+        patterns = self.state / 'secret-patterns.txt'
+        patterns.write_text('abc\n', encoding='utf-8')  # Too short: the detector refuses to load it.
+        try:
+            before = tree(scripts)
+            done = run_python(scripts / 'beyin_v3_cli.py', ['--vault', self.vault, '--state', self.state,
+                                                            'note-edit'], self.repo, env,
+                              payload={'source': 'notes/x.md', 'expected_sha256': None, 'content': 'Temiz.'})
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn('invalid secret literal', done.stdout.decode('utf-8'))
+            self.assertEqual(tree(scripts), before)
+        finally:
+            patterns.unlink()
 
     def test_a_refusal_writes_no_bytecode_on_direct_entry(self):
         env = {key: value for key, value in self.env.items() if key != 'PYTHONDONTWRITEBYTECODE'}
@@ -400,6 +479,21 @@ class PreferenceOnTest(unittest.TestCase):
         self.assertEqual(outcomes['inside'], outcomes['outside'])
         self.assertNotIn('OutsideSecretRefused', outcomes['outside'][1])
         return outcomes['outside']
+
+    def test_one_preference_snapshot_decides_the_whole_invocation(self):
+        # The preference is turned off after the outside command took its snapshot (on):
+        # the writer still masks; it never reads "off" halfway and writes the key.
+        import beyin_v3_sync
+        real = beyin_v3_sync.read_preferences
+        argv = ['--vault', str(self.vault), '--state', str(self.state), 'note-create']
+        self.assertTrue(cli.outside_vault(self.vault))
+        import io
+        request = json.dumps({'source': 'notes/snapshot.md', 'text': 'Deploy ' + KEY})
+        with patch.object(beyin_v3_sync, 'read_preferences', lambda root: dict(real(root), secret_filter=False)), \
+                patch('sys.stdin', io.StringIO(request)):
+            result, code = cli.main(argv, return_result=True)
+        self.assertEqual(code, 0, result)
+        self.assertNotIn(KEY, (self.vault / 'notes/snapshot.md').read_text(encoding='utf-8'))
 
     def test_note_create_masks(self):
         code, text = self.both(lambda n: {'source': f'notes/{n}.md', 'text': 'Deploy ' + KEY,

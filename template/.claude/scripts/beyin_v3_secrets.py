@@ -339,6 +339,19 @@ def redact(text, state):
     return result, count
 
 
+class OutsideSecretRefused(ValueError):
+    """A write from a folder outside the vault, secret_filter off, carries a recognized secret."""
+
+
+def refusal(where, inside_hint=True):
+    """The refusal message: names the field or option, never the value."""
+    return ("refused: " + where + " holds what looks like a secret (API key, token or password); "
+            "nothing with it was written. Remove that value and run the command again. This check "
+            "applies to writes run from a folder outside the vault while secret_filter is off; if the "
+            "text is not a secret, write it without the full value" +
+            (", or run the same command from the vault folder." if inside_hint else "."))
+
+
 def secret_field(value, state, field, key=None):
     """Name the first string in a request (keys included) that holds a recognized secret.
 
@@ -351,6 +364,9 @@ def secret_field(value, state, field, key=None):
         candidates = [value] if key is None else [
             value, key + ': ' + value, key + ': ' + json.dumps(value, ensure_ascii=False)]
         return field if any(redact(text, state)[1] for text in candidates) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # A number lands in front matter as `password: 123456789`.
+        return field if key is not None and redact(key + ': ' + json.dumps(value), state)[1] else None
     if isinstance(value, dict):
         for name, item in value.items():
             if secret_field(name, state, 'key'):

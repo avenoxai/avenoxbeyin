@@ -1206,38 +1206,42 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
     """Refuse a covered write run outside the vault whose request holds a recognized secret.
 
     Pure: it reads the request, the vault preferences and the optional secret-patterns.txt,
-    and writes nothing, so it works before any index exists. With secret_filter on, the
-    preference decides as before, inside and outside; inside the vault nothing changes.
-    Returns the inputs it read, {option: value}, for the command to use instead of reading again.
+    and writes nothing, so it works before any index exists. Inside the vault, and for any
+    other command or action, it returns ({}, None) and nothing changes.
+    Returns (inputs, policy): the inputs it read, {option: value}, for the command to use instead
+    of reading again, and the sync engine's secret_policy for this invocation, taken from one
+    preference snapshot: 'mask' (preference on) or 'refuse' (off; the engine refuses whatever
+    the existing filter would have masked, in the text it writes).
     """
     kinds = _outside_inputs(args, receipt_flags)
     if kinds is None or not outside_vault(vault):
-        return {}
+        return {}, None
     _ensure_scripts_path()
-    bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # A refusal leaves no cache.
+    # A refusal or a preflight error leaves no cache; only a request that passes turns it back on.
+    bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    policy = None
     try:
-        try:
-            from beyin_v3_preferences import read as read_preferences
-            if read_preferences(vault)["secret_filter"]:
-                return {}
-        except Exception:
-            pass  # The command reports an unreadable preferences file itself; the check still runs.
-        try:
-            from beyin_v3_secrets import secret_field
-        except ImportError:
-            # A partial runtime cannot screen the request, so it cannot write it either.
-            raise OutsideSecretRefused(
-                "refused: the secret check (beyin_v3_secrets.py) is missing from this installation, so a "
-                "write from a folder outside the vault cannot be checked; nothing was written. Reinstall "
-                "or update Beyin, or run the command from the vault folder.") from None
-    finally:
+        from beyin_v3_preferences import read as read_preferences
+        policy = "mask" if read_preferences(vault)["secret_filter"] else "refuse"
+    except Exception:
+        pass  # The command reports an unreadable preferences file itself; the check still runs.
+    if policy == "mask":
         sys.dont_write_bytecode = bytecode
+        return {}, policy
+    try:
+        from beyin_v3_secrets import refusal, secret_field
+    except ImportError:
+        # A partial runtime cannot screen the request, so it cannot write it either.
+        raise OutsideSecretRefused(
+            "refused: the secret check (beyin_v3_secrets.py) is missing from this installation, so a "
+            "write from a folder outside the vault cannot be checked; nothing was written. Reinstall "
+            "or update Beyin, or run the command from the vault folder.") from None
     found = None
-    # Every flag value, input file names included (named by option, never by value).
+    # Every flag value, --vault, --state and input file names included (named by option, never by value).
     for name, value in sorted(vars(args).items()):
         if isinstance(value, Path):
             value = str(value)
-        if name not in ("vault", "state", "command") and isinstance(value, (str, list)):
+        if name != "command" and isinstance(value, (str, list)):
             found = found or secret_field(value, state, "--" + name.replace("_", "-"))
     inputs = {}
     for option, kind in kinds.items():
@@ -1247,13 +1251,11 @@ def refuse_outside_secret(args, receipt_flags, vault, state):
         label = "stdin" if getattr(args, option[2:].replace("-", "_")) in (None, "-") else option
         found = secret_field(value, state, "" if isinstance(value, dict) else label)
     if found:
-        raise OutsideSecretRefused(
-            "refused: " + found + " holds what looks like a secret (API key, token or "
-            "password); nothing was written. Remove that value and run the command again. This check "
-            "applies to writes run from a folder outside the vault while secret_filter is off; if the "
-            "text is not a secret, write it without the full value, or run the same command from the "
-            "vault folder.")
-    return inputs
+        # Backfill checks its summary itself wherever it runs, so the vault folder is no way out there.
+        raise OutsideSecretRefused(refusal(found, inside_hint=not (args.command == "chat-trace"
+                                                                     and args.action == "backfill")))
+    sys.dont_write_bytecode = bytecode
+    return inputs, policy
 
 
 def note_request(filename, args, read=read_json):
@@ -1749,7 +1751,7 @@ def main(argv=None, return_result=False, outside_check=True):
         # Before any index, engine or queue is opened; after the bytecode switch, since the check
         # imports runtime modules (a dry-run checkpoint must not leave a cache behind).
         # The local web page is the owner's own door, like Yakala: it passes outside_check=False.
-        inputs = refuse_outside_secret(args, receipt_flags, vault, state) if outside_check else {}
+        inputs, policy = refuse_outside_secret(args, receipt_flags, vault, state) if outside_check else ({}, None)
 
         def request_json(filename):
             return inputs.pop("--file") if "--file" in inputs else read_json(filename)
@@ -1771,6 +1773,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 if not read_only_doctor or str(exc) != "read-only runtime is not initialized":
                     raise
         sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
+        if sync is not None and policy:
+            sync.secret_policy = policy
         if args.command == "bridge":
             if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
                 argument_parser.error("--print-config, --install, and --uninstall are mutually exclusive")
@@ -2503,7 +2507,8 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.action == 'write':
                 if not args.harness or not args.session or (args.text is None and args.file is None):
                     raise ValueError('write requires --harness, --session and --text or --file')
-                result = chat_trace.write(vault, state, args.harness, args.session, trace_text())
+                result = chat_trace.write(vault, state, args.harness, args.session, trace_text(),
+                                         secret_policy=policy)
             elif args.harness or args.session or args.text is not None or args.file is not None:
                 raise ValueError('summary arguments are only valid with chat-trace write')
             else:
@@ -2662,8 +2667,11 @@ def main(argv=None, return_result=False, outside_check=True):
             payload = request_json(args.file)
             _ensure_scripts_path()
             import beyin_v3_checkpoint
+            checkpoint_sync = None if dry_checkpoint else load_sync()(vault, state)
+            if checkpoint_sync is not None and policy:
+                checkpoint_sync.secret_policy = policy
             result = beyin_v3_checkpoint.run_checkpoint(
-                None if dry_checkpoint else load_sync()(vault, state), vault, state, payload,
+                checkpoint_sync, vault, state, payload,
                 harness=args.harness, session=args.session or env_session(args.harness),
                 dry_run=args.dry_run
             )
@@ -2956,7 +2964,7 @@ def main(argv=None, return_result=False, outside_check=True):
         if isinstance(exc, ArgumentParsingError):
             error["error"] = "SystemExit"
             code = 2
-        if args.command in NOTE_JSON_COMMANDS and isinstance(exc, OutsideSecretRefused):
+        if args.command in NOTE_JSON_COMMANDS and type(exc).__name__ == "OutsideSecretRefused":
             error['status'] = 'error'  # Before the notes import: a partial runtime still says why.
         elif args.command in NOTE_JSON_COMMANDS:
             from beyin_v3_notes import NoteConflict, NotePartialWrite
