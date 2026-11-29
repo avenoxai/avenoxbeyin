@@ -103,6 +103,41 @@ def env_session(harness=None):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24] if raw else None
 
 
+def log_session_write(sync, result) -> None:
+    """Link a CLI write to its client session in `write_log` (#771 item 4).
+
+    A row is written only when the event snapshot holds exactly the bytes this command wrote
+    (`sha256` or `source_sha256` of the result), so another writer's revision is never claimed.
+    The table holds the event sequence, the hashed session, the client and the time: no path, no text.
+    Bookkeeping cannot cost the write itself.
+    """
+    harness = ("claude" if os.environ.get("CLAUDE_CODE_SESSION_ID")
+               else "pi" if os.environ.get("PI_SESSION_ID") else None)
+    source = result.get("source") if isinstance(result, dict) else None
+    written = result.get("sha256") or result.get("source_sha256") if isinstance(result, dict) else None
+    # A keyed replay returns the first write's result: that revision belongs to the first session.
+    if not harness or not isinstance(source, str) or not isinstance(written, str) or result.get("idempotent") is True:
+        return
+    try:
+        session = env_session(harness)
+        with sync.store._connect() as db:
+            owner = db.execute("SELECT id FROM markdown_sources WHERE source=?", (source,)).fetchone()
+            if owner is None:
+                return
+            rows = db.execute("SELECT sequence, record FROM events WHERE record_id=? ORDER BY sequence DESC LIMIT 20",
+                              (owner[0],)).fetchall()
+            sequence = next((row[0] for row in rows if json.loads(row[1]).get("source_sha256") == written), None)
+            if sequence is not None:
+                # Created on first use: a vault without session writes keeps its schema as before.
+                db.execute("CREATE TABLE IF NOT EXISTS write_log(event_sequence INTEGER NOT NULL, session TEXT NOT NULL, "
+                           "harness TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, "
+                           "PRIMARY KEY(event_sequence, session))")
+                db.execute("INSERT OR IGNORE INTO write_log VALUES (?,?,?,?,?)",
+                           (sequence, session, harness, time.time(), "cli"))
+    except Exception:
+        pass
+
+
 def _is_absolute_cross_platform(raw: str) -> bool:
     """True if a path is absolute on any supported platform (Windows or POSIX)."""
     return bool(re.match(r"^([A-Za-z]:[/\\]|[/\\])", raw))
@@ -2542,6 +2577,7 @@ def main(argv=None, return_result=False):
                 and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
+            log_session_write(sync, result)
         if return_result:
             return result, 0
         print(json.dumps(result, ensure_ascii=True, indent=2))

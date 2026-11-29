@@ -152,8 +152,12 @@ def _parameters(cutoff, limit=None):
 def prune_events(db, now, limit, record_mark=True):
     """Delete at most `limit` prunable events; the caller holds a write transaction."""
     cutoff = _record_mark(db, now) if record_mark else _cutoff(_marks(db), now)
-    return db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
-                      ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
+    removed = db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
+                         ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
+    # A write_log row lives as long as the event it names (#771 item 4).
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+        db.execute('DELETE FROM write_log WHERE event_sequence NOT IN (SELECT sequence FROM events)')
+    return removed
 
 
 def prunable_events(db, now):
