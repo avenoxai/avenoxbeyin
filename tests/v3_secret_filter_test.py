@@ -221,6 +221,28 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(count, 0)
                 self.assertEqual(filtered, phrase)
 
+    def test_turkish_camel_case_and_key_family_names_are_redacted(self):
+        fixtures = [
+            ('clientSecret: Synth3ticValue99', 'Synth3ticValue99'),
+            ('ENCRYPTION_KEY=Synth3ticValue99', 'Synth3ticValue99'),
+            ('APP_SIGNING_KEY="Synth3ticValue99"', 'Synth3ticValue99'),
+            ('masterKey = Synth3ticValue99', 'Synth3ticValue99'),
+            ('şifre: Synth3ticValue99', 'Synth3ticValue99'),
+            ('Parola=Synth3ticValue99', 'Synth3ticValue99'),
+            ('DB_SIFRE=Synth3ticValue99', 'Synth3ticValue99'),
+            ('Authorization: apikey Synth3ticValue99', 'Synth3ticValue99'),
+            ('Authorization: Api-Key Synth3ticValue99', 'Synth3ticValue99'),
+        ]
+        for text, secret in fixtures:
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(secret, filtered)
+        for text in ('şifre: "her ay değiştirilmeli"', 'ENCRYPTION_KEY_PATH=/etc/keys/app.pem',
+                     'Parola sıfırlama ekranı düzeltildi.', 'clientKeyword: description'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"

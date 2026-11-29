@@ -27,11 +27,13 @@ import sqlite3
 # tokenizer.pad_token = tokenizer.eos_token must not mask a note or block Jev.
 # Only the exact attribute names are skipped; SPLUNK_TOKEN still masks.
 # SECRET_KEY, AWS_SECRET_ACCESS_KEY and PRIVATE_KEY are among the most common
-# .env credentials; PUBLIC_KEY and *_KEY_PATH names stay unmasked.
+# .env credentials; PUBLIC_KEY and *_KEY_PATH names stay unmasked. clientSecret,
+# ENCRYPTION_KEY and the Turkish parola/şifre follow the same value rules.
 _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_token(?a:(?![a-z0-9_])))"
                 r"(?a:(?:[a-z_][a-z0-9_]*_|_)?)"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key"
-                r"|private[_ -]?key|secret|password|passwd)")
+                r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
+                r"|secret|password|passwd|parola|şifre|sifre)")
 # The name boundary is ASCII like the prefix. Unicode IGNORECASE lets [a-z] match
 # the Turkish İ and ı, which hid the whole value of KİŞİSEL_API_KEY=... while
 # MÜŞTERI_API_KEY=... was masked.
@@ -114,7 +116,7 @@ BUILTIN_PATTERNS = (
                r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
                r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
                r"(?:[ \t]*\r?\n[ \t]*-----END [A-Z0-9 ]*PRIVATE KEY-----)?"),
-    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*token[ \t]+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token|api-?key)[ \t]+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # Provider formats with a fixed, distinctive prefix. Stripe keys use underscores,
