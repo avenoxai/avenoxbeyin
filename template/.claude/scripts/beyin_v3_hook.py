@@ -239,7 +239,8 @@ def receipt_context(vault, state):
         return ""
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
-    with path.open(encoding="utf-8") as reader:
+    # One undecodable byte must not drop the whole opening as a "sync failed" notice.
+    with path.open(encoding="utf-8", errors="replace") as reader:
         content = reader.read(budget + 1)
     if len(content) > budget:
         content = content[:budget - len(marker)] + marker

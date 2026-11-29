@@ -318,6 +318,18 @@ class HookInstallerTest(unittest.TestCase):
         self.assertIn(summary, context)
         self.assertTrue(any(marker in context.casefold() for marker in ['historical', 'history', 'geçmiş', 'gecmis']))
 
+    def test_undecodable_byte_in_receipt_keeps_session_context(self):
+        engine = self.seed()
+        summary = 'SYNTHETIC_RECEIPT_CONTEXT Latest agreed verification step.'
+        engine.receipt('bad-byte', summary, ['notes/task.md'], 'codex')
+        path = self.vault / ('receipts/' + hashlib.sha256(b'bad-byte').hexdigest() + '.md')
+        path.write_bytes(path.read_bytes() + b'\nLegacy \xfe line.\n')  # e.g. saved by a cp1254 editor
+        self.assertIn(summary, self.hook.receipt_context(str(self.vault), str(self.state)))
+        response = self.invoke(dict(self.payload, hook_event_name='SessionStart', prompt='Nebula calibration'))
+        context = response['hookSpecificOutput']['additionalContext']
+        self.assertIn(summary, context)
+        self.assertNotIn('source sync failed', context)
+
     def test_receipt_context_truncation_marker_when_exceeding_budget(self):
         engine = self.seed()
         engine.receipt('short', 'Short summary.', ['notes/task.md'], 'codex')
