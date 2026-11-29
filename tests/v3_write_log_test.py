@@ -528,6 +528,12 @@ class CheckpointTouchedTest(unittest.TestCase):
                          [('notes/a.md', ['cli']), ('notes/b.md', ['cli'])])
         self.assertNotIn('notes/c.md', json.dumps(result))
         self.assertNotIn('touched', self.checkpoint('tc-s', '--dry-run'))
+        # The terminal output names them too, and a receipt shows its evidence status.
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import beyin_entry
+        self.assertIn('notes/a.md, notes/b.md', beyin_entry.human_result(result, 'checkpoint', None))
+        self.assertIn('Kayit kaniti: partial', beyin_entry.human_result(
+            {'status': 'succeeded', 'evidence': {'status': 'partial'}}, 'receipt', None))
 
 def key(rel):
     return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]

@@ -458,7 +458,17 @@ def human_result(result, command, installed_version=None):
         steps = result.get('steps') or {}
         parts = [f"{k}={v.get('status') if isinstance(v, dict) else v}" for k, v in steps.items()]
         summary = ', '.join(parts) if parts else 'adim yok'
-        return f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."
+        lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
+        if isinstance(result.get('evidence'), dict):
+            lines.append('Kayit kaniti: ' + plain_text(str(result['evidence'].get('status', 'unknown'))))
+        touched = result.get('touched')
+        if isinstance(touched, dict) and isinstance(touched.get('notes'), list):
+            # The notes the session changed, from the write log (#968 item 4), not from the agent's claim.
+            names = [plain_text(str(note.get('source'))) for note in touched['notes'] if isinstance(note, dict)]
+            more = touched.get('more') or 0
+            lines.append('Bu oturumda degisen notlar (yazim kaydi): ' + (', '.join(names) if names else 'yok') +
+                         (f' (+{more})' if more else ''))
+        return '\n'.join(lines)
 
     if command == 'mutation-queue':
         if isinstance(result.get('enabled'), bool):

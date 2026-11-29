@@ -310,9 +310,13 @@ def touched(store, vault, key, client, audience='internal', limit=20):
     with store._connect() as db:
         db.execute('BEGIN')
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
-            return {'status': 'logged_so_far', 'notes': [], 'more': 0, 'limits': TOUCHED_LIMITS}
-        rows = db.execute('SELECT source, group_concat(DISTINCT kind), MIN(at) FROM write_log WHERE session=? '
-                          'AND harness=? GROUP BY source ORDER BY MIN(at), source', (key, client)).fetchall()
+            return {'status': 'unknown', 'reason': 'no write log', 'limits': TOUCHED_LIMITS}
+        rows = db.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness=? '
+                          'ORDER BY at, rowid', (key, client)).fetchall()
         allowed = authorized(store, db, vault, {row[0] for row in rows}, audience)
-    notes = [{'source': allowed[source][0], 'kinds': sorted(kinds.split(','))} for source, kinds, _ in rows if source in allowed]
+    kinds = {}
+    for source, kind, after in rows:  # first-row order; ties keep the order the rows were written
+        if source in allowed and after in allowed[source][3]:  # this note's own revisions only
+            kinds.setdefault(source, set()).add(kind)
+    notes = [{'source': allowed[source][0], 'kinds': sorted(found)} for source, found in kinds.items()]
     return {'status': 'logged_so_far', 'notes': notes[:limit], 'more': max(0, len(notes) - limit), 'limits': TOUCHED_LIMITS}
