@@ -24,6 +24,7 @@ if _MODULE_DIR not in sys.path:
 from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, MemoryStore, ReceiptConflict, RevisionConflict, _json,
                       _receipt_lf, _receipt_same_summary,
                       _path_redirected, _plain_link, _rejected_inference, _status_word, rejected_dependents, resolve_supersedes)
+from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
 from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_conflict, project_receipts,
@@ -308,10 +309,6 @@ def _receipt_harness(event):
     return fields
 
 
-EXCLUDED_FILES = {'agents.md', 'claude.md', 'gemini.md', 'skill.md', 'hooks.md', 'config.md', 'settings.md', 'instructions.md', 'codex.md', 'setup.md', 'install.md'}
-EXCLUDED_DIRS = {'node_modules', 'receipts', '__pycache__'}
-# User-chosen directory names (<state>/index.json) are pruned on top of these; see beyin_v3_index.
-# Nothing else is skipped by name: "vendor" or "external" is also an ordinary notes folder.
 COMPLETION_FIELDS = {'completion_contract', 'completion_criterion', 'evidence_refs'}
 TASK_STATUSES = ('inbox', 'active', 'waiting', 'blocked', 'done', 'cancelled')
 # Evidence newly linked to a strict done task must name the task within this many bytes.

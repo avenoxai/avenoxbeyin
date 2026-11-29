@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, build_package, install, isolated_env, without_hook_clock
+from v3_package_helpers import ROOT, build_package, install, isolated_env, warm_installed_runtime, without_hook_clock
 
 BUN = shutil.which('bun')
 
@@ -156,6 +156,7 @@ class PiHarnessTest(unittest.TestCase):
         self.assertFalse((self.state / 'receipt-reminders').exists())
 
     def test_companion_and_preferences_match_reference_hooks(self):
+        warm_installed_runtime(self.vault)
         companion = self.vault / '🔮 850-Companion'
         (companion / 'Core.md').write_text('# Core\nSynthetic public-user identity.\n', encoding='utf-8')
         self.assertEqual(self.cli('sync').returncode, 0)

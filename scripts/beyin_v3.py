@@ -1540,20 +1540,26 @@ def main(argv=None, return_result=False):
             sys.dont_write_bytecode = True
         if read_only_context and args.jev:
             raise ValueError("context --no-sync cannot be combined with --jev")
-        # The advisor switch reads and writes one small file; it needs no index or sync engine.
-        engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint") else None
-        database = state / "memory.sqlite3"
-        doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
-        store = None
-        if engine and not doctor_without_index:
-            try:
-                store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor)
-            except ValueError as exc:
-                # A database file that exists but was never initialized is reported like a
-                # missing index; doctor must not create the schema to answer.
-                if not read_only_doctor or str(exc) != "read-only runtime is not initialized":
-                    raise
         sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
+        store = None
+        if sync is not None:
+            # SyncEngine has already loaded the runtime and opened its MemoryStore.
+            store = sync.store
+            if args.command == "context":
+                import beyin_v3 as engine
+        else:
+            # The advisor switch reads and writes one small file; it needs no index or sync engine.
+            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint") else None
+            database = state / "memory.sqlite3"
+            doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
+            if engine and not doctor_without_index:
+                try:
+                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor)
+                except ValueError as exc:
+                    # A database file that exists but was never initialized is reported like a
+                    # missing index; doctor must not create the schema to answer.
+                    if not read_only_doctor or str(exc) != "read-only runtime is not initialized":
+                        raise
         if args.command == "bridge":
             if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
                 argument_parser.error("--print-config, --install, and --uninstall are mutually exclusive")

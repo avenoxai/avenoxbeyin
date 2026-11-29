@@ -1,11 +1,15 @@
 """Offline product fixture helpers. Never downloads a release or reads user state."""
+import compileall
+from functools import cache
 import hashlib
 import json
 import os
 from pathlib import Path
+import py_compile
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 from unittest.mock import patch
 
@@ -81,6 +85,13 @@ def install(vault, state, env):
     return run_python(INSTALLER, ['--vault', vault, '--state', state, '--version', '3.0.0'], ROOT, env)
 
 
+def warm_installed_runtime(vault):
+    """Compile once for a matrix of subprocess calls against this disposable installation."""
+    if not compileall.compile_dir(Path(vault) / '.claude/scripts', maxlevels=0, quiet=1,
+                                  invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
+        raise AssertionError('Could not compile the installed test runtime')
+
+
 def build_package(path, version, env):
     if not BUILDER.is_file():
         raise AssertionError('Versioned release builder not implemented')
@@ -105,6 +116,23 @@ def rewrite_zip(source, target, mutate):
         for name, content in files.items():
             archive.writestr(name, content)
     return Path(target)
+
+
+@cache
+def changed_runtime_release():
+    """Build the shared update fixture once. Each test writes its own copy of these bytes."""
+    def change_runtime(files):
+        name = 'template/.claude/scripts/beyin_v3.py'
+        files[name] += b'\n# Synthetic offline release change.\n'
+        metadata = json.loads(files['manifest.json'])
+        metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
+        files['manifest.json'] = json.dumps(metadata).encode()
+
+    with tempfile.TemporaryDirectory(prefix='v3-update-release-') as directory:
+        base = Path(directory)
+        package = build_package(base / 'release.zip', '3.0.1', isolated_env(base / 'home'))
+        rewrite_zip(package, package, change_runtime)
+        return package.read_bytes()
 
 
 def without_hook_clock(text):
