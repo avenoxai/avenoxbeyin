@@ -38,8 +38,8 @@ def session_key(raw, vault=None, cwd=None):
 def check_source(source):
     """A source selector must be spelled as the writer stores it: relative, forward slashes, no `.` or `..`."""
     parts = PurePosixPath(source).parts if isinstance(source, str) else ()
-    if (not parts or '\\' in source or PurePosixPath(source).is_absolute() or PurePosixPath(source).as_posix() != source
-            or any(part in ('.', '..') for part in parts)):
+    if (not parts or '\\' in source or ':' in source or PurePosixPath(source).is_absolute()
+            or PurePosixPath(source).as_posix() != source or any(part in ('.', '..') for part in parts)):
         raise ValueError('source must be a vault-relative path with forward slashes, as stored')
     return source
 
@@ -63,7 +63,12 @@ def _sha(path):
 
 
 def authorized(store, db, vault, keys, audience):
-    """{source key: (path, record, current sha256)} for the keys whose source the audience may see."""
+    """{source key: (path, record, current sha256, revisions)} for the keys whose source the audience may see.
+
+    `revisions` holds the byte hashes of the note's own retained revisions. A row is about this
+    note only when its written bytes are one of them: a path that another note used before, or
+    bytes the index never held for this note, are not this note's history.
+    """
     from beyin_v3 import _rejected_inference, sensitive_source
     index = {source_key(source): (source, rid) for source, rid in db.execute('SELECT source, id FROM markdown_sources')}
     found = {}
@@ -77,6 +82,9 @@ def authorized(store, db, vault, keys, audience):
         visible = store.history(rid, audience)
         if not visible or len(visible) != retained:
             continue  # a retained revision the audience may not see, or no verified current source
+        if not all(isinstance(event, dict) and isinstance(event.get('record'), dict) for event in visible):
+            continue
+        revisions = {event['record'].get('source_sha256') for event in visible}
         record = visible[-1]['record']
         digest = record.get('source_sha256') if isinstance(record, dict) else None
         if not isinstance(digest, str) or not _SHA256.fullmatch(digest) or _rejected_inference(record):
@@ -84,7 +92,7 @@ def authorized(store, db, vault, keys, audience):
         current = _sha(inside(vault, source))
         if current != digest:
             continue
-        found[key] = (source, record, current)
+        found[key] = (source, record, current, revisions)
     return found
 
 
@@ -111,9 +119,9 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
             found = _rows(db, 'source=?', (source_key(source),))
         allowed = authorized(store, db, vault, {row[4] for row in found}, audience)
     for session, harness, at, kind, hashed, before, after in found:
-        if hashed not in allowed:
-            continue  # not authorized: left out whole
-        path, _, current = allowed[hashed]
+        if hashed not in allowed or after not in allowed[hashed][3]:
+            continue  # not authorized, or not a revision of this note: left out whole
+        path, _, current, _ = allowed[hashed]
         result['writes'].append({'source': path, 'session': session, 'harness': harness, 'kind': kind,
                                  'recorded_at': datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds'),
                                  'before_sha256': before, 'after_sha256': after,

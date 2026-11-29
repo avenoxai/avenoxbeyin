@@ -339,8 +339,19 @@ class SessionWritesTest(unittest.TestCase):
         self.assertEqual(self.read('--harness', 'pi', extra_env={'PI_SESSION_ID': 'reader-h'})['writes'][0]['source'],
                          'notes/pi.md')
 
+    def test_rows_of_another_note_at_the_same_path_are_not_shown(self):
+        self.run_cli('note-create', {'source': 'notes/x.md', 'text': 'first body', 'metadata': {'id': 'first-x'}},
+                     session='reader-x')
+        self.assertEqual(len(self.read('--session', 'reader-x')['writes']), 1)
+        from beyin_v3_sync import render
+        (self.vault / 'notes/x.md').write_text(render(dict(id='second-x', kind='note'), 'other body\n'), encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        engine.store.close()
+        self.assertEqual(self.read('--session', 'reader-x')['writes'], [])
+
     def test_a_source_must_be_spelled_as_stored(self):
-        for spelling in ('./notes/a.md', 'notes//a.md', '../a.md', 'notes\\a.md'):
+        for spelling in ('./notes/a.md', 'notes//a.md', '../a.md', 'C:/notes/a.md', 'notes\\a.md'):
             done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                    '--state', str(self.state / 'none'), 'session-writes', '--source', spelling],
                                   text=True, encoding='utf-8', capture_output=True, timeout=60, env=inherited_env())
