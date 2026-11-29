@@ -174,5 +174,100 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual([r[0] for r in self.rows()], [session_key('session-five')])
 
 
+class EditorWriteLogTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.vault = Path(self.temp.name) / 'vault'
+        (self.vault / 'notes').mkdir(parents=True)
+        self.state = Path(self.temp.name) / 'state'
+        import beyin_v3_hook
+        self.hook = beyin_v3_hook
+        engine = SyncEngine(self.vault, self.state)
+        engine.store.close()
+
+    def edit(self, rel, text, session):
+        path = self.vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode('utf-8'))  # exact bytes on every platform
+        self.hook.enqueue_event(self.vault, self.state, {
+            'hook_event_name': 'PostToolUse', 'session_id': session, 'cwd': str(self.vault),
+            'tool_name': 'Write', 'tool_input': {'file_path': str(path), 'content': text}}, 'claude')
+
+    def facts(self):
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='write_log'").fetchone():
+                return []
+            return db.execute("SELECT session, harness, source, after_sha256 FROM write_log WHERE kind='editor' "
+                              'ORDER BY at').fetchall()
+
+    def queued(self):
+        return [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-queue').glob('*.json')]
+
+    def test_queue_entry_holds_a_path_key_and_a_hash_but_no_path_or_text(self):
+        self.edit('notes/private-name.md', '# Secret words\n', 'editor-session')
+        entry = next((self.state / 'hook-queue').glob('*.json')).read_text(encoding='utf-8')
+        self.assertNotIn('private-name', entry)
+        self.assertNotIn('Secret words', entry)
+        self.assertEqual(json.loads(entry)['writes'], [{'source': key('notes/private-name.md'),
+                                                       'sha256': hashlib.sha256(b'# Secret words\n').hexdigest()}])
+
+    def test_the_drain_stores_what_was_written_and_links_no_event(self):
+        self.edit('notes/a.md', '# A\n\nfirst\n', 'editor-one')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()  # another process indexes it first
+        engine.store.close()
+        self.hook.drain_queue(self.vault, self.state)
+        self.assertEqual(self.facts(), [(session_key('editor-one'), 'claude', key('notes/a.md'),
+                                         hashlib.sha256(b'# A\n\nfirst\n').hexdigest())])
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            # An observation after the tool ran: the bytes before it are unknown.
+            self.assertEqual(db.execute('SELECT kind, before_sha256 FROM write_log').fetchall(), [('editor', None)])
+
+    def test_draining_the_same_entry_twice_stores_one_row(self):
+        self.edit('notes/twice.md', '# Twice\n', 'editor-twice')
+        entry = next((self.state / 'hook-queue').glob('*.json'))
+        saved = entry.read_bytes()
+        self.hook.drain_queue(self.vault, self.state)
+        entry.write_bytes(saved)  # a worker that crashed before its acknowledgement
+        self.hook.drain_queue(self.vault, self.state)
+        self.assertEqual(len(self.facts()), 1)
+
+    def test_files_the_sync_scan_skips_are_never_read_or_queued(self):
+        (self.state / 'index.json').write_text(json.dumps({'excluded_dirs': ['archive']}), encoding='utf-8')
+        for rel in ('private/a.md', 'archive/b.md', 'notes/AGENTS.md', '.hidden/c.md', 'notes/data.csv',
+                    'notes/a.sync-conflict-20261129-120000-ABC.md'):
+            self.edit(rel, '# Skipped\n', 'editor-skip')
+        self.assertEqual([entry.get('writes') for entry in self.queued()], [None] * 6)
+
+    def test_a_codex_patch_keeps_its_vault_notes_when_one_path_fails(self):
+        for rel in ('notes/p.md', 'notes/q.md'):
+            (self.vault / rel).write_bytes(b'# ' + rel.encode() + b'\n')
+        (self.vault.parent / 'outside.md').write_bytes(b'# Outside\n')
+        patch = '\n'.join(['*** Begin Patch', '*** Add File: notes/p.md', '*** Add File: ../outside.md',
+                           '*** Update File: notes/q.md', '*** End Patch'])
+        self.hook.enqueue_event(self.vault, self.state, {
+            'hook_event_name': 'PostToolUse', 'session_id': 'codex-session', 'cwd': str(self.vault),
+            'tool_name': 'apply_patch', 'tool_input': {'command': patch}}, 'codex')
+        self.assertEqual([w['source'] for w in self.queued()[0]['writes']], [key('notes/p.md'), key('notes/q.md')])
+        self.hook.drain_queue(self.vault, self.state)
+        self.assertEqual(sorted(row[2] for row in self.facts()), sorted([key('notes/p.md'), key('notes/q.md')]))
+        self.assertEqual({row[1] for row in self.facts()}, {'codex'})
+
+    def test_prune_drops_facts_older_than_the_event_window_only(self):
+        self.edit('notes/old.md', '# Old\n', 'editor-old')
+        self.edit('notes/new.md', '# New\n', 'editor-new')
+        self.hook.drain_queue(self.vault, self.state)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            db.execute('UPDATE write_log SET at=at-31*86400 WHERE session=?', (session_key('editor-old'),))
+            prune_write_log(db, time.time(), 500)
+            db.commit()
+        self.assertEqual([row[0] for row in self.facts()], [session_key('editor-new')])
+
+
+def key(rel):
+    return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]
+
+
 if __name__ == '__main__':
     unittest.main()

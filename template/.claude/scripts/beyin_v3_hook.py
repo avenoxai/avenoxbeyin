@@ -629,6 +629,10 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None):
     if observed:
         # Recorded by the hook itself, not delivered by the client (a Stop-time shell or CLI edit).
         metadata['observed'] = observed
+    elif payload.get('hook_event_name') == 'PostToolUse' and vault is not None:
+        writes = _editor_writes(vault, state, payload)
+        if writes:
+            metadata['writes'] = writes
     if payload.get('hook_event_name') in ('UserPromptSubmit', 'SessionStart') and is_synthetic_prompt(payload):
         # No person typed this turn (#373): the event stays observable, but it opens no receipt checkpoint.
         metadata['synthetic'] = True
@@ -645,6 +649,59 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None):
     return key
 
 
+EDITOR_WRITE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _editor_writes(vault, state, payload):
+    """[{source, sha256}] for vault notes an editor tool wrote (#771 item 4): facts only.
+
+    `source` is the sha256 of the vault-relative path cut to 24 hex, `sha256` the bytes the tool
+    left. The hook cannot know which index event will hold them, so it links nothing; a reader
+    compares these facts with `events`. A path the sync scan never reads is never read here
+    (the scan's own name rules, its file-sync clash copies and `excluded_dirs`). No path and no
+    text enter the queue.
+    """
+    try:
+        from beyin_v3_hygiene import edited_paths, sensitive_excluded
+        from beyin_v3_index import applied_keys, dir_key, exclusions
+        from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file
+        root = Path(vault).resolve()
+        paths = edited_paths(payload, limit=20)
+        if paths:
+            from beyin_v3_sync import stamped_copy
+        excluded = applied_keys(exclusions(state, root)[0], EXCLUDED_DIRS) if paths else frozenset()
+    except Exception:
+        return []
+    writes = []
+    for path in paths:
+        try:
+            *folders, name = path.resolve().relative_to(root).parts
+            if scan_skips_file(name) or stamped_copy(name) or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders):
+                continue
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
+                continue
+            writes.append({'source': hashlib.sha256('/'.join([*folders, name]).encode()).hexdigest()[:24],
+                           'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+        except Exception:
+            continue
+    return writes
+
+
+def record_editor_writes(engine, entries):
+    """Store each queued editor write as a `write_log` fact (kind `editor`, no before hash); it never costs the drain."""
+    rows = [(entry['delivery'], ordinal, entry['session'], str(entry.get('harness') or ''),
+             float(entry.get('at') or time.time()), 'editor', write['source'], None, write['sha256'])
+            for entry in entries if isinstance(entry.get('session'), str) and isinstance(entry.get('writes'), list)
+            for ordinal, write in enumerate(entry['writes'])
+            if isinstance(write, dict) and isinstance(write.get('source'), str) and isinstance(write.get('sha256'), str)]
+    if not rows:
+        return
+    try:
+        engine.log_writes(rows)
+    except Exception:
+        pass
+
+
 def drain_queue(vault, state, maintenance=False):
     state = Path(state)
     from beyin_v3_sync import SyncEngine
@@ -655,8 +712,12 @@ def drain_queue(vault, state, maintenance=False):
             initialize(vault, state)
         engine = SyncEngine(vault, state)
         from beyin_v3_projections import record_checkpoints
-        record_checkpoints(engine, [json.loads(path.read_text(encoding='utf-8')) for path in pending if path.exists()])
+        loaded = [(path, json.loads(path.read_text(encoding='utf-8'))) for path in pending if path.exists()]
+        entries = [entry for _, entry in loaded]
+        record_checkpoints(engine, entries)
         result = engine.sync()
+        # The queue file name keys the delivery: draining the same entry again adds no second row.
+        record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in loaded])
         from beyin_v3_secrets import health as secret_filter_health
         result['secrets_redacted'] = secret_filter_health(state)['total']
         gap_path = state/'receipt-gaps.json'
