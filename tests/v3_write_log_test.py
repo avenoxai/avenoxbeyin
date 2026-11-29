@@ -319,9 +319,9 @@ class SessionWritesTest(unittest.TestCase):
         self.assertEqual((database.read_bytes(), sorted(p.name for p in self.state.iterdir())), before)
         # A note that became private on disk before the next sync is not named either.
         self.run_cli('note-create', {'source': 'notes/open.md', 'text': 'open body'}, session='reader-p')
+        from beyin_v3_sync import render
         note = self.vault / 'notes/open.md'
-        note.write_text(note.read_text(encoding='utf-8').replace('"kind"', '"visibility": "private",\n  "kind"', 1),
-                        encoding='utf-8')
+        note.write_bytes(render({'visibility': 'private'}, 'open body\n').encode('utf-8'))
         self.assertEqual(self.read('--session', 'reader-p')['writes'], [])
 
     def test_a_note_that_was_private_earlier_stays_hidden_and_clients_stay_apart(self):
