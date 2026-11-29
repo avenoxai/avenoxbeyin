@@ -7,6 +7,7 @@ visibility, trust, receipt-view quarantine, homepage policy), the source is not 
 not a rejected inference, and the file is a regular file inside the vault. A row it cannot
 authorize is left out whole, so a hidden source looks like an unknown one. It never writes.
 """
+import base64
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -126,4 +127,102 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
                                  'recorded_at': datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds'),
                                  'before_sha256': before, 'after_sha256': after,
                                  'current': 'same' if current == after else 'changed'})
+    return result
+
+
+UNDO_LIMITS = ('Plan only: nothing was changed. The log cannot prove who wrote a note last: a writer whose row is '
+               'missing, or the human saving the same bytes, leaves the same rows and hashes. So a `candidate` is '
+               'never a verdict: check the note and the backup yourself before you restore anything.')
+
+
+def _backup(vault, source, sha256, allowed):
+    """('found', path) for a readable note-edit backup of `source` whose bytes hash to `sha256` and whose
+    frontmatter the audience may see; ('unreadable', None) when a matching backup cannot be verified; else ('none', None)."""
+    from beyin_v3_sync import parse
+    folder = Path(vault).resolve() / '.beyin-note-write' / 'backups'
+    if folder.is_symlink() or not folder.is_dir() or (folder.parent).is_symlink():
+        return 'none', None
+    unreadable = False
+    for path in sorted(folder.glob('*.json')):
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or data.get('source') != source or data.get('sha256') != sha256:
+                continue
+            raw = base64.b64decode(data['bytes_base64'], validate=True) if isinstance(data.get('bytes_base64'), str) else None
+            if raw is None or hashlib.sha256(raw).hexdigest() != sha256:
+                unreadable = True
+                continue
+            metadata, _ = parse(raw.decode('utf-8'))
+            if metadata.get('visibility', 'internal') not in allowed or metadata.get('trust') == 'untrusted':
+                continue  # the bytes before were above the audience: never named
+            return 'found', path.relative_to(Path(vault).resolve()).as_posix()
+        except (OSError, ValueError, UnicodeError, TypeError):
+            unreadable = True
+    return ('unreadable' if unreadable else 'none'), None
+
+
+def undo_plan(store, vault, key, client=None, audience='internal'):
+    """For each note the session wrote that the audience may see: `candidate` (with its backup), `already_at_target`
+    or `skip` with a reason. Ownership is never proven by the log, so a candidate is not a verdict."""
+    if audience not in AUDIENCES:
+        raise ValueError('invalid audience')
+    allowed = {'public': {'public'}, 'internal': {'public', 'internal'},
+               'private': {'public', 'internal', 'private'}}[audience]
+    result = {'session': key, 'client': client, 'applied': False, 'log': 'absent', 'limits': UNDO_LIMITS, 'notes': []}
+    with store._connect() as db:
+        db.execute('BEGIN')  # one snapshot for the selection and every history
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+            return result
+        result['log'] = 'present'
+        mine = db.execute('SELECT DISTINCT source, harness FROM write_log WHERE session=?' +
+                          (' AND harness=?' if client else ''), (key, client) if client else (key,)).fetchall()
+        visible = authorized(store, db, vault, {source for source, _ in mine}, audience)
+        clients = {harness for source, harness in mine if source in visible}
+        if client is None and len(clients) > 1:
+            raise ValueError('this session key has rows from several clients; give --client')
+        client = client or next(iter(clients), None)
+        result['client'] = client
+        histories = {source: _rows(db, 'source=?', (source,)) for source in sorted(visible)
+                     if (source, client) in set(mine)}
+    for hashed, history in histories.items():
+        path, _, current = visible[hashed]
+        own = lambda row: row[0] == key and row[1] == client
+        note = {'source': path, 'current_sha256': current}
+        result['notes'].append(note)
+        if not history:
+            note.update(action='skip', reason='no retained rows')
+            continue
+        last = history[-1]
+        if not own(last):
+            note.update(action='skip', reason='a later row belongs to another writer')
+            continue
+        if last[3] != 'cli':
+            note.update(action='skip', reason='the last write is a homepage refresh' if last[3] == 'refresh'
+                        else 'the last write is an editor observation, not a known transition')
+            continue
+        if current != last[6]:
+            note.update(action='skip', reason='the note changed after the session wrote it')
+            continue
+        run = [last]
+        for row in reversed(history[:-1]):
+            if not own(row) or row[3] != 'cli' or row[6] != run[0][5]:
+                if own(row) and row[3] == 'cli':
+                    note['chain_break'] = True  # an earlier own write does not join: something came between
+                break
+            run.insert(0, row)
+        target = run[0][5]
+        note.update(writes=len(run), target_sha256=target, ownership='unverified')
+        if target is None:
+            note.update(action='skip', reason='the session created this note')
+        elif target == current:
+            note.update(action='already_at_target')
+        else:
+            found, backup = _backup(vault, path, target, allowed)
+            if found == 'found':
+                note.update(action='candidate', backup=backup)
+            else:
+                note.update(action='skip', reason='a matching backup cannot be verified' if found == 'unreadable'
+                            else 'no byte-exact backup of the bytes before the session that the audience may see')
     return result

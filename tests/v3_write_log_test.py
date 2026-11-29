@@ -1,4 +1,5 @@
 """Write log: which client session wrote which note revision (#771 item 4, base for #966-#968)."""
+import base64
 import hashlib
 from contextlib import closing
 import json
@@ -356,6 +357,75 @@ class SessionWritesTest(unittest.TestCase):
                                    '--state', str(self.state / 'none'), 'session-writes', '--source', spelling],
                                   text=True, encoding='utf-8', capture_output=True, timeout=60, env=inherited_env())
             self.assertNotEqual(done.returncode, 0, spelling)
+
+
+class SessionUndoPlanTest(unittest.TestCase):
+    """`session-undo`: a plan of which notes of one session could be restored (part 4); it changes nothing."""
+    setUp, run_cli, connect = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect
+    edit_as = SessionWritesTest.edit_as
+
+    def plan(self, *args):
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID'):
+            env.pop(name, None)
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'session-undo', *args],
+                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env, cwd=str(self.vault))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return json.loads(done.stdout)
+
+    def test_only_the_sessions_own_last_run_of_writes_is_offered_with_its_backup(self):
+        for name in ('a', 'b', 'c'):
+            self.run_cli('note-create', {'source': f'notes/{name}.md', 'text': 'base'}, session='undo-t')
+        original = (self.vault / 'notes/a.md').read_bytes()
+        self.edit_as('notes/a.md', 'base', 'one', 'undo-s')
+        self.edit_as('notes/a.md', 'one', 'two', 'undo-s')       # a.md: two own writes in a row
+        self.edit_as('notes/b.md', 'base', 'mine', 'undo-s')
+        self.edit_as('notes/b.md', 'mine', 'theirs', 'undo-t')   # b.md: another session wrote after
+        self.edit_as('notes/c.md', 'base', 'mine', 'undo-s')
+        note = self.vault / 'notes/c.md'
+        note.write_bytes(note.read_bytes().replace(b'mine', b'human'))  # c.md: the human changed it, then sync
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        engine.store.close()
+        self.run_cli('note-create', {'source': 'notes/d.md', 'text': 'new'}, session='undo-s')  # d.md: created
+        self.run_cli('note-create', {'source': 'notes/f.md', 'text': 'base'}, session='undo-t')
+        self.edit_as('notes/f.md', 'base', 'first', 'undo-s')
+        f = self.vault / 'notes/f.md'
+        f.write_bytes(f.read_bytes().replace(b'first', b'between'))  # f.md: an unlogged save between two own writes
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        engine.store.close()
+        self.edit_as('notes/f.md', 'between', 'second', 'undo-s')
+        database = self.state / 'memory.sqlite3'
+        before = (database.read_bytes(), (self.vault / 'notes/a.md').read_bytes())
+        plan = self.plan('--session', 'undo-s')
+        self.assertIs(plan['applied'], False)
+        notes = {n['source']: n for n in plan['notes']}
+        self.assertEqual({s: n['action'] for s, n in notes.items()},
+                         {'notes/a.md': 'candidate', 'notes/b.md': 'skip', 'notes/c.md': 'skip', 'notes/d.md': 'skip', 'notes/f.md': 'candidate'})
+        self.assertEqual((notes['notes/a.md']['writes'], notes['notes/a.md']['target_sha256'], notes['notes/a.md']['ownership']),
+                         (2, hashlib.sha256(original).hexdigest(), 'unverified'))
+        self.assertNotIn('chain_break', notes['notes/a.md'])
+        self.assertEqual((notes['notes/f.md']['writes'], notes['notes/f.md']['chain_break']), (1, True))
+        backup = json.loads((self.vault / notes['notes/a.md']['backup']).read_text(encoding='utf-8'))
+        self.assertEqual(base64.b64decode(backup['bytes_base64']), original)
+        self.assertEqual([notes[s]['reason'] for s in ('notes/b.md', 'notes/c.md', 'notes/d.md')],
+                         ['a later row belongs to another writer', 'the note changed after the session wrote it',
+                          'the session created this note'])
+        self.assertEqual((database.read_bytes(), (self.vault / 'notes/a.md').read_bytes()), before)
+
+    def test_a_write_back_to_the_old_bytes_and_a_task_write_are_not_offered(self):
+        self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'same'}, session='undo-t')
+        self.edit_as('notes/e.md', 'same', 'other', 'undo-s')
+        self.edit_as('notes/e.md', 'other', 'same', 'undo-s')
+        self.run_cli('task-create', {'source': 'tasks/t.md', 'text': '# T\n',
+                                     'metadata': {'id': 't-undo', 'status': 'active', 'owner': 'synthetic'}}, session='undo-t')
+        self.run_cli('task-update', {'id': 't-undo', 'expected_revision': 1, 'changes': {'status': 'done'}}, session='undo-s')
+        notes = {n['source']: n for n in self.plan('--session-key', session_key('undo-s'))['notes']}
+        self.assertEqual(notes['notes/e.md']['action'], 'already_at_target')
+        self.assertEqual((notes['tasks/t.md']['action'], notes['tasks/t.md']['reason']),
+                         ('skip', 'no byte-exact backup of the bytes before the session that the audience may see'))
 
 def key(rel):
     return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]

@@ -1413,6 +1413,13 @@ def parser(note_namespace=None, is_json=False):
     who.add_argument("--harness", choices=["claude", "pi"], help="This client's own session from the environment")
     who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
     writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
+    undo = sub.add_parser("session-undo", help="Plan only: notes of one client session that could be restored, from which backup")
+    undo_who = undo.add_mutually_exclusive_group(required=True)
+    undo_who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
+    undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
+    undo.add_argument("--client", help="Only this client's rows (required when the key has rows of several clients)")
+    undo.add_argument("--audience", choices=["public", "internal", "private"], default="internal",
+                      help="Leave out notes above this visibility (default internal)")
     writes.add_argument("--audience", choices=["public", "internal", "private"], default="internal",
                         help="Leave out notes above this visibility (default internal)")
     pscope = sub.add_parser("project-scope", help="Manage folder project scopes in .beyin-projects.json")
@@ -1577,7 +1584,7 @@ def main(argv=None, return_result=False):
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes") or dry_checkpoint:
+        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes", "session-undo") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -1592,7 +1599,7 @@ def main(argv=None, return_result=False):
                 import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes") else None
+            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -2261,6 +2268,20 @@ def main(argv=None, return_result=False):
                 result['partial'] = True
                 result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
                                          'warning_count': len(warnings), 'truncated': len(warnings) > 20}
+        elif args.command == "session-undo":
+            _ensure_scripts_path()
+            import beyin_v3_write_log as write_log
+            key = write_log.session_key(args.session, vault) if args.session else args.session_key
+            if not re.fullmatch(r"[0-9a-f]{24}", key):
+                raise ValueError("session key must be 24 lowercase hex characters")
+            if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
+                raise ValueError("--client names a client, such as claude or pi")
+            if not (state / "memory.sqlite3").exists():
+                result = {"session": key, "client": args.client, "applied": False, "log": "absent",
+                          "limits": write_log.UNDO_LIMITS, "notes": []}
+            else:
+                result = write_log.undo_plan(load_engine().MemoryStore(state, vault, read_only=True), vault, key,
+                                             client=args.client, audience=args.audience)
         elif args.command == "session-writes":
             _ensure_scripts_path()
             import beyin_v3_write_log as write_log
