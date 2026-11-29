@@ -265,6 +265,65 @@ class EditorWriteLogTest(unittest.TestCase):
         self.assertEqual([row[0] for row in self.facts()], [session_key('editor-new')])
 
 
+
+class SessionWritesTest(unittest.TestCase):
+    """`session-writes`: the read-only reader of the write log (part 3)."""
+    setUp, run_cli, connect = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect
+
+    def read(self, *args, extra_env=None):
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID'):
+            env.pop(name, None)
+        env.update(extra_env or {})
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'session-writes', *args],
+                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env, cwd=str(self.vault))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return json.loads(done.stdout)
+
+    def edit_as(self, source, old, new, session):
+        raw = (self.vault / source).read_bytes()
+        return self.run_cli('note-edit', {'source': source, 'expected_sha256': hashlib.sha256(raw).hexdigest(),
+                                          'edits': [{'old': old, 'new': new}]}, session=session)
+
+    def test_a_session_and_a_source_read_back_with_their_current_state(self):
+        self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'one'}, session='reader-s')
+        self.edit_as('notes/a.md', 'one', 'two', 'reader-s')
+        self.run_cli('note-create', {'source': 'notes/b.md', 'text': 'bee'}, session='reader-s')
+        self.edit_as('notes/a.md', 'two', 'three', 'reader-t')
+        mine = self.read('--session', 'reader-s')
+        self.assertEqual(mine, self.read('--session-key', session_key('reader-s')))
+        self.assertEqual([(w['source'], w['kind'], w['current']) for w in mine['writes']],
+                         [('notes/a.md', 'cli', 'changed'), ('notes/a.md', 'cli', 'changed'), ('notes/b.md', 'cli', 'same')])
+        self.assertIsNone(mine['writes'][0]['before_sha256'])
+        (self.vault / 'notes/b.md').unlink()  # the human deletes a note outside any client
+        self.assertEqual([w['source'] for w in self.read('--session', 'reader-s')['writes']], ['notes/a.md'] * 2)
+        by_source = self.read('--source', 'notes/a.md')
+        self.assertEqual([(w['session'], w['current']) for w in by_source['writes']],
+                         [(session_key('reader-s'), 'changed'), (session_key('reader-s'), 'changed'),
+                          (session_key('reader-t'), 'same')])
+        self.assertEqual(self.read('--harness', 'claude', extra_env={'CLAUDE_CODE_SESSION_ID': 'reader-t'})['writes'][0]['source'],
+                         'notes/a.md')
+
+    def test_the_reader_leaves_out_hidden_rows_whole_and_writes_nothing(self):
+        self.assertEqual(self.read('--session', 'nobody')['writes'], [])
+        self.run_cli('note-create', {'source': 'notes/secret.md', 'text': 'hidden body',
+                                     'metadata': {'visibility': 'private'}}, session='reader-p')
+        database = self.state / 'memory.sqlite3'
+        before = (database.read_bytes(), sorted(p.name for p in self.state.iterdir()))
+        # A hidden source looks like an unknown one: no row, no key, no hash.
+        self.assertEqual(self.read('--session', 'reader-p')['writes'], [])
+        self.assertEqual(self.read('--source', 'notes/secret.md')['writes'], [])
+        self.assertEqual(self.read('--source', 'notes/secret.md'), dict(self.read('--source', 'notes/none.md'), source='notes/secret.md'))
+        self.assertEqual(self.read('--session', 'reader-p', '--audience', 'private')['writes'][0]['source'], 'notes/secret.md')
+        self.assertEqual((database.read_bytes(), sorted(p.name for p in self.state.iterdir())), before)
+        # A note that became private on disk before the next sync is not named either.
+        self.run_cli('note-create', {'source': 'notes/open.md', 'text': 'open body'}, session='reader-p')
+        note = self.vault / 'notes/open.md'
+        note.write_text(note.read_text(encoding='utf-8').replace('"kind"', '"visibility": "private",\n  "kind"', 1),
+                        encoding='utf-8')
+        self.assertEqual(self.read('--session', 'reader-p')['writes'], [])
+
 def key(rel):
     return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]
 

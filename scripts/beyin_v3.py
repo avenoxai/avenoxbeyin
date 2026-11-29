@@ -126,11 +126,9 @@ def log_session_write(sync, vault=None) -> None:
         return
     harness, session = ("claude", claude) if claude else ("pi", pi)
     try:
-        if vault is not None:
-            cwd = Path.cwd().resolve()
-            if not cwd.is_relative_to(Path(vault).resolve()):
-                session = json.dumps([str(cwd), session])
-        session = hashlib.sha256(session.encode("utf-8")).hexdigest()[:24]
+        _ensure_scripts_path()
+        from beyin_v3_write_log import session_key
+        session = session_key(session, vault)
         now, operation = time.time(), uuid.uuid4().hex
         sync.log_writes([(operation, ordinal, session, harness, now, "refresh" if refresh else "cli",
                           hashlib.sha256(source.encode("utf-8")).hexdigest()[:24], before, after)
@@ -1408,6 +1406,14 @@ def parser(note_namespace=None, is_json=False):
     update.add_argument("--file", default="-", help="JSON {id, expected_revision, changes}")
     history = sub.add_parser("history", help="Read ordered revision snapshots for a record")
     history.add_argument("record_id")
+    writes = sub.add_parser("session-writes", help="Read-only: sources a client session wrote, or sessions that wrote a source")
+    who = writes.add_mutually_exclusive_group(required=True)
+    who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
+    who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
+    who.add_argument("--harness", choices=["claude", "pi"], help="This client's own session from the environment")
+    who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
+    writes.add_argument("--audience", choices=["public", "internal", "private"], default="internal",
+                        help="Hide paths of notes above this visibility (default internal)")
     pscope = sub.add_parser("project-scope", help="Manage folder project scopes in .beyin-projects.json")
     pscope.add_argument("action", choices=["list", "add", "remove", "prune"], nargs="?", default="list",
                         help="Action to perform: list, add, remove, prune")
@@ -1570,7 +1576,7 @@ def main(argv=None, return_result=False):
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command == "triage" or args.command == "feedback" or dry_checkpoint:
+        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -1585,7 +1591,7 @@ def main(argv=None, return_result=False):
                 import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint") else None
+            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -2254,6 +2260,25 @@ def main(argv=None, return_result=False):
                 result['partial'] = True
                 result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
                                          'warning_count': len(warnings), 'truncated': len(warnings) > 20}
+        elif args.command == "session-writes":
+            _ensure_scripts_path()
+            import beyin_v3_write_log as write_log
+            key = args.session_key
+            if args.session:
+                key = write_log.session_key(args.session, vault)
+            elif args.harness:
+                raw = os.environ.get("CLAUDE_CODE_SESSION_ID" if args.harness == "claude" else "PI_SESSION_ID")
+                if not raw:
+                    raise ValueError("no " + args.harness + " session ID in this environment")
+                key = write_log.session_key(raw, vault)
+            if key is not None and not re.fullmatch(r"[0-9a-f]{24}", key):
+                raise ValueError("session key must be 24 lowercase hex characters")
+            database = state / "memory.sqlite3"
+            if not database.exists():
+                result = {"session": key, "source": args.source, "limits": write_log.LIMITS, "writes": []}
+            else:
+                result = write_log.report(load_engine().MemoryStore(state, vault, read_only=True), vault,
+                                          key=key, source=args.source, audience=args.audience)
         elif args.command == "triage":
             _ensure_scripts_path()
             import beyin_v3_triage as triage_module
