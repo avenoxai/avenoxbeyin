@@ -129,6 +129,24 @@ class WriteLogTest(unittest.TestCase):
             first = db.execute('SELECT min(sequence) FROM events').fetchone()[0]
         self.assertEqual(claimed, [(first,)])
 
+    def test_task_fields_named_like_result_fields_do_not_change_the_row(self):
+        for name, extra in (('sha', {'sha256': 'user value'}), ('replay', {'idempotent': True})):
+            self.run_cli('task-create', {'source': 'tasks/' + name + '.md', 'text': '# T\n',
+                                         'metadata': {'id': 't-' + name, 'status': 'active', 'owner': 'synthetic'}})
+            task = self.vault / 'tasks' / (name + '.md')
+            head, body = task.read_text(encoding='utf-8')[4:].split('\n---\n', 1)
+            # The user adds a frontmatter field outside any client.
+            task.write_text('---\n' + json.dumps(dict(json.loads(head), **extra)) + '\n---\n' + body, encoding='utf-8')
+            engine = SyncEngine(self.vault, self.state)
+            engine.sync()
+            engine.store.close()
+            with self.connect() as db:
+                revision = json.loads(db.execute('SELECT payload FROM records WHERE id=?', ('t-' + name,)).fetchone()[0])['revision']
+            updated = self.run_cli('task-update', {'id': 't-' + name, 'expected_revision': revision,
+                                                   'changes': {'status': 'done'}}, session='task-' + name)
+            self.assertEqual(json.loads(self.rows()[-1][4])['source_sha256'], updated['source_sha256'])
+        self.assertEqual([r[0] for r in self.rows()], [session_key('task-sha'), session_key('task-replay')])
+
     def test_rows_go_with_their_pruned_event_and_only_those(self):
         self.run_cli('note-create', {'source': 'notes/c.md', 'text': 'gone body'}, session='session-three')
         self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'kept body'}, session='session-five')

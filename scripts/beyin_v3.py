@@ -112,24 +112,26 @@ def event_floor(sync):
         return None
 
 
-def log_session_write(sync, result, floor, vault=None) -> None:
+def log_session_write(sync, result, floor, vault=None, task=False) -> None:
     """Link a CLI write to its client session in `write_log` (#771 item 4).
 
     A row is written only for the oldest event after `floor` (the newest event before the
-    command ran) whose snapshot holds exactly the bytes this command wrote (`sha256` or
-    `source_sha256` of the result), so another writer's revision is never claimed, also when it
-    later restores the same bytes. The session is hashed as the hook queue keys it, with the
-    global bridge's cwd namespace outside the vault. With both client IDs set (one client started
-    inside the other's shell) the writer is unknown and no row is written.
+    command ran) whose snapshot holds exactly the bytes this command wrote, so another writer's
+    revision is never claimed, also when it later restores the same bytes. A note write reports
+    them as `sha256`; a task write returns the task record, whose frontmatter fields sit beside
+    its `source_sha256`, so only that field is read and a frontmatter `sha256` or `idempotent`
+    changes nothing. The session is hashed as the hook queue keys it, with the global bridge's
+    cwd namespace outside the vault. With both client IDs set (one client started inside the
+    other's shell) the writer is unknown and no row is written.
     The table holds the event sequence, the hashed session, the client and the time: no path, no text.
     Bookkeeping cannot cost the write itself.
     """
     claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
     source = result.get("source") if isinstance(result, dict) else None
-    written = result.get("sha256") or result.get("source_sha256") if isinstance(result, dict) else None
-    # A keyed replay returns the first write's result: that revision belongs to the first session.
+    written = result.get("source_sha256" if task else "sha256") if isinstance(result, dict) else None
+    # A keyed note replay returns the first write's result: that revision belongs to the first session.
     if (bool(claude) == bool(pi) or not isinstance(floor, int) or not isinstance(source, str)
-            or not isinstance(written, str) or result.get("idempotent") is True):
+            or not isinstance(written, str) or (not task and result.get("idempotent") is True)):
         return
     harness, session = ("claude", claude) if claude else ("pi", pi)
     try:
@@ -2597,7 +2599,7 @@ def main(argv=None, return_result=False):
                 and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
-            log_session_write(sync, result, write_floor, vault)
+            log_session_write(sync, result, write_floor, vault, task=args.command in ("task-create", "task-update"))
         if return_result:
             return result, 0
         print(json.dumps(result, ensure_ascii=True, indent=2))
