@@ -138,28 +138,37 @@ UNDO_LIMITS = ('Plan only: nothing was changed. The log cannot prove who wrote a
 def _backup(vault, source, sha256, allowed):
     """('found', path) for a readable note-edit backup of `source` whose bytes hash to `sha256` and whose
     frontmatter the audience may see; ('unreadable', None) when a matching backup cannot be verified; else ('none', None)."""
+    from beyin_v3 import _rejected_inference
     from beyin_v3_sync import parse
-    folder = Path(vault).resolve() / '.beyin-note-write' / 'backups'
-    if folder.is_symlink() or not folder.is_dir() or (folder.parent).is_symlink():
+    root = Path(vault).resolve()
+    folder = root / '.beyin-note-write' / 'backups'
+    # A symlink or a Windows junction resolves elsewhere: the backup folder must be where it is named.
+    if not folder.is_dir() or folder.resolve() != folder or any(p.is_symlink() for p in (folder, folder.parent)):
         return 'none', None
     unreadable = False
     for path in sorted(folder.glob('*.json')):
         try:
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != folder:
                 continue
             data = json.loads(path.read_text(encoding='utf-8'))
-            if not isinstance(data, dict) or data.get('source') != source or data.get('sha256') != sha256:
-                continue
-            raw = base64.b64decode(data['bytes_base64'], validate=True) if isinstance(data.get('bytes_base64'), str) else None
-            if raw is None or hashlib.sha256(raw).hexdigest() != sha256:
-                unreadable = True
-                continue
+        except (OSError, ValueError, UnicodeError):
+            continue  # an unrelated unreadable file says nothing about this note
+        if not isinstance(data, dict) or data.get('source') != source or data.get('sha256') != sha256:
+            continue
+        try:
+            raw = base64.b64decode(data['bytes_base64'], validate=True)
             metadata, _ = parse(raw.decode('utf-8'))
-            if metadata.get('visibility', 'internal') not in allowed or metadata.get('trust') == 'untrusted':
-                continue  # the bytes before were above the audience: never named
-            return 'found', path.relative_to(Path(vault).resolve()).as_posix()
-        except (OSError, ValueError, UnicodeError, TypeError):
+        except (KeyError, TypeError, ValueError, UnicodeError):
             unreadable = True
+            continue
+        if hashlib.sha256(raw).hexdigest() != sha256 or not isinstance(metadata, dict):
+            unreadable = True
+            continue
+        if (metadata.get('visibility', 'internal') not in allowed or metadata.get('trust') == 'untrusted'
+                or metadata.get('trusted') is False or metadata.get('status') == 'untrusted'
+                or metadata.get('kind') == 'untrusted' or _rejected_inference(metadata)):
+            continue  # the bytes before were above the audience: never named
+        return 'found', path.relative_to(root).as_posix()
     return ('unreadable' if unreadable else 'none'), None
 
 
@@ -187,7 +196,7 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         histories = {source: _rows(db, 'source=?', (source,)) for source in sorted(visible)
                      if (source, client) in set(mine)}
     for hashed, history in histories.items():
-        path, _, current = visible[hashed]
+        path, _, current, revisions = visible[hashed]
         own = lambda row: row[0] == key and row[1] == client
         note = {'source': path, 'current_sha256': current}
         result['notes'].append(note)
@@ -218,9 +227,15 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
             note.update(action='skip', reason='the session created this note')
         elif target == current:
             note.update(action='already_at_target')
+        elif target not in revisions:
+            # Only bytes the audience may see in this note's own retained history are offered.
+            note.update(action='skip', reason='the bytes before the session are not a retained revision of this note')
+            note.pop('target_sha256')
         else:
             found, backup = _backup(vault, path, target, allowed)
-            if found == 'found':
+            if found == 'found' and _sha(inside(vault, path)) != current:
+                note.update(action='skip', reason='the note changed while the plan was made')
+            elif found == 'found':
                 note.update(action='candidate', backup=backup)
             else:
                 note.update(action='skip', reason='a matching backup cannot be verified' if found == 'unreadable'

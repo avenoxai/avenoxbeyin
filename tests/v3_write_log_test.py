@@ -415,6 +415,17 @@ class SessionUndoPlanTest(unittest.TestCase):
                           'the session created this note'])
         self.assertEqual((database.read_bytes(), (self.vault / 'notes/a.md').read_bytes()), before)
 
+    def test_bytes_before_that_the_index_never_held_are_not_offered(self):
+        self.run_cli('note-create', {'source': 'notes/u.md', 'text': 'base'}, session='undo-t')
+        note = self.vault / 'notes/u.md'
+        note.write_bytes(note.read_bytes().replace(b'base', b'unindexed'))  # a save no sync has seen
+        self.edit_as('notes/u.md', 'unindexed', 'mine', 'undo-s')
+        plan = {n['source']: n for n in self.plan('--session', 'undo-s')['notes']}['notes/u.md']
+        self.assertEqual((plan['action'], plan['reason']),
+                         ('skip', 'the bytes before the session are not a retained revision of this note'))
+        self.assertNotIn('target_sha256', plan)
+        self.assertNotIn('backup', plan)
+
     def test_a_write_back_to_the_old_bytes_and_a_task_write_are_not_offered(self):
         self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'same'}, session='undo-t')
         self.edit_as('notes/e.md', 'same', 'other', 'undo-s')
