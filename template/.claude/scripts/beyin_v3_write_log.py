@@ -241,3 +241,53 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
                 note.update(action='skip', reason='a matching backup cannot be verified' if found == 'unreadable'
                             else 'no byte-exact backup of the bytes before the session that the audience may see')
     return result
+
+
+EVIDENCE_LIMITS = ('Evidence from the write log up to the receipt time, for the session and client that first wrote the '
+                   'receipt. `written`: a CLI write of that session; `observed`: only editor or homepage refresh rows; '
+                   '`no_row`: the log has no row, which is not proof that nothing changed (pruning, failed log writes, '
+                   'clients without rows). It never shows that the work is correct.')
+
+
+def receipt_evidence(store, vault, event, audience='internal'):
+    """`verified`, `partial`, `claim_only` or `unknown` for an accepted receipt event, with a state per ref."""
+    result = {'status': 'unknown', 'limits': EVIDENCE_LIMITS}
+    session, harness, refs = event.get('session'), event.get('harness'), event.get('refs')
+    if audience not in AUDIENCES or audience == 'public':
+        return dict(result, reason='receipts are internal')
+    if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
+        return dict(result, reason='the receipt names no session or client')
+    try:
+        cutoff = datetime.fromisoformat(event['created_at']).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return dict(result, reason='the receipt has no valid time')
+    with store._connect() as db:
+        db.execute('BEGIN')  # one snapshot for the index, the authorization and the rows
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+            return dict(result, reason='no write log')
+        indexed = [source for (source,) in db.execute('SELECT source FROM markdown_sources')]
+        keys = {}
+        for ref in refs:
+            match = [ref] if ref in indexed else [s for s in indexed if s.casefold() == str(ref).casefold()]
+            if len(match) != 1:
+                return dict(result, reason='a ref does not name one indexed note')
+            keys[ref] = source_key(match[0])
+        allowed = authorized(store, db, vault, set(keys.values()), audience)
+        if any(key not in allowed for key in keys.values()):
+            return dict(result, reason='a ref is not visible to this audience')
+        states = {}
+        for ref, key in keys.items():
+            kinds = {kind for (kind,) in db.execute('SELECT DISTINCT kind FROM write_log WHERE session=? AND harness=? '
+                                                    'AND source=? AND at<=?', (session, harness, key, cutoff))}
+            states[ref] = 'written' if 'cli' in kinds else 'observed' if kinds else 'no_row'
+    values = set(states.values())
+    status = ('verified' if values == {'written'} else 'claim_only' if values == {'no_row'} else 'partial')
+    return {'status': status, 'refs': states, 'limits': EVIDENCE_LIMITS}
+
+
+def receipt_evidence_for(sync, vault, source, audience='internal'):
+    """Evidence for the receipt at `source` as the engine accepted it; `unknown` when it cannot be read."""
+    try:
+        return receipt_evidence(sync.store, vault, sync._receipt_event(source), audience)
+    except Exception:
+        return {'status': 'unknown', 'reason': 'evidence unavailable', 'limits': EVIDENCE_LIMITS}

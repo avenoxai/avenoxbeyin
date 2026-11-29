@@ -438,6 +438,51 @@ class SessionUndoPlanTest(unittest.TestCase):
         self.assertEqual((notes['tasks/t.md']['action'], notes['tasks/t.md']['reason']),
                          ('skip', 'no byte-exact backup of the bytes before the session that the audience may see'))
 
+
+class ReceiptEvidenceTest(unittest.TestCase):
+    """Receipt evidence from the write log (#967, part 5): derived at read time, never stored."""
+    setUp, run_cli, connect = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect
+    edit_as = SessionWritesTest.edit_as
+
+    def receipt(self, event_id, refs, session):
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'BEYIN_V3_SESSION_ID'):
+            env.pop(name, None)
+        env['CLAUDE_CODE_SESSION_ID'] = session
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'receipt', '--harness', 'claude', '--file', '-'],
+                              input=json.dumps({'event_id': event_id, 'summary': 'synthetic work', 'refs': refs}),
+                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env, cwd=str(self.vault))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return json.loads(done.stdout)
+
+    def test_the_issue_acceptance_cases(self):
+        for name in ('a', 'b', 'c'):
+            self.run_cli('note-create', {'source': f'notes/{name}.md', 'text': 'base'}, session='ev-other')
+        self.edit_as('notes/a.md', 'base', 'changed', 'ev-s')
+        verified = self.receipt('ev-1', ['notes/a.md'], 'ev-s')
+        self.assertEqual((verified['status'], verified['evidence']['status']), ('succeeded', 'verified'))
+        self.assertEqual(self.receipt('ev-2', ['notes/b.md'], 'ev-s')['evidence']['status'], 'claim_only')
+        partial = self.receipt('ev-3', ['notes/a.md', 'notes/c.md'], 'ev-s')['evidence']
+        self.assertEqual((partial['status'], partial['refs']), ('partial', {'notes/a.md': 'written', 'notes/c.md': 'no_row'}))
+        # The receipt file holds no evidence: it stays immutable.
+        self.assertNotIn('evidence', (self.vault / verified['source']).read_text(encoding='utf-8'))
+
+    def test_a_replay_keeps_the_first_owner_and_its_time(self):
+        self.run_cli('note-create', {'source': 'notes/r.md', 'text': 'base'}, session='ev-other')
+        first = self.receipt('ev-r', ['notes/r.md'], 'ev-a')
+        self.assertEqual(first['evidence']['status'], 'claim_only')
+        self.edit_as('notes/r.md', 'base', 'later', 'ev-a')   # a write after the receipt
+        self.edit_as('notes/r.md', 'later', 'other', 'ev-b')  # another session writes and replays it
+        self.assertEqual(self.receipt('ev-r', ['notes/r.md'], 'ev-b')['evidence']['status'], 'claim_only')
+
+    def test_a_private_ref_gives_unknown_with_no_detail(self):
+        self.run_cli('note-create', {'source': 'notes/p.md', 'text': 'base', 'metadata': {'visibility': 'private'}},
+                     session='ev-s')
+        evidence = self.receipt('ev-p', ['notes/p.md'], 'ev-s')['evidence']
+        self.assertEqual(evidence['status'], 'unknown')
+        self.assertNotIn('refs', evidence)
+
 def key(rel):
     return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]
 

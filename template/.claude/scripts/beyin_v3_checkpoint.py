@@ -15,6 +15,7 @@ from beyin_v3_companion import directory as locate_companion, headings
 from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
+from beyin_v3_write_log import receipt_evidence_for
 from beyin_v3_parallel import receipt_session
 from beyin_v3_sync import parse
 import beyin_v3_chat_trace
@@ -219,6 +220,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         now_dt = datetime.now(timezone.utc)
 
     steps = {}
+    evidence = None
 
     # Use the same character limits, opt-outs and archive policy as the standalone command.
     companion_dir = locate_companion(vault, strict=False)
@@ -306,6 +308,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     links=links
                 )
                 steps["receipt"] = receipt_res.get("status", "succeeded")
+                evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
             except Exception as exc:
                 steps["receipt"] = {"status": "error", "message": str(exc)}
 
@@ -332,8 +335,11 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     has_success = any(status not in failures and status != "skipped_within_limit" for status in statuses)
     status = ("partial" if has_success else "failed") if has_error else "succeeded"
 
-    return {
+    response = {
         "status": status,
         "steps": steps,
         "session": session or "cli"
     }
+    if evidence is not None:
+        response["evidence"] = evidence  # read-time receipt evidence (#967), apart from the step status
+    return response

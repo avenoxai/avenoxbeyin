@@ -2564,6 +2564,10 @@ def main(argv=None, return_result=False):
             result = sync.receipt(payload["event_id"], payload["summary"],
                                           payload["refs"], args.harness, session=payload.get('session'),
                                           links=payload.get('links'))
+            _ensure_scripts_path()
+            import beyin_v3_write_log as write_log
+            # Read-time evidence for the accepted receipt (#967); it never changes the receipt status.
+            result["evidence"] = write_log.receipt_evidence_for(sync, vault, result.get("source"))
         elif args.command == "history":
             # History is source-verified, so refresh first like context: an edit
             # made just before this command must not hide the audit trail.
