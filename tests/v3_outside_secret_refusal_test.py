@@ -506,14 +506,20 @@ class PreferenceOnTest(unittest.TestCase):
             self.assertNotIn('hunter2hunter2', written)
 
     def test_note_edit_rejects(self):
-        for name in ('inside', 'outside'):
-            (self.vault / f'notes/edit-{name}.md').write_text('Plain line.\n', encoding='utf-8')
+        # Bytes, not text mode: on Windows write_text turns the newline into CRLF, the hash no
+        # longer matched and both runs ended in a conflict (exit 2) instead of the rejection.
         import hashlib
-        sha = hashlib.sha256(b'Plain line.\n').hexdigest()
+        content = b'Plain line.\n'
+        for name in ('inside', 'outside'):
+            (self.vault / f'notes/edit-{name}.md').write_bytes(content)
+        sha = hashlib.sha256(content).hexdigest()
         code, text = self.both(lambda n: {'source': f'notes/edit-{n}.md', 'expected_sha256': sha,
                                           'edits': [{'old': 'Plain line.', 'new': 'Plain ' + KEY}]}, 'note-edit')
-        self.assertEqual(code, 1)
+        # The message proves the existing rejection; a setup failure (conflict, usage) cannot pass.
         self.assertIn('secret_filter rejected', text)
+        self.assertEqual(code, 1)
+        for name in ('inside', 'outside'):
+            self.assertEqual((self.vault / f'notes/edit-{name}.md').read_bytes(), content)
 
     def test_task_create_and_update_mask(self):
         code, text = self.both(lambda n: {'source': f'tasks/{n}.md', 'text': 'Anahtar ' + KEY,
@@ -537,11 +543,13 @@ class PreferenceOnTest(unittest.TestCase):
                                                       'refs': ['notes/reference.md']}},
                                'checkpoint', '--harness', 'codex')
         self.assertEqual(code, 0, text)
+        self.assertIn('"receipt": "succeeded"', text)  # checkpoint exits 0 even when a step fails.
 
     def test_chat_trace_write_rejects(self):
         code, text = self.both(lambda n: None, 'chat-trace', 'write', '--harness', 'codex',
                                '--session', lambda n: ('0123456789abcdef0123456' + ('a' if n == 'inside' else 'b')),
                                '--text', 'Konustuk ' + KEY)
+        self.assertIn('secret_filter rejected', text)  # Not a setup error such as a bad session id.
         self.assertEqual(code, 1, text)
 
     def test_mutation_queue_enqueue_is_accepted(self):
