@@ -1924,19 +1924,30 @@ class BridgeTest(unittest.TestCase):
                 target.write_text('# Mine\n\n' + text + '\n', encoding='utf-8')
                 self.assertIs(bridge.gemini_md_has_paths(home=self.home), expected)
 
-    def test_a_bom_before_an_earlier_block_on_line_one_is_migrated_and_kept(self):
-        # Notepad saves UTF-8 with a BOM; the marker on line 1 must still count, and the BOM stays.
+    def test_gemini_md_keeps_the_users_bom_and_line_endings(self):
+        # Fixture bytes are built explicitly: the block is replaced or removed in place, the rest of
+        # the file keeps its own bytes (BOM, LF or CRLF), and nothing converts the whole file.
+        # Notepad saves UTF-8 with a BOM, so the old marker on line 1 must still count.
         target = bridge.global_gemini_md_path(home=self.home)
         target.parent.mkdir(parents=True)
-        legacy = '\ufeff' + self.legacy_block([self.project]) + '\n\n# Mine\n'
-        target.write_text(legacy, encoding='utf-8')
-        self.assertTrue(bridge.gemini_md_has_paths(home=self.home))
-        self.assertEqual(bridge.antigravity_pointer(self.state, home=self.home)['status'], 'legacy_paths')
-        bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
-        self.assertEqual(target.read_bytes(), ('\ufeff' + bridge.gemini_md_content() + '\n\n# Mine\n').encode('utf-8'))
-        target.write_text(legacy, encoding='utf-8')
-        bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
-        self.assertEqual(target.read_bytes(), '\ufeff# Mine\n'.encode('utf-8'))
+        for bom in ('', '\ufeff'):
+            for eol in ('\n', '\r\n'):
+                with self.subTest(bom=bool(bom), eol=repr(eol)):
+                    def raw(text):
+                        return (bom + text.replace('\n', eol)).encode('utf-8')
+                    legacy = raw(self.legacy_block([self.project]) + '\n\n# Mine\nKeep.\n')
+                    target.write_bytes(legacy)
+                    self.assertTrue(bridge.gemini_md_has_paths(home=self.home))
+                    self.assertEqual(bridge.antigravity_pointer(self.state, home=self.home)['status'], 'legacy_paths')
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_bytes(), raw(bridge.gemini_md_content() + '\n\n# Mine\nKeep.\n'))
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_bytes(), raw(bridge.gemini_md_content() + '\n\n# Mine\nKeep.\n'))
+                    bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
+                    self.assertEqual(target.read_bytes(), raw('# Mine\nKeep.\n'))
+                    target.write_bytes(raw('# Mine\nKeep.\n'))  # no block yet: appended, user bytes kept
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_bytes(), raw('# Mine\nKeep.\n\n' + bridge.gemini_md_content() + '\n'))
 
     @unittest.skipIf(os.name == 'nt', 'Windows folder names cannot hold the < and > of the marker')
     def test_an_old_install_run_twice_with_a_marker_root_is_left_for_manual_cleanup(self):

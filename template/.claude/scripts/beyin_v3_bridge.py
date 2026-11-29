@@ -379,8 +379,19 @@ def _read_gemini_md(path):
     (Notepad) is split off so the line-anchored markers see line 1, and written back."""
     if not path.is_file():
         return None
-    text = path.read_text(encoding='utf-8')
+    with path.open(encoding='utf-8', newline='') as handle:  # keep the file's own line endings
+        text = handle.read()
     return ('\ufeff', text[1:]) if text.startswith('\ufeff') else ('', text)
+
+
+def _write_gemini_md(path, text):
+    with path.open('w', encoding='utf-8', newline='') as handle:  # no newline translation
+        handle.write(text)
+
+
+def _gemini_eol(text):
+    """The user's line ending for what the bridge inserts; the rest of the file is not converted."""
+    return '\r\n' if '\r\n' in text else '\n' if '\n' in text else os.linesep
 
 
 def gemini_md_content():
@@ -853,16 +864,17 @@ def update_gemini_md(home=None):
         return gemini_path  # left alone; install reports the manual cleanup
     if gemini_path.is_file():
         bom, original = _read_gemini_md(gemini_path)
+        eol = _gemini_eol(original)
+        block = block.replace("\n", eol)
         if _GEMINI_SPAN.search(original):
-            new_content = _GEMINI_SPAN.sub(lambda m: "\n\n" + block + "\n\n", original).strip() + "\n"
+            new_content = _GEMINI_SPAN.sub(lambda m: eol * 2 + block + eol * 2, original).strip() + eol
         else:
-            new_content = (original.rstrip() + "\n\n" + block + "\n").lstrip()
+            new_content = (original.rstrip() + eol * 2 + block + eol).lstrip()
         if original.strip() != new_content.strip():
             _backup_file(gemini_path)
-            gemini_path.write_text(bom + new_content, encoding="utf-8")
+            _write_gemini_md(gemini_path, bom + new_content)
     else:
-        new_content = block + "\n"
-        gemini_path.write_text(new_content, encoding="utf-8")
+        _write_gemini_md(gemini_path, (block + "\n").replace("\n", os.linesep))
     return gemini_path
 
 
@@ -874,9 +886,10 @@ def remove_gemini_md(home=None):
     if not _GEMINI_SPAN.search(original):
         return 0
     _backup_file(gemini_path)
-    new_content = _GEMINI_SPAN.sub("\n\n", original).strip()
+    eol = _gemini_eol(original)
+    new_content = _GEMINI_SPAN.sub(eol * 2, original).strip()
     if new_content:
-        gemini_path.write_text(bom + new_content + "\n", encoding="utf-8")
+        _write_gemini_md(gemini_path, bom + new_content + eol)
     else:
         gemini_path.unlink()
     return 1
