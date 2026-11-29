@@ -521,6 +521,7 @@ class SyncEngine:
         self.state = self.store.state_dir
         self.journal = self.state / 'markdown-journal'
         self.journal.mkdir(exist_ok=True, mode=0o700)
+        self.inserted_events = []  # (sequence, source, source_sha256) of each event this engine inserted
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS markdown_task_revisions(id_hash TEXT PRIMARY KEY, revision INTEGER NOT NULL)')
@@ -533,6 +534,7 @@ class SyncEngine:
         engine.root = store.vault_root
         engine.state = store.state_dir
         engine.journal = engine.state / 'markdown-journal'
+        engine.inserted_events = []
         return engine
 
     def snapshot_context(self, **kwargs):
@@ -1290,7 +1292,9 @@ class SyncEngine:
                 if previous_payload != payload:
                     event_type = 'update' if previous_payload is not None else 'ingest'
                     db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
-                    db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
+                    inserted = db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
+                    # A CLI write names its own revision from this list, not from a search (#771 item 4).
+                    self.inserted_events.append((inserted.lastrowid, record['source'], record['source_sha256']))
                 if old_sources.get(id) != record['source']:
                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
                 indexed[id] = payload

@@ -109,21 +109,22 @@ class WriteLogTest(unittest.TestCase):
         note = self.vault / 'notes/r.md'
         note.parent.mkdir(parents=True, exist_ok=True)
         mine, other = b'# R\n\nfirst\n', b'# R\n\nother\n'
-        engine = SyncEngine(self.vault, self.state)
+        writer = SyncEngine(self.vault, self.state)
         try:
-            floor = cli.event_floor(engine)
-            note.write_bytes(mine)  # this writer's revision
-            engine.sync()
-            note.write_bytes(other)  # another client changes it, then restores the bytes
-            engine.sync()
+            note.write_bytes(mine)  # this writer's revision, indexed by its own sync
+            writer.sync()
+            others = SyncEngine(self.vault, self.state)  # another client changes it, then restores the bytes
+            note.write_bytes(other)
+            others.sync()
             note.write_bytes(mine)
-            engine.sync()
+            others.sync()
+            others.store.close()
             with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'restore-session'}):
                 os.environ.pop('PI_SESSION_ID', None)
-                cli.log_session_write(engine, {'source': 'notes/r.md', 'sha256': hashlib.sha256(mine).hexdigest()},
-                                      floor, self.vault)
+                cli.log_session_write(writer, {'source': 'notes/r.md', 'sha256': hashlib.sha256(mine).hexdigest()},
+                                      self.vault)
         finally:
-            engine.store.close()
+            writer.store.close()
         with self.connect() as db:
             claimed = db.execute('SELECT event_sequence FROM write_log').fetchall()
             first = db.execute('SELECT min(sequence) FROM events').fetchone()[0]
@@ -146,6 +147,25 @@ class WriteLogTest(unittest.TestCase):
                                                    'changes': {'status': 'done'}}, session='task-' + name)
             self.assertEqual(json.loads(self.rows()[-1][4])['source_sha256'], updated['source_sha256'])
         self.assertEqual([r[0] for r in self.rows()], [session_key('task-sha'), session_key('task-replay')])
+
+    def test_a_homepage_edit_with_many_cells_names_its_final_revision(self):
+        from beyin_v3_sync import render
+        (self.vault / 'notes').mkdir(exist_ok=True)
+        for i in range(21):
+            (self.vault / f'notes/n{i:02d}.md').write_text(render(dict(id=f'n{i:02d}', kind='note', project='p',
+                                                                       facts=dict(tarih='12 Kasım')), 'body\n'), encoding='utf-8')
+        selections = [dict(source=f'notes/n{i:02d}.md', fields=[dict(field='facts.tarih', label=f'T{i}', editable=True)])
+                      for i in range(21)]
+        self.run_cli('homepage-create', dict(source='notes/Home.md', expected_sha256=None, title='Home', project='p',
+                                             selections=selections))
+        raw = (self.vault / 'notes/Home.md').read_bytes().decode('utf-8')
+        result = self.run_cli('note-edit', dict(source='notes/Home.md',
+                                                expected_sha256=hashlib.sha256(raw.encode('utf-8')).hexdigest(),
+                                                edits=[dict(old=raw, new=raw.replace('12 Kasım', '13 Kasım'))]),
+                              session='home-session')
+        rows = self.rows()
+        self.assertEqual([r[0] for r in rows], [session_key('home-session')])
+        self.assertEqual(json.loads(rows[0][4])['source_sha256'], result['sha256'])
 
     def test_rows_go_with_their_pruned_event_and_only_those(self):
         self.run_cli('note-create', {'source': 'notes/c.md', 'text': 'gone body'}, session='session-three')
