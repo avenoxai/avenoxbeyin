@@ -497,6 +497,38 @@ class ReceiptEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence['status'], 'unknown')
         self.assertNotIn('refs', evidence)
 
+
+class CheckpointTouchedTest(unittest.TestCase):
+    """`checkpoint` lists the notes this session changed, from the write log (#968 item 4, part 6)."""
+    setUp, run_cli, connect = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect
+    edit_as = SessionWritesTest.edit_as
+
+    def checkpoint(self, session, *flags):
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'BEYIN_V3_SESSION_ID'):
+            env.pop(name, None)
+        env['CLAUDE_CODE_SESSION_ID'] = session
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'checkpoint', '--harness', 'claude', *flags, '--file', '-'],
+                              input='{}', text=True, encoding='utf-8', capture_output=True, timeout=60, env=env,
+                              cwd=str(self.vault))
+        self.assertIn(done.returncode, (0, 1), done.stdout + done.stderr)
+        return json.loads(done.stdout)
+
+    def test_the_issue_acceptance_case_and_what_stays_out(self):
+        for name in ('a', 'b', 'c'):
+            self.run_cli('note-create', {'source': f'notes/{name}.md', 'text': 'base'}, session='tc-other')
+        self.edit_as('notes/a.md', 'base', 'fixed', 'tc-s')       # the goal: fix A
+        self.edit_as('notes/b.md', 'base', 'also', 'tc-s')        # B changed too
+        self.run_cli('note-create', {'source': 'notes/hidden.md', 'text': 'x', 'metadata': {'visibility': 'private'}},
+                     session='tc-s')
+        result = self.checkpoint('tc-s')
+        self.assertEqual(result['touched']['status'], 'logged_so_far')
+        self.assertEqual([(n['source'], n['kinds']) for n in result['touched']['notes']],
+                         [('notes/a.md', ['cli']), ('notes/b.md', ['cli'])])
+        self.assertNotIn('notes/c.md', json.dumps(result))
+        self.assertNotIn('touched', self.checkpoint('tc-s', '--dry-run'))
+
 def key(rel):
     return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]
 

@@ -296,3 +296,23 @@ def receipt_evidence_for(sync, vault, source, audience='internal'):
         return receipt_evidence(sync.store, vault, sync._receipt_event(source), audience)
     except Exception:
         return {'status': 'unknown', 'reason': 'evidence unavailable', 'limits': EVIDENCE_LIMITS}
+
+
+TOUCHED_LIMITS = ('Notes with write log rows of this session and client so far, in first-row order: CLI writes, homepage '
+                  'refresh writes and editor observations. Editor rows still in the hook queue are not counted yet, and '
+                  'a note the audience may not see is left out.')
+
+
+def touched(store, vault, key, client, audience='internal', limit=20):
+    """The visible notes this session's client has rows for, at most `limit` plus a count of the rest (#968 item 4)."""
+    if not isinstance(key, str) or not key or client in (None, 'manual'):
+        return {'status': 'unknown', 'reason': 'no session or client', 'limits': TOUCHED_LIMITS}
+    with store._connect() as db:
+        db.execute('BEGIN')
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+            return {'status': 'logged_so_far', 'notes': [], 'more': 0, 'limits': TOUCHED_LIMITS}
+        rows = db.execute('SELECT source, group_concat(DISTINCT kind), MIN(at) FROM write_log WHERE session=? '
+                          'AND harness=? GROUP BY source ORDER BY MIN(at), source', (key, client)).fetchall()
+        allowed = authorized(store, db, vault, {row[0] for row in rows}, audience)
+    notes = [{'source': allowed[source][0], 'kinds': sorted(kinds.split(','))} for source, kinds, _ in rows if source in allowed]
+    return {'status': 'logged_so_far', 'notes': notes[:limit], 'more': max(0, len(notes) - limit), 'limits': TOUCHED_LIMITS}
