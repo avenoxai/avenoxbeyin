@@ -965,7 +965,7 @@ def main(argv=None):
                 else:
                     stream.reconfigure(encoding='utf-8', errors='replace')
     command = argv[0] if argv else 'doctor'
-    if command in ('note-read', 'note-edit'):
+    if command in ('note-read', 'note-edit', 'session-writes', 'session-undo'):
         human = False  # These commands have a JSON contract, including on a terminal.
     vault = Path(__file__).resolve().parent
     stamp = vault / '.beyin-version'

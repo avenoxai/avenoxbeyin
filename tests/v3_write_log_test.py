@@ -324,6 +324,28 @@ class SessionWritesTest(unittest.TestCase):
                         encoding='utf-8')
         self.assertEqual(self.read('--session', 'reader-p')['writes'], [])
 
+    def test_a_note_that_was_private_earlier_stays_hidden_and_clients_stay_apart(self):
+        self.run_cli('note-create', {'source': 'notes/was.md', 'text': 'early body',
+                                     'metadata': {'visibility': 'private'}}, session='reader-h')
+        raw = (self.vault / 'notes/was.md').read_text(encoding='utf-8')
+        self.edit_as('notes/was.md', '"visibility": "private"', '"visibility": "internal"', 'reader-h')
+        self.assertNotIn('"private"', (self.vault / 'notes/was.md').read_text(encoding='utf-8'), raw)
+        # Its retained history still holds a private revision: no row at the internal audience.
+        self.assertEqual(self.read('--session', 'reader-h')['writes'], [])
+        self.assertEqual(len(self.read('--session', 'reader-h', '--audience', 'private')['writes']), 2)
+        # One raw ID used by two clients: each client sees only its own rows.
+        self.run_cli('note-create', {'source': 'notes/pi.md', 'text': 'pi body'}, extra_env={'PI_SESSION_ID': 'reader-h'})
+        self.assertEqual({w['harness'] for w in self.read('--session', 'reader-h', '--client', 'pi')['writes']}, {'pi'})
+        self.assertEqual(self.read('--harness', 'pi', extra_env={'PI_SESSION_ID': 'reader-h'})['writes'][0]['source'],
+                         'notes/pi.md')
+
+    def test_a_source_must_be_spelled_as_stored(self):
+        for spelling in ('./notes/a.md', 'notes//a.md', '../a.md', 'notes\\a.md'):
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                   '--state', str(self.state / 'none'), 'session-writes', '--source', spelling],
+                                  text=True, encoding='utf-8', capture_output=True, timeout=60, env=inherited_env())
+            self.assertNotEqual(done.returncode, 0, spelling)
+
 def key(rel):
     return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]
 
