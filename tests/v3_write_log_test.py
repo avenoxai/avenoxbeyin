@@ -476,6 +476,20 @@ class ReceiptEvidenceTest(unittest.TestCase):
         self.edit_as('notes/r.md', 'later', 'other', 'ev-b')  # another session writes and replays it
         self.assertEqual(self.receipt('ev-r', ['notes/r.md'], 'ev-b')['evidence']['status'], 'claim_only')
 
+    def test_a_receipt_file_edited_after_acceptance_borrows_no_evidence(self):
+        self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'base'}, session='ev-other')
+        self.run_cli('note-create', {'source': 'notes/f.md', 'text': 'base'}, session='ev-other')
+        self.edit_as('notes/f.md', 'base', 'mine', 'ev-s')
+        accepted = self.receipt('ev-e', ['notes/e.md'], 'ev-s')
+        self.assertEqual(accepted['evidence']['status'], 'claim_only')
+        import beyin_v3_write_log as write_log
+        engine = SyncEngine(self.vault, self.state)
+        try:
+            event = dict(engine._receipt_event(accepted['source']), refs=['notes/f.md'])  # the file now names f.md
+            self.assertEqual(write_log.receipt_evidence(engine.store, self.vault, event)['status'], 'unknown')
+        finally:
+            engine.store.close()
+
     def test_a_private_ref_gives_unknown_with_no_detail(self):
         self.run_cli('note-create', {'source': 'notes/p.md', 'text': 'base', 'metadata': {'visibility': 'private'}},
                      session='ev-s')

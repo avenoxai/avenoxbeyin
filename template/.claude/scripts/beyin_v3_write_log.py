@@ -257,28 +257,33 @@ def receipt_evidence(store, vault, event, audience='internal'):
         return dict(result, reason='receipts are internal')
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
-    try:
-        cutoff = datetime.fromisoformat(event['created_at']).timestamp()
-    except (KeyError, TypeError, ValueError):
+    from beyin_v3_projections import _receipt_instant
+    instant = _receipt_instant(event.get('created_at'))  # a stamp with no zone is UTC, as everywhere else
+    if instant is None:
         return dict(result, reason='the receipt has no valid time')
+    cutoff = instant.timestamp()
     with store._connect() as db:
-        db.execute('BEGIN')  # one snapshot for the index, the authorization and the rows
+        db.execute('BEGIN')  # one snapshot for the receipt, the index, the authorization and the rows
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
             return dict(result, reason='no write log')
-        indexed = [source for (source,) in db.execute('SELECT source FROM markdown_sources')]
-        keys = {}
-        for ref in refs:
-            match = [ref] if ref in indexed else [s for s in indexed if s.casefold() == str(ref).casefold()]
-            if len(match) != 1:
-                return dict(result, reason='a ref does not name one indexed note')
-            keys[ref] = source_key(match[0])
+        stored = db.execute('SELECT payload FROM receipts WHERE id=?', (event.get('event_id'),)).fetchone()
+        try:
+            accepted = json.loads(stored[0]) if stored else None
+        except ValueError:
+            accepted = None
+        indexed = {source for (source,) in db.execute('SELECT source FROM markdown_sources')}
+        keys = {ref: source_key(ref) for ref in refs if ref in indexed}  # the exact stored spelling only
         allowed = authorized(store, db, vault, set(keys.values()), audience)
-        if any(key not in allowed for key in keys.values()):
-            return dict(result, reason='a ref is not visible to this audience')
+        # One answer for every refusal, so it gives no hint of what is hidden. The receipt file must
+        # still say what the engine accepted: a later edit of the file cannot borrow evidence.
+        if (not isinstance(accepted, dict) or accepted.get('refs') != refs or len(keys) != len(refs)
+                or any(key not in allowed for key in keys.values())):
+            return dict(result, reason='not available')
         states = {}
         for ref, key in keys.items():
-            kinds = {kind for (kind,) in db.execute('SELECT DISTINCT kind FROM write_log WHERE session=? AND harness=? '
-                                                    'AND source=? AND at<=?', (session, harness, key, cutoff))}
+            rows = db.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness=? AND source=? '
+                              'AND at<=?', (session, harness, key, cutoff)).fetchall()
+            kinds = {kind for kind, after in rows if after in allowed[key][3]}  # this note's own revisions only
             states[ref] = 'written' if 'cli' in kinds else 'observed' if kinds else 'no_row'
     values = set(states.values())
     status = ('verified' if values == {'written'} else 'claim_only' if values == {'no_row'} else 'partial')

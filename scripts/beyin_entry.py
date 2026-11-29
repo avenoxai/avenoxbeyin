@@ -898,6 +898,9 @@ def human_result(result, command, installed_version=None):
             message = '\n'.join([message] + index_exclusion_lines(result.get('index_exclusions'), pruned=True) +
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')))
+    if isinstance(result.get('evidence'), dict):
+        # Receipt evidence (#967): the status word, so a terminal does not hide a partial or claim-only receipt.
+        message += '\nKayit kaniti: ' + plain_text(str(result['evidence'].get('status', 'unknown')))
     if result.get('trust_review_required'):
         message += '\n' + trust_review_line(result.get('trust_review_files'))
     if result.get('view_conflicts'):
