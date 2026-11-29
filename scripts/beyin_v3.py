@@ -103,43 +103,34 @@ def env_session(harness=None):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24] if raw else None
 
 
-def log_session_write(sync, result, vault=None, task=False) -> None:
-    """Link a CLI write to its client session in `write_log` (#771 item 4).
+def log_session_write(sync, vault=None) -> None:
+    """Record each source a CLI write command replaced, per client session, in `write_log` (#771 item 4).
 
-    The row names the event that this command's own sync inserted for the bytes it wrote
-    (`SyncEngine.inserted_events`), so no search, order rule or count limit decides it: another
-    writer's event, a delete or a later restore is never in that list. When another process
-    indexed the write first, the list has no such event and no row is written. A note write
-    reports its bytes as `sha256`; a task write returns the task record, whose frontmatter
-    fields sit beside its `source_sha256`, so only that field is read. The session is hashed as
-    the hook queue keys it, with the global bridge's cwd namespace outside the vault. With both
-    client IDs set (one client started inside the other's shell) the writer is unknown and no
-    row is written. The table holds the event sequence, the hashed session, the client and the
-    time: no path, no text. Bookkeeping cannot cost the write itself.
+    The engine notes each source at the moment it replaces it, with the hash it checked before
+    and the hash it wrote (`SyncEngine.writes`). A row is therefore what the writer knows, not an
+    inference from the index: a keyed replay, an unchanged edit or a file the command only
+    indexed adds no row, and a homepage edit adds one row for each write of each stage. No event
+    is linked: a reader that needs one matches `after_sha256` with the event snapshots. The
+    session is hashed as the hook queue keys it, with the global bridge's cwd namespace outside
+    the vault. With both client IDs set (one client started inside the other's shell) the
+    writer is unknown and no row is written. The table holds the hashed session, the client, the
+    time, the hashed source path and two content hashes: no path, no text. Bookkeeping cannot
+    cost the write itself.
     """
     claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
-    source = result.get("source") if isinstance(result, dict) else None
-    written = result.get("source_sha256" if task else "sha256") if isinstance(result, dict) else None
-    if bool(claude) == bool(pi) or not isinstance(source, str) or not isinstance(written, str):
+    writes = [write for write in getattr(sync, "writes", ()) if write[1] != write[2]]
+    if bool(claude) == bool(pi) or not writes:
         return
     harness, session = ("claude", claude) if claude else ("pi", pi)
     try:
-        own = [sequence for sequence, path, digest in sync.inserted_events if path == source and digest == written]
-        if not own:
-            return  # a keyed replay, an unchanged write, or another process indexed it first
         if vault is not None:
             cwd = Path.cwd().resolve()
             if not cwd.is_relative_to(Path(vault).resolve()):
                 session = json.dumps([str(cwd), session])
         session = hashlib.sha256(session.encode("utf-8")).hexdigest()[:24]
-        with sync.store._connect() as db:
-            # Created on first use: a vault without session writes keeps its schema as before.
-            db.execute("CREATE TABLE IF NOT EXISTS write_log(event_sequence INTEGER NOT NULL, session TEXT NOT NULL, "
-                       "harness TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, "
-                       "PRIMARY KEY(event_sequence, session))")
-            # Only a committed event: a sync that rolled back leaves its sequence in the list.
-            db.execute("INSERT OR IGNORE INTO write_log SELECT ?,?,?,?,? WHERE EXISTS "
-                       "(SELECT 1 FROM events WHERE sequence=?)", (own[-1], session, harness, time.time(), "cli", own[-1]))
+        now = time.time()
+        sync.log_writes([(session, harness, now, "cli", hashlib.sha256(source.encode("utf-8")).hexdigest()[:24],
+                          before, after) for source, before, after in writes])
     except Exception:
         pass
 
@@ -2583,7 +2574,8 @@ def main(argv=None, return_result=False):
                 and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
-            log_session_write(sync, result, vault, task=args.command in ("task-create", "task-update"))
+            if args.command in SOURCE_WRITE_COMMANDS:
+                log_session_write(sync, vault)
         if return_result:
             return result, 0
         print(json.dumps(result, ensure_ascii=True, indent=2))

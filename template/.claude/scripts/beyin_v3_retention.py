@@ -154,9 +154,10 @@ def prune_events(db, now, limit, record_mark=True):
     cutoff = _record_mark(db, now) if record_mark else _cutoff(_marks(db), now)
     removed = db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
                          ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
-    # A write_log row lives as long as the event it names (#771 item 4).
+    # write_log rows (#771 item 4) age out with the event window, within the same batch limit.
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
-        db.execute('DELETE FROM write_log WHERE event_sequence NOT IN (SELECT sequence FROM events)')
+        db.execute('DELETE FROM write_log WHERE rowid IN (SELECT rowid FROM write_log WHERE at < ? LIMIT ?)',
+                   (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit)))
     return removed
 
 

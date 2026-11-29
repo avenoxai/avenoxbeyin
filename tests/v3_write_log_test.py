@@ -51,8 +51,11 @@ class WriteLogTest(unittest.TestCase):
 
     def rows(self):
         with self.connect() as db:
-            return db.execute('SELECT w.session, w.harness, w.kind, e.record_id, e.record FROM write_log w '
-                              'JOIN events e ON e.sequence = w.event_sequence ORDER BY w.event_sequence').fetchall()
+            return db.execute('SELECT session, harness, kind, source, before_sha256, after_sha256 FROM write_log '
+                              'ORDER BY rowid').fetchall()
+
+    def digest(self, source):
+        return hashlib.sha256((self.vault / source).read_bytes()).hexdigest()
 
     def test_cli_writes_are_logged_per_session_with_the_written_revision(self):
         self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'first body'}, session='session-one')
@@ -60,14 +63,10 @@ class WriteLogTest(unittest.TestCase):
         expected = hashlib.sha256(source).hexdigest()
         self.run_cli('note-edit', {'source': 'notes/a.md', 'expected_sha256': expected,
                                    'edits': [{'old': 'first body', 'new': 'second body'}]}, session='session-two')
-        rows = self.rows()
-        self.assertEqual([(r[0], r[1], r[2]) for r in rows],
-                         [(session_key('session-one'), 'claude', 'cli'), (session_key('session-two'), 'claude', 'cli')])
-        # Each row points at the event whose snapshot has the bytes that session wrote.
-        self.assertEqual(json.loads(rows[0][4])['source_sha256'], expected)
-        self.assertEqual(json.loads(rows[1][4])['source_sha256'],
-                         hashlib.sha256((self.vault / 'notes/a.md').read_bytes()).hexdigest())
-        self.assertEqual(rows[0][3], rows[1][3])
+        # Each row is the writer's own fact: the bytes it found and the bytes it wrote.
+        self.assertEqual(self.rows(), [
+            (session_key('session-one'), 'claude', 'cli', session_key('notes/a.md'), None, expected),
+            (session_key('session-two'), 'claude', 'cli', session_key('notes/a.md'), expected, self.digest('notes/a.md'))])
 
     def test_no_session_writes_no_row_and_the_table_holds_no_path_or_text(self):
         self.run_cli('note-create', {'source': 'notes/b.md', 'text': 'plain body'})
@@ -78,7 +77,7 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual(len(self.rows()), 1)
         with self.connect() as db:
             columns = [row[1] for row in db.execute('PRAGMA table_info(write_log)')]
-        self.assertEqual(columns, ['event_sequence', 'session', 'harness', 'at', 'kind'])
+        self.assertEqual(columns, ['session', 'harness', 'at', 'kind', 'source', 'before_sha256', 'after_sha256'])
 
     def test_a_keyed_replay_from_another_session_claims_nothing(self):
         request = {'source': 'notes/d.md', 'text': 'keyed body', 'idempotency_key': 'one-key'}
@@ -100,35 +99,21 @@ class WriteLogTest(unittest.TestCase):
         self.run_cli('note-create', {'source': 'notes/m.md', 'text': 'pi body'}, extra_env={'PI_SESSION_ID': 'only-pi'})
         self.assertEqual([(r[0], r[1]) for r in self.rows()], [(session_key('only-pi'), 'pi')])
 
-    def test_a_later_restore_of_the_same_bytes_is_not_claimed(self):
-        import importlib.util
-        from unittest import mock
-        spec = importlib.util.spec_from_file_location('beyin_v3_cli_under_test', ROOT / 'scripts/beyin_v3.py')
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        note = self.vault / 'notes/r.md'
-        note.parent.mkdir(parents=True, exist_ok=True)
-        mine, other = b'# R\n\nfirst\n', b'# R\n\nother\n'
-        writer = SyncEngine(self.vault, self.state)
-        try:
-            note.write_bytes(mine)  # this writer's revision, indexed by its own sync
-            writer.sync()
-            others = SyncEngine(self.vault, self.state)  # another client changes it, then restores the bytes
-            note.write_bytes(other)
-            others.sync()
-            note.write_bytes(mine)
-            others.sync()
-            others.store.close()
-            with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'restore-session'}):
-                os.environ.pop('PI_SESSION_ID', None)
-                cli.log_session_write(writer, {'source': 'notes/r.md', 'sha256': hashlib.sha256(mine).hexdigest()},
-                                      self.vault)
-        finally:
-            writer.store.close()
+    def test_a_keyed_replay_into_a_fresh_state_claims_nothing(self):
+        create = {'source': 'notes/k1.md', 'text': 'keyed body', 'idempotency_key': 'create-key'}
+        self.run_cli('note-create', create, session='session-first')
+        self.run_cli('note-create', {'source': 'notes/k2.md', 'text': 'keyed body'})
+        raw = (self.vault / 'notes/k2.md').read_bytes()
+        edit = {'source': 'notes/k2.md', 'expected_sha256': hashlib.sha256(raw).hexdigest(),
+                'edits': [{'old': 'keyed body', 'new': 'edited body'}], 'idempotency_key': 'edit-key'}
+        self.run_cli('note-edit', edit, session='session-first')
+        self.state = Path(self.temp.name) / 'fresh-state'  # a rebuilt state: the replays only index the notes
+        SyncEngine(self.vault, self.state).store.close()
+        replayed = [self.run_cli('note-create', create, session='session-replay'),
+                    self.run_cli('note-edit', edit, session='session-replay')]
+        self.assertEqual([r.get('idempotent') for r in replayed], [True, True])
         with self.connect() as db:
-            claimed = db.execute('SELECT event_sequence FROM write_log').fetchall()
-            first = db.execute('SELECT min(sequence) FROM events').fetchone()[0]
-        self.assertEqual(claimed, [(first,)])
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='write_log'").fetchone())
 
     def test_task_fields_named_like_result_fields_do_not_change_the_row(self):
         for name, extra in (('sha', {'sha256': 'user value'}), ('replay', {'idempotent': True})):
@@ -142,13 +127,14 @@ class WriteLogTest(unittest.TestCase):
             engine.sync()
             engine.store.close()
             with self.connect() as db:
-                revision = json.loads(db.execute('SELECT payload FROM records WHERE id=?', ('t-' + name,)).fetchone()[0])['revision']
+                indexed = json.loads(db.execute('SELECT payload FROM records WHERE id=?', ('t-' + name,)).fetchone()[0])
+            revision, revision_sha = indexed['revision'], indexed['source_sha256']
             updated = self.run_cli('task-update', {'id': 't-' + name, 'expected_revision': revision,
                                                    'changes': {'status': 'done'}}, session='task-' + name)
-            self.assertEqual(json.loads(self.rows()[-1][4])['source_sha256'], updated['source_sha256'])
+            self.assertEqual(self.rows()[-1][4:], (revision_sha, updated['source_sha256']))
         self.assertEqual([r[0] for r in self.rows()], [session_key('task-sha'), session_key('task-replay')])
 
-    def test_a_homepage_edit_with_many_cells_names_its_final_revision(self):
+    def test_a_homepage_edit_logs_each_write_of_its_page(self):
         from beyin_v3_sync import render
         (self.vault / 'notes').mkdir(exist_ok=True)
         for i in range(21):
@@ -164,18 +150,23 @@ class WriteLogTest(unittest.TestCase):
                                                 edits=[dict(old=raw, new=raw.replace('12 Kasım', '13 Kasım'))]),
                               session='home-session')
         rows = self.rows()
-        self.assertEqual([r[0] for r in rows], [session_key('home-session')])
-        self.assertEqual(json.loads(rows[0][4])['source_sha256'], result['sha256'])
+        self.assertEqual({(r[0], r[3]) for r in rows}, {(session_key('home-session'), session_key('notes/Home.md'))})
+        # The edit and each refresh stage of the page: one unbroken chain from the edit to the bytes on disk.
+        self.assertEqual(rows[-1][5], result['sha256'])  # the command reports the page after its refreshes
+        self.assertEqual([r[4] for r in rows[1:]], [r[5] for r in rows[:-1]])
+        self.assertEqual(rows[-1][5], self.digest('notes/Home.md'))
+        self.assertGreater(len(rows), 21)
 
-    def test_rows_go_with_their_pruned_event_and_only_those(self):
-        self.run_cli('note-create', {'source': 'notes/c.md', 'text': 'gone body'}, session='session-three')
-        self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'kept body'}, session='session-five')
+    def test_rows_age_out_with_the_event_window_within_the_batch_limit(self):
+        self.run_cli('note-create', {'source': 'notes/c.md', 'text': 'old body'}, session='session-three')
+        self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'new body'}, session='session-five')
         with self.connect() as db:
-            gone, kept = [row[0] for row in db.execute('SELECT event_sequence FROM write_log ORDER BY event_sequence')]
-            db.execute('DELETE FROM events WHERE sequence=?', (gone,))
+            db.execute("UPDATE write_log SET at = at - 31 * 86400 WHERE session = ?", (session_key('session-three'),))
             prune_events(db, time.time(), 0)
+            self.assertEqual(len(db.execute('SELECT 1 FROM write_log').fetchall()), 2)  # a zero budget deletes nothing
+            prune_events(db, time.time(), 500)
             db.commit()
-            self.assertEqual([row[0] for row in db.execute('SELECT event_sequence FROM write_log')], [kept])
+        self.assertEqual([r[0] for r in self.rows()], [session_key('session-five')])
 
 
 if __name__ == '__main__':

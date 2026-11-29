@@ -521,7 +521,8 @@ class SyncEngine:
         self.state = self.store.state_dir
         self.journal = self.state / 'markdown-journal'
         self.journal.mkdir(exist_ok=True, mode=0o700)
-        self.inserted_events = []  # (sequence, source, source_sha256) of each event this engine inserted
+        # (source, sha256 before, sha256 written) of each source this engine replaced, in order (#771 item 4).
+        self.writes = []
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS markdown_task_revisions(id_hash TEXT PRIMARY KEY, revision INTEGER NOT NULL)')
@@ -534,7 +535,7 @@ class SyncEngine:
         engine.root = store.vault_root
         engine.state = store.state_dir
         engine.journal = engine.state / 'markdown-journal'
-        engine.inserted_events = []
+        engine.writes = []
         return engine
 
     def snapshot_context(self, **kwargs):
@@ -1292,9 +1293,7 @@ class SyncEngine:
                 if previous_payload != payload:
                     event_type = 'update' if previous_payload is not None else 'ingest'
                     db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
-                    inserted = db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
-                    # A CLI write names its own revision from this list, not from a search (#771 item 4).
-                    self.inserted_events.append((inserted.lastrowid, record['source'], record['source_sha256']))
+                    db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
                 if old_sources.get(id) != record['source']:
                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
                 indexed[id] = payload
@@ -1371,6 +1370,18 @@ class SyncEngine:
         if excluded and any(dir_key(part) in excluded for part in Path(source).parts[:-1]):
             raise ValueError('source is under a directory excluded from the index (excluded_dirs in index.json)')
 
+    def log_writes(self, rows):
+        """Append (session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log` (#771 item 4).
+
+        Created on first use, so a vault without session writes keeps its schema as before.
+        """
+        with self.store._connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS write_log(session TEXT NOT NULL, harness TEXT NOT NULL, '
+                       'at REAL NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, before_sha256 TEXT, '
+                       'after_sha256 TEXT NOT NULL)')
+            db.execute('CREATE INDEX IF NOT EXISTS write_log_at ON write_log(at)')
+            db.executemany('INSERT INTO write_log VALUES (?,?,?,?,?,?,?)', rows)
+
     def _intent(self, relative, old_hash, content, kind, event=None):
         path = self._path(relative)
         entry = self.journal / (_hash(relative) + '.json')
@@ -1385,6 +1396,7 @@ class SyncEngine:
             entry.unlink()
             raise RevisionConflict('source changed before replace')
         atomic(path, content)
+        self.writes.append((relative, old_hash, _hash(content)))
         return entry
 
     def update_task(self, id, expected_revision, changes):
