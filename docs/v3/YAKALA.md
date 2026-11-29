@@ -504,7 +504,7 @@ Ne yapar, ne yapmaz:
   (okunamayan ya da çözülmemiş birleştirme işaretleri olan bir not) "Dizin kısmen güncellendi"
   uyarısı kalır; ayrıntıyı `beyin.py sync` gösterir. Arama da pencereyi dondurmaz, yalnız son
   sorduğunun cevabı gösterilir.
-- Güncelleme biter ve liste değişirse seçtiğin not aynı içerikle hâlâ listedeyse seçili kalır;
+- Güncelleme biter ve liste değişirse seçtiğin not aynı içerikle hala listedeyse seçili kalır;
   değilse seçim kalkar ve yeniden seçmen istenir, böylece başka bir not senin yerine kopyalanmaz.
 - Pencereyi senkron bitmeden kapatırsan senkron arka planda bitirilir; işlem pencere kapandıktan
   sonra biraz daha sürebilir.

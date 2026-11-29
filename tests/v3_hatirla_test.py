@@ -872,7 +872,12 @@ class LaunchTest(unittest.TestCase):
 
 
 def real_tk():
-    """The real tkinter when a window can open here, else None (headless CI, no Tk)."""
+    """The real tkinter, only when asked for with BEYIN_TEST_PENCERE=1, else None.
+
+    A real window takes focus from whoever is at the machine, and creating one from a background
+    process can spin without ever returning, so no default run opens it: not locally, not on CI."""
+    if os.environ.get('BEYIN_TEST_PENCERE') != '1':
+        return None
     if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
         return None
     try:
@@ -889,7 +894,7 @@ class NativeWindowTest(IndexedVault):
     def setUp(self):
         self.tk = real_tk()
         if self.tk is None:
-            self.skipTest('no window toolkit or display here')
+            self.skipTest('opens a real window: set BEYIN_TEST_PENCERE=1 on a machine with a display')
         super().setUp()
         for number in (1, 2):
             note(self.vault / ('notes/kart-%d.md' % number),
