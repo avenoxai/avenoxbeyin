@@ -521,7 +521,8 @@ class SyncEngine:
         self.state = self.store.state_dir
         self.journal = self.state / 'markdown-journal'
         self.journal.mkdir(exist_ok=True, mode=0o700)
-        # (source, sha256 before, sha256 written) of each source this engine replaced, in order (#771 item 4).
+        # (source, sha256 before, sha256 written, refresh) of each source this engine replaced, in order;
+        # refresh is True for a homepage refresh write, not the write the caller asked for (#771 item 4).
         self.writes = []
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
@@ -1148,7 +1149,7 @@ class SyncEngine:
     def _refresh_homepages(self, result, *, on_write=None):
         if getattr(self, '_homepage_busy', False):
             return
-        self._homepage_busy = True
+        self._homepage_busy = self._refreshing = True  # _refreshing marks refresh writes (#771 item 4)
         try:
             if _MODULE_DIR not in sys.path:
                 sys.path.insert(0, _MODULE_DIR)
@@ -1164,7 +1165,7 @@ class SyncEngine:
                     if result.get('status') == 'succeeded':
                         result['status'] = 'degraded'
         finally:
-            self._homepage_busy = False
+            self._homepage_busy = self._refreshing = False
 
     def _sync(self, full, recover_views, note_locks):
         # Serialize recovery, source scan and projection across local processes.
@@ -1371,16 +1372,18 @@ class SyncEngine:
             raise ValueError('source is under a directory excluded from the index (excluded_dirs in index.json)')
 
     def log_writes(self, rows):
-        """Append (session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log` (#771 item 4).
+        """Add (operation, ordinal, session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log`.
 
-        Created on first use, so a vault without session writes keeps its schema as before.
+        `operation` and `ordinal` name one write of one delivery, so a repeated delivery adds no
+        second row (#771 item 4). Created on first use: a vault without session writes keeps its schema.
         """
         with self.store._connect() as db:
-            db.execute('CREATE TABLE IF NOT EXISTS write_log(session TEXT NOT NULL, harness TEXT NOT NULL, '
-                       'at REAL NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, before_sha256 TEXT, '
-                       'after_sha256 TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS write_log(operation TEXT NOT NULL, ordinal INTEGER NOT NULL, '
+                       'session TEXT NOT NULL, harness TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, '
+                       'source TEXT NOT NULL, before_sha256 TEXT, after_sha256 TEXT NOT NULL, '
+                       'PRIMARY KEY(operation, ordinal))')
             db.execute('CREATE INDEX IF NOT EXISTS write_log_at ON write_log(at)')
-            db.executemany('INSERT INTO write_log VALUES (?,?,?,?,?,?,?)', rows)
+            db.executemany('INSERT OR IGNORE INTO write_log VALUES (?,?,?,?,?,?,?,?,?)', rows)
 
     def _intent(self, relative, old_hash, content, kind, event=None):
         path = self._path(relative)
@@ -1396,7 +1399,7 @@ class SyncEngine:
             entry.unlink()
             raise RevisionConflict('source changed before replace')
         atomic(path, content)
-        self.writes.append((relative, old_hash, _hash(content)))
+        self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
         return entry
 
     def update_task(self, id, expected_revision, changes):

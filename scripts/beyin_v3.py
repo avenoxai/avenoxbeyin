@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import uuid
 
 
 def default_state(vault: Path) -> Path:
@@ -109,7 +110,9 @@ def log_session_write(sync, vault=None) -> None:
     The engine notes each source at the moment it replaces it, with the hash it checked before
     and the hash it wrote (`SyncEngine.writes`). A row is therefore what the writer knows, not an
     inference from the index: a keyed replay, an unchanged edit or a file the command only
-    indexed adds no row, and a homepage edit adds one row for each write of each stage. No event
+    indexed adds no row. The write the command asked for has kind `cli`; each homepage refresh
+    write during the command has kind `refresh`, because it can publish a pending edit of
+    someone else. Rows are logged whatever the command's top-level status. No event
     is linked: a reader that needs one matches `after_sha256` with the event snapshots. The
     session is hashed as the hook queue keys it, with the global bridge's cwd namespace outside
     the vault. With both client IDs set (one client started inside the other's shell) the
@@ -128,9 +131,10 @@ def log_session_write(sync, vault=None) -> None:
             if not cwd.is_relative_to(Path(vault).resolve()):
                 session = json.dumps([str(cwd), session])
         session = hashlib.sha256(session.encode("utf-8")).hexdigest()[:24]
-        now = time.time()
-        sync.log_writes([(session, harness, now, "cli", hashlib.sha256(source.encode("utf-8")).hexdigest()[:24],
-                          before, after) for source, before, after in writes])
+        now, operation = time.time(), uuid.uuid4().hex
+        sync.log_writes([(operation, ordinal, session, harness, now, "refresh" if refresh else "cli",
+                          hashlib.sha256(source.encode("utf-8")).hexdigest()[:24], before, after)
+                         for ordinal, (source, before, after, refresh) in enumerate(writes)])
     except Exception:
         pass
 
@@ -2574,8 +2578,9 @@ def main(argv=None, return_result=False):
                 and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
-            if args.command in SOURCE_WRITE_COMMANDS:
-                log_session_write(sync, vault)
+        if args.command in SOURCE_WRITE_COMMANDS:
+            # Not for a mutation-queue replay: it applies writes that other sessions queued.
+            log_session_write(sync, vault)
         if return_result:
             return result, 0
         print(json.dumps(result, ensure_ascii=True, indent=2))

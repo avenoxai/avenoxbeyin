@@ -154,11 +154,21 @@ def prune_events(db, now, limit, record_mark=True):
     cutoff = _record_mark(db, now) if record_mark else _cutoff(_marks(db), now)
     removed = db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
                          ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
-    # write_log rows (#771 item 4) age out with the event window, within the same batch limit.
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
-        db.execute('DELETE FROM write_log WHERE rowid IN (SELECT rowid FROM write_log WHERE at < ? LIMIT ?)',
-                   (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit)))
     return removed
+
+
+def prune_write_log(db, now, limit=None):
+    """Delete at most `limit` write_log rows older than the event window (#771 item 4); return the count."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+        return 0
+    return db.execute('DELETE FROM write_log WHERE rowid IN (SELECT rowid FROM write_log WHERE at < ? LIMIT ?)',
+                      (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+
+
+def prunable_write_log(db, now):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+        return 0
+    return db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (now - EVENT_RETENTION_DAYS * 86400,)).fetchone()[0]
 
 
 def prunable_events(db, now):
@@ -348,7 +358,7 @@ def sweep_jev_cache(state, now=None):
 def maintain(store, now=None, batch=PRUNE_BATCH):
     """Bounded background maintenance for the queue worker; throttled to once a day."""
     now = time.time() if now is None else now
-    result = {'status': 'done', 'events_removed': 0, 'pages_freed': 0, 'temp_files_removed': 0,
+    result = {'status': 'done', 'events_removed': 0, 'write_log_removed': 0, 'pages_freed': 0, 'temp_files_removed': 0,
               'jev_cache_removed': 0, 'session_markers_removed': 0}
     try:
         with store._connect() as db:
@@ -361,7 +371,8 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
             if last is not None and 0 <= now - last < CHECK_INTERVAL_SECONDS:
                 return dict(result, status='throttled')
             result['events_removed'] = prune_events(db, now, batch)
-            if result['events_removed'] < batch:
+            result['write_log_removed'] = prune_write_log(db, now, batch)
+            if result['events_removed'] < batch and result['write_log_removed'] < batch:
                 # Backlog gone: wait a day. A full batch lets the next drain continue.
                 db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
             result['pages_freed'] = _incremental_vacuum(db)
@@ -392,21 +403,26 @@ def compact(store, dry_run=False, now=None):
     if dry_run:
         with store._connect() as db:
             count, size = prunable_events(db, now)
+            write_log_prunable = prunable_write_log(db, now)
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
+                    write_log_prunable=write_log_prunable,
                     stale_temp_files=len(stale_temp_files(store.state_dir, now)),
                     expired_jev_cache=len(expired_jev_cache(store.state_dir, now)),
                     stale_session_markers=len(stale_session_markers(store.state_dir, now)))
-    result = {'status': 'compacted', 'events_removed': 0, 'database_bytes_before': before['database_bytes']}
+    result = {'status': 'compacted', 'events_removed': 0, 'write_log_removed': 0,
+              'database_bytes_before': before['database_bytes']}
     try:
         while True:
             # One transaction per batch keeps hooks and the sync worker waiting briefly at most.
             with store._connect() as db:
                 db.execute('BEGIN IMMEDIATE')
                 batch = prune_events(db, now, COMPACT_BATCH)
-                if batch < COMPACT_BATCH:
+                rows = prune_write_log(db, now, COMPACT_BATCH)
+                if batch < COMPACT_BATCH and rows < COMPACT_BATCH:
                     db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
             result['events_removed'] += batch
-            if batch < COMPACT_BATCH:
+            result['write_log_removed'] += rows
+            if batch < COMPACT_BATCH and rows < COMPACT_BATCH:
                 break
     except sqlite3.OperationalError as exc:
         if not _busy(exc):

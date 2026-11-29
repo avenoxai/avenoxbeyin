@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
-from beyin_v3_retention import prune_events
+from beyin_v3_retention import prune_events, prune_write_log
 from v3_package_helpers import inherited_env
 
 
@@ -77,7 +77,8 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual(len(self.rows()), 1)
         with self.connect() as db:
             columns = [row[1] for row in db.execute('PRAGMA table_info(write_log)')]
-        self.assertEqual(columns, ['session', 'harness', 'at', 'kind', 'source', 'before_sha256', 'after_sha256'])
+        self.assertEqual(columns, ['operation', 'ordinal', 'session', 'harness', 'at', 'kind', 'source',
+                                   'before_sha256', 'after_sha256'])
 
     def test_a_keyed_replay_from_another_session_claims_nothing(self):
         request = {'source': 'notes/d.md', 'text': 'keyed body', 'idempotency_key': 'one-key'}
@@ -156,15 +157,19 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual([r[4] for r in rows[1:]], [r[5] for r in rows[:-1]])
         self.assertEqual(rows[-1][5], self.digest('notes/Home.md'))
         self.assertGreater(len(rows), 21)
+        # The edit the command asked for, then refresh writes that can carry someone else's pending edit.
+        with self.connect() as db:
+            kinds = [k for (k,) in db.execute('SELECT kind FROM write_log ORDER BY rowid')]
+        self.assertEqual(kinds, ['cli'] + ['refresh'] * (len(rows) - 1))
 
     def test_rows_age_out_with_the_event_window_within_the_batch_limit(self):
         self.run_cli('note-create', {'source': 'notes/c.md', 'text': 'old body'}, session='session-three')
         self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'new body'}, session='session-five')
         with self.connect() as db:
             db.execute("UPDATE write_log SET at = at - 31 * 86400 WHERE session = ?", (session_key('session-three'),))
-            prune_events(db, time.time(), 0)
-            self.assertEqual(len(db.execute('SELECT 1 FROM write_log').fetchall()), 2)  # a zero budget deletes nothing
-            prune_events(db, time.time(), 500)
+            self.assertEqual(prune_write_log(db, time.time(), 0), 0)  # a zero budget deletes nothing
+            self.assertEqual(prune_events(db, time.time(), 500), 0)  # event pruning leaves the rows alone
+            self.assertEqual(prune_write_log(db, time.time(), 500), 1)
             db.commit()
         self.assertEqual([r[0] for r in self.rows()], [session_key('session-five')])
 

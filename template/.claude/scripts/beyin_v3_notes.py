@@ -812,7 +812,7 @@ def _apply(engine, request, committed, finalize=None):
                 # Journal before replacement: a failure here leaves the source untouched.
                 _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
             _safe_replace(temporary, path)
-            engine.writes.append((source, actual, _hash(updated)))
+            engine.writes.append((source, actual, _hash(updated), bool(getattr(engine, '_refreshing', False))))
             committed.update(details)
         finally:
             if os.path.exists(temporary):
