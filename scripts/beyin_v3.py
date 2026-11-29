@@ -103,29 +103,47 @@ def env_session(harness=None):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24] if raw else None
 
 
-def log_session_write(sync, result) -> None:
+def event_floor(sync):
+    """MAX(events.sequence) before a write, or None when it cannot be read."""
+    try:
+        with sync.store._connect() as db:
+            return int(db.execute("SELECT coalesce(max(sequence), 0) FROM events").fetchone()[0])
+    except Exception:
+        return None
+
+
+def log_session_write(sync, result, floor, vault=None) -> None:
     """Link a CLI write to its client session in `write_log` (#771 item 4).
 
-    A row is written only when the event snapshot holds exactly the bytes this command wrote
-    (`sha256` or `source_sha256` of the result), so another writer's revision is never claimed.
+    A row is written only for the oldest event after `floor` (the newest event before the
+    command ran) whose snapshot holds exactly the bytes this command wrote (`sha256` or
+    `source_sha256` of the result), so another writer's revision is never claimed, also when it
+    later restores the same bytes. The session is hashed as the hook queue keys it, with the
+    global bridge's cwd namespace outside the vault. With both client IDs set (one client started
+    inside the other's shell) the writer is unknown and no row is written.
     The table holds the event sequence, the hashed session, the client and the time: no path, no text.
     Bookkeeping cannot cost the write itself.
     """
-    harness = ("claude" if os.environ.get("CLAUDE_CODE_SESSION_ID")
-               else "pi" if os.environ.get("PI_SESSION_ID") else None)
+    claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
     source = result.get("source") if isinstance(result, dict) else None
     written = result.get("sha256") or result.get("source_sha256") if isinstance(result, dict) else None
     # A keyed replay returns the first write's result: that revision belongs to the first session.
-    if not harness or not isinstance(source, str) or not isinstance(written, str) or result.get("idempotent") is True:
+    if (bool(claude) == bool(pi) or not isinstance(floor, int) or not isinstance(source, str)
+            or not isinstance(written, str) or result.get("idempotent") is True):
         return
+    harness, session = ("claude", claude) if claude else ("pi", pi)
     try:
-        session = env_session(harness)
+        if vault is not None:
+            cwd = Path.cwd().resolve()
+            if not cwd.is_relative_to(Path(vault).resolve()):
+                session = json.dumps([str(cwd), session])
+        session = hashlib.sha256(session.encode("utf-8")).hexdigest()[:24]
         with sync.store._connect() as db:
             owner = db.execute("SELECT id FROM markdown_sources WHERE source=?", (source,)).fetchone()
             if owner is None:
                 return
-            rows = db.execute("SELECT sequence, record FROM events WHERE record_id=? ORDER BY sequence DESC LIMIT 20",
-                              (owner[0],)).fetchall()
+            rows = db.execute("SELECT sequence, record FROM events WHERE record_id=? AND sequence>? "
+                              "ORDER BY sequence LIMIT 20", (owner[0], floor)).fetchall()
             sequence = next((row[0] for row in rows if json.loads(row[1]).get("source_sha256") == written), None)
             if sequence is not None:
                 # Created on first use: a vault without session writes keeps its schema as before.
@@ -1577,9 +1595,11 @@ def main(argv=None, return_result=False):
             raise ValueError("context --no-sync cannot be combined with --jev")
         sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
         store = None
+        write_floor = None
         if sync is not None:
             # SyncEngine has already loaded the runtime and opened its MemoryStore.
             store = sync.store
+            write_floor = event_floor(sync) if args.command in SOURCE_WRITE_COMMANDS else None
             if args.command == "context":
                 import beyin_v3 as engine
         else:
@@ -2577,7 +2597,7 @@ def main(argv=None, return_result=False):
                 and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
-            log_session_write(sync, result)
+            log_session_write(sync, result, write_floor, vault)
         if return_result:
             return result, 0
         print(json.dumps(result, ensure_ascii=True, indent=2))

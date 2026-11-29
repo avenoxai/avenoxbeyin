@@ -32,16 +32,17 @@ class WriteLogTest(unittest.TestCase):
         engine = SyncEngine(self.vault, self.state)
         engine.store.close()
 
-    def run_cli(self, command, request, session=None):
+    def run_cli(self, command, request, session=None, extra_env=None, cwd=None):
         env = inherited_env()
         for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'BEYIN_V3_NO_RECEIPT_REMINDER'):
             env.pop(name, None)
         if session:
             env['CLAUDE_CODE_SESSION_ID'] = session
+        env.update(extra_env or {})
         done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                '--state', str(self.state), command, '--file', '-'],
                               input=json.dumps(request), text=True, encoding='utf-8',
-                              capture_output=True, timeout=60, env=env, cwd=str(self.vault))
+                              capture_output=True, timeout=60, env=env, cwd=str(cwd or self.vault))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return json.loads(done.stdout)
 
@@ -85,6 +86,48 @@ class WriteLogTest(unittest.TestCase):
         replay = self.run_cli('note-create', request, session='session-replay')
         self.assertIs(replay.get('idempotent'), True)
         self.assertEqual([r[0] for r in self.rows()], [session_key('session-first')])
+
+    def test_a_write_from_an_external_project_uses_the_bridge_session_namespace(self):
+        project = Path(self.temp.name) / 'project'
+        project.mkdir()
+        self.run_cli('note-create', {'source': 'notes/x.md', 'text': 'project body'}, session='bridge-session', cwd=project)
+        namespaced = json.dumps([str(project.resolve()), 'bridge-session'])
+        self.assertEqual([r[0] for r in self.rows()], [session_key(namespaced)])
+
+    def test_a_client_inside_another_clients_shell_writes_no_row(self):
+        self.run_cli('note-create', {'source': 'notes/n.md', 'text': 'nested body'}, session='outer-claude',
+                     extra_env={'PI_SESSION_ID': 'inner-pi'})
+        self.run_cli('note-create', {'source': 'notes/m.md', 'text': 'pi body'}, extra_env={'PI_SESSION_ID': 'only-pi'})
+        self.assertEqual([(r[0], r[1]) for r in self.rows()], [(session_key('only-pi'), 'pi')])
+
+    def test_a_later_restore_of_the_same_bytes_is_not_claimed(self):
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location('beyin_v3_cli_under_test', ROOT / 'scripts/beyin_v3.py')
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        note = self.vault / 'notes/r.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        mine, other = b'# R\n\nfirst\n', b'# R\n\nother\n'
+        engine = SyncEngine(self.vault, self.state)
+        try:
+            floor = cli.event_floor(engine)
+            note.write_bytes(mine)  # this writer's revision
+            engine.sync()
+            note.write_bytes(other)  # another client changes it, then restores the bytes
+            engine.sync()
+            note.write_bytes(mine)
+            engine.sync()
+            with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'restore-session'}):
+                os.environ.pop('PI_SESSION_ID', None)
+                cli.log_session_write(engine, {'source': 'notes/r.md', 'sha256': hashlib.sha256(mine).hexdigest()},
+                                      floor, self.vault)
+        finally:
+            engine.store.close()
+        with self.connect() as db:
+            claimed = db.execute('SELECT event_sequence FROM write_log').fetchall()
+            first = db.execute('SELECT min(sequence) FROM events').fetchone()[0]
+        self.assertEqual(claimed, [(first,)])
 
     def test_rows_go_with_their_pruned_event_and_only_those(self):
         self.run_cli('note-create', {'source': 'notes/c.md', 'text': 'gone body'}, session='session-three')
