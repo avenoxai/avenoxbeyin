@@ -42,6 +42,16 @@ class WorkspaceBuilderTest(unittest.TestCase):
         scopes = projects.read_project_scopes(self.vault)
         self.assertEqual(runtime.record_scope({'source': 'notes/alpha/note.md'}, scopes), 'alpha')
 
+    def test_navigation_template_must_be_a_file_before_provision_completes(self):
+        navigation = self.vault / 'projects/alpha/MOC.md'
+        navigation.mkdir(parents=True)
+        with self.assertRaisesRegex(workspaces.WorkspaceProvisionError, 'MOC[.]md') as caught:
+            workspaces.provision_workspace(self.vault, 'alpha')
+        self.assertEqual(caught.exception.workspace_reconciliation['rollback'], 'complete')
+        self.assertNotIn('alpha', workspaces.read_workspaces(self.vault))
+        self.assertTrue(navigation.is_dir())
+        self.assertFalse((navigation.parent / 'Kurallar.md').exists())
+
     def test_provision_with_source_keeps_rules_inside_the_workspace_scope(self):
         # --source replaces the default project folder as a source, but the rules and MOC
         # templates still live there; left unbound they joined every project via shared_unscoped.

@@ -785,6 +785,9 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
         verification = inspect_workspace(root, workspace_id)
         if not verification.get("rules_exist"):
             raise RuntimeError(f"verification failed: rules file missing at {plan['rules_file']}")
+        for template in plan["files"]:
+            if not checked_path(template["path"]).is_file():
+                raise RuntimeError(f"verification failed: expected a template file at {template['path']}")
         if not all(s.get("exists") for s in verification.get("sources_detail", [])):
             raise RuntimeError("verification failed: one or more source folders not found after creation")
         bound_keys = {_source_key(source) for source in verification.get("sources", [])}
