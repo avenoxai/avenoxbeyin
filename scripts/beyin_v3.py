@@ -109,14 +109,18 @@ def env_session(harness=None):
 
 
 def write_log_session(vault, harness, explicit):
-    from beyin_v3_writelog import session_key
+    """The write-log key of this command's session, or None; it never costs the command (#967)."""
     if explicit is not None and not isinstance(explicit, str):
         return None  # receipt validation reports the invalid input
-    raw = raw_env_session(harness)
-    if explicit and explicit != raw and re.fullmatch(r"[0-9a-f]{24}", explicit):
-        return explicit  # the key printed by the hook
-    session = explicit or raw
-    return session_key(session, vault) if session else None
+    try:
+        from beyin_v3_writelog import session_key
+        raw = raw_env_session(harness)
+        if explicit and explicit != raw and re.fullmatch(r"[0-9a-f]{24}", explicit):
+            return explicit  # the key printed by the hook
+        session = explicit or raw
+        return session_key(session, vault) if session else None
+    except Exception:
+        return None  # e.g. a removed working directory: evidence becomes unknown, the receipt still lands
 
 
 def log_session_write(sync, vault=None) -> None:

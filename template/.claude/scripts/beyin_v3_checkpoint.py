@@ -220,8 +220,11 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         now_dt = datetime.now(timezone.utc)
 
     log_key = write_session or session
-    if not dry_run and log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
-        log_key = session_key(log_key, vault)
+    try:
+        if not dry_run and log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
+            log_key = session_key(log_key, vault)
+    except Exception:
+        log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
     steps = {}
     evidence = None
 

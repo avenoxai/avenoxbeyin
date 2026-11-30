@@ -1755,8 +1755,11 @@ class SyncEngine:
         if not row and session and harness != 'manual':
             # Only the original local submission can attest to a cutoff and project.
             # An adopted file, older receipt or interrupted submission has no witness.
-            from beyin_v3_writelog import remember_receipt
-            remember_receipt(self.store, event, write_session or session, created.timestamp())
+            try:
+                from beyin_v3_writelog import remember_receipt
+                remember_receipt(self.store, event, write_session or session, created.timestamp())
+            except Exception:
+                pass  # optional evidence never costs the receipt that was just accepted
         self._record_redactions(redacted)
         receipt_res = {'id': event_id, 'event_id': event_id, 'status': 'succeeded', 'source': source,
                        'redacted': redacted, 'secrets_redacted': redacted}

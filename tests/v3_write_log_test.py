@@ -259,6 +259,12 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual(maintain(engine.store)['write_log_removed'], 1)
         self.assertEqual(self.rows(), [])
 
+    def test_an_unknown_working_directory_costs_no_receipt(self):
+        from unittest.mock import patch
+        cli = source_cli()
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'gone-s'}), \
+                patch.object(Path, 'cwd', side_effect=FileNotFoundError('removed')):
+            self.assertIsNone(cli.write_log_session(self.vault, 'claude', None))
 
 
 class EditorWriteLogTest(unittest.TestCase):

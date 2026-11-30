@@ -311,7 +311,7 @@ def remember_receipt(store, event, session, cutoff):
                        '(SELECT rowid FROM receipt_write_context WHERE cutoff < ? LIMIT ?)',
                        (cutoff - EVENT_RETENTION_DAYS * 86400, PRUNE_BATCH))
             db.execute('INSERT OR IGNORE INTO receipt_write_context VALUES (?,?,?)', (fingerprint, session, cutoff))
-    except (sqlite3.DatabaseError, ValueError, OSError):
+    except Exception:
         pass  # Evidence is optional: the receipt itself already succeeded.
 
 
