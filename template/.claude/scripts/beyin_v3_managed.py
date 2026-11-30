@@ -25,7 +25,8 @@ USER_REGION_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".
 COMPONENT_PATHS = {
     "skills": (".agents/skills/", ".claude/skills/", ".kiro/skills/"),
     "launchers": ("Beyni Guncelle", "Beyni Güncelle"),
-    "adapters/hermes": (".claude/hermes-plugin/",),
+    "adapters/hermes": (".claude/hermes-plugin/", ".claude/hermes-compat/",
+                       ".claude/scripts/beyin_v3_hermes_compat.py"),
     "adapters/opencode": (".opencode/plugins/",),
     "adapters/omp": (".omp/hooks/",),
     "adapters/kiro": (".kiro/hooks/beyin-v3.json",),

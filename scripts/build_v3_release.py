@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a minimal checksum-listed portable release from this checkout."""
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
@@ -24,6 +25,14 @@ def build(output, version='3.0.0'):
     paths += sorted((ROOT / 'template/.claude/scripts').glob('beyin_v3*.py'))
     paths += [ROOT / 'template/.agents/skills' / name / 'SKILL.md' for name in ('beyin', 'beyin-doktor', 'beyin-guncelle')]
     files = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths}
+    incoming = installer()
+    assets = {name: base64.b64encode(data).decode('ascii')
+              for name, data in incoming.hermes_compat_assets().items()}
+    marker = b'HERMES_COMPAT_ASSETS = None'
+    source = files['scripts/install_v3.py']
+    if source.count(marker) != 1:
+        raise ValueError('Missing Hermes compatibility asset placeholder in installer')
+    files['scripts/install_v3.py'] = source.replace(marker, b'HERMES_COMPAT_ASSETS = ' + repr(assets).encode('ascii'))
     manifest = {'schema': 1, 'version': version, 'min_python': '3.11', 'runtime_schema': 1, 'migrations': [], 'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
     steps_file = ROOT / 'after-update.json'
     if steps_file.is_file():
@@ -36,7 +45,7 @@ def build(output, version='3.0.0'):
     # installer. Keep this schema-1 wire field compatible; the checksum-listed
     # installer also knows the released starter hashes for all six skill paths.
     doctor = '.claude/skills/beyin-doktor/SKILL.md'
-    manifest['legacy_skill_hashes'] = {doctor: installer().default_skill_hashes()[doctor]}
+    manifest['legacy_skill_hashes'] = {doctor: incoming.default_skill_hashes()[doctor]}
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:

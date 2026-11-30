@@ -13,8 +13,46 @@ into that directory once.
 | `.claude/scripts/beyin_v3_hermes.py` | managed | Hook implementation; runs `beyin_v3_hook.py --harness hermes` as a bounded subprocess |
 | `.claude/hermes-plugin/__init__.py` | managed | Shim that pins this machine's vault path and imports the module above |
 | `.claude/hermes-plugin/plugin.yaml` | managed | Hermes plugin manifest (`pre_llm_call`, `on_session_finalize`) |
+| `.claude/scripts/beyin_v3_hermes_compat.py` and `.claude/hermes-compat/` | managed | Local CLI/TUI setup tool, version-specific patches and upstream license |
 
-All three roll back with `beyin.py rollback` / `--uninstall` like every other managed file.
+Beyin rollback and uninstall manage the files in the vault. Use the compatibility tool’s
+`remove` command before uninstalling Beyin if you also want to restore the Hermes checkout.
+
+## Enable automatic context in the local CLI and TUI
+
+Run these commands from your installed **vault**, using the absolute path to the Git
+checkout that runs your Hermes CLI, TUI, and local gateway. The package supports
+Hermes `0.22.2+1692.g22063fc` (commit `22063fc099ec`) and `v0.23.5` (commit
+`a428f5344f77`). Use that checkout’s Node version and its installed frontend dependencies.
+For a new source checkout, install the frontend dependencies from the Hermes repository
+root first. For `22063fc` use `npm ci`. For `v0.23.5` activate the Hermes toolchain and
+run `pnpm install --frozen-lockfile`.
+
+```sh
+python3 .claude/scripts/beyin_v3_hermes_compat.py check --checkout "/path/to/hermes-agent"
+python3 .claude/scripts/beyin_v3_hermes_compat.py apply --checkout "/path/to/hermes-agent"
+```
+
+On Windows, use `py -3` in place of `python3`. The tool checks the exact Git revision
+and the affected source files, then builds Hermes’s native TUI. If Hermes normally selects a bundled TUI, set `HERMES_TUI_DIR` to the checkout’s
+`ui-tui` directory for both setup and subsequent launches. A remote gateway or a
+standalone binary without a source checkout needs a distribution that supplies the
+per-message directory interface. Enable the plugin below and restart the gateway and both
+clients from the selected checkout. Your model configuration and tools carry over.
+Messaging channels need only the enabled plugin.
+
+After setup, launch `hermes` or its normal TUI inside the vault or a subdirectory.
+Each local submission can receive Beyin context there. A terminal opened outside
+the vault can resume the same conversation and receives no **new** context.
+Earlier messages remain in that conversation’s history.
+
+To undo the Hermes change, run the following from the vault and restart Hermes. Do this
+before changing Hermes revisions. After an upgrade, use `check` on the new checkout
+to see whether this Beyin package supports it.
+
+```sh
+python3 .claude/scripts/beyin_v3_hermes_compat.py remove --checkout "/path/to/hermes-agent"
+```
 
 ## Linking the plugin (one time per machine)
 
@@ -54,8 +92,7 @@ shared plugin directory on a multi-vault machine would use. The installer never 
 | `pre_llm_call` afterwards | `UserPromptSubmit` (`prompt` = user message) | ranked context for that turn, companion when the query asks for it |
 | `on_session_finalize` for a counted, attended session | `SessionEnd` | queues the checkpoint for receipt-gap tracking |
 
-Beyin yeni turu callback'in `platform` etiketine göre kabul eder. Kabul edilen etiketler ve
-konuşma geçmişinin etkisi aşağıda *Hook çalışma dizini* bölümünde açıklanmıştır.
+Yerel terminalden gelen her mesaj kendi dizinine göre değerlendirilir. Mesajlaşma kanalı turlarında callback'in `platform` etiketi kullanılır. Ayrıntılar aşağıda *Hook çalışma dizini* bölümündedir.
 
 `pre_llm_call` returning `{"context": text}` is the only Hermes channel that injects text into a
 turn; the plugin uses nothing else. `on_session_end` is a *turn* outcome in Hermes, not a chat
@@ -216,19 +253,16 @@ Live model delivery and remote Desktop routing require separate verification.
 
 ### Hook çalışma dizini
 
-Her callback tek bir kuraldan geçer (`make_hooks`): bir tur vault bağlamını yalnız callback'in
-kendi `platform` değeri bir mesajlaşma kanalıysa alır. Kanal sayılanlar: Hermes'in yerleşik sohbet
+Yerel CLI/TUI turlarında `make_hooks` o mesajı gönderen istemcinin dizinini denetler. Mesajlaşma kanalı turlarında callback'in kendi `platform` değeri kullanılır. Kanal sayılanlar: Hermes'in yerleşik sohbet
 kanalları (`telegram`, `discord`, `slack`, `mattermost`, `matrix`, `signal`, `whatsapp`, `email`,
 `sms`, `dingtalk`, `feishu`, `wecom`, `weixin`, `yuanbao` ve diğerleri; liste
 `MESSAGING_PLATFORMS`), `a2a`, `cron`, `webhook` ve `hermes-platforms.json` içinde adı geçen
 kanallar. Yerel bir etiket (`cli/tui/gui/desktop/acp/tool/oneshot/local`) ayarla da kanal
 yapılamaz.
 
-Yerel, boş veya tanınmayan bir etiket geldiğinde eklenti yeni bağlam veya makbuz hatırlatması
-eklemez, turu saymaz ve kuyruğa olay yazmaz. Vault klasöründe başlatılan CLI ve Desktop'ta
-çalışma alanı olarak vault'u seçen oturumlar da yerel etiketle aynı sonucu alır.
+Mesajın gönderen dizinini vermeyen bir yerel istemci ek bağlam almaz. Desktop'ta çalışma alanı olarak kasanın seçilmesi veya oturumun kasada oluşturulmuş olması bu dizinin kanıtı sayılmaz.
 
-Hermes'in incelenen sürümünde klasik CLI ve `chat -q` turlarını da gateway yürütür.
+Uyarlama kurulmadan önceki davranış Hermes `22063fc` üzerinde incelendi. Bu sürümde klasik CLI ve `chat -q` turlarını da gateway yürütür.
 `PluginContext.session_cwd()` hem açıkça seçilen dizini hem varsayılan dizini aynı biçimde
 bildirebilir. SSH ve konteyner yolları başka bir dosya sistemine ait olabilir.
 Gateway özel yerel bağlantı üzerinden istemcinin aynı makinede olduğunu doğrulayabilir.
@@ -241,19 +275,18 @@ vault içinde açıldığını göstermez.
 
 Aynı CLI oturumu vault dışında başka bir terminalden `--resume` ile açıldığında
 `active_policy().cwd` ve `session_cwd()` hâlâ oturumun oluşturulduğu vault'u
-gösterebilir. Hermes `prompt.submit` isteğinde gönderen terminalin dizinini
+gösterebilir. Yamasız Hermes `prompt.submit` isteğinde gönderen terminalin dizinini
 kabul etmez. İlk mesajı da sonradan bağlanan bir istemci gönderebilir.
 Dolayısıyla standart CLI ve TUI'de klasöre göre otomatik bağlam verebilmek için
 Hermes'in **her mesajı gönderen istemcinin yerel çalışma dizinini** o turla
-birlikte eklentiye iletmesi gerekir. Bu sürümde vault içinde de otomatik
-bağlam kapalıdır.
+birlikte eklentiye iletmesi gerekir. Bu bilgi sağlanana kadar yerel tura bağlam verilmez.
 [Oturumu sürdürme](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/hermes_cli/gateway_chat.py#L127-L134),
 [mesaj kabul alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_controls.py#L680-L699),
 [oturum dizininin tura bağlanması](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_policy.py#L888-L912).
 
-#### Deneysel Hermes arayüzü
+#### Mesajı gönderen terminalin dizini
 
-Bu deney dalındaki eklenti iki isteğe bağlı Hermes çağrısını kullanır. `ctx.is_viewer_submission()`
+Beyin eklentisi, paketle gelen uyarlamanın sağladığı iki Hermes çağrısını kullanır. `ctx.is_viewer_submission()`
 açık olan turun bir istemci mesajından geldiğini belirler. Bu durumda yalnızca
 `ctx.submission_cwd()` ile o mesaja bağlanan yerel CLI/TUI dizini değerlendirilir. Çözülen
 dizin mevcut olmalı ve kasa köküne ya da altına düşmelidir. Yeni oturumun ilk mesajı
@@ -264,7 +297,7 @@ kapanış takibi sürer. Bu iki çağrıyı sunmayan standart Hermes ile aşağ�
 
 #### Yerel oturum denemesi
 
-Linux'ta Hermes `0.22.2+1692.g22063fc` ile deneme kasasına kurulu eklenti gerçek CLI, TUI ve yerel webhook üzerinden çalıştırıldı. Yerel model uç noktası modele gönderilecek rol ve mesajları kaydetti.
+Aşağıdaki tablo **uyarlama kurulmadan önceki** karşılaştırmadır. Linux'ta Hermes `0.22.2+1692.g22063fc` ile deneme kasasına kurulu eklenti gerçek CLI, TUI ve yerel webhook üzerinden çalıştırıldı. Yerel model uç noktası modele gönderilecek rol ve mesajları kaydetti.
 
 | Giriş | Bu turda modele gönderilen yeni Beyin bağlamı |
 | --- | --- |
@@ -296,17 +329,16 @@ kapanmış kayıt sessizce biter. `SessionEnd` finalize'da gelen açık dizini, 
 turunun etiketini, o da yoksa vault'u taşır. Bu etiket yalnız eklenti sürecinin belleğindedir.
 Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilitleyip yeniden yazabilir.
 
-#### Güncellemeden sonra kim bağlam kaybeder
+#### Güncellemeden sonra yerel oturumlar ve kanallar
 
-Güncellemeden önce her Hermes oturumu tam bağlam alıyordu. Değişiklik, Hermes eklentiyi yeniden
-yükleyince geçerli olur: güncellemeden sonra çalışan Desktop, gateway (`hermes serve`) ve CLI
-süreçlerini yeniden başlat, yoksa kayıtlı hook'lar eski kodla çalışmaya devam eder. Sonra:
-
-- **Yerel veya boş platform etiketi taşıyan turlar** otomatik Beyin bağlamı, `[Hafıza]`
-  hatırlatması ve Beyin tur kaydı almaz. Bu, standart CLI, TUI, Desktop, ACP ve tek sorguluk
-  oturumlarda vault klasörü seçildiğinde de geçerlidir. Bağlam gerektiğinde vault klasöründe
-  `python3 beyin.py context "konu" --harness hermes` komutunu çalıştırabilirsin. Mevcut indeksten
-  salt okunur arama için `--no-sync` ekle. Makbuz için `beyin.py receipt --harness hermes` kullanılır.
+- **Normal CLI ve TUI.** Yukarıdaki uyarlamayı kullandığın Hermes kaynak kopyasına uygula.
+  Profili kullanan gateway ve istemcileri yeniden başlat. Kasada veya altında açtığın
+  terminal otomatik bağlam alır. Aynı konuşmaya dışarıdan yeniden bağlanırsan o terminalin
+  yeni mesajına Beyin bağlamı eklenmez.
+- **Gönderen dizini bulunmayan yerel turlar.** Uyarlamasız CLI/TUI, Desktop ve ACP gibi
+  istemcilerde yeni otomatik bağlam verilmez. Elle arama için kasada
+  `python3 beyin.py context "konu" --harness hermes` çalıştırabilirsin. Mevcut indeksten
+  okumak için `--no-sync` ekle. Makbuz için `beyin.py receipt --harness hermes` kullanılır.
 - **`api_server` ve `msgraph_webhook`** bağlam almaz. Hermes bunları mesajlaşma kanalı saymaz;
   `api_server`'ı herhangi bir klasördeki yerel bir araç çağırabilir. Kimin kullandığını biliyorsan
   tanıt: `python3 beyin.py preferences --hermes-unattended-platform api_server`.

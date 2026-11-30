@@ -1,0 +1,135 @@
+"""Apply or remove Beyin's packaged compatibility patch in a Hermes source checkout."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+ASSETS = Path(__file__).resolve().parents[1] / "hermes-compat"
+RELEASES = {
+    "22063fc099ec9ad8357d7f8f6e6248a0400680d3": "0.22.2-22063fc",
+    "a428f5344f777ccafe389c79d5b09384abef1437": "0.23.5-a428f53",
+}
+DIGESTS = {
+    "0.22.2-22063fc": "3272ddcdf4ff0d8a8fac1a6759753c2711f90c9b8fe3273b76f1f0e913b0d571",
+    "0.23.5-a428f53": "97a076dea9c7bc64c0bf4bca27665929e5d3aab3691589502dab21867a8f730c",
+}
+ZERO = "0" * 40
+
+
+def git(root, *args, stdin=None):
+    # Inherited git hook/worktree environment must not redirect an explicit checkout.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    result = subprocess.run(["git", *args], cwd=root, env=env, input=stdin,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace").strip() or "Git command failed.")
+    return result.stdout
+
+
+def patch_files(patch):
+    """Read regular-file blob identities from our full-index Git patches."""
+    files = {}
+    for section in patch.split(b"\ndiff --git "):
+        section = section.removeprefix(b"diff --git ")
+        header = re.match(rb"a/([\w./-]+) b/\1\r?\n", section)
+        if not header:
+            continue
+        blobs = re.search(rb"^index ([0-9a-f]{40})\.\.([0-9a-f]{40})(?: 100644)?\r?$",
+                          section.split(b"\n@@", 1)[0], re.M)
+        if not blobs:
+            raise ValueError("Invalid packaged patch. Reinstall the Beyin assets.")
+        files[header[1].decode()] = tuple(value.decode() for value in blobs.groups())
+    if not files:
+        raise ValueError("Empty packaged patch. Reinstall the Beyin assets.")
+    return files
+
+
+def source_state(root, files):
+    paths = list(files)
+    if git(root, "diff", "--cached", "--name-only", "HEAD", "--", *paths):
+        raise ValueError("Affected files contain staged changes. Preserve them before continuing.")
+    if b"mode change" in git(root, "diff", "--summary", "HEAD", "--", *paths):
+        raise ValueError("Affected files have local mode changes.")
+    present = []
+    for name in paths:
+        path = root / name
+        if path.resolve() != path or (path.exists() and not path.is_file()):
+            raise ValueError(f"Unexpected file type at {name}.")
+        if path.exists():
+            present.append(name)
+    # Git applies the checkout's attributes and CRLF normalization when hashing.
+    hashes = git(root, "hash-object", "--stdin-paths",
+                 stdin="".join(name + "\n" for name in present).encode()).decode().splitlines()
+    current = dict(zip(present, hashes))
+    for i, state in enumerate(("stock", "applied")):
+        if all(current.get(name, ZERO) == blobs[i] for name, blobs in files.items()):
+            return state
+    raise ValueError("Affected files have local changes or a partial patch. Preserve them before continuing.")
+
+
+def operate(action, checkout):
+    root = checkout.expanduser().resolve()
+    top = os.fsdecode(git(root, "rev-parse", "--show-toplevel").rstrip(b"\r\n"))
+    if Path(top).resolve() != root:
+        raise ValueError("--checkout must name the Hermes repository root.")
+    head = git(root, "rev-parse", "HEAD").decode().strip()
+    if head not in RELEASES:
+        raise ValueError(f"Unsupported Hermes commit {head}. Supported builds: {', '.join(RELEASES.values())}.")
+    patch = ASSETS / f"hermes-agent-{RELEASES[head]}.patch"
+    data = patch.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DIGESTS.get(RELEASES[head]):
+        raise ValueError("Compatibility patch checksum mismatch. Reinstall the matching Beyin assets.")
+    files = patch_files(data)
+    state = source_state(root, files)
+    print(f"Hermes {RELEASES[head]} compatibility source state: {state}.", flush=True)
+    if action == "check":
+        return
+    target = "applied" if action == "apply" else "stock"
+    external = os.environ.get("HERMES_TUI_DIR")
+    source_tui = root / "ui-tui"
+    if action == "apply":
+        if external and Path(external).resolve() != source_tui:
+            raise ValueError(f"Hermes selects an external prebuilt TUI. Set HERMES_TUI_DIR to {source_tui}.")
+        if not external and (root / "hermes_cli/tui_dist/entry.js").is_file():
+            raise ValueError(f"Hermes selects a bundled TUI. Set HERMES_TUI_DIR to {source_tui} "
+                             "when applying and when launching Hermes.")
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Install the Node.js version required by this Hermes checkout and retry.")
+    prepare = ("From this checkout, prepare the Hermes frontend dependencies with "
+               "node scripts/build/node-deps.mjs --source . --reuse --workspace ui-tui --workspace web"
+               " (add --workspace apps/desktop if installed).")
+    if not any((folder / "node_modules/esbuild/package.json").is_file() for folder in (source_tui, root)):
+        raise ValueError(f"Missing the Hermes TUI build dependency esbuild. {prepare} Then rerun {action}.")
+    if state != target:
+        flags = ["--reverse"] if action == "remove" else []
+        git(root, "apply", "--check", *flags, "-", stdin=data)
+        git(root, "apply", *flags, "-", stdin=data)
+    print(f"Source is {target}. Building the native TUI with the checkout's installed dependencies.", flush=True)
+    build = subprocess.run([node, "scripts/build/tui.mjs"], cwd=root, check=False)
+    if build.returncode or not (root / "ui-tui/dist/entry.js").is_file():
+        raise ValueError(f"TUI build failed. Source is {target}. {prepare} "
+                         f"Then rerun {action} to rebuild. The remove command restores stock source.")
+    print("Built ui-tui/dist/entry.js. Restart Hermes from this checkout to load the changes.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("apply", "check", "remove"))
+    parser.add_argument("--checkout", type=Path, required=True, help="Hermes Git checkout root")
+    args = parser.parse_args()
+    try:
+        operate(args.action, args.checkout)
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

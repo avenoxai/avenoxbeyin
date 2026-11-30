@@ -20,6 +20,19 @@ import zipfile
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
+# Release archives embed these files in this checksum-listed module so older updaters
+# can validate the existing ZIP member allowlist before loading the new installer.
+HERMES_COMPAT_ASSETS = None
+
+
+def hermes_compat_assets():
+    if HERMES_COMPAT_ASSETS is not None:
+        return {name: base64.b64decode(data, validate=True) for name, data in HERMES_COMPAT_ASSETS.items()}
+    directory = ROOT / "template/.claude/hermes-compat"
+    paths = [directory / "LICENSE", *sorted(directory.glob("hermes-agent-*.patch"))]
+    return {path.name: path.read_bytes() for path in paths}
+
+
 # Load the incoming release's rules even when an older updater already imported its own runtime.
 _managed_spec = importlib.util.spec_from_file_location("beyin_install_managed",
     ROOT / "template/.claude/scripts/beyin_v3_managed.py")
@@ -977,6 +990,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             add(name, stub)
     for source in sorted((ROOT / "template/.claude/scripts").glob("beyin_v3*.py")):
         add(".claude/scripts/" + source.name, source.read_bytes())
+    for name, data in hermes_compat_assets().items():
+        add(".claude/hermes-compat/" + name, data)
     add("beyin.py", (ROOT / "scripts/beyin_entry.py").read_bytes())
     add(".beyin-runtime.json", jbytes({"state": str(state), "schema": 1}))
     add(".beyin-version", (version + "\n").encode())
