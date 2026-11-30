@@ -306,6 +306,15 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertTrue(sec_pending, 'Empty pending section must still have a calm Turkish sentence')
         self.assertTrue(sec_attention, 'Empty attention section must still have a calm Turkish sentence')
 
+    def test_unavailable_thread_source_does_not_report_empty_pending_work(self):
+        _, vault, state, env = self._make_vault()
+        (state / 'companion-bootstrap.json').write_text('{broken', encoding='utf-8')
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        section = _section_text(done.stdout.decode('utf-8'), 'Bekleyenler', 'Sizden beklenen')
+        self.assertIn('Açık konular kontrol edilemedi.', section)
+        self.assertNotIn('bir açık konu, görev ya da gelen kutusu notu görünmüyor', section)
+
     def test_days_n_flag_and_json_backward_compatibility(self):
         _, vault, _, env = self._make_vault()
         (vault / 'notes').mkdir(parents=True, exist_ok=True)

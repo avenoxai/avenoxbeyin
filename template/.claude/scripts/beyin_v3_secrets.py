@@ -29,12 +29,19 @@ import sqlite3
 # Only the exact attribute names are skipped; SPLUNK_TOKEN still masks.
 # SECRET_KEY, AWS_SECRET_ACCESS_KEY and PRIVATE_KEY are among the most common
 # .env credentials; PUBLIC_KEY and *_KEY_PATH names stay unmasked. clientSecret,
-# ENCRYPTION_KEY and the Turkish parola/şifre follow the same value rules.
+# ENCRYPTION_KEY and the Turkish parola/şifre follow the same value rules. Azure
+# connection strings hold AccountKey= and SharedAccessKey=; SharedAccessKeyName,
+# which names the policy, stays text.
 _TURKISH_NAME = r"(?:parola(?:sı)?|(?:şifre|sifre)m?)"
-_SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_token(?a:(?![a-z0-9_])))"
-                r"(?a:(?:[a-z_][a-z0-9_]*_|_)?)"
+# A camelCase prefix needs no underscore: an upper-case letter marks the seam
+# (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
+# tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
+# such as MYSECRET.
+_SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
+                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
+                r"|(?:account|shared[_ -]?access)[_ -]?key"
                 r"|secret|password|passwd|" + _TURKISH_NAME + ")")
 # The name boundary is ASCII like the prefix. Unicode IGNORECASE lets [a-z] match
 # the Turkish İ and ı, which hid the whole value of KİŞİSEL_API_KEY=... while
@@ -174,8 +181,23 @@ _ASSIGNMENT = re.compile(
     r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*[:=]\s*""" + _SECRET_VALUE)
 
 
+def _prefixed(prefix, rest):
+    """A token that starts with a fixed prefix and no word character before it.
+
+    The boundary is checked behind the prefix rather than as a leading \\b, so
+    the pattern starts with a literal and re finds candidates with a fast
+    prefix search instead of trying every position: about 0.2 ms instead of
+    12 ms per pattern on a 480 KB note.
+    """
+    return re.compile(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest)
+
+
 BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
+    # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
+    # characters, so a short query value such as sig=short stays text. Stop
+    # at the end of the encoded signature, preserving URL fragments and markup.
+    re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
@@ -187,6 +209,15 @@ BUILTIN_PATTERNS = (
                + "(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span() + "|"
                + _unquoted_value(start=r"(?=[^\s,;]*\d)", head_runs=True, suffix=False)
                + "|" + _SETX_FALLBACK + ")"),
+    # A long command-line flag also separates the value with a space: mysql
+    # --password X, gh auth login --with-token X, cli --client-secret X. The
+    # flag name must end there, so --password-file, --password-stdin and
+    # --max-tokens stay text, as do --no-password and a next flag in place of
+    # a value. An unquoted value needs a digit, as after setx, so prose such as
+    # "the --password flag" stays text.
+    re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
+               + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
+               + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
     re.compile(r"(?<=://)[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+)"),
     re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
@@ -231,6 +262,19 @@ BUILTIN_PATTERNS = (
     # a 6 character timestamp and an HMAC of at least 27 characters. Like SendGrid it
     # must stand alone: a segment of a longer dotted name is not a token.
     re.compile(r"(?<![A-Za-z0-9_.-])[MNO][A-Za-z0-9_-]{22,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"),
+    # Formats below follow the gitleaks default rules. A webhook URL is its own
+    # credential: anyone holding the path can post, so the path is masked whole.
+    # canary. and ptb. Discord hosts end in a dot, so the prefix boundary holds.
+    _prefixed(r"hooks\.slack\.com/", r"(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,120}(?![A-Za-z0-9+/])"),
+    _prefixed(r"discord", r"(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,80}(?![A-Za-z0-9_-])"),
+    # Telegram bot token: the bot id, a colon and 35 characters that start with A.
+    re.compile(r"(?<![A-Za-z0-9_:])[0-9]{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
+    _prefixed(r"shp", r"(?:at|ca|pa|ss)_[a-fA-F0-9]{32}(?![A-Za-z0-9_])"),
+    _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
+    _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
+    _prefixed(r"lin_api_", r"[A-Za-z0-9]{40}(?![A-Za-z0-9])"),
+    _prefixed(r"dp\.pt\.", r"[A-Za-z0-9]{43}(?![A-Za-z0-9])"),
+    _prefixed(r"ntn_", r"[0-9]{11}[A-Za-z0-9]{35}(?![A-Za-z0-9])"),
 )
 
 

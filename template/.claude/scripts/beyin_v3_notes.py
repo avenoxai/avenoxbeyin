@@ -730,7 +730,8 @@ def _anchor_matches(text, old, crlf):
 
 
 def _apply(engine, request, committed, finalize=None):
-    from beyin_v3_sync import _hash, _safe_replace
+    from beyin_v3_sync import _hash
+    from beyin_v3_note_metadata import staged_note
     if not isinstance(request, dict):
         raise ValueError('note-edit request must be an object')
     source = request.get('source')
@@ -840,28 +841,23 @@ def _apply(engine, request, committed, finalize=None):
         # reject a secret-bearing result instead of silently rewriting its anchors.
         if engine._protect(text)[1]:
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
-        backup = None
-        if raw is not None:
-            backups = folder / 'backups'
-            _unlinked(backups)
-            backups.mkdir(exist_ok=True, mode=0o700)
-            backup = backups / (uuid.uuid4().hex + '.json')
-            backup_dict = {'source': source, 'sha256': actual,
-                           'bytes_base64': base64.b64encode(raw).decode('ascii')}
-            if refs:
-                backup_dict['evidence_refs'] = refs
-            with backup.open('x', encoding='utf-8', newline='') as out:
-                json.dump(backup_dict, out)
-                out.flush()
-                os.fsync(out.fileno())
         path.parent.mkdir(parents=True, exist_ok=True)
         path = source_path(engine, source)
-        fd, temporary = tempfile.mkstemp(prefix='.beyin-note-', suffix='.tmp', dir=path.parent)
-        try:
-            with os.fdopen(fd, 'wb') as out:
-                out.write(updated)
-                out.flush()
-                os.fsync(out.fileno())
+        with staged_note(path, updated, expected_exists=raw is not None) as publish:
+            backup = None
+            if raw is not None:
+                backups = folder / 'backups'
+                _unlinked(backups)
+                backups.mkdir(exist_ok=True, mode=0o700)
+                backup = backups / (uuid.uuid4().hex + '.json')
+                backup_dict = {'source': source, 'sha256': actual,
+                               'bytes_base64': base64.b64encode(raw).decode('ascii')}
+                if refs:
+                    backup_dict['evidence_refs'] = refs
+                with backup.open('x', encoding='utf-8', newline='') as out:
+                    json.dump(backup_dict, out)
+                    out.flush()
+                    os.fsync(out.fileno())
             path = source_path(engine, source)
             _refuse_tracked_view(engine, path.relative_to(engine.root).as_posix())
             if _bytes(path) != raw:
@@ -873,11 +869,10 @@ def _apply(engine, request, committed, finalize=None):
             if idempotency_file:
                 # Journal before replacement: a failure here leaves the source untouched.
                 _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
-            _safe_replace(temporary, path)
+            publish()
+            if engine.writes is not None:
+                engine.writes.append((source, actual, _hash(updated), bool(getattr(engine, '_refreshing', False))))
             committed.update(details)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
         _fsync_parent(path)
         if _bytes(source_path(engine, source)) != updated:
             raise NoteConflict('external edit detected after replace; reread source')

@@ -220,36 +220,41 @@ def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
     return sessions
 
 
-def _collect_thread_nexts(vault: Path, state: Path | None) -> list[dict]:
+def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
     """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards."""
     try:
         from beyin_v3_triage import _scan_allowed, _scan_keys, _thread_topics, _threads_source
         from beyin_v3_sync import parse
     except Exception:
-        return []
+        return [], True
 
     try:
         source, reason = _threads_source(vault, state)
-        if reason or source is None or not source.exists():
-            return []
+        if reason or source is None:
+            return [], True
+        try:
+            source.stat()
+        except FileNotFoundError:
+            return [], False
         if not _safe_regular_file(source, vault, max_bytes=MAX_THREADS_BYTES):
-            return []
-        if not _scan_allowed(source, vault, _scan_keys(vault, state)):
-            return []
+            return [], True
+        read_errors = []
+        if not _scan_allowed(source, vault, _scan_keys(vault, state), onerror=read_errors.append):
+            return [], bool(read_errors)
         text = source.read_text(encoding='utf-8').lstrip('\ufeff')
         # Re-check full frontmatter so private/untrusted Threads.md never leaks.
         try:
             meta, _ = parse(text)
         except Exception:
-            return []
+            return [], True
         if isinstance(meta, dict):
             vis = str(meta.get('visibility') or '').strip().lower()
             if vis and vis not in ('public', 'internal'):
-                return []
+                return [], False
             if str(meta.get('trust') or '').strip().lower() == 'untrusted' or meta.get('trusted') is False:
-                return []
+                return [], False
     except (OSError, ValueError, UnicodeError):
-        return []
+        return [], True
 
     found = []
     seen = set()
@@ -273,8 +278,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> list[dict]:
                     found.append({'topic': topic, 'next': step})
                 break
     except Exception:
-        return found
-    return found
+        return found, True
+    return found, False
 
 
 def _parse_iso_day(raw) -> date | None:
@@ -289,19 +294,19 @@ def _parse_iso_day(raw) -> date | None:
         return None
 
 
-def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict]]:
+def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
         from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record
         from beyin_v3_hygiene import fold
         from beyin_v3_triage import _unfenced_thread_lines
     except Exception:
-        return [], []
+        return [], [], True
 
     try:
         superseded = store._superseded_ids()
     except Exception:
-        superseded = set()
+        return [], [], True
 
     closed_statuses = _CLOSED_STATUSES | RETIRED_STATUSES
     open_tasks = []
@@ -311,14 +316,17 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     try:
         rows = db.execute('SELECT payload FROM records ORDER BY id').fetchall()
     except Exception:
-        return [], []
+        return [], [], True
 
+    incomplete = False
     for (payload,) in rows:
         try:
             record = json.loads(payload)
         except (TypeError, ValueError):
+            incomplete = True
             continue
         if not isinstance(record, dict):
+            incomplete = True
             continue
         if record.get('id') in superseded:
             continue
@@ -385,7 +393,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
 
     overdue_tasks.sort(key=lambda item: (item['due_date'], _turkish_key(item['title'])))
     open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', _turkish_key(item['title'])))
-    return open_tasks, overdue_tasks
+    return open_tasks, overdue_tasks, incomplete
 
 
 def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> dict:
@@ -455,14 +463,16 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     return items
 
 
-def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -> list[dict]:
+def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -> tuple[list[dict], bool]:
     """Collect over-limit companion files and clipped Kurallar.md files fail-open."""
     items = []
     seen = set()
+    incomplete = False
     directory = None
     try:
         import beyin_v3_companion as companion
         report = companion.hygiene(vault, state, include_projects=True)
+        incomplete = report.get('status') == 'ambiguous_directory'
         directory = report.get('directory')
         for name, entry in (report.get('files') or {}).items():
             if (isinstance(entry, dict) and entry.get('over_limit')
@@ -491,7 +501,7 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
                             'kind': 'companion',
                         })
     except Exception:
-        pass
+        incomplete = True
 
     # Check clipped Kurallar.md / project Kurallar.md (same measurement as doctor).
     try:
@@ -526,9 +536,9 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
                                 'kind': 'rules',
                             })
     except Exception:
-        pass
+        incomplete = True
 
-    return items
+    return items, incomplete
 
 
 def collect_daily_summary(
@@ -550,11 +560,11 @@ def collect_daily_summary(
     now_ts = time.time() if now is None else now
 
     sessions = _group_receipt_sessions(receipt_result)
-    thread_nexts = _collect_thread_nexts(vault, state)
-    open_tasks, overdue_tasks = _collect_tasks(store, db, local_today, allowed)
+    thread_nexts, threads_unavailable = _collect_thread_nexts(vault, state)
+    open_tasks, overdue_tasks, tasks_unavailable = _collect_tasks(store, db, local_today, allowed)
     inbox = _collect_inbox(vault, state, now_ts, allowed)
     unreadable_notes = _collect_unreadable_notes(sync_result, allowed)
-    over_limit_files = _collect_over_limit_files(vault, state, store, allowed)
+    over_limit_files, limits_unavailable = _collect_over_limit_files(vault, state, store, allowed)
 
     return {
         'days': int(days),
@@ -565,6 +575,9 @@ def collect_daily_summary(
         'truncated_receipts': bool(receipt_result.get('truncated', False)),
         'undated_omitted': int(receipt_result.get('undated_omitted', 0)),
         'missing_source_omitted': int(receipt_result.get('missing_source_omitted', 0)),
+        'threads_unavailable': threads_unavailable,
+        'tasks_unavailable': tasks_unavailable,
+        'limits_unavailable': limits_unavailable,
         'thread_nexts': thread_nexts,
         'open_tasks': open_tasks,
         'overdue_tasks': overdue_tasks,
@@ -654,6 +667,8 @@ def format_human(result: dict) -> str:
         done_lines.append('Oturum özetleri ajanların kayıtlarına dayanır. Bağımsız olarak doğrulanmamıştır.')
         for session in sessions:
             done_lines.append(_format_session_line(session, multi_day=days > 1))
+    elif summary.get('partial'):
+        done_lines.append('Kaynaklar eksik olduğu için oturum kayıtlarının tamamı kontrol edilemedi.')
     else:
         if days == 1:
             done_lines.append('Bugün kaydedilmiş bir oturum özeti bulunmuyor.')
@@ -675,14 +690,12 @@ def format_human(result: dict) -> str:
 
     # 2. Bekleyenler
     pending_lines = ['## Bekleyenler']
-    pending_count = 0
 
     for item in summary.get('thread_nexts') or []:
         topic = plain_text(item.get('topic', ''))
         step = plain_text(item.get('next', ''))
         if topic and step:
             pending_lines.append(_ensure_period(f'- Açık konu "{topic}" için sıradaki adım: {step}'))
-            pending_count += 1
 
     open_tasks = summary.get('open_tasks') or []
     for task in open_tasks[:MAX_OPEN_TASKS_SHOWN]:
@@ -696,7 +709,6 @@ def format_human(result: dict) -> str:
         else:
             due_part = ''
         pending_lines.append(f'- Açık görev: "{title}"{st_part}{due_part}.')
-        pending_count += 1
     if len(open_tasks) > MAX_OPEN_TASKS_SHOWN:
         extra = len(open_tasks) - MAX_OPEN_TASKS_SHOWN
         pending_lines.append(f'- Ayrıca {extra} açık görev daha bulunuyor.')
@@ -716,10 +728,17 @@ def format_human(result: dict) -> str:
             pending_lines.append(f'- Gelen kutusunda toplam {inbox_count} işlenmemiş not bekliyor ({parts}).')
         else:
             pending_lines.append(f'- Gelen kutusunda işlenmeyi bekleyen {inbox_count} not var.')
-        pending_count += 1
 
     overdue_tasks = summary.get('overdue_tasks') or []
-    if pending_count == 0:
+    if summary.get('threads_unavailable'):
+        pending_lines.append('Açık konular kontrol edilemedi.')
+    if summary.get('tasks_unavailable'):
+        pending_lines.append('Görevlerin tamamı kontrol edilemedi.')
+    if inbox.get('scan_error'):
+        pending_lines.append('Gelen kutusunun tamamı kontrol edilemedi.')
+    if summary.get('partial'):
+        pending_lines.append('Bazı kaynaklar okunamadığı için bekleyen işler eksik olabilir.')
+    if len(pending_lines) == 1:
         if overdue_tasks:
             pending_lines.append('Bekleyen başka bir konu, görev ya da gelen kutusu notu görünmüyor; geciken görevler aşağıda listelendi.')
         else:
@@ -760,6 +779,13 @@ def format_human(result: dict) -> str:
 
     if summary.get('partial') and not unreadable:
         attention_lines.append('Bazı kaynaklar okunamadı. Özet eksik olabilir.')
+        attention_count += 1
+
+    if summary.get('limits_unavailable'):
+        attention_lines.append('Dosya uzunluklarının tamamı kontrol edilemedi.')
+        attention_count += 1
+    if summary.get('tasks_unavailable'):
+        attention_lines.append('Geciken görevlerin tamamı kontrol edilemedi.')
         attention_count += 1
 
     if attention_count == 0:

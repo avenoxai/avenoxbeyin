@@ -37,10 +37,42 @@ class WorkspaceBuilderTest(unittest.TestCase):
         self.assertEqual(result['status'], 'dry_run')
         self.assertEqual(list(self.vault.iterdir()), before)
 
+    def test_provision_uses_existing_spelling_for_directories_templates_and_bindings(self):
+        actual = self.vault / "Projects/Alpha"
+        actual.mkdir(parents=True)
+        (actual / "KURALLAR.md").write_text("My existing rules", encoding="utf-8")
+        (self.vault / "Notes").mkdir()
+        (self.vault / "Clients/ACME").mkdir(parents=True)
+        result = workspaces.provision_workspace(self.vault, "alpha", sources=["clients/acme"])
+        self.assertEqual(result["workspace"]["rules_file"], "Projects/Alpha/KURALLAR.md")
+        self.assertCountEqual(result["workspace"]["sources"], ["Clients/ACME", "Notes/alpha", "Projects/Alpha"])
+        self.assertEqual((actual / "KURALLAR.md").read_text(encoding="utf-8"), "My existing rules")
+        self.assertIn("[[Projects/Alpha/KURALLAR|", (actual / "MOC.md").read_text(encoding="utf-8"))
+
+    def test_ambiguous_existing_workspace_path_refused_before_writing(self):
+        (self.vault / "Clients").mkdir()
+        if (self.vault / "clients").exists():
+            self.skipTest("requires case-sensitive filesystem")
+        (self.vault / "clients").mkdir()
+        with self.assertRaisesRegex(ValueError, "ambiguous workspace path"):
+            workspaces.provision_workspace(self.vault, "alpha", sources=["Clients/acme"])
+        self.assertFalse((self.vault / workspaces.WORKSPACES_FILE).exists())
+        self.assertFalse((self.vault / "projects").exists())
+
     def test_provision_binds_note_root_to_workspace(self):
         workspaces.provision_workspace(self.vault, 'alpha')
         scopes = projects.read_project_scopes(self.vault)
         self.assertEqual(runtime.record_scope({'source': 'notes/alpha/note.md'}, scopes), 'alpha')
+
+    def test_navigation_template_must_be_a_file_before_provision_completes(self):
+        navigation = self.vault / 'projects/alpha/MOC.md'
+        navigation.mkdir(parents=True)
+        with self.assertRaisesRegex(workspaces.WorkspaceProvisionError, 'MOC[.]md') as caught:
+            workspaces.provision_workspace(self.vault, 'alpha')
+        self.assertEqual(caught.exception.workspace_reconciliation['rollback'], 'complete')
+        self.assertNotIn('alpha', workspaces.read_workspaces(self.vault))
+        self.assertTrue(navigation.is_dir())
+        self.assertFalse((navigation.parent / 'Kurallar.md').exists())
 
     def test_provision_with_source_keeps_rules_inside_the_workspace_scope(self):
         # --source replaces the default project folder as a source, but the rules and MOC

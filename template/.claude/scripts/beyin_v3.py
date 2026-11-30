@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime
+from itertools import zip_longest
 import functools
 import difflib
 import hashlib
@@ -22,13 +23,13 @@ import urllib.parse
 
 
 # Every supported client. "manual" is accepted for receipts only.
-HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh")
+HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 
 # Clients newer than the receipt validator of released 3.12.0, which rejects any other
 # `harness` value and degrades sync. Their receipt sources are written as `harness: manual`
 # plus `client: <name>`, a field older versions ignore, so a rollback or an older device keeps
 # reading them while this version still attributes the receipt to its client (#385).
-RECEIPT_CLIENTS = ("pi", "dsh")
+RECEIPT_CLIENTS = ("pi", "dsh", "openbot")
 RECEIPT_CLIENT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}", re.ASCII)
 
 # rejected_at grammar: a date, optionally with an RFC 3339-style time.
@@ -1140,6 +1141,8 @@ class _CountCache:
 
     def counts(self, text):
         key = hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
+        if key in self.used:
+            return Counter(self.used[key])
         entry = self.entries.get(key)
         if (not isinstance(entry, dict) or not all(
                 isinstance(word, str) and type(count) is int and count > 0
@@ -1226,6 +1229,34 @@ def _delivered_text(value):
     if isinstance(value, (list, tuple)):
         return ' '.join(_delivered_text(item) for item in value)
     return str(value) if value is not None else ''
+
+
+def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
+    """Explain only unique expansions that scored a delivered record and are visible in it."""
+    unique = {term: next(iter(words)) for term, words in typo_fixes.items()
+              if len(words) == 1 and words <= added_terms}
+    if not unique or not records:
+        return {}
+    spellings = {target: set() for target in unique.values()}
+    for record in records:
+        scored = spellings.keys() & vocabularies[record["id"]]
+        if not scored:
+            continue
+        text = record["text"]
+        if record.get("text_truncated"):
+            text = text.removesuffix(CONTEXT_MARKER)
+        visible = [text] + [_delivered_text(record.get(key, "")) for key in ("title", "facts", "aliases")]
+        for word in re.findall(r"[a-z0-9]+", _fold(" ".join(visible))):
+            stem = _stem(word)
+            if stem in scored:
+                spellings[stem].add(word)
+    # Report the folded spelling the reader can see, including any suffix.
+    corrections = {}
+    for word in re.findall(r"[a-z0-9]+", _fold(query)):
+        forms = spellings.get(unique.get(_stem(word)))
+        if forms and len(forms) == 1:
+            corrections[word] = next(iter(forms))
+    return corrections
 
 
 # Pronouns and auxiliaries a prompt carries around its topic. Not retrieval stopwords (that list
@@ -1460,6 +1491,7 @@ class MemoryStore:
             try:
                 with self._connect() as db:
                     binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+                    self._read_write_log_binding(db)
             except sqlite3.Error as exc:
                 raise ValueError("read-only runtime is not initialized") from exc
             if not binding:
@@ -1494,7 +1526,20 @@ class MemoryStore:
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+            # Stable across a supported vault move, distinct for a new index at the same path.
+            created = db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
+            if created.rowcount and os.path.lexists(self.state_dir / 'writes.sqlite3'):
+                # A rebuilt index may sit beside a previous index's log. Keep that log intact,
+                # even if locked, and persist the new log choice before any writer can use it.
+                db.execute("INSERT OR REPLACE INTO metadata SELECT 'write_log_generation', value FROM metadata "
+                           "WHERE key='index_id'")
+            self._read_write_log_binding(db)
         self.database.chmod(0o600)
+
+    def _read_write_log_binding(self, db):
+        metadata = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('index_id', 'write_log_generation')"))
+        self.index_id = metadata.get('index_id')
+        self.write_log_generation = metadata.get('write_log_generation')
 
     @contextmanager
     def _connect(self):
@@ -1746,10 +1791,10 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False):
+    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
         return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode)
+                              explicit=explicit, share=share, list_mode=list_mode, also=also)
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
         """Bounded eligible candidates before any final context packing.
@@ -2167,7 +2212,7 @@ class MemoryStore:
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         return resolve_supersedes(self._records() if records is None else records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False):
+    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None):
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
         if (not isinstance(query, str) or type(limit) is not int or limit < 0
@@ -2175,6 +2220,9 @@ class MemoryStore:
             raise ValueError("invalid query or budget")
         if share not in CONTEXT_SHARE_MODES:
             raise ValueError("share must be 'top' or 'balanced'")
+        if also is not None and (not explicit or strict or snapshot or candidate_only
+                                 or not isinstance(also, str) or not also.strip()):
+            raise ValueError("also requires a nonempty alternate for explicit local context")
         records = self._records()
         eligible, stale_count = self._eligible(audience, project, records=records)
         superseded = self._superseded_ids(records)
@@ -2194,24 +2242,7 @@ class MemoryStore:
                         if not _path_key(str(record.get("source", ""))).startswith("receipts/")
                         and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
                              or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
-        query_tokens = _tokens(query)
-        project_tokens = _tokens(project or "")
-        terms = query_tokens - STOPWORDS - project_tokens
-        scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
-        if strict:
-            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens))
-            if not terms and not scoped_listing and not snapshot:
-                if candidate_only:
-                    return []
-                return pack_context([], limit, budget_chars, stale_count, list_mode=list_mode)
-        else:
-            terms, compounds = _query_compounds(query, terms)
-        ranked = []
-        vocabularies = {}
-        term_counts = {}
-        name_scores = {}
         scanned = []
-        count_cache = _CountCache(self.state_dir) if terms else None
         for record in eligible:
             if record["id"] in superseded:
                 continue
@@ -2222,6 +2253,59 @@ class MemoryStore:
                 key = _path_key(source)
                 if source.startswith(self.STRICT_EXCLUDE) and not _matches_keep(key, strict_keep_prefixes):
                     continue
+            scanned.append(record)
+        multi = also is not None and also != query
+        if multi and today is None:
+            today = date.today()
+        primary_query = query
+        ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
+                                                strict, snapshot, explicit, today, None, stable_sum=multi)
+        if multi:
+            alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
+                                                             strict, snapshot, explicit, today, cache, stable_sum=True)
+            ranked, query, terms = _interleave_rankings((ranked, query, terms), (alternate, also, other_terms))
+        if cache is not None and not self.read_only:
+            cache.save()
+        if candidate_only:
+            return [record for _, record in ranked[:limit]]
+        if list_mode:
+            scored = [dict(record, score=round(float(weight), 3)) for weight, record in ranked]
+            result = pack_list_context(scored, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
+                                       query=query, project=project, terms=terms)
+        else:
+            result = pack_context([record for _, record in ranked], limit, budget_chars, stale_count,
+                                  query=query, project=project, share=share,
+                                  scores=[score for score, _ in ranked])
+        diagnostics = [(primary_query, primary_typos, "corrected_terms")]
+        if multi:
+            diagnostics.append((also, alternate_typos, "also_corrected_terms"))
+        for wording, evidence, key in diagnostics:
+            if evidence:
+                delivered = [r for r in result["records"] if not multi or query[r["id"]] == wording]
+                corrections = _delivered_typo_corrections(wording, delivered, *evidence)
+                if corrections:
+                    result[key] = corrections
+        return result
+
+    def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
+                    explicit, today, count_cache, *, stable_sum):
+        query_tokens = _tokens(query)
+        project_tokens = _tokens(project or "")
+        terms = query_tokens - STOPWORDS - project_tokens
+        scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
+        if strict:
+            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens))
+            if not terms and not scoped_listing and not snapshot:
+                return [], terms, count_cache, None
+        else:
+            terms, compounds = _query_compounds(query, terms)
+        ranked = []
+        vocabularies = {}
+        term_counts = {}
+        name_scores = {}
+        if terms and count_cache is None:
+            count_cache = _CountCache(self.state_dir)
+        for record in scanned:
             # Aliases are source metadata, never a shortcut around eligibility gates.
             aliases = record.get("aliases", [])
             aliases = aliases if isinstance(aliases, list) else []
@@ -2250,7 +2334,6 @@ class MemoryStore:
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score
-            scanned.append(record)
         # Root use is counted over every scanned note, so the counts are final only after the scan.
         _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds)
         for record in scanned:
@@ -2259,16 +2342,14 @@ class MemoryStore:
             score = len(terms & vocabulary)
             if score or record["id"] in name_scores or scoped_listing or snapshot:
                 ranked.append((score, record))
-        if count_cache is not None and not self.read_only:
-            count_cache.save()
         # Typo tolerance: a query word that appears in no record ("zmaan", "anketii") also
         # searches its closest vocabulary words, so misspelled prompts still reach the note.
         # Strict mode stays exact so automatic injection never widens on a guess.
         query_terms, typo_fixes = terms, {}
+        fixes = set()
         missing = {term for term in terms if len(term) >= 4 and not term.isdigit()}
         if missing and not strict:
             known = set().union(*vocabularies.values()) if vocabularies else set()
-            fixes = set()
             for term in missing - known:
                 # Only swapped, missing or extra letters count as typos; a substituted letter makes
                 # another word (kural/kurul), so the letter counts may differ by at most one.
@@ -2294,17 +2375,29 @@ class MemoryStore:
                 if min_shared > 1 or dominant_weight < 1:
                     ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
                                                            name_scores, min_shared, dominant_weight)
-            ranked = self._weighted_rank(ranked, terms, term_counts, name_scores=name_scores,
+            # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
+            ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors)
-        if candidate_only:
-            return [record for _, record in ranked[:limit]]
-        if list_mode:
-            scored = [dict(record, score=round(float(weight), 3)) for weight, record in ranked]
-            return pack_list_context(scored, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
-                                     query=query, project=project, terms=terms)
-        return pack_context([record for _, record in ranked], limit, budget_chars, stale_count,
-                            query=query, project=project, share=share,
-                            scores=[score for score, _ in ranked])
+        evidence = (typo_fixes, fixes, vocabularies) if explicit and fixes else None
+        return ranked, terms, count_cache, evidence
+
+
+def _interleave_rankings(primary, alternate):
+    """Merge by rank, primary first at each rank. The first occurrence owns the excerpt."""
+    ranked, wording_by_id, terms_by_id = [], {}, {}
+    primary_items, primary_query, primary_terms = primary
+    other_items, other_query, other_terms = alternate
+    for left, right in zip_longest(primary_items, other_items):
+        for item, query, terms in ((left, primary_query, primary_terms), (right, other_query, other_terms)):
+            if item is None:
+                continue
+            weight, record = item
+            rid = record["id"]
+            if rid in wording_by_id:
+                continue
+            ranked.append((weight, record))
+            wording_by_id[rid], terms_by_id[rid] = query, terms
+    return ranked, wording_by_id, terms_by_id
 
 
 # A rejected claim is proposed again when the new text restates most of it. Coverage is
@@ -2588,8 +2681,9 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
     used, clipped_any = 0, False
     for record in records[:limit]:
         raw_text = record.get("text", "")
+        match_terms = terms[record["id"]] if isinstance(terms, dict) else terms
         snippet, snippet_clipped = _list_snippet(raw_text, query=query, max_chars=snippet_chars,
-                                                 project=project, terms=terms)
+                                                 project=project, terms=match_terms)
         is_truncated = bool(snippet_clipped or record.get("text_truncated"))
         score_raw = record.get("score")
         score = round(float(score_raw), 3) if isinstance(score_raw, (int, float)) and type(score_raw) is not bool else 0.0
@@ -2676,7 +2770,9 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             score = scores[idx] if scores is not None else None
             admitted.append([record, citation, full, floor, score])
             reserved += floor
-        if scores is not None and len(admitted) >= 2 and _dominant_top_score(admitted[0][4], admitted[1][4]):
+        if (scores is not None and len(admitted) >= 2
+                and (not isinstance(query, dict) or query[admitted[0][0]["id"]] == query[admitted[1][0]["id"]])
+                and _dominant_top_score(admitted[0][4], admitted[1][4])):
             return pack_context(records, limit, budget_chars, stale_count,
                                 query=query, project=project, share="top")
         spare = budget_chars - reserved
@@ -2745,7 +2841,8 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         room = allocation + carry
         source = record
         if full > room:
-            record = _clip_to(record, citation, room, query=query, project=project)
+            wording = query[record["id"]] if isinstance(query, dict) else query
+            record = _clip_to(record, citation, room, query=wording, project=project)
             if record is None:  # unreachable while room >= floor; never overspend
                 carry = room
                 continue
