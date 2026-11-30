@@ -352,6 +352,59 @@ class HermesHarnessTest(unittest.TestCase):
                                          platform=platform)
             self.assertIn(canary, chat['context'], 'A messaging channel keeps its deliberate vault context')
 
+    def test_verified_native_viewer_uses_this_submission_including_on_attach(self):
+        outside = Path(self.temp.name)
+        ctx = FakeHermesContext(self.vault)
+        origin = {"cwd": str(self.vault), "viewer": True}
+        ctx.is_viewer_submission = lambda: origin["viewer"]
+        ctx.submission_cwd = lambda: origin["cwd"]
+        self.module.register(ctx, vault=self.vault, state=self.state)
+        before = ctx.hooks['pre_llm_call'][0]
+        finalize = ctx.hooks['on_session_finalize'][0]
+        with patch.object(self.module, 'run_hook', return_value='source-backed') as bridge:
+            event = dict(session_id='resumed', platform='telegram', user_message='test', cwd=str(self.vault))
+            self.assertEqual(before(**event, is_first_turn=True), {'context': 'source-backed'})
+            self.assertEqual(bridge.call_args.args[2]['hook_event_name'], 'SessionStart')
+            for directory in (str(outside), None, '', 'notes', str(self.vault / 'absent'), str(self.vault / 'beyin.py')):
+                origin['cwd'] = directory
+                with self.subTest(directory=directory):
+                    self.assertIsNone(before(**event))
+            self.assertEqual(bridge.call_count, 1)
+            origin['cwd'] = str(self.vault / 'notes')
+            self.assertEqual(before(**event), {'context': 'source-backed'})
+            payload = bridge.call_args.args[2]
+            self.assertEqual((payload['hook_event_name'], payload['cwd']),
+                             ('UserPromptSubmit', str((self.vault / 'notes').resolve())))
+            finalize(session_id='resumed', platform='gateway')
+            self.assertEqual(bridge.call_count, 2)
+            origin.update(viewer=False, cwd=None)
+            self.assertEqual(before(**event, is_first_turn=True), {'context': 'source-backed'})
+            self.assertEqual(bridge.call_count, 3)
+
+    def test_viewer_directory_symlink_leaving_vault_is_outside(self):
+        outside = Path(self.temp.name) / 'another-project'
+        outside.mkdir()
+        link = self.vault / 'link'
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('directory symlink unavailable')
+        hooks = self.hooks(is_viewer_submission=lambda: True, submission_cwd=lambda: str(link))
+        with patch.object(self.module, 'run_hook') as bridge:
+            self.assertIsNone(hooks['pre_llm_call'](session_id='s', platform='cli', cwd=str(self.vault)))
+            bridge.assert_not_called()
+
+    def test_viewer_with_partial_or_failing_host_provenance_stays_quiet(self):
+        def unavailable():
+            raise RuntimeError('private directory')
+        with patch.object(self.module, 'run_hook') as bridge:
+            for origin, directory in ((None, lambda: str(self.vault)), (lambda: True, None),
+                                      (lambda: None, lambda: str(self.vault)), (unavailable, lambda: str(self.vault)),
+                                      (lambda: True, unavailable)):
+                hooks = self.hooks(is_viewer_submission=origin, submission_cwd=directory)
+                self.assertIsNone(hooks['pre_llm_call'](session_id='s', platform='telegram', cwd=str(self.vault)))
+            bridge.assert_not_called()
+
     def test_inherited_surface_never_admits_an_empty_platform(self):
         # Review 3, finding 3: a hermes-agent run started from a Telegram turn inherits
         # HERMES_SESSION_PLATFORM=telegram; session_surface() reads it while the callback says "".

@@ -48,7 +48,7 @@ LOGGER = logging.getLogger(__name__)
 # reports a generic platform at finalize, so the platform seen on the first turn is kept.
 DEFAULT_UNATTENDED_PLATFORMS = frozenset({"a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"})
 UNATTENDED_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS
-# The only turns that get vault context (see ``make_hooks``): the callback's own platform is one
+# Gateway context (see ``make_hooks``): the callback's own platform is one
 # of Hermes' built-in messaging channels (gateway/config.py ``Platform``, minus the ones Hermes
 # itself counts as non-messaging: ``local``, ``api_server``, ``msgraph_webhook``; ``webhook``
 # stays as it always did), ``a2a``/``cron``, or a channel named in hermes-platforms.json.
@@ -421,14 +421,11 @@ def run_hook(vault, state, payload, python=None, timeout=HOOK_TIMEOUT):
     return text if isinstance(text, str) else ""
 
 
-def make_hooks(vault, state=None, python=None, session_cwd=None):
-    """Build the Hermes hook callables. Pure function so tests can drive them without Hermes.
+def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=None, is_viewer_submission=None):
+    """Build Hermes hooks. A viewer needs a fresh native-local directory on each submission.
 
-    Scope rule: a turn gets vault context only when its own callback names a messaging channel
-    (``gateway``). Every other turn gets nothing and leaves no trace: no context, reminder,
-    count or queued event. Hermes' per-session location (``session_cwd()``, ``session_surface()``)
-    can be a launch default, a remote path or an inherited label, so it never admits a turn;
-    ``session_cwd()`` only labels an admitted chat's project, as before.
+    A messaging channel keeps its existing attendance and workspace policy. A session's
+    remembered platform, directory and conversation history cannot authorize a viewer.
     """
     vault = Path(vault).expanduser().resolve()
     state = Path(state).expanduser().resolve() if state else _runtime(vault)
@@ -458,16 +455,42 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
         # A chat has no workspace: its checkpoint belongs to the vault, never the gateway folder.
         return {"cwd": str(vault)}
 
+    def run_prompt(kw, selected_cwd):
+        event = "SessionStart" if kw.get("is_first_turn") else "UserPromptSubmit"
+        prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
+        payload = {"hook_event_name": event, "session_id": kw["session_id"], "prompt": prompt, **selected_cwd}
+        return run_hook(vault, state, payload, python)
+
     def before(**kw):
         nonlocal session_cwds
         session_id = kw.get("session_id")
         if not isinstance(session_id, str) or not session_id:
             return None
-        # This callback's own platform decides; a platform remembered from an earlier turn (a
-        # resumed chat) is kept for attendance only.
+        first = bool(kw.get("is_first_turn"))
+        if is_viewer_submission is not None or submission_cwd is not None:
+            if not callable(is_viewer_submission):
+                return None
+            try:
+                viewer = is_viewer_submission()
+                if viewer is True:
+                    # Only the host can identify an ordinary CLI/TUI submission; an attached
+                    # viewer may inherit a channel platform. Never cache its current directory.
+                    raw = submission_cwd() if callable(submission_cwd) else None
+                    if not isinstance(raw, str) or not Path(raw).is_absolute():
+                        return None
+                    directory = Path(raw).resolve(strict=True)
+                    if not directory.is_dir() or not directory.is_relative_to(vault):
+                        return None
+                elif viewer is not False:
+                    return None
+            except Exception:
+                # The host or filesystem may reject this lookup. Paths stay out of logs.
+                return None
+            if viewer:
+                text = run_prompt(kw, {"cwd": str(directory)})
+                return {"context": text} if text else None
         if not gateway(kw.get("platform")):
             return None
-        first = bool(kw.get("is_first_turn"))
         with sessions_lock:
             info = _update_turns(state, sessions, session_id, kw.get("platform"), first)
             turns = info["turns"]
@@ -475,11 +498,7 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
             selected_cwd = cwd_payload(kw)
             _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
             session_cwds = _recent_turns(session_cwds, time.time())
-        event = "SessionStart" if first else "UserPromptSubmit"
-        prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
-        payload = {"hook_event_name": event, "session_id": session_id, "prompt": prompt}
-        payload.update(selected_cwd)
-        text = run_hook(vault, state, payload, python)
+        text = run_prompt(kw, selected_cwd)
         parts = [text] if text else []
         unattended = resolve_unattended_platforms(vault, state)
         if turns % REMINDER_EVERY == 0 and platform not in unattended:
@@ -520,7 +539,9 @@ def register(ctx, vault=None, state=None):
         # Older Hermes releases expose register_hook only. Resolve the optional API
         # inside each turn, not at registration (the gateway serves many sessions).
         cwd_reader = getattr(ctx, "session_cwd", None)
-        hooks = make_hooks(vault, state, session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None)
+        hooks = make_hooks(vault, state, session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None,
+                           submission_cwd=getattr(ctx, "submission_cwd", None),
+                           is_viewer_submission=getattr(ctx, "is_viewer_submission", None))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         # Fail open: a damaged runtime file disables this plugin, never Hermes. The
         # class is enough to diagnose; the file contents stay out of the log.
