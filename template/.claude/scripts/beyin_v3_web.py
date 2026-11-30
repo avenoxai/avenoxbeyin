@@ -176,8 +176,10 @@ class Core:
         """
         sessions = {name: os.environ.pop(name) for name in SESSION_VARIABLES if name in os.environ}
         try:
+            # The page is the owner's own door, like Yakala: wherever the server was started, its
+            # writes follow the secret_filter preference alone (docs/v3/PREFERENCES.md).
             result, code = self.cli.main(['--vault', str(self.vault), '--state', str(self.state), *arguments],
-                                         return_result=True)
+                                         return_result=True, outside_check=False)
         finally:
             os.environ.update(sessions)
         if code:

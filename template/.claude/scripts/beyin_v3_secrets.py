@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import binascii
+import json
 import re
 import unicodedata
 import sqlite3
@@ -336,6 +337,51 @@ def redact(text, state):
                 result = result.replace(literal, '[REDACTED]')
         count += matches
     return result, count
+
+
+class OutsideSecretRefused(ValueError):
+    """A write from a folder outside the vault, secret_filter off, carries a recognized secret."""
+
+
+def refusal(where, inside_hint=True):
+    """The refusal message: names the field or option, never the value."""
+    return ("refused: " + where + " holds what looks like a secret (API key, token or password); "
+            "nothing with it was written. Remove that value and run the command again. This check "
+            "applies to writes run from a folder outside the vault while secret_filter is off; if the "
+            "text is not a secret, write it without the full value" +
+            (", or run the same command from the vault folder." if inside_hint else "."))
+
+
+def secret_field(value, state, field, key=None):
+    """Name the first string in a request (keys included) that holds a recognized secret.
+
+    Pure: the same detectors as redact(), nothing is recorded or written. Returns None when
+    the request is clean; the secret itself is never part of the answer. Like the metadata
+    filter's facts walk, a string is also read with the nearest object key in front of it
+    (`password: ...`, plain and JSON-quoted), and list elements keep that key.
+    """
+    if isinstance(value, str):
+        candidates = [value] if key is None else [
+            value, key + ': ' + value, key + ': ' + json.dumps(value, ensure_ascii=False)]
+        return field if any(redact(text, state)[1] for text in candidates) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # A number lands in front matter as `password: 123456789`.
+        return field if key is not None and redact(key + ': ' + json.dumps(value), state)[1] else None
+    if isinstance(value, dict):
+        for name, item in value.items():
+            if secret_field(name, state, 'key'):
+                # A field name is shown to the caller: never spell out a secret used as one.
+                return (field or 'the request') + ' (an object key)'
+            found = secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
+                                 name if isinstance(name, str) else None)
+            if found:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found = secret_field(item, state, f'{field}[{index}]', key)
+            if found:
+                return found
+    return None
 
 
 def record(state, count):

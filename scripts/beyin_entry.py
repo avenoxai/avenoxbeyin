@@ -917,7 +917,7 @@ def human_result(result, command, installed_version=None):
                  'Kontrol araligi: ' + str(prefs['interval_minutes']) + ' dakika (0 = her olay)',
                  'Otomatik baglam: ' + prefs['context_mode'],
                  'Baglam ust siniri: ' + str(prefs['context_chars']) + ' karakter',
-                 'Sir suzgeci: ' + ('acik' if prefs['secret_filter'] else 'kapali'),
+                 'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
                  'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
         if result.get('daily_layout') in ('flat', 'v3'):
