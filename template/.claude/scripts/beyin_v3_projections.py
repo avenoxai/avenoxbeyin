@@ -936,7 +936,7 @@ def _human_daily(engine, relative, tracked, warnings=None):
         return True
 
 
-def _durable_receipt_quarantine(engine, db, sources, warnings):
+def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
     """Keep per-event exclusion evidence beside immutable receipts, across state loss.
 
     An event id is immutable. A marker hides only that id, not every future
@@ -975,7 +975,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
                 data = json.loads(raw) if len(raw) <= 4096 else None
                 if data != expected or type(data.get('schema')) is not int:
                     raise ValueError('invalid receipt quarantine marker')
-            else:
+            elif persist:
                 atomic(path, json.dumps(expected, ensure_ascii=True, sort_keys=True) + '\n')
             checked_marker = True
         except (ValueError, OSError, UnicodeError) as exc:
@@ -984,7 +984,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
     # atomic's best-effort directory barrier is insufficient before a view
     # can be unlinked. Batch the required barriers after all markers, including
     # receipts/ itself if created here. Windows has no directory fsync API.
-    if checked_marker and os.name != 'nt':
+    if persist and checked_marker and os.name != 'nt':
         try:
             for parent in (directory, engine.root):
                 descriptor = os.open(parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
@@ -998,7 +998,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
     return durable
 
 
-def quarantine_receipt_view_history(engine, db, sources, warnings):
+def quarantine_receipt_view_history(engine, db, sources, warnings, *, persist=True):
     """Withhold snapshots through this sync for proven views, without rewriting audit bytes.
 
     A per-source event cutoff survives view retirement, but does not ban a future
@@ -1010,7 +1010,7 @@ def quarantine_receipt_view_history(engine, db, sources, warnings):
     # after a database reset, when prior tracking rows no longer exist. Flat
     # paths require sources evidence; their names alone also fit human notes.
     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_receipts(id TEXT PRIMARY KEY)')
-    durable = _durable_receipt_quarantine(engine, db, sources, warnings)
+    durable = _durable_receipt_quarantine(engine, db, sources, warnings, persist)
     if not sources:
         return durable
     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_history('
