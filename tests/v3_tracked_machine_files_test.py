@@ -86,6 +86,23 @@ class TrackedMachineFilesTest(unittest.TestCase):
                 env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=10)
             self.assertEqual(ignored.returncode, 0, f'{launcher} must be ignored by template/.gitignore')
 
+    def test_template_gitignore_preserves_notes_and_nested_launcher_names(self):
+        patterns = (ROOT / 'template/.gitignore').read_text(encoding='utf-8')
+        (self.vault / '.gitignore').write_text(patterns, encoding='utf-8')
+        paths = [Path('Beyni Güncelle.md')]
+        for name in ('Beyni Güncelle.command', 'Beyni Güncelle.sh', 'Beyni Güncelle.desktop'):
+            paths.extend((Path(name, 'Plan.md'), Path('notes', name),
+                          Path('projects', name, 'Plan.md')))
+        for path in paths:
+            with self.subTest(path=path):
+                target = self.vault / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('synthetic', encoding='utf-8')
+                ignored = subprocess.run(
+                    ['git', '-C', str(self.vault), 'check-ignore', '--no-index', '--', path.as_posix()],
+                    env=self.env, capture_output=True, encoding='utf-8', timeout=10)
+                self.assertEqual(ignored.returncode, 1, ignored.stdout + ignored.stderr)
+
     def test_same_name_indexed_directory_does_not_expand_findings(self):
         for number in range(30):
             self.add('.beyin-runtime.json/sub/f%d' % number)

@@ -79,9 +79,12 @@ bırakmaz. Bulut eşitleme kullanıyorsan eşdeğer hariç tutmayı o hizmette a
 .beyin-version
 beyin.py
 Beyni Guncelle.cmd
-Beyni Güncelle.command
-Beyni Güncelle.sh
-Beyni Güncelle.desktop
+/Beyni Güncelle.command
+!/Beyni Güncelle.command/
+/Beyni Güncelle.sh
+!/Beyni Güncelle.sh/
+/Beyni Güncelle.desktop
+!/Beyni Güncelle.desktop/
 .claude/settings.local.json
 .claude/scripts/
 .claude/hermes-plugin/
