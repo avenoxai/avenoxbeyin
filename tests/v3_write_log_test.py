@@ -444,6 +444,31 @@ class SessionWritesTest(unittest.TestCase):
         return self.run_cli('note-edit', {'source': source, 'expected_sha256': hashlib.sha256(raw).hexdigest(),
                                           'edits': [{'old': old, 'new': new}]}, session=session)
 
+    def test_pruning_during_a_read_cannot_substitute_an_equal_number_of_revisions(self):
+        from unittest.mock import patch
+        from beyin_v3_writelog import report
+
+        source = 'notes/snapshot.md'
+        self.run_cli('note-create', {'source': source, 'text': 'oldest'}, session='expired')
+        self.edit_as(source, 'oldest', 'current', 'other')
+        store = SyncEngine(self.vault, self.state).store
+        original_history = store.history
+
+        def read_before_retention(record_id, audience):
+            visible = original_history(record_id, audience)
+            self.assertEqual(len(visible), 2)
+            self.edit_as(source, 'current', 'middle', 'other')
+            self.edit_as(source, 'middle', 'current', 'other')
+            with self.connect() as db, db:
+                db.executemany('DELETE FROM events WHERE sequence=?', [(event['sequence'],) for event in visible])
+                retained = db.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (record_id,)).fetchone()[0]
+            self.assertEqual(retained, len(visible))
+            return visible
+
+        with patch.object(store, 'history', side_effect=read_before_retention):
+            result = report(store, self.vault, key=session_key('expired'))
+        self.assertEqual((result['log'], result['writes']), ('present', []))
+
     def test_unindexed_before_bytes_are_withheld(self):
         source = 'notes/before.md'
         self.run_cli('note-create', {'source': source, 'text': 'baseline'}, session='seed')

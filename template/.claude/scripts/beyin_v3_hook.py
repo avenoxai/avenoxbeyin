@@ -653,6 +653,16 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None):
 EDITOR_WRITE_MAX_BYTES = 8 * 1024 * 1024
 
 
+def _exact_editor_path(anchor, parts):
+    """Only observe the spelling the directory inventory uses, including on case-insensitive disks."""
+    for part in parts:
+        with os.scandir(anchor) as entries:
+            if not any(entry.name == part for entry in entries):
+                return False
+        anchor = anchor / part
+    return True
+
+
 def _editor_writes(vault, state, payload):
     """[{source, sha256}] for vault notes an editor tool wrote (#771 item 4): facts only.
 
@@ -688,13 +698,16 @@ def _editor_writes(vault, state, payload):
                 continue
             if scan_skips_file(name) or stamped_copy(name) or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders):
                 continue
+            relative = path.relative_to(anchor)
+            if not _exact_editor_path(anchor, relative.parts):
+                continue
             if not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
                 continue
             with path.open('rb') as handle:
                 content = handle.read(EDITOR_WRITE_MAX_BYTES + 1)  # a file growing after stat stays bounded
             if len(content) > EDITOR_WRITE_MAX_BYTES:
                 continue
-            writes.append({'source': hashlib.sha256('/'.join([*folders, name]).encode()).hexdigest()[:24],
+            writes.append({'source': hashlib.sha256(relative.as_posix().encode()).hexdigest()[:24],
                            'sha256': hashlib.sha256(content).hexdigest()})
         except Exception:
             continue

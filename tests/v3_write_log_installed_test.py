@@ -121,12 +121,26 @@ class InstalledWriteLogTest(unittest.TestCase):
         # The supported move: the index and its log follow the vault to its new root.
         moved = self.root / 'moved'
         os.replace(self.vault, moved)
-        done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved), '--state',
-                               str(self.state), '--rebind-state', '--version', '3.0.0'], env=self.env, cwd=str(ROOT),
-                              capture_output=True, text=True, timeout=120)
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as locked:
+            locked.execute('BEGIN EXCLUSIVE')
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved), '--state',
+                                   str(self.state), '--rebind-state', '--version', '3.0.0'], env=self.env, cwd=str(ROOT),
+                                  capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         result = self.json('session-writes', '--source', 'notes/same.md', vault=moved.resolve())
         self.assertEqual((result['log'], len(result['writes'])), ('present', 1))
+
+    def test_restoring_a_log_after_reinstall_at_the_same_root_cannot_verify_a_receipt(self):
+        self.create('notes/same.md', 'identical body', session='writer')
+        self.state.rename(self.root / 'old-state')
+        self.vault.rename(self.root / 'old-vault')
+        self.install('vault')
+        self.create('notes/same.md', 'identical body')
+        shutil.copyfile(self.root / 'old-state/writes.sqlite3', self.state / 'writes.sqlite3')
+        result = self.json('session-writes', '--source', 'notes/same.md')
+        self.assertEqual((result['log'], result['writes']), ('unavailable', []))
+        receipt = self.receipt('restored-log', ['notes/same.md'], 'writer')
+        self.assertEqual(receipt['evidence']['status'], 'unknown')
 
     def test_the_worker_drains_valid_entries_beside_a_malformed_write_fact(self):
         for name in ('kept', 'damaged'):
@@ -195,8 +209,14 @@ class InstalledWriteLogTest(unittest.TestCase):
             self.skipTest('case-sensitive volume: the two spellings are different files')
         self.assertEqual(self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': 'case-s', 'cwd': str(self.vault),
                                             'tool_name': 'Write', 'tool_input': {'file_path': str(spelled)}}).returncode, 0)
+        entries = [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-queue').glob('*.json')]
+        self.assertTrue(entries)
+        self.assertTrue(all('writes' not in entry for entry in entries))
         self.assertEqual(self.hook('--drain-queue').returncode, 0)
-        self.assertEqual(self.json('session-writes', '--session', 'case-s')['writes'], [])  # documented limit
+        self.assertEqual(self.json('session-writes', '--session', 'case-s')['writes'], [])
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            self.assertGreater(db.execute('SELECT COUNT(*) FROM markdown_sources').fetchone()[0], 0)
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
         self.assertEqual(self.json('session-writes', '--source', 'notes/İş Planı.md')['writes'], [])
 
 

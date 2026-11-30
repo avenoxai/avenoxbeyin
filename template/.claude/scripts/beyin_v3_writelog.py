@@ -41,9 +41,8 @@ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
     """A connection to the write log of `store`, or None when there is none yet and `write` is False.
 
     A writer creates the file (0600) on first use. A reader opens it read-only, so it never
-    creates the file, its schema or a journal. Like the index (`metadata.vault_root`), the log
-    records the vault root it belongs to and refuses any other: a copied or restored log of
-    another vault never attributes its writes here."""
+    creates the file, its schema or a journal. The log belongs to the index identity: moving
+    that index preserves the log, while recreating an index at the same path does not adopt it."""
     path = Path(store.state_dir) / LOG_DATABASE
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('write log must be a regular file')
@@ -57,23 +56,27 @@ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
         if not write:
             db.execute('PRAGMA query_only=ON')
         with db:
-            _bind(db, str(store.vault_root), write)
+            if write:
+                db.execute('BEGIN IMMEDIATE')  # first writers must not race the binding check
+            _bind(db, store.index_id, write)
             yield db
 
 
-def _bind(db, root, write):
+def _bind(db, index_id, write):
+    if not isinstance(index_id, str) or not re.fullmatch(r'[0-9a-f]{32}', index_id):
+        raise ValueError('index has no write log identity')
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    bound = (db.execute("SELECT value FROM log_binding WHERE key='vault_root'").fetchone()
+    bound = (db.execute("SELECT value FROM log_binding WHERE key='index_id'").fetchone()
              if 'log_binding' in tables else None)
     if bound is not None:
-        if bound[0] != root:
+        if bound[0] != index_id:
             raise ValueError('write log belongs to another vault')
         return
-    if tables - {'log_binding'}:
+    if tables:
         raise ValueError('write log has no vault binding')  # rows of unknown origin are never adopted
     if write:
         db.execute('CREATE TABLE IF NOT EXISTS log_binding(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
-        db.execute("INSERT INTO log_binding VALUES ('vault_root', ?)", (root,))
+        db.execute("INSERT INTO log_binding VALUES ('index_id', ?)", (index_id,))
 
 
 def _has_log(log):
@@ -136,9 +139,8 @@ def authorized(store, vault, keys, audience):
     bytes the index never held for this note, are not this note's history.
 
     No index transaction stays open while history() verifies sources or files are hashed, so a
-    slow disk under this reader never blocks a note write. History is read before the retained
-    count, so an event that lands or expires in between leaves the note out; the file must still
-    hold the newest visible revision when it is hashed.
+    slow disk under this reader never blocks a note write. After hashing the current file,
+    compare the immutable event sequences. New, hidden or expired events leave the note out.
     """
     from beyin_v3 import _rejected_inference, sensitive_source
     with store._connect() as db:
@@ -151,10 +153,8 @@ def authorized(store, vault, keys, audience):
         if sensitive_source(source):
             continue
         visible = store.history(rid, audience)
-        with store._connect() as db:
-            retained = db.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (rid,)).fetchone()[0]
-        if not visible or len(visible) != retained:
-            continue  # a retained revision the audience may not see, or no verified current source
+        if not visible:
+            continue
         if not all(isinstance(event, dict) and isinstance(event.get('record'), dict) for event in visible):
             continue
         revisions = {event['record'].get('source_sha256') for event in visible}
@@ -164,6 +164,10 @@ def authorized(store, vault, keys, audience):
             continue
         current = _sha(inside(vault, source))
         if current != digest:
+            continue
+        with store._connect() as db:
+            retained = db.execute('SELECT sequence FROM events WHERE record_id=? ORDER BY sequence', (rid,)).fetchall()
+        if [event.get('sequence') for event in visible] != [seq for (seq,) in retained]:
             continue
         found[key] = (source, record, current, revisions)
     return found
