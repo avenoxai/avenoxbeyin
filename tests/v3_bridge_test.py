@@ -314,6 +314,8 @@ class BridgeTest(unittest.TestCase):
             self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH', text)
             self.assertIn('note-create', text)
             self.assertIn('Beyin bridge active', text)
+            self.assertNotIn('--project', text)
+            self.assertIn('Generic technical questions need no lookup.', text)
             self.assertNotIn('Optional Beyin bridge', text)
             self.assertIn(str(self.vault / 'beyin.py'), text)
             self.assertLessEqual(len(text), 1500)
@@ -379,11 +381,24 @@ class BridgeTest(unittest.TestCase):
     def test_long_vault_path_preserves_bootstrap(self):
         self.vault = self.root / ('Brain' + 'x' * 160)
         self.vault.mkdir()
-        text = self.invoke(harness='claude')['hookSpecificOutput']['additionalContext']
-        self.assertIn('note-create', text)
-        self.assertIn('receipt --harness claude', text)
-        self.assertIn(json.dumps(self.project.name), text)
-        self.assertLessEqual(len(text), 1500)
+        (self.vault / 'projects' / self.project.name).mkdir(parents=True)
+        chat = self.project.parent / 'chat-0123'
+        chat.mkdir()
+        for directory in (self.project, chat):
+            with self.subTest(directory=directory.name):
+                payload = dict(self.payload, cwd=str(directory))
+                text = self.invoke(payload, harness='claude')['hookSpecificOutput']['additionalContext']
+                if directory == self.project:
+                    self.assertIn(json.dumps(self.project.name), text)
+                    self.assertIn('context "topic" --project PROJECT --json', text)
+                else:
+                    self.assertNotIn('--project', text)
+                    self.assertNotIn(chat.name, text)
+                self.assertIn('Generic technical questions need no lookup.', text)
+                self.assertIn(str(self.vault / 'beyin.py'), text)
+                self.assertIn('note-create', text)
+                self.assertIn('receipt --harness claude', text)
+                self.assertLessEqual(len(text), 1500)
 
     def installed_handlers(self, harness):
         """Bridge handler groups per event as the client reads them from its global settings."""
