@@ -181,7 +181,7 @@ def review_notice(vault, state):
     return ''
 
 
-def project_context(vault, state, project_id, project_name, budget=1200, today_iso=None, other_count=True):
+def project_context(vault, state, project_id, project_name, budget=1200, today_iso=None, other_count=True, tasks=True):
     """Scoped, read-only project block for an opted-in external SessionStart.
 
     - Latest receipt of this project_id (receipt_checkpoints session match) by created_at;
@@ -217,7 +217,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                 summary = _one_line(found[1]['summary'], 600)
         current, other_due = [], 0
         wanted = (project_name or '').strip().casefold()
-        if 'records' in tables:
+        if tasks and 'records' in tables:
             records = []
             for (payload,) in db.execute('SELECT payload FROM records ORDER BY id'):
                 try:
@@ -1402,7 +1402,8 @@ def _main(argv=None):
                 raise ValueError('Antigravity offers only SessionStart and Stop')
 
         links = []
-        if not (args.install or args.print_config):
+        # Pi passes its own roots per run; Kapı links are not served there in this release.
+        if not (args.install or args.print_config) and args.harness != 'pi':
             # Folders linked with `beyin.py bagla` (Kapı); a missing or unreadable registry is none.
             from beyin_v3_kapi import read_links
             links = read_links(state)
@@ -1516,10 +1517,11 @@ def _main(argv=None):
                 pass  # without the marker a later message repeats the bootstrap, as before #903
         # Stable per-project session namespace prevents identical session IDs in
         # two external projects from satisfying each other's receipt checkpoints.
-        # A linked folder is namespaced by its root: Claude Code carries `cd`, so a later Stop can
-        # come from a subfolder of the same project.
+        # A linked folder is namespaced by its grant id: a subfolder (Claude Code carries `cd`) is the
+        # same project, and a session that resumes after an unlink and relink is a new one, so
+        # nothing recorded under the old grant can reach the new grant's sessions.
         payload['cwd'] = str(cwd)
-        scope = link['root'] if link else str(cwd)
+        scope = link['id'] if link else str(cwd)
         if link:
             payload['beyin_kapi'] = {'root': link['root'], 'project': link['project'], 'id': link['id']}
         original_session = payload['session_id']
@@ -1565,7 +1567,8 @@ def _main(argv=None):
         # can explicitly request scoped context after reading this tiny bootstrap.
         if event != 'SessionStart' or not args.context_chars or settings['context_mode'] == 'off':
             print(quiet); return 0
-        label = json.dumps(origin(payload, args.harness, vault)['project'])
+        # A linked folder's name is kept as written: escaping Turkish letters would cost the budget.
+        label = json.dumps(origin(payload, args.harness, vault)['project'], ensure_ascii=link is None)
         # The command line is named once: it holds two absolute paths, and repeating it per
         # command left too little of the shared budget for the opt-in project block (#500).
         from beyin_v3_companion import receipt_header
@@ -1585,17 +1588,21 @@ def _main(argv=None):
                 'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
                 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
                 'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
-        if read_project_context(state):
+        if link:
+            try:
+                # Only what the grant includes, rendered once at its fixed cap; whole or not at all.
+                from beyin_v3_kapi import project_block
+                extra = project_block(vault, state, link)
+                if extra and len(text) + 2 + len(extra) <= args.context_chars:
+                    text = text + '\n\n' + extra
+            except Exception:
+                pass
+        elif read_project_context(state):
             try:
                 proj_info = origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))
-                if link:
-                    # Only what the grant includes, rendered and capped as the window previewed it.
-                    from beyin_v3_kapi import project_block
-                    extra = project_block(vault, state, link, budget=rem_budget)
-                else:
-                    extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
-                                            budget=rem_budget)
+                extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
+                                        budget=rem_budget)
                 if extra:
                     text = text + '\n\n' + extra
             except Exception:
