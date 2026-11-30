@@ -697,15 +697,15 @@ class CheckpointTouchedTest(unittest.TestCase):
     setUp, run_cli, connect = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect
     edit_as = SessionWritesTest.edit_as
 
-    def checkpoint(self, session, *flags):
+    def checkpoint(self, session, *flags, cwd=None, request=None):
         env = inherited_env()
         for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'BEYIN_V3_SESSION_ID'):
             env.pop(name, None)
         env['CLAUDE_CODE_SESSION_ID'] = session
         done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                '--state', str(self.state), 'checkpoint', '--harness', 'claude', *flags, '--file', '-'],
-                              input='{}', text=True, encoding='utf-8', capture_output=True, timeout=60, env=env,
-                              cwd=str(self.vault))
+                              input=json.dumps(request or {}), text=True, encoding='utf-8', capture_output=True, timeout=60, env=env,
+                              cwd=str(cwd or self.vault))
         self.assertIn(done.returncode, (0, 1), done.stdout + done.stderr)
         return json.loads(done.stdout)
 
@@ -726,8 +726,46 @@ class CheckpointTouchedTest(unittest.TestCase):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
         self.assertIn('notes/a.md, notes/b.md', beyin_entry.human_result(result, 'checkpoint', None))
-        self.assertIn('Kayıt kanıtı: partial', beyin_entry.human_result(
-            {'status': 'succeeded', 'evidence': {'status': 'partial'}}, 'receipt', None))
+        human = beyin_entry.human_result(
+            dict(result, evidence={'status': 'partial'}), 'checkpoint', None)
+        self.assertIn('Kayıt kanıtı: partial', human)
+        self.assertIn('Bu oturumda değişen notlar (yazım kaydı):', human)
+
+    def test_checkpoint_uses_the_write_log_key_for_raw_and_external_sessions(self):
+        self.run_cli('note-create', {'source': 'notes/inside.md', 'text': 'sample'}, session='raw-session')
+        inside = self.checkpoint('raw-session', '--session', 'raw-session')
+        self.assertEqual([item['source'] for item in inside['touched']['notes']], ['notes/inside.md'])
+
+        project = Path(self.temp.name) / 'project'
+        project.mkdir()
+        self.run_cli('note-create', {'source': 'notes/outside.md', 'text': 'sample'},
+                     session='raw-session', cwd=project)
+        for flags in ((), ('--session', 'raw-session')):
+            with self.subTest(flags=flags):
+                outside = self.checkpoint('raw-session', *flags, cwd=project)
+                self.assertEqual([item['source'] for item in outside['touched']['notes']], ['notes/outside.md'])
+
+    def test_checkpoint_receipt_and_touched_use_the_same_external_session(self):
+        project = Path(self.temp.name) / 'project'
+        project.mkdir()
+        source = 'notes/update.md'
+        self.run_cli('note-create', {'source': source, 'text': 'example'}, session='raw-id', cwd=project)
+        request = {'receipt': {'event_id': 'checkpoint-evidence', 'summary': 'updated', 'refs': [source]}}
+        result = self.checkpoint('raw-id', '--session', 'raw-id', cwd=project, request=request)
+        self.assertEqual(result['evidence']['status'], 'verified')
+        self.assertEqual(result['touched']['notes'], [{'source': source, 'kinds': ['cli']}])
+
+    def test_explicit_hex_session_id_matching_the_environment_is_raw(self):
+        raw = '1a' * 12
+        self.run_cli('note-create', {'source': 'notes/hex.md', 'text': 'sample'}, session=raw)
+        result = self.checkpoint(raw, '--session', raw)
+        self.assertEqual([note['source'] for note in result['touched']['notes']], ['notes/hex.md'])
+
+    def test_dry_run_with_a_store_does_not_read_touched(self):
+        from beyin_v3_checkpoint import run_checkpoint
+        sync = SyncEngine(self.vault, self.state)
+        preview = run_checkpoint(sync, self.vault, self.state, {}, harness='claude', session='raw', dry_run=True)
+        self.assertNotIn('touched', preview)
 
 def key(rel):
     return hashlib.sha256(rel.encode('utf-8')).hexdigest()[:24]

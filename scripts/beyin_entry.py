@@ -460,13 +460,15 @@ def human_result(result, command, installed_version=None):
         summary = ', '.join(parts) if parts else 'adim yok'
         lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
         if isinstance(result.get('evidence'), dict):
-            lines.append('Kayit kaniti: ' + plain_text(str(result['evidence'].get('status', 'unknown'))))
+            evidence_status = result['evidence'].get('status', 'unknown')
+            label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
+            lines.append(label + plain_text(str(evidence_status)))
         touched = result.get('touched')
         if isinstance(touched, dict) and isinstance(touched.get('notes'), list):
             # The notes the session changed, from the write log (#968 item 4), not from the agent's claim.
             names = [plain_text(str(note.get('source'))) for note in touched['notes'] if isinstance(note, dict)]
             more = touched.get('more') or 0
-            lines.append('Bu oturumda degisen notlar (yazim kaydi): ' + (', '.join(names) if names else 'yok') +
+            lines.append('Bu oturumda değişen notlar (yazım kaydı): ' + (', '.join(names) if names else 'yok') +
                          (f' (+{more})' if more else ''))
         return '\n'.join(lines)
 

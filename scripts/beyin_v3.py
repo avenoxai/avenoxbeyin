@@ -2436,7 +2436,8 @@ def main(argv=None, return_result=False):
             result = beyin_v3_checkpoint.run_checkpoint(
                 None if dry_checkpoint else load_sync()(vault, state), vault, state, payload,
                 harness=args.harness, session=args.session or env_session(args.harness),
-                dry_run=args.dry_run
+                dry_run=args.dry_run,
+                write_session=None if dry_checkpoint else write_log_session(vault, args.harness, args.session)
             )
         elif args.command == "mutation-queue":
             _ensure_scripts_path()
