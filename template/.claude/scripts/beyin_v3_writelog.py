@@ -101,13 +101,28 @@ def source_key(source):
     return hashlib.sha256(source.encode('utf-8')).hexdigest()[:24]
 
 
-def session_key(raw, vault=None, cwd=None):
-    """The key a CLI write and the hook queue give a client session ID (with the bridge cwd namespace outside the vault)."""
-    if vault is not None:
-        cwd = Path(cwd or Path.cwd()).resolve()
-        if not cwd.is_relative_to(Path(vault).resolve()):
-            raw = json.dumps([str(cwd), raw])
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
+    """Use the bridge grant for linked projects, the cwd for legacy roots, and the raw ID in the vault."""
+    if vault is None:
+        return raw
+    cwd = Path(cwd or Path.cwd()).resolve()
+    if cwd.is_relative_to(Path(vault).resolve()):
+        return raw
+    scope = str(cwd)
+    if state is not None:
+        from beyin_v3_kapi import HARNESSES, linked_root, read_links
+        if harness is None:
+            harness = 'pi' if os.environ.get('PI_SESSION_ID') == raw else 'claude'
+        if harness in HARNESSES:
+            link = linked_root([cwd], vault, read_links(state, vault, harness))
+            if link:
+                scope = link['id']
+    return json.dumps([scope, raw])
+
+
+def session_key(raw, vault=None, cwd=None, *, state=None, harness=None):
+    session = scoped_session(raw, vault, cwd, state=state, harness=harness)
+    return hashlib.sha256(session.encode('utf-8')).hexdigest()[:24]
 
 
 def check_source(source):
