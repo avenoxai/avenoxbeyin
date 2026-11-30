@@ -465,7 +465,9 @@ Hariç tutulabilen bileşenler:
 
 `beyin-kontrol` skill'i yalnız kullanıcı açıkça istediğinde çalışır ve onay olmadan yazmaz; `veri-cek` de yalnız kullanıcı istediğinde başlar. İkisinin de tek başına hariç tutma adı yoktur, `skills` beş başlangıç skill'ini birlikte kaldırır. Yeni bir ad eski sürümlerin `.beyin-exclusions.json` doğrulamasını bozacağı için rollback uyumluluğu adına eklenmedi.
 
-Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dosyasında saklanır (`.beyin-preferences.json` dosyasını değiştirmez; böylece eski sürümlere rollback 3.4.0 uyumlu kalır). Tercih kaydedildiğinde bir sonraki kurulum veya güncellemede uygulanır (`update` veya `install`). Değiştirilmemiş hariç tutulan dosyalar temizlenir, kullanıcının değiştirdiği dosyalar ise çakışma vermeden korunur. `doctor` çıktısı hem uygulanan hariç tutmaları hem de bekleyen değişiklikleri gösterir. Dosya vault ile birlikte eşitlendiğinde seçim öbür makinelerde de uygulanır ([MULTI-MACHINE.md](MULTI-MACHINE.md#ne-eşitlenir)).
+Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dosyasında saklanır. Böylece `.beyin-preferences.json` biçimi 3.4.0 ile uyumlu kalır.
+
+Dosya vault ile eşitlendiğinde seçim öbür makineye de geçer. Her makine seçimi bir sonraki kurulumda veya daha yeni bir sürüme güncellenirken uygular. O zamana kadar `doctor` bekleyen farkı `pending_exclusions` alanında gösterir. Kurulum, hariç tutulan dosyalardan değişmemiş olanları kaldırır ve kullanıcının değiştirdiklerini korur. Ayrıntılar [çok makineli kullanım bölümünde](MULTI-MACHINE.md#ne-eşitlenir).
 
 ## Hermes platform tercihi (`hermes-platforms.json`)
 
