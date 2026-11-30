@@ -395,6 +395,8 @@ def doctor_attention_count(result):
         count += 1  # the line names no note; `sync` does
     if result.get('hook-error.json'):
         count += 1
+    if result.get('quarantined_hook_events'):
+        count += 1
     if (result.get('pending_events') or 0) > 0:
         count += 1
     if isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale':
@@ -1125,6 +1127,9 @@ def human_result(result, command, installed_version=None):
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
+        if result.get('quarantined_hook_events'):
+            lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
+                         "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
         health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
         sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
         if sync_info.get('status') in ('conflict', 'degraded', 'error'):
