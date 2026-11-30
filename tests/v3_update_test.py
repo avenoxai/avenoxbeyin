@@ -95,6 +95,35 @@ class OfflineUpdateTest(unittest.TestCase):
             self.module.update(self.vault, self.state, self.package, preview=True)
         self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
 
+    def test_plan_and_apply_refuse_all_conflicts_together(self):
+        paths = [f'{root}/skills/{skill}/SKILL.md' for root in ('.agents', '.claude', '.kiro')
+                 for skill in ('beyin-doktor', 'beyin-guncelle')]
+        for name in paths:
+            target = self.vault / name
+            target.write_bytes(target.read_bytes() + b'local paragraph\n')
+        deleted = '.claude/scripts/beyin_v3.py'
+        (self.vault / deleted).unlink()
+        manifest = self.state / 'v3-install.json'
+        data = json.loads(manifest.read_bytes())
+        unmanaged = '.claude/scripts/beyin_v3_triage.py'
+        del data['files'][unmanaged]
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+        (self.vault / unmanaged).write_bytes(b'# user-owned file\n')
+
+        before = snapshot(self.vault), snapshot(self.state)
+        for flags in (['--plan'], []):
+            with self.subTest(flags=flags):
+                result = run_python(self.vault / 'beyin.py', ['--json', 'update', *flags, '--package', self.package],
+                                    self.vault, self.env)
+                self.assertNotEqual(result.returncode, 0)
+                error = json.loads(result.stderr)
+                self.assertEqual(error['error'], 'ValueError')
+                for name in paths:
+                    self.assertIn(name + ' (content differs)', error['message'])
+                self.assertIn(deleted + ' (deleted)', error['message'])
+                self.assertIn('Unmanaged file conflict ' + unmanaged, error['message'])
+                self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+
     def test_preview_noop_and_deleted_file(self):
         same = build_package(self.base / 'same.zip', self.version(), self.env)
         name = '.claude/scripts/beyin_v3.py'
