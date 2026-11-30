@@ -128,7 +128,7 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 İstemcilerin hook ve güven akışları farklıdır. Codex Desktop'ta açık skill kullanımı ile otomatik hook teslimi aynı şey değildir; otomatik Desktop akışı henüz doğrulanmış sayılmaz. [Gerçek istemci kontrolleri](docs/v3/LIVE-CLIENTS.md).
 
-Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var.
+Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md).
 
 ## Bir kaynağı tek tuşla yakala
 

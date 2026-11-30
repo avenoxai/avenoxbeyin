@@ -33,6 +33,11 @@ klasörler proje kökü olarak kabul edilmez: `--install` ve `--print-config` ha
 Daha önce böyle bir kökle kurulmuş köprü çalışmaya devam eder; yeniden kurulumda
 aynı kök reddedilir.
 
+Köprü, komut satırındaki köklere ek olarak bu vault'un Kapı kaydındaki klasörlere de hizmet
+eder (`beyin.py bagla` ile tek tek bağlanan proje klasörleri; [KAPI.md](KAPI.md)). Kök vermeden
+kurulum `beyin.py kapi kur` ile yapılır: o komut satırında `--project-root` yoktur ve köprü yalnız
+bağlı klasörlerde çalışır.
+
 Otomatik kurulum (`--install`):
 - İlgili harness'in global ayar dosyasını otomatik tespit eder ve köprü hook'larını güvenle ekler:
   - Claude Code: `~/.claude/settings.json` (özel `CLAUDE_CONFIG_DIR` varsa o dizin).
