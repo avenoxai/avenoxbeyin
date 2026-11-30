@@ -5,12 +5,6 @@
       "condition": "yakala_installed",
       "text": "Yakala dinleyicisini ve skill kopyasını yenile. Kısayol kurmadan kullanıyorsan önceki --kisayol-yok seçimini koru.",
       "command": "beyin.py yakala kur"
-    },
-    {
-      "id": "kapi-kur",
-      "condition": "bridge_installed",
-      "text": "Proje klasörlerini içinden tek cümleyle bağlamak için Kapı'yı kur ya da yenile: bulduğu istemcilere köprü kancasını ve küçük bir beyin-bagla skill'i ekler; bağlı olmayan klasörlerde köprü sessiz kalır.",
-      "command": "beyin.py kapi kur"
     }
   ]
 }

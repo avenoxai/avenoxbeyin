@@ -138,6 +138,11 @@ def _evaluate_condition(condition, vault, state, result):
     if condition == 'yakala_installed':
         return (state / 'yakala.json').is_file()
     if condition == 'bridge_installed' or condition.startswith('bridge_installed:'):
+        # From the installed vault: a caller that loaded this module by path has no scripts folder
+        # on sys.path (the offline tests, an embedding tool).
+        scripts = str(Path(vault) / '.claude/scripts')
+        if scripts not in sys.path:
+            sys.path.append(scripts)
         from beyin_v3_bridge import global_bridge_paths
         harness = condition.partition(':')[2] or None
         if harness not in (None, 'claude', 'codex', 'antigravity', 'opencode'):
@@ -175,12 +180,16 @@ def _filter_after_update_steps(steps, vault, state, result):
         if not step_id or not isinstance(step_id, str) or not text or not isinstance(text, str):
             continue
         cond = step.get('condition')
-        if cond is None:
-            conds = step.get('conditions', ['always'])
-            matched = isinstance(conds, list) and bool(conds) and all(
-                _evaluate_condition(c, vault, state, result) for c in conds)
-        else:
-            matched = _evaluate_condition(cond, vault, state, result)
+        try:
+            if cond is None:
+                conds = step.get('conditions', ['always'])
+                matched = isinstance(conds, list) and bool(conds) and all(
+                    _evaluate_condition(c, vault, state, result) for c in conds)
+            else:
+                matched = _evaluate_condition(cond, vault, state, result)
+        except Exception:
+            # Runs after the journal is applied: an optional notice never turns an update into a failure.
+            matched = False
 
         if matched:
             clean_step = {'id': step_id, 'text': text}
