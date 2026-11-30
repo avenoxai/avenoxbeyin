@@ -781,7 +781,11 @@ def vault_rebind(vault, state, manifest, allowed):
 
 def _attach_write_log(connection, state):
     """Attach an existing regular log to the rebind transaction; never create a missing log."""
-    log = state / "writes.sqlite3"
+    spec = importlib.util.spec_from_file_location("beyin_install_writelog", ROOT / "template/.claude/scripts/beyin_v3_writelog.py")
+    writelog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(writelog)
+    generation = connection.execute("SELECT value FROM metadata WHERE key='write_log_generation'").fetchone()
+    log = writelog.log_path(state, generation[0] if generation else None)
     if log.is_symlink() or not log.is_file():
         return False
     try:

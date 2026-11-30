@@ -36,6 +36,15 @@ _SHA256 = re.compile(r'[0-9a-f]{64}')
 LOG_BUSY_TIMEOUT = 0.5
 
 
+def log_path(state, generation):
+    """Resolve the log chosen when this index was created; only an index ID may enter the filename."""
+    if generation is None:
+        return Path(state) / LOG_DATABASE
+    if not isinstance(generation, str) or not re.fullmatch(r'[0-9a-f]{32}', generation):
+        raise ValueError('invalid write log generation')
+    return Path(state) / ('writes-' + generation + '.sqlite3')
+
+
 @contextmanager
 def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
     """A connection to the write log of `store`, or None when there is none yet and `write` is False.
@@ -44,7 +53,7 @@ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
     creates the file, its schema or a journal. The log belongs to the index identity and its
     current vault root. Reinstalling at the same path or forking the index elsewhere cannot
     adopt another vault’s observations."""
-    path = Path(store.state_dir) / LOG_DATABASE
+    path = log_path(store.state_dir, store.write_log_generation)
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('write log must be a regular file')
     if not path.exists():

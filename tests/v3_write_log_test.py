@@ -131,6 +131,9 @@ class WriteLogTest(unittest.TestCase):
     def test_a_client_inside_another_clients_shell_writes_no_row(self):
         self.run_cli('note-create', {'source': 'notes/n.md', 'text': 'nested body'}, session='outer-claude',
                      extra_env={'PI_SESSION_ID': 'inner-pi'})
+        for env_var in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID'):
+            self.run_cli('note-create', {'source': 'notes/' + env_var + '.md', 'text': 'nested'},
+                         extra_env={env_var: 'outer', 'ANTIGRAVITY_CONVERSATION_ID': 'inner'})
         self.run_cli('note-create', {'source': 'notes/m.md', 'text': 'pi body'}, extra_env={'PI_SESSION_ID': 'only-pi'})
         self.assertEqual([(r[0], r[1]) for r in self.rows()], [(session_key('only-pi'), 'pi')])
 

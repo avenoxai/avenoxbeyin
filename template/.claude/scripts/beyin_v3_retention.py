@@ -173,10 +173,10 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
 
     The log has its own file and transactions: a damaged or busy log never blocks index
     maintenance, and index maintenance never waits on it."""
-    from beyin_v3_writelog import LOG_DATABASE, connect_log
-    if not (store.state_dir / LOG_DATABASE).exists():
-        return 0  # nothing to prune, and maintenance never creates the log
+    from beyin_v3_writelog import connect_log, log_path
     try:
+        if not log_path(store.state_dir, store.write_log_generation).exists():
+            return 0  # nothing to prune, and maintenance never creates the log
         with connect_log(store, write=not dry_run) as log:
             if dry_run:
                 return prunable_write_log(log, now)
