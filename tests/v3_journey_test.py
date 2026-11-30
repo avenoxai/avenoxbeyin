@@ -187,7 +187,7 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         _, vault, _, env = self._make_vault()
         (vault / 'tasks').mkdir(parents=True, exist_ok=True)
         (vault / 'tasks/done-task.md').write_text(
-            '---\nid: t-done\nkind: task\nstatus: done\ncreated_at: 2026-07-01\nupdated_at: 2026-09-18\n---\nBitti.\n',
+            '---\nid: t-done\nkind: task\nstatus: done\ncreated_at: 2026-07-01\ncompleted_at: 2026-09-18\n---\nBitti.\n',
             encoding='utf-8',
         )
         (vault / 'tasks/open-task.md').write_text(
@@ -293,6 +293,71 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         journey_mod.write_human_output(journey_mod.format_human(data), stream=strict_stream)
         strict_stream.flush()
         self.assertIn('2026-09', buf.getvalue().decode('ascii'))
+
+    def test_regression_1039_closed_thread_dates_and_task_frontmatter_completion(self):
+        """PR #1039 regressions: closed thread date from status field only; task status/date from frontmatter completion field."""
+        _, vault, _, env = self._make_vault()
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        # 1. status: active in frontmatter + example status: done in body must stay active (not completed)
+        (vault / 'tasks/active-with-body-example.md').write_text(
+            '---\nid: t-active-ex\nkind: task\nstatus: active\ncreated_at: 2025-04-10\n---\n'
+            'Örnek gövde satırı:\nstatus: done\ncompleted_at: 2025-04-12\n',
+            encoding='utf-8',
+        )
+        # 2. status: done without completion date field must be omitted as undated (not counted under created_at/updated_at)
+        (vault / 'tasks/done-without-completion-date.md').write_text(
+            '---\nid: t-done-nodate\nkind: task\nstatus: done\ncreated_at: 2025-05-01\nupdated_at: 2025-06-10\n---\n'
+            'Tamamlanma tarihi alanı yok.\n',
+            encoding='utf-8',
+        )
+        # 3. status: done with explicit completed_at counts under completed_at month, not created_at/updated_at
+        (vault / 'tasks/done-with-completed-at.md').write_text(
+            '---\nid: t-done-ok\nkind: task\nstatus: done\ncreated_at: 2025-05-02\ncompleted_at: 2025-08-20\nupdated_at: 2025-09-01\n---\n'
+            'Tamamlandı.\n',
+            encoding='utf-8',
+        )
+
+        comp = vault / '🔮 850-Companion'
+        (comp / 'Threads.md').write_text(
+            '# Threads\n\n## Active Threads\n'
+            '### Aktif bölümden kapanan iki tarihli\n'
+            '**Status:** closed (15 Mart 2025)\n'
+            'Açıklama: 30 Kasım 2027 takip denetimi yapılacak.\n\n'
+            '## Closed Threads\n'
+            '### İki tarihli kapanan konu\n'
+            '**Status:** kapalı (15 Mart 2025)\n'
+            'Açıklama: 30 Kasım 2027 tarihli takip denetimi yazıldı.\n\n'
+            '### Açık kapanış tarihi olmayan kapanan konu\n'
+            '**Status:** closed\n'
+            'Açıklama: 30 Kasım 2027 tarihli takip denetimi planlandı; önceki tur tamamlandı: 30 Kasım 2027.\n'
+            '30 Kasım 2027: Kapalı denetim notu.\n',
+            encoding='utf-8',
+        )
+
+        res = self._run_entry(vault, ['journey', '--json'], env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        payload = json.loads(res.stdout.decode('utf-8'))
+
+        by_month = {row['month']: row for row in payload['months']}
+        self.assertEqual(sorted(by_month), ['2025-03', '2025-08'])
+        self.assertNotIn('2027-11', by_month)
+        self.assertNotIn('2025-04', by_month)
+        self.assertNotIn('2025-05', by_month)
+        self.assertNotIn('2025-06', by_month)
+        self.assertEqual(by_month['2025-03']['closed_threads'], 2)
+        self.assertEqual(by_month['2025-08']['completed_tasks'], 1)
+        self.assertEqual(payload['totals']['closed_threads'], 2)
+        self.assertEqual(payload['totals']['completed_tasks'], 1)
+        self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
+        self.assertEqual(payload['omitted']['undated']['completed_tasks'], 1)
+
+        human_res = self._run_entry(vault, ['journey', '--human'], env)
+        self.assertEqual(human_res.returncode, 0, human_res.stderr.decode('utf-8', errors='replace'))
+        human = human_res.stdout.decode('utf-8')
+        self.assertIn('| 2025-03 | 0 | 0 | 0 | 2 | 0 | 0 | 2 |', human)
+        self.assertIn('| 2025-08 | 0 | 0 | 1 | 0 | 0 | 0 | 1 |', human)
+        self.assertNotIn('2027-11', human)
+        self.assertIn('aylık sayıma dahil edilmedi', human)
 
 
 if __name__ == '__main__':

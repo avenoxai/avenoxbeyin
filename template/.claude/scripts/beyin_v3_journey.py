@@ -35,6 +35,23 @@ from beyin_v3_triage import _threads_source, _unfenced_thread_lines
 COMPLETED_TASK_STATUSES = frozenset({
     'done', 'completed', 'tamamlandi', 'kapandi', 'kapali', 'closed', 'bitti', 'cozuldu', 'resolved',
 })
+_THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
+_THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
+_THREAD_PROSE_KEYS = frozenset({
+    'aciklama', 'description', 'desc', 'not', 'notlar', 'note', 'notes',
+    'ozet', 'summary', 'detay', 'detaylar', 'details', 'detail',
+    'takip', 'follow up', 'followup', 'sonraki', 'sonraki adim', 'next', 'next action', 'next step',
+    'baglam', 'context', 'sahip', 'owner', 'karar', 'decision', 'sebep', 'reason', 'sonuc', 'outcome',
+})
+_THREAD_CLOSING_KEYS = frozenset({
+    'closed', 'closed_at', 'closed at', 'closed on', 'closed date', 'closed_date',
+    'completed', 'completed_at', 'completed at', 'completed on', 'completed date', 'completed_date',
+    'done', 'done_at', 'done at', 'done on',
+    'resolved', 'resolved_at', 'resolved at', 'resolved on',
+    'tamamlandi', 'tamamlanma', 'tamamlanma tarihi',
+    'kapandi', 'kapanis', 'kapanis tarihi', 'kapatildi', 'kapatilma tarihi',
+    'bitti', 'cozuldu',
+})
 
 _COMPANION_STRUCTURAL_FILES = frozenset({
     'Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md', 'Kararlar.md',
@@ -43,6 +60,21 @@ _NON_CONTENT_NOTES = frozenset({'knowledge/index.md', 'knowledge/log.md'})
 _CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan|Kapal[ıi])')
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
 _POINTER_LINE = re.compile(r'^(?:Ar[şs]iv(?:lenen metin)?|Archive(?:d text)?):', re.IGNORECASE)
+_INLINE_THREAD_FIELD_RE = re.compile(
+    r'(?i)(?:^|[\s—–/|,-])('
+    r'status|durum|'
+    r'tamamland[ıi]|tamamlanma(?:[ _]+tarihi)?|'
+    r'kapand[ıi]|kapan[ıi][şs](?:[ _]+tarihi)?|kapat[ıi]ld[ıi](?:[ _]+tarihi)?|'
+    r'closed(?:[ _]+(?:at|on|date))?|'
+    r'completed(?:[ _]+(?:at|on|date))?|'
+    r'done(?:[ _]+(?:at|on))?|'
+    r'resolved(?:[ _]+(?:at|on))?|'
+    r'bitti|[çc][öo]z[üu]ld[üu]'
+    r')[ \t]*:[ \t]*(.+)$'
+)
+_FIELD_VALUE_STOP_RE = re.compile(
+    r'(?:[;|]|\.[ \t]+|[ \t]+(?:[-—–][ \t]+)?[^\W\d_][\w \t-]{0,30}[ \t]*:)'
+)
 _ISO_DAY_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
 _ISO_STAMP_RE = re.compile(
     r'\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?'
@@ -58,9 +90,10 @@ _NOTE_DATE_KEYS = (
     'updated_at', 'updated', 'modified', 'last_modified', 'date_modified', 'modified_at',
 )
 _TASK_DATE_KEYS = (
-    'completed_at', 'closed_at',
-    'updated_at', 'updated', 'modified', 'last_modified', 'date_modified', 'modified_at',
-    'created_at', 'created', 'date', 'tarih',
+    'completed_at', 'done_at', 'closed_at', 'resolved_at',
+    'completed', 'done', 'closed',
+    'completed_date', 'done_date', 'closed_date',
+    'tamamlandi_at', 'tamamlanma_tarihi', 'kapanis_tarihi',
 )
 
 _COUNT_KEYS = ('notes', 'knowledge_notes', 'completed_tasks', 'closed_threads', 'journal_entries', 'receipts')
@@ -114,12 +147,12 @@ def _verifiable_month(raw) -> str | None:
 
 
 def _extract_inline_dates(text: str) -> list[date]:
-    """Extract all valid calendar dates embedded in prose/headings."""
+    """Extract all valid calendar dates embedded in prose/headings in order of appearance."""
     normalized = unicodedata.normalize('NFC', text or '')
-    found = []
+    found: list[tuple[int, date]] = []
     for match in _INLINE_ISO_DAY_RE.finditer(normalized):
         try:
-            found.append(date.fromisoformat(match[1]))
+            found.append((match.start(), date.fromisoformat(match[1])))
         except ValueError:
             continue
     for match in _WRITTEN_DATE_RE.finditer(normalized):
@@ -130,15 +163,16 @@ def _extract_inline_dates(text: str) -> list[date]:
         if not month_num:
             continue
         try:
-            found.append(date(int(match[3]), month_num, int(match[1])))
+            found.append((match.start(), date(int(match[3]), month_num, int(match[1]))))
         except ValueError:
             continue
     for match in _DOT_DMY_INLINE_RE.finditer(normalized):
         try:
-            found.append(date(int(match[3]), int(match[2]), int(match[1])))
+            found.append((match.start(), date(int(match[3]), int(match[2]), int(match[1]))))
         except ValueError:
             continue
-    return found
+    found.sort(key=lambda item: item[0])
+    return [item[1] for item in found]
 
 
 def _companion_dirs(vault: Path, state: Path | None, threads_source: Path | None) -> set[str]:
@@ -251,6 +285,86 @@ def _split_bullet_entries(lines: list[str]) -> list[str]:
     return entries
 
 
+def _thread_status_word(value: str) -> str:
+    head = re.sub(r'^[^\w]+', '', str(value or '').strip())
+    return _status_word({'status': head}) if head else ''
+
+
+def _strip_thread_field_line(raw_line: str) -> str:
+    cleaned = raw_line.strip()
+    cleaned = re.sub(r'^(?:[-*+]|\d+[.)])[ \t]+', '', cleaned)
+    cleaned = re.sub(r'^\[[ xX]\][ \t]*', '', cleaned)
+    return cleaned.replace('*', '').replace('`', '').strip()
+
+
+def _field_first_date(value: str) -> date | None:
+    segment = _FIELD_VALUE_STOP_RE.split(value, maxsplit=1)[0]
+    dates = _extract_inline_dates(segment)
+    return dates[0] if dates else None
+
+
+def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[bool, date | None]:
+    """Determine if a thread entry is closed and extract its date from status/closing fields only."""
+    has_closed_status = in_closed_section
+    explicit_closing_date: date | None = None
+    status_closing_date: date | None = None
+    header_closing_date: date | None = None
+
+    scan_lines = lines if in_closed_section else lines[1:]
+    for idx, raw_line in enumerate(scan_lines):
+        cleaned = _strip_thread_field_line(raw_line)
+        if not cleaned:
+            continue
+        m = re.match(r'^([^\W\d_][\w \t-]{0,40}?)[ \t]*:[ \t]*(.*)$', cleaned)
+        if m:
+            key = fold(m.group(1)).strip()
+            val = m.group(2).strip()
+            if key in _THREAD_STATUS_KEYS:
+                st = _thread_status_word(val)
+                if st in _THREAD_CLOSED_STATUSES:
+                    has_closed_status = True
+                    if status_closing_date is None:
+                        status_closing_date = _field_first_date(val)
+                elif not in_closed_section:
+                    return False, None
+                continue
+            if key in _THREAD_CLOSING_KEYS or key.replace('_', ' ') in _THREAD_CLOSING_KEYS:
+                if explicit_closing_date is None:
+                    explicit_closing_date = _field_first_date(val)
+                continue
+            if key in _THREAD_PROSE_KEYS or key.replace('_', ' ') in _THREAD_PROSE_KEYS:
+                continue
+
+        inline = _INLINE_THREAD_FIELD_RE.search(cleaned)
+        if inline:
+            key = fold(inline.group(1)).replace('_', ' ').strip()
+            val = inline.group(2).strip()
+            if key in _THREAD_STATUS_KEYS:
+                st = _thread_status_word(val)
+                if st in _THREAD_CLOSED_STATUSES:
+                    has_closed_status = True
+                    if status_closing_date is None:
+                        status_closing_date = _field_first_date(val)
+                elif not in_closed_section:
+                    return False, None
+                continue
+            if key in _THREAD_CLOSING_KEYS or fold(inline.group(1)).strip() in _THREAD_CLOSING_KEYS:
+                if explicit_closing_date is None:
+                    explicit_closing_date = _field_first_date(val)
+                continue
+
+        if idx == 0 and in_closed_section and header_closing_date is None and ':' in cleaned:
+            head, _, tail = cleaned.partition(':')
+            if _thread_status_word(tail) in _THREAD_CLOSED_STATUSES:
+                dates = _extract_inline_dates(head)
+                if dates:
+                    header_closing_date = dates[0]
+
+    if not has_closed_status:
+        return False, None
+    return True, explicit_closing_date or status_closing_date or header_closing_date
+
+
 def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[list[str], int, Path | None]:
     """Return (list of YYYY-MM for dated closed threads, undated count, threads_source)."""
     source, reason = _threads_source(vault, state)
@@ -273,29 +387,22 @@ def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[l
         nonlocal undated
         if active_h3 is None:
             return
-        for raw_line in active_h3[1:]:
-            cleaned = raw_line.strip().replace('*', '')
-            m = re.match(r'(?i)^(?:status|durum)[ \t]*:[ \t]*(\S.*)', cleaned)
-            if m:
-                st = _status_word({'status': m.group(1)})
-                if st in COMPLETED_TASK_STATUSES:
-                    dates = _extract_inline_dates('\n'.join(active_h3))
-                    if dates:
-                        latest = max(dates)
-                        months.append(f'{latest.year:04d}-{latest.month:02d}')
-                    else:
-                        undated += 1
-                break
+        is_closed, closed_day = _closed_thread_date(active_h3, in_closed_section=False)
+        if not is_closed:
+            return
+        if closed_day is not None:
+            months.append(f'{closed_day.year:04d}-{closed_day.month:02d}')
+        else:
+            undated += 1
 
     def flush_closed():
         nonlocal undated
         if not closed_buf:
             return
         for entry in _split_closed_section_entries(closed_buf):
-            dates = _extract_inline_dates(entry)
-            if dates:
-                latest = max(dates)
-                months.append(f'{latest.year:04d}-{latest.month:02d}')
+            _, closed_day = _closed_thread_date(entry.splitlines(), in_closed_section=True)
+            if closed_day is not None:
+                months.append(f'{closed_day.year:04d}-{closed_day.month:02d}')
             else:
                 undated += 1
         closed_buf.clear()
@@ -459,16 +566,7 @@ def collect_journey(
             if is_task:
                 if record.get('id') in superseded:
                     continue
-                status = _status_word(record) or 'active'
-                body_text = str(record.get('text') or '')
-                if status not in COMPLETED_TASK_STATUSES and body_text:
-                    for line in _unfenced_thread_lines(body_text.splitlines()):
-                        m = re.match(r'(?i)^status:\s*(\S.*)', line.strip())
-                        if m:
-                            body_status = _status_word({'status': m.group(1)})
-                            if body_status in COMPLETED_TASK_STATUSES:
-                                status = body_status
-                                break
+                status = _status_word(record)
                 if status not in COMPLETED_TASK_STATUSES:
                     continue
                 ym = next(
