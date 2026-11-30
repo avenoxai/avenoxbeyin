@@ -470,6 +470,73 @@ python3 beyin.py yakala kur --klasor "Notlar/Yakala"
   orada da aynı komutu çalıştır.
 - Kayıtlı klasör silinir ya da adı değişirse yukarıdaki kurala dönülür; `durum` kullanılan klasörü söyler.
 
+## Hatırla: kaydettiğini geri getir
+
+Aynı kısayolun ikinci fiili. Yakala penceresinde **Ctrl+F**'ye bas ya da terminalde
+`beyin.py yakala hatirla` çalıştır. İki kelime yaz, Enter. Eşleşen notlar kaynaklarıyla listelenir;
+↑↓ ile birini seç, altta eşleşen bölüm ve `Kaynak: başlık · klasör/not.md` satırı görünür.
+**Kopyala** (ya da ikinci Enter) tam olarak gösterilen bölümü panoya alır, pencere kapanır,
+istediğin uygulamaya yapıştırırsın. Eklenti gerekmez. Önizlemedeki metin seçilip ayrıca
+kopyalanamaz, arama kutusundaki kelimeler de kopyalanıp kesilemez (yapıştırma çalışır); dışarı
+çıkmanın tek yolu Kopyala'dır.
+
+Ne yapar, ne yapmaz:
+
+- Pencere boş arama kutusuyla açılır; son başlık, sayı ya da öneri göstermez. Ekran paylaşırken
+  açılması bir şey göstermez.
+- Arama bütün vault'ta senin adına yapılır. **Gizli notlar da bulunur**: `visibility: private`
+  notlar ve Yakala'nın gizli yazdığı pano metni, mail ve dosya kartları listede başında **özel**
+  etiketiyle görünür; kopyalamadan önce bunu görürsün. Bu erişim yalnız bu penceredir. Ajanların
+  kullandığı `beyin.py context` gizli notları yine vermez ve `--audience private` kabul etmez.
+- Sözün sınırı: Beyin'in desteklenen kapıları (`context` komutu, hook'lar, kısayol dinleyicisinin
+  pencereyle konuşması) gizli kayıt döndürmez ve Hatırla'dan yapılan kopya kayda geçer. Ama gizli
+  notlar düz Markdown dosyalarıdır: senin kullanıcınla çalışan ve dosyalara erişebilen bir program
+  (bir ajanın kabuğu dahil) vault'u doğrudan okuyabilir, Beyin'in Python kodunu da çağırabilir.
+  Hatırla bu erişimi ne artırır ne azaltır. Gerçek bir sınır istiyorsan vault'u o programın
+  erişemediği bir yerde (sandbox dışında) tut.
+- Diğer kurallar aynıdır: hassas klasörler (kasa, şifre gibi adlar), güvenilmeyen ve reddedilmiş
+  kayıtlar çıkmaz. Pencere açılınca dizini arka planda günceller (oturumların ve `beyin.py sync`'in
+  kullandığı aynı senkron); sen yazarken bu sürer, bitince aradığın şey yeniden aranır. Böylece
+  hiç ajan kullanmasan da az önce Yakala ile aldığın kart bulunur. Güncelleme sürerken altta küçük
+  bir "Dizin güncelleniyor…" yazısı görünür. Güncelleme yapılamazsa (durum klasörü yazılamıyor,
+  başka bir senkron sürüyor, bir hata) pencere "Dizin güncellenemedi; eldeki dizinle aranıyor."
+  der ve mevcut dizinle arar; yazmayı ya da aramayı engellemez. Senkron bazı notları atladıysa
+  (okunamayan ya da çözülmemiş birleştirme işaretleri olan bir not) "Dizin kısmen güncellendi"
+  uyarısı kalır; ayrıntıyı `beyin.py sync` gösterir. Arama da pencereyi dondurmaz, yalnız son
+  sorduğunun cevabı gösterilir.
+- Güncelleme biter ve liste değişirse seçtiğin not aynı içerikle hala listedeyse seçili kalır;
+  değilse seçim kalkar ve yeniden seçmen istenir, böylece başka bir not senin yerine kopyalanmaz.
+- Pencereyi senkron bitmeden kapatırsan senkron arka planda bitirilir; işlem pencere kapandıktan
+  sonra biraz daha sürebilir.
+- Kopyala bir dışarı verme işlemidir. Önce kaydın şimdi de aynı içerikle verilebilir olduğu
+  denetlenir; not bulunduktan sonra değiştiyse ya da artık verilemiyorsa kopyalanmaz, yeniden ara.
+  Sonra bu makinede bir kayıt satırı açılır ve diske yazdırılır
+  (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır yazılamazsa hiçbir şey kopyalanmaz. Satır
+  açıldıktan hemen sonra, metin çıkmadan önce kayıt bir kez daha denetlenir. Kopya
+  başarılı olunca satır "panoya kopyalandı" olarak işaretlenir. Satırda yalnız notun iç kimliği,
+  içeriğin özeti (SHA-256) ve saat vardır. Kopyalanan metin, arama kelimeleri ve notun yolu
+  yazılmaz (Yakala kartının dosya adı yakalanan metinden gelir).
+- Kayıt en çok 200 satır ve 90 gün tutulur; başka bir pencerede yarım kalmış bir kopyanın satırı
+  sayı sınırıyla silinmez. Budama bir sonraki kopyada yapılır: Hatırla'yı uzun süre kullanmazsan eski
+  satırlar o zamana kadar dosyada kalır.
+- Beyin metnin nereye yapıştırıldığını bilemez ve böyle bir şey iddia etmez.
+
+Pano hakkında: Windows'ta kopya, pano geçmişine (`Win+V`) ve cihazlar arası bulut panosuna
+girmemesini isteyen Windows biçimleriyle yazılır; bu biçimler yazılamazsa metin de yazılmaz.
+Üçüncü taraf pano yöneticileri bunu dikkate almayabilir ve metni yine saklayabilir; yapıştırdığın
+uygulama da kendi kopyasını tutar. macOS'ta metin düz metin olarak yazılır (`pbcopy` değil: o, RTF ile
+başlayan bir metni biçimli belgeye çevirirdi). macOS ve Linux'ta (`wl-copy`, `xclip` ya da `xsel`,
+biri gerekli) pano geçmişinden hariç tutma yoktur; pano geçmişi tutan bir araç kullanıyorsan alıntı
+orada da kalır.
+
+Pencere tkinter ister. tkinter olmayan ya da Tk'si başlamayan Python'da (bazı Homebrew kurulumları, tk paketi olmayan Linux,
+Tk'siz Windows) Hatırla yarım bir pencere açmaz, "burada kullanılamıyor" der. Pencereden açıldıysa
+bunu sistem iletişim kutusuyla söyler; Linux'ta bunun için kdialog ya da zenity gerekir, ikisi de
+yoksa hiçbir şey görünmez ve nedeni görmek için terminalde `beyin.py yakala hatirla` çalıştırmak
+gerekir. Terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
+yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
+kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır.
+
 ## İsteğe bağlı: kaydet ve ajana ver
 
 **Varsayılan kapalıdır.** Açtığında **Enter** yine yalnız kartı kaydeder. **Ctrl+Enter** veya
@@ -1642,6 +1709,7 @@ elde olanla devam edilir.
 
 ```text
 beyin.py yakala              yakalama penceresi
+beyin.py yakala hatirla      Hatırla penceresi: ara, tek alıntıyı panoya kopyala
 beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."]
 beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata]
 beyin.py yakala isle [ID ...] [--ses-yok] [--tekrar]
