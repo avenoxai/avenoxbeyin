@@ -251,6 +251,20 @@ bağlam kapalıdır.
 [mesaj kabul alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_controls.py#L680-L699),
 [oturum dizininin tura bağlanması](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_policy.py#L888-L912).
 
+#### Yerel oturum denemesi
+
+Linux'ta Hermes `0.22.2+1692.g22063fc` ile deneme kasasına kurulu eklenti gerçek CLI, TUI ve yerel webhook üzerinden çalıştırıldı. Yerel model uç noktası modele gönderilecek rol ve mesajları kaydetti.
+
+| Giriş | Bu turda modele gönderilen yeni Beyin bağlamı |
+| --- | --- |
+| Kasa kökünde yeni CLI veya TUI | İki istemcide de yok. Otomatik açılış koşulu karşılanmadı. |
+| Kasanın alt klasöründe yeni CLI veya TUI | İki istemcide de yok. Alt klasör koşulu karşılanmadı. |
+| Dış klasörde yeni CLI veya TUI | İki istemcide de yok. |
+| Kasada başlayan CLI oturumuna dışarıdan CLI veya TUI ile devam | Yeni mesaj yalnız girilen metni içerdi. Eklenti hâlâ kasanın dizinini gördü. |
+| Yerel webhook ile yeni kanal mesajı | Yeni mesaj kasaya özgü deneme metnini ve kaynaklı arama sonucunu içerdi. |
+
+Dışarıdan sürdürülen CLI konuşmasında önceki yanıtın işaret metni model isteğinin eski asistan mesajında görüldü. Böylece geçmişten gelen metinle yeni mesaja yapılan ekleme ayrı ölçüldü. TUI, CLI oturumuna dışarıdan bağlandığında eklenti oturum yüzeyini yine `cli` olarak gördü. Harici mesajlaşma hizmetleri bu denemeye dahil değildi.
+
 Callback'teki `platform`, turu yürüten ajanın etiketidir. Bazı Hermes yolları açıkça verilen
 kaynak etiketini korur. Beyin bu etiket üzerinden kanalın sahibini, sohbeti, göndereni veya
 çalışma alanını doğrulamaz. Örneğin `telegram` kabul edildiğinde bu kuralın kendisi özel sohbet
