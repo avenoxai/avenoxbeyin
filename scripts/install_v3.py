@@ -2,6 +2,7 @@
 """Install or exactly roll back project-local V3 adapters. No global settings."""
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 import importlib.util
 import io
@@ -778,6 +779,20 @@ def vault_rebind(vault, state, manifest, allowed):
     return bound
 
 
+def _attach_write_log(connection, state):
+    """Attach an existing regular log to the rebind transaction; never create a missing log."""
+    log = state / "writes.sqlite3"
+    if log.is_symlink() or not log.is_file():
+        return False
+    try:
+        connection.execute("ATTACH DATABASE ? AS observations", (log.resolve().as_uri() + "?mode=rw",))
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+            return False  # A damaged optional log stays unavailable after the move.
+        raise
+    return True
+
+
 def rebind_index(state, old, vault):
     """Back up memory.sqlite3, then move its binding from old to vault in one transaction (#593).
 
@@ -792,36 +807,33 @@ def rebind_index(state, old, vault):
             break
         except FileExistsError:
             index += 1  # an earlier rebind's copy stays the user's
-    connection = sqlite3.connect(database, timeout=10, isolation_level=None)
+    uri = database.resolve().as_uri() + "?mode=rw"
     try:
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as exc:
-            raise ValueError("runtime/updater busy; retry after active work finishes") from exc
-        try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
+            try:
+                log_attached = _attach_write_log(connection, state)
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise ValueError("runtime/updater busy; retry after active work finishes") from exc
+                raise
             row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
             if not row or row[0] != old:
                 raise ValueError("vault binding changed during rebind; rerun the installer")
-            reader = sqlite3.connect(database, timeout=10)
-            try:
-                target = sqlite3.connect(backup)
-                try:
-                    reader.backup(target)
-                finally:
-                    target.close()
-            finally:
-                reader.close()
+            with closing(sqlite3.connect(database, timeout=10)) as reader, closing(sqlite3.connect(backup)) as target:
+                reader.backup(target)
+            if log_attached and connection.execute("SELECT 1 FROM observations.sqlite_master "
+                                                   "WHERE type='table' AND name='log_binding'").fetchone():
+                # Both bindings move under the same transaction; a different or older log is never adopted.
+                connection.execute("UPDATE observations.log_binding SET value=? WHERE key='vault_root' AND value=? "
+                                   "AND (SELECT value FROM observations.log_binding WHERE key='index_id') = "
+                                   "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
             connection.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(vault),))
             connection.execute("COMMIT")
-        except BaseException:
-            try:
-                connection.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            backup.unlink(missing_ok=True)  # the binding is unchanged, so is the database
-            raise
-    finally:
-        connection.close()
+    except BaseException:
+        # Closing the connection rolled back the uncommitted bindings.
+        backup.unlink(missing_ok=True)
+        raise
     return backup
 
 

@@ -121,11 +121,19 @@ class InstalledWriteLogTest(unittest.TestCase):
         # The supported move: the index and its log follow the vault to its new root.
         moved = self.root / 'moved'
         os.replace(self.vault, moved)
+        def rebind():
+            return subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved),
+                                   '--state', str(self.state), '--rebind-state', '--version', '3.0.0'],
+                                  env=self.env, cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+
         with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as locked:
             locked.execute('BEGIN EXCLUSIVE')
-            done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved), '--state',
-                                   str(self.state), '--rebind-state', '--version', '3.0.0'], env=self.env, cwd=str(ROOT),
-                                  capture_output=True, text=True, timeout=120)
+            refused = rebind()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('retry', refused.stderr)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            self.assertEqual(db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()[0], str(self.vault))
+        done = rebind()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         result = self.json('session-writes', '--source', 'notes/same.md', vault=moved.resolve())
         self.assertEqual((result['log'], len(result['writes'])), ('present', 1))
@@ -141,6 +149,21 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.assertEqual((result['log'], result['writes']), ('unavailable', []))
         receipt = self.receipt('restored-log', ['notes/same.md'], 'writer')
         self.assertEqual(receipt['evidence']['status'], 'unknown')
+
+    def test_a_forked_state_cannot_attribute_a_write_made_after_the_fork(self):
+        self.create('notes/seed.md', 'seed', session='writer')
+        fork, fork_state = self.root / 'fork', self.root / 'fork-state'
+        shutil.copytree(self.vault, fork, symlinks=True)
+        shutil.copytree(self.state, fork_state)
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(fork),
+                               '--state', str(fork_state), '--rebind-state'], env=self.env, cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.create('notes/same.md', 'identical body', session='after-fork')
+        self.create('notes/same.md', 'identical body', vault=fork)
+        shutil.copyfile(self.state / 'writes.sqlite3', fork_state / 'writes.sqlite3')
+        result = self.json('session-writes', '--session', 'after-fork', vault=fork)
+        self.assertEqual((result['log'], result['writes']), ('unavailable', []))
 
     def test_the_worker_drains_valid_entries_beside_a_malformed_write_fact(self):
         for name in ('kept', 'damaged'):

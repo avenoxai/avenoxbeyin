@@ -41,8 +41,9 @@ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
     """A connection to the write log of `store`, or None when there is none yet and `write` is False.
 
     A writer creates the file (0600) on first use. A reader opens it read-only, so it never
-    creates the file, its schema or a journal. The log belongs to the index identity: moving
-    that index preserves the log, while recreating an index at the same path does not adopt it."""
+    creates the file, its schema or a journal. The log belongs to the index identity and its
+    current vault root. Reinstalling at the same path or forking the index elsewhere cannot
+    adopt another vault’s observations."""
     path = Path(store.state_dir) / LOG_DATABASE
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('write log must be a regular file')
@@ -58,25 +59,21 @@ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
         with db:
             if write:
                 db.execute('BEGIN IMMEDIATE')  # first writers must not race the binding check
-            _bind(db, store.index_id, write)
+            _bind(db, store.index_id, str(store.vault_root), write)
             yield db
 
 
-def _bind(db, index_id, write):
+def _bind(db, index_id, root, write):
     if not isinstance(index_id, str) or not re.fullmatch(r'[0-9a-f]{32}', index_id):
         raise ValueError('index has no write log identity')
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    bound = (db.execute("SELECT value FROM log_binding WHERE key='index_id'").fetchone()
-             if 'log_binding' in tables else None)
-    if bound is not None:
-        if bound[0] != index_id:
-            raise ValueError('write log belongs to another vault')
-        return
+    binding = dict(db.execute('SELECT key, value FROM log_binding')) if 'log_binding' in tables else {}
     if tables:
-        raise ValueError('write log has no vault binding')  # rows of unknown origin are never adopted
-    if write:
-        db.execute('CREATE TABLE IF NOT EXISTS log_binding(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
-        db.execute("INSERT INTO log_binding VALUES ('index_id', ?)", (index_id,))
+        if binding.get('index_id') != index_id or binding.get('vault_root') != root:
+            raise ValueError('write log does not belong to this index and vault')
+    elif write:
+        db.execute('CREATE TABLE log_binding(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        db.executemany('INSERT INTO log_binding VALUES (?, ?)', [('index_id', index_id), ('vault_root', root)])
 
 
 def _has_log(log):
