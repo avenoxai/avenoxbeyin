@@ -403,6 +403,7 @@ def doctor_attention_count(result):
         count += 1
     if isinstance(result.get('omp_global_hook'), dict) and result['omp_global_hook'].get('stale'):
         count += 1
+    count += len(result.get('katman', {}).get('degisen_yonetilen', []))
     if result.get('skill_conflicts'):
         count += 1
     if result.get('instruction_conflicts'):
@@ -1194,6 +1195,10 @@ def human_result(result, command, installed_version=None):
         if result.get('receipt_view_conflicts'):
             lines.append('Oturum özeti görünümü çakışması: ' + ', '.join(plain_text(c['source']) for c in result['receipt_view_conflicts']) +
                          '. Görünümleri arşivleyip yeniden üretmek için: ' + py_cmd + ' beyin.py sync --recover-views')
+        for row in result.get('katman', {}).get('degisen_yonetilen', []):
+            reason = {'deleted': 'silinmiş', 'unreadable': 'okunamadı'}.get(row['reason'], 'değişmiş')
+            lines.append(f"Yönetilen dosya {reason}: " + plain_text(row['path']) +
+                         ('. ' + plain_text(row['hint']) if row.get('hint') else ''))
         if result.get('skill_conflicts'):
             lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
                          '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')

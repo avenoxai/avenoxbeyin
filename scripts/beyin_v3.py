@@ -1966,6 +1966,9 @@ def main(argv=None, return_result=False):
             if set(configured_excluded) != set(result['excluded_components']):
                 result['pending_exclusions'] = sorted(set(configured_excluded) ^ set(result['excluded_components']))
                 result['exclusions_pending'] = True
+            import beyin_v3_managed as managed
+            result['katman'] = {'degisen_yonetilen': managed.changed_files(
+                vault, manifest_data.get('files', {}), configured_excluded)}
             import beyin_v3_preferences as preferences
             prefs = preferences.read(vault)
             result['preferences'] = prefs
@@ -2267,7 +2270,7 @@ def main(argv=None, return_result=False):
             except Exception as exc:
                 result['devices'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['status'] = ('needs_attention' if effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts'] or result.get('instruction_conflicts') or result['hook-error.json'] or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error') or result['validity']['ignored_rejection_count'] or result['validity'].get('error') or result.get('project_scopes', {}).get('status') in ('error', 'warning') else 'pending' if result['pending_events'] else 'observed_metadata' if result['acknowledged_events'] else 'never_seen')
-            if result['updates'].get('status') == 'recovery_required':
+            if result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']:
                 result['status'] = 'needs_attention'
             # Information only: a leftover global OMP hook copy predates the vault-owned plan
             # (OMP.md says the installer never updates or removes it). After an engine update the

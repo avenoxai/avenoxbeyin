@@ -19,17 +19,22 @@ import zipfile
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
-START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
+# Load the incoming release's rules even when an older updater already imported its own runtime.
+_managed_spec = importlib.util.spec_from_file_location("beyin_install_managed",
+    ROOT / "template/.claude/scripts/beyin_v3_managed.py")
+managed = importlib.util.module_from_spec(_managed_spec)
+_managed_spec.loader.exec_module(managed)
+START, END = managed.START, managed.END
+AGENTS_IMPORT, CLAUDE_IMPORT = managed.AGENTS_IMPORT, managed.CLAUDE_IMPORT
+SKILL_ROOTS, USER_REGION_FILES = managed.SKILL_ROOTS, managed.USER_REGION_FILES
+line_endings_only = managed.line_endings_only
+is_component_excluded = managed.is_component_excluded
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
 ANTIGRAVITY_EDIT_MATCHER = "^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$"
-# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
-AGENTS_IMPORT = re.compile(r"(?m)^@(?:\./)?AGENTS\.md\s*$")
-CLAUDE_IMPORT = b"@AGENTS.md\n"
 LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-end", "pre-compact", "prompt-counter") for suffix in (".sh", ".ps1"))
 LEGACY = tuple(".claude/hooks/" + name for name in LEGACY_HOOK_FILES)
 LEGACY_RUNNERS = LEGACY + (".claude/scripts/flush.py", ".claude/scripts/compile.py")
 STARTER_SKILLS = ("beyin", "beyin-doktor", "beyin-guncelle")
-SKILL_ROOTS = (".agents", ".claude", ".kiro")
 # The planner mirrors the .agents template bytes into each client root. Without its
 # state manifest the reinstall sees plain
 # unmanaged files, which is why every (root, skill) pair carries the released digests.
@@ -448,38 +453,6 @@ def encoded_script(command):
         return ""
 
 
-# Vault paths of the file components. Names are validated against
-# beyin_v3_exclusions.EXCLUDABLE_COMPONENTS; core files and the Claude/Codex hook entries are
-# not excludable. agents_block and harnesses/antigravity edit shared files and are handled
-# where those files are planned.
-COMPONENT_PATHS = {
-    "skills": (".agents/skills/", ".claude/skills/", ".kiro/skills/"),
-    "launchers": ("Beyni Guncelle", "Beyni Güncelle"),
-    "adapters/hermes": (".claude/hermes-plugin/",),
-    "adapters/opencode": (".opencode/plugins/",),
-    "adapters/omp": (".omp/hooks/",),
-    "adapters/kiro": (".kiro/hooks/beyin-v3.json",),
-    # Not an excludable name of its own (see beyin_v3_exclusions); reached only through "adapters".
-    "adapters/pi": (".pi/extensions/beyin-v3.ts",),
-}
-
-
-def is_component_excluded(target, excluded):
-    for name in excluded:
-        if name.startswith("skills/"):
-            skill = name.split("/", 1)[1]
-            prefixes = tuple(f"{root}/skills/{skill}/" for root in SKILL_ROOTS)
-        elif name == "adapters":
-            prefixes = (COMPONENT_PATHS["adapters/hermes"] + COMPONENT_PATHS["adapters/opencode"] +
-                        COMPONENT_PATHS["adapters/omp"] + COMPONENT_PATHS["adapters/kiro"] +
-                        COMPONENT_PATHS["adapters/pi"])
-        else:
-            prefixes = COMPONENT_PATHS.get(name, ())
-        if prefixes and target.startswith(prefixes):
-            return True
-    return False
-
-
 def atomic(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".beyin-install-")
@@ -552,12 +525,6 @@ def commands(argv):
     return posix, windows
 
 
-def line_endings_only(baseline, current):
-    """Managed files are UTF-8 text, so a CRLF rewrite by git autocrlf or an editor is not an edit."""
-    if baseline is None or current is None: return False
-    return baseline.replace(b"\r\n", b"\n") == current.replace(b"\r\n", b"\n")
-
-
 def conflict_case(current):
     return "deleted" if current is None else "content differs"
 
@@ -592,50 +559,10 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
     # plus a user paragraph outside the marker block is still an unchanged block.
     baseline, current = baseline.replace(b"\r\n", b"\n"), current.replace(b"\r\n", b"\n")
     try:
-        if name in ("AGENTS.md", "CLAUDE.md"):
-            pattern = re.escape(START) + r".*?" + re.escape(END)
-            blocks = re.findall(pattern, current.decode(), re.S)
-            if "agents_block" in user_excluded and not blocks:
-                return True
-            imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current.decode()))
-            # An importing CLAUDE.md already receives the block through AGENTS.md; the import-only
-            # file the installer created owns its import line the way other routers own the block.
-            if imports and not blocks: return True
-            if name == "CLAUDE.md" and baseline == CLAUDE_IMPORT and not imports: return False
-            return re.findall(pattern, baseline.decode(), re.S) == blocks
+        if name in ("AGENTS.md", "CLAUDE.md", ".beyin-runtime.json"):
+            return managed.owned_text_unchanged(name, baseline, current, user_excluded)
         if name == ".codex/config.toml":
             return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()))
-        if name == ".beyin-runtime.json":
-            # The installer pins a resolved absolute path. A pin that is not absolute here was
-            # written by another OS through a synced vault (#249); it cannot name this machine's
-            # state, so the reinstall replaces it. Standard default state layouts (.../beyin-v3/<key>)
-            # and package-redirected paths are also reconciled across moves without conflicting.
-            data, before = json.loads(current), json.loads(baseline)
-            if not isinstance(data, dict) or not isinstance(before, dict) or not isinstance(data.get("state"), str) or not isinstance(before.get("state"), str):
-                return False
-            if dict(data, state=None) != dict(before, state=None):
-                return False
-            cur_state, bef_state = data["state"], before["state"]
-            if cur_state == bef_state:
-                return True
-            try:
-                if not Path(cur_state).expanduser().is_absolute() and Path(bef_state).expanduser().is_absolute():
-                    return True
-            except (RuntimeError, ValueError):
-                return False
-            def _is_default_layout(s):
-                portable = str(s).replace("\\", "/").rstrip("/")
-                return bool(re.search(r"/beyin-v3/[0-9a-fA-F]{16}$", portable))
-            if _is_default_layout(cur_state) and _is_default_layout(bef_state):
-                return True
-            try:
-                p_cur = Path(cur_state).expanduser().resolve()
-                p_bef = Path(bef_state).expanduser().resolve()
-                if p_cur == p_bef or (p_cur.exists() and p_bef.exists() and os.path.samefile(p_cur, p_bef)):
-                    return True
-            except (RuntimeError, ValueError, OSError):
-                pass
-            return False
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
@@ -646,12 +573,6 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             return owned(baseline) == owned(current)
     except (ValueError, UnicodeError, TypeError): pass
     return False
-
-
-# Files whose managed part is a region inside user content: the planner rebuilds them from the
-# file on disk, so a reinstall or update records text the user added there as installed content.
-USER_REGION_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json",
-                     ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml")
 
 
 def comparable(value):
