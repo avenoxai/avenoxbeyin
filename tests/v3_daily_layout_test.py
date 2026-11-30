@@ -82,6 +82,59 @@ class DailyLayoutTest(unittest.TestCase):
         self.engine.sync()
         self.assertEqual(self.daily('v3').read_bytes(), before)
 
+    def test_recent_outcomes_keep_full_receipts_with_a_human_flat_daily(self):
+        preferences.save_daily_layout(self.vault, 'flat')
+        daily = self.daily('flat')
+        daily.parent.mkdir()
+        daily.write_bytes(b'My journal.\r\n')
+        # Insert newest first. Projection order follows the receipt timestamp.
+        sources = []
+        for minute in reversed(range(50)):
+            self.stamp = f'{self.day}T12:{minute:02d}:00+00:00'
+            sources.append(self.receipt(f'event-{minute}'))
+        view = self.vault / 'knowledge/v3/outcomes.md'
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(view.read_bytes().count(b'  Source: [['), 50)
+        self.assertIn(sources[-1].encode(), view.read_bytes())
+
+        self.stamp = self.day + 'T12:50:00+00:00'
+        sources.append(self.receipt('event-50'))
+        originals = {source: (self.vault / source).read_bytes() for source in sources}
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        body = view.read_text(encoding='utf-8')
+        self.assertEqual(body.count('  Source: [['), 50)
+        self.assertNotIn('|event-0]]', body)
+        self.assertLess(body.index('|event-1]]'), body.index('|event-50]]'))
+        self.assertIn('recap --since', body)
+        self.assertIn('`receipts/`', body)
+        self.assertEqual(daily.read_bytes(), b'My journal.\r\n')
+        self.assertEqual(originals, {s: (self.vault / s).read_bytes() for s in sources})
+        recap = self.cli('recap', '--since', '2026-09-27', '--until', '2026-09-29', '--limit', '100')
+        self.assertEqual({item['source'] for item in recap['items']}, set(sources))
+
+    def test_sync_can_prove_and_replace_an_oversized_legacy_index(self):
+        relative = 'knowledge/v3/outcomes.md'
+        sources = sorted(self.receipt(f'old-{i}') for i in range(51))
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        # Old writers preserved CRLF inside summaries and used bare links.
+        # An editor later saved the index with LF throughout.
+        summary = 'First line.\r\nSecond line.'
+        legacy = render({'generated': True, 'kind': 'receipt-index'},
+                        '# Outcome source index\n\nThis index links semantic receipts. '
+                        'It is not an automatic knowledge compiler.\n\n' +
+                        ''.join(f'- {self.day}: {summary}\n  Source: [[{s}]]\n' for s in sources))
+        view = self.vault / relative
+        view.write_bytes(legacy.replace('\r\n', '\n').encode())
+        with self.engine.store._connect() as db:
+            for ident, payload in db.execute('SELECT id, payload FROM receipts').fetchall():
+                event = json.loads(payload)
+                event['summary'] = summary
+                db.execute('UPDATE receipts SET payload=? WHERE id=?', (json.dumps(event), ident))
+            db.execute('UPDATE receipt_views SET hash=? WHERE path=?',
+                       (hashlib.sha256(legacy.encode()).hexdigest(), relative))
+            self.assertEqual(projections.project_receipts(self.engine, db), [])
+        self.assertEqual(view.read_bytes().count(b'  Source: [['), 50)
+
     def test_receipt_link_alias_cannot_break_the_wikilink(self):
         source = 'receipts/' + 'a' * 64 + '.md'
         self.assertEqual(projections._receipt_link(source, 'update-check-2026-10-16'),

@@ -16,7 +16,7 @@ makineye özeldir ve eşitlenmez; her makine onu vault'taki Markdown'dan kendisi
 
 `python3 beyin.py doctor` (ve `--human` görünümü) `tracked_machine_files` alanında
 sabit bir kurulum yolu listesinin Git indeksinde izlenip izlenmediğini salt okunur
-bildirir: runtime pini, `Beyni Guncelle.cmd`, bilinen hook/adaptör dosyaları, Codex
+bildirir: runtime pini, platform güncelleme başlatıcıları (`Beyni Guncelle.cmd`, `Beyni Güncelle.command`, `Beyni Güncelle.sh`, `Beyni Güncelle.desktop`), bilinen hook/adaptör dosyaları, Codex
 ayarı ve emekli runner yolları. Bu, bütün yönetilen dosyaların veya kullanıcı betiklerinin taraması
 değildir; denetlenen kurulum dosyalarının içeriği okunmaz, Git takibi veya ayarlar
 değiştirilmez.
@@ -33,6 +33,7 @@ kopyalama talimatı değildir.
 |---|---|---|
 | Notlar ve companion dosyaları | evet | Markdown kaynak gerçektir. |
 | `.beyin-daily-layout.json` | evet | `preferences --daily-layout flat\|v3` vault'un ortak görünüm yolunu seçer. Aynı vault'a yazan makineler aynı tercihi ve bu seçeneği destekleyen motor sürümünü kullanmalıdır. |
+| `.beyin-exclusions.json` | evet | `--exclude-component` ve `--include-component` seçimleri kurucuda da `preferences` komutunda da bu dosyada saklanır ve vault'u paylaşan her makinede geçerlidir. Değişiklik öbür makineye pull ile geçip orada bir sonraki kurulumda ya da yeni sürüme güncellemede uygulanır. O zamana kadar `doctor` farkı `pending_exclusions` alanında gösterir. |
 | `.beyin-workspaces.json` | evet | `workspace` komutlarının üstverisidir (ad, tür, yaşam döngüsü, provision durumu). Klasör bağlantıları `.beyin-projects.json` içinde kalır; ikisi birlikte eşitlenmelidir. |
 | `🔮 850-Companion/Arşiv/` | evet | `companion-compact` metni canlı dosyadan çıkarıp arşive taşır ve yerine tek bir işaret satırı bırakır. Arşiv tek makinede kalırsa öbür makine içi boş bir işaret görür. Arşivdeki `visibility: private` otomatik bağlama girmez demektir, git dışı demek değildir. |
 | `receipts/` | evet | Receipt dosyası yazıldıktan sonra değişmez ve adı `event_id` özetidir (`beyin_v3_sync.py` `receipt()`). Öbür makine yeni receipt'i bir sonraki `sync`'te kendi veritabanına alır (`_scan_receipts()`). |
@@ -47,6 +48,14 @@ kopyalama talimatı değildir.
 İnsan günlükleri de burada bulunabildiği için tüm `daily/` klasörünü Git dışında bırakma;
 yalnız üretilen dosyaları ayır. Yerel gün ve saat dilimi kuralı iki düzende de aynıdır.
 Ayrıntılar [günlük receipt düzeninde](PREFERENCES.md#günlük-receipt-düzeni).
+
+`adapters` ya da `skills` grubu kayıtlıyken bir üyeyi (ör. `adapters/hermes`) `--include-component`
+ile açmak grubu açmaz. Kurucu ve `preferences` üyenin kaydını varsa listeden çıkarır.
+Grup hariç tutulduğu sürece üye de hariç kalır. Ayrı adı olan üyeleri seçmek için
+grubu açıp istemediğin üyeleri ayrı ayrı hariç tut.
+Bu seçim de öbür makineye geçer. Ayrı adı olmayan üyeler grupla birlikte kurulur: Pi eklentisi
+([PI.md](PI.md)), `beyin-kontrol` ve `veri-cek` skill'leri. Ayrıntılar
+[bileşen hariç tutma bölümünde](PREFERENCES.md#bileşen-ve-skill-hariç-tutma-susturma).
 
 ### Gizlilik seçimi
 
@@ -79,6 +88,12 @@ bırakmaz. Bulut eşitleme kullanıyorsan eşdeğer hariç tutmayı o hizmette a
 .beyin-version
 beyin.py
 Beyni Guncelle.cmd
+/Beyni Güncelle.command
+!/Beyni Güncelle.command/
+/Beyni Güncelle.sh
+!/Beyni Güncelle.sh/
+/Beyni Güncelle.desktop
+!/Beyni Güncelle.desktop/
 .claude/settings.local.json
 .claude/scripts/
 .claude/hermes-plugin/
@@ -313,6 +328,8 @@ birden çok düzenleme sırayla uygulanır. Mevcut dosyada tam `content` verilme
 Yeni dosyada `expected_sha256: null` ve `content` kullan, `edits` verme.
 `secret-filter` açıksa sır içeren sonuç yazımdan ve yedekten önce reddedilir;
 metin sessizce değiştirilmez. Önceden yazılmış sırrı silen düzenleme kabul edilir.
+Tercih kapalıyken vault dışındaki bir klasörden gelen istek sır içeriyorsa düzenleme
+hiç denenmeden reddedilir (`docs/v3/PREFERENCES.md`, sır süzgeci).
 `--file -` (varsayılan) JSON'u stdin'den okur. Çıktı her zaman JSON'dur:
 `written` veya `unchanged` çıkış 0, `conflict` çıkış 2, `error` çıkış 1.
 Eksik kaynak argümanı, eksik `--file` değeri ve bilinmeyen seçenek gibi komut
@@ -517,7 +534,10 @@ Anahtar `<state>/mutation-queue-settings.json` dosyasındadır, `.beyin-preferen
 eklenmez: eski sürümler bilinmeyen tercih alanını reddettiği için rollback güvenli kalır. Bozuk
 bir anahtar dosyası kapalı sayılır ve üzerine yazılmaz. Kuyruk kapalıyken `--enqueue` ve
 `--replay` hata verir ve hiçbir kuyruk, kimlik ya da kilit dosyası açılmaz; `doctor` yalnız
-`mutation_queue: {"enabled": false}` gösterir.
+`mutation_queue: {"enabled": false}` gösterir. Kuyrukta bekleyen, çakışan ya da başarısız kayıt
+varsa `doctor --human` bunu özet satırında bir madde sayar ve sıradaki komutu yazar: bekleyen
+kayıt için `--replay`, çakışan ya da başarısız kayıt için `--list`, inceledikten sonra
+`--retry <id>` ya da `--dismiss <id>`.
 
 Komutlar:
 

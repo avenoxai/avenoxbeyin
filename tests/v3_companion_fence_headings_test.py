@@ -57,6 +57,18 @@ class FenceHeadingsTest(unittest.TestCase):
         self.assertIn('### Example', cards[0][0])  # The full card keeps its source example.
         self.assertEqual(companion.thread_view(text, len(text)), text)
 
+    def test_threads_excerpt_ignores_section_headings_in_examples(self):
+        # An example of the file's own layout neither starts nor ends the open topics (#1001).
+        live = ('## Active Threads\n### Current\nNext: review.\n'
+                '```markdown\n## Closed Threads\n```\n### Later\nNext: follow up.\n\n')
+        text = ('# Threads\n```markdown\n## Active Threads\nExample.\n```\n\n' + live +
+                '## Closed Threads\nOLD_THREAD_CANARY\n')
+        self.assertEqual(companion.excerpt('Threads.md', text), live)
+        self.assertEqual(companion.thread_section(text),
+                         (text.index(live), text.index('## Closed Threads\nOLD_THREAD_CANARY')))
+        archive_first = '# Threads\n## Closed Threads\nOLD_THREAD_CANARY\n## Active Threads\nCurrent.\n'
+        self.assertEqual(companion.excerpt('Threads.md', archive_first), '## Active Threads\nCurrent.\n')
+
 
 if __name__ == '__main__':
     unittest.main()

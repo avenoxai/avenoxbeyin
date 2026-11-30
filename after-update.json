@@ -5,6 +5,11 @@
       "condition": "yakala_installed",
       "text": "Yakala dinleyicisini ve skill kopyasını yenile. Kısayol kurmadan kullanıyorsan önceki --kisayol-yok seçimini koru.",
       "command": "beyin.py yakala kur"
+    },
+    {
+      "id": "local-skill-additions",
+      "condition": "always",
+      "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur."
     }
   ]
 }
