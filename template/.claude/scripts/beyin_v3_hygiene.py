@@ -807,7 +807,7 @@ def _capture_time(path):
         return modified
 
 
-def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None):
+def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None, *, include_note=None):
     """How much capture is waiting in top-level inbox folders - a report, not a processing run.
 
     `folders` (the user's list, compared NFC and Turkish-case folded) names the inbox folders;
@@ -852,6 +852,8 @@ def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=
                     partial = True
                     break
                 try:
+                    if include_note is not None and not include_note(path):
+                        continue
                     modified = _capture_time(path)
                 except OSError as exc:
                     unreadable(exc)

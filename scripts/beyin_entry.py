@@ -982,6 +982,9 @@ def human_result(result, command, installed_version=None):
         lines.append('Yerel kontroller model cagirmaz. Zamanlayici kurulmaz.')
         return '\n'.join(lines)
     if command == 'recap':
+        if isinstance(result.get('daily_summary'), dict):
+            from beyin_v3_recap import format_human
+            return format_human(result)
         # --since/--until select local calendar days (as daily/v3 is named); the --days window stays UTC.
         local = result.get('timezone') == 'local'
         lines = ['Kaynakli etkinlik: ' + (result['from'] or 'baslangic siniri yok') + ' - ' + result['through'] +
@@ -1842,6 +1845,8 @@ def main(argv=None):
         cli = cli or load_cli(directory)
         cli_args = (['--vault', str(vault), '--state', str(state)] +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
+        if command == 'recap' and human:
+            cli_args.append('--human')
         if not human:
             return cli.main(cli_args)
         if hasattr(cli, 'main') and 'return_result' in getattr(getattr(cli, 'main'), '__code__', {}).co_varnames:

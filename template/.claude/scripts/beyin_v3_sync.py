@@ -1195,11 +1195,14 @@ class SyncEngine:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         return warnings, conflicts
 
-    def sync(self, full=False, recover_views=False):
-        """Index the vault. `full` reads every source: no stored stat signature is taken on trust."""
+    def sync(self, full=False, recover_views=False, *, index_only=False):
+        """Refresh the state index. Full scans ignore cached signatures.
+
+        An index-only scan leaves journal replay and vault writes to an explicit sync.
+        """
         with ExitStack() as note_locks:
-            result = self._sync(full, recover_views, note_locks)
-        if not getattr(self, '_homepage_busy', False):
+            result = self._sync(full, recover_views, note_locks, index_only)
+        if not index_only and not getattr(self, '_homepage_busy', False):
             self._refresh_homepages(result)
         return result
 
@@ -1224,7 +1227,7 @@ class SyncEngine:
         finally:
             self._homepage_busy = False
 
-    def _sync(self, full, recover_views, note_locks):
+    def _sync(self, full, recover_views, note_locks, index_only=False):
         # Serialize recovery, source scan and projection across local processes.
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -1243,7 +1246,9 @@ class SyncEngine:
                 except (ValueError, TypeError):
                     pass
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('last_sync_time', ?)", (str(now_sec),))
-            completed, recovery_conflicts = self._recover(db, note_locks)
+            if index_only and any(self.journal.glob('*.json')):
+                raise ValueError('pending source operation; run sync first')
+            completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks)
             receipt_warnings, receipt_conflicts = self._scan_receipts(db)
             # The layout file is shared through git and can arrive malformed (for
             # example with merge markers). Indexing, receipts and hooks keep working;
@@ -1370,7 +1375,7 @@ class SyncEngine:
                     continue
             # Include the deletion event just written, and already-deleted snapshots
             # at these proven paths. Audit payloads remain immutable.
-            provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings)
+            provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings, persist=not index_only)
             if layout_issue:
                 warnings.append(layout_issue)
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
@@ -1380,14 +1385,14 @@ class SyncEngine:
             # exclusion/unreadable evidence before rendering from the new index.
             _record_excluded_dirs(self, db)
             _record_unreadable_sources(self, db)
-            if not layout_issue:
+            if not index_only and not layout_issue:
                 # Render again from the records this scan indexed, for the same paths: whether a
                 # summary refers to a private source is decided by this sync, not the previous one.
                 rendered = _receipt_view_contents(self, db)
                 desired_views = {path: rendered.get(path, content) for path, content in desired_views.items()}
             view_issues = project_receipts(self, db, warnings, recover_views=recover_views,
                                           recovered=recovered_views, desired=desired_views,
-                                          allow_view_writes=provenance_durable and not layout_issue)
+                                          allow_view_writes=not index_only and provenance_durable and not layout_issue)
             for issue in view_issues:
                 if is_receipt_view_conflict(issue):
                     warnings.append(dict(issue, kind='receipt_view'))
