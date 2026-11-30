@@ -466,6 +466,23 @@ class SessionWritesTest(unittest.TestCase):
                 self.assertEqual((result['log'], result['writes']), ('unavailable', []))
         self.assertEqual(before, self.manifest())
 
+    def test_a_row_with_an_unreadable_time_is_left_out_alone(self):
+        for name in ('bad', 'good'):
+            self.run_cli('note-create', {'source': f'notes/{name}.md', 'text': name}, session='reader-s')
+        with self.log() as db, db:
+            db.execute('UPDATE write_log SET at=1e99 WHERE rowid=(SELECT min(rowid) FROM write_log)')
+        self.assertEqual([row['source'] for row in self.read('--session', 'reader-s')['writes']], ['notes/good.md'])
+
+    def test_an_empty_session_and_a_second_client_are_refused_alike_with_or_without_state(self):
+        for state in (self.state, self.state / 'absent'):
+            for command in ('session-writes', 'session-undo'):
+                done = self.reader('--session', '', state=state, command=command)
+                self.assertEqual(done.returncode, 1, (state, command, done.stdout + done.stderr))
+                self.assertIn('--session cannot be empty', done.stderr)
+        done = self.reader('--harness', 'claude', '--client', 'pi', extra_env={'CLAUDE_CODE_SESSION_ID': 'reader-s'})
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('--client needs --session or --session-key', done.stderr)
+
     def test_a_session_and_a_source_read_back_with_their_current_state(self):
         self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'one'}, session='reader-s')
         self.edit_as('notes/a.md', 'one', 'two', 'reader-s')
@@ -539,7 +556,8 @@ class SessionWritesTest(unittest.TestCase):
     def test_a_source_must_be_spelled_as_stored(self):
         for spelling in ('./notes/a.md', 'notes//a.md', '../a.md', 'C:/notes/a.md', 'notes\\a.md'):
             done = self.reader('--source', spelling, state=self.state / 'none')
-            self.assertNotEqual(done.returncode, 0, spelling)
+            self.assertEqual(done.returncode, 1, spelling)
+            self.assertIn('source must be a vault-relative path', done.stderr)
 
 
 class SessionUndoPlanTest(unittest.TestCase):

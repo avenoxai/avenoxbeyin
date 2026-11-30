@@ -59,6 +59,13 @@ def _has_log(log):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone() is not None
 
 
+def _recorded_at(at):
+    try:
+        return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds')
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None  # a damaged time; Windows also refuses years past 3000
+
+
 def source_key(source):
     return hashlib.sha256(source.encode('utf-8')).hexdigest()[:24]
 
@@ -164,8 +171,11 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
         if hashed not in allowed or after not in allowed[hashed][3]:
             continue  # not authorized, or not a revision of this note: left out whole
         path, _, current, revisions = allowed[hashed]
+        recorded_at = _recorded_at(at)
+        if recorded_at is None:
+            continue
         result['writes'].append({'source': path, 'session': session, 'harness': harness, 'kind': kind,
-                                 'recorded_at': datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds'),
+                                 'recorded_at': recorded_at,
                                  'before_sha256': before if before in revisions else None, 'after_sha256': after,
                                  'current': 'same' if current == after else 'changed'})
     if source is not None and result['writes']:

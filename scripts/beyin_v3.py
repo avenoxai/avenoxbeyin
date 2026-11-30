@@ -2294,7 +2294,9 @@ def main(argv=None, return_result=False):
         elif args.command == "session-undo":
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log
-            key = write_log.session_key(args.session, vault) if args.session else args.session_key
+            if args.session == "":
+                raise ValueError("--session cannot be empty")
+            key = write_log.session_key(args.session, vault) if args.session is not None else args.session_key
             if not re.fullmatch(r"[0-9a-f]{24}", key):
                 raise ValueError("session key must be 24 lowercase hex characters")
             if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
@@ -2309,9 +2311,13 @@ def main(argv=None, return_result=False):
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log
             key, client = args.session_key, args.client
-            if args.session:
+            if args.session == "":
+                raise ValueError("--session cannot be empty")
+            if args.session is not None:
                 key = write_log.session_key(args.session, vault)
             elif args.harness:
+                if client is not None:
+                    raise ValueError("--harness already names the client; --client needs --session or --session-key")
                 raw = os.environ.get("CLAUDE_CODE_SESSION_ID" if args.harness == "claude" else "PI_SESSION_ID")
                 if not raw:
                     raise ValueError("no " + args.harness + " session ID in this environment")
