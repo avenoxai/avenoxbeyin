@@ -51,9 +51,11 @@ Kurulu `beyin.py` girişinin `--human` çıktısı pipe veya dosyaya yönlendiri
 **Temel V3 kontrolleri** (repo kökünde):
 
 ```bash
-python -m unittest discover -s tests -p "v3_*test.py"
+python scripts/run_v3_tests.py
 python scripts/evaluate_v3.py
 ```
+
+Test komutu işlemci sayısına göre en çok sekiz modülü aynı anda çalıştırır. CI her ortamda en çok dört modül çalıştırır. Eşzamanlılığı sınırlamak için örneğin `--jobs 2` kullanın. Aynı testleri tek süreçte çalıştırmak için `python -m unittest discover -s tests -p "v3_*test.py"` komutu da kullanılabilir.
 
 Windows'ta gerekirse `python` yerine `py -3` kullanın. V3 test keşfi `tests/v3_*test.py` desenini kullanır. Subprocess açan testlerde `tests/v3_package_helpers.inherited_env()` kullanın; aksi halde ajan ortamından gelen `BEYIN_V3_SKIP` testleri yanıltıcı biçimde başarılı gösterebilir.
 

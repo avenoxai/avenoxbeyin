@@ -5,7 +5,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 
@@ -28,7 +27,6 @@ class LineEndingGateTest(unittest.TestCase):
         self.vault = self.base / 'Örnek Beyin'
         self.vault.mkdir()
         self.state = self.base / 'state'
-        self.snapshot = self.base / 'snapshot'
         self.installer = module(ROOT / 'scripts/install_v3.py', 'beyin_line_ending_installer')
         self.updater = module(ROOT / 'template/.claude/scripts/beyin_v3_update.py', 'beyin_line_ending_updater')
         self.installer.install(self.vault, self.state)
@@ -36,38 +34,37 @@ class LineEndingGateTest(unittest.TestCase):
         # so deleting a managed file is a rollback conflict rather than the intended end state.
         self.installer.install(self.vault, self.state)
         self.managed = list(json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files'])
-        self.save()
-
-    def save(self):
-        shutil.rmtree(self.snapshot, ignore_errors=True)
-        self.snapshot.mkdir()
-        shutil.copytree(self.vault, self.snapshot / 'vault')
-        shutil.copytree(self.state, self.snapshot / 'state')
         self.saved = self.fingerprint()
+        # Immutable bytes also cover journals removed by successful uninstall or rollback.
+        self.stock = {path: path.read_bytes() for path in self.saved}
 
-    def restore(self):
-        # Rewrites only what a gate changed: on Windows every fresh copy is rescanned on first
-        # open, so recopying the whole tree per subtest made these tests dominate the suite.
-        live = self.fingerprint()
+    def restore(self, live=None):
+        if live is None:
+            live = self.fingerprint()
         for path in live.keys() - self.saved.keys():
             path.unlink()
         for path, stamp in self.saved.items():
             if live.get(path) != stamp:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                source = self.snapshot / ('vault' if self.vault in path.parents else 'state') / path.relative_to(
-                    self.vault if self.vault in path.parents else self.state)
-                path.write_bytes(source.read_bytes())
-                self.saved[path] = self.stamp(path)
+                path.write_bytes(self.stock[path])
+                self.saved[path] = self.stamp(path.stat())
 
     @staticmethod
-    def stamp(path):
-        stat = path.stat()
+    def stamp(stat):
         return stat.st_size, stat.st_mtime_ns
 
     def fingerprint(self):
-        # stat only: checking what a gate wrote must not reopen every file.
-        return {path: self.stamp(path) for root in (self.vault, self.state)
-                for path in root.rglob('*') if path.is_file()}
+        # DirEntry reuses enumeration metadata, especially on Windows.
+        stamps = {}
+        directories = [root for root in (self.vault, self.state) if root.is_dir()]
+        while directories:
+            with os.scandir(directories.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        directories.append(entry.path)
+                    elif entry.is_file():
+                        stamps[Path(entry.path)] = self.stamp(entry.stat())
+        return stamps
 
     def crlf(self, name):
         path = self.vault / name
@@ -116,14 +113,22 @@ class LineEndingGateTest(unittest.TestCase):
                 for gate, run in (('install', self.reinstall), ('uninstall', self.uninstall), ('rollback', self.rollback)):
                     with self.subTest(file=name, case=case, gate=gate):
                         self.mutate(name, case)
-                        before = self.fingerprint()
+                        # Every previous gate was restored. Only mutate()'s target differs.
+                        path = self.vault / name
+                        before = self.saved.copy()
+                        if case == 'deleted':
+                            del before[path]
+                        else:
+                            before[path] = self.stamp(path.stat())
+                        live = None
                         try:
                             with self.assertRaises(ValueError):
                                 run()
                             # A conflict must stop the gate before it writes anything.
-                            self.assertEqual(self.fingerprint(), before)
+                            live = self.fingerprint()
+                            self.assertEqual(live, before)
                         finally:
-                            self.restore()
+                            self.restore(live)
 
     def test_conflict_message_names_the_case(self):
         target = '.claude/scripts/beyin_v3_hook.py'

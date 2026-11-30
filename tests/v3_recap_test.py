@@ -9,8 +9,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 sys.path.insert(0, str(ROOT / 'scripts'))
+# Projections import the runtime beyin_v3, which shares its name with the CLI.
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
 from beyin_v3_projections import WITHHELD_SUMMARY, recent_receipts
 from beyin_entry import human_result

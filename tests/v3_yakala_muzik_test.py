@@ -560,14 +560,17 @@ class MusicMediaBoundaryTest(MusicFiles):
         job = self.new_job()
         source = Path(self.tmp.name) / 'sine.wav'
         source.write_bytes(fixture_wav(13))
+        ordinary = source.with_name('ordinary.mp4')
+        faststart = source.with_name('fast.mp4')
+        ffmpeg = [shutil.which('ffmpeg'), '-v', 'error', '-nostdin']
+        # Encode the fixture once, then move the same AAC stream into a fast-start container.
+        # Fixture preparation is separate from the five-second sample extraction deadline.
+        for args in (['-i', source, '-c:a', 'aac', '-threads', '1', ordinary],
+                     ['-i', ordinary, '-c:a', 'copy', '-movflags', '+faststart', faststart]):
+            subprocess.run([*ffmpeg, *args], check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                           env=inherited_env(), timeout=30)
         samples = []
-        for fast in (False, True):
-            target = Path(self.tmp.name) / ('fast.mp4' if fast else 'ordinary.mp4')
-            argv = [shutil.which('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-c:a', 'aac']
-            if fast:
-                argv += ['-movflags', '+faststart']
-            subprocess.run([*argv, str(target)], check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
-                           env=inherited_env())
+        for target, fast in ((ordinary, False), (faststart, True)):
             media = target.read_bytes()
             self.assertEqual(media.index(b'moov') < media.index(b'mdat'), fast)
             samples.append(yakala._agent_music_sample(self.vault, self.state, job, media, time.monotonic() + 5))

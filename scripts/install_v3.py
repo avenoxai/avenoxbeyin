@@ -1477,18 +1477,20 @@ def main():
         parser.error("--rebind-state applies to an install only")
     if args.rebind_state and args.state is None:
         parser.error("--rebind-state requires --state: the state folder named in the vault's .beyin-runtime.json")
-    spec = importlib.util.spec_from_file_location("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")
-    defaults = importlib.util.module_from_spec(spec); spec.loader.exec_module(defaults)
-    default_state = defaults.default_state
     os.umask(0o077)
     try:
+        # An explicit state path needs no CLI defaults during a regular install.
+        if args.state is None or args.reconcile_hooks:
+            spec = importlib.util.spec_from_file_location("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")
+            defaults = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(defaults)
         if args.reconcile_hooks:
             selected_state = args.state
             if selected_state is None:
                 pin_path = args.vault / '.beyin-runtime.json'
                 pin_data = json.loads(pin_path.read_text(encoding='utf-8')) if pin_path.is_file() else {}
                 pinned = pin_data.get('state') if isinstance(pin_data, dict) else None
-                selected_state = Path(pinned).expanduser() if isinstance(pinned, str) and Path(pinned).expanduser().is_absolute() else default_state(args.vault.resolve())
+                selected_state = Path(pinned).expanduser() if isinstance(pinned, str) and Path(pinned).expanduser().is_absolute() else defaults.default_state(args.vault.resolve())
             result = defaults.hook_reconcile(args.vault, selected_state)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
@@ -1496,7 +1498,7 @@ def main():
         kept = tuple(name.replace("\\", "/") for name in args.keep_customized_legacy)
         excluded = tuple(name.replace("\\", "/") for name in args.exclude_component)
         included = tuple(name.replace("\\", "/") for name in args.include_component)
-        result = install(args.vault, args.state or default_state(args.vault.resolve()), args.uninstall,
+        result = install(args.vault, args.state or defaults.default_state(args.vault.resolve()), args.uninstall,
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
                          exclude_components=excluded,

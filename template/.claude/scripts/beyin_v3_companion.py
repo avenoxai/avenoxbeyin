@@ -120,9 +120,10 @@ def _initialize(vault, state):
             created.append(name)
         except FileExistsError:
             pass
-    from beyin_v3_sync import atomic
+    from beyin_v3_update import atomic
     state.mkdir(parents=True, exist_ok=True)
-    atomic(marker, json.dumps({'schema': 1, 'directory': target.relative_to(Path(vault).resolve()).as_posix()}))
+    receipt = {'schema': 1, 'directory': target.relative_to(Path(vault).resolve()).as_posix()}
+    atomic(marker, json.dumps(receipt).encode('utf-8'))
     return {'status': 'initialized', 'created': created}
 
 
