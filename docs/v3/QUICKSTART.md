@@ -137,6 +137,36 @@ conflict requires reading current state and reconciling the intended change.
 snapshots, including the original source synchronization, subsequent updates and a
 final `delete` event for removed sources, so changes can be reviewed from local state.
 
+**Preview the local scope of one receipt.** Use the 64-digit filename stem from
+`receipts/` when the event ID itself is sensitive. The shell may retain arguments
+in its history.
+
+```sh
+python3 beyin.py receipt-forget-preview --hash HASH
+python3 beyin.py receipt-forget-preview --event-id EVENT_ID
+```
+
+The JSON reports the canonical receipt path, whether a regular file exists there,
+whether it has additional hard links, and the matching row count in this vault's
+local `memory.sqlite3`. An uninitialized index gives `indexed_rows: null`.
+A zero means the inspected index had no matching row. File and row counts are
+independent. Event IDs use exact case and Unicode spelling. Hash lookup also
+works on older indexes by hashing their stored IDs locally.
+
+For a dated row, `candidate_views_from_index` names the daily file in both supported
+layouts (using this machine's local day) and the outcomes index. It describes
+possible projection destinations. A flat daily can be handwritten, historical
+receipts can be excluded, and the outcomes index has a size limit. An undated
+legacy row yields an empty candidate list. Stale views can survive loss of the row.
+
+The preview reads file metadata and the bound index. It does not open Markdown
+files, resolve note aliases, scan past note versions, archives, backups or Git,
+or inspect other devices. It performs no sync, repair or deletion. Redirected
+receipt paths, unsupported index formats and SQLite journal sidecars produce
+an error. With sidecars present, retry when the index is idle. Counts describe
+the inspected locations only. The original report and preview proposal came
+from EmreTekir in [#948](https://github.com/avenoxai/avenoxbeyin/issues/948).
+
 `recap` is an on-demand activity view over dated receipts. It infers nothing: the
 result lists the most recent agent-authored outcome claims, their receipt source
 paths, and the references submitted with each receipt. The default covers today

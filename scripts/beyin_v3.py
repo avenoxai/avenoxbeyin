@@ -1413,6 +1413,9 @@ def parser(note_namespace=None, is_json=False):
         def error(self, message):
             # argparse assigns the root command before parsing the subparser.
             # The shared namespace also covers unknown options reported by root.
+            if (self.prog.endswith(" receipt-forget-preview") or
+                    getattr(note_namespace, "command", None) == "receipt-forget-preview"):
+                raise ArgumentParsingError("receipt-forget-preview requires exactly one event ID or receipt hash")
             if getattr(note_namespace, 'command', None) in NOTE_JSON_COMMANDS:
                 raise NoteUsageError(message)
             if is_json:
@@ -1631,6 +1634,10 @@ def parser(note_namespace=None, is_json=False):
     answer = sub.add_parser("jev-answer", help="Advisory answer claim verification against exact source quotes")
     answer.add_argument("--file", required=True, help="JSON list of claims (maximum 32,000 characters)")
     answer.add_argument("--project", required=True)
+    preview = sub.add_parser("receipt-forget-preview", help="Inspect one receipt's local footprint (read-only)")
+    selector = preview.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--event-id", help="Exact receipt event identifier")
+    selector.add_argument("--hash", help="64-digit SHA-256 receipt filename stem")
     receipt = sub.add_parser("receipt", help="Submit an idempotent source-linked receipt")
     receipt.add_argument("--file", help="JSON input path, or - for stdin (default without receipt flags)")
     receipt.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh"), default="codex")
@@ -1824,7 +1831,7 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes", "session-undo") or dry_checkpoint:
+        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -1853,7 +1860,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo") else None
+            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -3004,6 +3011,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 from beyin_v3_memory_assessment import assess_memory
                 handler = assess_memory
             result = handler(sync.store, json.loads(raw), project=args.project)
+        elif args.command == "receipt-forget-preview":
+            _ensure_scripts_path()
+            from beyin_v3_receipt_preview import preview
+            result = preview(vault, state, args.event_id, args.hash)
         elif args.command == "receipt":
             if receipt_flags:
                 summary = args.summary
@@ -3126,6 +3137,9 @@ def main(argv=None, return_result=False, outside_check=True):
     except Exception as exc:
         # No traceback or raw input dump: callers retain their local source files.
         error = {"error": type(exc).__name__, "message": str(exc)}
+        if args.command == "receipt-forget-preview":
+            if type(exc).__name__ != "PreviewError":
+                error = {"error": "PreviewError", "message": "Local receipt scope could not be verified"}
         # A record that raised after validating a batch still reports which index failed and
         # what was already written; the error name and message keep their existing shape.
         batch = getattr(exc, "batch_ingest", None)
