@@ -35,16 +35,21 @@ Hepsi kasada, `📥 000-Inbox/Ruya/` altında:
 ## Haftalık akış (ana oturum)
 
 1. **Kapsam:** `Durum.md` içindeki son koşu zamanını oku. Yoksa 7 gün öncesi.
-2. **Özet:** `python3 -I <paket>/ozet.py --since <son koşu> --out <geçici klasör>/ruya-ozet.md`.
-   Kasa dışında başka projelerde de çalışılıyorsa `--proje-filtre` ile daraltmayı kullanıcıya sor.
-   Oturum ve karakter sayısını kullanıcıya söyle. 300 bin karakteri aşarsa devam etmeden önce sor;
-   ajan bu boyutta kabaca aynı sayıda token harcar.
+2. **Proje seçimi ve özet:** Önce `python3 -I <paket>/ozet.py --listele` çıktısını kullanıcıya göster
+   ve hangi tek projenin okunacağını sor. Seçmeden devam etme; varsayılan proje yoktur. Sonra
+   `python3 -I <paket>/ozet.py --proje=<seçilen ad> --since <son koşu>`. Komut özeti yeni bir geçici
+   klasöre yazar ve tam yolunu yazdırır. Kullanıcıya şunları söyle: proje, oturum ve karakter sayısı,
+   özetin tam yolu ve 8. adımda silineceği. 300 bin karakteri aşarsa devam etmeden önce sor; ajan bu
+   boyutta kabaca aynı sayıda token harcar.
 3. **Ajan:** İstemci alt ajan destekliyorsa arka planda tek bir alt ajan başlat ve ona şu görevi ver:
    "`<paket>/SKILL.md` dosyasındaki 'Ajan görevi' bölümünü oku ve uygula. Özet: <özet yolu>. Tarih: <bugün>."
    Desteklemiyorsa aynı görevi ana oturumda yap. Beklerken kullanıcının işine devam et.
-4. **İsteğe bağlı Jev ön elemesi:** Yalnız kullanıcı açtıysa ve `TYPESAFE_API_KEY` tanımlıysa, ajanla
-   aynı anda: `python3 -I <paket>/jev_onele.py --since <son koşu> --out <geçici klasör>/jev-onele.jsonl`.
-   Rüyayı değiştirmez, yalnız ölçer. Kapalıysa bu adımı atla.
+4. **İsteğe bağlı Jev ön elemesi:** Yalnız kullanıcı açtıysa ve `TYPESAFE_API_KEY` tanımlıysa. Kapalıysa atla.
+   a. `python3 -I <paket>/jev_onele.py --onizle <özet klasörü>/jev-onizleme.jsonl --proje=<seçilen ad> --since <son koşu>`.
+      Ağa çıkmaz. Kullanıcıya dosya yolunu, istek ve karakter sayısını söyle; dosyayı açıp okumasını iste.
+      İstemediği satırı silebilir.
+   b. Kullanıcı açıkça onaylarsa: `python3 -I <paket>/jev_onele.py --gonder <önizleme> --out <özet klasörü>/jev-onele.jsonl`.
+      Yalnız önizlemedeki satırlar gider. Onay yoksa gönderme. Rüyayı değiştirmez, yalnız ölçer.
 5. **Sunuş:** Ajan bitince inceleme notunun yolunu ve öneri sayısını türlere göre söyle; ilk birkaç
    öneriyi kısa göster. Kullanıcı her öneri için kabul, ret ya da düzeltme der; toplu da olabilir
    ("1-5 kabul, 6 ret").
@@ -53,8 +58,10 @@ Hepsi kasada, `📥 000-Inbox/Ruya/` altında:
 7. **Jev ölçümü (adım 4 koştuysa):** `python3 -I <paket>/jev_onele.py --olc <jsonl> --rapor <inceleme notu>`.
    Yakalama oranını ve işaretli oranı kullanıcıya söyle. Öneri: yakalama en az %90 ve işaretli oran
    en çok %50 ise sonraki koşuda ajana yalnız işaretli mesajlar verilebilir; değilse bir koşu daha ölç.
-8. **Kapat:** `Durum.md` içine bu koşunun başlangıç zamanını ve sayıları yaz. Kullanıcıya bir sonraki
-   koşu için hatırlatma kurmayı öner (kasanın kendi hatırlatma düzeni neyse).
+8. **Kapat:** `Durum.md` içine bu koşunun başlangıç zamanını ve sayıları yaz. Sonra geçici klasörü sil:
+   `python3 -I <paket>/ozet.py --temizle <özet yolu>`. Bu komut Jev önizleme ve sonuç dosyalarını da
+   siler, çünkü aynı klasördedir. Silinen yolu kullanıcıya söyle. Kullanıcıya bir sonraki koşu için
+   hatırlatma kurmayı öner (kasanın kendi hatırlatma düzeni neyse).
 
 ## Ajan görevi
 

@@ -25,6 +25,19 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
   araç çıktısı, hook metni ve alt ajan dökümü atlanır, sık görülen anahtar biçimleri maskelenir.
 - `jev_onele.py`: isteğe bağlı Jev ön elemesi. Varsayılan kapalı; yalnız ölçer, rüyayı değiştirmez.
 
+## Ne okunur, nereye yazılır, ne zaman silinir
+
+- **Okunan:** yalnız senin seçtiğin tek proje klasörü (`~/.claude/projects/<ad>/`). Varsayılan tarama
+  yoktur; `ozet.py --listele` adları gösterir, hiçbirini okumaz.
+- **Geçici özet:** sistemin geçici klasöründe yeni bir `ruya-xxxx/ruya-ozet.md`. Klasör ve dosya yalnız
+  sana açıktır (0700 ve 0600). Komut tam yolu yazdırır, skill bu yolu sana söyler.
+- **Silme:** koşunun son adımında `ozet.py --temizle <yol>` klasörü siler. Bu komut yalnız `ruya-`
+  önekli geçici klasördeki `ruya-ozet.md` dosyasını kabul eder; başka bir yolu silmez.
+- **Kasaya yazılan:** yalnız `📥 000-Inbox/Ruya/` altındaki inceleme notu ve durum dosyaları. Kabul
+  ettiğin öneriler ayrıca kendi notlarına işlenir.
+- **Jev'e giden (yalnız açarsan):** önce `--onizle` gidecek metni bir dosyaya yazar ve ağa çıkmaz.
+  Dosyayı okursun, istemediğin satırı silersin. `--gonder` yalnız o dosyadaki satırları yollar.
+
 ## Kurulum
 
 Bu paket çekirdek kurulumun parçası değildir, kurucu onu kendiliğinden getirmez. Vault klasöründe:
@@ -42,8 +55,8 @@ Sonra ajanına **"rüyaya başla"** de. İlk koşu son 7 güne bakar.
   verdi ve ajan yaklaşık 270 bin token harcadı. Özet 300 bin karakteri aşarsa skill önce sorar.
 - `ozet.py` şimdilik yalnız Claude Code dökümlerini okur. Diğer istemciler için girdi olarak
   `chat-trace` kayıtları düşünülebilir; henüz yazılmadı.
-- Jev ön elemesi `TYPESAFE_API_KEY` ister ve kullanıcı mesajlarını Jev'e gönderir (en çok 1500
-  karakter, maskeli). Açmadan önce [JEV.md](../../docs/v3/JEV.md) gizlilik bölümünü oku.
+- Jev ön elemesi `TYPESAFE_API_KEY` ister ve onayladığın önizlemedeki mesajları Jev'e gönderir (en
+  çok 1500 karakter, maskeli). Açmadan önce [JEV.md](../../docs/v3/JEV.md) gizlilik bölümünü oku.
 - Paket içe aktarıldıktan sonra senindir. Güncelleme onu ezmez.
 
 ## Saha ölçümü

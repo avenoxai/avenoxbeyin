@@ -5,12 +5,20 @@ tercih ya da yeni bir olgu mu? Rüya akışını değiştirmez, yalnız sonuç d
 bitince `--olc` ile ajanın önerilerinin dayandığı mesajların kaçını Jev'in işaretlediği ölçülür.
 Yakalama yüksekse ileride ajan yalnız işaretli mesajları okuyabilir ve özet küçülür.
 
+Gönderim iki adımdır ve kullanıcı arada gidecek metni görür:
+
+1. `--onizle`: ağa çıkmaz, anahtar istemez. Gidecek her isteğin metnini (kullanıcı mesajı en çok
+   1500 karakter, ozet.py'nin gizli değer maskesinden geçmiş; önceki asistan cevabının son 300
+   karakteri) bir JSONL dosyasına yazar ve yolunu yazdırır. Kullanıcı bu dosyayı okur, istemediği
+   satırı silebilir.
+2. `--gonder`: yalnız önizleme dosyasındaki satırları, olduğu gibi gönderir. Dökümü yeniden okumaz.
+
 Anahtar: `TYPESAFE_API_KEY` ortam değişkeni (docs/v3/JEV.md ile aynı kural). Adres:
-`TYPESAFE_BASE_URL`, yoksa https://api.typesafe.ai. Giden veri: kullanıcı mesajı (en çok 1500
-karakter, özet.py'nin gizli değer maskesinden geçmiş) ve önceki asistan cevabının son 300 karakteri.
+`TYPESAFE_BASE_URL`, yoksa https://api.typesafe.ai.
 
 Kullanım:
-  python3 -I jev_onele.py --since <iso> --out <sonuc.jsonl> [--projects-dir ...] [--proje-filtre ...]
+  python3 -I jev_onele.py --onizle <onizleme.jsonl> --proje=<klasör adı> --since <iso>
+  python3 -I jev_onele.py --gonder <onizleme.jsonl> --out <sonuc.jsonl>
   python3 -I jev_onele.py --olc <sonuc.jsonl> --rapor <Ruya/tarih.md> [--esik 0.3]
 """
 import argparse
@@ -68,16 +76,33 @@ def sor(key, adres, kayit):
         return {**kayit, "noul": None, "hata": type(e).__name__}
 
 
-def tara(a):
+def onizle(a):
+    """Gidecek istekleri yazar; ağa çıkmaz. Kullanıcı bu dosyayı okuyup onaylar."""
     since = datetime.fromisoformat(a.since).astimezone(timezone.utc)
     kayitlar = []
-    for f, parca in ozet.mesajlar(since, a.projects_dir, a.proje_filtre):
+    for f, parca in ozet.mesajlar(since, a.proje, a.projects_dir):
         onceki = ""
         for ts, rol, t in parca:
             if rol == "ASISTAN":
                 onceki = t[-300:]
                 continue
             kayitlar.append({"oturum": f.stem[:8], "ts": ts[:16], "metin": t[:1500], "onceki": onceki})
+    fd = os.open(a.onizle, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        for k in kayitlar:
+            out.write(json.dumps(k, ensure_ascii=False) + "\n")
+    print(json.dumps({"onizleme": str(Path(a.onizle).resolve()), "istek": len(kayitlar),
+                      "karakter": sum(len(k["metin"]) + len(k["onceki"]) for k in kayitlar),
+                      "gonderilen": 0}, ensure_ascii=False))
+
+
+def gonder(a):
+    """Yalnız önizleme dosyasındaki satırları gönderir; dökümü yeniden okumaz."""
+    with open(a.gonder, encoding="utf-8") as akis:
+        kayitlar = [json.loads(l) for l in akis if l.strip()]
+    for k in kayitlar:
+        if set(k) != {"oturum", "ts", "metin", "onceki"}:
+            sys.exit("Önizleme satırı beklenen biçimde değil; gönderim yapılmadı.")
     key, adres = ayarlar()
     with ThreadPoolExecutor(max_workers=6) as ex:
         sonuc = list(ex.map(lambda k: sor(key, adres, k), kayitlar))
@@ -120,17 +145,21 @@ def olc(a):
 
 def main():
     ap = argparse.ArgumentParser(description="Rüya için isteğe bağlı Jev ön elemesi")
-    ap.add_argument("--since"); ap.add_argument("--out")
-    ap.add_argument("--projects-dir"); ap.add_argument("--proje-filtre")
+    ap.add_argument("--onizle", metavar="JSONL", help="Gidecek metni bu dosyaya yaz, gönderme")
+    ap.add_argument("--proje"); ap.add_argument("--since"); ap.add_argument("--projects-dir")
+    ap.add_argument("--gonder", metavar="JSONL", help="Yalnız bu önizleme dosyasındaki satırları gönder")
+    ap.add_argument("--out")
     ap.add_argument("--olc"); ap.add_argument("--rapor")
     ap.add_argument("--esik", type=float, default=0.3)
     a = ap.parse_args()
-    if a.olc and a.rapor:
+    if a.onizle and a.proje and a.since:
+        onizle(a)
+    elif a.gonder and a.out:
+        gonder(a)
+    elif a.olc and a.rapor:
         olc(a)
-    elif a.since and a.out:
-        tara(a)
     else:
-        ap.error("--since ve --out ya da --olc ve --rapor gerekli")
+        ap.error("--onizle, --proje ve --since; ya da --gonder ve --out; ya da --olc ve --rapor gerekli")
 
 
 if __name__ == "__main__":
