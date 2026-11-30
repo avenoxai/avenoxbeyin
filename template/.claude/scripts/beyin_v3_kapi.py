@@ -184,10 +184,13 @@ def read_links(state):
 
 
 def _atomic_write(path, value):
+    _write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+
+
+def _write_bytes(path, data):
     path = os.fspath(path)
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
-    data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     fd, temporary = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', dir=directory)
     try:
         with os.fdopen(fd, 'wb') as handle:
@@ -761,24 +764,10 @@ def install(vault, state, harnesses=None):
                 continue
             record['skills'][key] = _sha(text)
             _write_record(state, record)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write_bytes(path, text)
+            _write_bytes(path, text)
             row['skill'] = 'written'
         _write_record(state, record)
     return {'status': 'installed', 'clients': results}
-
-
-def _atomic_write_bytes(path, data):
-    fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def uninstall(state):
