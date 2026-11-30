@@ -15,6 +15,122 @@ from beyin_v3_secrets import redact
 from beyin_v3_sync import SyncEngine
 
 
+# Intent tables. The same status sentence can also be a synthetic password fixture.
+MUST_MASK = (
+    'apiKey: abc',
+    'API_KEY=abc',
+    'clientSecret = "abc"',
+    'accessToken: abc',
+    'parola: abc',
+    'Parola: abc',
+    'PAROLA=abc',
+    'şifre: abc',
+    'Şifre: abc',
+    'ŞİFRE: abc',
+    'sifre: abc',
+    'SIFRE=abc',
+    'şifrem: abc',
+    'parolası: abc',
+    'apiKey: `Synth3ticValue99`',
+    'parola: "synthetic pass phrase 98"',
+    'setx API_KEY Synth3ticValue99',
+    '"privateKey": "abc"',
+    'apiKey: Synth3ticValue99',
+    'API_KEY=Synth3ticValue99',
+    'clientSecret = "Synth3ticValue99"',
+    'accessToken: Synth3ticValue99',
+    'parola: Synth3ticValue99',
+    'Parola: Synth3ticValue99',
+    'PAROLA=Synth3ticValue99',
+    'şifre: Synth3ticValue99',
+    'Şifre: Synth3ticValue99',
+    'ŞİFRE: Synth3ticValue99',
+    'sifre: Synth3ticValue99',
+    'SIFRE=Synth3ticValue99',
+    'şifrem: Synth3ticValue99',
+    'parolası: Synth3ticValue99',
+    '"privateKey": "Synth3ticValue99"',
+    'ENCRYPTION_KEY=Synth3ticValue99',
+    'APP_SIGNING_KEY="Synth3ticValue99"',
+    'masterKey = Synth3ticValue99',
+    'DB_SIFRE=Synth3ticValue99',
+    'Authorization: apikey Synth3ticValue99',
+    'Authorization: Api-Key Synth3ticValue99',
+    'setx CLIENT_SECRET "Synth3ticValue99"',
+    'setx API_KEY abc',
+    'appClientSecret: Synth3ticValue99',
+    'Şifre: değiştirilmedi.',
+    'Parola: yenilenecek.',
+    'Şifre: sentetikdeneme.',
+    'Şifre=değiştirilmedi.',
+    'Şifre: "değiştirilmedi."',
+    'Parola: `yenilenecek.`',
+    '"Şifre": "değiştirilmedi."',
+    'DB_SIFRE: yenilenecek.',
+    'SIFRE:yenilenecek.',
+    'Şifre: Yenilenecek.',
+    'Şifre: yenilenecek9.',
+    'Şifre: yenilenecek!',
+    'password: yenilenecek.',
+    'Şifre: yenilenecek',
+    'Şifre: sen\u200btetikdeneme.',
+    'Şi\u200bfre: yenilenecek.',
+    'Şifre: değiştirilmedi.9',
+    'Şifre: yenilenecek.123',
+)
+
+MUST_KEEP = (
+    'Şifre değiştirme ekranı yenilendi.',
+    'parola politikası toplantısı yarın',
+    'token sayısı 4000 oldu',
+    'keyboard: türkçe q',
+    'monkey: 3',
+    'passwordless giriş açıldı',
+    'anahtar teslim proje',
+    'Şifre sıfırlama bağlantısı e-postayla gönderildi.',
+    'Sifre belirleme adımını kullanıcı tamamladı.',
+    'Parola ekranında iki yeni seçenek var.',
+    'Yeni API anahtarı yalnızca test ortamında kullanılacak.',
+    'Yerel ayarları açmak için kısayolu kullan.',
+    'Giriş yöntemi: parola veya güvenlik anahtarı.',
+    'şifre: "her ay değiştirilmeli"',
+    'ENCRYPTION_KEY_PATH=/etc/keys/app.pem',
+    'clientKeyword: description',
+    'The keyboard layout is Turkish Q.',
+    'Rotate the password every month.',
+    'The token count reached 4000.',
+    'Set up passwordless sign-in for the demo.',
+    'The client key is stored in the keychain.',
+    'The master key can be rotated in settings.',
+    'API key: `OPENAI_API_KEY` kullanılır.',
+    'setx API_KEY komutunu kullan.',
+    'Şifre: değiştirilmedi.',
+    'Parola: yenilenecek.',
+    'Authorization: API-Key credentials are required.',
+    'The configuration field clientSecret must be present.',
+    'ŞİFRE: yenilenecek.',
+    'SIFRE: değiştirilmedi.',
+    'sifre: yenilenecek.',
+    'şifrem: değiştirilmedi.',
+    'parolası: yenilenecek.',
+    'PAROLA: değiştirilmedi.',
+    'Şifre: değiştirilmiştir.',
+    'Şifre: değiştirilmedi',
+    'Parola: yenilenecek mi?',
+    'Password: unchanged.',
+    'The token expires in November.',
+    'The signing key rotates monthly.',
+    'Update the encryption key after the meeting.',
+    'Parola değişikliği ertelendi.',
+    'Şifreyi değiştirmek için ayarları aç.',
+    'Bir sonraki toplantıda parola konuşulacak.',
+    'Şifre: sıfırlanacak.',
+    'Parola: güncellendi.',
+    'sifre: doğrulandı.',
+    'Parola: unchanged.',
+)
+
+
 class SecretFilterTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -220,6 +336,78 @@ class SecretFilterTest(unittest.TestCase):
                 filtered, count = redact(phrase, self.state)
                 self.assertEqual(count, 0)
                 self.assertEqual(filtered, phrase)
+
+    def test_turkish_camel_case_and_key_family_names_are_redacted(self):
+        fixtures = [
+            ('clientSecret: Synth3ticValue99', 'Synth3ticValue99'),
+            ('ENCRYPTION_KEY=Synth3ticValue99', 'Synth3ticValue99'),
+            ('APP_SIGNING_KEY="Synth3ticValue99"', 'Synth3ticValue99'),
+            ('masterKey = Synth3ticValue99', 'Synth3ticValue99'),
+            ('şifre: Synth3ticValue99', 'Synth3ticValue99'),
+            ('Parola=Synth3ticValue99', 'Synth3ticValue99'),
+            ('DB_SIFRE=Synth3ticValue99', 'Synth3ticValue99'),
+            ('Authorization: apikey Synth3ticValue99', 'Synth3ticValue99'),
+            ('Authorization: Api-Key Synth3ticValue99', 'Synth3ticValue99'),
+        ]
+        for text, secret in fixtures:
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(secret, filtered)
+        for text in ('şifre: "her ay değiştirilmeli"', 'ENCRYPTION_KEY_PATH=/etc/keys/app.pem',
+                     'Parola sıfırlama ekranı düzeltildi.', 'clientKeyword: description'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_turkish_password_spellings_and_possessives(self):
+        for name in ('ŞİFRE', 'Şifre', 'şifre', 'SIFRE', 'sifre', 'şifrem', 'parolası'):
+            with self.subTest(name=name):
+                self.assertEqual(redact(f'{name}: Synth3ticValue99', self.state),
+                                 ('[REDACTED]', 1))
+
+    def test_api_key_authorization_preserves_prose(self):
+        prose = 'Authorization: API-Key credentials are required.'
+        self.assertEqual(redact(prose, self.state), (prose, 0))
+        quoted_header = 'curl -H "Authorization: Api-Key Synth3ticValue99"'
+        self.assertEqual(redact(quoted_header, self.state), ('curl -H "[REDACTED]"', 1))
+
+    def test_write_filter_intent_tables(self):
+        save(self.vault, {'secret_filter': True})
+        # Preserve the S3 row numbers so a change in either direction is visible.
+        mask_misses = {*range(1, 15), 16, 18, 41, 42, 43, 44, 45}
+        for row, text in enumerate(MUST_MASK, 1):
+            with self.subTest(table='must mask', row=row, text=text):
+                expected = (text, 0) if row in mask_misses else ('[REDACTED]', 1)
+                self.assertEqual(self.engine._protect(text), expected)
+
+        keep_misses = {36: '[REDACTED]', 37: '[REDACTED] mi?', 38: '[REDACTED]'}
+        for row, text in enumerate(MUST_KEEP, 1):
+            with self.subTest(table='must keep', row=row, text=text):
+                expected = (keep_misses[row], 1) if row in keep_misses else (text, 0)
+                self.assertEqual(self.engine._protect(text), expected)
+
+    def test_status_line_in_note_and_literal_override(self):
+        save(self.vault, {'secret_filter': True})
+        status = 'Şifre: değiştirilmedi.'
+        body = status + '\r\nŞİFRE: Synth3ticValue99\nSon satır.\u200b'
+        result = self.engine.note_create('notes/status.md', body)
+        self.assertEqual(result['secrets_redacted'], 1)
+        content = (self.vault / result['source']).read_text(encoding='utf-8')
+        self.assertIn(status + '\n[REDACTED]\nSon satır.', content)
+        self.assertNotIn('Synth3ticValue99', content)
+        self.assertEqual(redact(status, self.state), ('[REDACTED]', 1))
+        (self.state / 'secret-patterns.txt').write_text('değiştirilmedi.\n', encoding='utf-8')
+        self.assertEqual(self.engine._protect(status), ('Şifre: [REDACTED]', 1))
+
+    def test_status_exception_in_free_text_metadata_only(self):
+        save(self.vault, {'secret_filter': True})
+        result = self.engine.task_create('tasks/status.md', 'Body.', {
+            'id': 'status-example', 'status': 'active', 'owner': 'Synthetic',
+            'title': 'Şifre: değiştirilmedi.', 'facts': {'Şifre': 'değiştirilmedi.'},
+        })
+        self.assertEqual(result['title'], 'Şifre: değiştirilmedi.')
+        self.assertEqual(result['facts'], {'Şifre': '[REDACTED]'})
+        self.assertEqual(result['secrets_redacted'], 1)
 
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
