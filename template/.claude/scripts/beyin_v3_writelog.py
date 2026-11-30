@@ -6,22 +6,56 @@ worker (kind `editor`). A row holds hashes only. This reader names a source only
 visibility, trust, receipt-view quarantine, homepage policy), the source is not sensitive and
 not a rejected inference, and the file is a regular file inside the vault. A row it cannot
 authorize is left out whole, so a hidden source looks like an unknown one. It never writes.
+
+The log is its own database, `writes.sqlite3` in the state directory, apart from the memory
+index: a damaged, locked or missing log can never fail, lock or corrupt the index whose writes it
+observes, and releases that do not know it never open it.
 """
 import base64
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 
 AUDIENCES = ('public', 'internal', 'private')
+LOG_DATABASE = 'writes.sqlite3'
 LIMITS = ('Retained observations only: rows go after about 30 days, a failed or crashed log write leaves no row, '
           'and writes from plain shells, other clients and the human have none. `recorded_at` is when a CLI row was '
           'published after its write, or when the hook queued an editor row; it does not prove order. Editor rows '
           'hash the file after the tool ran and may hold the bytes of another writer. `current` compares bytes only. '
           'A note changed since the last sync, or with a revision the audience may not see, is left out until it qualifies.')
 _SHA256 = re.compile(r'[0-9a-f]{64}')
+
+
+@contextmanager
+def connect_log(state, *, write=False, timeout=10):
+    """A connection to the write log, or None when there is none yet and `write` is False.
+
+    A writer creates the file (0600) on first use. A reader opens it read-only, so it never
+    creates the file, its schema or a journal."""
+    path = Path(state) / LOG_DATABASE
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError('write log must be a regular file')
+    if not path.exists():
+        if not write:
+            yield None
+            return
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+    uri = path.resolve().as_uri() + ('?mode=rw' if write else '?mode=ro')
+    with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as db:
+        if not write:
+            db.execute('PRAGMA query_only=ON')
+        with db:
+            yield db
+
+
+def _has_log(log):
+    return log is not None and log.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone() is not None
 
 
 def source_key(source):
@@ -111,17 +145,18 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
         check_source(source)
     result = {'session': key, 'client': client, 'source': source, 'log': 'absent', 'limits': LIMITS, 'writes': []}
     try:
-        with store._connect() as db:
-            db.execute('BEGIN')  # one snapshot for the table check, the rows and the index
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+        with connect_log(store.state_dir) as log, store._connect() as db:
+            if not _has_log(log):
                 return result
             result['log'] = 'present'
+            log.execute('BEGIN')  # one snapshot of the log
             if key:
-                found = _rows(db, 'session=?' + (' AND harness=?' if client else ''), (key, client) if client else (key,))
+                found = _rows(log, 'session=?' + (' AND harness=?' if client else ''), (key, client) if client else (key,))
             else:
-                found = _rows(db, 'source=?', (source_key(source),))
+                found = _rows(log, 'source=?', (source_key(source),))
+            db.execute('BEGIN')  # one snapshot of the index for the authorization
             allowed = authorized(store, db, vault, {row[4] for row in found}, audience)
-    except sqlite3.DatabaseError:
+    except (sqlite3.DatabaseError, ValueError, OSError):
         return dict(result, log='unavailable')
     for session, harness, at, kind, hashed, before, after in found:
         if hashed not in allowed or after not in allowed[hashed][3]:
@@ -184,12 +219,13 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
     allowed = {'public': {'public'}, 'internal': {'public', 'internal'},
                'private': {'public', 'internal', 'private'}}[audience]
     result = {'session': key, 'client': client, 'applied': False, 'log': 'absent', 'limits': UNDO_LIMITS, 'notes': []}
-    with store._connect() as db:
-        db.execute('BEGIN')  # one snapshot for the selection and every history
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+    with connect_log(store.state_dir) as log, store._connect() as db:
+        if not _has_log(log):
             return result
         result['log'] = 'present'
-        mine = db.execute('SELECT DISTINCT source, harness, after_sha256 FROM write_log WHERE session=?' +
+        log.execute('BEGIN')  # one snapshot of the log for the selection and every history
+        db.execute('BEGIN')  # one snapshot of the index for the authorization
+        mine = log.execute('SELECT DISTINCT source, harness, after_sha256 FROM write_log WHERE session=?' +
                           (' AND harness=?' if client else ''), (key, client) if client else (key,)).fetchall()
         visible = authorized(store, db, vault, {source for source, _, _ in mine}, audience)
         eligible = {(source, harness) for source, harness, after in mine
@@ -199,7 +235,7 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
             raise ValueError('this session key has rows from several clients; give --client')
         client = client or next(iter(clients), None)
         result['client'] = client
-        histories = {source: _rows(db, 'source=?', (source,)) for source in sorted(visible)
+        histories = {source: _rows(log, 'source=?', (source,)) for source in sorted(visible)
                      if (source, client) in eligible}
     for hashed, history in histories.items():
         path, _, current, revisions = visible[hashed]
@@ -267,7 +303,7 @@ def remember_receipt(store, event, session, cutoff):
     if not re.fullmatch(r'[0-9a-f]{24}', session):
         return
     try:
-        with store._connect() as db:
+        with connect_log(store.state_dir, write=True, timeout=store.busy_timeout) as db:
             db.execute('CREATE TABLE IF NOT EXISTS receipt_write_context '
                        '(fingerprint TEXT PRIMARY KEY, session TEXT NOT NULL, cutoff REAL NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS receipt_write_cutoff ON receipt_write_context(cutoff)')
@@ -275,8 +311,8 @@ def remember_receipt(store, event, session, cutoff):
                        '(SELECT rowid FROM receipt_write_context WHERE cutoff < ? LIMIT ?)',
                        (cutoff - EVENT_RETENTION_DAYS * 86400, PRUNE_BATCH))
             db.execute('INSERT OR IGNORE INTO receipt_write_context VALUES (?,?,?)', (fingerprint, session, cutoff))
-    except sqlite3.DatabaseError:
-        pass  # Evidence is optional even when the receipt itself succeeded.
+    except (sqlite3.DatabaseError, ValueError, OSError):
+        pass  # Evidence is optional: the receipt itself already succeeded.
 
 
 def receipt_evidence(store, vault, event, audience='internal'):
@@ -288,10 +324,11 @@ def receipt_evidence(store, vault, event, audience='internal'):
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
     from beyin_v3 import _receipt_same_summary
-    with store._connect() as db:
-        db.execute('BEGIN')  # one snapshot for the receipt, the index, the authorization and the rows
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+    with connect_log(store.state_dir) as log, store._connect() as db:
+        if not _has_log(log):
             return dict(result, reason='no write log')
+        log.execute('BEGIN')  # one snapshot of the log for the context and the rows
+        db.execute('BEGIN')  # one snapshot of the index for the receipt, the sources and the authorization
         stored = db.execute('SELECT payload FROM receipts WHERE id=?', (event.get('event_id'),)).fetchone()
         try:
             accepted = json.loads(stored[0]) if stored else None
@@ -306,10 +343,10 @@ def receipt_evidence(store, vault, event, audience='internal'):
                 or not (_receipt_same_summary(accepted['summary'], event['summary'])
                         or _receipt_same_summary(event['summary'], accepted['summary']))):
             return dict(result, reason='not available')
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
+        if not log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
             return dict(result, reason='not available')
         fingerprint = hashlib.sha256(stored[0].encode('utf-8')).hexdigest()
-        context = db.execute('SELECT session, cutoff FROM receipt_write_context WHERE fingerprint=?',
+        context = log.execute('SELECT session, cutoff FROM receipt_write_context WHERE fingerprint=?',
                              (fingerprint,)).fetchone()
         if context is None:
             return dict(result, reason='not available')
@@ -321,7 +358,7 @@ def receipt_evidence(store, vault, event, audience='internal'):
             return dict(result, reason='not available')
         states = {}
         for ref, key in keys.items():
-            rows = db.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness=? AND source=? '
+            rows = log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness=? AND source=? '
                               'AND at<=?', (session, harness, key, cutoff)).fetchall()
             kinds = {kind for kind, after in rows if after in allowed[key][3]}  # this note's own revisions only
             states[ref] = 'written' if 'cli' in kinds else 'observed' if kinds else 'no_row'
@@ -347,12 +384,12 @@ def touched(store, vault, key, client, audience='internal', limit=20):
     """The visible notes this session's client has rows for, at most `limit` plus a count of the rest (#968 item 4)."""
     if not isinstance(key, str) or not key or client in (None, 'manual'):
         return {'status': 'unknown', 'reason': 'no session or client', 'limits': TOUCHED_LIMITS}
-    with store._connect() as db:
-        db.execute('BEGIN')
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+    with connect_log(store.state_dir) as log, store._connect() as db:
+        if not _has_log(log):
             return {'status': 'unknown', 'reason': 'no write log', 'limits': TOUCHED_LIMITS}
-        rows = db.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness=? '
-                          'ORDER BY at, rowid', (key, client)).fetchall()
+        rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness=? '
+                           'ORDER BY at, rowid', (key, client)).fetchall()
+        db.execute('BEGIN')
         allowed = authorized(store, db, vault, {row[0] for row in rows}, audience)
     kinds = {}
     for source, kind, after in rows:  # first-row order; ties keep the order the rows were written

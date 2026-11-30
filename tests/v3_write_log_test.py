@@ -15,12 +15,31 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
-from beyin_v3_retention import prune_events, prune_write_log
+from beyin_v3_retention import compact, maintain, prune_write_log
 from v3_package_helpers import inherited_env
 
 
 def session_key(session):
     return hashlib.sha256(session.encode('utf-8')).hexdigest()[:24]
+
+
+def source_cli():
+    """scripts/beyin_v3.py in this process, under a name apart from the runtime's beyin_v3 module."""
+    from importlib.util import module_from_spec, spec_from_file_location
+    spec = spec_from_file_location('write_log_source_cli', ROOT / 'scripts/beyin_v3.py')
+    cli = module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    return cli
+
+
+def damage_log_page(state):
+    """Cut the log file halfway through the write_log table's root page, as a torn write would."""
+    database = state / 'writes.sqlite3'
+    with closing(sqlite3.connect(database)) as db:
+        page, = db.execute("SELECT rootpage FROM sqlite_master WHERE name='write_log'").fetchone()
+        size, = db.execute('PRAGMA page_size').fetchone()
+    with database.open('r+b') as file:
+        file.truncate((page - 1) * size + size // 2)
 
 
 class WriteLogTest(unittest.TestCase):
@@ -50,8 +69,12 @@ class WriteLogTest(unittest.TestCase):
     def connect(self):
         return closing(sqlite3.connect(self.state / 'memory.sqlite3'))
 
+    def log(self):
+        """The write log has its own database, apart from the memory index."""
+        return closing(sqlite3.connect(self.state / 'writes.sqlite3'))
+
     def rows(self):
-        with self.connect() as db:
+        with self.log() as db:
             return db.execute('SELECT session, harness, kind, source, before_sha256, after_sha256 FROM write_log '
                               'ORDER BY rowid').fetchall()
 
@@ -77,12 +100,16 @@ class WriteLogTest(unittest.TestCase):
 
     def test_no_session_writes_no_row_and_the_table_holds_no_path_or_text(self):
         self.run_cli('note-create', {'source': 'notes/b.md', 'text': 'plain body'})
-        with self.connect() as db:
-            # No session write yet: the schema stays as before (no new table).
-            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE name='write_log'").fetchall(), [])
+        # No session write yet: no log file at all.
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
         self.run_cli('note-create', {'source': 'notes/b2.md', 'text': 'session body'}, session='session-four')
         self.assertEqual(len(self.rows()), 1)
         with self.connect() as db:
+            # The memory index keeps the schema older releases know: the log is a separate file.
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE name LIKE '%write%'").fetchall(), [])
+        if os.name != 'nt':
+            self.assertEqual((self.state / 'writes.sqlite3').stat().st_mode & 0o777, 0o600)
+        with self.log() as db:
             columns = [row[1] for row in db.execute('PRAGMA table_info(write_log)')]
         self.assertEqual(columns, ['operation', 'ordinal', 'session', 'harness', 'at', 'kind', 'source',
                                    'before_sha256', 'after_sha256'])
@@ -120,8 +147,7 @@ class WriteLogTest(unittest.TestCase):
         replayed = [self.run_cli('note-create', create, session='session-replay'),
                     self.run_cli('note-edit', edit, session='session-replay')]
         self.assertEqual([r.get('idempotent') for r in replayed], [True, True])
-        with self.connect() as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='write_log'").fetchone())
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
 
     def test_task_fields_named_like_result_fields_do_not_change_the_row(self):
         for name, extra in (('sha', {'sha256': 'user value'}), ('replay', {'idempotent': True})):
@@ -165,20 +191,57 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual(rows[-1][5], self.digest('notes/Home.md'))
         self.assertGreater(len(rows), 21)
         # The edit the command asked for, then refresh writes that can carry someone else's pending edit.
-        with self.connect() as db:
+        with self.log() as db:
             kinds = [k for (k,) in db.execute('SELECT kind FROM write_log ORDER BY rowid')]
         self.assertEqual(kinds, ['cli'] + ['refresh'] * (len(rows) - 1))
 
     def test_rows_age_out_with_the_event_window_within_the_batch_limit(self):
         self.run_cli('note-create', {'source': 'notes/c.md', 'text': 'old body'}, session='session-three')
         self.run_cli('note-create', {'source': 'notes/e.md', 'text': 'new body'}, session='session-five')
-        with self.connect() as db:
+        with self.log() as db:
             db.execute("UPDATE write_log SET at = at - 31 * 86400 WHERE session = ?", (session_key('session-three'),))
             self.assertEqual(prune_write_log(db, time.time(), 0), 0)  # a zero budget deletes nothing
-            self.assertEqual(prune_events(db, time.time(), 500), 0)  # event pruning leaves the rows alone
             self.assertEqual(prune_write_log(db, time.time(), 500), 1)
             db.commit()
         self.assertEqual([r[0] for r in self.rows()], [session_key('session-five')])
+
+    def test_each_append_prunes_expired_rows_without_a_worker(self):
+        self.run_cli('note-create', {'source': 'notes/old.md', 'text': 'old'}, session='old-s')
+        with self.log() as db, db:
+            db.execute('UPDATE write_log SET at=at-31*86400')
+        self.run_cli('note-create', {'source': 'notes/new.md', 'text': 'new'}, session='new-s')
+        self.assertEqual([row[0] for row in self.rows()], [session_key('new-s')])
+
+    def test_a_damaged_or_blocked_log_costs_no_write_and_leaves_the_index_whole(self):
+        self.run_cli('note-create', {'source': 'notes/seed.md', 'text': 'seed'}, session='seed-s')
+        damage_log_page(self.state)
+        self.run_cli('note-create', {'source': 'notes/after.md', 'text': 'survives'}, session='after-s')
+        receipt = self.run_cli('receipt', {'event_id': 'damaged-log', 'summary': 'synthetic',
+                                           'refs': ['notes/after.md']}, session='after-s')
+        self.assertEqual((receipt['status'], receipt['evidence']['status']), ('succeeded', 'unknown'))
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertEqual(maintain(engine.store)['status'], 'done')
+        self.assertEqual(compact(engine.store, dry_run=True)['write_log_prunable'], 0)
+        self.assertEqual(compact(engine.store)['status'], 'compacted')
+        with self.connect() as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+        # A log path the CLI cannot open at all (here a folder) costs nothing either.
+        (self.state / 'writes.sqlite3').unlink()
+        (self.state / 'writes.sqlite3').mkdir()
+        self.run_cli('note-create', {'source': 'notes/blocked.md', 'text': 'kept'}, session='after-s')
+        self.assertIn(b'kept', (self.vault / 'notes/blocked.md').read_bytes())
+
+    def test_maintenance_prunes_the_log_in_its_own_file(self):
+        self.run_cli('note-create', {'source': 'notes/aged.md', 'text': 'aged'}, session='aged-s')
+        with self.log() as db, db:
+            db.execute('UPDATE write_log SET at=at-31*86400')
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertEqual(compact(engine.store, dry_run=True)['write_log_prunable'], 1)
+        self.assertEqual(maintain(engine.store)['write_log_removed'], 1)
+        self.assertEqual(self.rows(), [])
+
 
 
 class EditorWriteLogTest(unittest.TestCase):
@@ -202,7 +265,9 @@ class EditorWriteLogTest(unittest.TestCase):
             'tool_name': 'Write', 'tool_input': {'file_path': str(path), 'content': text}}, 'claude')
 
     def facts(self):
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+        if not (self.state / 'writes.sqlite3').exists():
+            return []
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='write_log'").fetchone():
                 return []
             return db.execute("SELECT session, harness, source, after_sha256 FROM write_log WHERE kind='editor' "
@@ -262,7 +327,7 @@ class EditorWriteLogTest(unittest.TestCase):
         self.hook.drain_queue(self.vault, self.state)
         self.assertEqual(self.facts(), [(session_key('editor-one'), 'claude', key('notes/a.md'),
                                          hashlib.sha256(b'# A\n\nfirst\n').hexdigest())])
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
             # An observation after the tool ran: the bytes before it are unknown.
             self.assertEqual(db.execute('SELECT kind, before_sha256 FROM write_log').fetchall(), [('editor', None)])
 
@@ -300,7 +365,7 @@ class EditorWriteLogTest(unittest.TestCase):
         self.edit('notes/old.md', '# Old\n', 'editor-old')
         self.edit('notes/new.md', '# New\n', 'editor-new')
         self.hook.drain_queue(self.vault, self.state)
-        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
             db.execute('UPDATE write_log SET at=at-31*86400 WHERE session=?', (session_key('editor-old'),))
             prune_write_log(db, time.time(), 500)
             db.commit()
@@ -310,16 +375,23 @@ class EditorWriteLogTest(unittest.TestCase):
 
 class SessionWritesTest(unittest.TestCase):
     """`session-writes`: the read-only reader of the write log (part 3)."""
-    setUp, run_cli, connect = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect
+    setUp, run_cli, connect, log = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect, WriteLogTest.log
 
-    def read(self, *args, extra_env=None):
+    def reader(self, *args, extra_env=None, state=None, command='session-writes'):
         env = inherited_env()
         for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID'):
             env.pop(name, None)
         env.update(extra_env or {})
-        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                               '--state', str(self.state), 'session-writes', *args],
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(state or self.state), command, *args],
                               text=True, encoding='utf-8', capture_output=True, timeout=60, env=env, cwd=str(self.vault))
+
+    def manifest(self):
+        return {path: (path.stat().st_size, path.stat().st_mtime_ns)
+                for root in (self.vault, self.state) for path in (root, *root.rglob('*'))}
+
+    def read(self, *args, extra_env=None):
+        done = self.reader(*args, extra_env=extra_env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return json.loads(done.stdout)
 
@@ -337,25 +409,18 @@ class SessionWritesTest(unittest.TestCase):
         row, = self.read('--session', 'reader-s')['writes']
         self.assertIsNone(row['before_sha256'])
 
-    def test_damaged_log_table_does_not_cost_a_note_or_mutate_the_store_on_read(self):
+    def test_a_truncated_log_costs_no_note_and_reads_as_unavailable_without_writing(self):
         self.run_cli('note-create', {'source': 'notes/before.md', 'text': 'old'}, session='seed')
-        with self.connect() as db:
-            page, = db.execute("SELECT rootpage FROM sqlite_master WHERE name='write_log'").fetchone()
-            size, = db.execute('PRAGMA page_size').fetchone()
-        with (self.state / 'memory.sqlite3').open('r+b') as file:
-            file.seek((page - 1) * size)
-            file.write(bytes(32))  # damage only the optional table's B-tree header
+        damage_log_page(self.state)
         self.run_cli('note-create', {'source': 'notes/after.md', 'text': 'survives'}, session='reader-s')
         self.assertIn(b'survives', (self.vault / 'notes/after.md').read_bytes())
-
-        def manifest():
-            return {path: (path.stat().st_size, path.stat().st_mtime_ns)
-                    for root in (self.vault, self.state) for path in (root, *root.rglob('*'))}
-
-        before = manifest()
-        result = self.read('--session', 'reader-s')
-        self.assertEqual((result['log'], result['writes']), ('unavailable', []))
-        self.assertEqual(before, manifest())
+        before = self.manifest()
+        for command in ('session-writes', 'session-undo'):
+            done = self.reader('--session', 'reader-s', command=command)
+            if command == 'session-writes':
+                result = json.loads(done.stdout)
+                self.assertEqual((result['log'], result['writes']), ('unavailable', []))
+        self.assertEqual(before, self.manifest())
 
     def test_a_session_and_a_source_read_back_with_their_current_state(self):
         self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'one'}, session='reader-s')
@@ -380,14 +445,13 @@ class SessionWritesTest(unittest.TestCase):
         self.assertEqual(self.read('--session', 'nobody')['writes'], [])
         self.run_cli('note-create', {'source': 'notes/secret.md', 'text': 'hidden body',
                                      'metadata': {'visibility': 'private'}}, session='reader-p')
-        database = self.state / 'memory.sqlite3'
-        before = (database.read_bytes(), sorted(p.name for p in self.state.iterdir()))
+        before = self.manifest()
         # A hidden source looks like an unknown one: no row, no key, no hash.
         self.assertEqual(self.read('--session', 'reader-p')['writes'], [])
         self.assertEqual(self.read('--source', 'notes/secret.md')['writes'], [])
         self.assertEqual(self.read('--source', 'notes/secret.md'), dict(self.read('--source', 'notes/none.md'), source='notes/secret.md'))
         self.assertEqual(self.read('--session', 'reader-p', '--audience', 'private')['writes'][0]['source'], 'notes/secret.md')
-        self.assertEqual((database.read_bytes(), sorted(p.name for p in self.state.iterdir())), before)
+        self.assertEqual(before, self.manifest())
         # A note that became private on disk before the next sync is not named either.
         self.run_cli('note-create', {'source': 'notes/open.md', 'text': 'open body'}, session='reader-p')
         from beyin_v3_sync import render
@@ -423,9 +487,7 @@ class SessionWritesTest(unittest.TestCase):
 
     def test_a_source_must_be_spelled_as_stored(self):
         for spelling in ('./notes/a.md', 'notes//a.md', '../a.md', 'C:/notes/a.md', 'notes\\a.md'):
-            done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                                   '--state', str(self.state / 'none'), 'session-writes', '--source', spelling],
-                                  text=True, encoding='utf-8', capture_output=True, timeout=60, env=inherited_env())
+            done = self.reader('--source', spelling, state=self.state / 'none')
             self.assertNotEqual(done.returncode, 0, spelling)
 
 

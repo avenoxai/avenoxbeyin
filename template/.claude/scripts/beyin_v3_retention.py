@@ -165,6 +165,21 @@ def prune_write_log(db, now, limit=None):
                       (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
 
 
+def _write_log_retention(store, now, limit=None, dry_run=False):
+    """Prune (or count) expired rows in the separate write log database; 0 when it is absent.
+
+    The log has its own file and transactions: a damaged or busy log never blocks index
+    maintenance, and index maintenance never waits on it."""
+    from beyin_v3_writelog import LOG_DATABASE, connect_log
+    if not (store.state_dir / LOG_DATABASE).exists():
+        return 0  # nothing to prune, and maintenance never creates the log
+    try:
+        with connect_log(store.state_dir, write=not dry_run, timeout=1) as log:
+            return prunable_write_log(log, now) if dry_run else prune_write_log(log, now, limit)
+    except (sqlite3.Error, OSError, ValueError):
+        return 0
+
+
 def prunable_write_log(db, now):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
         return 0
@@ -371,8 +386,7 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
             if last is not None and 0 <= now - last < CHECK_INTERVAL_SECONDS:
                 return dict(result, status='throttled')
             result['events_removed'] = prune_events(db, now, batch)
-            result['write_log_removed'] = prune_write_log(db, now, batch)
-            if result['events_removed'] < batch and result['write_log_removed'] < batch:
+            if result['events_removed'] < batch:
                 # Backlog gone: wait a day. A full batch lets the next drain continue.
                 db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
             result['pages_freed'] = _incremental_vacuum(db)
@@ -380,6 +394,8 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
         if not _busy(exc):
             raise
         return dict(result, status='busy')
+    # Every append also prunes a batch, so a log backlog does not hold back the daily throttle.
+    result['write_log_removed'] = _write_log_retention(store, now, batch)
     result['temp_files_removed'] = sweep_temp_files(store.state_dir, now)
     result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, now)
     result['session_markers_removed'] = sweep_session_markers(store.state_dir, now)
@@ -403,7 +419,7 @@ def compact(store, dry_run=False, now=None):
     if dry_run:
         with store._connect() as db:
             count, size = prunable_events(db, now)
-            write_log_prunable = prunable_write_log(db, now)
+        write_log_prunable = _write_log_retention(store, now, dry_run=True)
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
                     write_log_prunable=write_log_prunable,
                     stale_temp_files=len(stale_temp_files(store.state_dir, now)),
@@ -417,12 +433,15 @@ def compact(store, dry_run=False, now=None):
             with store._connect() as db:
                 db.execute('BEGIN IMMEDIATE')
                 batch = prune_events(db, now, COMPACT_BATCH)
-                rows = prune_write_log(db, now, COMPACT_BATCH)
-                if batch < COMPACT_BATCH and rows < COMPACT_BATCH:
+                if batch < COMPACT_BATCH:
                     db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
             result['events_removed'] += batch
+            if batch < COMPACT_BATCH:
+                break
+        while True:
+            rows = _write_log_retention(store, now, COMPACT_BATCH)
             result['write_log_removed'] += rows
-            if batch < COMPACT_BATCH and rows < COMPACT_BATCH:
+            if rows < COMPACT_BATCH:
                 break
     except sqlite3.OperationalError as exc:
         if not _busy(exc):

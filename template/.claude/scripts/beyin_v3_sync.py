@@ -1374,15 +1374,21 @@ class SyncEngine:
         """Add (operation, ordinal, session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log`.
 
         `operation` and `ordinal` name one write of one delivery, so a repeated delivery adds no
-        second row (#771 item 4). Created on first use: a vault without session writes keeps its schema.
+        second row (#771 item 4). The log is its own database (`writes.sqlite3`), created on first
+        use, so it can never fail, lock or corrupt the memory index; a vault without session writes
+        has none. Each append also prunes one bounded batch of expired rows, so a vault whose writes
+        come only from the CLI, with no hook worker to run maintenance, still ages its rows out.
         """
-        with self.store._connect() as db:
+        from beyin_v3_retention import PRUNE_BATCH, prune_write_log
+        from beyin_v3_writelog import connect_log
+        with connect_log(self.state, write=True, timeout=self.store.busy_timeout) as db:
             db.execute('CREATE TABLE IF NOT EXISTS write_log(operation TEXT NOT NULL, ordinal INTEGER NOT NULL, '
                        'session TEXT NOT NULL, harness TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, '
                        'source TEXT NOT NULL, before_sha256 TEXT, after_sha256 TEXT NOT NULL, '
                        'PRIMARY KEY(operation, ordinal))')
             db.execute('CREATE INDEX IF NOT EXISTS write_log_at ON write_log(at)')
             db.executemany('INSERT OR IGNORE INTO write_log VALUES (?,?,?,?,?,?,?,?,?)', rows)
+            prune_write_log(db, time.time(), PRUNE_BATCH)
 
     def _intent(self, relative, old_hash, content, kind, event=None):
         path = self._path(relative)
