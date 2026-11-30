@@ -1,0 +1,937 @@
+"""Kapı: link a project folder to this vault from inside it, once, with a local confirmation.
+
+The project stays where it is, in its own git; Beyin writes nothing into it. A link is one entry in
+a machine-local registry beside this vault's state (<state>/kapi.json). The global bridge reads its
+project roots from there as well as from its command line, so linking or unlinking never rewrites
+client settings. `kapi kur` is the one-time step that puts the bridge in the clients and a small
+`beyin-bagla` skill beside them, so "use my memory here" works in any folder.
+
+Scope is accident protection, not a security boundary: an agent with a shell can read the vault or
+edit this registry directly. The window is an explicit local confirmation, not proof that a person
+clicked it. Stdlib only; the hook path reads the registry and never writes it.
+"""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+REGISTRY = 'kapi.json'
+LOCK = 'kapi.lock'
+RECORD = 'kapi-kur.json'
+SCHEMA = 1
+NAME_LIMIT = 80
+SKILL = 'beyin-bagla'
+SKILL_MARKER = '<!-- beyin-v3-kapi: beyin.py kapi kur yazdı, beyin.py kapi kaldir siler -->'
+HARNESSES = ('claude', 'codex', 'antigravity', 'opencode')
+LABELS = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'opencode': 'OpenCode'}
+
+
+class KapiError(ValueError):
+    """A refusal or failure the person can act on; the message is Turkish and names no secret."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# --- folders and file system identity -----------------------------------------------------
+
+def _real(path):
+    """Canonical absolute spelling. On Windows realpath expands 8.3 short names and restores case."""
+    return os.path.realpath(os.fspath(path))
+
+
+def _nfc(text):
+    return unicodedata.normalize('NFC', text)
+
+
+def _key(text):
+    # Only a lookup key: two spellings with one key still have to be the same place (_same_place).
+    return _nfc(text).casefold()
+
+
+def _same_place(left, right):
+    """True when two spellings name the same location: equal text, or the file system says so
+    (a case-insensitive volume, a different Unicode form). A spelling that names nothing is not
+    the same place as anything."""
+    if _nfc(left) == _nfc(right):
+        return True
+    try:
+        return os.path.samefile(left, right)
+    except (OSError, ValueError):
+        return False
+
+
+_VOLUME_CACHE = {}
+
+
+def _windows_stable_ids(path):  # pragma: no cover - Windows only
+    """True only on a local NTFS or ReFS volume. FAT and exFAT derive the file index from the
+    directory entry, so it changes on a move and can be handed to another folder; network shares
+    may report zero or a value that is not stable across sessions."""
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        buffer = ctypes.create_unicode_buffer(1024)
+        if not kernel32.GetVolumePathNameW(ctypes.c_wchar_p(os.fspath(path)), buffer, 1024):
+            return False
+        root = buffer.value
+        if root not in _VOLUME_CACHE:
+            stable = False
+            if not root.startswith('\\\\') and kernel32.GetDriveTypeW(ctypes.c_wchar_p(root)) in (2, 3):
+                name = ctypes.create_unicode_buffer(64)
+                if kernel32.GetVolumeInformationW(ctypes.c_wchar_p(root), None, 0, None, None, None, name, 64):
+                    stable = name.value.upper() in ('NTFS', 'REFS')
+            _VOLUME_CACHE[root] = stable
+        return _VOLUME_CACHE[root]
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def fs_id(path):
+    """[device, inode] of a folder, or None when the volume gives no stable, nonzero id.
+    None never matches anything, on either side of a comparison."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    if type(st.st_ino) is not int or st.st_ino <= 0 or type(st.st_dev) is not int:
+        return None
+    if os.name == 'nt' and not _windows_stable_ids(path):
+        return None
+    return [st.st_dev, st.st_ino]
+
+
+def _valid_fs_id(value):
+    return isinstance(value, list) and len(value) == 2 and all(type(part) is int for part in value) and value[1] > 0
+
+
+def _ancestors(path):
+    current = _real(path)
+    while True:
+        yield current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return
+        current = parent
+
+
+def _has_git(folder):
+    # A directory (a checkout) or a file (a linked worktree or a submodule) both start a checkout.
+    return os.path.lexists(os.path.join(folder, '.git'))
+
+
+def _vault_owned(folder, vault):
+    """Inside this vault, or inside any installed vault (its own hooks serve it)."""
+    folder = Path(folder)
+    vault = Path(vault)
+    return (folder == vault or folder.is_relative_to(vault) or
+            any((p / '.beyin-runtime.json').exists() for p in (folder, *folder.parents)))
+
+
+def _name(text):
+    clean = ''.join(c for c in str(text) if c.isalnum() or c in ' ._-').strip()[:NAME_LIMIT].strip()
+    return clean or 'proje'
+
+
+# --- registry ------------------------------------------------------------------------------
+
+def _clean_link(value):
+    if not isinstance(value, dict):
+        return None
+    root, project, identity = value.get('root'), value.get('project'), value.get('fs_id')
+    if (not isinstance(root, str) or not os.path.isabs(root) or any(c in root for c in '\r\n\x00') or
+            not isinstance(project, str) or not project.strip() or len(project) > NAME_LIMIT or
+            not _valid_fs_id(identity)):
+        return None
+    return {'root': root, 'project': project, 'fs_id': identity, 'linked_at': value.get('linked_at')}
+
+
+def _read_registry(state):
+    """(links, problem): problem is None, 'too_new' or 'unreadable'. A missing file is no links."""
+    path = os.path.join(os.fspath(state), REGISTRY)
+    try:
+        with open(path, encoding='utf-8') as source:
+            data = json.load(source)
+    except FileNotFoundError:
+        return [], None
+    except (OSError, ValueError):
+        return [], 'unreadable'
+    if not isinstance(data, dict) or type(data.get('schema')) is not int:
+        return [], 'unreadable'
+    if data['schema'] > SCHEMA:
+        return [], 'too_new'
+    links = data.get('links')
+    if not isinstance(links, list):
+        return [], 'unreadable'
+    return [link for link in map(_clean_link, links) if link], None
+
+
+def read_links(state):
+    """The links the bridge may serve; never raises (hook path)."""
+    try:
+        return _read_registry(state)[0]
+    except Exception:
+        return []
+
+
+def _atomic_write(path, value):
+    path = os.fspath(path)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    fd, temporary = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', dir=directory)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        for attempt in range(50):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:  # Windows: a reader holds the target open for a moment
+                if attempt == 49:
+                    raise
+                time.sleep(0.02)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+class _Lock:
+    """One exclusive advisory lock per registry change: flock on POSIX, msvcrt on Windows. Separate
+    opens conflict even inside one process, so threads exclude each other too. The lock file is
+    never deleted: a waiter could otherwise lock a file nobody else sees."""
+
+    def __init__(self, state, seconds=10.0):
+        self.path = os.path.join(os.fspath(state), LOCK)
+        self.seconds = seconds
+        self.handle = None
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.handle = open(self.path, 'a+b')
+        deadline = time.monotonic() + self.seconds
+        while True:
+            try:
+                if os.name == 'nt':  # pragma: no cover - Windows only
+                    import msvcrt
+                    self.handle.seek(0)
+                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.monotonic() > deadline:
+                    self.handle.close()
+                    raise KapiError('busy', 'Kapı kaydı başka bir işlemde açık; biraz sonra yeniden dene.')
+                time.sleep(0.02)
+
+    def __exit__(self, *exc):
+        try:
+            if os.name == 'nt':  # pragma: no cover - Windows only
+                import msvcrt
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            self.handle.close()
+        return False
+
+
+def _change_links(state, change):
+    """change(links) -> (links, value) on the newest registry, under the lock."""
+    with _Lock(state):
+        links, problem = _read_registry(state)
+        if problem == 'too_new':
+            raise KapiError('too_new', 'Kapı kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
+        if problem == 'unreadable':
+            raise KapiError('unreadable', 'Kapı kaydı okunamadı: ' + os.path.join(os.fspath(state), REGISTRY))
+        links, value = change(links)
+        _atomic_write(os.path.join(os.fspath(state), REGISTRY), {'schema': SCHEMA, 'links': links})
+    return value
+
+
+# --- resolution (hook path) ----------------------------------------------------------------
+
+def match(folder, links):
+    """(link, reason) for one folder: walk up from it; the deepest link whose root names an
+    ancestor decides. The same folder object there links, unless a git checkout of its own lies
+    between (a submodule or a clone inside the project is a different project). Another object
+    at that path is a replaced or restored folder: 'stale', and the walk stops there, so a linked
+    parent's project never reaches a folder that was linked on its own."""
+    if not links:
+        return None, 'none'
+    by_key = {}
+    for link in links:
+        by_key.setdefault(_key(link['root']), []).append(link)
+    nested = None
+    for current in _ancestors(folder):
+        here = None
+        for link in by_key.get(_key(current), ()):
+            if not _same_place(current, link['root']):
+                continue  # case-sensitive sibling: another folder that only looks alike
+            here = fs_id(current) if here is None else here
+            if here is None or here != link['fs_id']:
+                return None, 'stale'
+            if nested is not None:
+                return None, 'nested_git'
+            return link, 'linked'
+        if _has_git(current):
+            nested = current
+    return None, 'none'
+
+
+def linked_root(folders, vault, links, home=None):
+    """The one link that serves a session, or None. Every folder of the session (Antigravity sends
+    several workspaces) must resolve to the same link; a vault-owned folder, a refused root
+    (home, a disk root, a folder holding the vault) or any disagreement serves nothing."""
+    if not links or not folders:
+        return None
+    found = None
+    vault = Path(_real(vault))
+    for folder in folders:
+        if folder is None:
+            return None
+        folder = _real(folder)
+        if _vault_owned(Path(folder), vault):
+            return None
+        link, _ = match(folder, links)
+        if link is None or (found is not None and found['root'] != link['root']):
+            return None
+        found = link
+    from beyin_v3_bridge import refused_root
+    if refused_root(Path(found['root']), vault, home):
+        return None
+    return found
+
+
+# --- the confirmation window ---------------------------------------------------------------
+
+_MAC_DIALOG = ('on run argv\n'
+               'activate\n'
+               'set r to display dialog (item 1 of argv) with title (item 2 of argv) '
+               'buttons {item 3 of argv, item 4 of argv} default button 1 cancel button 1 '
+               'giving up after 590 with icon caution\n'
+               'if gave up of r then return "VAZGEC"\n'
+               'if button returned of r is (item 4 of argv) then return "BAGLA"\n'
+               'return "VAZGEC"\n'
+               'end run')
+
+# Runs in a child process: a Tk that cannot start (a sandbox, no display) may abort the process.
+_TK_DIALOG = r'''
+import sys
+try:
+    import tkinter as tk
+except ImportError:
+    sys.exit(3)
+body, title, no, yes = sys.argv[1:5]
+answer = []
+root = tk.Tk()
+root.title(title)
+root.resizable(False, False)
+try:
+    root.attributes('-topmost', True)
+except Exception:
+    pass
+frame = tk.Frame(root, padx=18, pady=14)
+frame.pack()
+tk.Label(frame, text=body, justify='left', anchor='w', wraplength=620).pack(anchor='w')
+buttons = tk.Frame(frame, pady=10)
+buttons.pack(anchor='e')
+def done(value):
+    answer.append(value)
+    root.destroy()
+tk.Button(buttons, text=no, width=12, command=lambda: done(False)).pack(side='right', padx=4)
+tk.Button(buttons, text=yes, width=12, command=lambda: done(True)).pack(side='right')
+root.protocol('WM_DELETE_WINDOW', lambda: done(False))
+root.bind('<Escape>', lambda event: done(False))
+root.after(50, lambda: (root.lift(), root.focus_force()))
+root.after(590000, lambda: done(False))
+root.mainloop()
+sys.stdout.write('BAGLA' if answer == [True] else 'VAZGEC')
+'''
+
+WINDOW_TITLE = 'Beyin: klasörü bağla'
+NO, YES = 'Vazgeç', 'Bağla'
+
+
+def _run(argv, **options):
+    if os.name == 'nt':  # pragma: no cover - Windows only
+        options['creationflags'] = 0x08000000  # CREATE_NO_WINDOW: no console flash, Tk still shows
+    return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=600, **options)
+
+
+def ask_window(body, title=WINDOW_TITLE):
+    """'yes', 'no' or 'unavailable'. Never answers for the person: no window means no link."""
+    try:
+        if sys.platform == 'darwin':
+            result = _run(['/usr/bin/osascript', '-e', _MAC_DIALOG, '--', body, title, NO, YES])
+            if result.returncode == 0:
+                return 'yes' if result.stdout.decode('utf-8', 'replace').strip() == 'BAGLA' else 'no'
+            return 'no' if b'(-128)' in result.stderr else 'unavailable'
+        if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+            return 'unavailable'
+        result = _run([sys.executable, '-I', '-c', _TK_DIALOG, body, title, NO, YES])
+        if result.returncode == 0:
+            return 'yes' if result.stdout.decode('utf-8', 'replace').strip() == 'BAGLA' else 'no'
+        if os.name == 'nt' or result.returncode != 3:
+            return 'unavailable'
+        import shutil
+        shown = body.replace('\\', '\\\\')
+        for tool, argv in (('zenity', ['--question', '--no-markup', '--title', title, '--text', shown,
+                                       '--ok-label', YES, '--cancel-label', NO]),
+                           ('kdialog', ['--title', title, '--yes-label', YES, '--no-label', NO, '--yesno', shown])):
+            path = shutil.which(tool)
+            if path:
+                result = _run([path, *argv])
+                return 'yes' if result.returncode == 0 else ('no' if result.returncode == 1 else 'unavailable')
+        return 'unavailable'
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 'unavailable'
+
+
+# --- bagla / ayir / durum ------------------------------------------------------------------
+
+def command_hint(vault, powershell=None):
+    """The CLI as typed in a terminal. Windows: double quotes work in cmd and Git Bash; PowerShell
+    also needs the call operator, which is the default for a person's own terminal there."""
+    argv = [sys.executable, str(Path(vault) / 'beyin.py')]
+    if os.name != 'nt':
+        return shlex.join(argv)
+    plain = ' '.join('"' + value + '"' for value in argv)
+    return '& ' + plain if (powershell is None or powershell) else plain
+
+
+def _project_root(folder):
+    """The top of the git checkout the folder is in, else the folder itself."""
+    for current in _ancestors(folder):
+        if _has_git(current):
+            return current
+    return _real(folder)
+
+
+def _refusal(root, vault, state):
+    """Why this folder cannot be a project root, or None."""
+    from beyin_v3_bridge import refused_root
+    vault = Path(_real(vault))
+    path = Path(root)
+    if _vault_owned(path, vault):
+        return 'Bu klasör bir Beyin kasasının içinde; kasanın kendi kancaları orada zaten çalışır.'
+    broad = refused_root(path, vault)
+    if broad or Path(_real(state)).is_relative_to(path):
+        return ('Bu klasör proje klasörü olamayacak kadar geniş (' + (broad or 'Beyin durum klasörünü içeriyor') +
+                '). Projenin kendi klasöründe yeniden dene.')
+    if fs_id(path) is None:
+        return ('Bu klasörün diskteki kalıcı kimliği okunamıyor (ağ sürücüsü ya da exFAT olabilir). '
+                'Bu sürüm onu güvenle tanıyamaz; projeyi yerel bir diskten bağla.')
+    return None
+
+
+def _state_writable(state):
+    try:
+        os.makedirs(os.fspath(state), exist_ok=True)
+        with open(os.path.join(os.fspath(state), LOCK), 'a+b'):
+            pass
+        probe = tempfile.NamedTemporaryFile(dir=os.fspath(state), prefix='.kapi-yazma-', delete=True)
+        probe.close()
+        return True
+    except OSError:
+        return False
+
+
+def _shared_lines(vault, state, root, project):
+    """What a session in this folder receives, as the window shows it; read only."""
+    import beyin_v3_bridge as bridge
+    lines = ['Bu klasörde açılan yeni oturumlar Beyin\'den şunları alır:',
+             '- Beyin komutu (Beyin\'in bu bilgisayardaki yeriyle) ve oturum sonunda kısa kayıt bırakma talimatı',
+             '- Tarihi gelmiş gözden geçirmelerin sayısı ve en eskisinin tarihi']
+    if bridge.read_project_context(state):
+        preview = ''
+        try:
+            project_id = hashlib.sha256(root.encode()).hexdigest()[:24]
+            preview = bridge.project_context(vault, state, project_id, project, budget=700, other_count=False)
+        except Exception:
+            preview = ''
+        lines.append('- Bu projenin son oturum özeti ve tarihi gelen görevleri' +
+                     (', şu an şu metin gider:' if preview else ' (şu an boş)'))
+        lines.extend('    ' + line for line in preview.splitlines())
+    else:
+        lines.append('- Proje özeti otomatik gelmez (bu bilgisayarda kapalı)')
+    lines.append('Ajan Beyin\'de arama yapabilir; özel (visibility: private) notlar aramada çıkmaz.')
+    return lines
+
+
+def window_text(vault, state, root, project, notes=()):
+    return '\n'.join(['Bu klasör Beyin\'e bağlanacak:', root, 'Beyin\'deki proje adı: ' + project, '',
+                      *_shared_lines(vault, state, root, project), '',
+                      'Beyin\'e yazılanlar: oturum özetleri ve ajanın kaydettiği notlar.',
+                      'Proje klasörüne ve git deposuna hiçbir dosya yazılmaz.',
+                      *notes,
+                      'Geri almak için o klasörde: beyin.py ayir'])
+
+
+def link(vault, state, target=None, name=None, confirm=ask_window):
+    """Link the project folder at or above target after the person confirms in a local window."""
+    vault, state = Path(vault), Path(state)
+    folder = _real(target if target is not None else os.getcwd())
+    if not os.path.isdir(folder):
+        raise KapiError('missing', 'Klasör bulunamadı: ' + folder)
+    root = _project_root(folder)
+    if _refusal(root, vault, state) and root != folder:
+        root = folder  # a checkout that covers home (a dotfiles repo) never widens the link
+    reason = _refusal(root, vault, state)
+    if reason:
+        raise KapiError('refused', reason)
+    identity = fs_id(root)
+    links, problem = _read_registry(state)
+    if problem:
+        raise KapiError(problem, 'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(state / REGISTRY))
+    for existing in links:
+        if _same_place(existing['root'], root) and existing['fs_id'] == identity:
+            return {'status': 'already', 'root': root, 'project': existing['project']}
+    if not _state_writable(state):
+        raise KapiError('unavailable', 'Beyin bu oturumdan kendi durum klasörüne yazamıyor (ajan sandbox\'ı olabilir). '
+                        'Kendi terminalinde çalıştır:\n  cd "' + folder + '"\n  ' + command_hint(vault) + ' bagla')
+    taken = {_key(other['project']) for other in links if not _same_place(other['root'], root)}
+    project = base = _name(name if name else os.path.basename(root))
+    number = 2
+    while _key(project) in taken:
+        suffix = ' ' + str(number)
+        project = base[:NAME_LIMIT - len(suffix)] + suffix
+        number += 1
+    notes = []
+    if any(_same_place(other['root'], root) for other in links):
+        notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
+    for other in links:
+        if Path(root).is_relative_to(other['root']) and not _same_place(other['root'], root):
+            notes.append('Üst klasör "' + other['project'] + '" ayrıca bağlı; bu klasör ayrı proje olur.')
+            break
+    answer = confirm(window_text(vault, state, root, project, notes))
+    if answer == 'unavailable':
+        raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '
+                        'Kendi terminalinde çalıştır:\n  cd "' + folder + '"\n  ' + command_hint(vault) + ' bagla')
+    if answer != 'yes':
+        return {'status': 'declined', 'root': root, 'project': project}
+    if fs_id(root) != identity:
+        raise KapiError('changed', 'Klasör pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
+
+    def change(current):
+        kept = [other for other in current if not _same_place(other['root'], root)]
+        if any(_key(other['project']) == _key(project) for other in kept):
+            raise KapiError('changed', 'Bu ad pencere açıkken başka bir klasöre verildi; hiçbir şey kaydedilmedi. Yeniden dene.')
+        entry = {'root': root, 'project': project, 'fs_id': identity,
+                 'linked_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        return kept + [entry], entry
+    entry = _change_links(state, change)
+    return {'status': 'linked', 'root': entry['root'], 'project': entry['project']}
+
+
+def unlink(state, target=None):
+    """Remove the link that covers target (a folder inside a linked project, or a linked root
+    that no longer exists). No window: undoing a link only ever shares less."""
+    raw = os.fspath(target) if target is not None else os.getcwd()
+    folder = _real(raw)
+
+    def change(current):
+        chosen, _ = match(folder, current) if os.path.isdir(folder) else (None, 'none')
+        if chosen is None:
+            chosen = next((other for other in current
+                           if _nfc(other['root']) in (_nfc(folder), _nfc(os.path.abspath(raw)))), None)
+        if chosen is None:
+            # A replaced folder still names its link by path.
+            chosen = next((other for other in current if _same_place(other['root'], folder)), None)
+        if chosen is None:
+            return current, None
+        return [other for other in current if other is not chosen], chosen
+    removed = _change_links(state, change)
+    if removed is None:
+        return {'status': 'not_linked', 'folder': folder}
+    return {'status': 'unlinked', 'root': removed['root'], 'project': removed['project']}
+
+
+def _hook_roots(harness, state):
+    """For this state's installed bridge: None (none of mine), [] (registry only) or its roots."""
+    import beyin_v3_bridge as bridge
+    try:
+        if harness == 'opencode':
+            _, settings = bridge._settings_snapshot(bridge.global_opencode_settings_path())
+            commands = [settings.get('command')] if settings.get('managed_by') == bridge.OPENCODE_MANAGED else []
+        else:
+            _, settings = bridge._settings_snapshot(bridge.global_hook_path(harness))
+            events = settings.get('beyin-v3-bridge' if harness == 'antigravity' else 'hooks', {})
+            commands = []
+            for groups in events.values() if isinstance(events, dict) else ():
+                for group in groups if isinstance(groups, list) else ():
+                    handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
+                    for handler in handlers if isinstance(handlers, list) else ():
+                        command = handler.get('command') if isinstance(handler, dict) else None
+                        if 'beyin_v3_bridge.py' in bridge._decoded_command(command):
+                            commands.append(bridge.hook_arguments(command))
+    except (OSError, ValueError):
+        return None
+    roots, mine = [], False
+    for arguments in commands:
+        if not isinstance(arguments, list) or arguments.count('--state') != 1:
+            continue
+        index = arguments.index('--state') + 1
+        try:
+            if index >= len(arguments) or Path(arguments[index]).resolve() != Path(state).resolve():
+                continue
+        except (OSError, ValueError, RuntimeError):
+            continue
+        mine = True
+        roots.extend(arguments[i + 1] for i, value in enumerate(arguments[:-1]) if value == '--project-root')
+    return list(dict.fromkeys(roots)) if mine else None
+
+
+def status(vault, state, target=None):
+    """Read only: the links, this folder, and which clients run the bridge for this vault."""
+    import beyin_v3_bridge as bridge
+    links, problem = _read_registry(state)
+    folder = _real(target if target is not None else os.getcwd())
+    rows = []
+    for entry in links:
+        current = fs_id(entry['root'])
+        rows.append(dict(entry, state='ok' if current == entry['fs_id'] else
+                         ('missing' if not os.path.isdir(entry['root']) else 'changed')))
+    here = {'folder': folder}
+    if _vault_owned(Path(folder), Path(_real(vault))):
+        here['state'] = 'vault'
+    else:
+        chosen, reason = match(folder, links)
+        here['state'] = reason
+        if chosen:
+            here.update(root=chosen['root'], project=chosen['project'])
+    clients = {}
+    for harness in HARNESSES:
+        try:
+            owner = bridge.bridge_owner(harness, state)['state']
+        except (OSError, ValueError):
+            owner = 'unreadable'
+        clients[harness] = owner
+    record = _read_record(state)
+    return {'status': 'ok' if not problem else problem, 'links': rows, 'here': here, 'clients': clients,
+            'skills': sorted(record.get('skills', {})), 'delivery': 'unknown'}
+
+
+# --- kapi kur / kaldir -------------------------------------------------------------------
+
+def _config_home(harness):
+    home = Path.home()
+    if harness == 'claude':
+        custom = os.environ.get('CLAUDE_CONFIG_DIR')
+        return Path(custom) if custom else home / '.claude'
+    if harness == 'codex':
+        custom = os.environ.get('CODEX_HOME')
+        return Path(custom) if custom else home / '.codex'
+    if harness == 'antigravity':
+        return home / '.gemini'
+    return Path(os.environ.get('XDG_CONFIG_HOME') or (home / '.config')) / 'opencode'
+
+
+def skill_path(harness):
+    """Where each client reads user skills from (bodies load only when the skill is used)."""
+    home = Path.home()
+    if harness == 'claude':
+        return _config_home('claude') / 'skills' / SKILL / 'SKILL.md'
+    if harness == 'codex':
+        return home / '.agents' / 'skills' / SKILL / 'SKILL.md'
+    if harness == 'antigravity':
+        return home / '.gemini' / 'config' / 'skills' / SKILL / 'SKILL.md'
+    return _config_home('opencode') / 'skills' / SKILL / 'SKILL.md'
+
+
+def skill_text(vault):
+    """The description every session sees names no path; the body, read only when the person asks,
+    carries this vault's command."""
+    cli = command_hint(vault, powershell=False)
+    shell_note = ' PowerShell\'de komutun başına `& ` koy.' if os.name == 'nt' else ''
+    return ('---\n'
+            'name: ' + SKILL + '\n'
+            'description: Kullanıcı bulunduğu klasörde Beyin hafızasını kullanmak, klasörü ya da projeyi '
+            'Beyin\'e bağlamak, bağı kaldırmak veya bağlı klasörleri görmek istediğinde kullan '
+            '("hafızamı burada kullan", "beyni bağla", "bu projeyi beynime bağla", "Beyin\'den ayır").\n'
+            '---\n' + SKILL_MARKER + '\n\n'
+            '# Beyin: bu klasörü bağla\n\n'
+            'Komutları kullanıcının bulunduğu klasörde çalıştır.' + shell_note + '\n\n'
+            '- Bağla: `' + cli + ' bagla`\n'
+            '  Bilgisayarda bir onay penceresi açılır: klasörü ve neyin paylaşılacağını gösterir, kullanıcı onaylar. '
+            'Onayı kullanıcı verir; pencereyi sen tıklama, başka yoldan geçmeye ya da kayıt dosyasını elle '
+            'düzenlemeye çalışma. Komut pencere açılamadığını söylerse çıktıdaki komutu kullanıcıya ver; '
+            'kendi terminalinde çalıştırsın.\n'
+            '- Durum (bağlı klasörler, bu klasör): `' + cli + ' durum`\n'
+            '- Bağı kaldır: `' + cli + ' ayir`\n\n'
+            'Bağ yeni oturumlarda etkin olur; kullanıcıya bu klasörde yeni bir oturum açmasını söyle. '
+            'Beyin proje klasörüne hiçbir dosya yazmaz; sen de bu iş için proje dosyası oluşturma.\n')
+
+
+def _read_record(state):
+    try:
+        with open(os.path.join(os.fspath(state), RECORD), encoding='utf-8') as source:
+            data = json.load(source)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    hooks = [h for h in data.get('hooks', []) if h in HARNESSES] if isinstance(data.get('hooks'), list) else []
+    skills = data.get('skills') if isinstance(data.get('skills'), dict) else {}
+    return {'hooks': hooks, 'skills': {k: v for k, v in skills.items() if isinstance(k, str) and isinstance(v, str)}}
+
+
+def _write_record(state, record):
+    _atomic_write(os.path.join(os.fspath(state), RECORD), dict(record, schema=SCHEMA))
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def install(vault, state, harnesses=None):
+    """Put the registry-reading bridge and the beyin-bagla skill into each chosen client.
+
+    A client already running this vault's bridge keeps its hooks (it reads the registry too). A
+    client owned by another vault, or with unclear ownership, is left alone. A skill file this
+    command did not write is never replaced. Every file is recorded before it is written, so
+    `kapi kaldir` can remove an interrupted install."""
+    import beyin_v3_bridge as bridge
+    vault, state = Path(_real(vault)), Path(state)
+    chosen = list(dict.fromkeys(harnesses or [h for h in HARNESSES if _config_home(h).is_dir()]))
+    if not chosen:
+        raise KapiError('no_client', 'Desteklenen istemci bulunamadı (Claude Code, Codex, Antigravity, OpenCode). '
+                        '--istemci ile seç.')
+    results = []
+    with _Lock(state):
+        record = _read_record(state) or {'hooks': [], 'skills': {}}
+        for harness in chosen:
+            row = {'harness': harness}
+            results.append(row)
+            try:
+                owner = bridge.bridge_owner(harness, state)['state']
+            except (OSError, ValueError):
+                owner = 'unreadable'
+            if owner == 'absent':
+                if harness not in record['hooks']:
+                    record['hooks'].append(harness)
+                    _write_record(state, record)
+                try:
+                    bridge.install_bridge(vault, state, harness, [], kapi=True)
+                except (OSError, ValueError) as exc:
+                    row['hooks'], row['error'] = 'error', str(exc)[:200]
+                    continue
+                row['hooks'] = 'installed'
+            elif owner == 'mine':
+                if harness in record['hooks'] and _hook_roots(harness, state) == []:
+                    try:  # its own Kapı hooks are rewritten: a moved vault or another Python
+                        bridge.install_bridge(vault, state, harness, [], kapi=True)
+                    except (OSError, ValueError) as exc:
+                        row['hooks'], row['error'] = 'error', str(exc)[:200]
+                        continue
+                row['hooks'] = 'kept'
+            else:
+                row['hooks'] = owner  # other, unidentified, mixed or unreadable: nothing written
+                continue
+            path = skill_path(harness)
+            text = skill_text(vault).encode('utf-8')
+            key = str(path)
+            try:
+                current = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+            except OSError:
+                current = None
+            if (path.exists() or path.is_symlink()) and (current is None or record['skills'].get(key) != _sha(current)):
+                row['skill'] = 'foreign'  # someone else's file at this path stays as it is
+                continue
+            if current == text:
+                row['skill'] = 'kept'
+                continue
+            record['skills'][key] = _sha(text)
+            _write_record(state, record)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_bytes(path, text)
+            row['skill'] = 'written'
+        _write_record(state, record)
+    return {'status': 'installed', 'clients': results}
+
+
+def _atomic_write_bytes(path, data):
+    fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def uninstall(state):
+    """Remove what `kapi kur` wrote and this vault's links. A bridge that carries project roots of
+    its own (installed with `bridge --install`) and a skill file edited since stay."""
+    import beyin_v3_bridge as bridge
+    results = {'hooks': [], 'skills': [], 'kept': []}
+    with _Lock(state):
+        record = _read_record(state)
+        for harness in record.get('hooks', []):
+            roots = _hook_roots(harness, state)
+            if roots is None:
+                continue
+            if roots:
+                results['kept'].append({'harness': harness, 'reason': 'project_roots'})
+                continue
+            bridge.uninstall_bridge(harness, state=state)
+            results['hooks'].append(harness)
+        for key, digest in record.get('skills', {}).items():
+            path = Path(key)
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if _sha(path.read_bytes()) != digest:
+                    results['kept'].append({'skill': key, 'reason': 'edited'})
+                    continue
+                path.unlink()
+                try:
+                    path.parent.rmdir()  # only when nothing else is in the skill folder
+                except OSError:
+                    pass
+                results['skills'].append(key)
+            except OSError:
+                results['kept'].append({'skill': key, 'reason': 'unreadable'})
+        removed = 0
+        for name in (REGISTRY, RECORD):
+            target = Path(state) / name
+            if target.is_file():
+                if name == REGISTRY:
+                    removed = len(_read_registry(state)[0])
+                target.unlink()
+        results['links'] = removed
+    return dict(results, status='uninstalled')
+
+
+# --- CLI -----------------------------------------------------------------------------------
+
+def _lines(command, result):
+    status_ = result.get('status')
+    if command == 'bagla':
+        if status_ == 'linked':
+            return ['Bağlandı: ' + result['root'], 'Beyin\'deki proje adı: ' + result['project'],
+                    'Bu klasörde yeni bir oturum aç; Beyin orada etkin olur. Geri almak için: beyin.py ayir']
+        if status_ == 'already':
+            return ['Bu klasör zaten bağlı (proje: ' + result['project'] + ').']
+        return ['Vazgeçildi; hiçbir şey değişmedi.']
+    if command == 'ayir':
+        if status_ == 'unlinked':
+            return ['Bağ kaldırıldı: ' + result['root'] + ' (proje: ' + result['project'] + ').',
+                    'Bu klasördeki yeni oturumlar artık Beyin\'den bir şey almaz. Beyin\'e yazılmış kayıtlar yerinde kalır.']
+        return ['Bu klasör bağlı değil; hiçbir şey değişmedi.']
+    if command == 'durum':
+        words = {'ok': 'yerinde', 'missing': 'klasör yok', 'changed': 'aynı yolda başka klasör var, yeniden bağla'}
+        lines = ['Bağlı klasörler (' + str(len(result['links'])) + '):' if result['links'] else 'Bağlı klasör yok.']
+        lines += ['- ' + row['project'] + ': ' + row['root'] + ' (' + words[row['state']] + ')' for row in result['links']]
+        here = result['here']
+        lines.append({'linked': 'Bu klasör: bağlı, proje "' + str(here.get('project')) + '" (' + str(here.get('root')) + ').',
+                      'vault': 'Bu klasör: Beyin kasasının kendisi.',
+                      'stale': 'Bu klasör: bağlıydı ama aynı yolda artık başka bir klasör var; bir şey almaz. Yeniden bağla ya da ayir.',
+                      'nested_git': 'Bu klasör: bağlı bir projenin içindeki ayrı bir git deposu; bir şey almaz.',
+                      }.get(here['state'], 'Bu klasör: bağlı değil.'))
+        installed = [LABELS[h] for h, owner in result['clients'].items() if owner == 'mine']
+        lines.append('Köprü kurulu istemciler: ' + (', '.join(installed) if installed else 'yok (beyin.py kapi kur)'))
+        others = [LABELS[h] for h, owner in result['clients'].items() if owner in ('other', 'unidentified', 'mixed')]
+        if others:
+            lines.append('Başka bir kasaya ya da tanınmayan bir kuruluma ait: ' + ', '.join(others))
+        lines.append('Teslim: Kapı istemcinin metni modele ulaştırdığını göremez. Yeni oturumda ajan '
+                     '"Beyin bridge active" notunu görüyorsa çalışıyor.')
+        if result['status'] in ('too_new', 'unreadable'):
+            lines.append('Kapı kaydı okunamadı ya da daha yeni bir sürümden.')
+        return lines
+    if command == 'kur':
+        words = {'installed': 'kancalar kuruldu', 'kept': 'kancalar zaten bu kasanın',
+                 'other': 'başka bir kasanın köprüsü var, dokunulmadı', 'unidentified': 'tanınmayan köprü, dokunulmadı',
+                 'mixed': 'karışık köprü kaydı, dokunulmadı', 'unreadable': 'ayar dosyası okunamadı, dokunulmadı',
+                 'error': 'kancalar yazılamadı, ayar dosyası olduğu gibi kaldı'}
+        skills = {'written': 'skill yazıldı', 'kept': 'skill güncel', 'foreign': 'aynı yerde başka bir skill var, dokunulmadı'}
+        lines = ['Kapı kuruldu:']
+        for row in result['clients']:
+            lines.append('- ' + LABELS[row['harness']] + ': ' + words.get(row['hooks'], row['hooks']) +
+                         ('; ' + skills[row['skill']] if row.get('skill') else ''))
+        if any(row['harness'] == 'codex' and row['hooks'] == 'installed' for row in result['clients']):
+            lines.append('Codex: kanca özelliği açık olmalı; yeni kancaları /hooks ile onayla.')
+        lines.append('Artık bir proje klasöründe ajana "hafızamı burada kullan" demen yeter. İstemciyi yeniden başlat.')
+        return lines
+    if command == 'kaldir':
+        lines = ['Kapı kaldırıldı: ' + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
+                 str(len(result['skills'])) + ' skill dosyası, ' + str(result['links']) + ' bağlı klasör kaydı.']
+        for row in result['kept']:
+            lines.append('Bırakıldı: ' + (LABELS.get(row.get('harness'), '') or row.get('skill', '')) + ' (' +
+                         {'project_roots': 'kendi proje kökleriyle kurulmuş köprü; beyin.py bridge --uninstall ile kaldır',
+                          'edited': 'elle değiştirilmiş', 'unreadable': 'okunamadı'}[row['reason']] + ')')
+        return lines
+    return [json.dumps(result, ensure_ascii=False)]
+
+
+def _print(text, stream):
+    try:
+        print(text, file=stream)
+    except UnicodeEncodeError:  # a legacy console code page: keep the line, lose the letters
+        encoding = getattr(stream, 'encoding', None) or 'ascii'
+        print(text.encode(encoding, 'replace').decode(encoding), file=stream)
+
+
+def main(argv, vault, state, as_json=False):
+    parser = argparse.ArgumentParser(prog='beyin.py', description='Kapı: proje klasörünü Beyin\'e bağla')
+    sub = parser.add_subparsers(dest='command', required=True)
+    add = sub.add_parser('bagla', help='Bu klasörü (ya da içinde olduğu git deposunu) bağla; onay penceresi açar')
+    add.add_argument('klasor', nargs='?', help='Bağlanacak klasör (varsayılan: bulunduğun klasör)')
+    add.add_argument('--ad', help='Beyin\'deki proje adı (varsayılan: klasör adı)')
+    remove = sub.add_parser('ayir', help='Bu klasörün bağını kaldır')
+    remove.add_argument('klasor', nargs='?')
+    show = sub.add_parser('durum', help='Bağlı klasörler, bu klasör ve köprü kurulu istemciler')
+    show.add_argument('klasor', nargs='?')
+    kapi = sub.add_parser('kapi', help='Kapı kurulumu: kur ya da kaldir')
+    kapi.add_argument('islem', choices=('kur', 'kaldir'))
+    kapi.add_argument('--istemci', action='append', choices=HARNESSES, help='Yalnız bu istemci (tekrarlanabilir)')
+    for each in (add, remove, show, kapi):
+        each.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    as_json = as_json or args.json
+    command = args.islem if args.command == 'kapi' else args.command
+    try:
+        if command == 'bagla':
+            result = link(vault, state, args.klasor, args.ad)
+        elif command == 'ayir':
+            result = unlink(state, args.klasor)
+        elif command == 'durum':
+            result = status(vault, state, args.klasor)
+        elif command == 'kur':
+            result = install(vault, state, args.istemci)
+        else:
+            result = uninstall(state)
+    except KapiError as exc:
+        if as_json:
+            print(json.dumps({'error': exc.code, 'message': str(exc)}, ensure_ascii=True))
+        else:
+            _print(str(exc), sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+    else:
+        _print('\n'.join(_lines(command, result)), sys.stdout)
+    return 0 if result.get('status') != 'declined' else 1

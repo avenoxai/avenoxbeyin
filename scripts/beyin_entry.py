@@ -1763,6 +1763,10 @@ def main(argv=None):
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala
             return yakala.main((['--json'] if force_json else []) + argv[1:], vault=vault, state=state)
+        if argv and argv[0] in ('bagla', 'ayir', 'durum', 'kapi'):
+            # Kapı: link a project folder from inside it; its own small CLI, no index or sync engine.
+            import beyin_v3_kapi as kapi
+            return kapi.main(argv, vault=vault, state=state, as_json=force_json)
         if argv and argv[0] == 'web':
             # Optional local web view; only this explicit command ever starts it.
             import beyin_v3_web as web

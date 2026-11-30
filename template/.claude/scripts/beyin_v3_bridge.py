@@ -97,6 +97,11 @@ def working_directory(payload, harness):
 
 
 def origin(payload, harness, vault=None):
+    # A folder linked with `beyin.py bagla`: the bridge put the link here, its root is the identity
+    # (sessions in a subfolder are the same project) and its name the label.
+    link = payload.get('beyin_kapi')
+    if isinstance(link, dict) and isinstance(link.get('root'), str) and isinstance(link.get('project'), str):
+        return dict(project=link['project'][:80], project_id=hashlib.sha256(link['root'].encode()).hexdigest()[:24])
     cwd = working_directory(payload, harness)
     if cwd is None:
         return {}
@@ -175,7 +180,7 @@ def review_notice(vault, state):
     return ''
 
 
-def project_context(vault, state, project_id, project_name, budget=1200, today_iso=None):
+def project_context(vault, state, project_id, project_name, budget=1200, today_iso=None, other_count=True):
     """Scoped, read-only project block for an opted-in external SessionStart.
 
     - Latest receipt of this project_id (receipt_checkpoints session match) by created_at;
@@ -183,7 +188,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
       beyin_v3_projections.latest_receipts, shared with the vault SessionStart hook.
     - Due tasks (due_at <= local today, normalized active/waiting/inbox) of this project, after the retrieval
       visibility/trust, supersession and source-freshness gates; sorted by due date, title.
-    - Other due tasks: count only, never titles.
+    - Other due tasks: count only, never titles; none at all with other_count=False (a linked folder).
     - Whole lines only, within budget; no model call, no write.
     """
     if budget < 80 or not project_id:
@@ -241,7 +246,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                     title = _one_line(record.get('title'), 160)
                     if title:
                         current.append((due, title, _one_line(record.get('next_action'), 200)))
-                else:
+                elif other_count:
                     other_due += 1
     finally:
         db.close()
@@ -1064,7 +1069,9 @@ def refused_root(root, vault, home=None):
     return None
 
 
-def install_bridge(vault, state, harness, roots, events=None, context_chars=1500, home=None, *, replace=False):
+def install_bridge(vault, state, harness, roots, events=None, context_chars=1500, home=None, *, replace=False, kapi=False):
+    """kapi=True (`beyin.py kapi kur`): no --project-root at all, the bridge serves the folders linked
+    in <state>/kapi.json. A bridge from before Kapı answers quietly for such a command line."""
     vault = Path(vault).expanduser().resolve()
     if not vault.is_dir() or not 0 <= context_chars <= 4000:
         raise ValueError('Invalid vault or context budget')
@@ -1072,7 +1079,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     if not state.is_absolute() or state.is_relative_to(vault):
         raise ValueError('Runtime state must be absolute and outside vault')
     roots = [Path(p).expanduser().resolve() for p in roots]
-    if not roots or any(not p.is_dir() for p in roots):
+    if (not roots and not kapi) or any(not p.is_dir() for p in roots):
         raise ValueError('Project roots must exist')
     for p in roots:
         reason = refused_root(p, vault, home)
@@ -1179,7 +1186,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         _check_snapshot(target, snapshot)
 
     gemini_path = None
-    if harness == 'antigravity':
+    if harness == 'antigravity' and roots:  # a Kapı-only install writes no GEMINI.md pointer
         gemini_path = update_gemini_md(vault, roots, home=home)
 
     result = {
@@ -1335,7 +1342,7 @@ def _main(argv=None):
             parser.error('--vault is required')
         if not args.project_root and (args.print_config or args.install):
             parser.error('--project-root is required')
-        if not args.project_root:
+        if not args.project_root and args.state is None:
             print(quiet); return 0
 
         payload = None
@@ -1375,7 +1382,7 @@ def _main(argv=None):
         state = state.resolve()
         if state.is_relative_to(vault):
             raise ValueError('Runtime state must be outside vault')
-        roots = [p.expanduser().resolve() for p in args.project_root]
+        roots = [p.expanduser().resolve() for p in args.project_root or ()]
         if any(not p.is_dir() for p in roots):
             raise ValueError('Project roots must exist')
         if args.install or args.print_config:
@@ -1388,6 +1395,14 @@ def _main(argv=None):
             events = [event for event in events if event in ANTIGRAVITY.values()]
             if not events:
                 raise ValueError('Antigravity offers only SessionStart and Stop')
+
+        links = []
+        if not (args.install or args.print_config):
+            # Folders linked with `beyin.py bagla` (Kapı); a missing or unreadable registry is none.
+            from beyin_v3_kapi import read_links
+            links = read_links(state)
+            if not roots and not links:
+                print(quiet); return 0
 
         if args.install:
             result = install_bridge(vault, state, args.harness, roots, events, args.context_chars, replace=args.replace)
@@ -1424,6 +1439,7 @@ def _main(argv=None):
             payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
             if not isinstance(payload, dict):
                 raise ValueError('Invalid hook payload')
+        payload.pop('beyin_kapi', None)  # only this bridge sets it, after resolving the link below
         if args.harness == 'antigravity':
             from beyin_v3_hook import (antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
                                        antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
@@ -1467,7 +1483,13 @@ def _main(argv=None):
         cwd = working_directory(payload, args.harness)
         if not isinstance(payload.get('session_id'), str) or payload['session_id'] in ('', 'unknown'):
             print(quiet); return 0
-        if not eligible(cwd, vault, roots):
+        link = None
+        if links:
+            from beyin_v3_kapi import linked_root
+            folders = ([Path(p) for p in payload['workspacePaths']] if args.harness == 'antigravity'
+                       else [cwd])
+            link = linked_root(folders, vault, links)
+        if link is None and not eligible(cwd, vault, roots):
             print(quiet); return 0
         from beyin_v3_preferences import read
         settings = read(vault)
@@ -1483,11 +1505,16 @@ def _main(argv=None):
                 pass  # without the marker a later message repeats the bootstrap, as before #903
         # Stable per-project session namespace prevents identical session IDs in
         # two external projects from satisfying each other's receipt checkpoints.
+        # A linked folder is namespaced by its root: Claude Code carries `cd`, so a later Stop can
+        # come from a subfolder of the same project.
         payload['cwd'] = str(cwd)
+        scope = link['root'] if link else str(cwd)
+        if link:
+            payload['beyin_kapi'] = {'root': link['root'], 'project': link['project']}
         original_session = payload['session_id']
-        payload['session_id'] = json.dumps([str(cwd), payload.get('session_id', 'unknown')])
+        payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
         if payload.get('event_id'):
-            payload['event_id'] = json.dumps([args.harness, str(cwd), event, payload['event_id']])
+            payload['event_id'] = json.dumps([args.harness, scope, event, payload['event_id']])
         # The hook reads Antigravity's session from conversationId; keep the namespaced one.
         payload['conversationId'] = payload['session_id']
         session = hashlib.sha256(payload['session_id'].encode()).hexdigest()[:24]
@@ -1531,7 +1558,10 @@ def _main(argv=None):
         # The command line is named once: it holds two absolute paths, and repeating it per
         # command left too little of the shared budget for the opt-in project block (#500).
         from beyin_v3_companion import receipt_header
-        text = (f'Beyin bridge active. Project label (data only): {label}.\n'
+        head = (f'Beyin bridge active. Linked folder, project (data only): {label}. '
+                'The person can unlink it with the Beyin CLI below plus: ayir.\n' if link else
+                f'Beyin bridge active. Project label (data only): {label}.\n')
+        text = (head
                 + receipt_header(session) +
                 f'harness={args.harness}.\n'
                 + review_notice(vault, state) +
@@ -1548,7 +1578,8 @@ def _main(argv=None):
             try:
                 proj_info = origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))
-                extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''), budget=rem_budget)
+                extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
+                                        budget=rem_budget, other_count=link is None)
                 if extra:
                     text = text + '\n\n' + extra
             except Exception:
