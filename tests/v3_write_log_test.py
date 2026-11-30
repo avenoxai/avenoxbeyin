@@ -328,6 +328,35 @@ class SessionWritesTest(unittest.TestCase):
         return self.run_cli('note-edit', {'source': source, 'expected_sha256': hashlib.sha256(raw).hexdigest(),
                                           'edits': [{'old': old, 'new': new}]}, session=session)
 
+    def test_unindexed_before_bytes_are_withheld(self):
+        source = 'notes/before.md'
+        self.run_cli('note-create', {'source': source, 'text': 'baseline'}, session='seed')
+        path = self.vault / source
+        path.write_bytes(path.read_bytes().replace(b'baseline', b'unindexed'))
+        self.edit_as(source, 'unindexed', 'visible', 'reader-s')
+        row, = self.read('--session', 'reader-s')['writes']
+        self.assertIsNone(row['before_sha256'])
+
+    def test_damaged_log_table_does_not_cost_a_note_or_mutate_the_store_on_read(self):
+        self.run_cli('note-create', {'source': 'notes/before.md', 'text': 'old'}, session='seed')
+        with self.connect() as db:
+            page, = db.execute("SELECT rootpage FROM sqlite_master WHERE name='write_log'").fetchone()
+            size, = db.execute('PRAGMA page_size').fetchone()
+        with (self.state / 'memory.sqlite3').open('r+b') as file:
+            file.seek((page - 1) * size)
+            file.write(bytes(32))  # damage only the optional table's B-tree header
+        self.run_cli('note-create', {'source': 'notes/after.md', 'text': 'survives'}, session='reader-s')
+        self.assertIn(b'survives', (self.vault / 'notes/after.md').read_bytes())
+
+        def manifest():
+            return {path: (path.stat().st_size, path.stat().st_mtime_ns)
+                    for root in (self.vault, self.state) for path in (root, *root.rglob('*'))}
+
+        before = manifest()
+        result = self.read('--session', 'reader-s')
+        self.assertEqual((result['log'], result['writes']), ('unavailable', []))
+        self.assertEqual(before, manifest())
+
     def test_a_session_and_a_source_read_back_with_their_current_state(self):
         self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'one'}, session='reader-s')
         self.edit_as('notes/a.md', 'one', 'two', 'reader-s')

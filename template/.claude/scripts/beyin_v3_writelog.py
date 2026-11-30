@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import sqlite3
 
 AUDIENCES = ('public', 'internal', 'private')
 LIMITS = ('Retained observations only: rows go after about 30 days, a failed or crashed log write leaves no row, '
@@ -109,23 +110,26 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
     if source is not None:
         check_source(source)
     result = {'session': key, 'client': client, 'source': source, 'log': 'absent', 'limits': LIMITS, 'writes': []}
-    with store._connect() as db:
-        db.execute('BEGIN')  # one snapshot for the table check, the rows and the index
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
-            return result
-        result['log'] = 'present'
-        if key:
-            found = _rows(db, 'session=?' + (' AND harness=?' if client else ''), (key, client) if client else (key,))
-        else:
-            found = _rows(db, 'source=?', (source_key(source),))
-        allowed = authorized(store, db, vault, {row[4] for row in found}, audience)
+    try:
+        with store._connect() as db:
+            db.execute('BEGIN')  # one snapshot for the table check, the rows and the index
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+                return result
+            result['log'] = 'present'
+            if key:
+                found = _rows(db, 'session=?' + (' AND harness=?' if client else ''), (key, client) if client else (key,))
+            else:
+                found = _rows(db, 'source=?', (source_key(source),))
+            allowed = authorized(store, db, vault, {row[4] for row in found}, audience)
+    except sqlite3.DatabaseError:
+        return dict(result, log='unavailable')
     for session, harness, at, kind, hashed, before, after in found:
         if hashed not in allowed or after not in allowed[hashed][3]:
             continue  # not authorized, or not a revision of this note: left out whole
-        path, _, current, _ = allowed[hashed]
+        path, _, current, revisions = allowed[hashed]
         result['writes'].append({'source': path, 'session': session, 'harness': harness, 'kind': kind,
                                  'recorded_at': datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds'),
-                                 'before_sha256': before, 'after_sha256': after,
+                                 'before_sha256': before if before in revisions else None, 'after_sha256': after,
                                  'current': 'same' if current == after else 'changed'})
     return result
 
