@@ -18,7 +18,7 @@ python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --pr
 python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --install
 ```
 
-Plan dosya yollarını ve yapılacak işlemi gösterir. Kurucu `AGENTS.md` içine işaretli bir blok ve iki dosya yazar.
+Plan dosya yollarını ve yapılacak işlemi gösterir. Mevcut talimatlar değişecekse `backup_files` tam yedeğin beklenen yolunu listeler. Kurulum ve kaldırma sonuçları oluşturulan yedeklerin gerçek yollarını gösterir. Kurucu `AGENTS.md` içine işaretli bir blok ve iki dosya yazar.
 
 - `.agents/skills/beyin-v3/SKILL.md`
 - `.claude/skills/beyin-v3/SKILL.md`

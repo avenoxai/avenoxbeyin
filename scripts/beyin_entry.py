@@ -1637,6 +1637,8 @@ def human_result(result, command, installed_version=None):
         harness = result.get('harness', 'bilinmiyor')
         if status == 'installed' and harness == 'openbot':
             lines = ['OpenBot çalışma alanı köprüsü kuruldu:']
+            for path in result.get('backup_files') or []:
+                lines.append('  Önceki AGENTS.md dosyasının tam yedeği: ' + plain_text(path))
             for path in result.get('agent_files') or []:
                 lines.append('  Ajan talimatı: ' + plain_text(path))
             for path in result.get('skill_files') or []:
@@ -1667,6 +1669,8 @@ def human_result(result, command, installed_version=None):
         elif status == 'uninstalled':
             if harness == 'openbot':
                 lines = ['OpenBot çalışma alanı köprüsü kaldırıldı:']
+                for path in result.get('backup_files') or []:
+                    lines.append('  Önceki AGENTS.md dosyasının tam yedeği: ' + plain_text(path))
                 for path in result.get('agent_files') or []:
                     lines.append('  Temizlenen talimat: ' + plain_text(path))
                 for path in result.get('skill_files') or []:

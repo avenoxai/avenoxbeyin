@@ -218,6 +218,10 @@ class Change:
     desired: bytes | None
     info: os.stat_result | None
 
+    @property
+    def needs_backup(self):
+        return self.path.name == "AGENTS.md" and self.original is not None and self.original != self.desired
+
 
 def _read_target(path, vault):
     _checked_path(path)
@@ -250,9 +254,15 @@ def _prepare(vault, roots, home, remove, replace):
 
 def _plan(vault, workspaces, changes, db):
     inspections = [inspect_workspace(ws, vault, db) for ws in workspaces]
+    backups = [next(path for path in _backup_paths(c.path) if not os.path.lexists(path))
+               for c in changes if c.needs_backup]
+    warnings = list(dict.fromkeys(w for i in inspections for w in i["warnings"]))
+    if backups:
+        warnings.append("AGENTS.md backups retain a full copy of the existing instructions in the workspace.")
     return dict(harness="openbot", project_roots=list(map(str, workspaces)), workspaces=inspections,
+                backup_files=list(map(str, backups)),
                 files={str(c.path): "unchanged" if c.original == c.desired else "write" for c in changes},
-                warnings=list(dict.fromkeys(w for i in inspections for w in i["warnings"])),
+                warnings=warnings,
                 recommended_commands=list(dict.fromkeys(c for i in inspections for c in i["recommended_commands"])))
 
 
@@ -283,9 +293,13 @@ def _apply(path, staged):
         os.replace(staged, path)
 
 
-def _backup(path, payload):
+def _backup_paths(path):
     for index in range(sys.maxsize):
-        backup = path.with_name(path.name + (f".bak.{index}" if index else ".bak"))
+        yield path.with_name(path.name + (f".bak.{index}" if index else ".bak"))
+
+
+def _backup(path, payload):
+    for backup in _backup_paths(path):
         try:
             fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
         except FileExistsError:
@@ -304,7 +318,7 @@ def _backup(path, payload):
 def _commit(workspaces, changes, vault, home):
     pending = [c for c in changes if c.desired != c.original]
     if not pending:
-        return
+        return []
     def verify_original(change):
         raw, info = _read_target(change.path, vault)
         if raw != change.original or _global_json_stamp(info) != _global_json_stamp(change.info):
@@ -331,7 +345,7 @@ def _commit(workspaces, changes, vault, home):
                 try:
                     for c, new, old in staged:
                         verify_original(c)
-                        if c.path.name == "AGENTS.md" and c.original is not None:
+                        if c.needs_backup:
                             backups.append(_backup(c.path, c.original))
                         _apply(c.path, new)
                         applied.append((c, old))
@@ -351,6 +365,7 @@ def _commit(workspaces, changes, vault, home):
                 except OSError:
                     pass
             raise
+    return list(map(str, backups))
 
 
 def install_openbot_bridge(vault, state, roots, openbot_db=None, *, home=None, replace=False):
@@ -358,15 +373,15 @@ def install_openbot_bridge(vault, state, roots, openbot_db=None, *, home=None, r
         raise ValueError("Runtime state must be absolute and outside vault")
     workspaces, changes = _prepare(vault, roots, home, False, replace)
     result = _plan(vault, workspaces, changes, openbot_db)
-    _commit(workspaces, changes, Path(vault).resolve(), home)
-    return dict(result, status="installed", agent_files=[str(c.path) for c in changes if c.path.name == "AGENTS.md"],
+    backups = _commit(workspaces, changes, Path(vault).resolve(), home)
+    return dict(result, status="installed", backup_files=backups, agent_files=[str(c.path) for c in changes if c.path.name == "AGENTS.md"],
                 skill_files=[str(c.path) for c in changes if c.path.name == "SKILL.md"])
 
 
 def uninstall_openbot_bridge(roots, *, vault, home=None):
     workspaces, changes = _prepare(vault, roots, home, True, False)
-    _commit(workspaces, changes, Path(vault).resolve(), home)
+    backups = _commit(workspaces, changes, Path(vault).resolve(), home)
     removed = [c.path for c in changes if c.original != c.desired]
-    return dict(harness="openbot", status="uninstalled", project_roots=list(map(str, workspaces)),
+    return dict(harness="openbot", status="uninstalled", backup_files=backups, project_roots=list(map(str, workspaces)),
                 removed_count=len(removed), agent_files=[str(p) for p in removed if p.name == "AGENTS.md"],
                 skill_files=[str(p) for p in removed if p.name == "SKILL.md"])

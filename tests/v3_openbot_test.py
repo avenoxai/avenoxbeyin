@@ -124,6 +124,8 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertEqual(printed.returncode, 0, printed.stderr.decode('utf-8', errors='replace'))
         plan = json.loads(printed.stdout)
         self.assertEqual(plan['harness'], 'openbot')
+        self.assertEqual(plan['backup_files'], [str(self.workspace / 'AGENTS.md.bak')])
+        self.assertTrue(any('full copy' in warning for warning in plan['warnings']))
         self.assertIn(str(agents_md), plan['files'])
         self.assertIn(str(self.workspace / '.agents/skills/beyin-v3/SKILL.md'), plan['files'])
         self.assertIn(str(self.workspace / '.claude/skills/beyin-v3/SKILL.md'), plan['files'])
@@ -134,6 +136,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
         human_out = installed.stdout.decode('utf-8')
         self.assertIn('OpenBot çalışma alanı köprüsü kuruldu', human_out)
+        self.assertIn(str(self.workspace / 'AGENTS.md.bak'), human_out)
         self.assertTrue((self.workspace / 'AGENTS.md.bak').is_file())
         self.assertNotIn('Kişisel ajan kuralı', printed.stdout.decode())
         md_text = agents_md.read_text(encoding='utf-8')
@@ -144,9 +147,14 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertTrue((self.workspace / '.claude/skills/beyin-v3/SKILL.md').is_file())
 
         # Re-installing unchanged workspace is idempotent (no second backup).
+        unchanged = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config'],
+                               self.vault, self.env)
+        self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+        self.assertEqual(json.loads(unchanged.stdout)['backup_files'], [])
         reinstalled = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install'],
                                  self.vault, self.env)
         self.assertEqual(reinstalled.returncode, 0, reinstalled.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual(json.loads(reinstalled.stdout)['backup_files'], [])
         self.assertFalse((self.workspace / 'AGENTS.md.bak.1').exists())
 
         # Uninstall without --project-root must fail clearly.
@@ -159,6 +167,8 @@ class OpenBotClientContractTest(unittest.TestCase):
         un_data = json.loads(uninstalled.stdout)
         self.assertEqual(un_data['status'], 'uninstalled')
         self.assertEqual(un_data['removed_count'], 3)
+        self.assertEqual(un_data['backup_files'], [str(self.workspace / 'AGENTS.md.bak.1')])
+        self.assertEqual((self.workspace / 'AGENTS.md.bak.1').read_text(encoding='utf-8'), md_text)
         md_after = agents_md.read_text(encoding='utf-8')
         self.assertNotIn(openbot.OPENBOT_START, md_after)
         self.assertIn('Kişisel ajan kuralı korunmalı.', md_after)
