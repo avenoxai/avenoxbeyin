@@ -1,5 +1,5 @@
 """Deterministic receipt indexes; never rewrite existing human daily/knowledge."""
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -24,6 +24,7 @@ RECEIPT_VIEW_SOURCES_ROW = 'receipt_view_sources'
 # Shown in place of a summary whose receipt refers to a private or untrusted source: removing the
 # ref alone does not anonymize the summary, which usually describes that source.
 WITHHELD_SUMMARY = '[summary withheld: the receipt refers to a private or untrusted source]'
+OUTCOMES_LIMIT = 50
 RECEIPT_VIEW_RECEIPT_SUFFIX = '.md.view-provenance.json'
 
 
@@ -899,7 +900,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
         grouped[day].append((_receipt_instant(event['created_at']), event['created_at'], source, summary,
                              '' if withheld else event['event_id']))
     desired = {}
-    outcomes = []
+    # Ownership checks must reproduce the complete pre-limit view.
+    outcomes = deque(maxlen=None if receipt_sources is not None or released_format else OUTCOMES_LIMIT)
     # Only live views check the disk; ownership proofs (receipt_sources) and the released format do not.
     existing_receipts = None
     if not released_format and receipt_sources is None:
@@ -924,11 +926,17 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
         # Omit human notes before sync claims desired paths as view provenance.
-        # Outcomes were collected above and remain available in the shared index.
+        # A human daily must not affect which receipts qualify for the shared index.
         if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
             desired[relative] = render({'generated': True, 'kind': 'receipt-index'}, '# Recorded outcomes\n\nAgent-authored claims, not independently verified facts.\n\n'+'\n'.join(entries))
     if outcomes:
-        desired['knowledge/v3/outcomes.md'] = render({'generated': True, 'kind': 'receipt-index'}, '# Outcome source index\n\nThis index links semantic receipts. It is not an automatic knowledge compiler.\n\n'+''.join(outcomes))
+        guide = ''
+        if sum(map(len, grouped.values())) > len(outcomes):
+            guide = (f'Only the {OUTCOMES_LIMIT} newest receipts are listed. Older receipts remain in `receipts/`; '
+                     '`python3 beyin.py recap --since YYYY-MM-DD --until YYYY-MM-DD` lists them by date.\n\n')
+        header = '# Outcome source index\n\nThis index links semantic receipts. It is not an automatic knowledge compiler.\n\n'
+        desired['knowledge/v3/outcomes.md'] = render(
+            {'generated': True, 'kind': 'receipt-index'}, header + guide + ''.join(outcomes))
     return desired
 
 
