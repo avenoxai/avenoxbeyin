@@ -232,6 +232,24 @@ class WriteLogTest(unittest.TestCase):
         import beyin_v3_writelog as write_log  # this process runs outside the vault: a namespaced key
         self.assertEqual([row[:3] for row in self.rows()], [(write_log.session_key('partial-s', self.vault), 'claude', 'cli')])
 
+    def test_task_publication_is_logged_before_parent_directory_flush(self):
+        from unittest.mock import patch
+        import beyin_v3_sync
+        from v3_package_helpers import clean_environ
+
+        source = 'tasks/partial.md'
+        request = Path(self.temp.name) / 'task.json'
+        request.write_text(json.dumps({'source': source, 'text': 'synthetic task',
+                                       'metadata': {'id': 'partial', 'owner': 'local', 'project': 'test',
+                                                    'status': 'inbox'}}), encoding='utf-8')
+        with clean_environ(CLAUDE_CODE_SESSION_ID='task-writer'), \
+                patch.object(beyin_v3_sync, '_fsync_parent', side_effect=OSError('after publication')):
+            _, code = source_cli().main(['--vault', str(self.vault), '--state', str(self.state),
+                                         'task-create', '--file', str(request)], return_result=True)
+        self.assertEqual(code, 1)
+        row, = self.rows()
+        self.assertEqual(row[1:], ('claude', 'cli', session_key(source), None, self.digest(source)))
+
     def test_a_damaged_or_blocked_log_costs_no_write_and_leaves_the_index_whole(self):
         self.run_cli('note-create', {'source': 'notes/seed.md', 'text': 'seed'}, session='seed-s')
         damage_log_page(self.state)
