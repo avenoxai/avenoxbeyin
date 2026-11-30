@@ -120,7 +120,8 @@ python3 scripts/beyin_v3.py --vault /absolute/vault recap --since 2026-09-24 --u
 
 Retrieval JSON accepts `query`, `project`, `audience`, `statuses`, `limit`, and
 `budget_chars`. JSON fields override corresponding command-line retrieval
-options. Command-line `--status` can be repeated. `--limit` defaults to 5 and
+options. `audience` accepts only `internal` and `public`; any other value is
+rejected. Command-line `--status` can be repeated. `--limit` defaults to 5 and
 `--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`;
 choose its harness using `--harness`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
