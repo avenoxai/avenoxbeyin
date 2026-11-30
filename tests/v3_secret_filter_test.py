@@ -243,6 +243,12 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_turkish_password_spellings_and_possessives(self):
+        for name in ('ŞİFRE', 'Şifre', 'şifre', 'SIFRE', 'sifre', 'şifrem', 'parolası'):
+            with self.subTest(name=name):
+                self.assertEqual(redact(f'{name}: Synth3ticValue99', self.state),
+                                 ('[REDACTED]', 1))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"
