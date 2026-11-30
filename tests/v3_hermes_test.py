@@ -417,9 +417,15 @@ class HermesHarnessTest(unittest.TestCase):
         chat = hooks['pre_llm_call'](session_id='sohbet', user_message='selam', is_first_turn=True, platform='telegram')
         self.assertIn(canary, chat['context'])
         reader['cwd'] = str(self.vault)
-        resumed = hooks['pre_llm_call'](session_id='sohbet', user_message='klima kargo DHL', is_first_turn=False,
-                                        platform='cli')
-        self.assertIsNone(resumed, 'The remembered telegram platform must not authorize a local turn')
+        history = [{'role': 'user', 'content': chat['context']}]
+        for platform in ('cli', 'tui'):
+            with self.subTest(platform=platform), patch.object(self.module, 'run_hook') as bridge:
+                resumed = hooks['pre_llm_call'](
+                    session_id='sohbet', user_message='klima kargo DHL', is_first_turn=False,
+                    platform=platform, conversation_history=history)
+                self.assertIsNone(resumed, 'The resumed client receives no fresh hook context')
+                bridge.assert_not_called()
+                self.assertIn(canary, history[0]['content'], 'Hermes still owns the prior channel history')
         stored = json.loads((self.state / self.module.TURNS_FILE).read_text(encoding='utf-8'))
         record = stored['sessions'][hashlib.sha256(b'sohbet').hexdigest()]
         self.assertEqual((record['platform'], record['turns']), ('telegram', 1), 'attendance keeps the first platform')

@@ -239,6 +239,18 @@ vault içinde açıldığını göstermez.
 [yerel bağlantı ve proje eklentileri](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_local.py#L182-L220),
 [callback alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/agent/turn_context.py#L809-L823).
 
+Aynı CLI oturumu vault dışında başka bir terminalden `--resume` ile açıldığında
+`active_policy().cwd` ve `session_cwd()` hâlâ oturumun oluşturulduğu vault'u
+gösterebilir. Hermes `prompt.submit` isteğinde gönderen terminalin dizinini
+kabul etmez. İlk mesajı da sonradan bağlanan bir istemci gönderebilir.
+Dolayısıyla standart CLI ve TUI'de klasöre göre otomatik bağlam verebilmek için
+Hermes'in **her mesajı gönderen istemcinin yerel çalışma dizinini** o turla
+birlikte eklentiye iletmesi gerekir. Bu sürümde vault içinde de otomatik
+bağlam kapalıdır.
+[Oturumu sürdürme](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/hermes_cli/gateway_chat.py#L127-L134),
+[mesaj kabul alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_controls.py#L680-L699),
+[oturum dizininin tura bağlanması](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_policy.py#L888-L912).
+
 Callback'teki `platform`, turu yürüten ajanın etiketidir. Bazı Hermes yolları açıkça verilen
 kaynak etiketini korur. Beyin bu etiket üzerinden kanalın sahibini, sohbeti, göndereni veya
 çalışma alanını doğrulamaz. Örneğin `telegram` kabul edildiğinde bu kuralın kendisi özel sohbet
