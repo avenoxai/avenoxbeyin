@@ -49,7 +49,7 @@ except ImportError:
     def read_inbox_settings(state):
         return {'enabled': False, 'max_items': 10, 'max_days': 7, 'folders': []}, False
 
-    def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None):
+    def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None, *, include_note=None):
         return {'folders': [], 'attention': False, 'max_items': max_items, 'max_days': max_days}
 
 EXTENDED_TERMINAL_STATUSES = frozenset(TERMINAL_STATUSES | {
@@ -277,7 +277,7 @@ def _inbox_unavailable(reason, error=None):
     return report
 
 
-def scan_inbox(vault: Path, now: float, state: Path | None = None) -> dict:
+def scan_inbox(vault: Path, now: float, state: Path | None = None, *, include_note=None) -> dict:
     """Scan inbox items using the unified hygiene inbox report (#253).
 
     Respects user-configured --inbox-folder / inbox-report.json settings and
@@ -297,7 +297,7 @@ def scan_inbox(vault: Path, now: float, state: Path | None = None) -> dict:
             return _inbox_unavailable('inbox_settings_unreadable', type(exc).__name__)
 
     try:
-        rep = inbox_report(vault, state=state, now=now, folders=folders)
+        rep = inbox_report(vault, state=state, now=now, folders=folders, include_note=include_note)
         folder_rows = rep.get('folders', [])
         total_notes = sum(f.get('notes', 0) for f in folder_rows)
         oldest_days = None

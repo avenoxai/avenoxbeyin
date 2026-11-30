@@ -31,7 +31,10 @@ python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agent
 Windows'ta `python3` yerine `py -3` ve gerçek Windows yollarınızı kullanın.
 State, kurulu `.beyin-runtime.json` dosyasından bulunur; özel kullanımda `--state`
 ile verilebilir. `--project-root` tekrarlanabilir ve alt klasörleri kapsar.
-Tüm home/disk yerine gerçekten istediğiniz proje köklerini seçin.
+Ev klasörünüz, onun üst klasörleri, disk ya da bağlı birim kökü ve vault'u içeren
+klasörler proje kökü olarak kabul edilmez: `--install` ve `--print-config` hata vererek durur.
+Daha önce böyle bir kökle kurulmuş köprü çalışmaya devam eder; yeniden kurulumda
+aynı kök reddedilir.
 
 Otomatik kurulum (`--install`):
 - İlgili harness'in global ayar dosyasını otomatik tespit eder ve köprü hook'larını güvenle ekler:
@@ -40,7 +43,7 @@ Otomatik kurulum (`--install`):
   - Antigravity: `~/.gemini/config/hooks.json`.
   - OpenCode: `~/.config/opencode/plugins/beyin-v3-bridge.js` (`XDG_CONFIG_HOME` varsa `$XDG_CONFIG_HOME/opencode/plugins`). OpenCode'un proje eklentisi yalnız vault içinde yüklendiği için köprü, dört yaşam döngüsü olayını `beyin_v3_bridge.py`'ye ileten yönetilen bir global eklenti yazar. Python yolu, köprü komutu ve proje kökleri eklentinin bir üst klasöründeki yönetilen `beyin-v3-bridge.json` dosyasındadır (`~/.config/opencode/beyin-v3-bridge.json`); eklenti bu dosyayı her olayda okur. Çalışan bir OpenCode 2.2.6 servisi, yerinde yeniden yazılan eklenti dosyasına rağmen önceden içe aktardığı modülü kullanmaya devam etti; kökler bu yüzden modülde tutulmaz. Kökleri daraltan yeniden kurulum ve `--uninstall` servisi yeniden başlatmadan bir sonraki olaydan itibaren geçerli olur. Vault ve proje kökleri dışında sessizdir; Companion verisi taşımaz. İki yoldan birinde kullanıcıya ait bir dosya varsa hiçbiri yazılmaz, kurulum hata vererek durur. `--uninstall` yalnız yönetilen iki dosyayı siler. Yolu `opencode debug paths` çıktısındaki `config` satırıyla karşılaştırın (1.19.5 ve 2.2.6'da var); OpenCode servisi başka bir `XDG_CONFIG_HOME` ile çalışıyorsa kurulumu aynı değerle yapın.
 - **Otomatik `.bak` yedeği**: Var olan herhangi bir konfigürasyon dosyası değiştirilmeden önce yanına `.bak` uzantılı yedeği kaydedilir (örn. `hooks.json.bak`, `settings.json.bak`).
-- **Antigravity `GEMINI.md` işaretçisi**: `--harness antigravity --install` çalıştırıldığında, hook kaydına ek olarak kullanıcı ana dizinindeki `~/.gemini/config/GEMINI.md` dosyasına vault konumunu ve temel yönergeleri işaret eden idempotent bir blok (`<!-- beyin-v3-bridge:start --> ... <!-- beyin-v3-bridge:end -->`) eklenir veya güncellenir. Mevcut dosya varsa önce `GEMINI.md.bak` olarak yedeklenir.
+- **Antigravity `GEMINI.md` işaretçisi**: `--harness antigravity --install` çalıştırıldığında, hook kaydına ek olarak kullanıcı ana dizinindeki `~/.gemini/config/GEMINI.md` dosyasına temel yönergeleri taşıyan idempotent bir blok (`<!-- beyin-v3-bridge:start --> ... <!-- beyin-v3-bridge:end -->`) eklenir veya güncellenir. Mevcut dosya varsa önce `GEMINI.md.bak` olarak yedeklenir. Antigravity bu dosyayı her çalışma alanında yükler; bu yüzden blokta vault konumu ve proje kökleri yazmaz. Blok modele yalnız vault yolunu bu genel metinden çıkarmamasını ve aramamasını söyler; yerel yönergeler (vault içinde açılan oturumda vault'un kendi hook'ları), kullanıcının açık komutları ve köprünün sonraki mesajları geçerli kalır. Mutlak Beyin CLI yolu köprünün kendi mesajlarındadır: seçilen proje köklerinde konuşma başındaki başlangıç notu ve düzenlemeden sonraki receipt hatırlatması. `--context-chars 0`, tam talimata yetmeyen küçük bir bütçe ya da kapalı `context_mode` ile başlangıç notu gelmez; receipt hatırlatması yine CLI yolunu verir, ondan önce yapılacak bir hafıza araması için yolu kullanıcı verir. Önceki sürümlerin bloğu vault konumunu ve proje köklerini içeriyordu. Güncelleme genel dosyalara dokunmaz; eski blok `--install` yeniden çalıştırılana kadar kalır ve `doctor` bunu söyler. Hook kaydı artık yoksa `bridge --harness antigravity --uninstall` sahipsiz bloğu kaldırır. Dosyada eşi olmayan bir köprü işareti ya da blok dışında eski bir `Vault konumu (veri):` satırı kaldıysa (eski kurulumun yarım kalmış bir kopyası), `--install`, `--uninstall` ve `doctor` dosyaya dokunmaz ve elle temizlenmesi gerektiğini söyler.
 
 Bozuk JSON veya beklenmeyen hook listesi biçimi korunur; kurulum hata vererek durur.
 Claude Code, Codex ve Antigravity hook JSON dosyalarında kurulum ve kaldırma
@@ -49,8 +52,9 @@ izinleri korunarak geçici dosya üzerinden değiştirilir. Windows'ta erişim
 bilgileri farklıysa veya dosyada alternatif veri akışı varsa işlem durur.
 Birden çok sabit bağlantısı (hardlink) olan dosyalar yerinde güncellenir.
 Yerinde yazma kesilirse önceki içeriği geri yüklemek için `.bak` yedeği kullanılabilir.
-Antigravity yönergesi de yalnız seçilen proje köklerinde geçerlidir; Companion
-dosyalarını otomatik okuma veya değiştirme talimatı vermez.
+Antigravity köprüsü de yalnız seçilen proje köklerinde çalışır; bu sınırı
+`GEMINI.md` metni değil köprünün kendisi uygular. Yönerge Companion dosyalarını
+otomatik okuma veya değiştirme talimatı vermez.
 
 Global istemci ayarları vault güncellemesinin rollback kapsamına girmez.
 Antigravity harness adı ve receipt biçimi 3.11.0'da zaten desteklenir; bu değişiklik
@@ -137,7 +141,10 @@ yolunu çağırmaya devam eder ([#618](https://github.com/avenoxai/avenoxbeyin/i
   kullanılır. İstemcinin kullandığı hesap ve varsa özel `CLAUDE_CONFIG_DIR` /
   `CODEX_HOME` ile çalıştır. İlgili genel ayarda
   Beyin köprü handler'ları yenilenir, ilgisiz ayarlar korunur. Antigravity'nin
-  `GEMINI.md` köprü işaretçisi de yeni vault yoluyla güncellenir.
+  `GEMINI.md` köprü işaretçisi yol taşımadığı için değişmez; önceki bir sürümün
+  bloğu kaldıysa bu kurulum onu da yeniler. Reddedilen bir kök
+  varsa (ev klasörü, disk kökü ya da artık vault'u içeren bir klasör) onun yerine
+  kapsamak istediğiniz proje klasörlerini tek tek verin.
 - Elle kurduysan aynı kapsam, olay ve bütçe seçenekleriyle yeni konumdan
   `--print-config` çıktısını üret ve genel ayarda yalnız eski Beyin köprü
   handler'larını değiştir. Dosyanın tamamını ezme.
@@ -163,8 +170,13 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   Bu olay kuyruğa alınmaz, senkronizasyon başlatmaz ve bağlam eklemez; yalnız runtime
   klasöründe bu proje ve oturumun hash'iyle adlandırılmış küçük bir düzenleme işareti
   yazar. Yol, araç girdisi veya transcript saklanmaz. Kabuk komutuyla yapılan
-  düzenlemeler bu olayı tetiklemez; `beyin.py` ile Claude Code Bash aracından yazılan
-  not veya görev aynı işareti açar (Claude Code'un `CLAUDE_CODE_SESSION_ID` değeriyle).
+  düzenlemeler bu olayı tetiklemez; `beyin.py` ile Claude Code Bash aracından ya da
+  Antigravity `run_command` adımından yazılan not veya görev aynı işareti açar (Claude
+  Code'un `CLAUDE_CODE_SESSION_ID`, Antigravity'nin `ANTIGRAVITY_CONVERSATION_ID`
+  değeriyle). Bu işaretin adı komutun çalıştığı klasörden kurulur, köprünün Stop'u ise
+  oturumun klasörüne (Claude Code'da hook'un `cwd` alanı, Antigravity'de ilk çalışma
+  alanı) bakar: komut başka bir klasörde, örneğin projenin bir alt klasöründe çalıştıysa
+  köprünün Stop'u bu yazımı görmez.
 - `--event SessionStart --event SessionEnd` ile olay kümesi daraltılabilir. `Stop`
   seçilmezse `PostToolUse` handler'ı da kurulmaz. Yeniden kurulum önceki köprü
   handler'larının hepsini kaldırıp seçilen kümeyi yazar.
@@ -173,12 +185,21 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   kullanıcı mesajında 0'dan başladığı için `PreInvocation` yalnız `SessionStart` gelmemiş bir
   konuşmada (o olayı göndermeyen istemci, güncellemeden önce açılmış konuşma) bir kez başlangıç
   sayılır (#903). Kullanıcı girdisi olmadan başlayan iç içe ajan konuşması (#885) vault
-  adaptöründe olduğu gibi açılış ve checkpoint almaz. `PostToolUse` yalnız başarılı dosya yazımında (`write_file`, `edit_file`,
+  adaptöründe olduğu gibi açılış ve checkpoint almaz; kullanıcı mesajı olmadan gelen uyanma turu
+  (`initialNumSteps - 1` adımı `PLANNER_RESPONSE`) da başlangıç sayılmaz. Bu ayrım mesaj metnine
+  bakmadan, `lastUserInput` alanının boş olup olmadığı, `initialNumSteps` ve `transcriptPath`
+  içindeki adım türleriyle yapılır. 2 MB'ı aşan transcript'in ilk 64 KB'ı ile son 2 MB'ı satır
+  sınırından okunur; arada okunmayan adım kalırsa `Stop` turu sayar. `PostToolUse` yalnız başarılı dosya yazımında (`write_file`, `edit_file`,
   `code_action`, IDE'deki `write_to_file`, `replace_file_content`, `multi_replace_file_content`;
   `matcher` grubu içinde) düzenleme penceresini açar ve `{}` döner. `Stop` yalnız
-  `fullyIdle: true` iken sayılır; receipt eksikse bir kez `{"decision":"continue"}` döner,
-  devam ettirilen `Stop` (`continuationActive: true` ya da `executionNum` 0'dan büyük; 1.5.18
-  devamdan sonraki `Stop`'u `continuationActive: false`, `executionNum: 1` ile gönderdi) aynı turda
+  `fullyIdle: true` iken ve tur normal bittiğinde sayılır. `error` boş değilse ya da
+  `terminationReason` `NO_TOOL_CALL` veya `UNSPECIFIED` dışında bir değer taşıyorsa (kullanıcı
+  iptali, hata, çağrı ya da token bütçesi sınırı gibi) `{"decision":"stop"}` döner; checkpoint
+  kuyruğa alınmaz, hatırlatma yapılmaz ve düzenleme işareti sonraki normal `Stop`'a kalır. Bu iki
+  alanı göndermeyen istemcide davranış değişmez. Normal bir `Stop`'ta receipt eksikse bir kez
+  `{"decision":"continue"}` döner; `--context-fill on` açıksa en yeni `PLANNER_RESPONSE` eşiği
+  aştığında da döner (bkz. `PREFERENCES.md`). Devam ettirilen `Stop` (`continuationActive: true` ya da
+  `executionNum` 0'dan büyük; 1.5.18 devamdan sonraki `Stop`'u `continuationActive: false`, `executionNum: 1` ile gönderdi) aynı turda
   yeniden sormaz. `SessionStart` ve `PostToolUse`
   komutları `--native-event` taşımaz, olayı payload'daki `hookEventName`'den okur; bu yüzden
   3.17.0'a dönülürse o sürümün köprüsü bu iki kayda `{}` döner (yalnız 3.17.0 köprüsü sınandı). Hook komutu `hooks.json` klasöründe çalıştığı için proje, payload'daki ilk
@@ -186,13 +207,15 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   veya kurulu başka bir vault ise köprü sessiz kalır, olaylar o vault'un yerel hook'larına kalır.
 - `--context-chars 1500` başlangıç talimatı sınırıdır (0–4000). `0` enjeksiyonu
   kapatır. Tam talimat sığmazsa kesik komut yerine boş çıktı verilir.
-- Başlangıçta proje etiketi, receipt oturum kimliği, mutlak CLI yolu ve kaynaklı
+- Başlangıçta receipt oturum kimliği, mutlak CLI yolu ve kaynaklı
   kayıt talimatı verilir: anlamlı işten sonra önce `note-create` ile sonuç veya kalıcı
   öğrenim vault notuna yazılır, sonra o not `receipt --ref` ile gösterilir. Mutlak CLI
   yolu bir kez yazılır; alt komutlar onunla başlar, böylece uzun yollar bütçeyi
   tüketmez. Companion, Last-Session, eski receipt veya kişisel not
-  gövdesi harici projeye otomatik taşınmaz. Ajan gerektiğinde açık proje
-  filtresiyle `context` çağırır. Issue'daki geçici sarmalayıcıdan bu noktada
+  gövdesi harici projeye otomatik taşınmaz. Çalışma klasörü kasadaki bir projeye
+  eşlenirse proje adı ve `context "konu" --project PROJE` örneği de verilir; eşlenmeyen
+  klasörde ne klasör adı ne de proje filtreli örnek gösterilir. Genel teknik soru için
+  arama gerekmediği de yazılır. Issue'daki geçici sarmalayıcıdan bu noktada
   bilinçli olarak daha dar bir davranış seçildi.
 - İstisna, isteğe bağlı `preferences --project-context on` ayarıdır: açıkken
   aynı projenin en yeni receipt özeti ve tarihi gelmiş görevleri kısa bir blok

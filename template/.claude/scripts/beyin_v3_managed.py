@@ -1,0 +1,173 @@
+"""Managed-file comparisons shared by the incoming installer and read-only doctor."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+
+START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
+# By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
+AGENTS_IMPORT = re.compile(r"(?m)^@(?:\./)?AGENTS\.md\s*$")
+CLAUDE_IMPORT = b"@AGENTS.md\n"
+SKILL_ROOTS = (".agents", ".claude", ".kiro")
+
+# Files whose managed part is a region inside user content: the planner rebuilds them from the
+# file on disk, so a reinstall or update records text the user added there as installed content.
+USER_REGION_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json",
+                     ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml")
+
+
+# Vault paths of the file components. Names are validated against
+# beyin_v3_exclusions.EXCLUDABLE_COMPONENTS; core files and the Claude/Codex hook entries are
+# not excludable. agents_block and harnesses/antigravity edit shared files and are handled
+# where those files are planned.
+COMPONENT_PATHS = {
+    "skills": (".agents/skills/", ".claude/skills/", ".kiro/skills/"),
+    "launchers": ("Beyni Guncelle", "Beyni Güncelle"),
+    "adapters/hermes": (".claude/hermes-plugin/",),
+    "adapters/opencode": (".opencode/plugins/",),
+    "adapters/omp": (".omp/hooks/",),
+    "adapters/kiro": (".kiro/hooks/beyin-v3.json",),
+    # Not an excludable name of its own (see beyin_v3_exclusions); reached only through "adapters".
+    "adapters/pi": (".pi/extensions/beyin-v3.ts",),
+}
+
+
+def is_component_excluded(target, excluded):
+    for name in excluded:
+        if name.startswith("skills/"):
+            skill = name.split("/", 1)[1]
+            prefixes = tuple(f"{root}/skills/{skill}/" for root in SKILL_ROOTS)
+        elif name == "adapters":
+            prefixes = (COMPONENT_PATHS["adapters/hermes"] + COMPONENT_PATHS["adapters/opencode"] +
+                        COMPONENT_PATHS["adapters/omp"] + COMPONENT_PATHS["adapters/kiro"] +
+                        COMPONENT_PATHS["adapters/pi"])
+        else:
+            prefixes = COMPONENT_PATHS.get(name, ())
+        if prefixes and target.startswith(prefixes):
+            return True
+    return False
+
+
+def line_endings_only(baseline, current):
+    """Managed files are UTF-8 text, so a CRLF rewrite by git autocrlf or an editor is not an edit."""
+    if baseline is None or current is None: return False
+    return baseline.replace(b"\r\n", b"\n") == current.replace(b"\r\n", b"\n")
+
+
+def owned_text_unchanged(name, baseline, current, user_excluded):
+    """Compare normalized router text or the machine-local state pin."""
+    try:
+        if name in ("AGENTS.md", "CLAUDE.md"):
+            pattern = re.escape(START) + r".*?" + re.escape(END)
+            blocks = re.findall(pattern, current.decode(), re.S)
+            if "agents_block" in user_excluded and not blocks:
+                return True
+            imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current.decode()))
+            # An importing CLAUDE.md already receives the block through AGENTS.md; the import-only
+            # file the installer created owns its import line the way other routers own the block.
+            if imports and not blocks: return True
+            if name == "CLAUDE.md" and baseline == CLAUDE_IMPORT and not imports: return False
+            return re.findall(pattern, baseline.decode(), re.S) == blocks
+        if name == ".beyin-runtime.json":
+            # The installer pins a resolved absolute path. A pin that is not absolute here was
+            # written by another OS through a synced vault (#249); it cannot name this machine's
+            # state, so the reinstall replaces it. Standard default state layouts (.../beyin-v3/<key>)
+            # and package-redirected paths are also reconciled across moves without conflicting.
+            data, before = json.loads(current), json.loads(baseline)
+            if not isinstance(data, dict) or not isinstance(before, dict) or not isinstance(data.get("state"), str) or not isinstance(before.get("state"), str):
+                return False
+            if dict(data, state=None) != dict(before, state=None):
+                return False
+            cur_state, bef_state = data["state"], before["state"]
+            if cur_state == bef_state:
+                return True
+            try:
+                if not Path(cur_state).expanduser().is_absolute() and Path(bef_state).expanduser().is_absolute():
+                    return True
+            except (RuntimeError, ValueError):
+                return False
+            def _is_default_layout(s):
+                portable = str(s).replace("\\", "/").rstrip("/")
+                return bool(re.search(r"/beyin-v3/[0-9a-fA-F]{16}$", portable))
+            if _is_default_layout(cur_state) and _is_default_layout(bef_state):
+                return True
+            try:
+                p_cur = Path(cur_state).expanduser().resolve()
+                p_bef = Path(bef_state).expanduser().resolve()
+                if p_cur == p_bef or (p_cur.exists() and p_bef.exists() and os.path.samefile(p_cur, p_bef)):
+                    return True
+            except (RuntimeError, ValueError, OSError):
+                pass
+            return False
+    except (ValueError, UnicodeError, TypeError):
+        pass
+    return False
+
+
+def _file_change(vault, name, item, excluded):
+    path = vault / name
+    # Manifest names are already resolved at install time. Never inspect an external
+    # target or open a pipe in place of a managed file.
+    if not path.resolve().is_relative_to(vault):
+        return {"reason": "unreadable"}
+    if not path.is_file():
+        return {"reason": "unreadable" if path.exists() else "deleted"}
+    current = path.read_bytes()
+    if hashlib.sha256(current).hexdigest() == item["installed_hash"]:
+        return None
+
+    row = {"reason": "content differs"}
+    if item.get("installed_content") is None:
+        return row  # Older record with only a hash: an append cannot be inferred.
+    baseline = base64.b64decode(item["installed_content"], validate=True).replace(b"\r\n", b"\n")
+    current = current.replace(b"\r\n", b"\n")
+    if current == baseline or owned_text_unchanged(name, baseline, current, excluded):
+        return None
+    if current.startswith(baseline):
+        row["yalniz_ek"] = True
+        parts = Path(name).parts
+        if len(parts) == 4 and parts[0] in SKILL_ROOTS and parts[1] == "skills" and parts[3] == "SKILL.md":
+            # Name the exact boundary: nothing in the vault holds the clean copy to restore from.
+            kept = baseline.count(b"\n")
+            if not baseline.endswith(b"\n"):
+                row["hint"] = (f"Sona eklenen metni .agents/skills-local/{parts[2]}.md dosyasına taşıyın; "
+                               "bu dosyada yalnız kurulu metin kalsın.")
+            elif not current[len(baseline):].strip():
+                row["hint"] = f"Sona yalnız boş satır eklenmiş; ilk {kept} satırdan sonrasını silin."
+            else:
+                row["hint"] = (f"İlk {kept} satırdan sonrasını .agents/skills-local/{parts[2]}.md dosyasına taşıyın; "
+                               f"bu dosyada yalnız ilk {kept} satır kalsın.")
+    return row
+
+
+def changed_files(vault, files, excluded):
+    """Compare against this machine's install record without staging a release."""
+    changes = []
+    for name, item in sorted(files.items()):
+        if name in USER_REGION_FILES and name not in ("AGENTS.md", "CLAUDE.md"):
+            continue
+        if is_component_excluded(name, excluded):
+            continue
+        try:
+            row = _file_change(vault, name, item, excluded)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+            row = {"reason": "unreadable"}
+        if row:
+            changes.append({"path": name, **row})
+    return changes
+
+
+def skill_additions(vault):
+    """Inventory direct Markdown filenames only. The invoking client reads their text."""
+    folder = vault / ".agents/skills-local"
+    entries = []
+    if not folder.is_dir() or folder.resolve() != folder:
+        return entries
+    for path in sorted(folder.glob("*.md")):
+        if path.name.startswith(".") or path.is_symlink() or not path.is_file():
+            continue
+        skills = (vault / root / "skills" / path.stem / "SKILL.md" for root in SKILL_ROOTS)
+        entries.append({"skill": path.stem, "yetim": not any(skill.is_file() for skill in skills)})
+    return entries

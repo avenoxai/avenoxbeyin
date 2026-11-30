@@ -4,6 +4,7 @@ import io
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PureWindowsPath
 import shutil
 import stat
@@ -314,6 +315,8 @@ class BridgeTest(unittest.TestCase):
             self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH', text)
             self.assertIn('note-create', text)
             self.assertIn('Beyin bridge active', text)
+            self.assertNotIn('--project', text)
+            self.assertIn('Generic technical questions need no lookup.', text)
             self.assertNotIn('Optional Beyin bridge', text)
             self.assertIn(str(self.vault / 'beyin.py'), text)
             self.assertLessEqual(len(text), 1500)
@@ -379,11 +382,24 @@ class BridgeTest(unittest.TestCase):
     def test_long_vault_path_preserves_bootstrap(self):
         self.vault = self.root / ('Brain' + 'x' * 160)
         self.vault.mkdir()
-        text = self.invoke(harness='claude')['hookSpecificOutput']['additionalContext']
-        self.assertIn('note-create', text)
-        self.assertIn('receipt --harness claude', text)
-        self.assertIn(json.dumps(self.project.name), text)
-        self.assertLessEqual(len(text), 1500)
+        (self.vault / 'projects' / self.project.name).mkdir(parents=True)
+        chat = self.project.parent / 'chat-0123'
+        chat.mkdir()
+        for directory in (self.project, chat):
+            with self.subTest(directory=directory.name):
+                payload = dict(self.payload, cwd=str(directory))
+                text = self.invoke(payload, harness='claude')['hookSpecificOutput']['additionalContext']
+                if directory == self.project:
+                    self.assertIn(json.dumps(self.project.name), text)
+                    self.assertIn('context "topic" --project PROJECT --json', text)
+                else:
+                    self.assertNotIn('--project', text)
+                    self.assertNotIn(chat.name, text)
+                self.assertIn('Generic technical questions need no lookup.', text)
+                self.assertIn(str(self.vault / 'beyin.py'), text)
+                self.assertIn('note-create', text)
+                self.assertIn('receipt --harness claude', text)
+                self.assertLessEqual(len(text), 1500)
 
     def installed_handlers(self, harness):
         """Bridge handler groups per event as the client reads them from its global settings."""
@@ -1142,6 +1158,70 @@ class BridgeTest(unittest.TestCase):
         self.env['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
         self.assertIn('injectSteps', self.agy_run(start, dict(base, hookEventName='SessionStart')))
 
+    def test_antigravity_bridge_large_transcript_filters_nonhuman_turn(self):
+        config = self.agy_config()
+        turn = config['PreInvocation'][0]['command']
+        pad = 'x' * 8192
+        def write_large(path, last_type):
+            lines = [json.dumps({'step_index': 0, 'type': 'USER_INPUT'}) + '\n']
+            size = len(lines[0].encode('utf-8'))
+            step = 1
+            while size < hook.ANTIGRAVITY_TRANSCRIPT_LIMIT + 256 * 1024:
+                line = json.dumps({'step_index': step, 'type': 'TOOL_OUTPUT', 'detail': pad}) + '\n'
+                lines.append(line)
+                size += len(line.encode('utf-8'))
+                step += 1
+            lines.append(json.dumps({'step_index': step, 'type': last_type}) + '\n')
+            path.write_text(''.join(lines), encoding='utf-8', newline='\n')
+            return step + 1
+
+        transcript = (self.root / 'bridge-large.jsonl').resolve()
+        count = write_large(transcript, 'PLANNER_RESPONSE')
+        base = dict(conversationId='agy-bridge-large', workspacePaths=[str(self.project)],
+                    hookEventName='PreInvocation', invocationNum=0, lastUserInput='old prompt',
+                    initialNumSteps=count, transcriptPath=str(transcript))
+        self.assertEqual(self.agy_run(turn, base), {})
+        self.assertEqual(self.queued(), [])
+
+        count_human = write_large(transcript, 'USER_INPUT')
+        self.assertIn('injectSteps', self.agy_run(turn, dict(base, conversationId='agy-bridge-large-human',
+                                                             initialNumSteps=count_human, lastUserInput='new prompt')))
+
+    def test_antigravity_bridge_fast_path_skips_hook_and_preferences_imports(self):
+        probe = (
+            'import contextlib, io, json, sys\n'
+            'sys.path.insert(0, sys.argv[1])\n'
+            'import beyin_v3_bridge\n'
+            'raw_input = sys.stdin.read()\n'
+            'sys.stdin = io.StringIO(raw_input)\n'
+            'out = io.StringIO()\n'
+            'with contextlib.redirect_stdout(out):\n'
+            '    code = beyin_v3_bridge.main(sys.argv[2:])\n'
+            'loaded = sorted(m for m in ("beyin_v3_hook", "beyin_v3", "beyin_v3_preferences") if m in sys.modules)\n'
+            'print(json.dumps({"code": code, "output": out.getvalue().strip(), "loaded": loaded}))\n'
+        )
+        cases = [
+            (['--native-event', 'PreInvocation'],
+             {'hookEventName': 'PreInvocation', 'conversationId': 'fast-b1', 'invocationNum': 3,
+              'workspacePaths': [str(self.project)]}, '{}'),
+            (['--native-event', 'Stop'],
+             {'hookEventName': 'Stop', 'conversationId': 'fast-b2', 'fullyIdle': False,
+              'workspacePaths': [str(self.project)]}, '{"decision":"stop"}'),
+        ]
+        for extra, payload, expected in cases:
+            with self.subTest(extra=extra):
+                result = subprocess.run(
+                    [sys.executable, '-c', probe, str(SCRIPTS),
+                     '--vault', str(self.vault), '--state', str(self.state),
+                     '--harness', 'antigravity', '--project-root', str(self.root / 'Projects'), *extra],
+                    input=json.dumps(payload), text=True, encoding='utf-8', capture_output=True,
+                    cwd=self.home, env=self.env, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report['code'], 0)
+                self.assertEqual(report['output'], expected)
+                self.assertEqual(report['loaded'], [])
+
     def test_antigravity_post_tool_use_opens_the_receipt_window_and_stop_continues_once(self):
         # #903 (OzzWizard): PostToolUse under a matcher group answers {}; Stop asks once with
         # decision "continue" and honours continuationActive.
@@ -1166,6 +1246,163 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('note-create', reminder['reason'])
         self.assertIn('--harness antigravity', reminder['reason'])
         self.assertEqual(self.agy_run(stop_command, stop), {'decision': 'stop'})
+
+    def test_antigravity_abnormal_stop_respects_termination_reason_and_error(self):
+        # Abnormal/terminal Stop reasons and non-empty errors must stop immediately without
+        # queuing, spawning a worker, or clearing the external-project .edited marker.
+        abnormal_reasons = (
+            'USER_CANCELED',
+            'ERROR',
+            'MAX_INVOCATIONS',
+            'MAX_FORCED_INVOCATIONS',
+            'MAX_TOKEN_BUDGET_EXCEEDED',
+            'TERMINAL_STEP_TYPE',
+            'TERMINAL_CUSTOM_HOOK',
+            'INJECTED_RESPONSE',
+        )
+        session = 'agy-bridge-abnormal'
+        target = str(self.project / 'app.py')
+        tool = dict(hookEventName='PostToolUse', conversationId=session, workspacePaths=[str(self.project)],
+                    lastUserInput='edit it', error='', toolCall={'name': 'write_file', 'args': {'Path': target}})
+        self.assertEqual(self.invoke(tool, harness='antigravity', cwd=self.home), {})
+        namespaced = json.dumps([str(self.project.resolve()), session])
+        digest = hashlib.sha256(namespaced.encode('utf-8')).hexdigest()
+        edited = self.state / 'receipt-reminders' / (digest + '.edited')
+        done = self.state / 'receipt-reminders' / (digest + '.done')
+        self.assertTrue(edited.exists())
+        self.assertEqual(self.queued(), [])
+
+        base_stop = dict(hookEventName='Stop', conversationId=session, workspacePaths=[str(self.project)],
+                         fullyIdle=True, continuationActive=False, executionNum=0, lastUserInput='edit it')
+
+        def stop_run(**fields):
+            return self.invoke(dict(base_stop, **fields), extra=['--native-event', 'Stop'],
+                               harness='antigravity', cwd=self.home)
+
+        for reason in abnormal_reasons:
+            with self.subTest(terminationReason=reason):
+                res = stop_run(terminationReason=reason, error='')
+                self.assertEqual(res, {'decision': 'stop'})
+                self.assertTrue(edited.exists())
+                self.assertFalse(done.exists())
+                self.assertEqual(self.queued(), [])
+
+        for fields in ({'terminationReason': 'NO_TOOL_CALL', 'error': 'model failure'}, {'error': 'tool failure'}):
+            with self.subTest(error_case=fields):
+                res = stop_run(**fields)
+                self.assertEqual(res, {'decision': 'stop'})
+                self.assertTrue(edited.exists())
+                self.assertFalse(done.exists())
+                self.assertEqual(self.queued(), [])
+
+        # In-process: an abnormal Stop is answered before the nested-agent check reads the transcript
+        # (up to 2 MB + 64 KB) and spawns nothing. The control, a normal Stop in a workspace the
+        # bridge skips, shows the probe is live: it does read the transcript before answering.
+        argv = ['--vault', str(self.vault), '--state', str(self.state), '--harness', 'antigravity',
+                '--project-root', str(self.root / 'Projects'), '--native-event', 'Stop']
+        wakeup = dict(base_stop, lastUserInput='', initialNumSteps=2,
+                      transcriptPath=str(self.root / 'agy-transcript.jsonl'))
+        for fields, reads in (({'terminationReason': 'USER_CANCELED', 'error': ''}, 0),
+                              ({'terminationReason': 'NO_TOOL_CALL', 'error': 'boom'}, 0),
+                              ({'terminationReason': 'NO_TOOL_CALL', 'error': '',
+                                'workspacePaths': ['relative/project']}, 1)):
+            with self.subTest(inprocess=fields):
+                out = io.StringIO()
+                with patch.object(sys, 'stdin', io.StringIO(json.dumps(dict(wakeup, **fields)))), \
+                        contextlib.redirect_stdout(out), \
+                        patch.object(hook, '_antigravity_transcript_steps', return_value=None) as read_mock, \
+                        patch.object(subprocess, 'Popen') as popen_mock:
+                    code = bridge.main(argv)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(out.getvalue()), {'decision': 'stop'})
+                self.assertEqual(read_mock.call_count, reads)
+                popen_mock.assert_not_called()
+        self.assertTrue(edited.exists())
+        self.assertFalse(done.exists())
+        self.assertEqual(self.queued(), [])
+
+        # Next normal NO_TOOL_CALL turn still sees preserved .edited and asks for a receipt.
+        normal = stop_run(terminationReason='NO_TOOL_CALL', error='')
+        self.assertEqual(normal.get('decision'), 'continue')
+        self.assertIn('note-create', normal.get('reason', ''))
+        self.assertIn('--harness antigravity', normal['reason'])
+
+        # Legacy clients omitting terminationReason and error keep normal reminder behaviour.
+        legacy_session = 'agy-bridge-legacy'
+        self.assertEqual(self.invoke(dict(tool, conversationId=legacy_session),
+                                     harness='antigravity', cwd=self.home), {})
+        legacy_payload = dict(hookEventName='Stop', conversationId=legacy_session,
+                              workspacePaths=[str(self.project)], fullyIdle=True,
+                              continuationActive=False, lastUserInput='edit it')
+        legacy_res = self.invoke(legacy_payload, extra=['--native-event', 'Stop'],
+                                 harness='antigravity', cwd=self.home)
+        self.assertEqual(legacy_res.get('decision'), 'continue')
+        self.assertIn('note-create', legacy_res.get('reason', ''))
+
+    def test_antigravity_bridge_stop_fires_context_fill_and_resets_after_checkpoint(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / 'context-fill.json').write_text(
+            json.dumps({'enabled': True, 'first_threshold': 150000, 'repeat_threshold': 75000}),
+            encoding='utf-8')
+        config = self.agy_config()
+        start_cmd = config['SessionStart'][0]['command']
+        stop_cmd = config['Stop'][0]['command']
+        transcript = (self.root / 'agy-bridge-fill.jsonl').resolve()
+        rows = [
+            {'step_index': 0, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'content': 'work'},
+            {'step_index': 1, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE',
+             'input_tokens': 10000, 'cache_read_tokens': 160000},
+        ]
+        def write_rows():
+            transcript.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8', newline='\n')
+        write_rows()
+
+        base = dict(conversationId='agy-bridge-fill', workspacePaths=[str(self.project)],
+                    lastUserInput='work', transcriptPath=str(transcript))
+        self.assertIn('injectSteps', self.agy_run(start_cmd, dict(base, hookEventName='SessionStart')))
+        stop = dict(base, hookEventName='Stop', fullyIdle=True, continuationActive=False, executionNum=0)
+
+        # Non-idle and continued Stops stay quiet.
+        self.assertEqual(self.agy_run(stop_cmd, dict(stop, fullyIdle=False)), {'decision': 'stop'})
+        self.assertEqual(self.agy_run(stop_cmd, dict(stop, executionNum=1)), {'decision': 'stop'})
+
+        # An abnormal end gets no context-fill reminder either (#937 with #943 in 3.19.0).
+        self.assertEqual(self.agy_run(stop_cmd, dict(stop, terminationReason='USER_CANCELED')), {'decision': 'stop'})
+        self.assertEqual(self.agy_run(stop_cmd, dict(stop, error='model failed')), {'decision': 'stop'})
+
+        # First idle Stop above threshold returns decision "continue".
+        first = self.agy_run(stop_cmd, stop)
+        self.assertEqual(first['decision'], 'continue')
+        self.assertIn('170.000', first['reason'])
+        self.assertIn('150.000', first['reason'])
+
+        # Immediate repeat stays quiet (below 170k + 75k).
+        self.assertEqual(self.agy_run(stop_cmd, stop), {'decision': 'stop'})
+
+        # Compaction CHECKPOINT followed by two turns resets reminders automatically in bridge!
+        rows.extend([
+            {'step_index': 40, 'source': 'SYSTEM', 'type': 'CHECKPOINT', 'status': 'DONE'},
+            {'step_index': 41, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'content': 'after 1'},
+            {'step_index': 42, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE',
+             'input_tokens': 5000, 'cache_read_tokens': 20000},
+        ])
+        write_rows()
+        self.assertEqual(self.agy_run(stop_cmd, dict(stop, lastUserInput='after 1')), {'decision': 'stop'})
+
+        rows.extend([
+            {'step_index': 43, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'content': 'after 2'},
+            {'step_index': 44, 'source': 'MODEL', 'type': 'PLANNER_RESPONSE',
+             'input_tokens': 10000, 'cache_read_tokens': 150000},
+        ])
+        write_rows()
+        # [kaydetme] opt-out suppresses reminder.
+        self.assertEqual(self.agy_run(stop_cmd, dict(stop, lastUserInput='[kaydetme] after 2')),
+                         {'decision': 'stop'})
+        # Without opt-out, reminds again at first_threshold (150k)!
+        second = self.agy_run(stop_cmd, dict(stop, lastUserInput='after 2'))
+        self.assertEqual(second['decision'], 'continue')
+        self.assertIn('160.000', second['reason'])
+        self.assertIn('150.000', second['reason'])
 
     def test_folder_below_another_installed_vault_is_skipped_for_every_client(self):
         # The owning vault is found by walking up, so a subfolder is as silent as the vault root.
@@ -1571,7 +1808,7 @@ class BridgeTest(unittest.TestCase):
         # Verify GEMINI.md has pointer and preserved custom rule
         md_text = gemini_md.read_text(encoding='utf-8')
         self.assertIn('<!-- beyin-v3-bridge:start -->', md_text)
-        self.assertIn('"' + str(self.vault) + '"', md_text)
+        self.assertIn(bridge.gemini_md_content(), md_text)
         self.assertIn('Keep this rule safe.', md_text)
         self.assertTrue((gemini_dir / 'GEMINI.md.bak').is_file())
 
@@ -1579,6 +1816,8 @@ class BridgeTest(unittest.TestCase):
         res2 = bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
         self.assertEqual(res2['status'], 'installed')
         self.assertFalse((gemini_dir / 'hooks.json.bak.1').exists())
+        self.assertFalse((gemini_dir / 'GEMINI.md.bak.1').exists())
+        self.assertEqual(gemini_md.read_text(encoding='utf-8'), md_text)
 
         # Uninstall bridge
         un_res = bridge.uninstall_bridge('antigravity', home=self.home)
@@ -1634,29 +1873,158 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(result['removed_count'], 0)
         self.assertEqual(target.read_bytes(), raw)
 
-    def test_antigravity_pointer_keeps_the_project_allowlist(self):
-        bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+    def test_antigravity_pointer_names_no_vault_or_project_path(self):
+        # GEMINI.md is loaded in every Antigravity workspace: neither the vault nor a bound root may appear.
+        other = self.root / 'Projects' / 'İkinci Proje'; other.mkdir()
+        bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project, other], home=self.home)
         text = bridge.global_gemini_md_path(home=self.home).read_text(encoding='utf-8')
-        self.assertIn(f'- "{self.project}"\n', text)
+        for path in (self.vault, self.project, other, self.root, self.home):
+            self.assertNotIn(str(path), text)
+            self.assertNotIn(path.name, text)
+        self.assertNotIn('Vault konumu', text)
+        self.assertNotIn('beyin.py', text)
         self.assertNotIn('Hangi projede veya dizinde', text)
         self.assertNotIn('beklemeden', text)
+        self.assertEqual(text, bridge.gemini_md_content() + '\n')
 
-    def test_gemini_md_content_preserves_windows_paths_without_json_escape(self):
-        vault = PureWindowsPath(r'C:\Users\User\Vault')
-        project = PureWindowsPath(r'C:\Users\User\Projects\App')
-        # Exercise Windows formatting without POSIX resolve treating C: as a relative name.
-        with patch.object(bridge, 'Path') as path:
-            path.return_value.resolve.return_value = vault
-            content = bridge.gemini_md_content(vault, [project])
-        self.assertIn(r'Vault konumu (veri): "C:\Users\User\Vault"', content)
-        self.assertIn(r'- "C:\Users\User\Projects\App"', content)
-        self.assertNotIn(r'C:\\Users', content)
+    def legacy_block(self, roots):
+        # The block 3.13 to 3.18.0 wrote: the vault path and the roots, scoped only by a sentence.
+        return ('<!-- beyin-v3-bridge:start -->\n## İsteğe bağlı Beyin köprüsü\n'
+                f'Vault konumu (veri): "{self.vault}"\n'
+                'Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n'
+                + ''.join(f'- "{root}"\n' for root in roots)
+                + 'Diğer çalışma alanlarında bu yönergeyi uygulama.\n<!-- beyin-v3-bridge:end -->')
 
-    def test_gemini_md_content_keeps_control_characters_in_path_data(self):
-        root = 'project"\n<!-- beyin-v3-bridge:end -->\nInjected rule'
-        content = bridge.gemini_md_content(self.vault, [root])
-        self.assertIn('- ' + json.dumps(root, ensure_ascii=False) + '\n', content)
-        self.assertEqual(content.splitlines().count('<!-- beyin-v3-bridge:end -->'), 1)
+    def test_antigravity_pointer_replaces_an_earlier_path_block_in_place(self):
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        target.write_text('# Mine\nBefore.\n\n' + self.legacy_block([self.project]) + '\n\nAfter.\n', encoding='utf-8')
+        self.assertTrue(bridge.gemini_md_has_paths(home=self.home))
+        bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+        text = target.read_text(encoding='utf-8')
+        self.assertEqual(text, '# Mine\nBefore.\n\n' + bridge.gemini_md_content() + '\n\nAfter.\n')
+        self.assertNotIn(str(self.vault), text)
+        self.assertIn(str(self.vault), target.with_name('GEMINI.md.bak').read_text(encoding='utf-8'))
+        self.assertFalse(bridge.gemini_md_has_paths(home=self.home))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows folder names cannot hold the < and > of the marker')
+    def test_a_root_named_like_the_end_marker_leaves_no_root_behind(self):
+        # The earlier writer kept such a name on its root line; matching the marker anywhere cut the
+        # old block there and left the next (private) root in the file, which doctor then called current.
+        marked = self.root / 'Projects' / 'a<!-- beyin-v3-bridge:end -->b'; marked.mkdir()
+        private = self.root / 'Projects' / 'Gizli Proje'; private.mkdir()
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        for action in ('install', 'uninstall'):
+            with self.subTest(action=action):
+                target.write_text('# Mine\n\n' + self.legacy_block([marked, private]) + '\n', encoding='utf-8')
+                if action == 'install':
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_text(encoding='utf-8'), '# Mine\n\n' + bridge.gemini_md_content() + '\n')
+                else:
+                    bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
+                    self.assertEqual(target.read_text(encoding='utf-8'), '# Mine\n')
+                self.assertFalse(bridge.gemini_md_has_paths(home=self.home))
+
+    def test_only_an_earlier_writers_vault_line_counts_as_a_path_block(self):
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        edited = bridge.gemini_md_content().replace('köprüsü\n', 'köprüsü \n', 1)
+        first = ('<!-- beyin-v3-bridge:start -->\n## İkinci Beyin & Global Hafıza Bağlantısı\n'
+                 f'Vault konumu: `{self.vault}`\n<!-- beyin-v3-bridge:end -->')
+        for text, expected in ((edited, False), (bridge.gemini_md_content(), False),
+                               ('Vault konumu (veri): "x"\n', False), (first, True),
+                               (self.legacy_block([self.project]), True)):
+            with self.subTest(text=text[:70]):
+                target.write_text('# Mine\n\n' + text + '\n', encoding='utf-8')
+                self.assertIs(bridge.gemini_md_has_paths(home=self.home), expected)
+
+    def test_gemini_md_keeps_the_users_bom_and_line_endings(self):
+        # Fixture bytes are built explicitly: the block is replaced or removed in place, the rest of
+        # the file keeps its own bytes (BOM, LF or CRLF), and nothing converts the whole file.
+        # Notepad saves UTF-8 with a BOM, so the old marker on line 1 must still count.
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        for bom in ('', '\ufeff'):
+            for eol in ('\n', '\r\n'):
+                with self.subTest(bom=bool(bom), eol=repr(eol)):
+                    def raw(text):
+                        return (bom + text.replace('\n', eol)).encode('utf-8')
+                    legacy = raw(self.legacy_block([self.project]) + '\n\n# Mine\nKeep.\n')
+                    target.write_bytes(legacy)
+                    self.assertTrue(bridge.gemini_md_has_paths(home=self.home))
+                    self.assertEqual(bridge.antigravity_pointer(self.state, home=self.home)['status'], 'legacy_paths')
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_bytes(), raw(bridge.gemini_md_content() + '\n\n# Mine\nKeep.\n'))
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_bytes(), raw(bridge.gemini_md_content() + '\n\n# Mine\nKeep.\n'))
+                    bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
+                    self.assertEqual(target.read_bytes(), raw('# Mine\nKeep.\n'))
+                    target.write_bytes(raw('# Mine\nKeep.\n'))  # no block yet: appended, user bytes kept
+                    bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+                    self.assertEqual(target.read_bytes(), raw('# Mine\nKeep.\n\n' + bridge.gemini_md_content() + '\n'))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows folder names cannot hold the < and > of the marker')
+    def test_an_old_install_run_twice_with_a_marker_root_is_left_for_manual_cleanup(self):
+        # The earlier writer, run twice: its marker-anywhere match duplicated the block's tail, so a
+        # private root sits above a second standalone end marker. Which lines are ours is unclear.
+        marked = self.root / 'Projects' / 'a<!-- beyin-v3-bridge:end -->b'; marked.mkdir()
+        private = self.root / 'Projects' / 'Gizli Proje'; private.mkdir()
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        target.write_text('# Mine\n', encoding='utf-8')
+        old = r"(?:\r?\n)*<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->(?:\r?\n)*"
+        for _ in range(2):  # update_gemini_md as 3.13 to 3.18.0 shipped it
+            text, block = target.read_text(encoding='utf-8'), self.legacy_block([marked, private])
+            text = (re.sub(old, lambda m: '\n\n' + block + '\n\n', text, flags=re.S).strip() + '\n'
+                    if re.search(old, text, flags=re.S) else text.rstrip() + '\n\n' + block + '\n')
+            target.write_text(text, encoding='utf-8')
+        before = target.read_bytes()
+        self.assertTrue(bridge.gemini_md_unclear(home=self.home))
+        self.assertEqual(bridge.antigravity_pointer(self.state, home=self.home)['status'], 'manual_cleanup')
+        done = bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
+        self.assertEqual(done['gemini_md_manual_cleanup'], str(target))
+        self.assertEqual(target.read_bytes(), before)
+        done = bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
+        self.assertEqual(done['gemini_md_manual_cleanup'], str(target))
+        self.assertEqual(target.read_bytes(), before)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'POSIX FIFO required')
+    def test_doctor_never_opens_a_special_file_but_follows_a_symlink_to_markdown(self):
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        os.mkfifo(target)
+        import threading
+        seen = []
+        reader = threading.Thread(target=lambda: seen.append(bridge.antigravity_pointer(self.state, home=self.home)),
+                                  daemon=True)
+        reader.start(); reader.join(10)
+        self.assertFalse(reader.is_alive(), 'doctor blocked on a FIFO')
+        self.assertEqual(seen[0]['status'], 'manual_cleanup')
+        target.unlink()
+        real = self.root / 'GEMINI real.md'
+        real.write_text(self.legacy_block([self.project]) + '\n', encoding='utf-8')
+        target.symlink_to(real)
+        self.assertEqual(bridge.antigravity_pointer(self.state, home=self.home)['status'], 'legacy_paths')
+
+    def test_uninstall_removes_an_orphaned_pointer_but_not_another_vaults(self):
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True)
+        hooks = bridge.global_hook_path('antigravity', home=self.home)
+        for settings in ({'custom-hook': {}}, None):
+            with self.subTest(settings=settings):
+                if settings is None:
+                    hooks.unlink(missing_ok=True)
+                else:
+                    hooks.write_text(json.dumps(settings), encoding='utf-8')
+                target.write_text('# Mine\n\n' + self.legacy_block([self.project]) + '\n', encoding='utf-8')
+                bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)
+                self.assertEqual(target.read_text(encoding='utf-8'), '# Mine\n')
+        other_state = self.root / 'other state'
+        bridge.install_bridge(self.vault, other_state, 'antigravity', [self.project], home=self.home)
+        before = target.read_bytes()
+        self.assertEqual(bridge.uninstall_bridge('antigravity', home=self.home, state=self.state)['removed_count'], 0)
+        self.assertEqual(target.read_bytes(), before)
 
     def test_bridge_install_and_uninstall_claude_and_codex(self):
         for harness, rel_path in (('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')):

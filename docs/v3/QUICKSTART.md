@@ -120,7 +120,8 @@ python3 scripts/beyin_v3.py --vault /absolute/vault recap --since 2026-09-24 --u
 
 Retrieval JSON accepts `query`, `project`, `audience`, `statuses`, `limit`, and
 `budget_chars`. JSON fields override corresponding command-line retrieval
-options. Command-line `--status` can be repeated. `--limit` defaults to 5 and
+options. `audience` accepts only `internal` and `public`; any other value is
+rejected. Command-line `--status` can be repeated. `--limit` defaults to 5 and
 `--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`;
 choose its harness using `--harness`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
@@ -146,9 +147,14 @@ was removed is counted in `missing_source_omitted`; references that no longer ex
 or that point at `visibility: private` or untrusted notes are withheld and counted in
 `refs_withheld`, the same boundary internal `context` applies. Like `context`, the
 command synchronizes local sources first (refreshing the generated `daily/v3/`
-views); it creates no receipt or note and calls no model. The installed `beyin.py
-recap` prints a compact terminal rendering on a terminal, or with `--human`; stored
-control characters are shown as `?`.
+views); it creates no receipt or note and calls no model.
+
+On a terminal, or with `python3 beyin.py recap --human`, the installed command
+shows today's activity, pending work, and items needing attention in Turkish;
+receipt summaries remain agent-authored claims. `recap --human --days 7` covers the
+last seven local calendar days. The human view refreshes only the local index and
+changes no vault file; with `--since`/`--until` it keeps the dated receipt list.
+Stored control characters are shown as `?`.
 
 `recap --since DATE` and `--until DATE` replace the `--days` window with an explicit
 range; `--days` cannot be combined with either. `DATE` is `YYYY-MM-DD` or a full ISO
@@ -236,6 +242,12 @@ durumu `steps` alanındadır. `partial` sonucu bazı adımların tamamlandığı
 sonra aynı oturum kimliği ve aynı istekle tekrar çalıştır. Receipt için aynı
 `event_id` değerini koru. Kart ve Threads içindeki görünmez Markdown işaretleri
 tekrar denemede tamamlanan yazıların tanınmasını sağlar.
+
+Sıkıştırma adımı kart ve Threads yazımından sonra çalışır; yeni kart dosyayı
+sınırın üstüne çıkarırsa aynı çağrı bunu görür. Bu çağrının kartı, üstüne yeni
+bir kart yazılmadığı sürece tekrar denemede de arşive taşınmaz. Taşınacak eski
+kayıt kalmazsa `steps.compact` değeri `needs_rewrite`, sonuç `partial` olur;
+önizleme de aynı sonucu gösterir.
 
 Checkpoint makbuzu, bağımsız `receipt` komutuyla aynı yerel not atfı sayacını kullanır.
 Uygun notlara yapılan atıflar bir `event_id` için yalnız bir kez sayılır. Sayaç yazılamazsa
@@ -352,8 +364,8 @@ interactive operation.
 
 Set `BEYIN_V3_SKIP=1` in a delegated or headless agent process to keep the V3
 memory hooks out of that run; the hook and bridge return `{}` without queuing an
-event, injecting context or starting a worker (a non-idle Antigravity `Stop`
-still answers `decision: stop`). Only the exact value `1` skips; any other value,
+event, injecting context or starting a worker (an Antigravity `Stop` answers
+`{"decision":"stop"}` instead, its form of the same no-op). Only the exact value `1` skips; any other value,
 including `0`, `false` or an empty value, leaves the hooks on. Child processes
 inherit the variable, so set it on the delegated process only, not in a shell
 profile or shared environment file where it would also silence the main session.

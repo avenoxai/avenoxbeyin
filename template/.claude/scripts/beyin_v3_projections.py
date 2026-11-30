@@ -1,5 +1,5 @@
 """Deterministic receipt indexes; never rewrite existing human daily/knowledge."""
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -11,17 +11,20 @@ import time
 import tempfile
 import math
 
-from beyin_v3 import _receipt_lf
+from beyin_v3 import _receipt_lf, effective_visibility
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
 EXCLUDED_DIRS_ROW = 'index_excluded_dirs'
 # metadata row: the sources the last sync could not read or parse, as a JSON list.
 UNREADABLE_SOURCES_ROW = 'index_unreadable_sources'
+# metadata row: bounded summary of degraded sync warnings (with reasons) from the last sync (#964).
+LAST_SYNC_WARNINGS_ROW = 'last_sync_warnings'
 RECEIPT_VIEW_SOURCES_ROW = 'receipt_view_sources'
 # Shown in place of a summary whose receipt refers to a private or untrusted source: removing the
 # ref alone does not anonymize the summary, which usually describes that source.
 WITHHELD_SUMMARY = '[summary withheld: the receipt refers to a private or untrusted source]'
+OUTCOMES_LIMIT = 50
 RECEIPT_VIEW_RECEIPT_SUFFIX = '.md.view-provenance.json'
 
 
@@ -130,7 +133,7 @@ def _hidden_ref_sources(db, refs):
                 rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
         for source, payload in rows:
             record = json.loads(payload)
-            if (record.get('visibility', 'internal') not in ('public', 'internal') or record.get('trust') == 'untrusted' or
+            if (effective_visibility(record) not in ('public', 'internal') or record.get('trust') == 'untrusted' or
                     record.get('trusted') is False or record.get('status') == 'untrusted' or record.get('kind') == 'untrusted'):
                 hidden.add(source)
     return hidden
@@ -212,7 +215,8 @@ def _within(bound, stamp, day, lower):
     return bound <= value if lower else value <= bound
 
 
-def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, until=None):
+def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, until=None, *,
+                    source_allowed=None, include_session=False):
     """A bounded, source-linked activity view; summaries remain agent claims.
 
     With a vault, receipts whose own source file is gone are omitted, and refs that no longer
@@ -240,7 +244,8 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     matches = []
     undated = 0
     withheld = _withheld_view_receipts(db)
-    for (payload,) in db.execute('SELECT payload FROM receipts'):
+    for receipt_id, payload in db.execute('SELECT id, payload FROM receipts'):
+        source = 'receipts/' + hashlib.sha256(receipt_id.encode()).hexdigest() + '.md'
         try:
             event = json.loads(payload)
             stamp = datetime.fromisoformat(event['created_at'].replace('Z', '+00:00'))
@@ -248,7 +253,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
                 stamp = stamp.replace(tzinfo=timezone.utc)
             stamp = stamp.astimezone(timezone.utc)
         except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
-            undated += 1
+            undated += source_allowed is None or source_allowed(source)
             continue
         day = None
         if ranged:
@@ -256,7 +261,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
                 day = stamp.astimezone(zone).date()
             except (ValueError, OverflowError, OSError):
                 # No local day exists for this instant (Windows localtime rejects some); never invent one.
-                undated += 1
+                undated += source_allowed is None or source_allowed(source)
                 continue
             if not (_within(since, stamp, day, True) and _within(until, stamp, day, False)):
                 continue
@@ -264,11 +269,12 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
             continue
         ident = event.get('event_id')
         if not isinstance(ident, str) or not ident or not isinstance(event.get('summary'), str):
-            undated += 1
+            undated += source_allowed is None or source_allowed(source)
             continue
         if ident in withheld:
             continue
-        source = 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
+        if ident != receipt_id or (source_allowed and not source_allowed(source)):
+            continue
         matches.append((stamp, ident, source, event, day))
     missing_sources = 0
     if vault is not None:
@@ -293,11 +299,16 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
                 private += 1
             elif vault is not None and not _vault_file(vault, ref):
                 missing += 1
+            elif source_allowed and not source_allowed(ref, reference=True):
+                private += 1
             else:
                 kept.append(ref)
-        item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if private else event['summary'],
+        withhold = private or (source_allowed is not None and missing)
+        item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if withhold else event['summary'],
                 'source': source, 'refs': kept}
-        if private:
+        if include_session:
+            item.update(session=event.get('session'), client=event.get('client') or event.get('harness'))
+        if withhold:
             item['summary_withheld'] = True
         if isinstance(event.get('links'), list) and event['links']:
             item['links'] = [link for link in event['links'] if isinstance(link, str)]
@@ -446,7 +457,7 @@ def _latest_receipts(db):
     return latest
 
 
-EDIT_OBSERVING_HARNESSES = frozenset({'claude', 'codex', 'kiro', 'opencode', 'omp', 'pi'})
+EDIT_OBSERVING_HARNESSES = frozenset({'antigravity', 'claude', 'codex', 'kiro', 'opencode', 'omp', 'pi'})
 
 
 def _coverage_threshold(at, turn_at, edit_at):
@@ -573,7 +584,7 @@ def refresh_gaps(engine, db):
                 'session': row[1],
                 'checkpoint_at': row[2],
                 'turn_at': row[3],
-                'scope': 'session_only' if row[0] == 'antigravity' else 'turn' if row[3] else 'terminal_only'
+                'scope': 'turn' if row[3] else 'terminal_only'
             }
             if row[0] in EDIT_OBSERVING_HARNESSES and not row[6]:
                 gap_item['no_observed_edit'] = True
@@ -586,7 +597,7 @@ def refresh_gaps(engine, db):
         'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
         'receipt_coverage': coverage,
         'checkpoints': gaps,
-        'scope_limits': {'antigravity': 'session_only; later per-turn boundaries unsupported', 'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
+        'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
         'meaning': 'Checkpoint without a matching structured receipt; may be trivial or deliberately omitted. No summary inferred.'
     }))
 
@@ -660,6 +671,23 @@ def is_receipt_view_conflict(item):
     # become writable merely because its name falls under a generated directory.
     return (isinstance(item, dict) and is_receipt_view_source(item.get('source'), proven=True) and
             item.get('reason') in RECEIPT_VIEW_REASONS)
+
+
+def is_actionable_sync_warning(item):
+    """True for sync warnings that excluded or flagged a note/source, excluding info-only and receipt views.
+
+    A privacy_frontmatter warning (#963) is not one: its note is indexed as private and the sync
+    stays succeeded, and its path must not reach doctor's sync_warnings or the SessionStart count
+    (agent_sync_warnings withholds it everywhere but `sync`)."""
+    if not isinstance(item, dict):
+        return False
+    reason = str(item.get('reason', ''))
+    if (reason.startswith('possible file sync copy') or
+            item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter')):
+        return False
+    if item.get('kind') == 'receipt_view' or is_receipt_view_conflict(item):
+        return False
+    return True
 
 
 def _archive_receipt_view(engine, path, expected_hash, _hash):
@@ -880,7 +908,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
         grouped[day].append((_receipt_instant(event['created_at']), event['created_at'], source, summary,
                              '' if withheld else event['event_id']))
     desired = {}
-    outcomes = []
+    # Ownership checks must reproduce the complete pre-limit view.
+    outcomes = deque(maxlen=None if receipt_sources is not None or released_format else OUTCOMES_LIMIT)
     # Only live views check the disk; ownership proofs (receipt_sources) and the released format do not.
     existing_receipts = None
     if not released_format and receipt_sources is None:
@@ -905,11 +934,17 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
         # Omit human notes before sync claims desired paths as view provenance.
-        # Outcomes were collected above and remain available in the shared index.
+        # A human daily must not affect which receipts qualify for the shared index.
         if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
             desired[relative] = render({'generated': True, 'kind': 'receipt-index'}, '# Recorded outcomes\n\nAgent-authored claims, not independently verified facts.\n\n'+'\n'.join(entries))
     if outcomes:
-        desired['knowledge/v3/outcomes.md'] = render({'generated': True, 'kind': 'receipt-index'}, '# Outcome source index\n\nThis index links semantic receipts. It is not an automatic knowledge compiler.\n\n'+''.join(outcomes))
+        guide = ''
+        if sum(map(len, grouped.values())) > len(outcomes):
+            guide = (f'Only the {OUTCOMES_LIMIT} newest receipts are listed. Older receipts remain in `receipts/`; '
+                     '`python3 beyin.py recap --since YYYY-MM-DD --until YYYY-MM-DD` lists them by date.\n\n')
+        header = '# Outcome source index\n\nThis index links semantic receipts. It is not an automatic knowledge compiler.\n\n'
+        desired['knowledge/v3/outcomes.md'] = render(
+            {'generated': True, 'kind': 'receipt-index'}, header + guide + ''.join(outcomes))
     return desired
 
 
@@ -936,7 +971,7 @@ def _human_daily(engine, relative, tracked, warnings=None):
         return True
 
 
-def _durable_receipt_quarantine(engine, db, sources, warnings):
+def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
     """Keep per-event exclusion evidence beside immutable receipts, across state loss.
 
     An event id is immutable. A marker hides only that id, not every future
@@ -975,7 +1010,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
                 data = json.loads(raw) if len(raw) <= 4096 else None
                 if data != expected or type(data.get('schema')) is not int:
                     raise ValueError('invalid receipt quarantine marker')
-            else:
+            elif persist:
                 atomic(path, json.dumps(expected, ensure_ascii=True, sort_keys=True) + '\n')
             checked_marker = True
         except (ValueError, OSError, UnicodeError) as exc:
@@ -984,7 +1019,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
     # atomic's best-effort directory barrier is insufficient before a view
     # can be unlinked. Batch the required barriers after all markers, including
     # receipts/ itself if created here. Windows has no directory fsync API.
-    if checked_marker and os.name != 'nt':
+    if persist and checked_marker and os.name != 'nt':
         try:
             for parent in (directory, engine.root):
                 descriptor = os.open(parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
@@ -998,7 +1033,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
     return durable
 
 
-def quarantine_receipt_view_history(engine, db, sources, warnings):
+def quarantine_receipt_view_history(engine, db, sources, warnings, *, persist=True):
     """Withhold snapshots through this sync for proven views, without rewriting audit bytes.
 
     A per-source event cutoff survives view retirement, but does not ban a future
@@ -1010,7 +1045,7 @@ def quarantine_receipt_view_history(engine, db, sources, warnings):
     # after a database reset, when prior tracking rows no longer exist. Flat
     # paths require sources evidence; their names alone also fit human notes.
     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_receipts(id TEXT PRIMARY KEY)')
-    durable = _durable_receipt_quarantine(engine, db, sources, warnings)
+    durable = _durable_receipt_quarantine(engine, db, sources, warnings, persist)
     if not sources:
         return durable
     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_history('

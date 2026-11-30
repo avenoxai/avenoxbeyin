@@ -116,7 +116,9 @@ class HookDoneLedgerTest(unittest.TestCase):
         # Ensure table exists first
         with closing(sqlite3.connect(self.store.database)) as db:
             db.execute(ledger._CREATE)
-        with closing(sqlite3.connect(self.store.database, timeout=0.1)) as locker:
+        # This test holds the competing lock until prune returns.
+        self.store.busy_timeout = 0.05
+        with closing(sqlite3.connect(self.store.database)) as locker:
             locker.execute("BEGIN EXCLUSIVE")
             # In concurrent execution, an existing transaction locks SQLite.
             # Prune must fail-open (return 0) instead of crashing with sqlite3.OperationalError.

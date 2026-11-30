@@ -5,6 +5,8 @@ description: Beyin kurulumunu yeni resmi sürüme günceller, sürümü kontrol 
 
 # Beyni güncelle
 
+Bu dosyayı düzenleme, yerel ekleri `.agents/skills-local/beyin-guncelle.md` dosyasına yaz. Varsa eki oku ve uygula, güvenlik ve onay kuralları dışında ek önceliklidir.
+
 Tek güncelleme aracı vault kökündeki `beyin.py` dosyasıdır. macOS/Linux'ta `python3`, Windows'ta `py -3` kullan. Kendi curl/copy/git-pull zincirinle kullanıcı vault'unu güncelleme.
 
 - Kullanıcı yalnız sürüm soruyorsa `python3 beyin.py update --check --metadata-only` çalıştır; kurulum yapma.

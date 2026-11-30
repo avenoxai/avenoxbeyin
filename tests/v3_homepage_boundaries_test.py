@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_homepages import CELL
 from beyin_v3_notes import NotePartialWrite
 from beyin_v3_sync import SyncEngine, parse, render
-from v3_package_helpers import install, isolated_env
+from v3_package_helpers import install, isolated_env, warm_installed_runtime
 
 UNTRUSTED = ({'trust': 'untrusted'}, {'trusted': False},
              {'status': 'untrusted'}, {'kind': 'untrusted'})
@@ -136,6 +136,8 @@ class HomepageBoundariesTest(unittest.TestCase):
                 self.assertEqual(before, self.snapshot())
 
     def test_all_trust_markers_reject_replay_and_both_sync_directions(self):
+        if self.installed:
+            warm_installed_runtime(self.vault)
         for side in (self.source, self.page):
             for marker in UNTRUSTED:
                 with self.subTest(side=side, marker=marker):

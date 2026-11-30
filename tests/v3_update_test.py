@@ -13,7 +13,7 @@ from unittest.mock import patch
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import ROOT, build_package, clean_environ, install, isolated_env, rewrite_zip, snapshot, run_python
+from v3_package_helpers import ROOT, build_package, changed_runtime_release, clean_environ, install, isolated_env, rewrite_zip, snapshot, run_python
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -42,14 +42,8 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(self.version(), '3.0.0')
         self.note = self.vault / 'user-note.md';self.note.write_text('Synthetic original user note.\n')
-        self.package = build_package(self.base / 'release.zip', '3.0.1', self.env)
-        def changed_runtime(files):
-            name = 'template/.claude/scripts/beyin_v3.py'
-            files[name] += b'\n# Synthetic offline release change.\n'
-            metadata = json.loads(files['manifest.json'])
-            metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
-            files['manifest.json'] = json.dumps(metadata).encode()
-        rewrite_zip(self.package, self.package, changed_runtime)
+        self.package = self.base / 'release.zip'
+        self.package.write_bytes(changed_runtime_release())
 
     def version(self):
         return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
@@ -100,6 +94,35 @@ class OfflineUpdateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Reinstall conflict'):
             self.module.update(self.vault, self.state, self.package, preview=True)
         self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+
+    def test_plan_and_apply_refuse_all_conflicts_together(self):
+        paths = [f'{root}/skills/{skill}/SKILL.md' for root in ('.agents', '.claude', '.kiro')
+                 for skill in ('beyin-doktor', 'beyin-guncelle')]
+        for name in paths:
+            target = self.vault / name
+            target.write_bytes(target.read_bytes() + b'local paragraph\n')
+        deleted = '.claude/scripts/beyin_v3.py'
+        (self.vault / deleted).unlink()
+        manifest = self.state / 'v3-install.json'
+        data = json.loads(manifest.read_bytes())
+        unmanaged = '.claude/scripts/beyin_v3_triage.py'
+        del data['files'][unmanaged]
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+        (self.vault / unmanaged).write_bytes(b'# user-owned file\n')
+
+        before = snapshot(self.vault), snapshot(self.state)
+        for flags in (['--plan'], []):
+            with self.subTest(flags=flags):
+                result = run_python(self.vault / 'beyin.py', ['--json', 'update', *flags, '--package', self.package],
+                                    self.vault, self.env)
+                self.assertNotEqual(result.returncode, 0)
+                error = json.loads(result.stderr)
+                self.assertEqual(error['error'], 'ValueError')
+                for name in paths:
+                    self.assertIn(name + ' (content differs)', error['message'])
+                self.assertIn(deleted + ' (deleted)', error['message'])
+                self.assertIn('Unmanaged file conflict ' + unmanaged, error['message'])
+                self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
 
     def test_preview_noop_and_deleted_file(self):
         same = build_package(self.base / 'same.zip', self.version(), self.env)
