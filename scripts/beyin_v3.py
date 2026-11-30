@@ -1542,6 +1542,8 @@ def parser(note_namespace=None, is_json=False):
     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
+    context.add_argument("--also", action="append", metavar="QUERY",
+                         help="Search one additional wording in the same local scope and alternate unique results")
     context.add_argument("--file", help="JSON retrieval arguments, or - for stdin")
     context.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh"), default="codex")
     context.add_argument("--project")
@@ -1769,6 +1771,11 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:
             raise ValueError("--list is only available for local context")
+        if args.command == "context" and args.also:
+            if args.jev or args.file:
+                raise ValueError("--also requires local context with a positional query")
+            if len(args.also) != 1 or not args.also[0].strip():
+                raise ValueError("--also accepts one nonempty alternate query")
         sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
         if sync is not None and policy:
             sync.secret_policy = policy
@@ -2783,12 +2790,23 @@ def main(argv=None, return_result=False, outside_check=True):
             if not isinstance(params["query"], str) or not params["query"].strip():
                 raise ValueError("context requires a nonempty query")
             named_workspaces = []
+            also = args.also[0] if args.also else None
             if params["project"] is None:
                 params["project"], named_workspaces = engine.context_workspaces(vault, params["query"])
+                if also is not None:
+                    _, other_names = engine.context_workspaces(vault, also)
+                    scopes = set(named_workspaces) | set(other_names)
+                    if len(scopes) > 1:
+                        raise ValueError("--also names multiple workspaces; select one with --project")
+                    params["project"] = next(iter(scopes), None)
             if args.strip_fillers:
                 if args.jev:
                     raise ValueError("--strip-fillers is only available for local context")
                 params["query"] = engine.strip_query_fillers(params["query"])
+                if also is not None:
+                    also = engine.strip_query_fillers(also)
+            if also is not None and also.strip():
+                params["also"] = also
             if args.list_mode:
                 if args.jev:
                     raise ValueError("--list is only available for local context")
@@ -2862,8 +2880,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 covered.update(engine._tokens(' '.join(
                     delivered_text(record.get(key, ''))
                     for key in ('text', 'title', 'facts', 'aliases'))))
-            result['unmatched_terms'] = sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(params['query']))
-                                                 if engine._stem(word) not in engine.STOPWORDS | covered})
+            def unmatched(wording):
+                return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
+                               if engine._stem(word) not in engine.STOPWORDS | covered})
+
+            result['unmatched_terms'] = unmatched(params['query'])
+            if also is not None:
+                result['also_unmatched_terms'] = unmatched(also)
             result['project'] = params['project']
             if len(named_workspaces) > 1:
                 result['named_workspaces'] = list(named_workspaces)
