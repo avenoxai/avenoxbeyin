@@ -91,6 +91,24 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.assertEqual(reader.returncode, 0, err)
         self.assertEqual([row['source'] for row in json.loads(out)['writes']], ['notes/slow.md'])
 
+    @unittest.skipIf(os.name == 'nt', 'Windows does not remove the working directory of a running process')
+    def test_a_receipt_whose_project_key_is_lost_stays_unknown(self):
+        self.create('notes/local.md', 'inside the vault', session='shared-raw')
+        project = self.root / 'project'
+        project.mkdir()
+        receipt = subprocess.Popen([sys.executable, str(self.vault / 'beyin.py'), 'receipt', '--harness', 'claude',
+                                    '--file', '-'], cwd=str(project), env=dict(self.env, CLAUDE_CODE_SESSION_ID='shared-raw'),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(receipt.kill)
+        time.sleep(2)  # the CLI is waiting for its request; its project directory goes away
+        project.rmdir()
+        out, err = receipt.communicate(json.dumps({'event_id': 'lost-project', 'summary': 'synthetic',
+                                                   'refs': ['notes/local.md']}), timeout=120)
+        self.assertEqual(receipt.returncode, 0, out + err)
+        result = json.loads(out)
+        # The raw session also names the vault-local write; without the project key it proves nothing.
+        self.assertEqual((result['status'], result['evidence']['status']), ('succeeded', 'unknown'))
+
     def test_a_log_of_another_vault_is_never_read_and_a_rebind_keeps_its_own(self):
         self.create('notes/same.md', 'identical body', session='writer')
         other, other_state = self.install('other')

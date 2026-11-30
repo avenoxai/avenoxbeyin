@@ -194,7 +194,7 @@ def _learning_source(sync, source):
     return relative
 
 
-def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=None):
+def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
     """Execute a unified session checkpoint handoff.
 
     Accepts a request dict with optional keys:
@@ -219,7 +219,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     else:
         now_dt = datetime.now(timezone.utc)
 
-    log_key = write_session or session
+    # None from the caller is a failed project lookup: no key, so touched and evidence stay unknown.
+    log_key = session if write_session is ... else write_session
     try:
         if not dry_run and log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
             log_key = session_key(log_key, vault)

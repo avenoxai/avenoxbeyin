@@ -1692,7 +1692,7 @@ class SyncEngine:
                 kept.append(link)
         return kept
 
-    def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=None):
+    def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=...):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
             raise ValueError('event id and summary required')
         if harness not in HARNESSES + ('manual',) or not isinstance(refs, list) or not refs:
@@ -1752,12 +1752,16 @@ class SyncEngine:
         if _receipt_lf(self._path(source, existing=True).read_bytes()) != _receipt_lf(content.encode('utf-8')):
             raise ReceiptConflict('receipt source changed before readback')
         self.store.submit_receipt(event_id, summary, refs, event['harness'], links=links)
-        if not row and session and harness != 'manual':
+        # The write-log key of the submitting session: a caller that knows the project passes it, and
+        # None means the lookup failed, so no context is kept and evidence stays unknown. It never
+        # falls back to the raw receipt session, which names another project's writes outside the vault.
+        log_session = session if write_session is ... else write_session
+        if not row and log_session and harness != 'manual':
             # Only the original local submission can attest to a cutoff and project.
             # An adopted file, older receipt or interrupted submission has no witness.
             try:
                 from beyin_v3_writelog import remember_receipt
-                remember_receipt(self.store, event, write_session or session, created.timestamp())
+                remember_receipt(self.store, event, log_session, created.timestamp())
             except Exception:
                 pass  # optional evidence never costs the receipt that was just accepted
         self._record_redactions(redacted)
