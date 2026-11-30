@@ -23,6 +23,7 @@ import tempfile
 import time
 import re
 import secrets
+import stat
 import unicodedata
 
 REGISTRY = 'kapi.json'
@@ -172,8 +173,8 @@ def _clean_link(value):
             'summary': value.get('summary') is True, 'linked_at': value.get('linked_at')}
 
 
-def _read_registry(state):
-    """(links, problem): problem is None, 'too_new' or 'unreadable'. A missing file is no links."""
+def _read_registry(state, vault=None):
+    """Read the grant list and any reason it cannot serve this vault. A missing file is no links."""
     path = os.path.join(os.fspath(state), REGISTRY)
     try:
         with open(path, encoding='utf-8') as source:
@@ -186,16 +187,28 @@ def _read_registry(state):
         return [], 'unreadable'
     if data['schema'] > SCHEMA:
         return [], 'too_new'
+    if vault is not None and _other_installed_vault(data.get('vault'), vault):
+        return [], 'other_vault'
     links = data.get('links')
     if not isinstance(links, list):
         return [], 'unreadable'
     return [link for link in map(_clean_link, links) if link], None
 
 
-def read_links(state):
+def read_links(state, vault=None, harness=None):
     """The links the bridge may serve; never raises (hook path)."""
     try:
-        return _read_registry(state)[0]
+        links, _ = _read_registry(state, vault)
+        if links and vault is not None:
+            record = _read_record(state)
+            if _other_installed_vault(record.get('vault'), vault):
+                return []
+            profile = record.get('profiles', {}).get(harness)
+            if profile:
+                from beyin_v3_bridge import global_hook_path
+                if str(global_hook_path(harness)) != profile:
+                    return []
+        return links
     except Exception:
         return []
 
@@ -303,8 +316,10 @@ def _change_links(state, change, vault=None):
             raise KapiError('too_new', 'Kapı kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
         if problem == 'unreadable':
             raise KapiError('unreadable', 'Kapı kaydı okunamadı: ' + os.path.join(os.fspath(state), REGISTRY))
-        links, value = change(links)
-        data = {'schema': SCHEMA, 'links': links}
+        updated, value = change(links)
+        if updated == links:
+            return value
+        data = {'schema': SCHEMA, 'links': updated}
         if vault is not None:
             data['vault'] = str(Path(_real(vault)))
         elif _stored_vault(state, REGISTRY):
@@ -469,14 +484,13 @@ def ask_window(body, title=WINDOW_TITLE):
 
 # --- bagla / ayir / durum ------------------------------------------------------------------
 
-def command_hint(vault, powershell=None):
-    """The CLI as typed in a terminal. Windows: double quotes work in cmd and Git Bash; PowerShell
-    also needs the call operator, which is the default for a person's own terminal there."""
-    argv = [sys.executable, str(Path(vault) / 'beyin.py')]
+def command_hint(vault, *arguments):
+    """A pasteable command for the native shell (PowerShell on Windows)."""
+    argv = [sys.executable, str(Path(vault) / 'beyin.py'), *arguments]
     if os.name != 'nt':
         return shlex.join(argv)
-    plain = ' '.join('"' + value + '"' for value in argv)
-    return '& ' + plain if (powershell is None or powershell) else plain
+    from beyin_v3_bridge import _powershell_literal
+    return '& ' + ' '.join(_powershell_literal(value) for value in argv)
 
 
 def _project_root(folder):
@@ -591,7 +605,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
                             other['root'] + '). Önce onu ayır ya da onu kullan.')
     if not _state_writable(state):
         raise KapiError('unavailable', 'Beyin bu oturumdan kendi durum klasörüne yazamıyor (ajan sandbox\'ı olabilir). '
-                        'Kendi terminalinde çalıştır:\n  cd "' + folder + '"\n  ' + command_hint(vault) + ' bagla')
+                        'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
     import beyin_v3_bridge as bridge
     taken = {_name_key(other['project']) for other in links if not _same_place(other['root'], root)}
     project = base = _name(name if name else os.path.basename(root))
@@ -608,15 +622,14 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     answer = confirm(window_text(vault, state, candidate, notes))
     if answer == 'unavailable':
         raise KapiError('unavailable', 'Onay penceresi açılamadı (ajan sandbox\'ı, uzak bağlantı ya da tkinter yok). '
-                        'Kendi terminalinde çalıştır:\n  cd "' + folder + '"\n  ' + command_hint(vault) + ' bagla')
+                        'Kendi terminalinde çalıştır:\n  ' + command_hint(vault, 'bagla', folder))
     if answer != 'yes':
         return {'status': 'declined', 'root': root, 'project': project}
-    if fs_id(root) != identity:
-        raise KapiError('changed', 'Klasör pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
-
     seen = sorted(other['id'] for other in links if _same_place(other['root'], root))
 
     def change(current):
+        if identity is None or fs_id(root) != identity:
+            raise KapiError('changed', 'Klasör pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
         here = sorted(other['id'] for other in current if _same_place(other['root'], root))
         kept = [other for other in current if not _same_place(other['root'], root)]
         # What the window replaced must still be what is there: another window may have linked this
@@ -687,14 +700,17 @@ def _hook_info(harness, state):
                 for group in groups if isinstance(groups, list) else ():
                     handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
                     for handler in handlers if isinstance(handlers, list) else ():
-                        command = handler.get('command') if isinstance(handler, dict) else None
-                        if 'beyin_v3_bridge.py' in bridge._decoded_command(command):
-                            commands.append(bridge.hook_arguments(command))
+                        if isinstance(handler, dict):
+                            for field in ('command', 'commandWindows'):
+                                command = handler.get(field)
+                                if 'beyin_v3_bridge.py' in bridge._decoded_command(command):
+                                    commands.append(bridge.hook_arguments(command))
     except (OSError, ValueError):
         return 'unreadable'
     roots, scripts, mine = [], [], False
     for arguments in commands:
-        if not isinstance(arguments, list) or arguments.count('--state') != 1:
+        if (not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments)
+                or arguments.count('--state') != 1):
             continue
         index = arguments.index('--state') + 1
         try:
@@ -720,7 +736,10 @@ def status(vault, state, target=None, everything=False):
     """Read only: this folder and which clients run the bridge for this vault; every link with its
     path only when asked (`durum --hepsi`, for the owner; the project-facing skill does not)."""
     import beyin_v3_bridge as bridge
-    links, problem = _read_registry(state)
+    record = _read_record(state)
+    links, problem = _read_registry(state, vault)
+    if _other_installed_vault(record.get('vault'), vault):
+        links, problem = [], 'other_vault'
     folder = _real(target if target is not None else os.getcwd())
     rows = []
     for entry in links if everything else ():
@@ -744,11 +763,15 @@ def status(vault, state, target=None, everything=False):
         except (OSError, ValueError):
             owner = 'unreadable'
         if owner == 'mine':
+            profile = record.get('profiles', {}).get(harness)
             info = _hook_info(harness, state)
-            if isinstance(info, dict) and not _runs_this_vault(info, vault):
+            if profile and str(bridge.global_hook_path(harness)) != profile:
+                owner = 'other_profile'
+            elif not isinstance(info, dict):
+                owner = 'unreadable'
+            elif not _runs_this_vault(info, vault):
                 owner = 'other_script'  # e.g. installed from a source checkout: it never reads Kapı links
         clients[harness] = owner
-    record = _read_record(state)
     return {'status': 'ok' if not problem else problem, 'count': len(links), 'links': rows, 'here': here,
             'clients': clients, 'skills': sorted(record.get('skills', {})), 'delivery': 'unknown'}
 
@@ -783,8 +806,8 @@ def skill_path(harness):
 def skill_text(vault):
     """The description every session sees names no path; the body, read only when the person asks,
     carries this vault's command."""
-    cli = command_hint(vault, powershell=False)
-    shell_note = ' PowerShell\'de komutun başına `& ` koy.' if os.name == 'nt' else ''
+    cli = command_hint(vault)
+    shell_note = ' Bu komutlar PowerShell içindir.' if os.name == 'nt' else ''
     return ('---\n'
             'name: ' + SKILL + '\n'
             'description: Kullanıcı bulunduğu klasörde Beyin hafızasını kullanmak, klasörü ya da projeyi '
@@ -805,18 +828,25 @@ def skill_text(vault):
 
 
 def _read_record(state):
+    path = Path(state) / RECORD
     try:
-        with open(os.path.join(os.fspath(state), RECORD), encoding='utf-8') as source:
+        with path.open(encoding='utf-8') as source:
             data = json.load(source)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    if not isinstance(data, dict):
-        return {}
-    hooks = data.get('hooks') if isinstance(data.get('hooks'), dict) else {}
-    skills = data.get('skills') if isinstance(data.get('skills'), dict) else {}
+    except (OSError, ValueError) as exc:
+        raise KapiError('unreadable', 'Kapı kurulum kaydı okunamadı: ' + str(path)) from exc
+    if isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] > SCHEMA:
+        raise KapiError('too_new', 'Kapı kurulum kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
+    if (not isinstance(data, dict) or not isinstance(data.get('hooks'), dict)
+            or not isinstance(data.get('skills'), dict) or not isinstance(data.get('profiles', {}), dict)):
+        raise KapiError('unreadable', 'Kapı kurulum kaydı okunamadı: ' + str(path))
+    hooks, profiles, skills = data['hooks'], data.get('profiles', {}), data['skills']
     return {'vault': data.get('vault') if isinstance(data.get('vault'), str) else None,
             # harness -> the client settings file the hooks went into (CLAUDE_CONFIG_DIR, CODEX_HOME...)
             'hooks': {h: f for h, f in hooks.items() if h in HARNESSES and isinstance(f, str)},
+            # Reused bridges pin a profile too, without giving Kapı ownership of their hooks.
+            'profiles': {h: f for h, f in (profiles | hooks).items() if h in HARNESSES and isinstance(f, str)},
             'skills': {k: v for k, v in skills.items() if isinstance(k, str) and isinstance(v, str)}}
 
 
@@ -850,7 +880,7 @@ def install(vault, state, harnesses=None):
     results = []
     with _Lock(state):
         owner_guard(vault, state)  # a copied vault must not take over the original's Kapı
-        record = _read_record(state) or {'vault': None, 'hooks': {}, 'skills': {}}
+        record = _read_record(state) or {'hooks': {}, 'profiles': {}, 'skills': {}}
         record['vault'] = str(vault)
         for harness in chosen:
             row = {'harness': harness}
@@ -863,13 +893,13 @@ def install(vault, state, harnesses=None):
             except (OSError, ValueError):
                 owner = 'unreadable'
             here = str(bridge.global_hook_path(harness))
-            if record['hooks'].get(harness, here) != here:
+            if record['profiles'].get(harness, here) != here:
                 # One client settings folder per client in this release (a second profile is refused).
-                row['hooks'], row['file'] = 'other_profile', record['hooks'][harness]
+                row['hooks'], row['file'] = 'other_profile', record['profiles'][harness]
                 continue
             if owner == 'absent':
                 if harness not in record['hooks']:
-                    record['hooks'][harness] = str(bridge.global_hook_path(harness))
+                    record['hooks'][harness] = here
                     _write_record(state, record)
                 try:
                     bridge.install_bridge(vault, state, harness, [], kapi=True)
@@ -897,6 +927,7 @@ def install(vault, state, harnesses=None):
             else:
                 row['hooks'] = owner  # other, unidentified, mixed or unreadable: nothing written
                 continue
+            record['profiles'][harness] = here
             path = skill_path(harness)
             text = skill_text(vault).encode('utf-8')
             key = str(path)
@@ -910,12 +941,26 @@ def install(vault, state, harnesses=None):
             if current == text:
                 row['skill'] = 'kept'
                 continue
+            previous = record['skills'].get(key)
             record['skills'][key] = _sha(text)
             _write_record(state, record)
-            _write_bytes(path, text)
+            try:
+                _write_bytes(path, text)
+            except OSError:
+                # Atomic replacement failed. Retain the previous digest for a retry.
+                if previous is None:
+                    record['skills'].pop(key)
+                else:
+                    record['skills'][key] = previous
+                _write_record(state, record)
+                row['skill'] = 'error'
+                continue
             row['skill'] = 'written'
-        _write_record(state, record)
-    return {'status': 'installed', 'clients': results}
+        ready = sum(row.get('skill') in ('written', 'kept') for row in results)
+        if any(row['hooks'] in ('installed', 'kept') for row in results):
+            _write_record(state, record)
+    status_ = 'installed' if ready == len(results) else ('partial' if ready else 'unavailable')
+    return {'status': status_, 'clients': results}
 
 
 def uninstall(state, vault=None):
@@ -928,17 +973,28 @@ def uninstall(state, vault=None):
         if vault is not None:
             owner_guard(vault, state)
         record = _read_record(state)
-        left = {}  # entries whose removal could not be done here stay in the record
-        for harness, written in record.get('hooks', {}).items():
+        links, problem = _read_registry(state)
+        if problem:
+            raise KapiError(problem, 'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(Path(state) / REGISTRY))
+        hooks = record.get('hooks', {})
+        profiles = record.get('profiles', {})
+        pending_hooks, pending_profiles, pending_skills = {}, {}, {}
+        active_skills = {str(skill_path(h)): h for h in HARNESSES}
+        for harness, written in profiles.items():
             if str(bridge.global_hook_path(harness)) != written:
                 # kur ran with another CLAUDE_CONFIG_DIR / CODEX_HOME / XDG_CONFIG_HOME: never guess.
                 results['kept'].append({'harness': harness, 'reason': 'other_config', 'file': written})
-                left[harness] = written
+                pending_profiles[harness] = written
+                active_skills.pop(str(skill_path(harness)), None)
+                if harness in hooks:
+                    pending_hooks[harness] = written
                 continue
+            if harness not in hooks:
+                continue  # this profile used a pre-existing bridge
             info = _hook_info(harness, state)
             if info == 'unreadable':
                 results['kept'].append({'harness': harness, 'reason': 'unreadable', 'file': written})
-                left[harness] = written
+                pending_hooks[harness] = written
                 continue
             if info is None:
                 continue  # verified absent
@@ -948,9 +1004,13 @@ def uninstall(state, vault=None):
             bridge.uninstall_bridge(harness, state=state)
             results['hooks'].append(harness)
         for key, digest in record.get('skills', {}).items():
+            if key not in active_skills:
+                pending_skills[key] = digest
+                results['kept'].append({'skill': key, 'reason': 'other_config', 'file': key})
+                continue
             path = Path(key)
             try:
-                if path.is_symlink() or not path.is_file():
+                if not stat.S_ISREG(path.lstat().st_mode):
                     continue
                 if _sha(path.read_bytes()) != digest:
                     results['kept'].append({'skill': key, 'reason': 'edited'})
@@ -961,18 +1021,22 @@ def uninstall(state, vault=None):
                 except OSError:
                     pass
                 results['skills'].append(key)
+            except FileNotFoundError:
+                continue  # already gone
             except OSError:
                 results['kept'].append({'skill': key, 'reason': 'unreadable'})
-        removed = 0
+                pending_skills[key] = digest
+                harness = active_skills[key]
+                if harness in profiles:
+                    pending_profiles[harness] = profiles[harness]
         registry = Path(state) / REGISTRY
-        if registry.is_file():
-            removed = len(_read_registry(state)[0])
-            registry.unlink()
-        if left:
-            _write_record(state, {'vault': record.get('vault'), 'hooks': left, 'skills': {}})
+        registry.unlink(missing_ok=True)
+        if pending_profiles or pending_hooks or pending_skills:
+            _write_record(state, {'vault': record.get('vault'), 'hooks': pending_hooks,
+                                  'profiles': pending_profiles, 'skills': pending_skills})
         elif (Path(state) / RECORD).is_file():
             (Path(state) / RECORD).unlink()
-        results['links'] = removed
+        results['links'] = len(links)
     return dict(results, status='uninstalled')
 
 
@@ -1026,6 +1090,8 @@ def _lines(command, result):
                      '"Beyin bridge active" notunu görüyorsa çalışıyor.')
         if result['status'] in ('too_new', 'unreadable'):
             lines.append('Kapı kaydı okunamadı ya da daha yeni bir sürümden.')
+        if result['status'] == 'other_vault':
+            lines.append('Kapı kaydı başka bir kasaya ait. Bu kopyayı kendi durum klasörüyle kur.')
         return lines
     if command == 'kur':
         words = {'installed': 'kancalar kuruldu', 'kept': 'kancalar zaten bu kasanın',
@@ -1035,14 +1101,16 @@ def _lines(command, result):
                  'other_profile': 'Kapı bu istemcinin başka bir ayar klasörüne kurulu, ikinci profil desteklenmiyor',
                  'other_script': 'bu kasanın eski bir köprü komutu var ve bağlı klasörleri okumuyor; '
                                  'önce beyin.py bridge --install ile yeniden kur'}
-        skills = {'written': 'skill yazıldı', 'kept': 'skill güncel', 'foreign': 'aynı yerde başka bir skill var, dokunulmadı'}
-        lines = ['Kapı kuruldu:']
+        skills = {'written': 'skill yazıldı', 'kept': 'skill güncel', 'foreign': 'aynı yerde başka bir skill var, dokunulmadı',
+                  'error': 'skill yazılamadı, kurulumu yeniden dene'}
+        lines = ['Kapı kurulum sonucu:']
         for row in result['clients']:
             lines.append('- ' + LABELS[row['harness']] + ': ' + words.get(row['hooks'], row['hooks']) +
                          ('; ' + skills[row['skill']] if row.get('skill') else ''))
         if any(row['harness'] == 'codex' and row['hooks'] == 'installed' for row in result['clients']):
             lines.append('Codex: kanca özelliği açık olmalı; yeni kancaları /hooks ile onayla.')
-        lines.append('Artık bir proje klasöründe ajana "hafızamı burada kullan" demen yeter. İstemciyi yeniden başlat.')
+        if any(row.get('skill') in ('written', 'kept') for row in result['clients']):
+            lines.append('Skill kurulan istemciyi yeniden başlat. Proje klasöründe ajana "hafızamı burada kullan" de.')
         return lines
     if command == 'kaldir':
         lines = ['Kapı kaldırıldı: ' + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
@@ -1127,4 +1195,4 @@ def main(argv, vault, state, as_json=False):
         print(json.dumps(result, ensure_ascii=True, indent=2))
     else:
         _print('\n'.join(_lines(command, result)), sys.stdout)
-    return 0 if result.get('status') != 'declined' else 1
+    return 1 if result.get('status') in ('declined', 'partial', 'unavailable') else 0

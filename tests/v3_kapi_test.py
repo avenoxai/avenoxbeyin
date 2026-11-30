@@ -287,6 +287,7 @@ class LinkTest(Base):
         self.assertEqual(caught.exception.code, 'unavailable')
         self.assertIn('Kendi terminalinde', str(caught.exception))
         self.assertIn(str(self.vault / 'beyin.py'), str(caught.exception))
+        self.assertIn(kapi.command_hint(self.vault, 'bagla', str(self.app)), str(caught.exception))
         with patch.object(kapi, '_state_writable', return_value=False):
             with self.assertRaises(kapi.KapiError) as caught:
                 kapi.link(self.vault, self.state, self.app, confirm=no_window)
@@ -401,6 +402,8 @@ class LinkTest(Base):
             self.assertNotIn(absent, self.shown[0])
 
     def test_unlink_from_a_subfolder_or_by_the_path_of_a_folder_that_is_gone(self):
+        self.assertEqual(kapi.unlink(self.state, self.app, self.vault)['status'], 'not_linked')
+        self.assertFalse((self.state / kapi.REGISTRY).exists())
         kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
         self.assertEqual(kapi.unlink(self.state, self.root / 'kod')['status'], 'not_linked')
         self.assertEqual(kapi.unlink(self.state, self.app / 'src')['status'], 'unlinked')
@@ -598,6 +601,33 @@ class BridgeKapiTest(Base):
         self.assertEqual(data['delivery'], 'unknown')
         self.assertTrue(self.cli('durum', '--json').stdout.isascii())
 
+    def test_codex_uses_the_grant_until_unlinked(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'codex').returncode, 0)
+        (self.vault / 'projects' / self.app.name).mkdir(parents=True, exist_ok=True)
+        kapi.link(self.vault, self.state, self.app, name='Fixture project', confirm=lambda text: 'yes')
+        command = self.hook_command(harness='codex')
+        payload = dict(hook_event_name='SessionStart', session_id='first', cwd=str(self.app))
+        text = self.run_hook(command, payload, self.home)['hookSpecificOutput']['additionalContext']
+        self.assertIn('Fixture project', text)
+        self.assertNotIn('--project PROJECT', text)
+        self.assertEqual(self.queued()[0]['project_id'], kapi.read_links(self.state)[0]['id'])
+        self.assertEqual(self.cli('ayir', cwd=self.app / 'src').returncode, 0)
+        self.assertEqual(self.run_hook(command, dict(payload, session_id='next'), self.home), {})
+
+    @unittest.skipUnless(shutil.which('node'), 'node is required to execute the OpenCode plugin')
+    def test_opencode_plugin_serves_a_linked_project(self):
+        from v3_bridge_test import OPENCODE_DRIVER
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'opencode').returncode, 0)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        run = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_DRIVER,
+                              str(bridge.global_opencode_plugin_path()), str(self.app), str(self.other)],
+                             capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        output = json.loads(run.stdout.strip().splitlines()[-1])
+        self.assertIn('Linked folder', output['allowed'][0]['text'])
+        self.assertEqual(output['blocked'], [])
+        self.assertEqual({e['project_id'] for e in self.queued()}, {kapi.read_links(self.state)[0]['id']})
+
     def test_kaldir_removes_exactly_what_kur_wrote(self):
         settings = bridge.global_hook_path('claude')
         settings.write_text(json.dumps({'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'echo baska'}]}]},
@@ -655,6 +685,82 @@ class BridgeKapiTest(Base):
         self.assertEqual(result['clients'], [{'harness': 'codex', 'hooks': 'other'}])
         self.assertEqual(bridge.global_hook_path('codex').read_bytes(), before)
         self.assertFalse(kapi.skill_path('codex').exists())
+
+    def test_reusing_a_bridge_pins_its_profile_without_owning_its_hooks(self):
+        self.bridge_install('claude', self.other)
+        settings = bridge.global_hook_path('claude')
+        before = settings.read_bytes()
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.assertEqual(len(kapi.read_links(self.state, self.vault, 'claude')), 1)
+        skill = kapi.skill_path('claude')
+        alternate = self.root / 'second-profile'
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(alternate)):
+            result = kapi.install(self.vault, self.state, ['claude'])
+            self.assertEqual(result['clients'][0]['hooks'], 'other_profile')
+            self.assertFalse(alternate.exists())
+            self.assertEqual(kapi.read_links(self.state, self.vault, 'claude'), [])
+            kapi.uninstall(self.state, self.vault)
+        self.assertTrue(skill.is_file())
+        self.assertEqual(self.cli('kapi', 'kaldir').returncode, 0)
+        self.assertFalse(skill.exists())
+        self.assertEqual(settings.read_bytes(), before)
+        self.assertFalse((self.state / kapi.RECORD).exists())
+
+    def test_a_busy_skill_can_be_removed_on_the_next_uninstall(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'codex').returncode, 0)
+        skill = kapi.skill_path('codex')
+        unlink = Path.unlink
+
+        def busy(path, *args, **kwargs):
+            if path == skill:
+                raise PermissionError('busy')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', busy):
+            first = kapi.uninstall(self.state, self.vault)
+        self.assertIn({'skill': str(skill), 'reason': 'unreadable'}, first['kept'])
+        self.assertTrue(skill.exists())
+        self.assertEqual(self.cli('kapi', 'kaldir').returncode, 0)
+        self.assertFalse(skill.exists())
+        self.assertFalse((self.state / kapi.RECORD).exists())
+
+    def test_skill_refresh_can_retry_after_a_write_error(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        path = kapi.skill_path('claude')
+        saved = path.read_bytes()
+        write = kapi._write_bytes
+
+        def busy(target, data):
+            if Path(target) == path:
+                raise PermissionError('busy')
+            return write(target, data)
+
+        with patch.object(kapi, 'skill_text', return_value='Updated fixture skill'):
+            with patch.object(kapi, '_write_bytes', busy):
+                result = kapi.install(self.vault, self.state, ['claude'])
+                self.assertEqual(result['clients'][0]['skill'], 'error')
+            self.assertEqual(path.read_bytes(), saved)
+            result = kapi.install(self.vault, self.state, ['claude'])
+        self.assertEqual(result['clients'][0]['skill'], 'written')
+        self.assertEqual(path.read_text(encoding='utf-8'), 'Updated fixture skill')
+
+    def test_uninstall_checks_both_records_before_removing_client_files(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        for name in (kapi.RECORD, kapi.REGISTRY):
+            with self.subTest(name=name):
+                file = self.state / name
+                saved = file.read_bytes()
+                newer = dict(json.loads(saved), schema=kapi.SCHEMA + 1)
+                file.write_text(json.dumps(newer), encoding='utf-8')
+                result = self.cli('kapi', 'kaldir', '--json')
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout)['error'], 'too_new')
+                self.assertEqual(json.loads(file.read_bytes()), newer)
+                self.assertTrue(kapi.skill_path('claude').exists())
+                self.assertTrue(bridge_commands(bridge.global_hook_path('claude')))
+                file.write_bytes(saved)
 
     def test_antigravity_serves_a_linked_folder_only_when_every_workspace_agrees(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'antigravity').returncode, 0)
@@ -903,10 +1009,15 @@ class BridgeKapiTest(Base):
         roots = self.root / 'Projelerim'
         roots.mkdir()
         bridge.install_bridge(self.vault, self.state, 'claude', [roots])  # the repo's script, not the vault's
-        result = json.loads(self.cli('kapi', 'kur', '--istemci', 'claude', '--json').stdout)
+        run = self.cli('kapi', 'kur', '--istemci', 'claude', '--json')
+        result = json.loads(run.stdout)
+        self.assertEqual((run.returncode, result['status']), (1, 'unavailable'))
         self.assertEqual(result['clients'], [{'harness': 'claude', 'hooks': 'other_script'}])
         self.assertFalse(kapi.skill_path('claude').exists())
         self.assertEqual(json.loads(self.cli('durum', '--json').stdout)['clients']['claude'], 'other_script')
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.assertEqual(self.start_text(self.app, 'linked-only'), '')
+        self.assertIn('Beyin bridge active', self.start_text(roots, 'explicit-root'))
 
     def test_two_windows_for_one_folder_cannot_overwrite_each_other(self):
         # KR2 #11

@@ -28,13 +28,17 @@ Yalnız bazı istemciler için: `--istemci claude --istemci codex`. Başka bir v
 olan istemciye dokunulmaz. Kurulumdan sonra istemciyi yeniden başlat. Codex'te kanca özelliği açık
 olmalı ve yeni kancaları `/hooks` ile onaylaman gerekir.
 
+`kapi kur --json` çıktısında her istemcinin kanca ve skill sonucu bulunur. Seçtiğin istemcilerin
+tümü hazırsa komut 0 döndürür. Yalnız bir kısmı hazırsa sonuç `partial`, hiçbiri hazır değilse
+`unavailable` olur ve komut 1 döndürür.
+
 Daha önce bu vault'tan `bridge --install` ile kendi proje köklerini kurduysan o kancalar olduğu
 gibi kalır ve artık Kapı kaydındaki klasörlere de hizmet eder. Köprü başka bir betiği çalıştırıyorsa
 (kaynak klasöründen ya da eski bir düzenle kurulmuş) `kur` onu bildirir ve o istemciye skill yazmaz;
 önce `beyin.py bridge --harness ... --project-root ... --install` ile bu vault'tan yeniden kur.
 
 **Bu sürümde Kapı yalnız şunlarda çalışır:** her istemci için tek ayar klasörü (ikinci bir
-`CLAUDE_CONFIG_DIR` profili reddedilir), Claude Code, Codex, Antigravity ve OpenCode'un genel
+`CLAUDE_CONFIG_DIR` profili, ilk profildeki köprü zaten kurulu olsa da `kapi kur` tarafından reddedilir), Claude Code, Codex, Antigravity ve OpenCode'un genel
 köprüsü. Pi ve Hermes Kapı bağlarına hizmet etmez; `durum` bunu söyler.
 
 ## Bağlama
@@ -58,6 +62,7 @@ sonra Beyin'e kayıt bırakabilir; açılış notunu yeni oturum alır. Kendin d
 
 Pencere açılamazsa (Codex sandbox'ı, uzak bağlantı, tkinter yok) komut bağlamaz ve kendi
 terminalinde çalıştıracağın komutu yazar. Terminalden "evet" yazarak bağlama yoktur.
+Windows'ta bu komutu PowerShell'de çalıştır.
 
 ## Bağlı klasördeki oturum ne alır, ne yazar
 

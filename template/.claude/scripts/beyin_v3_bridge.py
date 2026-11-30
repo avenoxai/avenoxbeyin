@@ -97,12 +97,6 @@ def working_directory(payload, harness):
 
 
 def origin(payload, harness, vault=None):
-    # A folder linked with `beyin.py bagla`: the bridge put the link here. Its minted id is the
-    # identity (a subfolder is the same project; a later project at this path is not) and its name
-    # the label.
-    link = payload.get('beyin_kapi')
-    if isinstance(link, dict) and isinstance(link.get('id'), str) and isinstance(link.get('project'), str):
-        return dict(project=link['project'][:80], project_id=link['id'])
     cwd = working_directory(payload, harness)
     if cwd is None:
         return {}
@@ -1497,9 +1491,10 @@ def _main(argv=None):
         links = []
         # Pi passes its own roots per run; Kapı links are not served there in this release.
         if not (args.install or args.print_config) and args.harness != 'pi':
-            # Folders linked with `beyin.py bagla` (Kapı); a missing or unreadable registry is none.
-            from beyin_v3_kapi import read_links
-            links = read_links(state)
+            # Source-checkout bridges continue to serve only their explicit roots.
+            if Path(__file__).resolve() == (vault / '.claude/scripts/beyin_v3_bridge.py').resolve():
+                from beyin_v3_kapi import read_links
+                links = read_links(state, vault, args.harness)
             if not roots and not links:
                 print(quiet); return 0
 
@@ -1538,7 +1533,6 @@ def _main(argv=None):
             payload = json.loads(sys.stdin.read(1_000_000).lstrip('\ufeff').strip() or '{}')
             if not isinstance(payload, dict):
                 raise ValueError('Invalid hook payload')
-        payload.pop('beyin_kapi', None)  # only this bridge sets it, after resolving the link below
         if args.harness == 'antigravity':
             from beyin_v3_hook import (antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
                                        antigravity_abnormal_stop, _antigravity_nonhuman_start, _antigravity_nonhuman_turn)
@@ -1615,8 +1609,7 @@ def _main(argv=None):
         # nothing recorded under the old grant can reach the new grant's sessions.
         payload['cwd'] = str(cwd)
         scope = link['id'] if link else str(cwd)
-        if link:
-            payload['beyin_kapi'] = {'root': link['root'], 'project': link['project'], 'id': link['id']}
+        grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
         if payload.get('event_id'):
@@ -1633,7 +1626,7 @@ def _main(argv=None):
         if event == EDIT_EVENT:
             # Opens this session's receipt edit window, like the vault's own PostToolUse hook, but
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
-            receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command)
+            receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin)
             print(quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1641,7 +1634,7 @@ def _main(argv=None):
                         '--harness', args.harness, '--metadata-only']
             sys.stdin = io.StringIO(json.dumps(payload))
             with contextlib.redirect_stdout(io.StringIO()):
-                hook_main()
+                hook_main(grant_origin=grant_origin)
         finally:
             sys.argv, sys.stdin = previous_argv, previous_stdin
         if args.harness == 'claude' and (state / 'context-fill').is_dir() and (
@@ -1650,7 +1643,8 @@ def _main(argv=None):
             reset_session_state(state, payload['session_id'])
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
-            reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command)
+            reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
+                                        grant_origin=grant_origin)
             if not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
