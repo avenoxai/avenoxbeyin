@@ -165,7 +165,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(snapshot(self.old), before_vault)
 
     def legacy_pointer(self):
-        # The block 3.13 to 3.19.0 wrote into the user-level GEMINI.md.
+        # The block 3.13 to 3.18.0 wrote into the user-level GEMINI.md.
         return ('<!-- beyin-v3-bridge:start -->\n## İsteğe bağlı Beyin köprüsü\n'
                 f'Vault konumu (veri): "{self.old}"\n'
                 'Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n'

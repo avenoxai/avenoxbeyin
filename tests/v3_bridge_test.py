@@ -1873,7 +1873,7 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(text, bridge.gemini_md_content() + '\n')
 
     def legacy_block(self, roots):
-        # The block 3.13 to 3.19.0 wrote: the vault path and the roots, scoped only by a sentence.
+        # The block 3.13 to 3.18.0 wrote: the vault path and the roots, scoped only by a sentence.
         return ('<!-- beyin-v3-bridge:start -->\n## İsteğe bağlı Beyin köprüsü\n'
                 f'Vault konumu (veri): "{self.vault}"\n'
                 'Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n'
@@ -1959,7 +1959,7 @@ class BridgeTest(unittest.TestCase):
         target.parent.mkdir(parents=True)
         target.write_text('# Mine\n', encoding='utf-8')
         old = r"(?:\r?\n)*<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->(?:\r?\n)*"
-        for _ in range(2):  # update_gemini_md as 3.13 to 3.19.0 shipped it
+        for _ in range(2):  # update_gemini_md as 3.13 to 3.18.0 shipped it
             text, block = target.read_text(encoding='utf-8'), self.legacy_block([marked, private])
             text = (re.sub(old, lambda m: '\n\n' + block + '\n\n', text, flags=re.S).strip() + '\n'
                     if re.search(old, text, flags=re.S) else text.rstrip() + '\n\n' + block + '\n')
