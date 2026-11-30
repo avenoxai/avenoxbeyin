@@ -263,7 +263,9 @@ Linux'ta Hermes `0.22.2+1692.g22063fc` ile deneme kasasına kurulu eklenti gerç
 | Kasada başlayan CLI oturumuna dışarıdan CLI veya TUI ile devam | Yeni mesaj yalnız girilen metni içerdi. Eklenti hâlâ kasanın dizinini gördü. |
 | Yerel webhook ile yeni kanal mesajı | Yeni mesaj kasaya özgü deneme metnini ve kaynaklı arama sonucunu içerdi. |
 
-Dışarıdan sürdürülen CLI konuşmasında önceki yanıtın işaret metni model isteğinin eski asistan mesajında görüldü. Böylece geçmişten gelen metinle yeni mesaja yapılan ekleme ayrı ölçüldü. TUI, CLI oturumuna dışarıdan bağlandığında eklenti oturum yüzeyini yine `cli` olarak gördü. Harici mesajlaşma hizmetleri bu denemeye dahil değildi.
+Dışarıdan sürdürülen CLI konuşmasında önceki yanıtın işaret metni model isteğinin eski asistan mesajında görüldü. Böylece geçmişten gelen metinle yeni mesaja yapılan ekleme ayrı ölçüldü. TUI, CLI oturumuna dışarıdan bağlandığında eklenti oturum yüzeyini yine `cli` olarak gördü.
+
+Etkileşimli CLI'da ilk istemci açıkken ikinci bir terminalden aynı oturuma bağlanmak da aynı sonucu verdi. İkinci istemci dış klasörden mesaj gönderdiğinde kanca ilk istemcinin kasa dizinini gördü. İki istemci de açıktı ve model isteğinde 21 araç vardı. Harici mesajlaşma hizmetleri bu denemeye dahil değildi.
 
 Callback'teki `platform`, turu yürüten ajanın etiketidir. Bazı Hermes yolları açıkça verilen
 kaynak etiketini korur. Beyin bu etiket üzerinden kanalın sahibini, sohbeti, göndereni veya
