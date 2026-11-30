@@ -146,9 +146,14 @@ was removed is counted in `missing_source_omitted`; references that no longer ex
 or that point at `visibility: private` or untrusted notes are withheld and counted in
 `refs_withheld`, the same boundary internal `context` applies. Like `context`, the
 command synchronizes local sources first (refreshing the generated `daily/v3/`
-views); it creates no receipt or note and calls no model. The installed `beyin.py
-recap` prints a compact terminal rendering on a terminal, or with `--human`; stored
-control characters are shown as `?`.
+views); it creates no receipt or note and calls no model.
+
+On a terminal, or with `python3 beyin.py recap --human`, the installed command
+shows today's activity, pending work, and items needing attention in Turkish;
+receipt summaries remain agent-authored claims. `recap --human --days 7` covers the
+last seven local calendar days. The human view refreshes only the local index and
+changes no vault file; with `--since`/`--until` it keeps the dated receipt list.
+Stored control characters are shown as `?`.
 
 `recap --since DATE` and `--until DATE` replace the `--days` window with an explicit
 range; `--days` cannot be combined with either. `DATE` is `YYYY-MM-DD` or a full ISO
