@@ -10,8 +10,10 @@ yalnız klasörün kendi düz `.jsonl` dosyaları okunur, bağlantı ve Windows 
 atlanır ve sayılır. Claude Code klasör adı `-` ile başladığı için `--proje=<ad>` biçimiyle verilir.
 
 İz: her proje için rüyaya dahil olan en son oturum ve ondan alınan son mesajın zamanı
-`<Ruya klasörü>/durum.json` içinde tutulur. Sonraki koşu yalnız bu zamandan sonraki mesajları
-alır. İz yalnız `--kapat` ile ilerler; yarım kalan koşu izi değiştirmez.
+`<Ruya klasörü>/durum/<proje>-<özet>.json` içinde tutulur; her projenin kendi dosyası vardır, ortak
+durum dosyası yoktur. Dosya adındaki özet tam proje adından gelir, sonu aynı iki ad çakışmaz.
+Sonraki koşu yalnız bu zamandan sonraki mesajları alır. İz yalnız `--kapat` ile ilerler; yarım
+kalan koşu izi değiştirmez. Yazım bu çağrıya özel geçici dosyayla yapılır, sabit geçici ad yoktur.
 
 Dosyalar:
 - Geçici özet: yeni bir `ruya-xxxx` klasöründe, yalnız sahibine açık. Klasörü bu koşuya ait
@@ -28,6 +30,7 @@ Kullanım:
   python3 -I ozet.py --temizle <yazdırılan özet yolu>   # vazgeçme: izi ilerletmez, boş notu da siler
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -45,7 +48,7 @@ HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sess
 OZET, ISARET = "ruya-ozet.md", ".ruya-kosu"
 JEV_ONIZLEME, JEV_SONUC = "jev-onizleme.jsonl", "jev-sonuc.jsonl"
 KOSU_DOSYALARI = (OZET, JEV_ONIZLEME, JEV_SONUC, ISARET)  # ISARET en son silinir
-DURUM = "durum.json"
+DURUM_KLASORU = "durum"  # her proje kendi dosyasında; ortak durum dosyası yok
 ILK_KAPSAM = timedelta(days=7)
 
 
@@ -164,36 +167,80 @@ def mesajlar(since, proje, kok=None, sayac=None):
             yield f, parca
 
 
-# --- İz (durum.json) ---
+# --- İz (proje başına durum dosyası) ---
 
-def durum_oku(ruya):
-    yol = Path(ruya) / DURUM
-    if not yol.exists():
-        return {"schema": 1, "projeler": {}}
+def _kisa(proje):
+    return re.sub(r"[^A-Za-z0-9_-]", "-", proje).strip("-")[-60:] or "proje"
+
+
+def _klasor_mu(yol):
+    """Var olan gerçek klasör mü (bağlantı ya da reparse noktası değil)."""
+    try:
+        bilgi = yol.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(bilgi.st_mode) and not getattr(bilgi, "st_reparse_tag", 0)
+
+
+def ruya_klasoru(ruya):
+    """Kasadaki Ruya klasörü. Bağlantıysa reddedilir; yoksa açılır. Yol çözülmez (bağlantı izlenmez)."""
+    yol = Path(ruya).absolute()
+    if yol.is_symlink() or (yol.exists() and not _klasor_mu(yol)):
+        raise Hata(f"Ruya klasörü bir bağlantı ya da klasör değil, kullanılmadı: {yol}")
+    return yol  # klasör yalnız yazım gerektiğinde (not ya da iz) açılır
+
+
+def iz_yolu(ruya, proje):
+    """Projenin iz dosyası. Ad, tam proje adının özetiyle ayrışır; sonu aynı iki ad çakışmaz."""
+    ozet_ad = hashlib.sha256(proje.encode("utf-8")).hexdigest()[:12]
+    return Path(ruya) / DURUM_KLASORU / f"{_kisa(proje)[-40:]}-{ozet_ad}.json"
+
+
+def iz_oku(ruya, proje):
+    """Projenin izi ya da None. Biçim ya da proje adı tutmazsa dosyaya dokunmadan durur."""
+    yol = iz_yolu(ruya, proje)
+    if not (yol.exists() or yol.is_symlink()):
+        return None
     if not _duz_dosya(yol):
         raise Hata(f"{yol} düz bir dosya değil; dokunulmadı.")
     try:
         deger = json.loads(yol.read_text(encoding="utf-8"))
     except ValueError:
         deger = None
-    if (not isinstance(deger, dict) or deger.get("schema") != 1
-            or not isinstance(deger.get("projeler"), dict)):
-        raise Hata(f"{yol} okunamadı ya da biçimi bozuk; dokunulmadı, elle gözden geçir.")
+    if (not isinstance(deger, dict) or deger.get("schema") != 1 or deger.get("proje") != proje
+            or not isinstance(deger.get("zaman"), str)):
+        raise Hata(f"{yol} bu projenin izi değil ya da biçimi bozuk; dokunulmadı, elle gözden geçir.")
     return deger
 
 
-def durum_yaz(ruya, deger):
-    yol = Path(ruya) / DURUM
-    gecici = yol.with_name(DURUM + ".yeni")
-    gecici.write_text(json.dumps(deger, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(gecici, yol)
+def iz_yaz(ruya, proje, deger):
+    """Bu çağrıya özel geçici dosyaya yazar, sonra yerine taşır. Sabit geçici ad kullanılmaz."""
+    klasor = Path(ruya) / DURUM_KLASORU
+    if klasor.is_symlink() or (klasor.exists() and not _klasor_mu(klasor)):
+        raise Hata(f"{klasor} bir bağlantı ya da klasör değil; iz yazılmadı.")
+    klasor.mkdir(parents=True, exist_ok=True)
+    hedef = iz_yolu(ruya, proje)
+    if hedef.is_symlink() or (hedef.exists() and not _duz_dosya(hedef)):
+        raise Hata(f"{hedef} düz bir dosya değil; iz yazılmadı.")
+    fd, gecici = tempfile.mkstemp(prefix=".ruya-", suffix=".json", dir=klasor)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as yaz:
+            yaz.write(json.dumps({"schema": 1, "proje": proje, **deger}, ensure_ascii=False, indent=1,
+                                 sort_keys=True) + "\n")
+            yaz.flush()
+            os.fsync(yaz.fileno())
+        os.replace(gecici, hedef)
+    finally:
+        if os.path.exists(gecici):
+            os.unlink(gecici)
+    return hedef
 
 
 def baslangic(ruya, proje, since_metni):
     """Açık `--since` varsa o; yoksa projenin izi; o da yoksa son 7 gün."""
     if since_metni:
         return datetime.fromisoformat(since_metni).astimezone(timezone.utc), "since"
-    iz = durum_oku(ruya)["projeler"].get(proje)
+    iz = iz_oku(ruya, proje)
     if iz:
         return _zaman(iz["zaman"]), "iz"
     return datetime.now(timezone.utc) - ILK_KAPSAM, "ilk"
@@ -210,7 +257,7 @@ def not_ac(ruya, proje, bugun=None):
     ruya = Path(ruya)
     ruya.mkdir(parents=True, exist_ok=True)
     gun = (bugun or datetime.now().astimezone().date()).isoformat()
-    kisa = re.sub(r"[^A-Za-z0-9_-]", "-", proje).strip("-")[-60:] or "proje"
+    kisa = _kisa(proje)
     for sira in range(1, 100):
         yol = ruya / (f"{gun}-{kisa}.md" if sira == 1 else f"{gun}-{kisa}-{sira}.md")
         try:
@@ -225,6 +272,15 @@ def not_ac(ruya, proje, bugun=None):
 
 # --- Koşu klasörü ---
 
+def kimlik(yol):
+    """(cihaz, inode) ya da None. Dosya sistemi kimlik vermiyorsa (0) doğrulama yapılamaz sayılır."""
+    try:
+        bilgi = Path(yol).lstat()
+    except OSError:
+        return None
+    return [bilgi.st_dev, bilgi.st_ino] if bilgi.st_ino else None
+
+
 def kosu_klasoru(ozet_yolu):
     """Özet yolundan koşu klasörünü ve işaretini doğrular. Konuma değil, işaret dosyasına bakar."""
     dosya = Path(ozet_yolu)
@@ -238,16 +294,29 @@ def kosu_klasoru(ozet_yolu):
         isaret = json.loads(isaret_yolu.read_text(encoding="utf-8"))
     except ValueError:
         raise Hata(f"İşaret dosyası okunamadı, dokunulmadı: {isaret_yolu}")
+    if not isinstance(isaret, dict) or isaret.get("klasor_kimlik") != kimlik(klasor):
+        raise Hata(f"İşaret dosyası bu klasörde oluşturulmamış, dokunulmadı: {klasor}")
     return klasor, isaret
 
 
 def bos_notu_sil(isaret):
-    """Vazgeçilen koşunun notu hâlâ ilk yer tutucuysa siler; ajan yazdıysa korur. Sonucu döndürür."""
-    if not isaret.get("not") or not isaret.get("ruya"):
+    """Vazgeçilen koşunun notunu yalnız bu koşuda oluşturulduğu doğrulanırsa ve hâlâ boşsa siler.
+
+    Koşu klasörü `kosu_klasoru` içinde doğrulandı. Burada not için: ad yalın bir dosya adı, dosya
+    düz, kimliği (cihaz, inode) oluşturulduğu andaki ile aynı ve içerik ilk yer tutucu. Biri
+    tutmazsa ya da kimlik okunamazsa not olduğu yerde kalır.
+    """
+    ad, ruya = isaret.get("not"), isaret.get("ruya")
+    if not ad or not ruya:
         return None
-    yol = Path(isaret["ruya"]) / isaret["not"]
+    yol = Path(ruya) / ad
+    if ad != Path(ad).name or ad in (".", ".."):
+        return {"not": str(yol), "durum": "korundu, not adı doğrulanamadı"}
     if not _duz_dosya(yol):
-        return None
+        return {"not": str(yol), "durum": "korundu, düz dosya değil ya da yok"}
+    beklenen = isaret.get("not_kimlik")
+    if not beklenen or kimlik(yol) != beklenen:
+        return {"not": str(yol), "durum": "korundu, bu koşuda oluşturulduğu doğrulanamadı"}
     if yol.read_text(encoding="utf-8") != isaret.get("yer_tutucu"):
         return {"not": str(yol), "durum": "korundu, içinde yazı var"}
     yol.unlink()
@@ -290,23 +359,27 @@ def temizle(ozet_yolu, vazgec=False):
 
 
 def kapat(ozet_yolu):
-    """Önce projenin izini bu koşunun en son oturumuna ilerletir, sonra temizler."""
+    """Önce projenin izini bu koşunun en son oturumuna ilerletir, sonra temizler.
+
+    Her projenin izi kendi dosyasındadır; iki proje aynı anda kapanırsa birbirinin kaydına dokunmaz.
+    """
     _, isaret = kosu_klasoru(ozet_yolu)
     aday, ruya, proje = isaret.get("aday"), isaret.get("ruya"), isaret.get("proje")
     iz = None
     if aday and ruya and proje:
-        durum = durum_oku(ruya)
-        onceki = durum["projeler"].get(proje)
+        onceki = iz_oku(ruya, proje)
+        iz = onceki
         if not onceki or _zaman(aday["zaman"]) > _zaman(onceki["zaman"]):
-            durum["projeler"][proje] = {**aday, "not": isaret.get("not"),
-                                        "kapanis": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-            durum_yaz(ruya, durum)
-        iz = durum["projeler"][proje]
+            iz = {**aday, "not": isaret.get("not"),
+                  "kapanis": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            iz_yaz(ruya, proje, iz)
     return {"iz": iz, **temizle(ozet_yolu)}
 
 
 def ozet_yaz(a):
-    ruya = Path(a.ruya).resolve()
+    kok = Path(a.projects_dir) if a.projects_dir else varsayilan_kok()
+    proje_klasoru(a.proje, kok)  # önce proje doğrulanır; geçersizse hiçbir şey yazılmaz
+    ruya = ruya_klasoru(a.ruya)
     since, kaynak = baslangic(ruya, a.proje, a.since)
     kok = Path(a.projects_dir) if a.projects_dir else varsayilan_kok()
     sayac, satirlar, oturum_say, aday = {}, [], 0, None
@@ -326,6 +399,7 @@ def ozet_yaz(a):
     klasor = Path(tempfile.mkdtemp(prefix="ruya-"))  # 0700, yalnız sahibi
     hedef = klasor / OZET
     isaret = {"proje": a.proje, "kok": str(kok.resolve()), "since": since.isoformat(), "ruya": str(ruya),
+              "klasor_kimlik": kimlik(klasor), "not_kimlik": kimlik(not_yolu) if not_yolu else None,
               "not": not_yolu.name if not_yolu else None,
               "yer_tutucu": not_yolu.read_text(encoding="utf-8") if not_yolu else None, "aday": aday}
     fd = os.open(klasor / ISARET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -350,7 +424,7 @@ def main():
     is_.add_argument("--listele", action="store_true", help="Proje klasörlerini göster, hiçbirini okuma")
     is_.add_argument("--kapat", metavar="YOL", help="İzi ilerlet, sonra bu koşunun geçici dosyalarını sil")
     is_.add_argument("--temizle", metavar="YOL", help="İzi ilerletmeden bu koşunun geçici dosyalarını sil")
-    ap.add_argument("--ruya", help="Kasadaki Ruya klasörü (--proje ile zorunlu): not ve durum.json burada")
+    ap.add_argument("--ruya", help="Kasadaki Ruya klasörü (--proje ile zorunlu): not ve durum/ burada")
     ap.add_argument("--since", help="ISO zaman; verilmezse projenin izi, o da yoksa son 7 gün")
     ap.add_argument("--projects-dir", help="Varsayılan: $CLAUDE_CONFIG_DIR/projects ya da ~/.claude/projects")
     ap.add_argument("--cevap-sinir", type=int, default=200, help="Asistan cevabından alınan karakter, 0 = hiç")

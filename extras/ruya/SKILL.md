@@ -28,12 +28,13 @@ Hepsi kasada, `📥 000-Inbox/Ruya/` altında:
 - `<YYYY-AA-GG>-<proje>.md`: haftalık inceleme notu. `ozet.py` açar; aynı gün ikinci koşu `-2`, `-3`
   ekli yeni not alır, önceki not korunur.
 - `stratejik-<YYYY-MM>.md`: aylık stratejik not.
-- `durum.json`: her proje için rüyaya dahil olan en son oturum ve ondan alınan son mesajın zamanı.
+- `durum/<proje>-<özet>.json`: her proje için rüyaya dahil olan en son oturum ve ondan alınan son
+  mesajın zamanı; her projenin kendi dosyası.
   Yalnız `ozet.py --kapat` yazar; elle düzenlenmez.
 - `Durum.md`: insan için koşu tablosu (tarih, proje, oturum, özet karakteri, öneri, kabul, ret).
 - `Reddedilenler.md`: reddedilen öneriler ve gerekçesi; aynı öneri tekrar getirilmez.
 
-Bir projenin `durum.json` kaydı yoksa o proje için ilk koşudur: kapsam son 7 gündür.
+Bir projenin `durum/` altında dosyası yoksa o proje için ilk koşudur: kapsam son 7 gündür.
 
 ## Haftalık akış (ana oturum)
 

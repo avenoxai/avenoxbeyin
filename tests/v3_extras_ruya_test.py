@@ -1,8 +1,11 @@
 """extras/ruya is an optional, standalone pack.
 
 It reads one chosen project and nothing a link points to, removes only the temporary files its own
-run created, tracks the last session it included per project, keeps earlier review notes on a
-same-day rerun, sends nothing to Jev that the user has not seen, and writes no Python cache.
+run created, tracks the last session it included in a separate file per project (written through a
+private temporary file, so files with lookalike names keep their bytes and two closes at once keep
+both cursors), keeps earlier review notes on a same-day rerun, deletes a note on give-up only when it
+is the very file this run created, sends nothing to Jev that the user has not seen, and writes no
+Python cache.
 """
 import importlib.util
 import json
@@ -54,6 +57,14 @@ def write_session(folder, session, *texts, day="2026-02-01", hour=10):
                      "message": {"content": [{"type": "text", "text": "Tamam."}]}})
     with (folder / f"{session}.jsonl").open("a", encoding="utf-8") as out:
         out.write("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def cursors(ruya):
+    folder = Path(ruya) / "durum"
+    if not folder.exists():
+        return {}
+    rows = [json.loads(p.read_text(encoding="utf-8")) for p in folder.glob("*.json") if not p.name.startswith(".")]
+    return {r["proje"]: r["oturum"] for r in rows}
 
 
 def tree(root):
@@ -163,7 +174,7 @@ class RuyaPackTest(unittest.TestCase):
         env = inherited_env(TMPDIR=str(self.base), TEMP=str(self.base), TMP=str(self.base))
         report = json.loads(self.run_script("ozet.py", "--temizle", info["yol"], env=env).stdout)
         self.assertTrue(report["klasor_silindi"])
-        self.assertFalse((self.ruya / "durum.json").exists())  # giving up does not move the cursor
+        self.assertEqual(cursors(self.ruya), {})  # giving up does not move the cursor
 
     # --- 3. per-project cursor and same-day rerun ---
 
@@ -174,9 +185,7 @@ class RuyaPackTest(unittest.TestCase):
         self.assertEqual(second["oturum"], 1)
         self.assertIn("BASKA PROJE METNI", Path(second["yol"]).read_text(encoding="utf-8"))
         self.run_script("ozet.py", "--kapat", second["yol"])
-        state = json.loads((self.ruya / "durum.json").read_text(encoding="utf-8"))["projeler"]
-        self.assertEqual(state["-home-u-kasa"]["oturum"], "aaaaaaaa1111")
-        self.assertEqual(state["-home-u-baska"]["oturum"], "bbbbbbbb2222")
+        self.assertEqual(cursors(self.ruya), {"-home-u-kasa": "aaaaaaaa1111", "-home-u-baska": "bbbbbbbb2222"})
         # Without --since each project starts from its own cursor: nothing new in either.
         for project in ("-home-u-kasa", "-home-u-baska"):
             again = self.summary(project)
@@ -204,7 +213,7 @@ class RuyaPackTest(unittest.TestCase):
     def test_giving_up_does_not_move_the_cursor_and_drops_only_an_untouched_note(self):
         info = self.summary("-home-u-kasa", "--since", SINCE)
         report = json.loads(self.run_script("ozet.py", "--temizle", info["yol"]).stdout)
-        self.assertFalse((self.ruya / "durum.json").exists())
+        self.assertEqual(cursors(self.ruya), {})
         self.assertEqual(report["inceleme_notu"]["durum"], "silindi, boştu")
         self.assertFalse(Path(info["not"]).exists())
         written = self.summary("-home-u-kasa", "--since", SINCE)
@@ -219,7 +228,71 @@ class RuyaPackTest(unittest.TestCase):
         empty = self.summary("-home-u-kasa")
         self.assertEqual((empty["oturum"], empty["not"]), (0, None))
         self.run_script("ozet.py", "--kapat", empty["yol"])
-        self.assertEqual(sorted(p.name for p in self.ruya.iterdir()), sorted([Path(first["not"]).name, "durum.json"]))
+        self.assertEqual(sorted(p.name for p in self.ruya.iterdir()), sorted([Path(first["not"]).name, "durum"]))
+
+
+    # --- second review: files that already exist, concurrent closes, note identity ---
+
+    def test_close_keeps_the_bytes_of_files_with_the_old_and_lookalike_names(self):
+        self.ruya.mkdir(parents=True)
+        (self.ruya / "durum").mkdir()
+        own = {self.ruya / "durum.json.yeni": b"KULLANICI 1\x00\xff", self.ruya / "durum.json": b"KULLANICI 2",
+               self.ruya / "durum" / ".ruya-elle.json": b"KULLANICI 3"}
+        for path, data in own.items():
+            path.write_bytes(data)
+        info = self.summary("-home-u-kasa", "--since", SINCE)
+        self.run_script("ozet.py", "--kapat", info["yol"])
+        for path, data in own.items():
+            self.assertEqual(path.read_bytes(), data, path.name)
+        self.assertEqual(cursors(self.ruya)["-home-u-kasa"], "aaaaaaaa1111")
+
+    def test_two_closes_at_the_same_time_keep_both_cursors(self):
+        for _ in range(3):
+            shutil.rmtree(self.ruya, ignore_errors=True)
+            runs = [self.summary(project, "--since", SINCE) for project in ("-home-u-kasa", "-home-u-baska")]
+            procs = [subprocess.Popen([sys.executable, "-I", str(self.scripts / "ozet.py"), "--kapat", r["yol"]],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=inherited_env())
+                     for r in runs]
+            for proc in procs:
+                _, err = proc.communicate(timeout=60)
+                self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual(cursors(self.ruya), {"-home-u-kasa": "aaaaaaaa1111", "-home-u-baska": "bbbbbbbb2222"})
+
+    def test_long_project_names_with_the_same_ending_keep_separate_cursors(self):
+        tail = "-ortak-" + "x" * 70
+        first, second = "-a" + tail, "-b" + tail
+        write_session(self.projects / first, "dddddddd4444", "BIRINCI")
+        write_session(self.projects / second, "eeeeeeee5555", "IKINCI")
+        for project in (first, second):
+            self.run_script("ozet.py", "--kapat", self.summary(project, "--since", SINCE)["yol"])
+        self.assertEqual(cursors(self.ruya), {first: "dddddddd4444", second: "eeeeeeee5555"})
+
+    def test_giving_up_keeps_a_note_that_was_replaced_with_the_same_text(self):
+        info = self.summary("-home-u-kasa", "--since", SINCE)
+        note = Path(info["not"])
+        text = note.read_bytes()
+        note.unlink(); note.write_bytes(text)  # same bytes, a different file
+        report = json.loads(self.run_script("ozet.py", "--temizle", info["yol"]).stdout)
+        self.assertIn("doğrulanamadı", report["inceleme_notu"]["durum"])
+        self.assertEqual(note.read_bytes(), text)
+
+    def test_a_marker_copied_to_another_folder_removes_nothing(self):
+        info = self.summary("-home-u-kasa", "--since", SINCE)
+        source = Path(info["yol"]).parent
+        copy = self.base / "ruya-kopya"; shutil.copytree(source, copy)
+        result = self.run_script("ozet.py", "--temizle", str(copy / "ruya-ozet.md"), ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(sorted(p.name for p in copy.iterdir()), sorted(p.name for p in source.iterdir()))
+        self.assertTrue(Path(info["not"]).exists())
+
+    @unittest.skipUnless(LINKS, "symlinks need extra rights on this system")
+    def test_linked_ruya_folder_is_refused(self):
+        elsewhere = self.base / "baska-yer"; elsewhere.mkdir()
+        self.ruya.parent.mkdir(parents=True)
+        os.symlink(elsewhere, self.ruya, target_is_directory=True)
+        result = self.summary("-home-u-kasa", "--since", SINCE, ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(elsewhere.iterdir()), [])
 
     # --- Jev: preview first, send only the preview ---
 
@@ -272,7 +345,9 @@ class RuyaPackTest(unittest.TestCase):
         self.run_script("ozet.py", "--kapat", info["yol"], env=env)
         added = sorted(set(tree(vault)) - set(before))
         note = str(Path(info["not"]).relative_to(vault))
-        self.assertEqual(added, sorted(["📥 000-Inbox", "📥 000-Inbox/Ruya", note, "📥 000-Inbox/Ruya/durum.json"]))
+        cursor = [p for p in added if p.startswith("📥 000-Inbox/Ruya/durum/")]
+        self.assertEqual(len(cursor), 1, added)
+        self.assertEqual(added, sorted(["📥 000-Inbox", "📥 000-Inbox/Ruya", note, "📥 000-Inbox/Ruya/durum"] + cursor))
         self.assertEqual(set(before) - set(tree(vault)), set())
         self.assertFalse(Path(info["yol"]).parent.exists())
 

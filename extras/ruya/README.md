@@ -32,7 +32,8 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
   reddedilir. Klasördeki bağlantı ya da Windows reparse noktası olan dökümler okunmaz, sayısı
   çıktıda `atlanan_baglanti` olarak görünür. Alt ajan dökümleri (alt klasörler) okunmaz.
 - **Nereden başlar:** her proje için rüyaya dahil olan en son oturum ve ondan alınan son mesajın
-  zamanı `📥 000-Inbox/Ruya/durum.json` içinde tutulur. Sonraki koşu yalnız bu zamandan sonraki
+  zamanı `📥 000-Inbox/Ruya/durum/` altında, her proje için ayrı bir dosyada tutulur; ortak
+  durum dosyası yoktur, iki proje aynı anda kapansa da birbirinin izine dokunmaz. Sonraki koşu yalnız bu zamandan sonraki
   mesajları alır. İki projeyi art arda işlersen izleri birbirini etkilemez. İz yalnız koşunun son
   adımındaki `--kapat` ile ilerler; yarım kalan ya da vazgeçilen koşu izi değiştirmez.
 - **Geçici özet:** sistemin geçici klasöründe yeni bir `ruya-xxxx/` klasörü. Klasör ve dosyalar
@@ -41,8 +42,12 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
 - **Silme:** `ozet.py --kapat <yol>` (ya da vazgeçince `--temizle <yol>`) yalnız bu dört dosyayı
   siler, sonra boş klasörü kaldırır. İşaret dosyası olmayan bir klasöre dokunmaz. Klasörde başka bir
   dosya varsa ona dokunmaz, klasörü bırakır, kalan dosyaları listeler ve hata koduyla döner.
-- **Kasaya yazılan:** yalnız `📥 000-Inbox/Ruya/` altında inceleme notu (`<tarih>-<proje>.md`, yalnız
-  yoksa açılır; aynı gün ikinci koşu `-2` ekli yeni not alır), `durum.json` ve skill'in tuttuğu
+  Klasör, işaret dosyasına yazılan kimliğiyle (cihaz ve inode) doğrulanır; işaret başka bir
+  klasöre kopyalanmışsa hiçbir şey silinmez. Vazgeçmede inceleme notu yalnız üç koşul tutarsa
+  silinir: not bu koşuda oluşturulan dosyanın kendisi (aynı kimlik), adı yalın bir dosya adı ve
+  içeriği hâlâ ilk yer tutucu. Biri tutmazsa ya da kimlik okunamazsa not olduğu yerde kalır.
+- **Kasaya yazılan:** Ruya klasörü bir bağlantıysa reddedilir. Yalnız `📥 000-Inbox/Ruya/` altında inceleme notu (`<tarih>-<proje>.md`, yalnız
+  yoksa açılır; aynı gün ikinci koşu `-2` ekli yeni not alır), `durum/` altındaki iz dosyaları ve skill'in tuttuğu
   `Durum.md` ile `Reddedilenler.md`. Kabul ettiğin öneriler ayrıca kendi notlarına işlenir. Betikler
   Python önbelleği (`__pycache__`) yazmaz.
 - **Jev'e giden (yalnız açarsan):** önce `--onizle` özetle aynı kapsamdaki gidecek metni koşu
