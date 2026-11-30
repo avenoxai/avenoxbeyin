@@ -2133,7 +2133,7 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
             continue
 
     found = []
-    seen = set()
+    seen = {}
     for proj_name, cand_dir in raw_dirs:
         try:
             resolved_dir = cand_dir.resolve()
@@ -2144,12 +2144,13 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
             if any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys:
                 continue
             p_rel = resolved_dir.relative_to(vault).as_posix()
-            # One rule file is measured once: a .beyin-projects.json name and the folder's own
-            # name can reach the same folder; the scope mapping, listed first, keeps it. The path
-            # is compared as SessionStart finds folders (_scope_key: NFC, casefold), not with
-            # dir_key, which would also fold i and ı and drop one of two real folders.
-            dedupe_key = _scope_key(p_rel)
-            if dedupe_key in seen:
+            # One rule file is counted once; both discovery paths give the directory's on-disk
+            # spelling. Each name that reaches it is kept: a hook payload's project or a blocked
+            # subfolder can open it under the folder's own name, and global rules scoped to that
+            # name can clip it there although the scope name fits.
+            if p_rel in seen:
+                if proj_name not in seen[p_rel]:
+                    seen[p_rel].append(proj_name)
                 continue
             for p_name in ('Kurallar.md', '.rules.md', 'rules.md'):
                 lexical = cand_dir / p_name
@@ -2162,15 +2163,15 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
                 rel_source = f'{p_rel}/{p_name}'
                 if sensitive_source(rel_source):
                     continue
-                seen.add(dedupe_key)
-                found.append((proj_name, p_rel, p_name))
+                names = seen[p_rel] = [proj_name]
+                found.append((names, p_rel, p_name))
                 break
         except (ValueError, OSError):
             continue
     if report is not None:
         report['total'] = len(found)
     found = found[:max_projects]
-    found.sort(key=lambda item: (_scope_key(item[0]), item[1]))
+    found.sort(key=lambda item: (_scope_key(item[0][0]), item[1]))
     return found
 
 
@@ -2221,16 +2222,20 @@ def project_rules_opening(store, budget, receipt='', max_projects=50, report=Non
     candidates = _project_rule_candidates(store.vault_root, store.state_dir, max_projects=max_projects, report=counted)
     if report is not None:
         report.update(checked=len(candidates), total=counted['total'])
-    for project_name, p_rel, p_name in candidates:
+    for project_names, p_rel, p_name in candidates:
         source = f'{p_rel}/{p_name}'
-        report = {}
-        context(store, budget, '0' * 24, 'claude', receipt=receipt, rules_project=project_name, report=report)
-        matched = [item for item in (report.get('project_rules') or []) if item.get('source') == source]
-        if matched:
-            if matched[0].get('clipped'):
-                results.append(dict(matched[0], project=project_name, status='clipped'))
-            continue
-        snapshot = store.source_snapshot([p_name], budget_chars=0, source_directory=p_rel)
-        if snapshot['stale_excluded']:
-            results.append({'project': project_name, 'source': source, 'status': 'stale'})
+        measured = False
+        for project_name in project_names:
+            report = {}
+            context(store, budget, '0' * 24, 'claude', receipt=receipt, rules_project=project_name, report=report)
+            matched = next((item for item in (report.get('project_rules') or []) if item.get('source') == source), None)
+            if matched is not None:
+                measured = True
+                if matched.get('clipped'):
+                    results.append(dict(matched, project=project_name, status='clipped'))
+                    break
+        if not measured:
+            snapshot = store.source_snapshot([p_name], budget_chars=0, source_directory=p_rel)
+            if snapshot['stale_excluded']:
+                results.append({'project': project_names[0], 'source': source, 'status': 'stale'})
     return results

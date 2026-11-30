@@ -360,6 +360,56 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(sorted((e['project'], e['source'], e['status']) for e in results),
                          [('Birinci Proje', sources[0], 'clipped'), ('p02', sources[1], 'clipped')])
 
+    def test_doctor_measures_fallback_scope_for_a_blocked_subfolder(self):
+        from beyin_v3_projects import resolve_active_project
+
+        self.write('Kurallar.md', '# Rules\n' + ''.join(
+            f'- Proje kuralı {i}: uzun bir yönetim kuralı. [scope: p01]\n' for i in range(1, 120)))
+        folder = self.vault / 'projects' / 'p01'
+        (folder / 'alt').mkdir(parents=True)
+        source = 'projects/p01/Kurallar.md'
+        body = rules_file(2400)[0]
+        (folder / 'Kurallar.md').write_text(body, encoding='utf-8')
+        self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                           'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'projects/p01': 'Birinci Proje', 'projects/p01/alt': ''}}),
+            encoding='utf-8')
+        self.assertEqual(resolve_active_project(self.vault, folder / 'alt'), 'p01')
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, report=scanned)
+        self.assertEqual(scanned, {'checked': 1, 'total': 1})
+        self.assertEqual([(e['project'], e['source'], e['status']) for e in results],
+                         [('p01', source, 'clipped')])
+
+    def test_doctor_measures_the_folder_name_an_explicit_project_opens(self):
+        # A hook payload's project wins over the working directory, and the folder's own name
+        # opens the same rule file as the scope name. Global rules scoped to the folder name
+        # leave it less room, so doctor measures that opening too while counting the file once.
+        self.write('Kurallar.md', '# Rules\n' + ''.join(
+            f'- Proje kuralı {i}: uzun bir yönetim kuralı. [scope: p01]\n' for i in range(1, 120)))
+        folder = self.vault / 'projects' / 'p01'
+        folder.mkdir(parents=True)
+        source = 'projects/p01/Kurallar.md'
+        body = rules_file(2400)[0]
+        (folder / 'Kurallar.md').write_text(body, encoding='utf-8')
+        self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                           'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'projects/p01': 'Birinci Proje'}}), encoding='utf-8')
+        shares = {}
+        for name in ('Birinci Proje', 'p01'):
+            opening = {}
+            companion.context(self.store, 5000, '0' * 24, 'claude', project=name, report=opening)
+            shares[name] = [r['clipped'] for r in opening.get('project_rules', [])
+                            if r['source'] == source]
+        self.assertEqual(shares, {'Birinci Proje': [False], 'p01': [True]})
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, report=scanned)
+        self.assertEqual(scanned, {'checked': 1, 'total': 1})
+        self.assertEqual([(e['project'], e['source'], e['status']) for e in results],
+                         [('p01', source, 'clipped')])
+
     def test_doctor_keeps_folders_that_differ_by_dotless_i_apart(self):
         # kir and kır are two folders and two rule files. SessionStart finds each by _scope_key
         # (NFC, casefold), which keeps i and ı apart, so the dedupe must not fold them together.
