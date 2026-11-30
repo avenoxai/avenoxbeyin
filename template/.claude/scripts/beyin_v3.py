@@ -1228,6 +1228,34 @@ def _delivered_text(value):
     return str(value) if value is not None else ''
 
 
+def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
+    """Explain only unique expansions that scored a delivered record and are visible in it."""
+    unique = {term: next(iter(words)) for term, words in typo_fixes.items()
+              if len(words) == 1 and words <= added_terms}
+    if not unique or not records:
+        return {}
+    spellings = {target: set() for target in unique.values()}
+    for record in records:
+        scored = spellings.keys() & vocabularies[record["id"]]
+        if not scored:
+            continue
+        text = record["text"]
+        if record.get("text_truncated"):
+            text = text.removesuffix(CONTEXT_MARKER)
+        visible = [text] + [_delivered_text(record.get(key, "")) for key in ("title", "facts", "aliases")]
+        for word in re.findall(r"[a-z0-9]+", _fold(" ".join(visible))):
+            stem = _stem(word)
+            if stem in scored:
+                spellings[stem].add(word)
+    # Report the folded spelling the reader can see, including any suffix.
+    corrections = {}
+    for word in re.findall(r"[a-z0-9]+", _fold(query)):
+        forms = spellings.get(unique.get(_stem(word)))
+        if forms and len(forms) == 1:
+            corrections[word] = next(iter(forms))
+    return corrections
+
+
 # Pronouns and auxiliaries a prompt carries around its topic. Not retrieval stopwords (that list
 # changes ranking); they only stay out of the automatic context's term coverage (#909).
 _COVERAGE_FILLERS = _tokens(
@@ -2265,10 +2293,10 @@ class MemoryStore:
         # searches its closest vocabulary words, so misspelled prompts still reach the note.
         # Strict mode stays exact so automatic injection never widens on a guess.
         query_terms, typo_fixes = terms, {}
+        fixes = set()
         missing = {term for term in terms if len(term) >= 4 and not term.isdigit()}
         if missing and not strict:
             known = set().union(*vocabularies.values()) if vocabularies else set()
-            fixes = set()
             for term in missing - known:
                 # Only swapped, missing or extra letters count as typos; a substituted letter makes
                 # another word (kural/kurul), so the letter counts may differ by at most one.
@@ -2300,11 +2328,17 @@ class MemoryStore:
             return [record for _, record in ranked[:limit]]
         if list_mode:
             scored = [dict(record, score=round(float(weight), 3)) for weight, record in ranked]
-            return pack_list_context(scored, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
-                                     query=query, project=project, terms=terms)
-        return pack_context([record for _, record in ranked], limit, budget_chars, stale_count,
-                            query=query, project=project, share=share,
-                            scores=[score for score, _ in ranked])
+            result = pack_list_context(scored, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
+                                       query=query, project=project, terms=terms)
+        else:
+            result = pack_context([record for _, record in ranked], limit, budget_chars, stale_count,
+                                  query=query, project=project, share=share,
+                                  scores=[score for score, _ in ranked])
+        if explicit and fixes:
+            corrections = _delivered_typo_corrections(query, result["records"], typo_fixes, fixes, vocabularies)
+            if corrections:
+                result["corrected_terms"] = corrections
+        return result
 
 
 # A rejected claim is proposed again when the new text restates most of it. Coverage is
