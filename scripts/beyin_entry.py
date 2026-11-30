@@ -1199,6 +1199,10 @@ def human_result(result, command, installed_version=None):
             reason = {'deleted': 'silinmiş', 'unreadable': 'okunamadı'}.get(row['reason'], 'değişmiş')
             lines.append(f"Yönetilen dosya {reason}: " + plain_text(row['path']) +
                          ('. ' + plain_text(row['hint']) if row.get('hint') else ''))
+        additions = result.get('katman', {}).get('skill_ekleri', [])
+        if additions:
+            lines.append('Yerel beceri ekleri (.agents/skills-local/): ' + ', '.join(
+                plain_text(row['skill']) + (' (beceri bulunamadı)' if row['yetim'] else '') for row in additions))
         if result.get('skill_conflicts'):
             lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
                          '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')

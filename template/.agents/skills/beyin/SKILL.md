@@ -5,6 +5,8 @@ description: Obsidian beyin kasasında bilgi arar, not ve görevleri günceller,
 
 # Beyin
 
+Bu dosyayı düzenleme, yerel ekleri `.agents/skills-local/beyin.md` dosyasına yaz. Varsa eki oku ve uygula, güvenlik ve onay kuralları dışında ek önceliklidir.
+
 Vault kökünü `beyin.py` ve AGENTS.md ile belirle. Bu skill'in komutları o kökte çalışır. macOS/Linux'ta `python3`, Windows'ta `py -3` kullan; çalışan Python yolu biliniyorsa onu tercih et. Ayrı hesap veya hafıza servisi gerekmez.
 
 

@@ -149,3 +149,17 @@ def changed_files(vault, files, excluded):
         if row:
             changes.append({"path": name, **row})
     return changes
+
+
+def skill_additions(vault):
+    """Inventory direct Markdown filenames only. The invoking client reads their text."""
+    folder = vault / ".agents/skills-local"
+    entries = []
+    if not folder.is_dir() or folder.resolve() != folder:
+        return entries
+    for path in sorted(folder.glob("*.md")):
+        if path.name.startswith(".") or path.is_symlink() or not path.is_file():
+            continue
+        skills = (vault / root / "skills" / path.stem / "SKILL.md" for root in SKILL_ROOTS)
+        entries.append({"skill": path.stem, "yetim": not any(skill.is_file() for skill in skills)})
+    return entries

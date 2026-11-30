@@ -1968,7 +1968,8 @@ def main(argv=None, return_result=False):
                 result['exclusions_pending'] = True
             import beyin_v3_managed as managed
             result['katman'] = {'degisen_yonetilen': managed.changed_files(
-                vault, manifest_data.get('files', {}), configured_excluded)}
+                vault, manifest_data.get('files', {}), configured_excluded),
+                'skill_ekleri': managed.skill_additions(vault)}
             import beyin_v3_preferences as preferences
             prefs = preferences.read(vault)
             result['preferences'] = prefs

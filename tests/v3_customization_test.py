@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import build_package, install, isolated_env, run_python, snapshot
 
 
 class CustomizationTest(unittest.TestCase):
@@ -70,3 +70,44 @@ class CustomizationTest(unittest.TestCase):
         manifest.write_text(json.dumps(data), encoding='utf-8')
         self.assertEqual(self.doctor()['katman']['degisen_yonetilen'],
                          [{'path': name, 'reason': 'content differs'}])
+
+    def test_additions_are_listed_by_name_and_survive_update_and_rollback(self):
+        folder = self.vault / '.agents/skills-local'
+        self.assertFalse(folder.exists())
+        before = self.doctor()
+        self.assertEqual(before['katman']['skill_ekleri'], [])
+        folder.mkdir()
+        (folder / 'beyin.md').write_bytes(b'local-only-canary\r\n')
+        (folder / 'absent.md').write_bytes(b'orphan')
+        (folder / 'ignore.txt').write_bytes(b'other file')
+        (folder / 'directory.md').mkdir()
+        report = self.doctor()
+        self.assertEqual(report['katman']['skill_ekleri'],
+                         [{'skill': 'absent', 'yetim': True}, {'skill': 'beyin', 'yetim': False}])
+        self.assertEqual(report['status'], before['status'])
+        self.assertEqual(report['katman']['degisen_yonetilen'], [])
+        human = self.doctor('--human')
+        self.assertIn('absent (beceri bulunamadı)', human)
+        self.assertNotIn('local-only-canary', json.dumps(report) + human)
+
+        package = build_package(self.vault.parent / 'candidate.zip', '3.0.1', self.env)
+        for args, status in ((['update', '--package', package], 'updated'), (['rollback'], 'rolled_back')):
+            done = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout)['status'], status)
+            if status == 'updated':
+                steps = json.loads(done.stdout)['after_update_steps']
+                self.assertTrue(any('.agents/skills-local/' in step['text'] for step in steps))
+            self.assertEqual((folder / 'beyin.md').read_bytes(), b'local-only-canary\r\n')
+            files = json.loads((self.state / 'v3-install.json').read_bytes())['files']
+            self.assertFalse(any(name.startswith('.agents/skills-local/') for name in files))
+
+    def test_five_managed_skills_point_every_client_to_the_same_addition(self):
+        for name in ('beyin', 'beyin-doktor', 'beyin-guncelle', 'beyin-kontrol', 'veri-cek'):
+            for root in ('.agents', '.claude', '.kiro'):
+                skill = self.vault / root / 'skills' / name / 'SKILL.md'
+                body = skill.read_text(encoding='utf-8').split('\n---\n', 1)[1]
+                paragraph = body.strip().split('\n\n')[1]
+                self.assertIn(f'.agents/skills-local/{name}.md', paragraph)
+                self.assertIn('güvenlik ve onay', paragraph)
+        self.assertIn('.agents/skills-local/', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
