@@ -8,6 +8,10 @@ import sys
 import tempfile
 
 
+class NoteReplacementRefused(OSError):
+    """The final metadata check refused publication before os.replace was called."""
+
+
 def _snapshot(path):
     try:
         info = path.lstat()
@@ -175,11 +179,14 @@ def staged_note(path, data, *, expected_exists=None):
                 os.fsync(fd)
 
             def publish():
-                if _stamp(_snapshot(path)) != _stamp(info):
-                    raise OSError('note or permissions changed before replacement')
-                if info is not None and os.name == 'nt':
-                    # Windows ctime can be the creation time, even after an ACL change.
-                    _check_windows_replacement_metadata(path, name)
+                try:
+                    if _stamp(_snapshot(path)) != _stamp(info):
+                        raise OSError('note or permissions changed before replacement')
+                    if info is not None and os.name == 'nt':
+                        # Windows ctime can be the creation time, even after an ACL change.
+                        _check_windows_replacement_metadata(path, name)
+                except OSError as exc:
+                    raise NoteReplacementRefused(str(exc)) from exc
                 _safe_replace(name, path)
 
             yield publish

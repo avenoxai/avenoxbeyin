@@ -34,7 +34,7 @@ from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_confli
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secrets import OutsideSecretRefused, redact as redact_secrets, record as record_redactions, refusal
-from beyin_v3_note_metadata import atomic_note, staged_note
+from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
 from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsync_parent,
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
@@ -1460,7 +1460,14 @@ class SyncEngine:
             if actual != old_hash:
                 raise RevisionConflict('source changed before replace')
             atomic(entry, _json(intent))
-            publish()
+            try:
+                publish()
+            except NoteReplacementRefused:
+                # The destination changed after staging, but no rename was attempted.
+                # A later sync must never revive this refused operation.
+                entry.unlink()
+                _fsync_parent(entry)
+                raise
         _fsync_parent(path)
         return entry
 

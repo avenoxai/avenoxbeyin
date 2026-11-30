@@ -595,9 +595,22 @@ def _decision_ledger_check(target, vault):
         raise ValueError('decision ledger must be a real UTF-8 file inside the vault')
     if path.exists():
         from beyin_v3_sync import parse
-        metadata, _ = parse(path.read_bytes().decode('utf-8'))
+        text = path.read_bytes().decode('utf-8')
+        metadata, _ = parse(text)
         if metadata.get('visibility') != 'private' and metadata.get('remote_allowed') is not False:
             raise ValueError('existing decision ledger must have remote_allowed: false or visibility: private')
+        return text
+
+
+def _new_decisions(existing, found, source_relative):
+    known = set(DECISION_KEY.findall(existing or ''))
+    fresh = []
+    for heading, line in found:
+        key = hashlib.sha256(json.dumps([source_relative, heading, line], ensure_ascii=False).encode('utf-8')).hexdigest()
+        if key not in known:
+            known.add(key)
+            fresh.append((heading, line, key))
+    return fresh
 
 
 def _record_decisions(target, vault, found, archive_relative, newline, source_relative=None):
@@ -607,14 +620,7 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('decision ledger must be a real UTF-8 file inside the vault')
     existing = path.read_bytes().decode('utf-8') if path.exists() else None
-    known = set(DECISION_KEY.findall(existing or ''))
-    fresh = []
-    source_relative = source_relative or archive_relative
-    for heading, line in found:
-        key = hashlib.sha256(json.dumps([source_relative, heading, line], ensure_ascii=False).encode('utf-8')).hexdigest()
-        if key not in known:
-            known.add(key)
-            fresh.append((heading, line, key))
+    fresh = _new_decisions(existing, found, source_relative or archive_relative)
     if not fresh:
         return 0
     if existing is None:
@@ -818,7 +824,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         found = decisions(text, result['moved_lines']) if result is not None and _decision_source_allowed(text) else []
         if found:
             try:
-                _decision_ledger_check(target, vault)
+                ledger_text = _decision_ledger_check(target, vault)
             except (ValueError, UnicodeError, OSError) as exc:
                 files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
                 continue
@@ -888,6 +894,21 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 marker = (BACKUP if kind == 'full' else DELTA_BACKUP).format(len(backup))
                 added.append(newline + heading + marker + newline + newline + record)
                 report.update(backup='written', backup_format=kind, backup_archive=archive.relative_to(vault).as_posix())
+        if result is not None and (added or found):
+            # An archive or decision can publish before the live note. Check the
+            # later destinations now, while no part of this move has been written.
+            # The actual writer checks again in case an external editor intervenes.
+            from beyin_v3_note_metadata import staged_note
+            try:
+                with staged_note(path, b'', expected_exists=True):
+                    pass
+                if added and found and _new_decisions(ledger_text, found, f'{relative}/{name}'):
+                    with staged_note(target / DECISIONS, b'', expected_exists=ledger_text is not None):
+                        pass
+            except OSError as exc:
+                files[name] = {'status': 'needs_attention', 'chars': chars, 'limit': limit,
+                               'reason': str(exc) + '; nothing moved'}
+                continue
         if added:
             if existing is None:
                 existing = newline.join([

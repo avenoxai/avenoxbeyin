@@ -82,6 +82,29 @@ class RetentionTest(unittest.TestCase):
         for previous, p in zip(before, (archive, ledger)):
             self.assertNotEqual(previous, p.read_bytes())
 
+    def test_metadata_refusal_precedes_archive_and_decision_writes(self):
+        original = movable_handoff()
+        live = self.write('Last-Session.md', original)
+        ledger = self.write('Kararlar.md', '---\n{"remote_allowed":false}\n---\n# Kararlar\n')
+        before = ledger.read_bytes()
+        for target in (live, ledger):
+            with self.subTest(target=target.name):
+                alias = self.root / 'second-link'
+                try:
+                    os.link(target, alias)
+                except OSError:
+                    self.skipTest('hard links unavailable')
+                try:
+                    report = self.run_compact()
+                    self.assertEqual(report['status'], 'needs_attention')
+                    self.assertIn('nothing moved', report['files'][live.name]['reason'])
+                    self.assertEqual(live.read_bytes(), original.encode())
+                    self.assertEqual(ledger.read_bytes(), before)
+                    self.assertFalse(self.archive('Last-Session').exists())
+                finally:
+                    alias.unlink()
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+
     def test_crash_retry_across_months_and_state_loss(self):
         live = self.write('Last-Session.md', movable_handoff())
         raw = live.read_bytes()
