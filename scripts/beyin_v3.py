@@ -127,7 +127,7 @@ def log_session_write(sync, vault=None) -> None:
     harness, session = ("claude", claude) if claude else ("pi", pi)
     try:
         _ensure_scripts_path()
-        from beyin_v3_write_log import session_key
+        from beyin_v3_writelog import session_key
         session = session_key(session, vault)
         now, operation = time.time(), uuid.uuid4().hex
         sync.log_writes([(operation, ordinal, session, harness, now, "refresh" if refresh else "cli",
@@ -2270,7 +2270,7 @@ def main(argv=None, return_result=False):
                                          'warning_count': len(warnings), 'truncated': len(warnings) > 20}
         elif args.command == "session-undo":
             _ensure_scripts_path()
-            import beyin_v3_write_log as write_log
+            import beyin_v3_writelog as write_log
             key = write_log.session_key(args.session, vault) if args.session else args.session_key
             if not re.fullmatch(r"[0-9a-f]{24}", key):
                 raise ValueError("session key must be 24 lowercase hex characters")
@@ -2284,7 +2284,7 @@ def main(argv=None, return_result=False):
                                              client=args.client, audience=args.audience)
         elif args.command == "session-writes":
             _ensure_scripts_path()
-            import beyin_v3_write_log as write_log
+            import beyin_v3_writelog as write_log
             key, client = args.session_key, args.client
             if args.session:
                 key = write_log.session_key(args.session, vault)
@@ -2565,7 +2565,7 @@ def main(argv=None, return_result=False):
                                           payload["refs"], args.harness, session=payload.get('session'),
                                           links=payload.get('links'))
             _ensure_scripts_path()
-            import beyin_v3_write_log as write_log
+            import beyin_v3_writelog as write_log
             # Read-time evidence for the accepted receipt (#967); it never changes the receipt status.
             result["evidence"] = write_log.receipt_evidence_for(sync, vault, result.get("source"))
         elif args.command == "history":

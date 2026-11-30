@@ -482,7 +482,7 @@ class ReceiptEvidenceTest(unittest.TestCase):
         self.edit_as('notes/f.md', 'base', 'mine', 'ev-s')
         accepted = self.receipt('ev-e', ['notes/e.md'], 'ev-s')
         self.assertEqual(accepted['evidence']['status'], 'claim_only')
-        import beyin_v3_write_log as write_log
+        import beyin_v3_writelog as write_log
         engine = SyncEngine(self.vault, self.state)
         try:
             event = dict(engine._receipt_event(accepted['source']), refs=['notes/f.md'])  # the file now names f.md

@@ -15,7 +15,7 @@ from beyin_v3_companion import directory as locate_companion, headings
 from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
-from beyin_v3_write_log import receipt_evidence_for, touched
+from beyin_v3_writelog import receipt_evidence_for, touched
 from beyin_v3_parallel import receipt_session
 from beyin_v3_sync import parse
 import beyin_v3_chat_trace
