@@ -211,6 +211,41 @@ class EditorWriteLogTest(unittest.TestCase):
     def queued(self):
         return [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-queue').glob('*.json')]
 
+    def test_malformed_editor_facts_do_not_enter_the_log_or_cost_good_rows(self):
+        self.edit('notes/valid.md', 'good', 'editor-s')
+        entry, = self.queued()
+        entry['delivery'] = 'a' * 64
+        broken = dict(entry, at='broken')
+        entry['writes'].insert(0, {'source': 'private title', 'sha256': 'secret text'})
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.hook.record_editor_writes(engine, [broken, entry])
+        self.assertEqual(self.facts(), [(session_key('editor-s'), 'claude', key('notes/valid.md'),
+                                         hashlib.sha256(b'good').hexdigest())])
+
+    def test_an_editor_observation_requires_a_session_identity(self):
+        path = self.vault / 'notes/anonymous.md'
+        path.write_bytes(b'example')
+        for raw in (None, 'unknown', ''):
+            self.hook.enqueue_event(self.vault, self.state, {
+                'hook_event_name': 'PostToolUse', 'tool_name': 'Write', 'session_id': raw,
+                'cwd': str(self.vault), 'tool_input': {'file_path': str(path)}}, 'claude')
+        self.assertTrue(all('writes' not in item for item in self.queued()))
+
+    def test_directory_symlink_cannot_bypass_the_scan_rules(self):
+        self.edit('notes/real.md', 'sample', 'editor-s')
+        alias = self.vault / 'alias'
+        try:
+            alias.symlink_to(self.vault / 'notes', target_is_directory=True)
+        except OSError:
+            self.skipTest('directory symlinks unavailable')
+        root_alias = self.vault / 'alias-root'
+        root_alias.symlink_to(self.vault, target_is_directory=True)
+        for path in (alias / 'real.md', root_alias / 'notes/real.md'):
+            result = self.hook._editor_writes(self.vault, self.state, {
+                'tool_input': {'file_path': str(path)}})
+            self.assertEqual(result, [])
+
     def test_queue_entry_holds_a_path_key_and_a_hash_but_no_path_or_text(self):
         self.edit('notes/private-name.md', '# Secret words\n', 'editor-session')
         entry = next((self.state / 'hook-queue').glob('*.json')).read_text(encoding='utf-8')

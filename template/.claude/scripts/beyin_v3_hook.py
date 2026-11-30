@@ -629,7 +629,8 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None):
     if observed:
         # Recorded by the hook itself, not delivered by the client (a Stop-time shell or CLI edit).
         metadata['observed'] = observed
-    elif payload.get('hook_event_name') == 'PostToolUse' and vault is not None:
+    elif (payload.get('hook_event_name') == 'PostToolUse' and vault is not None
+          and isinstance(payload.get('session_id'), str) and payload['session_id'] not in ('', 'unknown')):
         writes = _editor_writes(vault, state, payload)
         if writes:
             metadata['writes'] = writes
@@ -662,6 +663,7 @@ def _editor_writes(vault, state, payload):
     text enter the queue.
     """
     try:
+        from beyin_v3 import _path_redirected
         from beyin_v3_hygiene import edited_paths, sensitive_excluded
         from beyin_v3_index import applied_keys, dir_key, exclusions
         from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file
@@ -675,10 +677,18 @@ def _editor_writes(vault, state, payload):
     writes = []
     for path in paths:
         try:
-            *folders, name = path.resolve().relative_to(root).parts
+            relative = path.resolve().relative_to(root)
+            *folders, name = relative.parts
+            # A scan never follows a redirected entry. Compare the editor's spelling
+            # below the vault root, allowing a platform alias above it (e.g. /var).
+            anchor = path.parents[len(folders)]
+            if anchor.resolve() != root or (path.is_relative_to(root) and anchor != root):
+                continue
+            if any(_path_redirected(parent) for parent in (path, *path.parents[:len(folders) + 1])):
+                continue
             if scan_skips_file(name) or stamped_copy(name) or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders):
                 continue
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
+            if not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
                 continue
             writes.append({'source': hashlib.sha256('/'.join([*folders, name]).encode()).hexdigest()[:24],
                            'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
@@ -689,11 +699,24 @@ def _editor_writes(vault, state, payload):
 
 def record_editor_writes(engine, entries):
     """Store each queued editor write as a `write_log` fact (kind `editor`, no before hash); it never costs the drain."""
-    rows = [(entry['delivery'], ordinal, entry['session'], str(entry.get('harness') or ''),
-             float(entry.get('at') or time.time()), 'editor', write['source'], None, write['sha256'])
-            for entry in entries if isinstance(entry.get('session'), str) and isinstance(entry.get('writes'), list)
-            for ordinal, write in enumerate(entry['writes'])
-            if isinstance(write, dict) and isinstance(write.get('source'), str) and isinstance(write.get('sha256'), str)]
+    from beyin_v3 import HARNESSES
+    rows = []
+    for entry in entries:
+        at = entry.get('at')
+        if (not isinstance(at, (float, int)) or not 0 < at < 253402300800
+                or entry.get('harness') not in HARNESSES or not isinstance(entry.get('writes'), list)):
+            continue
+        session, delivery = entry.get('session'), entry.get('delivery')
+        if (not isinstance(session, str) or not re.fullmatch(r'[0-9a-f]{24}', session)
+                or not isinstance(delivery, str) or not re.fullmatch(r'[0-9a-f]{64}', delivery)):
+            continue
+        for ordinal, write in enumerate(entry['writes'][:20]):
+            if not isinstance(write, dict):
+                continue
+            source, digest = write.get('source'), write.get('sha256')
+            if (isinstance(source, str) and re.fullmatch(r'[0-9a-f]{24}', source)
+                    and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)):
+                rows.append((delivery, ordinal, session, entry['harness'], at, 'editor', source, None, digest))
     if not rows:
         return
     try:
