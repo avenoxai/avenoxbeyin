@@ -96,9 +96,10 @@ class HookInstallerTest(unittest.TestCase):
                     'LOCALAPPDATA': str(home / 'localappdata'), 'TEMP': str(self.root), 'TMP': str(self.root),
                     'PATH': isolated_path(), 'PYTHONIOENCODING': 'utf-8', 'PYTHONDONTWRITEBYTECODE': '1',
                     'BEYIN_V3_NO_SPAWN': '1'}
+        inherited = inherited_env()
         for key in ('SYSTEMROOT', 'WINDIR'):
-            if key in os.environ:
-                self.env[key] = os.environ[key]
+            if key in inherited:
+                self.env[key] = inherited[key]
         # In-process calls (is_synthetic_prompt, receipt_reminder) read os.environ directly.
         environment = clean_environ()
         environment.start()
@@ -324,11 +325,41 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('bad-byte', summary, ['notes/task.md'], 'codex')
         path = self.vault / ('receipts/' + hashlib.sha256(b'bad-byte').hexdigest() + '.md')
         path.write_bytes(path.read_bytes() + b'\nLegacy \xfe line.\n')  # e.g. saved by a cp1254 editor
-        self.assertIn(summary, self.hook.receipt_context(str(self.vault), str(self.state)))
-        response = self.invoke(dict(self.payload, hook_event_name='SessionStart', prompt='Nebula calibration'))
+        for receipt_bytes in (path.read_bytes(), b'\xff\xff\xff'):
+            with self.subTest(size=len(receipt_bytes)):
+                path.write_bytes(receipt_bytes)
+                response = self.invoke(dict(self.payload, hook_event_name='SessionStart', prompt='Nebula calibration'))
+                context = response['hookSpecificOutput']['additionalContext']
+                self.assertIn(summary, context)
+                self.assertIn('Receipt source contains invalid UTF-8.', context)
+                self.assertNotIn('source sync failed', context)
+
+    def test_corrupt_receipt_never_injects_unindexed_private_content(self):
+        engine = self.seed()
+        private_path = 'notes/private.md'
+        (self.vault / private_path).write_text(
+            '---\nvisibility: private\n---\n# PRIVATE_TITLE_CANARY\n', encoding='utf-8')
+        engine.sync()
+        summary = 'Previously indexed internal summary.'
+        engine.receipt('changed-receipt', summary, ['notes/task.md'], 'codex')
+        path = self.vault / 'receipts' / (hashlib.sha256(b'changed-receipt').hexdigest() + '.md')
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b'notes/task.md', private_path.encode('utf-8')) +
+                         b'\nPRIVATE_TITLE_CANARY \xff\n')
+        response = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
         context = response['hookSpecificOutput']['additionalContext']
         self.assertIn(summary, context)
-        self.assertNotIn('source sync failed', context)
+        self.assertNotIn(private_path, context)
+        self.assertNotIn('PRIVATE_TITLE_CANARY', context)
+
+    def test_receipt_read_failure_reports_unavailable_source(self):
+        engine = self.seed()
+        summary = 'Previously indexed internal summary.'
+        engine.receipt('read-failure', summary, ['notes/task.md'], 'codex')
+        with patch.object(Path, 'open', side_effect=PermissionError):
+            context = self.hook.receipt_context(str(self.vault), str(self.state))
+        self.assertIn('Receipt source could not be read.', context)
+        self.assertNotIn(summary, context)
 
     def test_receipt_context_truncation_marker_when_exceeding_budget(self):
         engine = self.seed()
