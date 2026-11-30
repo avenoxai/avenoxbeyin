@@ -523,7 +523,7 @@ class SyncEngine:
         self.journal.mkdir(exist_ok=True, mode=0o700)
         # (source, sha256 before, sha256 written, refresh) of each source this engine replaced, in order;
         # refresh is True for a homepage refresh write, not the write the caller asked for (#771 item 4).
-        self.writes = []
+        self.writes = None  # enabled only for the lifetime of an attributed CLI command
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS markdown_task_revisions(id_hash TEXT PRIMARY KEY, revision INTEGER NOT NULL)')
@@ -536,7 +536,7 @@ class SyncEngine:
         engine.root = store.vault_root
         engine.state = store.state_dir
         engine.journal = engine.state / 'markdown-journal'
-        engine.writes = []
+        engine.writes = None
         return engine
 
     def snapshot_context(self, **kwargs):
@@ -1398,7 +1398,8 @@ class SyncEngine:
             entry.unlink()
             raise RevisionConflict('source changed before replace')
         atomic(path, content)
-        self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
+        if self.writes is not None:
+            self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
         return entry
 
     def update_task(self, id, expected_revision, changes):

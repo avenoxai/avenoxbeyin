@@ -58,6 +58,12 @@ class WriteLogTest(unittest.TestCase):
     def digest(self, source):
         return hashlib.sha256((self.vault / source).read_bytes()).hexdigest()
 
+    def test_unattributed_engine_does_not_accumulate_write_history(self):
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.note_create('notes/standalone.md', 'example')
+        self.assertFalse(engine.writes)
+
     def test_cli_writes_are_logged_per_session_with_the_written_revision(self):
         self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'first body'}, session='session-one')
         source = (self.vault / 'notes/a.md').read_bytes()

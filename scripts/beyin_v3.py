@@ -121,7 +121,7 @@ def log_session_write(sync, vault=None) -> None:
     cost the write itself.
     """
     claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
-    writes = [write for write in getattr(sync, "writes", ()) if write[1] != write[2]]
+    writes = [write for write in (sync.writes or ()) if write[1] != write[2]]
     if bool(claude) == bool(pi) or not writes:
         return
     harness, session = ("claude", claude) if claude else ("pi", pi)
@@ -1591,6 +1591,9 @@ def main(argv=None, return_result=False):
         if read_only_context and args.jev:
             raise ValueError("context --no-sync cannot be combined with --jev")
         sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
+        if (args.command in SOURCE_WRITE_COMMANDS and
+                bool(os.environ.get("CLAUDE_CODE_SESSION_ID")) != bool(os.environ.get("PI_SESSION_ID"))):
+            sync.writes = []
         store = None
         if sync is not None:
             # SyncEngine has already loaded the runtime and opened its MemoryStore.
