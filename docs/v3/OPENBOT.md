@@ -1,59 +1,57 @@
-# OpenBot desteği: çalışma alanı köprüsü ve CLI kullanımı
+# OpenBot ile açık CLI kullanımı
 
-[OpenBot](https://github.com/nightly-labs/openbot) her ajanı kendi çalışma klasöründe (`~/OpenBot/Agents/<ajan>`) çalıştırır ve altında seçilen sağlayıcıyı (`claude`, `opencode`, `codex`, `hermes`, `grok`, `pi` vb.) kullanır. Ayrı yerel çalışma alanları kasanın dışında kaldığı için OpenBot desteği iki katmandan oluşur:
-
-1. **Çekirdek CLI ve makbuz uyumu (`--harness openbot`):** `beyin.py context --harness openbot` ve `beyin.py receipt --harness openbot`.
-2. **Ajan çalışma alanı köprüsü (`bridge --harness openbot`):** Seçilen OpenBot ajan klasörüne sınırlı `AGENTS.md` işaretçisi ve OpenBot'un çift klasör kuralına uygun yönetilen skill (`.agents/skills/beyin-v3/SKILL.md` ve `.claude/skills/beyin-v3/SKILL.md`) ekler.
-
-## Kurulum
-
-Kendi kasanda (vault kökünde) OpenBot ajanının çalışma klasörünü köprüle:
+OpenBot ajanından Beyin'e erişmek için kasa yolunu o oturumda belirt. Aşağıdaki komutlar kasa kökünde çalışır. Windows'ta `python3` yerine `py -3` kullan.
 
 ```sh
-# macOS / Linux
-python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agents/ajanim" --install
-
-# Windows
-py -3 beyin.py bridge --harness openbot --project-root "C:\Users\ad\OpenBot\Agents\ajanim" --install
+python3 beyin.py context "<soru>" --harness openbot --json
+python3 beyin.py receipt --harness openbot --event-id "<tekil>" --summary "<özet>" --ref "<not-yolu>" --json
 ```
 
-Diske yazmadan önce planı ve salt okunur OpenBot incelemesini görmek için `--print-config` kullan:
+Bu iki komut tek başına kullanılabilir. Makbuzun Markdown kaynağı `harness: manual` ve `client: openbot` içerir. OpenBot'u tanıyan sürüm makbuzu `openbot` olarak indeksler. Önceki sürüm aynı kaynaktan temiz indeks oluşturduğunda makbuzu `manual` olarak okur.
+
+## İsteğe bağlı yerel çalışma alanı köprüsü
+
+Köprüyü yalnız kendin yönettiğin, başka bir işlem tarafından eşzamanlı düzenlenmeyen yerel ajan klasöründe kullan. Önce hangi dosyaların değişeceğini gör, sonra kurulumu çalıştır. Her ajan için `--project-root` tekrarlanabilir.
 
 ```sh
-python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agents/ajanim" --print-config
+python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --print-config
+python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --install
 ```
 
-Kurucu yalnızca açıkça verilen `--project-root` dizinine yazar:
-- Mevcut `AGENTS.md` içeriğini koruyarak `.bak` yedeği alır ve yalnızca `<!-- beyin-v3-openbot:start --> ... <!-- beyin-v3-openbot:end -->` bloğunu ekler/günceller.
-- `.agents/skills/beyin-v3/SKILL.md` ve `.claude/skills/beyin-v3/SKILL.md` dosyalarını kurar (OpenBot sağlayıcı değişiminde skill'lerin kaybolmaması için her iki dizini birlikte tarar).
-- Kullanıcıya ait işaretsiz dosyaları ve sembolik bağlantıları/junction hedeflerini kesinlikle ezmez.
+Plan dosya yollarını ve yapılacak işlemi gösterir. Kurucu `AGENTS.md` içine işaretli bir blok ve iki dosya yazar.
 
-## Sağlayıcıya göre tamamlayıcı ayarlar
+- `.agents/skills/beyin-v3/SKILL.md`
+- `.claude/skills/beyin-v3/SKILL.md`
 
-Kurulu `openbot.db` dosyası varsa `--install` ve `--print-config` bunu **salt okunur** (`?mode=ro`) inceleyip yalnızca ajan yapılandırma bayraklarını denetler (sohbet içeriği, mesajlar veya sırlar okunmaz):
+Blok ve beceriler mutlak kasa veya çalışma alanı yolu içermez. Ajan, oturumda verilen kasa yolunu kullanır. Sahiplik işareti kasa yolunun özetidir. İkinci bir kasaya devir veya kasa taşındıktan sonra yeniden bağlama için yeni kasadan önce `--print-config --replace`, ardından `--install --replace` çalıştır. Devir yalnız tanınan kurucu şablonlarına uygulanır. Düzenlenmiş beceriler korunur. Önceki deneme sürümünün sahiplik bilgisi içermeyen bloğunu aşağıdaki elle temizleme adımlarıyla incele.
 
-- **Alt sağlayıcı köprüsü:** Ajanın kullandığı motor `claude`, `opencode` veya `codex` ise aynı ajan klasörü için [global köprüyü](GLOBAL-BRIDGE.md) de kurabilirsin (`--harness <sağlayıcı> --project-root "<ajan-klasörü>" --install`).
-- **Claude `Workspace only` sınırı (`allowManagedHooksOnly`):** OpenBot içinde `Claude` sağlayıcısı `Workspace only` modunda başlatıldığında yönetilen ayarlarla kullanıcı/proje Claude hook'ları devre dışı kalır (bkz. OpenBot [#3736](https://github.com/nightly-labs/openbot/issues/3736), [#8390](https://github.com/nightly-labs/openbot/issues/8390)). Bu mod ayrıca proje/yerel Claude ayarlarını yüklemez ([`claude-workspace-sandbox.ts`](https://github.com/nightly-labs/openbot/blob/13f186a40ba2/src/backend/claude-workspace-sandbox.ts), [`claude-client.ts`](https://github.com/nightly-labs/openbot/blob/13f186a40ba2/src/backend/claude-client.ts) içindeki `claudeSettingSources`). Beyin'in Claude köprüsü (`bridge --harness claude`) hook'ları kullanıcı ayarına (`~/.claude/settings.json`) yazar; OpenBot bu dosyayı yalnız sağlayıcı ayarlarındaki **`Use my Claude Code setup`** seçeneği açıkken yükler. Bu yüzden hook teslimi için iki koşul gerekir: ajanda `Full access` **ve** `Use my Claude Code setup` açık. Bu seçenek ajan kaydında değil sağlayıcı ayarında tutulduğundan `openbot.db` denetimi onu göremez. Koşullar sağlanmazsa ajan yine `AGENTS.md` ve `beyin-v3` skill'i üzerinden `beyin.py` CLI kullanır.
-- **Yerleşik OpenBot hafızası:** Çift/çelişkili hafıza birikmesini önlemek için Beyin kullanan ajanlarda OpenBot ayarlarından ajanın kendi yerleşik hafızasını (`memory`) kapatman önerilir.
-- **Ek klasörler:** Kasa kökünü ajanın `Additional folders` listesine ekleyerek (veya `Full access` vererek) notların doğrudan okunmasına izin ver.
+Kurulum, plan ve kaldırma tüm hedefleri önceden denetler. Kasanın içini, kasayı kapsayan dizinleri, geniş kapsamlı kökleri, sembolik bağlantı ve junction içeren yolları reddeder. `AGENTS.md` değişecekse önce mevcut baytlar aynı klasörde `AGENTS.md.bak` veya numaralı bir yedeğe yazılır. Yedekler kişisel ajan talimatları içerebilir. Paylaşıma açmadan önce bunları ve varsa eski deneme sürümünün kaydettiği mutlak yolları gözden geçir.
 
-## Açık CLI ve makbuz rollback uyumu
+## Çevrimdışı veritabanı incelemesi
+
+İnceleme için tutarlı, bağımsız bir SQLite anlık görüntüsünü açıkça ver. Canlı veritabanının ana dosyasını tek başına kopyalamak WAL içindeki işlemleri kaybettirebilir. Bağımsız yedeğin yoksa bu adımı atla.
 
 ```sh
-python3 "<vault>/beyin.py" --vault "<vault>" context "<soru>" --harness openbot --json
-python3 "<vault>/beyin.py" --vault "<vault>" receipt --harness openbot --event-id "<tekil>" --summary "<özet>" --ref "<not-yolu>" --json
+python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --print-config --openbot-db "<çevrimdışı-yedek.db>"
 ```
 
-OpenBot makbuzları kaynak dosyaya `harness: manual` + `client: openbot` biçiminde yazılır. Yeni sürüm bunu `openbot` olarak indeksler; 3.12.0–3.18.0 gibi önceki sürümlere rollback yapıldığında eski `sync` yabancı alanı yok sayıp makbuzu `manual` olarak okumayı sürdürür.
+Varsayılan sonuç `db_status: skipped` olur. Verilen dosya normal yoldan salt okunur açılır. SQLite sorgusu yalnız bellekteki kopyada çalışır. WAL biçimi, yanında günlük veya paylaşımlı bellek dosyası, okuma sırasında saptanan değişiklik, 64 MiB üstü dosya, desteklenmeyen SQLite veya şema için sonuç `unavailable` olur. Köprü DB incelemesi olmadan da kullanılabilir.
 
-## Kaldırma
+Çıktı, seçilen klasöre uyan kaydın sağlayıcı, erişim ve yerleşik hafıza durumunu ve kasanın ek klasörler arasında bulunup bulunmadığını gösterir. Claude için `Workspace only` modundaki `allowManagedHooksOnly` kullanıcı hook'larını sınırlar. Claude kullanıcı hook'ları için `Full access` ve `Use my Claude Code setup` ayarlarının ikisi de gerekir. Açık CLI akışı kendi başına bu izin genişletmesini gerektirmez. Bir sağlayıcı köprüsü ayrıca kurulacaksa kapsamını [global köprü rehberinden](GLOBAL-BRIDGE.md) kontrol et.
 
-```sh
-python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agents/ajanim" --uninstall
-```
+## Güncelleme, kaldırma ve geri alma
 
-Yalnızca `<!-- beyin-v3-openbot:start -->` bloğu ve `beyin-v3-openbot-skill` işaretli skill dosyaları kaldırılır; ajanın kendi talimatları (`.bak` yedeğiyle) ve diğer skill'leri korunur.
+1. Güncelleme sonrası kasa kökünden `context --harness openbot` komutunu dene. Dış ajan klasörlerine köprü kurmak ayrı bir işlemdir.
+2. OpenBot desteği olmayan bir sürüme dönmeden önce, köprüyü kuran kasanın güncel CLI'ı ile **her** dış ajan klasöründen kaldır.
 
-## Doğrulama sınırı
+   ```sh
+   python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --uninstall
+   python3 beyin.py rollback
+   ```
 
-Çevrimdışı test paketi CLI (`context`/`receipt`), makbuz rollback uyumu, köprü kurulumu/kaldırma, kullanıcı dosyası/sembolik bağlantı koruması, salt okunur `openbot.db` incelemesi ve ZIP paket kurulumu/geri alma adımlarını sentetik dizinlerle doğrular. Canlı OpenBot masaüstü veya barındırılan sunucu uygulaması CI içinde çalıştırılmaz. [Gerçek istemci kontrolleri](LIVE-CLIENTS.md).
+3. Geri alma daha önce yapıldıysa eski CLI dış köprüyü tanımaz. Aynı kasayı destekli sürüme yeniden güncelleyip kaldırma komutunu çalıştırabilir ve sonra geri dönebilirsin. Elle temizlemek için önce `AGENTS.md` ile `.bak` dosyasını karşılaştır. Yalnız `<!-- beyin-v3-openbot:start -->` ile `<!-- beyin-v3-openbot:end -->` arasındaki bloğu ve kurulumun eklediği satır ayraçlarını kaldır. İlk kurulum sonrasında eklenen kullanıcı metnini koru. Yukarıdaki iki `SKILL.md` dosyasını ayrı ayrı incele. Yalnız tamamı kurucuya ait, `beyin-v3-openbot-skill` işaretli kopyaları kaldır. Boş dizinler ve yedekler kalabilir. Ayrı kurulan sağlayıcı köprüsünün kendi kaldırma komutu vardır.
+4. Eski CLI ile `sync` çalıştır. Kullanıcı notları ve makbuz kaynakları yerinde kalır.
+
+Olağan yazma hatasında kurucu bu işlemde değiştirdiği dosyaları geri yükler. İşlem veya makine aniden kapanırsa açık bir kurulum kalabilir. Çalışan başka bir köprü işlemi olmadığını doğrula, hedeflerle yedekleri karşılaştır ve yalnız yarım kalan işleme ait `.beyin-openbot.lock` dosyasını kaldır. Ardından aynı kasayla planı kontrol edip kurulumu veya kaldırmayı yeniden çalıştır.
+
+Çevrimdışı doğrulama yerel CLI, paket ve çalışma alanı dosyalarını kapsar. OpenBot masaüstü, barındırılan sunucu ve sağlayıcı hook teslimi için canlı istemci doğrulaması ayrıdır. [Gerçek istemci kontrolleri](LIVE-CLIENTS.md).

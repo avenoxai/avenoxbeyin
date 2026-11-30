@@ -1647,7 +1647,6 @@ def human_result(result, command, installed_version=None):
                 lines.append('  Uyarı: ' + plain_text(warning))
             for cmd in result.get('recommended_commands') or []:
                 lines.append('  Sağlayıcı köprüsü önerisi: ' + plain_text(cmd))
-            lines.append('Mevcut ajan talimatları korundu; değişiklik öncesi .bak yedeği alındı.')
             return '\n'.join(lines)
         if status == 'installed':
             lines = ['Global kopru kuruldu (' + harness + '):']

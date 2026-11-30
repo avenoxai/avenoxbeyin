@@ -1,5 +1,6 @@
 """Offline OpenBot client, workspace bridge, receipt compatibility, and package contracts."""
 from contextlib import closing
+from unittest.mock import patch
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import build_package, clean_environ, inherited_env, install, isolated_env, run_python, snapshot
+from v3_package_helpers import build_package, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -101,18 +102,13 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(json.loads(row[0])['harness'], 'openbot')
 
-        # Older engine rollback sanity: SyncEngine validates manual+client as manual if removed from RECEIPT_CLIENTS.
-        orig_clients = runtime.RECEIPT_CLIENTS
-        try:
-            import beyin_v3_sync as sync_mod
-            sync_mod.RECEIPT_CLIENTS = ('pi', 'dsh')
-            old_state = self.root / 'old-state'
-            old_engine = SyncEngine(self.vault, old_state)
-            report = old_engine.sync()
-            self.assertEqual(report['status'], 'succeeded')
-        finally:
-            import beyin_v3_sync as sync_mod
-            sync_mod.RECEIPT_CLIENTS = orig_clients
+        old_state = self.root / 'old-state'
+        with patch('beyin_v3_sync.RECEIPT_CLIENTS', ('pi', 'dsh')):
+            self.assertEqual(SyncEngine(self.vault, old_state).sync()['status'], 'succeeded')
+        with closing(sqlite3.connect(old_state / 'memory.sqlite3')) as db:
+            row = db.execute('SELECT payload FROM receipts WHERE id=?', ('ob-evt-1',)).fetchone()
+        self.assertEqual(json.loads(row[0])['harness'], 'manual')
+        self.assertEqual(sources[0].read_bytes(), before)
 
     def test_openbot_bridge_print_config_install_idempotency_and_uninstall(self):
         entry = self._install_vault()
@@ -139,6 +135,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         human_out = installed.stdout.decode('utf-8')
         self.assertIn('OpenBot çalışma alanı köprüsü kuruldu', human_out)
         self.assertTrue((self.workspace / 'AGENTS.md.bak').is_file())
+        self.assertNotIn('Kişisel ajan kuralı', printed.stdout.decode())
         md_text = agents_md.read_text(encoding='utf-8')
         self.assertIn(openbot.OPENBOT_START, md_text)
         self.assertIn('Kişisel ajan kuralı korunmalı.', md_text)
@@ -165,15 +162,15 @@ class OpenBotClientContractTest(unittest.TestCase):
         md_after = agents_md.read_text(encoding='utf-8')
         self.assertNotIn(openbot.OPENBOT_START, md_after)
         self.assertIn('Kişisel ajan kuralı korunmalı.', md_after)
-        self.assertFalse((self.workspace / '.agents/skills/beyin-v3').exists())
-        self.assertFalse((self.workspace / '.claude/skills/beyin-v3').exists())
+        self.assertFalse((self.workspace / '.agents/skills/beyin-v3/SKILL.md').exists())
+        self.assertFalse((self.workspace / '.claude/skills/beyin-v3/SKILL.md').exists())
         self.assertTrue(user_skill.is_file())
 
     def test_openbot_uninstall_deletes_empty_agents_md_only_when_no_user_text_remains(self):
         self._install_vault()
         openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])
         self.assertTrue((self.workspace / 'AGENTS.md').is_file())
-        openbot.uninstall_openbot_bridge([self.workspace])
+        openbot.uninstall_openbot_bridge([self.workspace], vault=self.vault)
         self.assertFalse((self.workspace / 'AGENTS.md').exists())
 
     def test_openbot_preserves_unowned_skills_refuses_vault_and_symlinks(self):
@@ -263,6 +260,104 @@ class OpenBotClientContractTest(unittest.TestCase):
         inspected = openbot.inspect_workspace(ws_claude, vault=self.vault, openbot_db=bad_db)
         self.assertEqual(inspected['db_status'], 'unavailable')
 
+    def test_managed_frame_round_trips_user_bytes_and_plan_is_private(self):
+        agents = self.workspace / 'AGENTS.md'
+        for original in (b'', b'  \r\n', b'\xef\xbb\xbf# Header\r\nfixture-line  \r\n\r\n', b'fixture-line \xff'):
+            with self.subTest(original=original):
+                agents.write_bytes(original)
+                plan = openbot.plan_openbot_bridge(self.vault, [self.workspace])
+                self.assertNotIn('fixture-line', json.dumps(plan))
+                openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])
+                installed = agents.read_bytes()
+                self.assertTrue(installed.startswith(original))
+                for path in plan['files']:
+                    self.assertNotIn(os.fsencode(self.vault), Path(path).read_bytes())
+                    self.assertNotIn(os.fsencode(self.workspace), Path(path).read_bytes())
+                suffix = b'\r\nextra line  \r\n' if original else b''
+                agents.write_bytes(installed + suffix)
+                openbot.uninstall_openbot_bridge([self.workspace], vault=self.vault)
+                self.assertEqual(agents.read_bytes(), original + suffix)
+
+    def test_installed_cli_validates_original_spelling_and_vault_for_every_action(self):
+        entry = self._install_vault()
+        for root in (self.workspace / '..' / self.workspace.name, self.vault / 'notes'):
+            for action in ('--install', '--print-config', '--uninstall'):
+                with self.subTest(action=action, root=root.name):
+                    result = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', root, action],
+                                        self.vault, self.env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((root / 'AGENTS.md').exists())
+
+    def test_owner_transfer_requires_replace_and_edited_skills_survive(self):
+        second = self.root / 'OtherVault'
+        second.mkdir()
+        roots = [self.workspace]
+        openbot.install_openbot_bridge(self.vault, self.state, roots)
+        before = snapshot(self.workspace)
+        with self.assertRaisesRegex(ValueError, 'another vault'):
+            openbot.plan_openbot_bridge(second, roots)
+        with self.assertRaisesRegex(ValueError, 'another vault'):
+            openbot.install_openbot_bridge(second, self.state, roots)
+        with self.assertRaisesRegex(ValueError, 'another vault'):
+            openbot.uninstall_openbot_bridge(roots, vault=second)
+        self.assertEqual(before, snapshot(self.workspace))
+        openbot.install_openbot_bridge(second, self.state, roots, replace=True)
+        with self.assertRaisesRegex(ValueError, 'another vault'):
+            openbot.uninstall_openbot_bridge(roots, vault=self.vault)
+        skill = self.workspace / '.claude/skills/beyin-v3/SKILL.md'
+        edited = skill.read_bytes() + b'User customization.\n'
+        skill.write_bytes(edited)
+        with self.assertRaisesRegex(ValueError, 'preserved'):
+            openbot.install_openbot_bridge(second, self.state, roots, replace=True)
+        openbot.uninstall_openbot_bridge(roots, vault=second)
+        self.assertEqual(skill.read_bytes(), edited)
+
+    def test_later_invalid_target_aborts_all_roots_and_write_failure_rolls_back(self):
+        second = self.root / 'Second'
+        second.mkdir()
+        (second / '.claude').write_bytes(b'ordinary file')
+        agents = self.workspace / 'AGENTS.md'
+        agents.write_bytes(b'# Fixture  \r\n')
+        before = snapshot(self.workspace)
+        for operation in (openbot.plan_openbot_bridge,
+                          lambda v, r: openbot.install_openbot_bridge(v, self.state, r)):
+            with self.assertRaises(ValueError):
+                operation(self.vault, [self.workspace, second])
+            self.assertEqual(before, snapshot(self.workspace))
+        apply = openbot._apply
+
+        def fail_last(path, staged):
+            if path.name == 'SKILL.md' and '.claude' in path.parts:
+                raise OSError('synthetic write failure')
+            apply(path, staged)
+
+        with patch.object(openbot, '_apply', side_effect=fail_last), self.assertRaises(OSError):
+            openbot.install_openbot_bridge(self.vault, self.state, [self.workspace])
+        self.assertEqual(before, snapshot(self.workspace))
+        self.assertEqual(list(self.workspace.iterdir()), [agents])
+
+    def test_db_inspection_only_opens_memory_and_skips_uncertain_snapshots(self):
+        db = self.root / 'openbot.db'
+        _create_openbot_db(db, [])
+        with patch.object(sqlite3, 'connect', wraps=sqlite3.connect) as connect:
+            self.assertEqual(openbot.inspect_workspace(self.workspace)['db_status'], 'skipped')
+            self.assertEqual(openbot.inspect_workspace(self.workspace, openbot_db=db)['db_status'], 'ok')
+            connect.assert_called_once_with(':memory:')
+        for ext in ('-wal', '-shm', '-journal'):
+            sidecar = db.with_name(db.name + ext)
+            sidecar.touch()
+            before = snapshot(self.root)
+            with patch.object(sqlite3, 'connect') as connect:
+                self.assertEqual(openbot.inspect_workspace(self.workspace, openbot_db=db)['db_status'], 'unavailable')
+                connect.assert_not_called()
+            self.assertEqual(snapshot(self.root), before)
+            sidecar.unlink()
+        with closing(sqlite3.connect(db)) as writer:
+            self.assertEqual(writer.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+        before = snapshot(self.root)
+        self.assertEqual(openbot.inspect_workspace(self.workspace, openbot_db=db)['db_status'], 'unavailable')
+        self.assertEqual(snapshot(self.root), before)
+
     def test_release_package_includes_openbot_module_and_passes_updater_allowlist(self):
         self.assertTrue(updater_allowed('template/.claude/scripts/beyin_v3_openbot.py'))
         pkg = build_package(self.root / 'beyin-v3-3.19.0.zip', '3.19.0', self.env)
@@ -305,7 +400,7 @@ class OpenBotClientContractTest(unittest.TestCase):
             "assert str(scripts) not in sys.path\n"
             "res = mod.install_openbot_bridge(vault, state, [ws])\n"
             "assert res['status'] == 'installed'\n"
-            "un = mod.uninstall_openbot_bridge([ws])\n"
+            "un = mod.uninstall_openbot_bridge([ws], vault=vault)\n"
             "assert un['status'] == 'uninstalled'\n"
         )
         res = subprocess.run(

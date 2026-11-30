@@ -1155,7 +1155,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         raise ValueError('Runtime state must be absolute and outside vault')
     if harness == 'openbot':
         from beyin_v3_openbot import install_openbot_bridge
-        return install_openbot_bridge(vault, state, roots, openbot_db=openbot_db, home=home)
+        return install_openbot_bridge(vault, state, roots, openbot_db=openbot_db, home=home, replace=replace)
     roots = [Path(p).expanduser().resolve() for p in roots]
     if not roots or any(not p.is_dir() for p in roots):
         raise ValueError('Project roots must exist')
@@ -1282,10 +1282,10 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     return result
 
 
-def uninstall_bridge(harness, home=None, *, state=None, roots=None):
+def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
     if harness == 'openbot':
         from beyin_v3_openbot import uninstall_openbot_bridge
-        return uninstall_openbot_bridge(roots)
+        return uninstall_openbot_bridge(roots, vault=vault, home=home)
     if harness not in ('claude', 'codex', 'antigravity', 'opencode'):
         raise ValueError(f'Unsupported harness: {harness}')
     target = global_hook_path(harness, home=home)
@@ -1398,7 +1398,7 @@ def _main(argv=None):
     parser.add_argument('--harness', choices=('claude', 'codex', 'antigravity', 'pi', 'opencode', 'openbot'), required=True)
     parser.add_argument('--native-event', choices=tuple(ANTIGRAVITY), help='Antigravity hook event; set by --print-config')
     parser.add_argument('--project-root', type=Path, action='append', help='Project root directory')
-    parser.add_argument('--openbot-db', type=Path, help='Optional read-only path to openbot.db')
+    parser.add_argument('--openbot-db', type=Path, help='Inspect an explicit offline, standalone OpenBot SQLite snapshot')
     parser.add_argument('--context-chars', type=int, default=1500, help='Startup instructions only; 0 disables injection')
     parser.add_argument('--event', choices=EVENTS, action='append', help='Allowed events; default all four lifecycle boundaries')
     parser.add_argument('--print-config', action='store_true', help='Print hook groups to merge into global JSON; changes nothing')
@@ -1419,7 +1419,7 @@ def _main(argv=None):
             if args.harness == 'openbot':
                 if not args.project_root:
                     parser.error('--project-root is required with --uninstall for openbot')
-                result = uninstall_bridge(args.harness, roots=args.project_root)
+                result = uninstall_bridge(args.harness, vault=args.vault, roots=args.project_root)
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0
             target_state = args.state
@@ -1483,10 +1483,10 @@ def _main(argv=None):
             raise ValueError('Runtime state must be outside vault')
         if args.harness == 'openbot':
             if args.install:
-                result = install_bridge(vault, state, args.harness, args.project_root, openbot_db=args.openbot_db)
+                result = install_bridge(vault, state, args.harness, args.project_root, replace=args.replace, openbot_db=args.openbot_db)
             else:
                 from beyin_v3_openbot import plan_openbot_bridge
-                result = plan_openbot_bridge(vault, args.project_root, openbot_db=args.openbot_db)
+                result = plan_openbot_bridge(vault, args.project_root, replace=args.replace, openbot_db=args.openbot_db)
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
         roots = [p.expanduser().resolve() for p in args.project_root]
@@ -1504,7 +1504,7 @@ def _main(argv=None):
                 raise ValueError('Antigravity offers only SessionStart and Stop')
 
         if args.install:
-            result = install_bridge(vault, state, args.harness, roots, events, args.context_chars, replace=args.replace, openbot_db=args.openbot_db)
+            result = install_bridge(vault, state, args.harness, roots, events, args.context_chars, replace=args.replace)
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
 

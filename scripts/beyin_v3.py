@@ -1615,7 +1615,7 @@ def parser(note_namespace=None, is_json=False):
     bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
     bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
     bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")
-    bridge.add_argument("--openbot-db", type=Path, help="Optional read-only path to openbot.db for workspace checks")
+    bridge.add_argument("--openbot-db", type=Path, help="Inspect an explicit offline, standalone OpenBot SQLite snapshot")
     bridge.add_argument("--install", action="store_true", help="Install global bridge hooks")
     bridge.add_argument("--uninstall", action="store_true", help="Uninstall global bridge hooks")
     bridge.add_argument("--print-config", action="store_true", help="Print global hook JSON without installing")
@@ -1806,22 +1806,20 @@ def main(argv=None, return_result=False, outside_check=True):
                 if args.harness == "openbot":
                     if not args.project_root:
                         argument_parser.error("--project-root is required with --uninstall for openbot")
-                    roots = [p.expanduser().resolve() for p in args.project_root]
-                    result = bridge_mod.uninstall_bridge(args.harness, state=state, roots=roots)
+                    result = bridge_mod.uninstall_bridge(args.harness, vault=vault, state=state, roots=args.project_root)
                 else:
                     result = bridge_mod.uninstall_bridge(args.harness, state=state)
             elif args.install:
                 if not args.project_root:
                     argument_parser.error("--project-root is required with --install")
-                roots = [p.expanduser().resolve() for p in args.project_root]
-                result = bridge_mod.install_bridge(vault, state, args.harness, roots, events, args.context_chars, replace=args.replace, openbot_db=args.openbot_db)
+                result = bridge_mod.install_bridge(vault, state, args.harness, args.project_root, events, args.context_chars, replace=args.replace, openbot_db=args.openbot_db)
             elif args.print_config:
                 if not args.project_root:
                     argument_parser.error("--project-root is required with --print-config")
-                roots = [p.expanduser().resolve() for p in args.project_root]
                 bridge_args = ["--vault", str(vault), "--state", str(state), "--harness", args.harness,
                                "--context-chars", str(args.context_chars), "--print-config"]
-                for r in roots: bridge_args.extend(["--project-root", str(r)])
+                if args.replace: bridge_args.append("--replace")
+                for r in args.project_root: bridge_args.extend(["--project-root", str(r)])
                 if args.openbot_db is not None:
                     bridge_args.extend(["--openbot-db", str(args.openbot_db)])
                 for event in events: bridge_args.extend(["--event", event])
