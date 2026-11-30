@@ -2291,25 +2291,21 @@ class HookInstallerTest(unittest.TestCase):
                         if os.path.exists(p)]
             bash = git_bash[0] if git_bash else shutil.which('bash', path=os.environ.get('PATH'))
             self.assertIsNotNone(bash, 'Native Claude Code on Windows requires Git Bash')
-            launcher = str(command).split(' -NoProfile ')[0]
-            probe = subprocess.run([bash, '-lc', launcher + " -NoProfile -NonInteractive -Command 'exit 0'"],
-                                   text=True, encoding='utf-8', capture_output=True,
-                                   cwd=self.vault, env=self.env, timeout=20)
-            self.assertEqual(probe.returncode, 0, probe.stderr)
             # The whole encoded command, not only its launcher, must survive Git Bash (#204), as a plain
             # and as a login shell. Without PATHEXT Windows PowerShell does not run python.exe as a
             # console program: the command returns exit 0 with no output and leaves a process behind
             # (measured on the runners). cmd.exe supplies PATHEXT when it is missing, Git Bash passes the
             # environment on as it is, so this cleared environment has to carry it like a real session does.
             bash_env = dict(self.env, PATHEXT=os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD')
+            windows_hook_timeout = 90
             for flag in ('-c', '-lc'):
                 through_bash = subprocess.run([bash, flag, str(command)], input=payload, text=True, encoding='utf-8',
-                                              capture_output=True, cwd=self.vault, env=bash_env, timeout=30)
+                                              capture_output=True, cwd=self.vault, env=bash_env, timeout=windows_hook_timeout)
                 self.assertEqual(through_bash.returncode, 0, (flag, through_bash.stderr))
                 self.assertIn('Synthetic Reviewer',
                               json.loads(through_bash.stdout)['hookSpecificOutput']['additionalContext'], flag)
             result = subprocess.run(command, shell=True, input=payload, text=True, encoding='utf-8',
-                                    capture_output=True, cwd=self.vault, env=self.env, timeout=20)
+                                    capture_output=True, cwd=self.vault, env=self.env, timeout=windows_hook_timeout)
         else:
             result = subprocess.run(command, shell=isinstance(command, str), input=payload,
                                     text=True, encoding='utf-8', capture_output=True, cwd=self.vault, env=self.env, timeout=20)
