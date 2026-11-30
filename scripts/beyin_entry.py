@@ -401,6 +401,8 @@ def doctor_attention_count(result):
         count += 1
     if isinstance(result.get('global_bridge_paths'), dict) and result['global_bridge_paths'].get('status') == 'stale':
         count += 1
+    if isinstance(result.get('antigravity_pointer'), dict) and result['antigravity_pointer'].get('status') in ('legacy_paths', 'manual_cleanup'):
+        count += 1
     if isinstance(result.get('omp_global_hook'), dict) and result['omp_global_hook'].get('stale'):
         count += 1
     if result.get('skill_conflicts'):
@@ -591,6 +593,11 @@ def _client_doctor_issues(result):
             for row in stale_bridges:
                 if isinstance(row, dict):
                     add(row.get('harness'), 'genel köprü yolu eski')
+
+    pointer = result.get('antigravity_pointer')
+    if isinstance(pointer, dict) and pointer.get('status') in ('legacy_paths', 'manual_cleanup'):
+        add('antigravity', 'GEMINI.md bloğu eski' if pointer['status'] == 'legacy_paths'
+            else 'GEMINI.md elle temizlenmeli')
 
     omp_hook = result.get('omp_global_hook')
     if isinstance(omp_hook, dict):
@@ -1439,6 +1446,27 @@ def human_result(result, command, installed_version=None):
             lines.append('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): ' + commands +
                          '. Yeni kasa içinden önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
                          'yeniden kurun. Genel ayarlar değiştirilmedi.')
+        pointer = result.get('antigravity_pointer') or {}
+        owner = pointer.get('owner')
+        if pointer.get('status') == 'legacy_paths':
+            if owner == 'mine':
+                remedy = ('Önceki --project-root, --event ve --context-chars seçimlerini koruyarak bridge --harness '
+                          'antigravity ... --install komutunu yeniden çalıştırın; blok yerinde yenilenir, .bak yedeği alınır.')
+            elif owner == 'absent':
+                remedy = ('Köprüyü kullanmıyorsanız ' + py_cmd + ' beyin.py bridge --harness antigravity --uninstall '
+                          'bloğu kaldırır; kullanıyorsanız köprüyü önceki seçimlerle --install ile yeniden kurun.')
+            else:
+                remedy = ('Antigravity köprüsü bu kasaya ait değil: köprüyü kuran kasadan önceki seçimlerle --install '
+                          'komutunu yeniden çalıştırın ya da --uninstall ile kaldırın.')
+            lines.append('Antigravity GEMINI.md dosyasında eski sürümden kalan köprü bloğu var (bilgi): bu blok vault '
+                         'konumunu ve proje köklerini her Antigravity çalışma alanına gösterir. ' + remedy +
+                         ' Genel ayarlar değiştirilmedi.')
+        elif pointer.get('status') == 'manual_cleanup':
+            lines.append('Antigravity GEMINI.md dosyası elle temizlenmeli (bilgi): eşi olmayan bir köprü işareti, blok '
+                         'dışında eski bir "Vault konumu (veri):" satırı ya da düzenli dosya olmayan bir yol var; eski '
+                         'proje yolları orada kalmış olabilir. Köprü bu dosyaya dokunmaz: ~/.gemini/config/GEMINI.md '
+                         'içindeki eski köprü satırlarını ve aralarındaki yolları silin, köprüyü kullanıyorsanız sonra '
+                         '--install komutunu yeniden çalıştırın. Genel ayarlar değiştirilmedi.')
         if tracked.get('status') == 'warning':
             lines.append('Git makineye özel kurulum dosyalarını izliyor (bilgi): ' +
                          ', '.join(plain_text(name) for name in tracked.get('tracked', [])) +
@@ -1576,6 +1604,9 @@ def human_result(result, command, installed_version=None):
                 lines.append('  Hook ayari: ' + plain_text(result['hook_file']))
             if result.get('gemini_md'):
                 lines.append('  Global yonerge: ' + plain_text(result['gemini_md']))
+            if result.get('gemini_md_manual_cleanup'):
+                lines.append('  GEMINI.md elle temizlenmeli: ' + plain_text(result['gemini_md_manual_cleanup']) +
+                             ' (eşi olmayan köprü işareti ya da eski vault satırı; dosyaya dokunulmadı)')
             if result.get('project_roots'):
                 lines.append('  Kapsanan proje kokleri: ' + ', '.join(plain_text(r) for r in result['project_roots']))
             if result.get('replaced_owner'):
@@ -1588,6 +1619,9 @@ def human_result(result, command, installed_version=None):
             if result.get('hook_file'):
                 lines.append('  Hook ayari: ' + plain_text(result['hook_file']))
             lines.append('  Kaldirilan kopru girdisi sayisi: ' + str(result.get('removed_count', 0)))
+            if result.get('gemini_md_manual_cleanup'):
+                lines.append('  GEMINI.md elle temizlenmeli: ' + plain_text(result['gemini_md_manual_cleanup']) +
+                             ' (eşi olmayan köprü işareti ya da eski vault satırı; dosyaya dokunulmadı)')
             lines.append('Kullaniciya ait diger ayarlar korundu.')
             return '\n'.join(lines)
     else:
