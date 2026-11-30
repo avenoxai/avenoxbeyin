@@ -69,6 +69,33 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertTrue(output['abstained'])
         self.assertEqual(output['unmatched_terms'], ['melamin', 'supplier'])
 
+    def test_private_only_match_returns_the_same_response_as_no_match(self):
+        # #959: an empty search must not tell the agent whether a private note matched it.
+        query = 'greenhouse heating paraffin heater'
+
+        def search(*flags):
+            result = self.run_cli('context', query, '--limit', '3', *flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        def plant(visibility):
+            meta = {'kind': 'fact', 'title': 'Greenhouse heating plan', 'visibility': visibility}
+            (self.vault / 'notes/greenhouse-plan.md').write_text(
+                '---\n' + json.dumps(meta) + '\n---\nThe greenhouse heating uses a paraffin heater in winter.\n',
+                encoding='utf-8')
+
+        modes = ((), ('--list',))
+        absent = {flags: search(*flags) for flags in modes}
+        self.assertTrue(json.loads(absent[()])['abstained'])
+        plant('private')
+        for flags in modes:
+            with self.subTest(flags=flags):
+                self.assertEqual(search(*flags), absent[flags])
+        # The same note without the private label is found, so the equality above is not vacuous.
+        plant('internal')
+        found = json.loads(search())
+        self.assertIn('notes/greenhouse-plan.md', [record['source'] for record in found['records']])
+
     def test_unmatched_terms_do_not_use_clipped_text(self):
         self.write('supplier ' * 2000 + ' zircon')
         output = json.loads(self.run_cli('context', 'supplier zircon', '--budget-chars', '1500').stdout)
