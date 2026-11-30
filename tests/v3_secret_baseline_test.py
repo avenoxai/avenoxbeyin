@@ -43,7 +43,7 @@ BASELINE = (
     ('Data Source=srv;Initial Catalog=demo;password=Pq8Rs7Tu6Vw5;Trusted_Connection=False',
      'Data Source=srv;Initial Catalog=demo;[REDACTED];Trusted_Connection=False', 1),
     ('AccountName=demo;AccountKey=QUJDREVGR0hJSktMTU5PUA==;EndpointSuffix=core.windows.net',
-     'AccountName=demo;AccountKey=QUJDREVGR0hJSktMTU5PUA==;EndpointSuffix=core.windows.net', 0),
+     'AccountName=demo;[REDACTED];EndpointSuffix=core.windows.net', 1),
     ('token=abcdefgh,mode=fast',
      '[REDACTED],mode=fast', 1),
     ('api_key=Xy7kL9amN2pQ4zR8,timeout=30,retries=3',

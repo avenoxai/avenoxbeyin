@@ -29,7 +29,9 @@ import sqlite3
 # Only the exact attribute names are skipped; SPLUNK_TOKEN still masks.
 # SECRET_KEY, AWS_SECRET_ACCESS_KEY and PRIVATE_KEY are among the most common
 # .env credentials; PUBLIC_KEY and *_KEY_PATH names stay unmasked. clientSecret,
-# ENCRYPTION_KEY and the Turkish parola/şifre follow the same value rules.
+# ENCRYPTION_KEY and the Turkish parola/şifre follow the same value rules. Azure
+# connection strings hold AccountKey= and SharedAccessKey=; SharedAccessKeyName,
+# which names the policy, stays text.
 _TURKISH_NAME = r"(?:parola(?:sı)?|(?:şifre|sifre)m?)"
 # A camelCase prefix needs no underscore: an upper-case letter marks the seam
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
@@ -39,6 +41,7 @@ _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
                 r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
+                r"|(?:account|shared[_ -]?access)[_ -]?key"
                 r"|secret|password|passwd|" + _TURKISH_NAME + ")")
 # The name boundary is ASCII like the prefix. Unicode IGNORECASE lets [a-z] match
 # the Turkish İ and ı, which hid the whole value of KİŞİSEL_API_KEY=... while
@@ -180,6 +183,9 @@ _ASSIGNMENT = re.compile(
 
 BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
+    # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
+    # characters, so a short query value such as sig=short stays text.
+    re.compile(r"(?i)(?<=[?&])sig=[^&\s]{16,}"),
     _ASSIGNMENT,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
