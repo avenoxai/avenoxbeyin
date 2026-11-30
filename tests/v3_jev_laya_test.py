@@ -79,15 +79,19 @@ class FakeLaya:
                     outer.hits.append(dict(path=self.path, headers=dict(self.headers), body=body))
                     outer.active += 1
                     outer.peak = max(outer.peak, outer.active)
+                # The request leaves the active count before the reply is written: the
+                # client may send its next request as soon as it reads the reply, and
+                # that request must not overlap a thread that has not yet run finally.
                 try:
                     if outer.wait is not None:
                         outer.wait.wait(10)
                     time.sleep(outer.delay)
                     code = outer.status.get(index, 200)
-                    self.reply(code, outer.answer(body) if code == 200 else dict(detail='PRIVATE server detail'))
+                    payload = outer.answer(body) if code == 200 else dict(detail='PRIVATE server detail')
                 finally:
                     with outer.lock:
                         outer.active -= 1
+                self.reply(code, payload)
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
