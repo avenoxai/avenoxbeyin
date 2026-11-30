@@ -49,8 +49,8 @@ class HermesTurnStateTest(unittest.TestCase):
         }}), encoding='utf-8')
 
     def turn(self, hooks, session='synthetic-session', **kw):
-        # Only an admitted turn is counted: these sessions report a working directory in the vault.
-        kw.setdefault('cwd', str(self.vault))
+        # Only an admitted turn is counted: a messaging channel nobody marked unattended.
+        kw.setdefault('platform', 'mattermost')
         return hooks['pre_llm_call'](session_id=session, user_message='synthetic prompt', **kw)
 
     def stored(self):
@@ -136,7 +136,7 @@ class HermesTurnStateTest(unittest.TestCase):
                 self.assertLogs(self.module.LOGGER, level='WARNING'):
             hooks['on_session_finalize'](session_id='synthetic-session', platform='gateway')
         self.run.assert_not_called()
-        self.turn(hooks, is_first_turn=True, platform='cli')
+        self.turn(hooks, is_first_turn=True, platform='mattermost')
         self.assertEqual(self.stored()[key('synthetic-session')]['turns'], 1)
 
     @unittest.skipIf(os.name == 'nt', 'POSIX permission fixture; portable refusal tests also run')
@@ -196,7 +196,7 @@ class HermesTurnStateTest(unittest.TestCase):
         self.assertEqual([call.args[2]['hook_event_name'] for call in self.run.call_args_list], ['UserPromptSubmit'])
         with patch.object(self.module, 'load_turns', side_effect=PermissionError()), \
                 self.assertLogs(self.module.LOGGER, level='WARNING'):
-            self.turn(hooks, is_first_turn=True, platform='cli')
+            self.turn(hooks, is_first_turn=True, platform='mattermost')
         self.turn(hooks)
         self.assertEqual(self.stored()[key('synthetic-session')]['turns'], 2)
 
@@ -217,7 +217,7 @@ class HermesTurnStateTest(unittest.TestCase):
         with patch.object(self.module.os, 'replace', side_effect=PermissionError()), \
                 self.assertLogs(self.module.LOGGER, level='WARNING'):
             one['on_session_finalize'](session_id='synthetic-session')
-            self.turn(one, is_first_turn=True, platform='cli')
+            self.turn(one, is_first_turn=True, platform='mattermost')
         two = self.module.make_hooks(self.vault, self.state)
         self.turn(two, is_first_turn=True, platform='telegram')
         self.turn(one)
@@ -241,7 +241,7 @@ class HermesTurnStateTest(unittest.TestCase):
                 patch.object(self.module, 'load_turns', side_effect=PermissionError()), \
                 self.assertLogs(self.module.LOGGER, level='WARNING'):
             for i in range(self.module.TURNS_KEEP_MAX + 1):
-                self.turn(hooks, 'synthetic-dirty-' + str(i), is_first_turn=True, platform='cli')
+                self.turn(hooks, 'synthetic-dirty-' + str(i), is_first_turn=True, platform='mattermost')
             # The oldest local delta was evicted rather than growing forever.
             self.turn(hooks, 'synthetic-dirty-0')
         self.turn(hooks, 'synthetic-dirty-0')
@@ -265,8 +265,7 @@ class HermesTurnStateTest(unittest.TestCase):
                 patch.object(self.module, 'TURNS_KEEP_MAX', 2):
             hooks = self.module.make_hooks(self.vault, self.state)
             for session in ('synthetic-first', 'synthetic-second', 'synthetic-first', 'synthetic-third'):
-                (self.vault / session).mkdir(exist_ok=True)
-                self.turn(hooks, session, platform='desktop', cwd=str(self.vault / session))
+                self.turn(hooks, session, cwd=str(self.vault / session))
             calls = self.run.call_count
             hooks['on_session_finalize'](session_id='synthetic-second')
             self.assertEqual(self.run.call_count, calls, 'an evicted session has no admitted evidence left')
@@ -276,10 +275,12 @@ class HermesTurnStateTest(unittest.TestCase):
 
     def test_first_turn_without_platform_does_not_forget_known_unattended_platform(self):
         self.seed(platform='telegram')
+        original = self.file.read_bytes()
         hooks = self.module.make_hooks(self.vault, self.state)
-        self.assertNotIn('[Hafıza]', self.turn(hooks, is_first_turn=True)['context'])
+        self.assertIsNone(self.turn(hooks, is_first_turn=True, platform=None), 'no platform, no admission')
+        self.assertEqual(self.file.read_bytes(), original, 'a refused turn leaves the stored platform alone')
         hooks['on_session_finalize'](session_id='synthetic-session', platform='gateway')
-        self.assertEqual([call.args[2]['hook_event_name'] for call in self.run.call_args_list], ['SessionStart'])
+        self.run.assert_not_called()
 
     def test_malformed_numeric_time_and_surrogate_id_fail_open(self):
         self.seed(session='synthetic-invalid-time', at=10 ** 400)
