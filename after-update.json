@@ -9,7 +9,7 @@
     {
       "id": "local-skill-additions",
       "condition": "always",
-      "text": "Yönetilen bir beceriye kendi paragrafını eklediysen .agents/skills-local/<beceri-adı>.md dosyasına taşı ve değişen kopyaları kurulu sürümün temiz içeriğine döndür."
+      "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur."
     }
   ]
 }
