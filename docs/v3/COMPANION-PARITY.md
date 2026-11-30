@@ -362,3 +362,28 @@ ve tek çağrıda en fazla 50 proje dosyasına bakar. Bulunan ve ölçülen dosy
 çıktısı ölçülmeyen dosya sayısını tek satırla bildirir.
 
 Doctor, kaynak doğrulamasından geçmeyen Kurallar.md için açılış ölçümünü `stale` olarak bildirir; `beyin.py sync` sonrasında yeniden kontrol edin. Bu tanı salt okunurdur, dışlanan kural metnini göstermez ve kuralları arşive taşımaz.
+
+### Koşulu ve istisnayı koruyarak kuralı kısaltma
+
+Atlas projesinin `Kurallar.md` dosyasındaki eski madde şöyle olsun:
+
+```markdown
+- 2026-11-12: Atlas sürüm notlarını müşteriye göndermeden önce onayımı al. Yalnız yazım hatası düzeltilmişse tekrar onay isteme. Geçen sürümde bir özelliği hazır olmadan duyurduk.
+```
+
+Önce maddeyi aynı proje klasöründeki `Kurallar-Detay.md` notuna **aynen** kopyalayın:
+
+```markdown
+## Sürüm notları
+
+- 2026-11-12: Atlas sürüm notlarını müşteriye göndermeden önce onayımı al. Yalnız yazım hatası düzeltilmişse tekrar onay isteme. Geçen sürümde bir özelliği hazır olmadan duyurduk.
+```
+
+Sonra `Kurallar.md` dosyasında eski maddenin yerine koşulu ve istisnayı koruyan kısa satırı yazın:
+
+```markdown
+- 2026-11-12: Atlas sürüm notlarını müşteriye göndermeden onay al. Yalnız yazım düzeltmesinde tekrar onay isteme. [[Kurallar-Detay#Sürüm notları|Ayrıntı]]
+```
+
+Kısaltmadan sonra `beyin.py doctor --human` ana ve proje `Kurallar.md` dosyalarının açılışta
+hala kırpılıp kırpılmadığını ve gösterilmeyen kural sıralarını bildirir.
