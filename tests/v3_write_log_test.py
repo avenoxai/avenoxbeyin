@@ -212,6 +212,23 @@ class WriteLogTest(unittest.TestCase):
         self.run_cli('note-create', {'source': 'notes/new.md', 'text': 'new'}, session='new-s')
         self.assertEqual([row[0] for row in self.rows()], [session_key('new-s')])
 
+    def test_a_source_replaced_before_a_later_failure_is_still_logged(self):
+        from unittest.mock import patch
+        import beyin_v3_notes
+        cli = source_cli()
+        source = 'notes/partial.md'
+        request = Path(self.temp.name) / 'request.json'
+        request.write_text(json.dumps({'source': source, 'expected_sha256': None, 'content': 'replacement'}),
+                           encoding='utf-8')
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'partial-s', 'PI_SESSION_ID': ''}), \
+                patch.object(beyin_v3_notes, '_fsync_parent', side_effect=OSError('after replace')):
+            result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
+                                     'note-edit', '--file', str(request)], return_result=True)
+        self.assertEqual((code, result['error']), (2, 'NotePartialWrite'))
+        self.assertEqual((self.vault / source).read_bytes(), b'replacement')
+        import beyin_v3_writelog as write_log  # this process runs outside the vault: a namespaced key
+        self.assertEqual([row[:3] for row in self.rows()], [(write_log.session_key('partial-s', self.vault), 'claude', 'cli')])
+
     def test_a_damaged_or_blocked_log_costs_no_write_and_leaves_the_index_whole(self):
         self.run_cli('note-create', {'source': 'notes/seed.md', 'text': 'seed'}, session='seed-s')
         damage_log_page(self.state)

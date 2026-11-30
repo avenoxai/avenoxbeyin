@@ -1583,7 +1583,7 @@ def main(argv=None, return_result=False):
             return result, 64
         print_error(result, sys.stdout)
         return 64
-    state = None
+    state = sync = None
     try:
         vault = args.vault.expanduser().resolve()
         if not vault.is_dir():
@@ -2652,9 +2652,6 @@ def main(argv=None, return_result=False):
                 and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
-        if args.command in SOURCE_WRITE_COMMANDS:
-            # Not for a mutation-queue replay: it applies writes that other sessions queued.
-            log_session_write(sync, vault)
         if return_result:
             return result, 0
         print(json.dumps(result, ensure_ascii=True, indent=2))
@@ -2689,6 +2686,12 @@ def main(argv=None, return_result=False):
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)
         return code
+    finally:
+        # Also after a failure: a source replaced before a later step failed (a partial note write,
+        # a refresh conflict) was still written. Not for a mutation-queue replay: it applies writes
+        # that other sessions queued.
+        if sync is not None and args.command in SOURCE_WRITE_COMMANDS:
+            log_session_write(sync, vault)
 
 
 if __name__ == "__main__":
