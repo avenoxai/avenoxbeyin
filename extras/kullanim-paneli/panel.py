@@ -7,6 +7,7 @@ Vault'a, konuşma geçmişine veya envanter dosyalarına dokunmaz; ham kullanıc
 metnini saklamaz. Saf Python standart kütüphanesi kullanır.
 """
 import argparse
+from contextlib import contextmanager
 import hmac
 import html
 import http.client
@@ -24,6 +25,10 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+
+if __name__ == '__main__':
+    # Doğrudan CLI çalıştırılırken kasa içine veya yanına __pycache__ yazılmasını engelle.
+    sys.dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -139,6 +144,17 @@ def _static(name, kind):
     return (kind, (STATIC_DIR / name).read_text(encoding='utf-8'))
 
 
+@contextmanager
+def _without_bytecode():
+    """Kasa modüllerini içe aktarırken __pycache__ / .pyc yazımını geçici olarak kapatır."""
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        yield
+    finally:
+        sys.dont_write_bytecode = previous
+
+
 def load_cli(vault=None):
     """Varsa beyin CLI modülünü bulur; bulunamazsa panel CLI olmadan da çalışır."""
     candidates = []
@@ -151,10 +167,13 @@ def load_cli(vault=None):
             break
     for path in candidates:
         if path.is_file():
-            spec = importlib.util.spec_from_file_location('beyin_panel_cli', path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
+            with _without_bytecode():
+                spec = importlib.util.spec_from_file_location('beyin_panel_cli', path)
+                if spec is None or spec.loader is None:
+                    continue
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
     return None
 
 
@@ -664,6 +683,11 @@ def _detect_cwd_vault():
 
 
 def main(argv=None):
+    with _without_bytecode():
+        return _main(argv)
+
+
+def _main(argv=None):
     _replace_unprintable(sys.stdout)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--json', action='store_true', help=argparse.SUPPRESS)

@@ -509,7 +509,8 @@
     } else {
       kap.append(el('div', { class: 'izgara' }, [
         ['Mod', d.mod || '?', 'kayıtlı mod: ' + (d.kayitli_mod || '?') + (d.kill_switch ? ' · kapatma anahtarı açık' : '')],
-        ['Sağlayıcı', d.saglayici || '?', 'anahtar var: ' + evetHayir(d.anahtar_var)],
+        ['Sağlayıcı', d.saglayici || '?',
+          d.anahtar_var === null || d.anahtar_var === undefined ? 'kimlik bilgisi okunmaz' : 'anahtar var: ' + evetHayir(d.anahtar_var)],
         ['Otomatik model çağrısı', evetHayir(d.otomatik_model_cagrisi), 'auto_context açıksa evet'],
       ].map(kart)));
       kap.append(el('div', { class: 'lejant' }, (d.ozellikler || []).map(function (o) {

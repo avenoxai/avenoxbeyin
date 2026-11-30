@@ -1,7 +1,7 @@
-"""Jev özeti: çağrı günlüğü (jev-calls.jsonl) ve Jev durumu. Yalnız okur, anahtar dosyasına dokunmaz.
+"""Jev özeti: çağrı günlüğü (jev-calls.jsonl) ve Jev durumu. Yalnız okur, kimlik dosyasına dokunmaz.
 
 Kaynak: <state klasörü>/jev-calls.jsonl, satır başına bir JSON. Dosya yoksa ya da boşsa özet boş döner.
-Durum: beyin CLI'sının jev_status(state) çıktısı (yoksa salt okunur jev.json denetimi); anahtar değeri gösterilmez.
+Durum: salt okunur jev.json / jev.disabled denetimi; sağlayıcı kimliğine (env_file ve anahtar değişkenleri) bakılmaz.
 """
 from datetime import datetime
 import json
@@ -13,6 +13,11 @@ LOG_NAME = 'jev-calls.jsonl'
 DAYS = 14
 PRICE_NAME = 'jev-fiyat.json'
 FEATURE_ORDER = ('context', 'review', 'answer', 'auto_context')
+DEFAULT_MODE = 'off'
+DEFAULT_PROVIDER = 'typesafe'
+DEFAULT_FEATURES = ('context', 'review', 'answer')
+SHADOW_ONLY_PROVIDERS = ('laya',)
+MAX_CONFIG_BYTES = 16000
 
 
 def _percentile(values, q):
@@ -53,38 +58,61 @@ def read_calls(state):
     return calls
 
 
-def _fallback_status(state_path):
-    """CLI olmadan salt okunur Jev durum özeti; anahtar/kimlik dosyalarına dokunmaz."""
-    disabled = (state_path / 'jev.disabled').exists() or os.environ.get('BEYIN_JEV_DISABLE') is not None
+def _read_status(state_path):
+    """Salt okunur Jev durum özeti; env_file veya ortam değişkeni kimliklerine asla bakmaz."""
+    disabled = (state_path / 'jev.disabled').exists() or os.environ.get('BEYIN_JEV_DISABLE') == '1'
     cfg_path = state_path / 'jev.json'
     if not cfg_path.exists():
         return {'mode': 'off', 'saved_mode': 'off', 'configured': False, 'kill_switch': disabled}
-    try:
-        raw = json.loads(cfg_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        raw = {}
+    raw = None
+    if not cfg_path.is_symlink():
+        try:
+            if cfg_path.stat().st_size <= MAX_CONFIG_BYTES:
+                raw = json.loads(cfg_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            raw = None
     if not isinstance(raw, dict):
-        raw = {}
-    saved_mode = raw.get('mode') or 'off'
-    mode = 'off' if disabled else saved_mode
-    features = {name: (name in (raw.get('features') or [])) for name in FEATURE_ORDER}
+        return {
+            'mode': 'off',
+            'saved_mode': 'off',
+            'configured': True,
+            'kill_switch': disabled,
+            'provider': None,
+            'key_present': None,
+            'automatic_model_calls': False,
+            'features': {name: False for name in FEATURE_ORDER},
+        }
+    saved_mode = raw.get('mode') if raw.get('mode') in ('off', 'shadow', 'on') else DEFAULT_MODE
+    provider = raw.get('provider')
+    provider = provider if isinstance(provider, str) and provider.strip() else DEFAULT_PROVIDER
+    mode = 'shadow' if provider in SHADOW_ONLY_PROVIDERS and saved_mode == 'on' else saved_mode
+    if disabled:
+        mode = 'off'
+    raw_features = raw.get('features') if 'features' in raw else list(DEFAULT_FEATURES)
+    if not isinstance(raw_features, list):
+        raw_features = []
+    features = {name: (name in raw_features) for name in FEATURE_ORDER}
+    for name in raw_features:
+        if isinstance(name, str) and name not in features:
+            features[name] = True
     return {
         'mode': mode,
         'saved_mode': saved_mode,
         'configured': True,
         'kill_switch': disabled,
-        'provider': raw.get('provider'),
+        'provider': provider,
         'key_present': None,
-        'automatic_model_calls': mode == 'on' and bool(features.get('auto_context')),
+        'automatic_model_calls': mode != 'off' and bool(features.get('auto_context')),
         'features': features,
     }
 
 
 def status(state, cli=None):
-    """Mod ve özellikler. Hata olursa nedeni döner, panel yine de açılır."""
+    """Mod ve özellikler. Sağlayıcı kimliğine bakmaz; hata olursa nedeni döner, panel yine de açılır."""
+    del cli  # Durum bilgisi env_file ve anahtar değişkenlerine dokunmadan salt okunur jev.json'dan alınır.
     state_path = Path(state)
     try:
-        raw = cli.jev_status(state_path) if cli is not None else _fallback_status(state_path)
+        raw = _read_status(state_path)
     except Exception as exc:  # noqa: BLE001 - durum okunamasa da günlük özeti gösterilir
         return {'okunamadi': type(exc).__name__}
     features = raw.get('features') or {}

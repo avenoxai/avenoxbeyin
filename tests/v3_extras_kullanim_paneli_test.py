@@ -1,12 +1,16 @@
 """extras/kullanim-paneli: bağımsız kullanım paneli sözleşme, gizlilik, güvenlik ve birim testleri (#1029)."""
 import ast
+import builtins
+import contextlib
 from datetime import datetime, timezone
 import http.client
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'extras' / 'kullanim-paneli'
@@ -452,6 +457,94 @@ class PanelServerAndCliTest(unittest.TestCase):
         out, err = proc.communicate(timeout=20)
         self.assertEqual(proc.returncode, 0, err.decode('cp1252', 'replace'))
         self.assertTrue(out)
+
+    def test_ozet_never_opens_env_file_or_reads_credentials(self):
+        env_file = self.root / 'jev-secret.env'
+        env_file.write_text('TYPESAFE_API_KEY=gizli_anahtar_canary_5511\n', encoding='utf-8')
+        os.chmod(env_file, 0)
+        self.addCleanup(lambda: env_file.exists() and os.chmod(env_file, 0o600))
+        (self.state / 'jev.json').write_text(
+            json.dumps({'mode': 'on', 'provider': 'typesafe', 'features': ['context', 'review'],
+                        'env_file': str(env_file)}),
+            encoding='utf-8',
+        )
+
+        cli = panel.load_cli(None)
+        opened = []
+        real_open = builtins.open
+
+        def spy_open(file, *args, **kwargs):
+            try:
+                if Path(file).resolve() == env_file.resolve():
+                    opened.append(str(file))
+            except (TypeError, OSError):
+                pass
+            return real_open(file, *args, **kwargs)
+
+        with mock.patch('builtins.open', side_effect=spy_open), \
+                mock.patch.dict(os.environ, {'TYPESAFE_API_KEY': 'ortam_anahtar_canary'}):
+            st = jev.status(self.state, cli=cli)
+            self.assertEqual(st['mod'], 'on')
+            self.assertEqual(st['saglayici'], 'typesafe')
+            self.assertIsNone(st['anahtar_var'])
+
+            s = jev.summary(self.state, cli=cli)
+            self.assertEqual(s['durum']['mod'], 'on')
+            self.assertIsNone(s['durum']['anahtar_var'])
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = panel.main(['ozet', '--days', '0', '--json', '--state', str(self.state),
+                                 '--projects-dir', str(self.projects)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload['jev']['durum']['mod'], 'on')
+            self.assertEqual(payload['jev']['durum']['saglayici'], 'typesafe')
+            self.assertIsNone(payload['jev']['durum']['anahtar_var'])
+
+        self.assertEqual(opened, [])
+
+    def test_ozet_with_vault_flag_writes_nothing_to_vault_without_dontwritebytecode(self):
+        scripts_dir = self.vault / '.claude' / 'scripts'
+        scripts_dir.mkdir(parents=True)
+        shutil.copy2(ROOT / 'scripts' / 'beyin_v3.py', scripts_dir / 'beyin_v3_cli.py')
+        shutil.copy2(ROOT / 'template' / '.claude' / 'scripts' / 'beyin_v3_jev_client.py',
+                     scripts_dir / 'beyin_v3_jev_client.py')
+        (scripts_dir / 'beyin_v3_sync.py').write_text('# marker\n', encoding='utf-8')
+        (self.vault / '.beyin-runtime.json').write_text(
+            json.dumps({'state': str(self.state)}), encoding='utf-8'
+        )
+        env_file = self.root / 'vault-jev.env'
+        env_file.write_text('TYPESAFE_API_KEY=gizli_vault_canary\n', encoding='utf-8')
+        (self.state / 'jev.json').write_text(
+            json.dumps({'mode': 'on', 'provider': 'typesafe', 'features': ['context'],
+                        'env_file': str(env_file)}),
+            encoding='utf-8',
+        )
+
+        def tree(root_dir):
+            return sorted(
+                (p.relative_to(root_dir).as_posix(), p.is_dir(), p.stat().st_size if p.is_file() else 0)
+                for p in root_dir.rglob('*')
+            )
+
+        before = tree(self.vault)
+        env = {k: v for k, v in os.environ.items() if k != 'PYTHONDONTWRITEBYTECODE'}
+        r = subprocess.run(
+            [sys.executable, str(PACK / 'panel.py'), 'ozet', '--vault', str(self.vault),
+             '--projects-dir', str(self.projects), '--days', '0', '--json'],
+            capture_output=True, env=env, timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr.decode('utf-8', 'replace'))
+        payload = json.loads(r.stdout.decode('utf-8'))
+        self.assertEqual(payload['usage']['toplam']['inp'], 42)
+        self.assertEqual(payload['jev']['cagri'], 1)
+        self.assertEqual(payload['jev']['durum']['mod'], 'on')
+        self.assertIsNone(payload['jev']['durum']['anahtar_var'])
+
+        after = tree(self.vault)
+        self.assertEqual(after, before)
+        self.assertFalse((scripts_dir / '__pycache__').exists())
 
 
 if __name__ == '__main__':
