@@ -297,6 +297,20 @@ kapanış takibi sürer. Bu iki çağrıyı sunmayan standart Hermes ile aşağ�
 
 #### Yerel oturum denemesi
 
+Linux'ta paketten kurulan uyarlama, deneme kasası, yerel model uç noktası ve gerçek Hermes
+CLI/TUI istemcileriyle sınandı. `22063fc` ve `v0.23.5` sürümlerinin her birinde 15 model
+isteği ve aynı oturuma eşzamanlı bağlı 8 istemci çifti incelendi.
+
+| Yeni mesajın kaynağı | Modele giden o tur |
+| --- | --- |
+| Kasa kökünde veya alt klasöründe açılmış CLI/TUI | Kasanın deneme notu geldi. |
+| Dışarıdaki terminalden aynı oturuma yeniden bağlanma | Yeni mesaj yalnız yazılan metni içerdi. Eski mesajların içeriği konuşma geçmişinde kaldı. |
+| Dışarıda başlamış oturuma kasadaki terminalden yeniden bağlanma | Kasanın deneme notu yeni mesaja eklendi. |
+| İmzalı yerel webhook | Mesaj kabul edildi ve kaynaklı bağlam modele ulaştı. |
+
+Araç listeleri, uyarlamadan önceki aynı istemcilerle eşleşti. Bu deneme uzak
+mesajlaşma servislerini veya macOS ve Windows üzerinde canlı Hermes oturumunu kapsamıyor.
+
 Aşağıdaki tablo **uyarlama kurulmadan önceki** karşılaştırmadır. Linux'ta Hermes `0.22.2+1692.g22063fc` ile deneme kasasına kurulu eklenti gerçek CLI, TUI ve yerel webhook üzerinden çalıştırıldı. Yerel model uç noktası modele gönderilecek rol ve mesajları kaydetti.
 
 | Giriş | Bu turda modele gönderilen yeni Beyin bağlamı |
