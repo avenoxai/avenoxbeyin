@@ -433,11 +433,13 @@ buttons.pack(anchor='e')
 def done(value):
     answer.append(value)
     root.destroy()
-tk.Button(buttons, text=no, width=12, command=lambda: done(False)).pack(side='right', padx=4)
+decline = tk.Button(buttons, text=no, width=12, default='active', command=lambda: done(False))
+decline.pack(side='right', padx=4)
+decline.bind('<Return>', lambda event: done(False))
 tk.Button(buttons, text=yes, width=12, command=lambda: done(True)).pack(side='right')
 root.protocol('WM_DELETE_WINDOW', lambda: done(False))
 root.bind('<Escape>', lambda event: done(False))
-root.after(50, lambda: (root.lift(), root.focus_force()))
+root.after(50, lambda: (root.lift(), decline.focus_force()))
 root.after(590000, lambda: done(False))
 root.mainloop()
 sys.stdout.write('BAGLA' if answer == [True] else 'VAZGEC')
@@ -470,13 +472,18 @@ def ask_window(body, title=WINDOW_TITLE):
             return 'unavailable'
         shown = body.replace('\\', '\\\\')
         # Only the system copies: a helper found through the caller's PATH could be anyone's.
-        for tool, argv in (('zenity', ['--question', '--no-markup', '--title', title, '--text', shown,
+        for tool, argv in (('zenity', ['--question', '--default-cancel', '--no-markup', '--title', title, '--text', shown,
                                        '--ok-label', YES, '--cancel-label', NO]),
-                           ('kdialog', ['--title', title, '--yes-label', YES, '--no-label', NO, '--yesno', shown])):
+                           ('kdialog', ['--title', title, '--default', NO, '--menu', shown, 'no', NO, 'yes', YES])):
             path = os.path.join('/usr/bin', tool)
             if os.path.isfile(path) and os.access(path, os.X_OK):
                 result = _run([path, *argv])
-                return 'yes' if result.returncode == 0 else ('no' if result.returncode == 1 else 'unavailable')
+                if result.returncode != 0:
+                    return 'no' if result.returncode == 1 else 'unavailable'
+                # KDialog --menu selects a display label by default and prints the selected tag.
+                if tool == 'kdialog' and result.stdout.strip() != b'yes':
+                    return 'no'
+                return 'yes'
         return 'unavailable'
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return 'unavailable'
@@ -823,7 +830,8 @@ def skill_text(vault):
             'kendi terminalinde çalıştırsın.\n'
             '- Bu klasörün durumu: `' + cli + ' durum`\n'
             '- Bağı kaldır: `' + cli + ' ayir` (Beyin\'in kendiliğinden gönderdiğini durdurur)\n\n'
-            'Bağ yeni oturumlarda etkin olur; kullanıcıya bu klasörde yeni bir oturum açmasını söyle. '
+            'Açılış notunu almak için bu klasörde yeni bir oturum aç. Onaydan sonra zaten açık olan '
+            'oturumlar da Beyin’e kayıt bırakabilir. '
             'Beyin proje klasörüne hiçbir dosya yazmaz; sen de bu iş için proje dosyası oluşturma.\n')
 
 
@@ -1031,13 +1039,14 @@ def uninstall(state, vault=None):
                     pending_profiles[harness] = profiles[harness]
         registry = Path(state) / REGISTRY
         registry.unlink(missing_ok=True)
-        if pending_profiles or pending_hooks or pending_skills:
+        retry_needed = bool(pending_profiles or pending_hooks or pending_skills)
+        if retry_needed:
             _write_record(state, {'vault': record.get('vault'), 'hooks': pending_hooks,
                                   'profiles': pending_profiles, 'skills': pending_skills})
         elif (Path(state) / RECORD).is_file():
             (Path(state) / RECORD).unlink()
         results['links'] = len(links)
-    return dict(results, status='uninstalled')
+    return dict(results, status='partial' if retry_needed else 'uninstalled')
 
 
 # --- CLI -----------------------------------------------------------------------------------
@@ -1113,7 +1122,8 @@ def _lines(command, result):
             lines.append('Skill kurulan istemciyi yeniden başlat. Proje klasöründe ajana "hafızamı burada kullan" de.')
         return lines
     if command == 'kaldir':
-        lines = ['Kapı kaldırıldı: ' + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
+        heading = 'Kapı kısmen kaldırıldı: ' if result['status'] == 'partial' else 'Kapı kaldırıldı: '
+        lines = [heading + str(len(result['hooks'])) + ' istemcinin kancaları, ' +
                  str(len(result['skills'])) + ' skill dosyası, ' + str(result['links']) + ' bağlı klasör kaydı.']
         for row in result['kept']:
             lines.append('Bırakıldı: ' + (LABELS.get(row.get('harness'), '') or row.get('skill', '')) + ' (' +
