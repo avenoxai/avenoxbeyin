@@ -28,8 +28,14 @@ Yalnız bazı istemciler için: `--istemci claude --istemci codex`. Başka bir v
 olan istemciye dokunulmaz. Kurulumdan sonra istemciyi yeniden başlat. Codex'te kanca özelliği açık
 olmalı ve yeni kancaları `/hooks` ile onaylaman gerekir.
 
-Daha önce `bridge --install` ile kendi proje köklerini kurduysan o kancalar olduğu gibi kalır ve
-artık Kapı kaydındaki klasörlere de hizmet eder.
+Daha önce bu vault'tan `bridge --install` ile kendi proje köklerini kurduysan o kancalar olduğu
+gibi kalır ve artık Kapı kaydındaki klasörlere de hizmet eder. Köprü başka bir betiği çalıştırıyorsa
+(kaynak klasöründen ya da eski bir düzenle kurulmuş) `kur` onu bildirir ve o istemciye skill yazmaz;
+önce `beyin.py bridge --harness ... --project-root ... --install` ile bu vault'tan yeniden kur.
+
+**Bu sürümde Kapı yalnız şunlarda çalışır:** her istemci için tek ayar klasörü (ikinci bir
+`CLAUDE_CONFIG_DIR` profili reddedilir), Claude Code, Codex, Antigravity ve OpenCode'un genel
+köprüsü. Pi ve Hermes Kapı bağlarına hizmet etmez; `durum` bunu söyler.
 
 ## Bağlama
 
@@ -39,13 +45,15 @@ bilgisayarında bir onay penceresi açılır:
 - bağlanacak klasör (içinde olduğun git deposunun kökü, yoksa bulunduğun klasör),
 - Beyin'deki proje adı (klasör adı; aynı adlı ikinci klasör `ad 2` olur, `--ad` ile seçilebilir),
 - bu klasördeki oturumların Beyin'den ne alacağı ve Beyin'e ne yazılacağı,
-- proje özeti açıksa (`preferences --project-context on`) ilk oturuma en çok gidecek metnin kendisi.
+- proje özeti açıksa (`preferences --project-context on`) bağın neyi içerdiği: yalnız bu bağ altında
+  bırakılan son oturum özeti. Görev ya da başka bir projenin özeti gitmez.
 
 **Bağla** dersen bağ kaydedilir; **Vazgeç** ya da pencereyi kapatmak hiçbir şey değiştirmez.
 Bağ, pencerede gördüğün paylaşımla sınırlıdır: proje özeti o an kapalıysa sonradan açmak bu
-klasöre özet göndermez; özet için klasörü ayırıp yeniden bağla, pencere yeni metni gösterir. Her
-bağ yeni bir proje kimliğidir: aynı yola sonradan konan başka bir proje eskisinin geçmişini almaz.
-Bağ yeni oturumlarda etkin olur. Kendin de çalıştırabilirsin: proje klasöründe
+klasöre özet göndermez; özet için klasörü ayırıp yeniden bağla. Her bağ yeni bir proje kimliğidir:
+gönderilen her şey o kimlikle eşleşir, bu yüzden ayırıp yeniden bağlanan klasör (aynı istemci
+oturumu sürse bile) eski bağın özetini almaz. Bu klasörde zaten açık olan konuşmalar da bağdan
+sonra Beyin'e kayıt bırakabilir; açılış notunu yeni oturum alır. Kendin de çalıştırabilirsin: proje klasöründe
 `python3 /tam/yol/Beynim/beyin.py bagla`.
 
 Pencere açılamazsa (Codex sandbox'ı, uzak bağlantı, tkinter yok) komut bağlamaz ve kendi
@@ -55,7 +63,7 @@ terminalinde çalıştıracağın komutu yazar. Terminalden "evet" yazarak bağl
 
 | Yön | Ne |
 |---|---|
-| Beyin'den oturuma | Beyin komutu (vault'un bu bilgisayardaki yeriyle), kısa kayıt bırakma talimatı, tarihi gelmiş gözden geçirmelerin sayısı. Proje özeti açıksa bu projenin son oturum özeti ve tarihi gelen görevleri; başka projelerin görev sayısı gelmez |
+| Beyin'den oturuma | Beyin komutu (vault'un bu bilgisayardaki yeriyle), kısa kayıt bırakma talimatı, tarihi gelmiş gözden geçirmelerin sayısı. Bağ proje özetini içeriyorsa yalnız bu bağ altında bırakılan son oturum özeti, tek parça; sığmazsa hiç |
 | Ajanın isteğiyle | Beyin komutunun kendisi: arama bütün Beyin'i kapsar, yalnız bu projeyi değil (`visibility: private` notlar aramada çıkmaz); yolunu bildiği notu `note-read` ile okuyabilir |
 | Oturumdan Beyin'e | Oturum özetleri (receipt) ve ajanın kaydettiği notlar |
 | Proje klasörüne | Hiçbir şey. Git deposu temiz kalır |
@@ -66,11 +74,16 @@ klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağ
 
 ## Görmek ve geri almak
 
-- `beyin.py durum`: bağlı klasörler, bulunduğun klasörün durumu, köprü kurulu istemciler.
-- `beyin.py ayir`: bulunduğun klasörün bağını kaldırır. Beyin'e yazılmış kayıtlar yerinde kalır.
-  Silinmiş bir klasörün bağı için yolunu ver: `beyin.py ayir "/eski/yol"`. Klasör ayrıca
-  `bridge --install` ile verilmiş bir proje kökünün altındaysa Beyin orada çalışmaya devam eder;
-  `ayir` ve `durum` bunu söyler, o kök `bridge --uninstall` ile kalkar.
+- `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler.
+  Bütün bağlı klasörlerin yollarıyla listesi yalnız `beyin.py durum --hepsi` ile (sana göre;
+  skill bunu ajana önermez).
+- `beyin.py ayir`: bulunduğun klasörün Kapı bağını kaldırır: Beyin'in kendiliğinden gönderdiği
+  durur. Ajanın daha önce öğrendiği Beyin komutu elle kullanılabilir kalır. Beyin'e yazılmış
+  kayıtlar yerinde kalır. Silinmiş bir klasörün bağı için kaydedilen yolu aynen ver:
+  `beyin.py ayir "/eski/yol"`. Klasör ayrıca `bridge --install` ile verilmiş bir proje kökünün
+  altındaysa `ayir` ve `durum` istemciyi ve kaldırma komutunu (`bridge --harness <istemci>
+  --uninstall`) söyler; yalnız bu ortamın genel ayarlarına bakılır, Pi'nin kendi kökleri ve başka bir
+  ayar klasörü denetlenmez.
 - `beyin.py kapi kaldir`: `kapi kur`un yazdığı kancaları ve skill dosyalarını ve bütün bağları
   kaldırır; istemci seçeneği yoktur. Elle değiştirdiğin skill dosyası ve kendi proje kökleriyle
   kurulmuş köprü kalır. `kur` özel bir `CLAUDE_CONFIG_DIR`, `CODEX_HOME` ya da `XDG_CONFIG_HOME`
@@ -80,13 +93,15 @@ klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağ
 
 - Ev klasörün, onun üst klasörleri, disk ya da bağlı birim kökü, vault'u içeren klasör ve vault'un
   içi bağlanamaz. Vault'u ya da durum klasörünü içeren bir git deposunun hiçbir alt klasörü de
-  bağlanamaz. Ev klasörünü kapsayan bir git deposu (dotfiles) bağı genişletmez; o durumda
-  bulunduğun klasör bağlanır.
+  bağlanamaz; ev klasörünü kapsayan bir git deposu (dotfiles) vault'u içeriyorsa ev altındaki
+  hiçbir klasör bağlanamaz. Vault'u içermeyen böyle bir depo bağı genişletmez; bulunduğun klasör
+  bağlanır.
 - Ağ sürücüsü ya da exFAT gibi klasöre kalıcı kimlik vermeyen bir diskteki klasör bağlanamaz.
 - Bağ klasörün kendisine aittir: klasör taşınırsa ya da aynı yola başka bir klasör konursa (geri
   yükleme, yeniden klonlama) bağ çalışmaz ve üst klasörün bağı da oraya geçmez. Yeniden bağla.
 - Vault'u taşıdıysan `kapi kur`u yeni yerden yeniden çalıştır; kancalar ve skill yenilenir. Eski
-  vault hala kuruluysa (kopyalanmış vault) `kur` reddeder: kopya kendi durum klasörüyle kurulmalı.
+  vault hala kuruluysa (kopyalanmış vault) kopyadan `kur`, `kaldir`, `bagla` ve `ayir` reddedilir:
+  kopya kendi durum klasörüyle kurulmalı.
 
 ## Dürüst sınırlar
 
@@ -96,17 +111,17 @@ klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağ
 - **Onay penceresi yerel bir açık onaydır**, tıklayanın insan olduğunun kanıtı değildir: masaüstünü
   kontrol etme izni verilmiş yazılım o pencereyi de kullanabilir. Linux'ta yalnız `/usr/bin`
   altındaki zenity ya da kdialog kullanılır.
-- Pencere yalnız `bagla` içindir. Sahibin eski komutları (`bridge --install --project-root`) ve
-  istemci ayarlarını doğrudan düzenlemek pencere sormaz; kabuğu olan bir ajan bunları da
-  çalıştırabilir.
+- Pencere yalnız `bagla` içindir. Sahibin eski komutu `bridge --install --project-root` ve istemci
+  ayarlarını doğrudan düzenlemek pencere sormaz; kabuğu olan bir ajan bunlarla bir klasörü
+  penceresiz paylaşıma açabilir. Bu sürümde açık bir karar olarak duruyor.
 - Açık bir konuşma, `ayir`dan önce aldığı açılış notunu tutar (OpenCode onu her turda yeniden
   ekler); `ayir` yeni oturumlarda ve sonraki olaylarda geçerlidir.
 - Aynı klasör boşaltılıp başka bir iş için kullanılırsa Kapı bunu fark edemez. Oturum notunun ilk
   satırı her zaman proje adını söyler; yanlışsa `ayir`.
 - Kapı istemcinin metni modele ulaştırdığını göremez. Yeni oturumda ajan "Beyin bridge active"
   notunu görüyorsa çalışıyor demektir.
-- Pi yalnız kendi `--beyin-project-root` kökleri içindeki bağlı klasörleri tanır ([PI.md](PI.md));
-  Hermes Kapı kaydını okumaz ([HERMES.md](HERMES.md)).
+- Pi ([PI.md](PI.md)) ve Hermes ([HERMES.md](HERMES.md)) Kapı bağlarına hizmet etmez; Pi'nin kendi
+  `--beyin-project-root` kökleri ayrı bir paylaşımdır.
 - Windows ve Linux'ta canlı istemci oturumunda denenmedi.
 
 ## Eski sürüme dönmek

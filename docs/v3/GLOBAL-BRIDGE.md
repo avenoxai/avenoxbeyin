@@ -34,7 +34,7 @@ Daha önce böyle bir kökle kurulmuş köprü çalışmaya devam eder; yeniden 
 aynı kök reddedilir.
 
 Köprü, komut satırındaki köklere ek olarak bu vault'un Kapı kaydındaki klasörlere de hizmet
-eder (`beyin.py bagla` ile tek tek bağlanan proje klasörleri; [KAPI.md](KAPI.md)). Kök vermeden
+eder (`beyin.py bagla` ile tek tek bağlanan proje klasörleri; [KAPI.md](KAPI.md); Pi hariç). Kök vermeden
 kurulum `beyin.py kapi kur` ile yapılır: o komut satırında `--project-root` yoktur ve köprü yalnız
 bağlı klasörlerde çalışır.
 Bir olayda artık var olmayan kök hiçbir şeyi kapsamaz, diğer kökleri ve bağları susturmaz.
