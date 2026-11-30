@@ -191,6 +191,15 @@ BUILTIN_PATTERNS = (
                + "(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span() + "|"
                + _unquoted_value(start=r"(?=[^\s,;]*\d)", head_runs=True, suffix=False)
                + "|" + _SETX_FALLBACK + ")"),
+    # A long command-line flag also separates the value with a space: mysql
+    # --password X, gh auth login --with-token X, cli --client-secret X. The
+    # flag name must end there, so --password-file, --password-stdin and
+    # --max-tokens stay text, as do --no-password and a next flag in place of
+    # a value. An unquoted value needs a digit, as after setx, so prose such as
+    # "the --password flag" stays text.
+    re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
+               + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
+               + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
     re.compile(r"(?<=://)[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+)"),
     re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),

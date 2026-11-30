@@ -425,6 +425,26 @@ class SecretFilterTest(unittest.TestCase):
         self.assertEqual(result['facts'], {'Şifre': '[REDACTED]'})
         self.assertEqual(result['secrets_redacted'], 1)
 
+    def test_long_cli_flags_with_a_space_are_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        for text in ('mysql --password %s -u root', 'docker login --password "%s"',
+                     'cli --token %s', 'cli --api-key %s', 'cli --client-secret %s',
+                     'cli --db-password %s', 'gh auth login --with-token %s',
+                     'cli --secret-key `%s`', 'cli --TOKEN %s'):
+            with self.subTest(text=text):
+                filtered, count = redact(text % value, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(value, filtered)
+        for text in ('cli --password-file /run/Synth3ticValue99xyz',
+                     'cli --token-file Synth3ticValue99xyz', 'cli --no-password Synth3ticValue99xyz',
+                     'docker login --password-stdin Synth3ticValue99xyz',
+                     'cli --password --user Synth3ticValue99xyz', 'cli --token $GITHUB_TOKEN',
+                     'the --password flag is deprecated', 'cli --max-tokens 4096',
+                     'cli --tokenizer Synth3ticValue99xyz', 'cli --passwords Synth3ticValue99xyz',
+                     'a--token Synth3ticValue99xyz'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"
