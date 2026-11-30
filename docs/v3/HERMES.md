@@ -251,6 +251,17 @@ bağlam kapalıdır.
 [mesaj kabul alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_controls.py#L680-L699),
 [oturum dizininin tura bağlanması](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_policy.py#L888-L912).
 
+#### Deneysel Hermes arayüzü
+
+Bu deney dalındaki eklenti iki isteğe bağlı Hermes çağrısını kullanır. `ctx.is_viewer_submission()`
+açık olan turun bir istemci mesajından geldiğini belirler. Bu durumda yalnızca
+`ctx.submission_cwd()` ile o mesaja bağlanan yerel CLI/TUI dizini değerlendirilir. Çözülen
+dizin mevcut olmalı ve kasa köküne ya da altına düşmelidir. Yeni oturumun ilk mesajı
+`SessionStart`, devam mesajları `UserPromptSubmit` kancasını çalıştırır. Dizini eksik bir
+istemci mesajı, oturumun eski kanal etiketi olsa bile ek bağlam almaz. Yerel dizin
+`SessionEnd` için saklanmaz. Mesajlaşma kanalından gelen gerçek turların mevcut makbuz ve
+kapanış takibi sürer. Bu iki çağrıyı sunmayan standart Hermes ile aşağıdaki deneme sonuçları geçerlidir.
+
 #### Yerel oturum denemesi
 
 Linux'ta Hermes `0.22.2+1692.g22063fc` ile deneme kasasına kurulu eklenti gerçek CLI, TUI ve yerel webhook üzerinden çalıştırıldı. Yerel model uç noktası modele gönderilecek rol ve mesajları kaydetti.
