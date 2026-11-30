@@ -1186,7 +1186,14 @@ Use Markdown source files as truth; run `python3 beyin.py sync` in the vault roo
             if not semantic and not legacy:
                 conflicts.append("Unmanaged file conflict " + name)
     if conflicts:
-        raise ValueError("; ".join(conflicts))
+        message = "; ".join(conflicts)
+        if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):
+            # The first update to this release renders through the older CLI, so the next step
+            # has to travel inside the error itself (#995).
+            message += (". Nothing was changed: move text you added to a managed skill into "
+                        ".agents/skills-local/<skill>.md so each listed file is back to its installed "
+                        "content, then run the update again")
+        raise ValueError(message)
     # A file an excluded component installed earlier is planned as None (delete) when untouched,
     # or back to the user's original when it replaced one: the existing encode(None) path,
     # which installed 3.3/3.4 updaters already apply. An edited file stays and is the user's.

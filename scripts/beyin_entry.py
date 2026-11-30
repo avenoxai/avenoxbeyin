@@ -801,6 +801,29 @@ def missing_companion_lines(report):
             '. Oturum başlangıcı bu dosyaları yükleyemez; yedekten geri yükleyin ya da yeniden oluşturun.']
 
 
+def update_conflict_text(message):
+    """Turkish view of the installer's refusal: every blocked file and the next step (#995)."""
+    if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
+        return None
+    rows, unmanaged = [], False
+    for part in message.split('. Nothing was changed', 1)[0].split('; '):
+        if part.startswith('Reinstall conflict: managed file changed ') and part.endswith(')'):
+            path, _, case = part[len('Reinstall conflict: managed file changed '):-1].rpartition(' (')
+            rows.append('  - ' + plain_text(path) + (' (silinmiş)' if case == 'deleted' else ' (değişmiş)'))
+        elif part.startswith('Unmanaged file conflict '):
+            unmanaged = True
+            rows.append('  - ' + plain_text(part[len('Unmanaged file conflict '):]) + ' (kurulum kaydında yok)')
+        else:
+            return None
+    lines = ['Güncelleme durdu, kasada hiçbir dosya değişmedi. Kurulu sürümden farklı dosyalar:', *rows,
+             'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
+             'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
+             'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
+    if unmanaged:
+        lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
+    return '\n'.join(lines)
+
+
 def human_result(result, command, installed_version=None):
     status = result.get('status', '')
     if command == 'scheduled-check' and 'status' in result:
@@ -819,6 +842,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Sonraki ajan oturumunun acilisinda da tek satir olarak soylenecek.')
         return '\n'.join(lines)
     if result.get('error'):
+        if command == 'update' and update_conflict_text(result.get('message')):
+            return update_conflict_text(result['message'])
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
                 ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
     if command == 'devices':

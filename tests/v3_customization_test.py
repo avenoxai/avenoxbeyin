@@ -111,3 +111,30 @@ class CustomizationTest(unittest.TestCase):
                 self.assertIn(f'.agents/skills-local/{name}.md', paragraph)
                 self.assertIn('güvenlik ve onay', paragraph)
         self.assertIn('.agents/skills-local/', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
+
+    def test_refused_update_names_every_file_and_the_next_step(self):
+        names = ['.agents/skills/beyin-doktor/SKILL.md', '.kiro/skills/beyin-guncelle/SKILL.md']
+        for name in names:
+            path = self.vault / name
+            path.write_bytes(path.read_bytes() + b'\nlocal paragraph\n')
+        deleted = '.claude/skills/beyin/SKILL.md'
+        (self.vault / deleted).unlink()
+        package = build_package(self.vault.parent / 'candidate.zip', '3.0.1', self.env)
+        before = snapshot(self.vault), snapshot(self.state)
+        refused = run_python(self.vault / 'beyin.py', ['--json', 'update', '--package', package], self.vault, self.env)
+        self.assertNotEqual(refused.returncode, 0)
+        message = json.loads(refused.stderr)['message']
+        # Older CLIs print this message as is, so the next step travels inside it.
+        self.assertTrue(message.startswith('Reinstall conflict: managed file changed '), message)
+        self.assertTrue(message.endswith('.agents/skills-local/<skill>.md so each listed file is back to its '
+                                         'installed content, then run the update again'), message)
+        human = run_python(self.vault / 'beyin.py', ['update', '--package', package, '--human'], self.vault, self.env)
+        self.assertNotEqual(human.returncode, 0)
+        text = human.stderr.decode('utf-8')
+        self.assertTrue(text.startswith('Güncelleme durdu, kasada hiçbir dosya değişmedi.'), text)
+        for name in names:
+            self.assertIn('  - ' + name + ' (değişmiş)', text)
+        self.assertIn('  - ' + deleted + ' (silinmiş)', text)
+        self.assertIn('.agents/skills-local/<beceri-adı>.md', text)
+        self.assertNotIn('Reinstall conflict', text)
+        self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
