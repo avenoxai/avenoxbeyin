@@ -1,0 +1,172 @@
+"""Issue #973 through the installed, local beyin.py entry point."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3 as runtime
+
+
+class AlternateContextTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='v3-also-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.vault, self.state = root / 'vault', root / 'state'
+        (self.vault / 'notes').mkdir(parents=True)
+        self.env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1')
+        result = install(self.vault, self.state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def note(self, rid, text, **metadata):
+        meta = dict(id=rid, kind='fact', project='household', visibility='public')
+        meta.update(metadata)
+        path = self.vault / 'notes' / (rid + '.md')
+        path.write_text('---\n' + json.dumps(meta) + '\n---\n' + text + '\n', encoding='utf-8')
+        return path
+
+    def cli(self, *args):
+        return run_python(self.vault / 'beyin.py', ['context', *args], self.vault, self.env)
+
+    def search(self, *args):
+        result = self.cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_reported_boiler_search_and_single_query_contract(self):
+        self.note('schedule', 'The boiler is serviced in October.')
+        primary, alternate = 'Kombi bakımı ne zaman', 'boiler service'
+        flags = ('--project', 'household')
+        plain = self.search(primary, *flags)
+        self.assertTrue(plain['abstained'])
+        self.assertNotIn('also_unmatched_terms', plain)
+        found = self.search(alternate, *flags)
+        both = self.search(primary, '--also', alternate, *flags)
+        self.assertEqual([r['id'] for r in both['records']], ['schedule'])
+        self.assertEqual(both['records'], found['records'])
+        self.assertEqual(both['citations'], found['citations'])
+        self.assertFalse(both['abstained'])
+        self.assertEqual(both['unmatched_terms'], plain['unmatched_terms'])
+        self.assertEqual(both['also_unmatched_terms'], found['unmatched_terms'])
+        filtered = self.search(primary + ' hakkında', '--also', alternate + ' hakkında',
+                               '--strip-fillers', *flags)
+        self.assertEqual(filtered, both)
+        unscoped = self.search(primary, '--also', alternate)
+        self.assertIn('schedule', [r['id'] for r in unscoped['records']])
+        repeated = self.search(alternate, '--also', alternate, *flags)
+        self.assertEqual(repeated.pop('also_unmatched_terms'), found['unmatched_terms'])
+        self.assertEqual(repeated, found)
+        human = self.cli(primary, '--also', alternate, *flags, '--human')
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn(b'The boiler is serviced in October.', human.stdout)
+
+    def test_alternate_correction_names_only_its_delivered_evidence(self):
+        self.note('pump', 'Zorblat is the irrigation pump in the east field.')
+        self.note('heating', 'Boiler service takes place in October.')
+        output = self.search('boiler', '--also', 'zorbat')
+        self.assertEqual(output['also_corrected_terms'], {'zorbat': 'zorblat'})
+        self.assertNotIn('corrected_terms', output)
+        limited = self.search('boiler', '--also', 'zorbat', '--limit', '1')
+        self.assertNotIn('also_corrected_terms', limited)
+
+    def test_interleaves_by_rank_and_deduplicates_before_one_budget_and_limit(self):
+        for rid, body in [('common', 'soba boiler'), ('s1', 'soba'), ('s2', 'soba'),
+                          ('b1', 'boiler'), ('b2', 'boiler')]:
+            self.note(rid, body, aliases=['soba', 'boiler'] if rid == 'common' else [])
+        flags = ('soba', '--also', 'boiler', '--project', 'household')
+        for mode in [(), ('--share', 'balanced'), ('--list',)]:
+            result = self.search(*flags, *mode, '--limit', '4')
+            self.assertEqual([r['id'] for r in result['records']], ['common', 's2', 'b2', 's1'])
+            self.assertEqual(result['omitted_count'], 1)
+            self.env['PYTHONHASHSEED'] = '44'
+            self.assertEqual(self.search(*flags, *mode, '--limit', '4'), result)
+        for budget in [0, 400, 850, 1800]:
+            result = self.search(*flags, '--budget-chars', str(budget))
+            size = sum(len(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
+                       for item in result['records'] + result['citations'])
+            self.assertEqual(result['used_chars'], size)
+            self.assertLessEqual(size, budget)
+            self.assertEqual(result['abstained'], not result['records'])
+            self.assertEqual(result['omitted_count'], 5 - len(result['records']))
+            self.assertEqual([r['id'] for r in result['records']], [c['id'] for c in result['citations']])
+
+    def test_hidden_matches_equal_absence_and_scope_is_shared(self):
+        first = self.note('allowed', 'copper tubing.', status='active')
+        stale = self.note('stale', 'pilotlight.', status='active')
+        scopes = {'folders': {'notes': 'household', 'other': 'workshop'}}
+        (self.vault / 'other').mkdir()
+        (self.vault / '.beyin-projects.json').write_text(json.dumps(scopes), encoding='utf-8')
+        flags = ('household copper', '--also', 'pilotlight', '--audience', 'public', '--status', 'active')
+        absent = self.search(*flags)
+        stale.unlink()
+        baseline = self.search(*flags)
+        self.assertEqual([r['id'] for r in baseline['records']], ['allowed'])
+        self.assertNotEqual(absent['records'], baseline['records'])
+        for rid, meta in [('secret', {'visibility': 'private'}), ('local', {'visibility': 'internal'}),
+                          ('outside', {'project': 'workshop'}), ('old', {'status': 'archived'}),
+                          ('import', {'trust': 'untrusted'}), ('obsolete', {}),
+                          ('guess', {'kind': 'inference', 'validity': 'rejected',
+                                     'rejected_reason': 'Corrected.', 'rejected_at': '2026-09-24'})]:
+            self.note(rid, 'pilotlight other material.', **meta)
+        self.note('replacement', 'replacement material.', supersedes=['obsolete'])
+        self.assertEqual(self.search(*flags), baseline)
+        self.assertEqual(baseline['also_unmatched_terms'], ['pilotlight'])
+        self.assertEqual(self.search('copper', '--also', 'household pilotlight', '--audience', 'public',
+                                     '--status', 'active')['project'], 'household')
+        conflict = self.cli('household copper', '--also', 'workshop pilotlight')
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn(b'--project', conflict.stderr)
+        self.assertEqual(self.search('workshop copper', '--also', 'pilotlight', '--project', 'household',
+                                     '--audience', 'public', '--status', 'active')['records'], baseline['records'])
+        first.write_text('changed after sync', encoding='utf-8')
+        before = snapshot(self.state), snapshot(self.vault)
+        stale_result = self.search(*flags, '--no-sync')
+        self.assertTrue(stale_result['abstained'])
+        self.assertEqual(stale_result['stale_count'], 1)
+        self.assertEqual((snapshot(self.state), snapshot(self.vault)), before)
+
+    def test_explicit_admission_runs_separately_on_one_eligible_set(self):
+        self.note('r1', 'zircon pilotlight.')
+        self.search('zircon')
+        (self.state / 'retrieval.json').write_text('{"unscoped_min_shared":2}', encoding='utf-8')
+        self.assertTrue(self.search('zircon plutonium', '--also', 'pilotlight carbide')['abstained'])
+        store = runtime.MemoryStore(self.state, self.vault, read_only=True)
+        with patch.object(store, '_eligible', wraps=store._eligible) as eligible:
+            result = store.context_for('codex', 'zircon plutonium', also='pilotlight zircon', explicit=True)
+        eligible.assert_called_once()
+        self.assertEqual([r['id'] for r in result['records']], ['r1'])
+        for args in [('--also', ' '), ('--also', 'a', '--also', 'b'),
+                     ('--also', 'a', '--jev'), ('--also', 'a', '--file', '-')]:
+            result = self.cli('zircon', *args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b'')
+
+    def test_secondary_wording_selects_its_own_excerpt_and_list_snippet(self):
+        self.note('english', '# Ledger\n\n' + ('ordinary entry ' * 220) +
+                  '\n\n## Maintenance\n\nboiler service happens in October.\n' +
+                  '\n## Inventory\n\n' + ('shelf count ' * 160))
+        flags = ('--project', 'household')
+        for mode in [('--budget-chars', '900'), ('--list',)]:
+            plain = self.search('boiler service', *flags, *mode)
+            both = self.search('kombi', '--also', 'boiler service', *flags, *mode)
+            self.assertEqual(both['records'], plain['records'])
+            self.assertIn('boiler service', both['records'][0]['text'])
+
+    def test_oversized_first_record_yields_slot_and_time_ranking_survives(self):
+        self.note('large', 'kombi', facts={'spec': 'x' * 4000})
+        for rid, due in [('a', '2000-01-01'), ('z', '2099-01-01')]:
+            self.note(rid, 'boiler service', kind='task', status='active', due_at=due)
+        flags = ('--project', 'household', '--limit', '1', '--budget-chars', '1000')
+        result = self.search('kombi', '--also', 'boiler service', *flags)
+        self.assertEqual([r['id'] for r in result['records']], ['a'])
+        self.assertEqual(result['omitted_count'], 2)
+        self.assertEqual(result['unmatched_terms'], ['kombi'])
+
+
+if __name__ == '__main__':
+    unittest.main()
