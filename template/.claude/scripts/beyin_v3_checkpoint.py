@@ -12,7 +12,7 @@ import stat
 from pathlib import Path
 
 from beyin_v3 import _trusted_record
-from beyin_v3_companion import directory as locate_companion, headings
+from beyin_v3_companion import directory as locate_companion, headings, thread_section
 from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
@@ -21,6 +21,7 @@ from beyin_v3_sync import parse
 import beyin_v3_chat_trace
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+_EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
 
 def _step_key(session, step, *content):
     data = json.dumps([session, step, *content], ensure_ascii=False, separators=(",", ":"))
@@ -213,9 +214,32 @@ def _prepare_threads(content, threads, session):
                 separator = "" if prefix.endswith(newline) else newline
                 content = prefix + separator + line + (body[len(trimmed):] or newline) + content[end:]
             else:
-                separator = "" if not content or content.endswith(newline * 2) else (
-                    newline if content.endswith(newline) else newline * 2)
-                content += separator + f"### {heading}" + newline + line + newline
+                block = f"### {heading}" + newline + line + newline
+                try:
+                    _, body = parse(content)
+                except ValueError:
+                    # A later batch edit can repair intermediate frontmatter.
+                    body = content
+                body_start = len(content) - len(body)
+                # The section the opening shows (thread_section), so the new thread is seen.
+                opening, closed = thread_section(body)
+                active, rest = (body, "") if closed is None else (body[:closed], body[closed:])
+                if opening is not None:
+                    # The starter sentence goes only as the section's whole body, never
+                    # as a line of the user's own text or of a fenced example.
+                    title, lf, section = active[opening:].partition("\n")
+                    if section.strip() == _EMPTY_THREADS_PLACEHOLDER:
+                        active = active[:opening] + title + lf
+                if closed is not None:
+                    active_lines = active.splitlines(keepends=True)
+                    while active_lines and not active_lines[-1].strip():
+                        active_lines.pop()
+                    content = content[:body_start] + "".join(active_lines) + newline + block + newline + rest
+                else:
+                    content = content[:body_start] + active
+                    separator = "" if not content or content.endswith(newline * 2) else (
+                        newline if content.endswith(newline) else newline * 2)
+                    content += separator + block
         applied.add(key)
         markers.append(f"<!-- beyin-checkpoint-thread:{key} -->")
 
