@@ -249,6 +249,12 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(f'{name}: Synth3ticValue99', self.state),
                                  ('[REDACTED]', 1))
 
+    def test_api_key_authorization_preserves_prose(self):
+        prose = 'Authorization: API-Key credentials are required.'
+        self.assertEqual(redact(prose, self.state), (prose, 0))
+        quoted_header = 'curl -H "Authorization: Api-Key Synth3ticValue99"'
+        self.assertEqual(redact(quoted_header, self.state), ('curl -H "[REDACTED]"', 1))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"

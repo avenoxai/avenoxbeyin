@@ -117,7 +117,10 @@ BUILTIN_PATTERNS = (
                r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
                r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
                r"(?:[ \t]*\r?\n[ \t]*-----END [A-Z0-9 ]*PRIVATE KEY-----)?"),
-    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token|api-?key)[ \t]+[A-Za-z0-9._~+/=-]{8,}"),
+    # A copied API-key header ends at the line or its shell/Markdown quote.
+    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}"
+               r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}"
+               r"""(?=[ \t]*(?:\r?\n|\Z|["'\x60])))"""),
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # Provider formats with a fixed, distinctive prefix. Stripe keys use underscores,
