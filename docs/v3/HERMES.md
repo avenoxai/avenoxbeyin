@@ -1,8 +1,8 @@
 # Hermes Agent harness
 
 [Hermes Agent](https://github.com/NousResearch/hermes-agent) is the fourth supported client
-after Codex, Claude Code and Antigravity. It has no project-local hook file; it loads plugins from
-`~/.hermes/plugins/<name>/` and calls `register(ctx)` once at startup. V3 therefore ships the
+after Codex, Claude Code and Antigravity. Its gateway loads enabled profile plugins from
+`$HERMES_HOME/plugins/<name>/` and calls `register(ctx)` when loading a plugin. V3 ships the
 implementation inside the vault and lets the installer plan a two-file shim that the user links
 into that directory once.
 
@@ -52,12 +52,10 @@ shared plugin directory on a multi-vault machine would use. The installer never 
 | --- | --- | --- |
 | `pre_llm_call` with `is_first_turn=True` | `SessionStart` | companion continuity + ranked context |
 | `pre_llm_call` afterwards | `UserPromptSubmit` (`prompt` = user message) | ranked context for that turn, companion when the query asks for it |
-| `on_session_finalize` | `SessionEnd` | none; queues the checkpoint for receipt-gap tracking |
+| `on_session_finalize` for a counted, attended session | `SessionEnd` | queues the checkpoint for receipt-gap tracking |
 
-Bir tur bunları yalnız bir mesajlaşma kanalından geliyorsa alır: callback'in kendi `platform`
-değeri Telegram, Slack, Mattermost gibi bir kanaldır. CLI, TUI, Desktop, ACP ve platformu boş
-ya da tanınmayan her tur, vault içinde başlatılmış olsa bile hiçbir şey almaz ve kuyruğa olay
-yazmaz; kural, nedeni ve bilinen sınırı aşağıda *Hook çalışma dizini* bölümünde.
+Beyin yeni turu callback'in `platform` etiketine göre kabul eder. Kabul edilen etiketler ve
+konuşma geçmişinin etkisi aşağıda *Hook çalışma dizini* bölümünde açıklanmıştır.
 
 `pre_llm_call` returning `{"context": text}` is the only Hermes channel that injects text into a
 turn; the plugin uses nothing else. `on_session_end` is a *turn* outcome in Hermes, not a chat
@@ -133,9 +131,8 @@ and last-turn timestamp. It stores neither the raw session ID nor prompt. Hashin
 pseudonymization, not encryption or protection against guessing a known ID. Both disk and
 process-local fallback retain at most 200 sessions, with a seven-day inactivity limit;
 expired, future-dated and invalid timestamps are not resumed. Finalize removes the disk
-record while persistence is available. A missing platform on a later `is_first_turn`
-callback does not erase a known platform; an explicitly supplied first-turn platform still
-updates it. Attended/unattended overrides and the 15-turn reminder remain unchanged.
+record while persistence is available. A callback with a missing platform skips the turn counter.
+An admitted callback marked `is_first_turn` updates the remembered platform.
 
 A stable `hermes-turns.lock` serializes the entire read/modify/write across processes, using
 the same OS-lock pattern as the learning ledger. The JSON is fsynced and atomically replaced;
@@ -214,10 +211,8 @@ but selective write-tool mapping is outside this change's scope. Prompts longer 
 adapter's 1 000 000-character stdin limit are rejected by the adapter itself (logged in
 `hook-error.json`) and produce no queue event; Hermes turns are far below that.
 
-The unittest suite drives the installed shim and the hook mapping with a fake plugin context;
-it does not establish live model or remote Desktop delivery. Sanitized operator `doctor`
-output for a real Hermes profile is attached to the pull request separately and is not part
-of the synthetic CI canaries.
+The unittest suite drives the installed shim and the hook mapping with a fake plugin context.
+Live model delivery and remote Desktop routing require separate verification.
 
 ### Hook çalışma dizini
 
@@ -229,38 +224,38 @@ kanalları (`telegram`, `discord`, `slack`, `mattermost`, `matrix`, `signal`, `w
 kanallar. Yerel bir etiket (`cli/tui/gui/desktop/acp/tool/oneshot/local`) ayarla da kanal
 yapılamaz.
 
-Başka her tur hiçbir şey almaz ve iz bırakmaz: bağlam, makbuz hatırlatması, tur sayımı ve kuyruk
-olayı yok. Bu bütün yerel yüzeyleri kapsar (`hermes` CLI, TUI, Desktop, ACP ile bağlanan
-editörler, `hermes chat -q`, tek sorguluk `hermes-agent`), platformu boş ya da tanınmayan
-callback'leri ve Hermes'in kendisinin mesajlaşma saymadığı `api_server` ile `msgraph_webhook`'u da.
-Oturum vault klasöründe başlatılmış ya da Desktop'ta çalışma alanı olarak vault seçilmiş olsa
-bile sonuç aynıdır.
+Yerel, boş veya tanınmayan bir etiket geldiğinde eklenti yeni bağlam veya makbuz hatırlatması
+eklemez, turu saymaz ve kuyruğa olay yazmaz. Vault klasöründe başlatılan CLI ve Desktop'ta
+çalışma alanı olarak vault'u seçen oturumlar da yerel etiketle aynı sonucu alır.
 
-Neden dizine bakılmıyor: eklentinin bir yerel oturumun nerede çalıştığını öğrenebildiği tek yer
-Hermes'in verdiği oturum bilgisidir (`PluginContext.session_cwd()`, `session_surface()`) ve bu
-bilgi kanıt sayılacak kadar güvenilir değil. İstemci çalışma alanı göndermezse Hermes oturuma
-gateway'in varsayılan dizinini yazar; SSH ile bağlanan bir Desktop oturumunun dizini uzak
-makinededir ama yazımı bu makinedeki vault ile aynı olabilir; bir Telegram turundan başlatılan
-`hermes-agent` süreci `telegram` yüzeyini ortam değişkeninden miras alır. Önceki denemeler bu
-durumları tek tek ayıklamaya çalıştı ve her incelemede yeni bir açık çıktı. Vault dışındaki diğer
-istemciler (Claude, Codex, Antigravity, OpenCode) global köprüden geçer; köprü yalnız kullanıcının
-açıkça verdiği proje köklerinde çalışır ve orada da Companion, özel notlar ve başka projelerin
-kayıtlarını vermez. Hermes için böyle bir kök listesi yok. Vault'ta ya da bağlı bir projede
-olduğu kanıtlanamayan oturum, bağsız bir klasördeki oturumla aynı dar yanıtı alır: otomatik
-hiçbir şey.
+Hermes'in incelenen sürümünde klasik CLI ve `chat -q` turlarını da gateway yürütür.
+`PluginContext.session_cwd()` hem açıkça seçilen dizini hem varsayılan dizini aynı biçimde
+bildirebilir. SSH ve konteyner yolları başka bir dosya sistemine ait olabilir.
+Gateway özel yerel bağlantı üzerinden istemcinin aynı makinede olduğunu doğrulayabilir.
+`pre_llm_call` bu doğrulamayı, çalışma alanının nasıl seçildiğini veya terminalin hangi
+makinede çalıştığını eklentiye iletmez. Profil bazında eklenti seçimi de tek başına oturumun
+vault içinde açıldığını göstermez.
+[CLI yönlendirmesi](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/hermes_cli/main.py#L2895-L2900),
+[yerel bağlantı ve proje eklentileri](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_local.py#L182-L220),
+[callback alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/agent/turn_context.py#L809-L823).
 
-Mesajlaşma kanalı vault'un sohbetidir ve çalışma alanı yoktur. Hermes bir kanal turu için dizin
-bildirirse (profilin terminal dizini) bu yalnız proje etiketi olarak kullanılır; dizin bildirmeyen
-kanal vault'u etiket olarak kullanır. Hermes sürecinin kendi dizini hiçbir zaman etiket olmaz.
-Karar her turda o turun callback'ine göre verilir: önceki bir turdan hatırlanan platform
-(örneğin CLI'da devam ettirilen bir Telegram sohbeti) yeni bir tura yetki vermez.
+Callback'teki `platform`, turu yürüten ajanın etiketidir. Bazı Hermes yolları açıkça verilen
+kaynak etiketini korur. Beyin bu etiket üzerinden kanalın sahibini, sohbeti, göndereni veya
+çalışma alanını doğrulamaz. Örneğin `telegram` kabul edildiğinde bu kuralın kendisi özel sohbet
+ile grup arasında ayrım yapmaz. `a2a`, `cron` ve `webhook` da varsayılan olarak bağlam alır.
+[Hermes kaynak etiketi çözümlemesi](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/tui_gateway/agent_factory.py#L27-L41).
 
-Katılım (makbuz hatırlatması ve `SessionEnd` takibi) oturumun ilk kabul edilen turunun
-platformuyla belirlenir. Finalize yalnız `hermes-turns.json` içinde sayılmış turu olan ve
-katılımlı bir kanalda geçen oturum için `SessionEnd` yazar. Yerel bir platformla kaydedilmiş satır
+Eklenti, kabul edilen kanal turunda Hermes'in bildirdiği dizini proje etiketi olarak kullanır.
+Dizin bildirmeyen kanalda proje etiketi vault'tur. Her yeni tur kendi platform etiketiyle değerlendirilir.
+
+Makbuz hatırlatması ve `SessionEnd` takibi için eklenti saydığı turla birlikte platformu
+saklar. Finalize bu kayda ve güncel katılım ayarlarına bakar. Sayılmış turu olan, kayıtlı
+platformu hâlâ kabul edilen ve katılımlı sayılan oturum için `SessionEnd` yazar.
+Kayıt normalde disktedir, depolama hatasında süreç belleğinden de gelebilir. Yerel bir platformla kaydedilmiş satır
 (eski sürüm her turu sayıyordu), hiç yazılmamış, süresi dolmuş ya da başka bir süreçte zaten
 kapanmış kayıt sessizce biter. `SessionEnd` finalize'da gelen açık dizini, yoksa oturumun son
 turunun etiketini, o da yoksa vault'u taşır. Bu etiket yalnız eklenti sürecinin belleğindedir.
+Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilitleyip yeniden yazabilir.
 
 #### Güncellemeden sonra kim bağlam kaybeder
 
@@ -268,12 +263,11 @@ Güncellemeden önce her Hermes oturumu tam bağlam alıyordu. Değişiklik, Her
 yükleyince geçerli olur: güncellemeden sonra çalışan Desktop, gateway (`hermes serve`) ve CLI
 süreçlerini yeniden başlat, yoksa kayıtlı hook'lar eski kodla çalışmaya devam eder. Sonra:
 
-- **Bütün yerel Hermes oturumları** (`hermes` CLI, TUI, Desktop, ACP, `hermes chat -q`, tek
-  sorguluk `hermes-agent`, platformu boş gelen her tur) otomatik bağlam, `[Hafıza]` hatırlatması
-  ve oturum kaydı almaz. Vault klasöründe başlatılan ya da Desktop'ta vault'u çalışma alanı seçen
-  oturumlar da buna dahildir; bu bilinçli bir kayıp. Bağlam gerektiğinde ajandan açıkça istet:
-  vault klasöründe `python3 beyin.py context "konu" --harness hermes`. Makbuz yazmak eskisi gibi
-  çalışır (`beyin.py receipt --harness hermes`).
+- **Yerel veya boş platform etiketi taşıyan turlar** otomatik Beyin bağlamı, `[Hafıza]`
+  hatırlatması ve Beyin tur kaydı almaz. Bu, standart CLI, TUI, Desktop, ACP ve tek sorguluk
+  oturumlarda vault klasörü seçildiğinde de geçerlidir. Bağlam gerektiğinde vault klasöründe
+  `python3 beyin.py context "konu" --harness hermes` komutunu çalıştırabilirsin. Mevcut indeksten
+  salt okunur arama için `--no-sync` ekle. Makbuz için `beyin.py receipt --harness hermes` kullanılır.
 - **`api_server` ve `msgraph_webhook`** bağlam almaz. Hermes bunları mesajlaşma kanalı saymaz;
   `api_server`'ı herhangi bir klasördeki yerel bir araç çağırabilir. Kimin kullandığını biliyorsan
   tanıt: `python3 beyin.py preferences --hermes-unattended-platform api_server`.
@@ -291,19 +285,17 @@ sohbeti için Hermes vault dışında bir dizin bildirse bile bağlam alması da
 
 #### Bilinen sınır: geçmişten tekrar
 
-Hermes bir turda eklentinin eklediği bağlamı o mesajla birlikte saklar ve sonraki isteklerde
-konuşma geçmişinin parçası olarak modele aynen yeniden gönderir
+Hermes, kullandığı istek yoluna göre bir turda eklenen bağlamı o mesajla birlikte saklayabilir
+ve sonraki isteklerde konuşma geçmişinin parçası olarak modele yeniden gönderebilir
 ([saklama](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/agent/turn_context.py#L940-L956),
 [tekrar](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/agent/turn_context.py#L1305-L1312)).
 Eklenti yalnız yeni turun bağlamına karar verir; Hermes'in sakladığı geçmişi değiştirmez. Bu
 yüzden:
 
-- Bir mesajlaşma kanalında vault bağlamı almış bir sohbet sonra CLI veya Desktop'ta devam
-  ettirilirse yeni tur bağlam almaz, ama önceki turlardaki vault metni geçmişle birlikte yine
-  modele gider.
+- Bir mesajlaşma kanalında vault bağlamı almış bir sohbet CLI veya Desktop'ta yerel etiketle
+  devam ettirilirse yeni turda Beyin bağlam eklemez. Önceki turların saklanan vault metni
+  geçmişle birlikte yine modele gidebilir.
 - Bu güncellemeden önce vault dışındaki bir klasörde başlamış yerel bir sohbet devam ettirilirse
   eski sürümün eklediği bağlam da aynı şekilde geçmişte kalır.
 
 Vault içeriğinin o işe gitmesini istemiyorsan sohbeti devam ettirme, yeni bir sohbet aç (`/new`).
-Bunu eklentiden düzeltmenin tek yolu Hermes'in konuşma geçmişini değiştirmek olurdu; eklenti
-buna bilerek dokunmaz. Bu sınır Hermes kaynağından okundu, canlı bir oturumda denenmedi.

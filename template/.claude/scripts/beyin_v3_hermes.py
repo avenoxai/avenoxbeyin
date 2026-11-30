@@ -554,7 +554,7 @@ def plan_plugin(vault, state):
     manifest = (
         f"name: {PLUGIN_NAME}\n"
         "version: 1.0.0\n"
-        "description: Beyin V3 source-backed memory for Hermes (context on every turn, SessionEnd receipt tracking).\n"
+        "description: Beyin V3 source-backed context and receipt tracking for Hermes.\n"
         "provides_hooks:\n"
         "  - pre_llm_call\n"
         "  - on_session_finalize\n"
