@@ -230,6 +230,37 @@ class SecretFilterTest(unittest.TestCase):
                     self.assertNotIn(value, filtered)
                     self.assertNotIn(value[8:], filtered)
 
+    def test_webhook_urls_and_more_provider_formats_are_redacted(self):
+        """Formats from the gitleaks default rules; repeated characters as above."""
+        values = [
+            'hooks.slack.com/services/T' + 'A'*10 + '/B' + 'B'*10 + '/' + 'c'*24,
+            'https://discord.com/api/webhooks/' + '1'*18 + '/' + 'd'*68,
+            'https://canary.discord.com/api/v10/webhooks/' + '4'*19 + '/' + 'k'*68,
+            '2'*10 + ':AA' + 'e'*33,
+            'shpat_' + 'f'*32,
+            'shpss_' + '0'*32,
+            'dop_v1_' + 'a'*64,
+            'dor_v1_' + 'b'*64,
+            'pypi-AgEIcHlwaS5vcmc' + 'g'*60,
+            'lin_api_' + 'h'*40,
+            'dp.pt.' + 'i'*43,
+            'ntn_' + '3'*11 + 'j'*35,
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+                    self.assertNotIn(value[8:], filtered)
+        for text in ('Webhook adresi hooks.slack.com/services/ altında oluşturulur.',
+                     'https://hooks.slack.com/services/T000/B000/XXXX',
+                     'https://discord.com/api/webhooks/123/abc',
+                     'shpat_' + 'f'*31, 'lin_api_ anahtarı', 'dop_v1_' + 'g'*64,
+                     'saat 12:30:AA', 'build 1234567:Abc', 'ntn_' + '3'*5):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
