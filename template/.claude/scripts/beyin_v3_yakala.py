@@ -5954,7 +5954,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
                    'Tab: panoyu ekle' if clip_text and (url or files) else
                    _hotkey_hint(vault, state) if (url or files or clip_text or image) else
                    _empty_capture_hint(vault, state))
-    status_width = W - 2 * pad - (220 if W >= 520 else 110)
+    status_width = W - 2 * pad - (330 if W >= 560 else 220 if W >= 520 else 110)
     status = canvas.create_text(pad, footer_y, anchor='w', fill=P['muted'], font=_font(11),
                                 text=_fit(canvas, footer_text, _font(11), status_width))
     right = W - pad
@@ -5970,7 +5970,10 @@ def popup(vault, context=None, state=None, root=None, session=None):
         return x2 - key_w - 18
     right = keycap(right, '↵', 'Kaydet')
     if W >= 520:
-        keycap(right, 'esc', 'Kapat')
+        right = keycap(right, 'esc', 'Kapat')
+    if W >= 560:
+        # The second verb on the same key: a hint only, nothing is searched before it is chosen.
+        keycap(right, 'Ctrl F', 'Hatırla')
     agent_button = None
     if agent_client != 'kapali':
         agent_button = canvas.create_text(pad, footer_y + 34, anchor='w', fill=P['accent'], font=_font(12),
@@ -6064,6 +6067,27 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<KP_Enter>', save)
     root.bind('<Control-Return>', send_agent)
     root.bind('<Control-KP_Enter>', send_agent)
+
+    def recall(_event=None):
+        # Hatırla runs as its own process; this window then closes exactly as on Esc.
+        if saving['on'] or result:
+            return 'break'
+        try:
+            import beyin_v3_hatirla as hatirla
+            opened = hatirla.launch(vault, state or resolve_state(vault))
+        except ImportError:  # a listener copy without the vault's modules
+            opened = False
+        if not opened:
+            canvas.itemconfigure(status, text='Hatırla açılamadı', fill=P['accent'])
+            return 'break'
+        result['status'] = 'hatirla'
+        if windows:
+            dismiss()
+        else:
+            close()
+        return 'break'
+    for recall_key in ('<Control-f>', '<Control-F>') + (('<Command-f>',) if sys.platform == 'darwin' else ()):
+        root.bind(recall_key, recall)  # not `sequence`: that name holds the Windows clipboard sequence number
     if agent_button is not None:
         canvas.tag_bind(agent_button, '<Button-1>', send_agent)
     def dismiss(_event=None):
@@ -13418,6 +13442,8 @@ def human(result, command):
         if missing:
             lines.append('Istege bagli eksik araclar: ' + ', '.join(missing) + ' (video altyazisi ve ses icin; yoksa elde olanla devam edilir).')
         return '\n'.join(lines)
+    if command == 'hatirla':
+        return result.get('neden') or 'Hatirla kapandi.'
     if command == 'kaldir':
         return 'Yakala kaldirildi. Yakalanan notlar yerinde duruyor.'
     if command == 'durum':
@@ -13482,6 +13508,8 @@ def main(argv=None, vault=None, state=None):
     add.add_argument('--metin')
     add.add_argument('--baslik')
     add.add_argument('--arac', default='komut')
+    recall = command_parser('hatirla', help='Hatirla penceresi: kaydettigini ara, tek alintiyi panoya kopyala')
+    recall.add_argument('--grafik', action='store_true', help=argparse.SUPPRESS)  # started from a window, not a terminal
     window = command_parser('pencere', help='Yakalama penceresini ac')
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
@@ -13592,6 +13620,9 @@ def main(argv=None, vault=None, state=None):
         result = agent_status(vault, state)
     elif command == 'ajan-serbest':
         result = release_agent_card(vault, state, args.id)
+    elif command == 'hatirla':
+        import beyin_v3_hatirla as hatirla
+        result = hatirla.window(vault, state, sys.modules[__name__], graphical=args.grafik)
     elif command == 'pencere':
         if argv is None and sys.platform.startswith('linux'):
             _hand_over(vault, state)  # started by the hotkey from the state copy
