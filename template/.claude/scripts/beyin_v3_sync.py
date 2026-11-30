@@ -340,6 +340,16 @@ def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
             info.st_size <= max_bytes)
 
 
+def render_receipt(event):
+    """A receipt source as receipt() writes it; SessionStart compares an indexed event with it."""
+    metadata = {'kind': 'receipt', 'event_id': event['event_id'], **_receipt_harness(event),
+                'refs': event['refs'], 'visibility': 'internal'}
+    for field in ('links', 'created_at', 'session'):
+        if event.get(field):
+            metadata[field] = event[field]
+    return render(metadata, event['summary'] + '\n')
+
+
 COMPLETION_FIELDS = {'completion_contract', 'completion_criterion', 'evidence_refs'}
 TASK_STATUSES = ('inbox', 'active', 'waiting', 'blocked', 'done', 'cancelled')
 # Evidence newly linked to a strict done task must name the task within this many bytes.
@@ -1909,14 +1919,7 @@ class SyncEngine:
                     raise ReceiptConflict('event id collision')
                 event = old
                 summary = old['summary']  # Preserve legacy source bytes and first-writer attribution.
-            receipt_metadata = {'kind': 'receipt', 'event_id': event_id, **_receipt_harness(event), 'refs': refs, 'visibility': 'internal'}
-            if links:
-                receipt_metadata['links'] = links
-            if event.get('created_at'):
-                receipt_metadata['created_at'] = event['created_at']
-            if event.get('session'):
-                receipt_metadata['session'] = event['session']
-            content = render(receipt_metadata, summary + '\n')
+            content = render_receipt(event)
             path = self._path(source)
             if path.exists():
                 # Only line endings may differ; metadata, spacing and actual edits still conflict.
