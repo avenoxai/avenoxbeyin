@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -60,6 +61,26 @@ class RetentionTest(unittest.TestCase):
 
     def history(self, name='Threads.md'):
         return compact._archive_history(self.target, name, self.vault)
+
+    @unittest.skipUnless(sys.platform in ('darwin', 'linux'), 'POSIX note metadata')
+    def test_compact_preserves_existing_live_archive_and_decision_modes(self):
+        text = movable_handoff()
+        live = self.write('Last-Session.md', text)
+        live.chmod(0o640)
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        archive = self.archive('Last-Session')
+        ledger = self.target / 'Kararlar.md'
+        self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in (live, archive, ledger)],
+                         [0o640, 0o600, 0o600])
+        archive.chmod(0o604)
+        ledger.chmod(0o660)
+        before = [p.read_bytes() for p in (archive, ledger)]
+        self.write(live.name, text.replace('Yalnız yerel çalış.', 'Another decision.'))
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in (live, archive, ledger)],
+                         [0o640, 0o604, 0o660])
+        for previous, p in zip(before, (archive, ledger)):
+            self.assertNotEqual(previous, p.read_bytes())
 
     def test_crash_retry_across_months_and_state_loss(self):
         live = self.write('Last-Session.md', movable_handoff())

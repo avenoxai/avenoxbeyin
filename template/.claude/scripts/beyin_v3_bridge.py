@@ -502,7 +502,7 @@ def _check_windows_replacement_metadata(source, staged):
         return buffer.raw
 
     if descriptor(source) != descriptor(staged):
-        raise OSError('Windows global settings have different access metadata; preserved')
+        raise OSError('Windows replacement has different access metadata; source preserved')
 
     class StreamData(ctypes.Structure):
         _fields_ = [('size', ctypes.c_longlong), ('name', wintypes.WCHAR * 296)]
@@ -520,7 +520,7 @@ def _check_windows_replacement_metadata(source, staged):
     handle = wintypes.HANDLE(found)
     try:
         if info.name != '::$DATA' or kernel.FindNextStreamW(handle, ctypes.byref(info)):
-            raise OSError('Windows global settings have alternate data streams; preserved')
+            raise OSError('Windows source has alternate data streams; preserved')
         if ctypes.get_last_error() != 38:  # ERROR_HANDLE_EOF
             raise ctypes.WinError(ctypes.get_last_error())
     finally:

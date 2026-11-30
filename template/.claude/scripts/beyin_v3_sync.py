@@ -34,7 +34,8 @@ from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_confli
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secrets import OutsideSecretRefused, redact as redact_secrets, record as record_redactions, refusal
-from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked,
+from beyin_v3_note_metadata import atomic_note, staged_note
+from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsync_parent,
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
@@ -1062,7 +1063,7 @@ class SyncEngine:
                     actual = _hash(path.read_bytes()) if path.exists() else None
                     desired = _hash(intent['content'])
                     if actual == intent['old_hash']:
-                        atomic(path, intent['content'])
+                        atomic_note(path, intent['content'], expected_exists=actual is not None)
                     elif actual != desired:
                         # A later edit restoring old bytes must never revive this abandoned write.
                         # Preserve its private journal for inspection outside the replay glob.
@@ -1453,12 +1454,14 @@ class SyncEngine:
         intent = {'source': relative, 'old_hash': old_hash, 'content': content, 'kind': kind}
         if event:
             intent['event'] = event
-        atomic(entry, _json(intent))
-        actual = _hash(path.read_bytes()) if path.exists() else None
-        if actual != old_hash:
-            entry.unlink()
-            raise RevisionConflict('source changed before replace')
-        atomic(path, content)
+        # A metadata refusal must not leave an unperformed edit queued for a later sync.
+        with staged_note(path, content.encode('utf-8')) as publish:
+            actual = _hash(path.read_bytes()) if path.exists() else None
+            if actual != old_hash:
+                raise RevisionConflict('source changed before replace')
+            atomic(entry, _json(intent))
+            publish()
+        _fsync_parent(path)
         return entry
 
     def update_task(self, id, expected_revision, changes):

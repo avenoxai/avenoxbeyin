@@ -638,8 +638,8 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
 
 
 def _write(path, text):
-    from beyin_v3_sync import atomic
-    atomic(path, text)
+    from beyin_v3_note_metadata import atomic_note
+    atomic_note(path, text)
 
 
 def _inside(path, vault):
