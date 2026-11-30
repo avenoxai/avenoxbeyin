@@ -28,7 +28,10 @@ python3 beyin.py bridge --harness opencode --project-root "/tam/yol/Projelerim" 
 Windows'ta `python3` yerine `py -3` ve gerçek Windows yollarınızı kullanın.
 State, kurulu `.beyin-runtime.json` dosyasından bulunur; özel kullanımda `--state`
 ile verilebilir. `--project-root` tekrarlanabilir ve alt klasörleri kapsar.
-Tüm home/disk yerine gerçekten istediğiniz proje köklerini seçin.
+Ev klasörünüz, onun üst klasörleri, disk ya da bağlı birim kökü ve vault'u içeren
+klasörler proje kökü olarak kabul edilmez: `--install` ve `--print-config` hata vererek durur.
+Daha önce böyle bir kökle kurulmuş köprü çalışmaya devam eder; yeniden kurulumda
+aynı kök reddedilir.
 
 Otomatik kurulum (`--install`):
 - İlgili harness'in global ayar dosyasını otomatik tespit eder ve köprü hook'larını güvenle ekler:
@@ -129,7 +132,9 @@ yolunu çağırmaya devam eder ([#618](https://github.com/avenoxai/avenoxbeyin/i
   kullanılır. İstemcinin kullandığı hesap ve varsa özel `CLAUDE_CONFIG_DIR` /
   `CODEX_HOME` ile çalıştır. İlgili genel ayarda
   Beyin köprü handler'ları yenilenir, ilgisiz ayarlar korunur. Antigravity'nin
-  `GEMINI.md` köprü işaretçisi de yeni vault yoluyla güncellenir.
+  `GEMINI.md` köprü işaretçisi de yeni vault yoluyla güncellenir. Reddedilen bir kök
+  varsa (ev klasörü, disk kökü ya da artık vault'u içeren bir klasör) onun yerine
+  kapsamak istediğiniz proje klasörlerini tek tek verin.
 - Elle kurduysan aynı kapsam, olay ve bütçe seçenekleriyle yeni konumdan
   `--print-config` çıktısını üret ve genel ayarda yalnız eski Beyin köprü
   handler'larını değiştir. Dosyanın tamamını ezme.
