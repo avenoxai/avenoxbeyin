@@ -268,17 +268,33 @@ def receipt_context(vault, state):
     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
-        source = next((found for found, _ in latest_receipts(db, vault)), None)
+        found = next(latest_receipts(db, vault), None)
     except sqlite3.Error:
-        source = None
+        found = None
     finally:
         db.close()
-    if source is None:
+    if found is None:
         return ""
+    source, indexed = found
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
-    with path.open(encoding="utf-8") as reader:
-        content = reader.read(budget + 1)
+    # latest_receipts checked the indexed refs and summary, not today's file. Show the file only
+    # where it reads as the indexed event would be written; else the indexed summary alone.
+    try:
+        with path.open(encoding="utf-8") as reader:
+            content = reader.read(budget + 1)
+    except UnicodeDecodeError:
+        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + indexed["summary"]
+    except OSError:
+        content = "[Receipt source could not be read.]\n"
+    else:
+        from beyin_v3_sync import render_receipt
+        try:
+            expected = render_receipt(indexed)[:budget + 1]
+        except (KeyError, TypeError, ValueError):
+            expected = None
+        if content != expected:
+            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + indexed["summary"]
     if len(content) > budget:
         content = content[:budget - len(marker)] + marker
     # Name the source in the header: callers clip this block from the end, which would

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -162,6 +163,96 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(report.get('status'), 'ok', report)
         self.assertEqual(snapshot(self.home), before_home)
         self.assertEqual(snapshot(self.old), before_vault)
+
+    def legacy_pointer(self):
+        # The block 3.13 to 3.18.0 wrote into the user-level GEMINI.md.
+        return ('<!-- beyin-v3-bridge:start -->\n## İsteğe bağlı Beyin köprüsü\n'
+                f'Vault konumu (veri): "{self.old}"\n'
+                'Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n'
+                f'- "{self.project}"\nDiğer çalışma alanlarında bu yönergeyi uygulama.\n'
+                '<!-- beyin-v3-bridge:end -->')
+
+    def test_doctor_names_an_earlier_antigravity_pointer_without_rewriting_it(self):
+        # An update never edits the global file, so doctor names the old block until --install runs again.
+        self.bridge(self.old, 'antigravity')
+        target = self.home / '.gemini/config/GEMINI.md'
+        current = target.read_text(encoding='utf-8')
+        self.assertNotIn(str(self.old), current)
+        self.assertNotIn(str(self.project), current)
+        self.assertNotIn('antigravity_pointer', json.loads(self.cli(self.old, 'doctor')))
+        target.write_text('# Kendi kuralım\n\n' + self.legacy_pointer() + '\n', encoding='utf-8')
+        before_home, before_vault = snapshot(self.home), snapshot(self.old)
+        report = json.loads(self.cli(self.old, 'doctor'))
+        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'owner': 'mine'})
+        self.assertEqual(report['global_bridge_paths']['status'], 'ok')
+        human = self.cli(self.old, 'doctor', '--human')
+        self.assertIn('Antigravity GEMINI.md dosyasında eski sürümden kalan köprü bloğu var', human)
+        self.assertIn('bridge --harness antigravity ... --install', human)
+        self.assertNotIn('Genel köprü yolları eski kuruluma', human)
+        self.assertEqual(snapshot(self.home), before_home)
+        self.assertEqual(snapshot(self.old), before_vault)
+        self.bridge(self.old, 'antigravity')
+        self.assertEqual(target.read_text(encoding='utf-8'), '# Kendi kuralım\n\n' + current)
+        self.assertNotIn('antigravity_pointer', json.loads(self.cli(self.old, 'doctor')))
+        self.assertNotIn('GEMINI.md dosyasında', self.cli(self.old, 'doctor', '--human'))
+
+    def test_doctor_names_an_orphaned_pointer_and_uninstall_removes_it(self):
+        # An older hooks.json restored without the handler still leaves the paths loaded in every workspace.
+        self.bridge(self.old, 'antigravity')
+        hooks = self.home / '.gemini/config/hooks.json'
+        hooks.write_text(json.dumps({'custom-hook': {}}), encoding='utf-8')
+        target = self.home / '.gemini/config/GEMINI.md'
+        target.write_text('# Kendi kuralım\n\n' + self.legacy_pointer() + '\n', encoding='utf-8')
+        before = snapshot(self.home)
+        report = json.loads(self.cli(self.old, 'doctor'))
+        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'owner': 'absent'})
+        self.assertNotIn('global_bridge_paths', report)  # bridge_installed update steps stay tied to handlers
+        self.assertIn('bridge --harness antigravity --uninstall', self.cli(self.old, 'doctor', '--human'))
+        self.assertEqual(snapshot(self.home), before)
+        self.cli(self.old, 'bridge', '--harness', 'antigravity', '--uninstall')
+        self.assertEqual(target.read_text(encoding='utf-8'), '# Kendi kuralım\n')
+        self.assertEqual(json.loads(hooks.read_text(encoding='utf-8')), {'custom-hook': {}})
+        self.assertNotIn('antigravity_pointer', json.loads(self.cli(self.old, 'doctor')))
+
+    def test_doctor_points_to_the_owning_vault_when_another_vault_holds_the_handler(self):
+        other, other_state = self.root / 'Other Brain', self.root / 'other state'
+        other.mkdir()
+        done = install(other, other_state, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.bridge(other, 'antigravity')
+        target = self.home / '.gemini/config/GEMINI.md'
+        target.write_text(self.legacy_pointer() + '\n', encoding='utf-8')
+        report = json.loads(self.cli(self.old, 'doctor'))
+        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'owner': 'other'})
+        human = self.cli(self.old, 'doctor', '--human')
+        self.assertIn('Antigravity köprüsü bu kasaya ait değil', human)
+        self.assertNotIn('--uninstall bloğu kaldırır', human)
+
+    def run_installed_startup(self, workspaces, conversation):
+        # Run the PreInvocation command exactly as the scratch install wrote it, from the hooks.json folder.
+        hooks = self.home / '.gemini/config/hooks.json'
+        command = json.loads(hooks.read_text(encoding='utf-8'))['beyin-v3-bridge']['PreInvocation'][0]['command']
+        payload = {'conversationId': conversation, 'workspacePaths': [str(p) for p in workspaces], 'invocationNum': 0}
+        done = subprocess.run(command, shell=True, input=json.dumps(payload).encode('utf-8'),
+                              capture_output=True, env=self.env, cwd=hooks.parent, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.decode('utf-8'))
+
+    def test_installed_handler_gives_the_cli_the_pointer_names_only_in_a_bound_root(self):
+        self.bridge(self.old, 'antigravity')
+        anchor = 'Beyin bridge active'
+        pointer = (self.home / '.gemini/config/GEMINI.md').read_text(encoding='utf-8')
+        self.assertIn('"' + anchor + '"', pointer)
+        unrelated = self.root / 'Unrelated'
+        unrelated.mkdir()
+        text = self.run_installed_startup([self.project], 'bound')['injectSteps'][0]['ephemeralMessage']
+        self.assertTrue(text.startswith(anchor + '.'), text[:80])
+        self.assertIn('Beyin CLI: ', text)
+        self.assertIn(os.path.join('Örnek', 'beyin.py'), text)  # the installed vault, shell-quoted
+        self.assertNotIn(anchor, json.dumps(self.run_installed_startup([unrelated], 'unrelated'), ensure_ascii=False))
+        self.cli(self.old, 'bridge', '--harness', 'antigravity', '--project-root', self.project,
+                 '--event', 'SessionStart', '--context-chars', '0', '--install')
+        self.assertEqual(self.run_installed_startup([self.project], 'budget-zero'), {})
 
     @unittest.skipIf(os.name == 'nt', 'POSIX file permissions required')
     def test_unreadable_optional_settings_do_not_change_doctor(self):

@@ -401,8 +401,11 @@ def doctor_attention_count(result):
         count += 1
     if isinstance(result.get('global_bridge_paths'), dict) and result['global_bridge_paths'].get('status') == 'stale':
         count += 1
+    if isinstance(result.get('antigravity_pointer'), dict) and result['antigravity_pointer'].get('status') in ('legacy_paths', 'manual_cleanup'):
+        count += 1
     if isinstance(result.get('omp_global_hook'), dict) and result['omp_global_hook'].get('stale'):
         count += 1
+    count += len(result.get('katman', {}).get('degisen_yonetilen', []))
     if result.get('skill_conflicts'):
         count += 1
     if result.get('instruction_conflicts'):
@@ -591,6 +594,11 @@ def _client_doctor_issues(result):
             for row in stale_bridges:
                 if isinstance(row, dict):
                     add(row.get('harness'), 'genel köprü yolu eski')
+
+    pointer = result.get('antigravity_pointer')
+    if isinstance(pointer, dict) and pointer.get('status') in ('legacy_paths', 'manual_cleanup'):
+        add('antigravity', 'GEMINI.md bloğu eski' if pointer['status'] == 'legacy_paths'
+            else 'GEMINI.md elle temizlenmeli')
 
     omp_hook = result.get('omp_global_hook')
     if isinstance(omp_hook, dict):
@@ -800,6 +808,29 @@ def missing_companion_lines(report):
             '. Oturum başlangıcı bu dosyaları yükleyemez; yedekten geri yükleyin ya da yeniden oluşturun.']
 
 
+def update_conflict_text(message):
+    """Turkish view of the installer's refusal: every blocked file and the next step (#995)."""
+    if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
+        return None
+    rows, unmanaged = [], False
+    for part in message.split('. Nothing was changed', 1)[0].split('; '):
+        if part.startswith('Reinstall conflict: managed file changed ') and part.endswith(')'):
+            path, _, case = part[len('Reinstall conflict: managed file changed '):-1].rpartition(' (')
+            rows.append('  - ' + plain_text(path) + (' (silinmiş)' if case == 'deleted' else ' (değişmiş)'))
+        elif part.startswith('Unmanaged file conflict '):
+            unmanaged = True
+            rows.append('  - ' + plain_text(part[len('Unmanaged file conflict '):]) + ' (kurulum kaydında yok)')
+        else:
+            return None
+    lines = ['Güncelleme durdu, kasada hiçbir dosya değişmedi. Kurulu sürümden farklı dosyalar:', *rows,
+             'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
+             'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
+             'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
+    if unmanaged:
+        lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
+    return '\n'.join(lines)
+
+
 def human_result(result, command, installed_version=None):
     status = result.get('status', '')
     if command == 'scheduled-check' and 'status' in result:
@@ -818,6 +849,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Sonraki ajan oturumunun acilisinda da tek satir olarak soylenecek.')
         return '\n'.join(lines)
     if result.get('error'):
+        if command == 'update' and update_conflict_text(result.get('message')):
+            return update_conflict_text(result['message'])
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
                 ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
     if command == 'devices':
@@ -910,7 +943,7 @@ def human_result(result, command, installed_version=None):
                  'Kontrol araligi: ' + str(prefs['interval_minutes']) + ' dakika (0 = her olay)',
                  'Otomatik baglam: ' + prefs['context_mode'],
                  'Baglam ust siniri: ' + str(prefs['context_chars']) + ' karakter',
-                 'Sir suzgeci: ' + ('acik' if prefs['secret_filter'] else 'kapali'),
+                 'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
                  'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
         if result.get('daily_layout') in ('flat', 'v3'):
@@ -975,6 +1008,9 @@ def human_result(result, command, installed_version=None):
         lines.append('Yerel kontroller model cagirmaz. Zamanlayici kurulmaz.')
         return '\n'.join(lines)
     if command == 'recap':
+        if isinstance(result.get('daily_summary'), dict):
+            from beyin_v3_recap import format_human
+            return format_human(result)
         # --since/--until select local calendar days (as daily/v3 is named); the --days window stays UTC.
         local = result.get('timezone') == 'local'
         lines = ['Kaynakli etkinlik: ' + (result['from'] or 'baslangic siniri yok') + ' - ' + result['through'] +
@@ -1194,6 +1230,14 @@ def human_result(result, command, installed_version=None):
         if result.get('receipt_view_conflicts'):
             lines.append('Oturum özeti görünümü çakışması: ' + ', '.join(plain_text(c['source']) for c in result['receipt_view_conflicts']) +
                          '. Görünümleri arşivleyip yeniden üretmek için: ' + py_cmd + ' beyin.py sync --recover-views')
+        for row in result.get('katman', {}).get('degisen_yonetilen', []):
+            reason = {'deleted': 'silinmiş', 'unreadable': 'okunamadı'}.get(row['reason'], 'değişmiş')
+            lines.append(f"Yönetilen dosya {reason}: " + plain_text(row['path']) +
+                         ('. ' + plain_text(row['hint']) if row.get('hint') else ''))
+        additions = result.get('katman', {}).get('skill_ekleri', [])
+        if additions:
+            lines.append('Yerel beceri ekleri (.agents/skills-local/): ' + ', '.join(
+                plain_text(row['skill']) + (' (beceri bulunamadı)' if row['yetim'] else '') for row in additions))
         if result.get('skill_conflicts'):
             lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
                          '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
@@ -1439,6 +1483,27 @@ def human_result(result, command, installed_version=None):
             lines.append('Genel köprü yolları eski kuruluma işaret ediyor (bilgi): ' + commands +
                          '. Yeni kasa içinden önceki --project-root, --event ve --context-chars seçimlerini koruyarak '
                          'yeniden kurun. Genel ayarlar değiştirilmedi.')
+        pointer = result.get('antigravity_pointer') or {}
+        owner = pointer.get('owner')
+        if pointer.get('status') == 'legacy_paths':
+            if owner == 'mine':
+                remedy = ('Önceki --project-root, --event ve --context-chars seçimlerini koruyarak bridge --harness '
+                          'antigravity ... --install komutunu yeniden çalıştırın; blok yerinde yenilenir, .bak yedeği alınır.')
+            elif owner == 'absent':
+                remedy = ('Köprüyü kullanmıyorsanız ' + py_cmd + ' beyin.py bridge --harness antigravity --uninstall '
+                          'bloğu kaldırır; kullanıyorsanız köprüyü önceki seçimlerle --install ile yeniden kurun.')
+            else:
+                remedy = ('Antigravity köprüsü bu kasaya ait değil: köprüyü kuran kasadan önceki seçimlerle --install '
+                          'komutunu yeniden çalıştırın ya da --uninstall ile kaldırın.')
+            lines.append('Antigravity GEMINI.md dosyasında eski sürümden kalan köprü bloğu var (bilgi): bu blok vault '
+                         'konumunu ve proje köklerini her Antigravity çalışma alanına gösterir. ' + remedy +
+                         ' Genel ayarlar değiştirilmedi.')
+        elif pointer.get('status') == 'manual_cleanup':
+            lines.append('Antigravity GEMINI.md dosyası elle temizlenmeli (bilgi): eşi olmayan bir köprü işareti, blok '
+                         'dışında eski bir "Vault konumu (veri):" satırı ya da düzenli dosya olmayan bir yol var; eski '
+                         'proje yolları orada kalmış olabilir. Köprü bu dosyaya dokunmaz: ~/.gemini/config/GEMINI.md '
+                         'içindeki eski köprü satırlarını ve aralarındaki yolları silin, köprüyü kullanıyorsanız sonra '
+                         '--install komutunu yeniden çalıştırın. Genel ayarlar değiştirilmedi.')
         if tracked.get('status') == 'warning':
             lines.append('Git makineye özel kurulum dosyalarını izliyor (bilgi): ' +
                          ', '.join(plain_text(name) for name in tracked.get('tracked', [])) +
@@ -1576,6 +1641,9 @@ def human_result(result, command, installed_version=None):
                 lines.append('  Hook ayari: ' + plain_text(result['hook_file']))
             if result.get('gemini_md'):
                 lines.append('  Global yonerge: ' + plain_text(result['gemini_md']))
+            if result.get('gemini_md_manual_cleanup'):
+                lines.append('  GEMINI.md elle temizlenmeli: ' + plain_text(result['gemini_md_manual_cleanup']) +
+                             ' (eşi olmayan köprü işareti ya da eski vault satırı; dosyaya dokunulmadı)')
             if result.get('project_roots'):
                 lines.append('  Kapsanan proje kokleri: ' + ', '.join(plain_text(r) for r in result['project_roots']))
             if result.get('replaced_owner'):
@@ -1588,6 +1656,9 @@ def human_result(result, command, installed_version=None):
             if result.get('hook_file'):
                 lines.append('  Hook ayari: ' + plain_text(result['hook_file']))
             lines.append('  Kaldirilan kopru girdisi sayisi: ' + str(result.get('removed_count', 0)))
+            if result.get('gemini_md_manual_cleanup'):
+                lines.append('  GEMINI.md elle temizlenmeli: ' + plain_text(result['gemini_md_manual_cleanup']) +
+                             ' (eşi olmayan köprü işareti ya da eski vault satırı; dosyaya dokunulmadı)')
             lines.append('Kullaniciya ait diger ayarlar korundu.')
             return '\n'.join(lines)
     else:
@@ -1812,6 +1883,8 @@ def main(argv=None):
         cli = cli or load_cli(directory)
         cli_args = (['--vault', str(vault), '--state', str(state)] +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
+        if command == 'recap' and human:
+            cli_args.append('--human')
         if not human:
             return cli.main(cli_args)
         if hasattr(cli, 'main') and 'return_result' in getattr(getattr(cli, 'main'), '__code__', {}).co_varnames:

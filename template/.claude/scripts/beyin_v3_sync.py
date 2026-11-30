@@ -24,6 +24,7 @@ if _MODULE_DIR not in sys.path:
 from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary,
                       _path_redirected, _plain_link, _rejected_inference, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
+from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
 from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
@@ -32,7 +33,7 @@ from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_confli
                                   _record_excluded_dirs, _record_unreadable_sources,
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
-from beyin_v3_secrets import redact as redact_secrets, record as record_redactions
+from beyin_v3_secrets import OutsideSecretRefused, redact as redact_secrets, record as record_redactions, refusal
 from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked,
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
@@ -324,10 +325,6 @@ def _receipt_harness(event):
     return fields
 
 
-EXCLUDED_FILES = {'agents.md', 'claude.md', 'gemini.md', 'skill.md', 'hooks.md', 'config.md', 'settings.md', 'instructions.md', 'codex.md', 'setup.md', 'install.md'}
-EXCLUDED_DIRS = {'node_modules', 'receipts', '__pycache__'}
-# User-chosen directory names (<state>/index.json) are pruned on top of these; see beyin_v3_index.
-# Nothing else is skipped by name: "vendor" or "external" is also an ordinary notes folder.
 NOTE_CREATE_RESERVED_ROOTS = frozenset({'tasks', 'receipts', 'daily', 'raw'})
 WORKSPACE_CONFIG_MAX_BYTES = 1024 * 1024
 
@@ -341,6 +338,16 @@ def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
     return (stat.S_ISREG(info.st_mode) and
             not getattr(info, 'st_reparse_tag', 0) and
             info.st_size <= max_bytes)
+
+
+def render_receipt(event):
+    """A receipt source as receipt() writes it; SessionStart compares an indexed event with it."""
+    metadata = {'kind': 'receipt', 'event_id': event['event_id'], **_receipt_harness(event),
+                'refs': event['refs'], 'visibility': 'internal'}
+    for field in ('links', 'created_at', 'session'):
+        if event.get(field):
+            metadata[field] = event[field]
+    return render(metadata, event['summary'] + '\n')
 
 
 COMPLETION_FIELDS = {'completion_contract', 'completion_criterion', 'evidence_refs'}
@@ -545,6 +552,10 @@ class SyncEngine:
     # Sources that scan could not read or parse, so it indexed no record and no visibility for
     # them; None until a scan has run on this engine.
     unreadable_sources = None
+    # None: the secret_filter preference decides at each write (base). A CLI write run outside
+    # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
+    # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
+    secret_policy = None
 
     def projection_helpers(self):
         return _hash, atomic, render
@@ -572,20 +583,30 @@ class SyncEngine:
     def snapshot_context(self, **kwargs):
         return self.store.snapshot_context(**kwargs)
 
+    def _screens(self):
+        return read_preferences(self.root)['secret_filter'] if self.secret_policy is None else True
+
+    def _refuse_or(self, original, protected, count):
+        if self.secret_policy != 'refuse':
+            return protected, count
+        if count:
+            raise OutsideSecretRefused(refusal('the text being written'))
+        return original, 0
+
     def _protect(self, text):
-        if not read_preferences(self.root)['secret_filter']:
+        if not self._screens():
             return text, 0
-        return redact_secrets(text, self.state)
+        return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True))
 
     def _protect_metadata(self, metadata):
-        if not read_preferences(self.root)['secret_filter'] or not metadata:
+        if not self._screens() or not metadata:
             return metadata, 0
         total_redacted = 0
         protected = dict(metadata)
 
         for field in ('title', 'next_action', 'completion_criterion'):
             if field in protected and isinstance(protected[field], str):
-                redacted_text, count = redact_secrets(protected[field], self.state)
+                redacted_text, count = redact_secrets(protected[field], self.state, preserve_status=True)
                 total_redacted += count
                 protected[field] = redacted_text
 
@@ -636,7 +657,7 @@ class SyncEngine:
 
             protected['facts'] = _walk_facts(protected['facts'])
 
-        return protected, total_redacted
+        return self._refuse_or(metadata, protected, total_redacted)
 
     def _record_redactions(self, count):
         if count:
@@ -1174,11 +1195,14 @@ class SyncEngine:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         return warnings, conflicts
 
-    def sync(self, full=False, recover_views=False):
-        """Index the vault. `full` reads every source: no stored stat signature is taken on trust."""
+    def sync(self, full=False, recover_views=False, *, index_only=False):
+        """Refresh the state index. Full scans ignore cached signatures.
+
+        An index-only scan leaves journal replay and vault writes to an explicit sync.
+        """
         with ExitStack() as note_locks:
-            result = self._sync(full, recover_views, note_locks)
-        if not getattr(self, '_homepage_busy', False):
+            result = self._sync(full, recover_views, note_locks, index_only)
+        if not index_only and not getattr(self, '_homepage_busy', False):
             self._refresh_homepages(result)
         return result
 
@@ -1203,7 +1227,7 @@ class SyncEngine:
         finally:
             self._homepage_busy = False
 
-    def _sync(self, full, recover_views, note_locks):
+    def _sync(self, full, recover_views, note_locks, index_only=False):
         # Serialize recovery, source scan and projection across local processes.
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -1222,7 +1246,9 @@ class SyncEngine:
                 except (ValueError, TypeError):
                     pass
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('last_sync_time', ?)", (str(now_sec),))
-            completed, recovery_conflicts = self._recover(db, note_locks)
+            if index_only and any(self.journal.glob('*.json')):
+                raise ValueError('pending source operation; run sync first')
+            completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks)
             receipt_warnings, receipt_conflicts = self._scan_receipts(db)
             # The layout file is shared through git and can arrive malformed (for
             # example with merge markers). Indexing, receipts and hooks keep working;
@@ -1349,7 +1375,7 @@ class SyncEngine:
                     continue
             # Include the deletion event just written, and already-deleted snapshots
             # at these proven paths. Audit payloads remain immutable.
-            provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings)
+            provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings, persist=not index_only)
             if layout_issue:
                 warnings.append(layout_issue)
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
@@ -1359,14 +1385,14 @@ class SyncEngine:
             # exclusion/unreadable evidence before rendering from the new index.
             _record_excluded_dirs(self, db)
             _record_unreadable_sources(self, db)
-            if not layout_issue:
+            if not index_only and not layout_issue:
                 # Render again from the records this scan indexed, for the same paths: whether a
                 # summary refers to a private source is decided by this sync, not the previous one.
                 rendered = _receipt_view_contents(self, db)
                 desired_views = {path: rendered.get(path, content) for path, content in desired_views.items()}
             view_issues = project_receipts(self, db, warnings, recover_views=recover_views,
                                           recovered=recovered_views, desired=desired_views,
-                                          allow_view_writes=provenance_durable and not layout_issue)
+                                          allow_view_writes=not index_only and provenance_durable and not layout_issue)
             for issue in view_issues:
                 if is_receipt_view_conflict(issue):
                     warnings.append(dict(issue, kind='receipt_view'))
@@ -1898,14 +1924,7 @@ class SyncEngine:
                     raise ReceiptConflict('event id collision')
                 event = old
                 summary = old['summary']  # Preserve legacy source bytes and first-writer attribution.
-            receipt_metadata = {'kind': 'receipt', 'event_id': event_id, **_receipt_harness(event), 'refs': refs, 'visibility': 'internal'}
-            if links:
-                receipt_metadata['links'] = links
-            if event.get('created_at'):
-                receipt_metadata['created_at'] = event['created_at']
-            if event.get('session'):
-                receipt_metadata['session'] = event['session']
-            content = render(receipt_metadata, summary + '\n')
+            content = render_receipt(event)
             path = self._path(source)
             if path.exists():
                 # Only line endings may differ; metadata, spacing and actual edits still conflict.

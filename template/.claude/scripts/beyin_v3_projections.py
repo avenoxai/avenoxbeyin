@@ -1,5 +1,5 @@
 """Deterministic receipt indexes; never rewrite existing human daily/knowledge."""
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -24,6 +24,7 @@ RECEIPT_VIEW_SOURCES_ROW = 'receipt_view_sources'
 # Shown in place of a summary whose receipt refers to a private or untrusted source: removing the
 # ref alone does not anonymize the summary, which usually describes that source.
 WITHHELD_SUMMARY = '[summary withheld: the receipt refers to a private or untrusted source]'
+OUTCOMES_LIMIT = 50
 RECEIPT_VIEW_RECEIPT_SUFFIX = '.md.view-provenance.json'
 
 
@@ -214,7 +215,8 @@ def _within(bound, stamp, day, lower):
     return bound <= value if lower else value <= bound
 
 
-def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, until=None):
+def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, until=None, *,
+                    source_allowed=None, include_session=False):
     """A bounded, source-linked activity view; summaries remain agent claims.
 
     With a vault, receipts whose own source file is gone are omitted, and refs that no longer
@@ -242,7 +244,8 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     matches = []
     undated = 0
     withheld = _withheld_view_receipts(db)
-    for (payload,) in db.execute('SELECT payload FROM receipts'):
+    for receipt_id, payload in db.execute('SELECT id, payload FROM receipts'):
+        source = 'receipts/' + hashlib.sha256(receipt_id.encode()).hexdigest() + '.md'
         try:
             event = json.loads(payload)
             stamp = datetime.fromisoformat(event['created_at'].replace('Z', '+00:00'))
@@ -250,7 +253,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
                 stamp = stamp.replace(tzinfo=timezone.utc)
             stamp = stamp.astimezone(timezone.utc)
         except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
-            undated += 1
+            undated += source_allowed is None or source_allowed(source)
             continue
         day = None
         if ranged:
@@ -258,7 +261,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
                 day = stamp.astimezone(zone).date()
             except (ValueError, OverflowError, OSError):
                 # No local day exists for this instant (Windows localtime rejects some); never invent one.
-                undated += 1
+                undated += source_allowed is None or source_allowed(source)
                 continue
             if not (_within(since, stamp, day, True) and _within(until, stamp, day, False)):
                 continue
@@ -266,11 +269,12 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
             continue
         ident = event.get('event_id')
         if not isinstance(ident, str) or not ident or not isinstance(event.get('summary'), str):
-            undated += 1
+            undated += source_allowed is None or source_allowed(source)
             continue
         if ident in withheld:
             continue
-        source = 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
+        if ident != receipt_id or (source_allowed and not source_allowed(source)):
+            continue
         matches.append((stamp, ident, source, event, day))
     missing_sources = 0
     if vault is not None:
@@ -295,11 +299,16 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
                 private += 1
             elif vault is not None and not _vault_file(vault, ref):
                 missing += 1
+            elif source_allowed and not source_allowed(ref, reference=True):
+                private += 1
             else:
                 kept.append(ref)
-        item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if private else event['summary'],
+        withhold = private or (source_allowed is not None and missing)
+        item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if withhold else event['summary'],
                 'source': source, 'refs': kept}
-        if private:
+        if include_session:
+            item.update(session=event.get('session'), client=event.get('client') or event.get('harness'))
+        if withhold:
             item['summary_withheld'] = True
         if isinstance(event.get('links'), list) and event['links']:
             item['links'] = [link for link in event['links'] if isinstance(link, str)]
@@ -899,7 +908,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
         grouped[day].append((_receipt_instant(event['created_at']), event['created_at'], source, summary,
                              '' if withheld else event['event_id']))
     desired = {}
-    outcomes = []
+    # Ownership checks must reproduce the complete pre-limit view.
+    outcomes = deque(maxlen=None if receipt_sources is not None or released_format else OUTCOMES_LIMIT)
     # Only live views check the disk; ownership proofs (receipt_sources) and the released format do not.
     existing_receipts = None
     if not released_format and receipt_sources is None:
@@ -924,11 +934,17 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'
         # Omit human notes before sync claims desired paths as view provenance.
-        # Outcomes were collected above and remain available in the shared index.
+        # A human daily must not affect which receipts qualify for the shared index.
         if include_human_daily or layout != 'flat' or not _human_daily(engine, relative, tracked, warnings):
             desired[relative] = render({'generated': True, 'kind': 'receipt-index'}, '# Recorded outcomes\n\nAgent-authored claims, not independently verified facts.\n\n'+'\n'.join(entries))
     if outcomes:
-        desired['knowledge/v3/outcomes.md'] = render({'generated': True, 'kind': 'receipt-index'}, '# Outcome source index\n\nThis index links semantic receipts. It is not an automatic knowledge compiler.\n\n'+''.join(outcomes))
+        guide = ''
+        if sum(map(len, grouped.values())) > len(outcomes):
+            guide = (f'Only the {OUTCOMES_LIMIT} newest receipts are listed. Older receipts remain in `receipts/`; '
+                     '`python3 beyin.py recap --since YYYY-MM-DD --until YYYY-MM-DD` lists them by date.\n\n')
+        header = '# Outcome source index\n\nThis index links semantic receipts. It is not an automatic knowledge compiler.\n\n'
+        desired['knowledge/v3/outcomes.md'] = render(
+            {'generated': True, 'kind': 'receipt-index'}, header + guide + ''.join(outcomes))
     return desired
 
 
@@ -955,7 +971,7 @@ def _human_daily(engine, relative, tracked, warnings=None):
         return True
 
 
-def _durable_receipt_quarantine(engine, db, sources, warnings):
+def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
     """Keep per-event exclusion evidence beside immutable receipts, across state loss.
 
     An event id is immutable. A marker hides only that id, not every future
@@ -994,7 +1010,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
                 data = json.loads(raw) if len(raw) <= 4096 else None
                 if data != expected or type(data.get('schema')) is not int:
                     raise ValueError('invalid receipt quarantine marker')
-            else:
+            elif persist:
                 atomic(path, json.dumps(expected, ensure_ascii=True, sort_keys=True) + '\n')
             checked_marker = True
         except (ValueError, OSError, UnicodeError) as exc:
@@ -1003,7 +1019,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
     # atomic's best-effort directory barrier is insufficient before a view
     # can be unlinked. Batch the required barriers after all markers, including
     # receipts/ itself if created here. Windows has no directory fsync API.
-    if checked_marker and os.name != 'nt':
+    if persist and checked_marker and os.name != 'nt':
         try:
             for parent in (directory, engine.root):
                 descriptor = os.open(parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
@@ -1017,7 +1033,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings):
     return durable
 
 
-def quarantine_receipt_view_history(engine, db, sources, warnings):
+def quarantine_receipt_view_history(engine, db, sources, warnings, *, persist=True):
     """Withhold snapshots through this sync for proven views, without rewriting audit bytes.
 
     A per-source event cutoff survives view retirement, but does not ban a future
@@ -1029,7 +1045,7 @@ def quarantine_receipt_view_history(engine, db, sources, warnings):
     # after a database reset, when prior tracking rows no longer exist. Flat
     # paths require sources evidence; their names alone also fit human notes.
     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_receipts(id TEXT PRIMARY KEY)')
-    durable = _durable_receipt_quarantine(engine, db, sources, warnings)
+    durable = _durable_receipt_quarantine(engine, db, sources, warnings, persist)
     if not sources:
         return durable
     db.execute('CREATE TABLE IF NOT EXISTS receipt_view_history('

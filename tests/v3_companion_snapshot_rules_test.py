@@ -392,6 +392,102 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn('Proje Kurallar.md ölçümü', entry.human_result(
             {'status': 'ok', 'companion_rules_opening': opening}, 'doctor'))
 
+    def test_doctor_measures_a_scope_named_project_folder_once(self):
+        # #893: a .beyin-projects.json name and the folder's own name reach the same rule file.
+        # It is one file to measure and count, under the scope's name as SessionStart resolves
+        # it, so the alias neither repeats a report nor pushes another file past the cap.
+        self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
+        sources = ['projects/p01/Kurallar.md', 'projects/p02/Kurallar.md']
+        for source in sources:
+            (self.vault / source).parent.mkdir(parents=True)
+            body = rules_file(16000)[0]
+            (self.vault / source).write_text(body, encoding='utf-8', newline='\n')
+            self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                               'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'projects/p01': 'Birinci Proje'}}), encoding='utf-8')
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, max_projects=2, report=scanned)
+        self.assertEqual(scanned, {'checked': 2, 'total': 2})
+        self.assertEqual(sorted((e['project'], e['source'], e['status']) for e in results),
+                         [('Birinci Proje', sources[0], 'clipped'), ('p02', sources[1], 'clipped')])
+
+    def test_doctor_measures_fallback_scope_for_a_blocked_subfolder(self):
+        from beyin_v3_projects import resolve_active_project
+
+        self.write('Kurallar.md', '# Rules\n' + ''.join(
+            f'- Proje kuralı {i}: uzun bir yönetim kuralı. [scope: p01]\n' for i in range(1, 120)))
+        folder = self.vault / 'projects' / 'p01'
+        (folder / 'alt').mkdir(parents=True)
+        source = 'projects/p01/Kurallar.md'
+        body = rules_file(2400)[0]
+        (folder / 'Kurallar.md').write_text(body, encoding='utf-8')
+        self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                           'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'projects/p01': 'Birinci Proje', 'projects/p01/alt': ''}}),
+            encoding='utf-8')
+        self.assertEqual(resolve_active_project(self.vault, folder / 'alt'), 'p01')
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, report=scanned)
+        self.assertEqual(scanned, {'checked': 1, 'total': 1})
+        self.assertEqual([(e['project'], e['source'], e['status']) for e in results],
+                         [('p01', source, 'clipped')])
+
+    def test_doctor_measures_the_folder_name_an_explicit_project_opens(self):
+        # A hook payload's project wins over the working directory, and the folder's own name
+        # opens the same rule file as the scope name. Global rules scoped to the folder name
+        # leave it less room, so doctor measures that opening too while counting the file once.
+        self.write('Kurallar.md', '# Rules\n' + ''.join(
+            f'- Proje kuralı {i}: uzun bir yönetim kuralı. [scope: p01]\n' for i in range(1, 120)))
+        folder = self.vault / 'projects' / 'p01'
+        folder.mkdir(parents=True)
+        source = 'projects/p01/Kurallar.md'
+        body = rules_file(2400)[0]
+        (folder / 'Kurallar.md').write_text(body, encoding='utf-8')
+        self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                           'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        (self.vault / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'projects/p01': 'Birinci Proje'}}), encoding='utf-8')
+        shares = {}
+        for name in ('Birinci Proje', 'p01'):
+            opening = {}
+            companion.context(self.store, 5000, '0' * 24, 'claude', project=name, report=opening)
+            shares[name] = [r['clipped'] for r in opening.get('project_rules', [])
+                            if r['source'] == source]
+        self.assertEqual(shares, {'Birinci Proje': [False], 'p01': [True]})
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, report=scanned)
+        self.assertEqual(scanned, {'checked': 1, 'total': 1})
+        self.assertEqual([(e['project'], e['source'], e['status']) for e in results],
+                         [('p01', source, 'clipped')])
+
+    def test_doctor_keeps_folders_that_differ_by_dotless_i_apart(self):
+        # kir and kır are two folders and two rule files. SessionStart finds each by _scope_key
+        # (NFC, casefold), which keeps i and ı apart, so the dedupe must not fold them together.
+        self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
+        sources = ['projects/kir/Kurallar.md', 'projects/kır/Kurallar.md']
+        # A file system whose case-insensitive names fold ı and i together has one folder here,
+        # so the scenario cannot exist there: judge by its behaviour, not by the platform.
+        folders = [(self.vault / source).parent for source in sources]
+        folders[0].mkdir(parents=True)
+        try:
+            folders[1].mkdir()
+        except FileExistsError:
+            self.skipTest('file system treats ı and i as the same letter')
+        if os.path.samefile(*folders):
+            self.skipTest('file system treats ı and i as the same letter')
+        for source in sources:
+            body = rules_file(16000)[0]
+            (self.vault / source).write_text(body, encoding='utf-8', newline='\n')
+            self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                               'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+        scanned = {}
+        results = companion.project_rules_opening(self.store, 5000, report=scanned)
+        self.assertEqual(scanned, {'checked': 2, 'total': 2})
+        self.assertEqual(sorted((e['project'], e['source'], e['status']) for e in results),
+                         sorted([('kir', sources[0], 'clipped'), ('kır', sources[1], 'clipped')]))
+
     def test_rules_notice_keeps_long_receipt_within_total_budget(self):
         for name, body in self.bodies.items():
             self.write(name, body)

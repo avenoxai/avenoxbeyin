@@ -292,7 +292,10 @@ class InstalledReferenceDiscoveryTest(unittest.TestCase):
                     report = json.loads(self.doctor(*flags))
                     self.assertEqual(report['instruction_references'],
                                      {'status': 'unavailable', 'error': 'PermissionError'})
-                    self.assertNotEqual(report['status'], 'needs_attention')
+                    # An unavailable reference check is information only. A managed file this
+                    # fixture made unreadable or rewrote still blocks the next update (#995).
+                    self.assertEqual(report['status'] == 'needs_attention',
+                                     bool(report['katman']['degisen_yonetilen']))
                     for key in ('state_location', 'preferences', 'jev'):
                         self.assertIn(key, report)
             human = self.doctor('--human')

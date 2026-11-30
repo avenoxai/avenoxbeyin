@@ -5,11 +5,13 @@ description: Beyin kasasının gerçekten çalışıp çalışmadığını denet
 
 # Beyin doktoru
 
+Bu dosyayı düzenleme, yerel ekleri `.agents/skills-local/beyin-doktor.md` dosyasına yaz. Varsa eki oku ve uygula, güvenlik ve onay kuralları dışında ek önceliklidir.
+
 Vault kökündeki `beyin.py` ile çalış. macOS/Linux: `python3 beyin.py doctor`; Windows: `py -3 beyin.py doctor`. Eski Bash hook listelerini veya başka bir kullanıcının yollarını kopyalama.
 
 Çıktıdaki sürüm, bekleyen/başarısız işler, son sync, kaynak çakışmaları ve skill durumunu oku. Komut exit 0 olsa bile boş lifecycle geçmişini 'istemci bağlantısı doğrulandı' diye yorumlama. Hata loglarını veya özel notları sohbete dökmeden, arızayı ve en küçük düzeltmeyi açıkla.
 
-Kaynak değişikliği indekslenmemişse `python3 beyin.py sync`; skill dosyaları farklıysa `python3 beyin.py skill-sync` ile kontrollü uzlaştır. İki taraf da değişmişse dosyaları koru ve hangi sürümün seçilmesi gerektiğini belirt. Güncelleme yarım kaldıysa `beyin-guncelle` yolunu kullan; runtime veritabanını veya kullanıcı dosyalarını silerek sağlık göstergesini yeşile çevirme.
+Kaynak değişikliği indekslenmemişse `python3 beyin.py sync`; yönetilen skill'e ek yazılmışsa doctor'ın gösterdiği satırları ek dosyasına taşı. Diğer skill kopyaları farklıysa `python3 beyin.py skill-sync` ile kontrollü uzlaştır. İki taraf da değişmişse dosyaları koru ve hangi sürümün seçilmesi gerektiğini belirt. Güncelleme yarım kaldıysa `beyin-guncelle` yolunu kullan; runtime veritabanını veya kullanıcı dosyalarını silerek sağlık göstergesini yeşile çevirme.
 
 İstemci bağlantısını doğrulamak gerektiğinde özel veri içermeyen bir deneme notu kullan. Yeni gerçek oturumda yalnız hook bağlamından bu nottaki bilgiyi istemek, dosyanın varlığını kontrol etmekten daha güçlü kanıttır. Codex'te doğru proje ve `/hooks` güvenini, Claude'da yeni proje oturumunu, Antigravity headless kullanımında `--add-dir VAULT` bağını, Kiro IDE/CLI V3'te vault klasörünü ve `.kiro/hooks/beyin-v3.json` dosyasını, OpenCode'da vault klasöründe açılmasını ve `.opencode/plugins/beyin-v3.js` dosyasını, OMP'de vault klasöründe açılmasını ve `.omp/hooks/pre/beyin-v3.ts` dosyasını kontrol et. Pi'de `.pi/extensions/beyin-v3.ts`, proje güveni ve yeni oturumu kontrol et; dış projede yalnız açık `--beyin-project-root` kapsamlı bridge'i kullan (`docs/v3/PI.md` ürün belgesi). Güven hashlerini yazma ve bypass ile alınan sonucu normal kurulum kanıtı sayma.
 

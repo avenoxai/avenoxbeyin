@@ -118,6 +118,11 @@ class UpdateAfterStepsTest(unittest.TestCase):
         self.assertEqual([s['id'] for s in matching], ['good-1'])
 
     def test_legacy_package_without_after_update_updates_cleanly(self):
+        def remove_steps(files):
+            metadata = json.loads(files['manifest.json'])
+            metadata.pop('after_update_steps', None)
+            files['manifest.json'] = json.dumps(metadata).encode()
+        rewrite_zip(self.package, self.package, remove_steps)
         res = self.module.update(self.vault, self.state, self.package)
         self.assertEqual(res['status'], 'updated')
         self.assertNotIn('after_update_steps', res)

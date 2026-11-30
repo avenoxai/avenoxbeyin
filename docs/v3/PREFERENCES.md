@@ -24,8 +24,11 @@ sonrası tercih tekrar uygulanır. Obsidian günlük not eklentisi düz görün�
 oraya yazılan metin de elle düzenlenmiş görünüm sayılır ve kurtarmada arşivlenir.
 
 Flat hedefinde motorun takip etmediği, generated olmayan bir insan günlüğü varsa dosya
-korunur, görünüm yazılmaz ve çakışma oluşmaz. Receipt'ler `knowledge/v3/outcomes.md`
-içinde kalır; insan günlüğüne referans veren receipt'ler bağlamdan gizlenmez.
+korunur, görünüm yazılmaz ve çakışma oluşmaz.
+`knowledge/v3/outcomes.md` yalnız en yeni 50 receipt'i gösterir; her receipt `receipts/`
+klasöründe kalır. İnsan günlüğü olan bir günün kayıtları örneğin
+`python3 beyin.py recap --since 2026-09-28 --until 2026-09-28 --limit 100` ile listelenir.
+İnsan günlüğüne referans veren receipt'ler bağlamdan gizlenmez.
 Düzen değişince eski takip edilen görünüm yalnız son yazılan baytlarla aynıysa kaldırılır.
 Elle düzenlenmiş görünüm korunur ve `sync` ile `doctor` görünür uyarı verir.
 `python3 beyin.py sync --recover-views` bu düzenlemeyi yanındaki `.archive/` içine
@@ -72,7 +75,7 @@ dışı bırakılan kaynağa bağlı) event id de gösterilmez; bağlantı yaln�
 
 Obsidian grafiği düğümleri dosya adıyla etiketler; `aliases` veya `title` özelliği çekirdek
 grafikteki etiketi değiştirmez. Receipt düğümleri bu yüzden grafikte hash adıyla görünür ve
-her receipt'e bağlanan `outcomes` büyük bir merkez düğüm olur. Beyin `.obsidian/` ayarlarına
+son kayıtlara bağlanan `outcomes` büyük bir merkez düğüm olur. Beyin `.obsidian/` ayarlarına
 dokunmaz; receipt'leri grafikten çıkarmak Obsidian'da kullanıcının seçimidir:
 
 - Yalnız grafikten gizlemek için Graph view ayarlarında (dişli simgesi) Filters > Search files
@@ -143,7 +146,15 @@ karakter gösterir; satır başına ~50 karakterlik kurallarla bu 30 ile 60 kura
 
 `python3 beyin.py preferences --secret-filter on` komutu receipt özeti, note-create ve task-create gövdesi, bu komutların ve task-update değişikliklerinin `title`, `next_action`, `completion_criterion` ve `facts` alanlarında yaygın erişim anahtarı biçimlerini yazmadan önce `[REDACTED]` ile değiştirir. Varsayılan kapalıdır; profil değişikliği bu bağımsız tercihi değiştirmez. Kapatmak için `--secret-filter off` kullan.
 
+Tercih kapalıyken vault klasörünün dışındaki bir çalışma klasöründen gelen yazmalar ayrıca denetlenir (örneğin köprünün ya da Stop hatırlatmasının başka bir proje klasöründeki ajana not veya receipt yazdırdığı durum). Denetlenen işlemler yeni içerik ekleyenlerdir: `note-create`, `note-edit`, `homepage-create`, `task-create`, `task-update`, `receipt`, `checkpoint` (`--dry-run` önizlemesi hariç), `chat-trace write` ve özet veren `chat-trace backfill`, `mutation-queue --enqueue`. Bu isteklerdeki herhangi bir metin (gövde, başlık, etiket, `facts`, bağlantı, event id, bayrak değeri, `--file` ya da `--summary-file` dosya adı ve içeriği, stdin) tanınan bir sır içeriyorsa komut hiçbir şey yazmadan, kuyruğa almadan ve runtime klasörüne dokunmadan çıkış 1 ile reddedilir. JSON hata çıktısı `OutsideSecretRefused` adını ve sırrın bulunduğu alanı ya da seçeneği söyler, sırrın kendisini söylemez; `--human` çıktısı yalnız mesajı gösterir. Sırrı çıkarıp komutu yeniden çalıştır. Metin gerçekte sır değilse (örneğin bir anahtar biçimini anlatan örnek), tam değeri yazmadan anlat ya da aynı komutu vault klasörünün içinden çalıştır (`chat-trace backfill` özetini nereden çalışırsa çalışsın kendisi de denetler; orada tek yol tam değeri yazmamaktır). Hiçbir şey maskelenmediği için yazılan metin istenen metindir (sohbet izi her metni zaten tek satıra katlar); tekrar, kopya ve çakışma karşılaştırmaları eskisi gibi çalışır. İstek denetiminden geçen bir yazmada sync motoru, tercih açık olsaydı maskeleyeceği her metni yazacağı biçimiyle (sayılar, katlanmış sohbet izi paragrafı, düzenlemeden sonraki notun tamamı) aynı algılayıcıyla yeniden denetler ve sır bulursa maskelemek yerine reddeder. Bu ikinci denetim çok adımlı bir komutta önceki temiz adımlar yazıldıktan sonra devreye girebilir: sır hiçbir zaman yazılmaz, ama komut yarıda durabilir; `checkpoint` reddedilen adımı `steps` içinde hata olarak gösterir. Bu yüzden zaten sır içeren bir notu dışarıdan düzenlemek de (`note-edit`, sohbet izi) tercih açıkkenki gibi reddedilir. Dışarıdan çalışan bir komut tercihi bir kez okur; o anki değer bütün komut için geçerlidir. Okumalar, önizlemeler, ayarlar ve kuyruktaki bir kaydın `--retry`/`--dismiss` işlemi denetlenmez. Çalışma klasörü vault'la çözülmüş yoluyla ve klasör kimliğiyle karşılaştırılır: vault'a giden bir symlink içeride, vault altına bağlanmış bir proje klasörü dışarıda sayılır; silinmiş ya da okunamayan bir çalışma klasörü dışarıda sayılır. Kurulumda sır denetimi modülü eksikse dışarıdan gelen bu yazmalar reddedilir.
+
+Vault içinden çalışan komutlar ve tercih açıkken her yerden çalışan komutlar eskisi gibidir. Tercih açıkken yalnız yukarıda sayılan alanlar maskelenir: receipt özeti (`checkpoint`'in receipt adımı dahil), `note-create` ve `task-create` gövdesi, bunların ve `task-update` değişikliklerinin `title`, `next_action`, `completion_criterion` ve `facts` alanları; event id, etiket, bağlantı ve sorumlu gibi diğer alanlar olduğu gibi yazılır. `note-edit`, `homepage-create`, `chat-trace write` ve `checkpoint`'in kart, Threads ve sohbet izi adımları metni değiştirmez, sır içeren sonucu yazmadan reddeder; `mutation-queue --enqueue` kaydı olduğu gibi kuyruğa alır, `--replay` her kaydı hedef yazıcısının (not ya da görev yazıcısı) kuralıyla işler.
+
+Bu denetim şu yazıcıları kapsamaz; her biri nereden çalıştırılırsa çalıştırılsın eskisi gibi davranır: Yakala yakalamaları (`yakala ekle`, `yakala bitti`, açılır pencere), `ingest-server` ve `workspace provision` metni sır süzgecinden geçirmeden yazar, tercih açık olsa bile (`workspace plan` yalnız önizleme döndürür, yazmaz); `beyin.py web` sayfasının görev yazmaları kişinin kendi kapısıdır, sunucu hangi klasörden başlatılırsa başlatılsın yalnız tercihe uyar; `learn` adayı her zaman maskeler; `ingest` yalnız runtime klasörüne yazar ve süzmez; `mutation-queue --replay` daha önce kabul edilmiş kayıtları tercihe göre işler. Yakalama yollarının da dışarıdan gelen sırrı reddetmesi ayrı bir sonraki iştir.
+
 `TYPESAFE_API_KEY=...`, `OPENAI_API_KEY=...`, `MY_SECRET=...`, `DB_PASSWORD=...`, `AWS_SECRET_ACCESS_KEY=...` ve `PRIVATE_KEY=...` gibi ön ekli ortam değişkeni atamaları da tanınır; `export`, `set`, `$env:`, `os.environ["..."] = ...` ve tırnaklı yazım desteklenir. Ad ile değer arasında `=` veya `:` olmayan Windows `setx` ve `[Environment]::SetEnvironmentVariable` ile fish `set -x` komutları da tanınır; bu komutlarda tırnaksız değer en az bir rakam içermelidir, böylece düz yazıdaki bir sonraki kelime karartılmaz. Tanınan sır adı değişkenin sonunda olmalıdır: `PUBLIC_API_KEY_NAME`, `API_KEY_COUNT` ve `SSH_PRIVATE_KEY_PATH` gibi yapılandırma adları bu nedenle karartılmaz. Hugging Face tokenizer alanları (`pad_token`, `eos_token`, `bos_token`, `unk_token`, `sep_token`, `cls_token`, `mask_token`) sır sayılmaz. Türkçe harf içeren bir adda (`KİŞİSEL_API_KEY=...`) değer karartılır, adın Türkçe kısmı korunur. Mevcut değer uzunluğu ve biçim sınırları geçerlidir; her ortam değişkeni veya kısa parola sır olarak algılanmaz.
+
+Not ve görev metinlerinde ve receipt özetinde, tek başına bir satırdaki `Şifre: değiştirilmedi.` ve `Parola: yenilenecek.` gibi durum bildirimleri korunur. Etiketten sonra iki nokta ve bir boşluk gelmeli. Ardından yalnızca küçük harflerden oluşan tek bir sözcük ve satır sonunda nokta olmalı. Aynı satır gerçekten bir parola içeriyorsa süzgeç bunu ayırt edemez. Böyle bir değeri nota yapıştırmadan önce `[REDACTED]` ile değiştir. Bir durum bildirimi yanlışlıkla maskelendiyse özgün kaynaktan “Şifre değiştirilmedi.” gibi bir cümleyle yeniden yazabilirsin.
 
 Ek sabit sır değerleri vault dışındaki runtime klasöründe `secret-patterns.txt` dosyasına, satır başına bir değer olarak yazılabilir. Dosya regex çalıştırmaz; yorum satırları `#` ile başlar. Eşleşen metinler veya değerler sağlık kaydına yazılmaz, yalnız toplam eşleşme sayısı `doctor` sonucunda gösterilir. Bu önlem kazara kalıcı yazımı azaltır; tam bir DLP veya önceden yazılmış notları temizleme aracı değildir.
 
@@ -481,7 +492,9 @@ Hariç tutulabilen bileşenler:
 
 `beyin-kontrol` skill'i yalnız kullanıcı açıkça istediğinde çalışır ve onay olmadan yazmaz; `veri-cek` de yalnız kullanıcı istediğinde başlar. İkisinin de tek başına hariç tutma adı yoktur, `skills` beş başlangıç skill'ini birlikte kaldırır. Yeni bir ad eski sürümlerin `.beyin-exclusions.json` doğrulamasını bozacağı için rollback uyumluluğu adına eklenmedi.
 
-Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dosyasında saklanır (`.beyin-preferences.json` dosyasını değiştirmez; böylece eski sürümlere rollback 3.4.0 uyumlu kalır). Tercih kaydedildiğinde bir sonraki kurulum veya güncellemede uygulanır (`update` veya `install`). Değiştirilmemiş hariç tutulan dosyalar temizlenir, kullanıcının değiştirdiği dosyalar ise çakışma vermeden korunur. `doctor` çıktısı hem uygulanan hariç tutmaları hem de bekleyen değişiklikleri gösterir.
+Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dosyasında saklanır. Böylece `.beyin-preferences.json` biçimi 3.4.0 ile uyumlu kalır.
+
+Dosya vault ile eşitlendiğinde seçim öbür makineye de geçer. Her makine seçimi bir sonraki kurulumda veya daha yeni bir sürüme güncellenirken uygular. O zamana kadar `doctor` bekleyen farkı `pending_exclusions` alanında gösterir. Kurulum, hariç tutulan dosyalardan değişmemiş olanları kaldırır ve kullanıcının değiştirdiklerini korur. Ayrıntılar [çok makineli kullanım bölümünde](MULTI-MACHINE.md#ne-eşitlenir).
 
 ## Hermes platform tercihi (`hermes-platforms.json`)
 

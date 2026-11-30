@@ -277,7 +277,8 @@ def hint(state, harness, payload):
     return ''
 
 
-def write(vault, state, harness, session, text, *, day=None, record=None, checkpoint_key=None):
+def write(vault, state, harness, session, text, *, day=None, record=None, checkpoint_key=None,
+          secret_policy=None):
     """Append only the explicitly supplied summary through the existing source writer.
 
     `day` is set only by the explicit backfill (#599): a past session's own first day, so its
@@ -323,6 +324,7 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
                         'paragraph_chars': len(paragraph), 'covered_turns': value['covered'],
                         'remote_allowed': False}
         engine = SyncEngine(vault, state)
+        engine.secret_policy = secret_policy  # The CLI's outside decision for this invocation.
         recovered_month = value.get('backfill_month') if record is not None and value.get('backfill_digest') else None
         month = recovered_month or today[:7]
         if not isinstance(month, str) or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):

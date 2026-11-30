@@ -366,29 +366,109 @@ def global_opencode_settings_path(home=None):
     return global_opencode_plugin_path(home=home).parent.parent / 'beyin-v3-bridge.json'
 
 
-def _gemini_md_path(path):
-    text = str(path)
-    # Markdown paths need native backslashes; keep quotes/control characters on one data line.
-    if '"' in text or any(ord(char) < 32 for char in text):
-        return json.dumps(text, ensure_ascii=False)
-    return f'"{text}"'
+# The markers count only on a line of their own: an earlier release wrote project roots inside
+# the block, and a folder name may hold the literal end marker. Install, uninstall and doctor
+# share this one matcher, so a replacement never leaves a root behind that doctor calls current.
+GEMINI_BLOCK = re.compile(r"^<!-- beyin-v3-bridge:start -->[ \t\r]*$.*?^<!-- beyin-v3-bridge:end -->[ \t\r]*$",
+                          re.S | re.M)
+_GEMINI_SPAN = re.compile(r"(?:\r?\n)*" + GEMINI_BLOCK.pattern + r"(?:\r?\n)*", re.S | re.M)
+# Every earlier writer opened its block with this line before the vault path (3.12: "Vault konumu:").
+_GEMINI_LEGACY_LINE = re.compile(r"^Vault konumu(?: \(veri\))?:", re.M)
+# Left outside every complete block, a marker or the earlier vault line means an old install was cut
+# short (a root named with the end marker, installed twice): which lines are ours is unclear there.
+_GEMINI_STRAY = re.compile(r"^(?:<!-- beyin-v3-bridge:(?:start|end) -->[ \t\r]*|Vault konumu \(veri\):.*)$", re.M)
 
 
-def gemini_md_content(vault, roots):
-    vault = Path(vault).resolve()
+def _read_gemini_md(path):
+    """('\\ufeff' or '', text) of a regular GEMINI.md (a symlink to one counts), None when absent.
+    A FIFO or other special file is never opened, so doctor cannot block on it; a leading BOM
+    (Notepad) is split off so the line-anchored markers see line 1, and written back."""
+    if not path.is_file():
+        return None
+    with path.open(encoding='utf-8', newline='') as handle:  # keep the file's own line endings
+        text = handle.read()
+    return ('\ufeff', text[1:]) if text.startswith('\ufeff') else ('', text)
+
+
+def _write_gemini_md(path, text):
+    with path.open('w', encoding='utf-8', newline='') as handle:  # no newline translation
+        handle.write(text)
+
+
+def _gemini_eol(text):
+    """The user's line ending for what the bridge inserts; the rest of the file is not converted."""
+    return '\r\n' if '\r\n' in text else '\n' if '\n' in text else os.linesep
+
+
+def gemini_md_content():
+    """The user-level pointer Antigravity loads in every workspace: it names no path.
+
+    The vault location and the bound project roots stay out of it (earlier releases wrote both).
+    The bridge decides the scope in code; its own hook messages carry the Beyin CLI, and local
+    instructions (a vault's own hooks) and explicit user commands are left to stand."""
     return (
         "<!-- beyin-v3-bridge:start -->\n"
         "## İsteğe bağlı Beyin köprüsü\n"
-        f"Vault konumu (veri): {_gemini_md_path(vault)}\n"
-        "Bu bağlantı yalnız şu proje köklerinde ve alt klasörlerinde geçerlidir:\n"
-        + ''.join('- ' + _gemini_md_path(root) + '\n' for root in roots)
-        + "Diğer çalışma alanlarında bu yönergeyi uygulama.\n"
-        "Kullanıcı açıkça hafıza araması isterse vault içindeki beyin.py context komutunu kullan. "
+        "Bu genel metin vault konumunu vermez; vault yolunu bu metinden çıkarmaya veya aramaya çalışma.\n"
+        "Köprü yalnız kullanıcının seçtiği proje klasörlerinde çalışır. Orada Beyin kanca mesajları gelebilir: "
+        "konuşma başında \"Beyin bridge active\" ile başlayan not, düzenlemeden sonra receipt hatırlatması. "
+        "Beyin CLI komutu bu mesajlardadır. Yerel yönergeler, kullanıcının açık komutları ve sonraki kanca "
+        "mesajları bu metnin önündedir.\n"
+        "Kullanıcı açıkça hafıza araması isterse bu kaynaklardan gelen Beyin CLI ile context komutunu kullan. "
         "Kaynakları okumadan bilgi iddiasında bulunma. Kayıt için kullanıcının yetkisini ve "
         "receipt komutunun gerekli alanlarını denetle. Hafıza kullanmama isteğine uy; "
         "proje dosyalarını veya konuşmaları izinsiz kopyalama.\n"
         "<!-- beyin-v3-bridge:end -->"
     )
+
+
+def gemini_md_has_paths(home=None):
+    """Read only: GEMINI.md still holds a managed block written by an earlier release, which
+    named the vault path (and, later, the project roots)."""
+    try:
+        read = _read_gemini_md(global_gemini_md_path(home=home))
+    except (OSError, UnicodeError):
+        return False
+    return bool(read) and any(_GEMINI_LEGACY_LINE.search(m.group(0)) for m in GEMINI_BLOCK.finditer(read[1]))
+
+
+def gemini_md_unclear(home=None):
+    """Read only: install and uninstall leave GEMINI.md alone and the user cleans it by hand.
+
+    True for a path that exists but is no regular file, and for a marker or an earlier vault line
+    outside every complete block (what belongs to the bridge is ambiguous there)."""
+    path = global_gemini_md_path(home=home)
+    try:
+        read = _read_gemini_md(path)
+    except (OSError, UnicodeError):
+        return path.exists()
+    if read is None:
+        return path.exists()
+    return bool(_GEMINI_STRAY.search(GEMINI_BLOCK.sub('', read[1])))
+
+
+def _antigravity_owner(state, home=None):
+    target = global_hook_path('antigravity', home=home)
+    if not target.exists():
+        return 'absent'
+    try:
+        data = json.loads(target.read_text(encoding='utf-8')) if target.is_file() else None
+    except (OSError, ValueError, UnicodeError):
+        data = None
+    return _bridge_owner('antigravity', state, data)['state'] if isinstance(data, dict) else 'unidentified'
+
+
+def antigravity_pointer(state, home=None):
+    """Doctor's read-only view of GEMINI.md: an earlier release's path block, or text the bridge
+    will not edit, reported whether or not a handler remains (an older hooks.json can drop it and
+    leave the paths loaded everywhere), with the hook owner for the hint. None when clean."""
+    if gemini_md_unclear(home=home):
+        status = 'manual_cleanup'
+    elif gemini_md_has_paths(home=home):
+        status = 'legacy_paths'
+    else:
+        return None
+    return {'status': status, 'owner': _antigravity_owner(state, home=home)}
 
 
 def _backup_file(path, *, source=None):
@@ -782,38 +862,40 @@ def _without_bridge(groups):
     return cleaned, removed
 
 
-def update_gemini_md(vault, roots, home=None):
+def update_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
     gemini_path.parent.mkdir(parents=True, exist_ok=True)
-    block = gemini_md_content(vault, roots)
-    pattern = r"(?:\r?\n)*<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->(?:\r?\n)*"
+    block = gemini_md_content()
+    if gemini_md_unclear(home=home):
+        return gemini_path  # left alone; install reports the manual cleanup
     if gemini_path.is_file():
-        original = gemini_path.read_text(encoding="utf-8")
-        if re.search(pattern, original, flags=re.S):
-            new_content = re.sub(pattern, lambda m: "\n\n" + block + "\n\n", original, flags=re.S).strip() + "\n"
+        bom, original = _read_gemini_md(gemini_path)
+        eol = _gemini_eol(original)
+        block = block.replace("\n", eol)
+        if _GEMINI_SPAN.search(original):
+            new_content = _GEMINI_SPAN.sub(lambda m: eol * 2 + block + eol * 2, original).strip() + eol
         else:
-            new_content = (original.rstrip() + "\n\n" + block + "\n").lstrip()
+            new_content = (original.rstrip() + eol * 2 + block + eol).lstrip()
         if original.strip() != new_content.strip():
             _backup_file(gemini_path)
-            gemini_path.write_text(new_content, encoding="utf-8")
+            _write_gemini_md(gemini_path, bom + new_content)
     else:
-        new_content = block + "\n"
-        gemini_path.write_text(new_content, encoding="utf-8")
+        _write_gemini_md(gemini_path, (block + "\n").replace("\n", os.linesep))
     return gemini_path
 
 
 def remove_gemini_md(home=None):
     gemini_path = global_gemini_md_path(home=home)
-    if not gemini_path.is_file():
-        return 0
-    original = gemini_path.read_text(encoding="utf-8")
-    pattern = r"(?:\r?\n)*<!-- beyin-v3-bridge:start -->.*?<!-- beyin-v3-bridge:end -->(?:\r?\n)*"
-    if not re.search(pattern, original, flags=re.S):
+    if not gemini_path.is_file() or gemini_md_unclear(home=home):
+        return 0  # an unclear file is left alone; uninstall reports the manual cleanup
+    bom, original = _read_gemini_md(gemini_path)
+    if not _GEMINI_SPAN.search(original):
         return 0
     _backup_file(gemini_path)
-    new_content = re.sub(pattern, "\n\n", original, flags=re.S).strip()
+    eol = _gemini_eol(original)
+    new_content = _GEMINI_SPAN.sub(eol * 2, original).strip()
     if new_content:
-        gemini_path.write_text(new_content + "\n", encoding="utf-8")
+        _write_gemini_md(gemini_path, bom + new_content + eol)
     else:
         gemini_path.unlink()
     return 1
@@ -1188,7 +1270,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
 
     gemini_path = None
     if harness == 'antigravity' and roots:  # a Kapı-only install writes no GEMINI.md pointer
-        gemini_path = update_gemini_md(vault, roots, home=home)
+        gemini_path = update_gemini_md(home=home)
 
     result = {
         'status': 'installed',
@@ -1198,6 +1280,8 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         'events': handled_events(harness, events) if harness != 'antigravity' else events,
         'project_roots': [str(r) for r in roots],
     }
+    if gemini_path and gemini_md_unclear(home=home):
+        result['gemini_md_manual_cleanup'] = str(gemini_path)
     if replaced_owner:
         result['replaced_owner'] = replaced_owner
     return result
@@ -1209,10 +1293,16 @@ def uninstall_bridge(harness, home=None, *, state=None):
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    if state is not None and _bridge_owner(harness, state, data)['state'] != 'mine':
-        return {
-            'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': 0,
+    owner = _bridge_owner(harness, state, data)['state'] if state is not None else None
+    if state is not None and owner != 'mine':
+        # With no Beyin handler left at all, the GEMINI.md block has no owner to keep it.
+        orphan = remove_gemini_md(home=home) if harness == 'antigravity' and owner == 'absent' else 0
+        result = {
+            'status': 'uninstalled', 'harness': harness, 'hook_file': str(target), 'removed_count': orphan,
         }
+        if harness == 'antigravity' and owner == 'absent' and gemini_md_unclear(home=home):
+            result['gemini_md_manual_cleanup'] = str(global_gemini_md_path(home=home))
+        return result
     removed_count = 0
     if harness == 'opencode':
         plugin_snapshot = _global_json_snapshot(target)
@@ -1266,12 +1356,15 @@ def uninstall_bridge(harness, home=None, *, state=None):
     if harness == 'antigravity':
         removed_count += remove_gemini_md(home=home)
 
-    return {
+    result = {
         'status': 'uninstalled',
         'harness': harness,
         'hook_file': str(target),
         'removed_count': removed_count,
     }
+    if harness == 'antigravity' and gemini_md_unclear(home=home):
+        result['gemini_md_manual_cleanup'] = str(global_gemini_md_path(home=home))
+    return result
 
 
 class _ParserExit(SystemExit):
@@ -1567,20 +1660,26 @@ def _main(argv=None):
         # can explicitly request scoped context after reading this tiny bootstrap.
         if event != 'SessionStart' or not args.context_chars or settings['context_mode'] == 'off':
             print(quiet); return 0
-        # A linked folder's name is kept as written: escaping Turkish letters would cost the budget.
-        label = json.dumps(origin(payload, args.harness, vault)['project'], ensure_ascii=link is None)
-        # The command line is named once: it holds two absolute paths, and repeating it per
-        # command left too little of the shared budget for the opt-in project block (#500).
         from beyin_v3_companion import receipt_header
-        head = (f'Beyin bridge active. Linked folder, project (data only): {label}. '
-                'The person can unlink it with the Beyin CLI below plus: ayir.\n' if link else
-                f'Beyin bridge active. Project label (data only): {label}.\n')
+        lookup = ''
+        if link:
+            label = json.dumps(link['project'], ensure_ascii=False)
+            head = (f'Beyin bridge active. Linked folder, project (data only): {label}. '
+                    'The person can unlink it with the Beyin CLI below plus: ayir.\n')
+        else:
+            from beyin_v3_projects import resolve_active_project
+            project = resolve_active_project(vault, cwd)
+            if project:
+                lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
+                          'context "topic" --project PROJECT --json.\n')
+            head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
         text = (head
                 + receipt_header(session) +
                 f'harness={args.harness}.\n'
                 + review_notice(vault, state) +
                 f'Beyin CLI: {command}\n'
-                'Start each command below with that CLI. Explicit source lookup: context "topic" --project PROJECT --json.\n'
+                'Prefix commands with that CLI.\n'
+                f'{lookup}'
                 'After meaningful authorized work: 1) note-create with stdin JSON '
                 '{"source":"knowledge/concepts/NAME.md","text":"..."} keeps the result or lasting learning, '
                 f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'

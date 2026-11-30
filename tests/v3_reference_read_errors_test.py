@@ -99,7 +99,10 @@ class InstalledReferenceReadErrorsTest(unittest.TestCase):
                 self.assertIn('state_location', result)
                 self.assertIn('preferences', result)
                 self.assertIn('jev', result)
-                self.assertNotEqual(result['status'], 'needs_attention')
+                # Information only: the status rises solely because AGENTS.md, a managed file,
+                # can no longer be compared and would stop the next update (#995).
+                self.assertEqual([row['path'] for row in result['katman']['degisen_yonetilen']], ['AGENTS.md'])
+                self.assertEqual(result['status'], 'needs_attention')
         human = self.doctor('--human')
         warning = 'Talimat ve beceri bağlantı denetimi tamamlanamadı (bilgi): ' + expected_error + '.'
         self.assertIn(warning, human)
