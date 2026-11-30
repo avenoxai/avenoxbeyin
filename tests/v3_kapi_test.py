@@ -490,6 +490,7 @@ class BridgeKapiTest(Base):
             self.assertIn('hafızamı burada kullan', description)
             self.assertIn(str(self.vault / 'beyin.py'), text)
             self.assertIn(kapi.SKILL_MARKER, text)
+            self.assertIn('zaten açık olan oturumlar da', text)
         self.assertFalse(kapi.skill_path('antigravity').exists())
         again = self.cli('kapi', 'kur', '--istemci', 'claude', '--istemci', 'codex', '--json')
         self.assertEqual([(row['hooks'], row['skill']) for row in json.loads(again.stdout)['clients']],
@@ -668,7 +669,9 @@ class BridgeKapiTest(Base):
                       ['hookSpecificOutput']['additionalContext'])
         skill = kapi.skill_path('claude')
         skill.write_text(skill.read_text(encoding='utf-8') + '\nbenim notum\n', encoding='utf-8')
-        self.assertEqual(self.cli('kapi', 'kaldir').returncode, 0)
+        result = self.cli('kapi', 'kaldir', '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'uninstalled')
         self.assertIn('--project-root', bridge._decoded_command(self.hook_command()))
         self.assertIn('benim notum', skill.read_text(encoding='utf-8'))
 
@@ -719,6 +722,7 @@ class BridgeKapiTest(Base):
 
         with patch.object(Path, 'unlink', busy):
             first = kapi.uninstall(self.state, self.vault)
+        self.assertEqual(first['status'], 'partial')
         self.assertIn({'skill': str(skill), 'reason': 'unreadable'}, first['kept'])
         self.assertTrue(skill.exists())
         self.assertEqual(self.cli('kapi', 'kaldir').returncode, 0)
@@ -917,7 +921,8 @@ class BridgeKapiTest(Base):
         settings = custom / 'settings.json'
         self.assertTrue(bridge_commands(settings))
         result = self.cli('kapi', 'kaldir')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('kısmen kaldırıldı', result.stdout)
         self.assertIn('başka bir ayar klasörüyle', result.stdout)
         self.assertTrue(bridge_commands(settings))
         self.assertTrue((self.state / kapi.RECORD).exists())
@@ -997,7 +1002,9 @@ class BridgeKapiTest(Base):
         settings = first / 'settings.json'
         good = settings.read_bytes()
         settings.write_text('{ bozuk', encoding='utf-8')
-        self.assertEqual(run(first, 'kapi', 'kaldir').returncode, 0)
+        result = run(first, 'kapi', 'kaldir', '--json')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'partial')
         self.assertTrue((self.state / kapi.RECORD).exists())  # the entry was not verified, so it stays
         settings.write_bytes(good)
         self.assertEqual(run(first, 'kapi', 'kaldir').returncode, 0)
@@ -1060,6 +1067,29 @@ class WindowProviderTest(unittest.TestCase):
                     patch.object(kapi.os.path, 'isfile', side_effect=lambda path: False):
                 self.assertEqual(kapi.ask_window('metin'), 'unavailable')
         self.assertEqual(len(calls), 1)  # only the Tk child; the PATH zenity never ran
+
+
+    def test_linux_confirmation_defaults_to_decline(self):
+        for tool, code, output, answer in (
+                ('zenity', 0, b'', 'yes'), ('zenity', 1, b'', 'no'),
+                ('kdialog', 0, b'no\n', 'no'), ('kdialog', 0, b'yes\n', 'yes'),
+                ('kdialog', 1, b'', 'no'), ('kdialog', 0, b'', 'no')):
+            with self.subTest(tool=tool, code=code, output=output):
+                executable = '/usr/bin/' + tool
+                results = [subprocess.CompletedProcess([], 3, b'', b''),
+                           subprocess.CompletedProcess([], code, output, b'')]
+                with patch.object(kapi.sys, 'platform', 'linux'), patch.object(kapi.os, 'name', 'posix'), patch.dict(os.environ, DISPLAY=':0'), \
+                        patch.object(kapi.os.path, 'isfile', side_effect=lambda p: p == executable), \
+                        patch.object(kapi.os, 'access', return_value=True), patch.object(kapi, '_run', side_effect=results) as run:
+                    self.assertEqual(kapi.ask_window('İzin metni'), answer)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[0], executable)
+                if tool == 'zenity':
+                    self.assertIn('--default-cancel', argv)
+                else:
+                    self.assertEqual(argv[argv.index('--default') + 1], kapi.NO)
+                    self.assertEqual(argv[argv.index('--menu') + 1:],
+                                     ['İzin metni', 'no', kapi.NO, 'yes', kapi.YES])
 
 
 class UpdateNoticeTest(unittest.TestCase):

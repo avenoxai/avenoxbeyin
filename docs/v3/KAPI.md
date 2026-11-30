@@ -93,6 +93,10 @@ klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağ
   kaldırır; istemci seçeneği yoktur. Elle değiştirdiğin skill dosyası ve kendi proje kökleriyle
   kurulmuş köprü kalır. `kur` özel bir `CLAUDE_CONFIG_DIR`, `CODEX_HOME` ya da `XDG_CONFIG_HOME`
   ile yapıldıysa `kaldir` o istemciye dokunmaz ve aynı ortamla yeniden çalıştırmanı söyler.
+  Ayar dosyası okunamıyorsa veya ilk kurulumdaki profil kullanılmıyorsa sonuç `partial` olur ve
+  komut 1 döndürür. Klasör bağları o anda kaldırılır. Kalan dosyalar için sorunu giderip komutu
+  yinele. Yalnız elle düzenlediğin dosyalar veya kendi proje kökleriyle kurulan köprüler kaldığında
+  sonuç `uninstalled` olur ve komut 0 döndürür.
 
 ## Kurallar (öğrenmen gerekmez, `durum` söyler)
 
