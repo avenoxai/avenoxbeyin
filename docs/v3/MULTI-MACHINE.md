@@ -50,8 +50,9 @@ yalnız üretilen dosyaları ayır. Yerel gün ve saat dilimi kuralı iki düzen
 Ayrıntılar [günlük receipt düzeninde](PREFERENCES.md#günlük-receipt-düzeni).
 
 `adapters` ya da `skills` grubu kayıtlıyken bir üyeyi (ör. `adapters/hermes`) `--include-component`
-ile açmak grubu açmaz. Kurucu da `preferences` da hata ya da uyarı vermez, liste değişmez.
-Gruptan yalnız bazı üyeleri istiyorsan grubu açıp istemediğin üyeleri ayrı ayrı hariç tut.
+ile açmak grubu açmaz. Kurucu ve `preferences` üyenin kaydını varsa listeden çıkarır.
+Grup hariç tutulduğu sürece üye de hariç kalır. Ayrı adı olan üyeleri seçmek için
+grubu açıp istemediğin üyeleri ayrı ayrı hariç tut.
 Bu seçim de öbür makineye geçer. Ayrı adı olmayan üyeler grupla birlikte kurulur: Pi eklentisi
 ([PI.md](PI.md)), `beyin-kontrol` ve `veri-cek` skill'leri. Ayrıntılar
 [bileşen hariç tutma bölümünde](PREFERENCES.md#bileşen-ve-skill-hariç-tutma-susturma).
