@@ -59,6 +59,87 @@ class ContextRefreshTest(unittest.TestCase):
             self.assertEqual(output['unmatched_terms'], ['melamin'])
             self.assertEqual([r['id'] for r in output['records']], ['calibration'])
 
+    def test_explicit_typo_diagnostics_report_the_expansion_used_by_search(self):
+        self.write('Zorblat pump manual. Operating pressure is 4 bar.')
+        self.assertEqual(self.run_cli('sync').returncode, 0)
+        for query, flags, unmatched, correction in (
+                ('Tell me about the Zorbat pump', (), ['me', 'zorbat'], {'zorbat': 'zorblat'}),
+                ('ZORBALT', ('--no-sync',), ['zorbalt'], {'zorbalt': 'zorblat'}),
+                ('Zorblatt', ('--list',), ['zorblatt'], {'zorblatt': 'zorblat'}),
+                ('Zorblat', (), [], None),
+                ('Zorblat Zorbat', (), ['zorbat'], None),
+                ('Sorblat', (), ['sorblat'], None),
+                ('Vexnor', (), ['vexnor'], None)):
+            with self.subTest(query=query, flags=flags):
+                proc = self.run_cli('context', query, *flags)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                output = json.loads(proc.stdout)
+                ids = [] if query in ('Sorblat', 'Vexnor') else ['calibration']
+                self.assertEqual([r['id'] for r in output['records']], ids)
+                self.assertEqual(output['abstained'], not ids)
+                self.assertEqual(output['unmatched_terms'], unmatched)
+                self.assertEqual(output.get('corrected_terms'), correction)
+
+    def test_explicit_typo_diagnostics_abstain_on_competing_search_terms(self):
+        self.write('Zorblat pump manual.')
+        second = self.vault / 'notes/service.md'
+        second.write_text('Zorbast pump manual.', encoding='utf-8')
+        for limit in ('1', '2'):
+            output = json.loads(self.run_cli('context', 'Zorbat', '--limit', limit).stdout)
+            self.assertEqual(len(output['records']), int(limit))
+            self.assertNotIn('corrected_terms', output)
+
+    def test_explicit_typo_diagnostics_require_delivered_evidence(self):
+        self.write('pump ' * 2000 + ' Zorblat truncated')
+        query = 'pump Zorbat truncatd'
+        clipped = json.loads(self.run_cli('context', query, '--budget-chars', '1500').stdout)
+        self.assertEqual([r['id'] for r in clipped['records']], ['calibration'])
+        self.assertTrue(clipped['records'][0]['text_truncated'])
+        self.assertNotIn('Zorblat', clipped['records'][0]['text'])
+        self.assertNotIn('corrected_terms', clipped)
+        empty = json.loads(self.run_cli('context', query, '--budget-chars', '0').stdout)
+        self.assertTrue(empty['abstained'])
+        self.assertNotIn('corrected_terms', empty)
+
+    def test_explicit_typo_diagnostics_ignore_private_vocabulary(self):
+        self.write('Pump operating pressure.')
+        query = 'pump Zorbat'
+        baseline = self.run_cli('context', query).stdout
+        self.assertEqual([r['id'] for r in json.loads(baseline)['records']], ['calibration'])
+        (self.vault / 'notes/private.md').write_text(
+            '---\n{"visibility":"private"}\n---\nZorblat pump manual.', encoding='utf-8')
+        self.assertEqual(self.run_cli('context', query).stdout, baseline)
+
+    def test_explicit_typo_diagnostics_require_a_scored_and_selected_expansion(self):
+        self.source.write_text('---\n{"id":"chart","title":"Pressure chart"}\n---\nOperating limits.',
+                               encoding='utf-8')
+        other = self.vault / 'notes/manual.md'
+        other.write_text('Zorblat manual.', encoding='utf-8')
+        query = 'Pressure chart Zorbat'
+
+        def top_result():
+            output = json.loads(self.run_cli('context', query, '--limit', '1').stdout)
+            self.assertEqual([r['id'] for r in output['records']], ['chart'])
+            return output
+
+        # The expansion scored only the omitted manual.
+        self.assertNotIn('corrected_terms', top_result())
+        self.source.write_text(self.source.read_text(encoding='utf-8') + ' Zorblat.', encoding='utf-8')
+        self.assertEqual(top_result()['corrected_terms'], {'zorbat': 'zorblat'})
+        # Now the original word is known. Similarity in the visible chart alone proves nothing.
+        other.write_text('Zorbat manual.', encoding='utf-8')
+        self.assertNotIn('corrected_terms', top_result())
+
+    def test_explicit_typo_diagnostics_use_visible_alias_spelling(self):
+        self.source.write_text('---\n{"id":"calibration","title":"Manual","aliases":["Zorblatlar"]}\n'
+                               '---\nPump operating pressure.', encoding='utf-8')
+        full = json.loads(self.run_cli('context', 'Zorbat').stdout)
+        self.assertEqual(full['corrected_terms'], {'zorbat': 'zorblatlar'})
+        listed = json.loads(self.run_cli('context', 'Zorbat', '--list').stdout)
+        self.assertEqual([r['id'] for r in listed['records']], ['calibration'])
+        self.assertNotIn('aliases', listed['records'][0])
+        self.assertNotIn('corrected_terms', listed)
+
     def test_unmatched_terms_are_about_delivered_records_not_hidden_vault(self):
         self.write('Synthetic supplier.')
         private = self.vault / 'notes/private.md'
