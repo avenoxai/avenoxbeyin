@@ -199,13 +199,15 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   veya kurulu başka bir vault ise köprü sessiz kalır, olaylar o vault'un yerel hook'larına kalır.
 - `--context-chars 1500` başlangıç talimatı sınırıdır (0–4000). `0` enjeksiyonu
   kapatır. Tam talimat sığmazsa kesik komut yerine boş çıktı verilir.
-- Başlangıçta proje etiketi, receipt oturum kimliği, mutlak CLI yolu ve kaynaklı
+- Başlangıçta receipt oturum kimliği, mutlak CLI yolu ve kaynaklı
   kayıt talimatı verilir: anlamlı işten sonra önce `note-create` ile sonuç veya kalıcı
   öğrenim vault notuna yazılır, sonra o not `receipt --ref` ile gösterilir. Mutlak CLI
   yolu bir kez yazılır; alt komutlar onunla başlar, böylece uzun yollar bütçeyi
   tüketmez. Companion, Last-Session, eski receipt veya kişisel not
-  gövdesi harici projeye otomatik taşınmaz. Ajan gerektiğinde açık proje
-  filtresiyle `context` çağırır. Issue'daki geçici sarmalayıcıdan bu noktada
+  gövdesi harici projeye otomatik taşınmaz. Çalışma klasörü kasadaki bir projeye
+  eşlenirse proje adı ve `context "konu" --project PROJE` örneği de verilir; eşlenmeyen
+  klasörde ne klasör adı ne de proje filtreli örnek gösterilir. Genel teknik soru için
+  arama gerekmediği de yazılır. Issue'daki geçici sarmalayıcıdan bu noktada
   bilinçli olarak daha dar bir davranış seçildi.
 - İstisna, isteğe bağlı `preferences --project-context on` ayarıdır: açıkken
   aynı projenin en yeni receipt özeti ve tarihi gelmiş görevleri kısa bir blok

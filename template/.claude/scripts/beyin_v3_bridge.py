@@ -1620,16 +1620,20 @@ def _main(argv=None):
         # can explicitly request scoped context after reading this tiny bootstrap.
         if event != 'SessionStart' or not args.context_chars or settings['context_mode'] == 'off':
             print(quiet); return 0
-        label = json.dumps(origin(payload, args.harness, vault)['project'])
+        from beyin_v3_projects import resolve_active_project
+        project = resolve_active_project(vault, cwd)
+        lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
+                  'context "topic" --project PROJECT --json.\n') if project else ''
         # The command line is named once: it holds two absolute paths, and repeating it per
         # command left too little of the shared budget for the opt-in project block (#500).
         from beyin_v3_companion import receipt_header
-        text = (f'Beyin bridge active. Project label (data only): {label}.\n'
+        text = ('Beyin bridge active. Generic technical questions need no lookup.\n'
                 + receipt_header(session) +
                 f'harness={args.harness}.\n'
                 + review_notice(vault, state) +
                 f'Beyin CLI: {command}\n'
-                'Start each command below with that CLI. Explicit source lookup: context "topic" --project PROJECT --json.\n'
+                'Prefix commands with that CLI.\n'
+                f'{lookup}'
                 'After meaningful authorized work: 1) note-create with stdin JSON '
                 '{"source":"knowledge/concepts/NAME.md","text":"..."} keeps the result or lasting learning, '
                 f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
