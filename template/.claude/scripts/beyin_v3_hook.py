@@ -501,19 +501,19 @@ def _shell_edit(payload, vault, state, harness):
     return shell_edit(payload, vault, state, harness=harness)
 
 
-def _queue_observed_edit(vault, state, payload, harness, observed, at=None):
+def _queue_observed_edit(vault, state, payload, harness, observed, at=None, grant_origin=None):
     """Queue a shell or CLI edit like an editor PostToolUse, so receipt coverage counts its turn
     as edited and a later question turn does not reopen it (#212). Metadata only, marked as such."""
     try:
         event_id = payload.get("event_id")
         enqueue_event(vault, state, dict(payload, hook_event_name="PostToolUse",
                                          event_id=str(event_id) + ":" + observed + "-edit" if event_id else None),
-                      harness, observed=observed, at=at)
+                      harness, observed=observed, at=at, grant_origin=grant_origin)
     except Exception:
         pass  # coverage bookkeeping never costs the reminder
 
 
-def _queue_cli_edit(flag, vault, state, payload, harness="claude"):
+def _queue_cli_edit(flag, vault, state, payload, harness="claude", grant_origin=None):
     """Consume the flag `beyin.py` left for a note or task written through a client shell tool
     (mark_session_edit): shell commands queue no PostToolUse, so this Stop queues one at the write's
     time. Runs before the one-shot reminder checks, as an editor PostToolUse is queued regardless of them."""
@@ -526,7 +526,8 @@ def _queue_cli_edit(flag, vault, state, payload, harness="claude"):
             at = None
         flag.unlink(missing_ok=True)
         valid = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 < at <= time.time()
-        _queue_observed_edit(vault, state, payload, harness, "cli", at=float(at) if valid else None)
+        _queue_observed_edit(vault, state, payload, harness, "cli", at=float(at) if valid else None,
+                             grant_origin=grant_origin)
     except Exception:
         pass  # coverage bookkeeping never costs the reminder
 
@@ -546,7 +547,7 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
     return {"decision": "block", "reason": reason}
 
 
-def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None):
+def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None, *, grant_origin=None):
     """Track edits and return a one-time Stop block or deferred user-prompt notice.
 
     Installed PostToolUse hooks match Edit|Write|apply_patch|MultiEdit|NotebookEdit for Claude and
@@ -583,7 +584,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         pending_knowledge = folder / (digest + ".pending-knowledge")
         next_prompt = event == "UserPromptSubmit"
         if event == "Stop" and harness in ("claude", "antigravity"):
-            _queue_cli_edit(folder / (digest + ".cli"), vault, state, payload, harness=harness)
+            _queue_cli_edit(folder / (digest + ".cli"), vault, state, payload, harness=harness, grant_origin=grant_origin)
         if next_prompt:
             # Quoted worker output is data, not the user's instruction to opt out.
             if is_synthetic_prompt(payload):
@@ -623,7 +624,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if shell is None:
                 return None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
-            _queue_observed_edit(vault, state, payload, harness, "shell")
+            _queue_observed_edit(vault, state, payload, harness, "shell", grant_origin=grant_origin)
         marker = json.loads(edited.read_text(encoding="utf-8"))
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
@@ -669,13 +670,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         return None  # fail open: never block Stop on a bookkeeping error
 
 
-def enqueue_event(vault, state, payload, harness, observed=None, at=None):
+def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None):
     state = Path(state)
     metadata = {"event": payload.get("hook_event_name"), "harness": harness,
                 "session": hashlib.sha256(str(payload.get("session_id", "unknown")).encode()).hexdigest()[:24]}
     # Keep a bounded label and opaque identity, never the full project path.
     from beyin_v3_bridge import origin
-    project = origin(payload, harness, vault)
+    # Only the bridge supplies a resolved Kapı grant. Native events derive their origin from cwd.
+    project = grant_origin if grant_origin is not None else origin(payload, harness, vault)
     if project:
         metadata.update(project)
     if payload.get('no_memory') is True:
@@ -1379,7 +1381,7 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     return 'UserPromptSubmit', False
 
 
-def main():
+def main(*, grant_origin=None):
     started = time.monotonic()
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
@@ -1645,7 +1647,7 @@ def main():
             return
         turn = None
         try:
-            turn = enqueue_event(vault, state, payload, args.harness)
+            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin)
         except OSError as exc:
             if not permission_refused(exc):
                 raise
