@@ -261,6 +261,53 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_infrastructure_and_platform_token_formats_are_redacted(self):
+        """More fixed-prefix formats from the gitleaks default rules. Each one passed through
+        untouched when it stood alone, outside a NAME=value assignment."""
+        values = [
+            'pplx-' + 'a'*48,
+            'hvs.' + 'b'*95,
+            'hvb.' + 'c'*140,
+            'd'*14 + '.atlasv1.' + 'e'*65,
+            'glrt-' + 'f'*20,
+            'gldt-' + 'g'*20,
+            'glptt-' + 'a'*40,
+            'glft-' + 'h'*20,
+            'gloas-' + 'i'*64,
+            'glc_' + 'j'*40,
+            'glsa_' + 'k'*32 + '_' + 'b'*8,
+            'AGE-SECRET-KEY-1' + 'Q'*58,
+            'sntryu_' + 'c'*64,
+            'pscale_tkn_' + 'l'*43,
+            'pscale_pw_' + 'm'*43,
+            'PMAK-' + 'd'*24 + '-' + 'e'*34,
+            'pul-' + 'f'*40,
+            'HRKU-AA' + 'n'*58,
+            'dapi' + 'a'*32,
+            'ops_eyJ' + 'o'*260,
+            'pnu_' + 'p'*36,
+            'ico-' + 'q'*32,
+            'rdme_' + 'r'*70,
+            'AKCp' + 's'*69,
+            'dt0c01.' + 'T'*24 + '.' + 'U'*64,
+            'tk-us-' + 'v'*48,
+            'sk_prod_' + '4'*24,
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+                    self.assertNotIn(value[8:], filtered)
+        for text in ('pplx-' + 'a'*47, 'hvs.' + 'b'*20, 'pul-' + 'g'*40, 'dapi' + 'g'*32,
+                     'AGE-SECRET-KEY-1' + 'B'*58, 'rdme_' + 'R'*70, 'ico-' + 'q'*31,
+                     'tk-us-' + 'v'*10, 'glrt- anahtarı runner kaydında kullanılır',
+                     'pscale_tkn_ ile başlayan anahtar', 'sk_production_helper_function',
+                     'dapi_client_helper and pnu_ prefix'):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
