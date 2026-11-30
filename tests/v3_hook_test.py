@@ -344,13 +344,28 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('changed-receipt', summary, ['notes/task.md'], 'codex')
         path = self.vault / 'receipts' / (hashlib.sha256(b'changed-receipt').hexdigest() + '.md')
         original = path.read_bytes()
-        path.write_bytes(original.replace(b'notes/task.md', private_path.encode('utf-8')) +
-                         b'\nPRIVATE_TITLE_CANARY \xff\n')
-        response = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
-        context = response['hookSpecificOutput']['additionalContext']
-        self.assertIn(summary, context)
-        self.assertNotIn(private_path, context)
-        self.assertNotIn('PRIVATE_TITLE_CANARY', context)
+        changed = original.replace(b'notes/task.md', private_path.encode('utf-8')) + b'\nPRIVATE_TITLE_CANARY\n'
+        # The index checked its own refs and summary, not today's file. Whether the edit decodes,
+        # fails early or fails past the bounded read, only the indexed summary may be shown.
+        cases = (('valid', b'', 'Receipt source differs from index.'),
+                 ('early', b'\xff', 'Receipt source contains invalid UTF-8.'),
+                 ('late', b' ' * 65536 + b'\xff', 'Receipt source differs from index.'))
+        for case, tail, notice in cases:
+            with self.subTest(case=case):
+                path.write_bytes(changed + tail)
+                response = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
+                context = response['hookSpecificOutput']['additionalContext']
+                self.assertIn(summary, context)
+                self.assertIn(notice, context)
+                self.assertNotIn(private_path, context)
+                self.assertNotIn('PRIVATE_TITLE_CANARY', context)
+        # The receipt as written, also as a CRLF checkout, still opens with its own text.
+        for case, data in (('canonical', original), ('crlf', original.replace(b'\n', b'\r\n'))):
+            with self.subTest(case=case):
+                path.write_bytes(data)
+                context = self.hook.receipt_context(str(self.vault), str(self.state))
+                self.assertIn(original.decode('utf-8'), context)
+                self.assertNotIn('Receipt source', context)
 
     def test_receipt_read_failure_reports_unavailable_source(self):
         engine = self.seed()
