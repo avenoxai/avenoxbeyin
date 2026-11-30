@@ -1,4 +1,5 @@
 """#948: local scope inspection never reconciles content or echoes the selector."""
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -40,7 +41,7 @@ class ReceiptPreviewTest(unittest.TestCase):
 
     def old_index(self, payload):
         self.state.mkdir()
-        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
             db.executescript('CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);'
                              'CREATE TABLE receipts(id TEXT PRIMARY KEY, payload TEXT NOT NULL);')
             db.execute("INSERT INTO metadata VALUES ('vault_root',?)", (str(self.vault),))
@@ -76,7 +77,7 @@ class ReceiptPreviewTest(unittest.TestCase):
 
     def test_source_without_row_stays_unindexed(self):
         self.old_index({'event_id': EVENT, 'summary': SUMMARY, 'refs': [NOTE]})
-        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
             db.execute('DELETE FROM receipts')
         self.file.parent.mkdir()
         self.file.write_text(SUMMARY, encoding='utf-8')
@@ -92,14 +93,14 @@ class ReceiptPreviewTest(unittest.TestCase):
     def test_unsupported_row_schema_binding_or_active_database(self):
         self.old_index({'unknown': SUMMARY})
         self.assertIn('format', self.preview('--event-id', EVENT, success=False)['message'])
-        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
             db.execute('UPDATE receipts SET payload=?', (json.dumps({'event_id': EVENT, 'summary': SUMMARY,
                        'refs': [NOTE], 'created_at': SUMMARY}),))
         self.assertIn('date format', self.preview('--hash', DIGEST, success=False)['message'])
-        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
             db.execute("UPDATE metadata SET value='other-vault'")
         self.assertIn('binding', self.preview('--hash', DIGEST, success=False)['message'])
-        with sqlite3.connect(self.state / 'memory.sqlite3') as db:
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
             db.execute('ALTER TABLE receipts RENAME TO older_receipts')
         self.assertIn('schema', self.preview('--hash', DIGEST, success=False)['message'])
         (self.state / 'memory.sqlite3-wal').touch()
