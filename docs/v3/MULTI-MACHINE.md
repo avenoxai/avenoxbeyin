@@ -16,7 +16,7 @@ makineye özeldir ve eşitlenmez; her makine onu vault'taki Markdown'dan kendisi
 
 `python3 beyin.py doctor` (ve `--human` görünümü) `tracked_machine_files` alanında
 sabit bir kurulum yolu listesinin Git indeksinde izlenip izlenmediğini salt okunur
-bildirir: runtime pini, `Beyni Guncelle.cmd`, bilinen hook/adaptör dosyaları, Codex
+bildirir: runtime pini, platform güncelleme başlatıcıları (`Beyni Guncelle.cmd`, `Beyni Güncelle.command`, `Beyni Güncelle.sh`, `Beyni Güncelle.desktop`), bilinen hook/adaptör dosyaları, Codex
 ayarı ve emekli runner yolları. Bu, bütün yönetilen dosyaların veya kullanıcı betiklerinin taraması
 değildir; denetlenen kurulum dosyalarının içeriği okunmaz, Git takibi veya ayarlar
 değiştirilmez.
@@ -88,6 +88,12 @@ bırakmaz. Bulut eşitleme kullanıyorsan eşdeğer hariç tutmayı o hizmette a
 .beyin-version
 beyin.py
 Beyni Guncelle.cmd
+/Beyni Güncelle.command
+!/Beyni Güncelle.command/
+/Beyni Güncelle.sh
+!/Beyni Güncelle.sh/
+/Beyni Güncelle.desktop
+!/Beyni Güncelle.desktop/
 .claude/settings.local.json
 .claude/scripts/
 .claude/hermes-plugin/
