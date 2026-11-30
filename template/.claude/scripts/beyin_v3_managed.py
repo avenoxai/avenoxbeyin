@@ -129,8 +129,16 @@ def _file_change(vault, name, item, excluded):
         row["yalniz_ek"] = True
         parts = Path(name).parts
         if len(parts) == 4 and parts[0] in SKILL_ROOTS and parts[1] == "skills" and parts[3] == "SKILL.md":
-            row["hint"] = (f"Eki .agents/skills-local/{parts[2]}.md dosyasına taşıyın ve "
-                           "bu kopyayı kurulu sürümün temiz haline döndürün.")
+            # Name the exact boundary: nothing in the vault holds the clean copy to restore from.
+            kept = baseline.count(b"\n")
+            if not baseline.endswith(b"\n"):
+                row["hint"] = (f"Sona eklenen metni .agents/skills-local/{parts[2]}.md dosyasına taşıyın; "
+                               "bu dosyada yalnız kurulu metin kalsın.")
+            elif not current[len(baseline):].strip():
+                row["hint"] = f"Sona yalnız boş satır eklenmiş; ilk {kept} satırdan sonrasını silin."
+            else:
+                row["hint"] = (f"İlk {kept} satırdan sonrasını .agents/skills-local/{parts[2]}.md dosyasına taşıyın; "
+                               f"bu dosyada yalnız ilk {kept} satır kalsın.")
     return row
 
 

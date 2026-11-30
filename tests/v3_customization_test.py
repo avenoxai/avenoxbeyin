@@ -112,6 +112,24 @@ class CustomizationTest(unittest.TestCase):
                 self.assertIn('güvenlik ve onay', paragraph)
         self.assertIn('.agents/skills-local/', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
 
+    def test_doctor_hint_names_the_lines_to_move_and_following_it_clears_the_drift(self):
+        appended = '.kiro/skills/beyin/SKILL.md'
+        blank = '.claude/skills/veri-cek/SKILL.md'
+        clean = {name: (self.vault / name).read_bytes() for name in (appended, blank)}
+        (self.vault / appended).write_bytes(clean[appended].replace(b'\n', b'\r\n') + b'\r\n## Yerel\r\nkasa kurali\r\n')
+        (self.vault / blank).write_bytes(clean[blank] + b'\n\n')
+        rows = {row['path']: row for row in self.doctor()['katman']['degisen_yonetilen']}
+        kept = {name: clean[name].count(b'\n') for name in clean}
+        self.assertEqual(rows[appended]['hint'],
+                         f'İlk {kept[appended]} satırdan sonrasını .agents/skills-local/beyin.md dosyasına taşıyın; '
+                         f'bu dosyada yalnız ilk {kept[appended]} satır kalsın.')
+        self.assertEqual(rows[blank]['hint'], f'Sona yalnız boş satır eklenmiş; ilk {kept[blank]} satırdan sonrasını silin.')
+        for name in clean:
+            # Follow the hint literally: keep the first N lines, line endings as they are.
+            lines = (self.vault / name).read_bytes().splitlines(keepends=True)
+            (self.vault / name).write_bytes(b''.join(lines[:kept[name]]))
+        self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
+
     def test_refused_update_names_every_file_and_the_next_step(self):
         names = ['.agents/skills/beyin-doktor/SKILL.md', '.kiro/skills/beyin-guncelle/SKILL.md']
         for name in names:
