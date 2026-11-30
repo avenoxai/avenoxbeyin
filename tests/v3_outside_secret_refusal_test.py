@@ -38,7 +38,7 @@ NOT_COVERED = {
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',
     'jev-audit', 'jev-answer', 'history', 'project-scope', 'selftest', 'ingest-server', 'bridge',
-    'learn', 'workspace', 'lint', 'moc',
+    'learn', 'workspace', 'lint', 'moc', 'session-writes', 'session-undo', 'receipt-forget-preview',
 }
 
 
