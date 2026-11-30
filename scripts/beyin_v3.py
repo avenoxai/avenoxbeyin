@@ -2882,7 +2882,7 @@ def main(argv=None, return_result=False, outside_check=True):
                                                    vault=vault, mutation_id=payload.get('mutation_id'))
             elif args.replay:
                 # The engine is built only after the switch and queue checks, so an off queue opens nothing.
-                result = mutation.replay_mutations(vault, state)
+                result = mutation.replay_mutations(vault, state, on_write=lambda: mark_session_edit(state, vault))
             elif args.clear_applied:
                 result = mutation.clear_applied(state)
             elif args.retry or args.dismiss:
@@ -3153,8 +3153,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if not isinstance(changes, dict):
                 raise ValueError("task-update requires 'changes' object")
             result = sync.update_task(task_id, payload["expected_revision"], changes)
-        if ((args.command in SOURCE_WRITE_COMMANDS or
-             (args.command == "mutation-queue" and args.replay and result.get("applied", 0) > 0))
+        if (args.command in SOURCE_WRITE_COMMANDS
                 and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
                      or os.environ.get("PI_SESSION_ID"))):

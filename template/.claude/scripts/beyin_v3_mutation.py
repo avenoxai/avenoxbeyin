@@ -328,7 +328,7 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
 
     .*\\.sync-conflict-\\d{8}(?:-\\d{6})?-[0-9A-Za-z]+\\.md
     """
-    from beyin_v3_sync import render, parse
+    from beyin_v3_sync import _hash, render, parse
     from beyin_v3_notes import source_path, locked
     engine = sync_engine
     if engine is None:
@@ -368,6 +368,8 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
                     out.write(content)
                     out.flush()
                     os.fsync(out.fileno())
+                if engine.writes is not None:
+                    engine.writes.append((relative, None, _hash(content), False))
                 return relative
             except FileExistsError:
                 continue
@@ -442,16 +444,16 @@ def _task_reflects(engine, payload):
             all(record.get(key) == value for key, value in changes.items()))
 
 
-def replay_mutations(vault, state, sync_engine=None):
+def replay_mutations(vault, state, sync_engine=None, *, on_write=None):
     _require_enabled(state)
     if not _queue_path(state).is_file():
         return {'status': 'succeeded', 'total': 0, 'replayed': 0, 'applied': 0,
                 'conflicts': 0, 'failed': 0, 'mutations': []}
     with _queue_lock(state):
-        return _replay_mutations(vault, state, sync_engine)
+        return _replay_mutations(vault, state, sync_engine, on_write=on_write)
 
 
-def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None) -> dict:
+def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *, on_write=None) -> dict:
     """Replay pending mutations against vault and sync engine.
 
     Idempotent: matching content is marked applied without modification.
@@ -477,6 +479,24 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None) ->
         import beyin_v3_sync
         sync_engine = beyin_v3_sync.SyncEngine(vpath, state_dir)
 
+    total = len(all_mutations)
+    if on_write is None:
+        return _apply_pending(vpath, state_dir, sync_engine, pending, total)
+    # Writers report the bytes they replaced, even if later verification or queue acknowledgement
+    # fails. The receipt window follows just this attempt; its rows never enter the session log.
+    previous = sync_engine.writes
+    observed = previous if previous is not None else []
+    first = len(observed)
+    sync_engine.writes = observed
+    try:
+        return _apply_pending(vpath, state_dir, sync_engine, pending, total)
+    finally:
+        sync_engine.writes = previous
+        if any(before != after for _, before, after, _ in observed[first:]):
+            on_write()
+
+
+def _apply_pending(vpath, state_dir, sync_engine, pending, total):
     from beyin_v3_notes import source_path, NoteConflict
     from beyin_v3_sync import parse, ReceiptConflict, RevisionConflict, SyncEngine
     binding = _vault_binding(sync_engine.root)
@@ -617,7 +637,7 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None) ->
 
     result = {
         "status": "succeeded",
-        "total": len(all_mutations),
+        "total": total,
         "replayed": len(processed),
         "applied": applied_count,
         "conflicts": conflict_count,
