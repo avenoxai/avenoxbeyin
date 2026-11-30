@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "template" / ".claude" / "scripts"))
 
 from beyin_v3_checkpoint import run_checkpoint
+from beyin_v3_companion import STARTERS, excerpt
 from beyin_v3_learning import stage_candidate
 from beyin_v3_secrets import health
 from beyin_v3_sync import SyncEngine
@@ -277,6 +278,127 @@ class CheckpointTest(unittest.TestCase):
         second = run_checkpoint(self.sync, self.vault, self.state, request, session="threads")
         self.assertEqual(second["steps"]["threads"], "unchanged")
         self.assertEqual(threads.read_bytes(), written)
+
+    def _checkpoint_thread_section(self, initial, heading="Deneme konusu", next_step="Sonraki adımı bitir"):
+        threads = self.comp / "Threads.md"
+        threads.write_bytes(initial.encode("utf-8"))
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            "threads": [{"heading": heading, "next_step": next_step}],
+        }, session="thread-section")
+        self.assertEqual(result["steps"]["threads"], "written")
+        return threads.read_bytes().decode("utf-8")
+
+    def test_new_thread_precedes_default_closed_section(self):
+        lines = self._checkpoint_thread_section(STARTERS["Threads.md"]).splitlines()
+        self.assertLess(lines.index("### Deneme konusu"), lines.index("## Closed Threads"))
+
+    def test_new_thread_is_visible_in_threads_excerpt(self):
+        written = self._checkpoint_thread_section(STARTERS["Threads.md"])
+        self.assertIn("- Sonraki adımı bitir", excerpt("Threads.md", written))
+
+    def test_new_thread_appends_without_closed_section(self):
+        initial = STARTERS["Threads.md"].partition("## Closed Threads")[0]
+        written = self._checkpoint_thread_section(initial)
+        # The starter sentence was the active section's whole body.
+        self.assertEqual(written.split("\n", 2)[2],
+                         "\n## Active Threads\n\n### Deneme konusu\n- Sonraki adımı bitir\n")
+
+        preamble = "---\nvisibility: internal\n---\n"
+        threads = self.comp / "Threads.md"
+        threads.write_bytes((preamble + initial).encode("utf-8"))
+        result = run_checkpoint(self.sync, self.vault, self.state, {"threads": [
+            {"old": "visibility: internal", "new": "temporary intermediate text"},
+            {"heading": "Deneme konusu", "next_step": "Sonraki adımı bitir"},
+            {"old": "temporary intermediate text", "new": "visibility: internal"},
+        ]}, session="thread-section")
+        self.assertEqual(result["steps"]["threads"], "written")
+        patched = threads.read_bytes().decode("utf-8")
+        self.assertTrue(patched.startswith(preamble))
+        self.assertTrue(patched.endswith("### Deneme konusu\n- Sonraki adımı bitir\n"))
+
+    def test_existing_active_thread_updates_in_place(self):
+        initial = ("# Threads\n\n## Active Threads\n\n### Aktif İşler\n- eski görev\n\n"
+                   "## Closed Threads\n\n### Eski İş\n- tamamlandı\n")
+        written = self._checkpoint_thread_section(initial, "Aktif İşler", "yeni adım")
+        self.assertEqual(written,
+                         "# Threads\n<!-- beyin-checkpoint-thread:"
+                         "30c12bffb4a0c8c7a3dc0dfacf9702121ce184b6f91171adcda2d205b9706f1b -->\n"
+                         "\n## Active Threads\n\n### Aktif İşler\n- eski görev\n- yeni adım\n\n"
+                         "## Closed Threads\n\n### Eski İş\n- tamamlandı\n")
+
+    def test_new_thread_precedes_kapanan_heading(self):
+        initial = STARTERS["Threads.md"].replace("## Closed Threads", "## Kapanan konular")
+        lines = self._checkpoint_thread_section(initial).splitlines()
+        self.assertLess(lines.index("### Deneme konusu"), lines.index("## Kapanan konular"))
+
+    def test_new_thread_precedes_kapali_heading(self):
+        initial = STARTERS["Threads.md"].replace("## Closed Threads", "## Kapalı konular")
+        lines = self._checkpoint_thread_section(initial).splitlines()
+        self.assertLess(lines.index("### Deneme konusu"), lines.index("## Kapalı konular"))
+
+    def test_new_thread_precedes_closed_section_with_crlf(self):
+        initial = STARTERS["Threads.md"].replace("\n", "\r\n")
+        written = self._checkpoint_thread_section(initial)
+        self.assertIn("\r\n\r\n### Deneme konusu\r\n- Sonraki adımı bitir\r\n\r\n## Closed Threads\r\n",
+                      written)
+        self.assertNotIn("\n", written.replace("\r\n", ""))
+
+    def test_new_thread_with_archive_above_active_section(self):
+        initial = "# Threads\n## Closed Threads\nEski adım\n## Active Threads\n"
+        written = self._checkpoint_thread_section(initial)
+        self.assertIn("- Sonraki adımı bitir", excerpt("Threads.md", written))
+        self.assertLess(written.index("## Active Threads"), written.index("### Deneme konusu"))
+        # The starter sentence is the whole active section here too, so it goes.
+        written = self._checkpoint_thread_section(initial + "Henüz açık bir konu kaydedilmedi.\n")
+        self.assertTrue(written.endswith("## Active Threads\n\n### Deneme konusu\n- Sonraki adımı bitir\n"))
+        self.assertIn("## Closed Threads\nEski adım\n", written)
+
+    def test_new_thread_preserves_fenced_example(self):
+        # A fenced example is the user's text: its starter sentence stays and its heading is
+        # no section boundary, for the writer and for the opening alike.
+        example = "```text\nHenüz açık bir konu kaydedilmedi.\n## Closed Threads\n```\n"
+        initial = "# Threads\n## Active Threads\n" + example + "\n## Closed Threads\nEski adım\n"
+        written = self._checkpoint_thread_section(initial)
+        self.assertIn(example, written)
+        self.assertLess(written.index(example) + len(example), written.index("### Deneme konusu"))
+        self.assertLess(written.index("### Deneme konusu"), written.index("\n## Closed Threads\nEski adım"))
+        opening = excerpt("Threads.md", written)
+        self.assertIn("- Sonraki adımı bitir", opening)
+        self.assertNotIn("Eski adım", opening)
+
+    def test_checkpoint_and_excerpt_agree_on_first_closed_heading(self):
+        for candidate in ("## Closed Threads", "## cLoSeD-history", "## KAPANAN", "## KAPALI",
+                          "### Closed Threads", " ## Closed Threads", "##  Closed Threads",
+                          "## Reopened", "## Geçmiş"):
+            with self.subTest(candidate=candidate):
+                preamble = "---\n## Closed is a frontmatter comment\n---\n"
+                initial = (preamble + "# Threads\n\n## Active Threads\nAçık işler\n\n"
+                           f"{candidate}\nBölüm içeriği\n\n## Closed\nArşiv içeriği\n")
+                expected_boundary = candidate if candidate not in excerpt("Threads.md", initial) else "## Closed"
+                written = self._checkpoint_thread_section(initial)
+                self.assertTrue(written.startswith(preamble))
+                lines = written.splitlines()
+                boundary_index = lines.index("### Deneme konusu") + 3
+                self.assertEqual(lines[boundary_index:boundary_index + 1], [expected_boundary])
+
+    def test_first_thread_removes_only_the_active_starter_placeholder(self):
+        active, closed, tail = STARTERS["Threads.md"].partition("## Closed Threads")
+        placeholder = active.rstrip().splitlines()[-1]
+        initial = active.replace(placeholder, "  " + placeholder + "  ") + closed + tail + placeholder + "\n"
+        written = self._checkpoint_thread_section(initial)
+        self.assertEqual(written.split("\n", 2)[2],
+                         "\n## Active Threads\n\n### Deneme konusu\n- Sonraki adımı bitir\n\n" +
+                         closed + tail + placeholder + "\n")
+
+    def test_first_thread_preserves_user_sentence(self):
+        active, closed, tail = STARTERS["Threads.md"].partition("## Closed Threads")
+        placeholder = active.rstrip().splitlines()[-1]
+        sentence = "  " + placeholder + " Bu haftaki not.  "
+        initial = active.replace(placeholder, sentence) + "\n \t\n" + closed + tail
+        written = self._checkpoint_thread_section(initial)
+        self.assertEqual(written.split("\n", 2)[2],
+                         "\n## Active Threads\n" + sentence +
+                         "\n\n### Deneme konusu\n- Sonraki adımı bitir\n\n" + closed + tail)
 
     def test_threads_can_create_missing_note(self):
         (self.comp / "Threads.md").unlink()

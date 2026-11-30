@@ -1013,15 +1013,29 @@ def stamp(header):
     return (date[0], clock[0].rjust(5, '0') if clock else '') if date else None
 
 
+# Recognize named active/open sections, including custom suffixes (#758).
+# Keep a word boundary: Açıklama/Opening are not active headings (#153).
+_ACTIVE_THREADS = re.compile(r'(?im)^## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
+_CLOSED_THREADS = re.compile(r'(?im)^## (?:Closed|Kapan|Kapalı)')
+
+
+def thread_section(text):
+    """Offsets of the first active Threads.md heading and of the first closed heading after it.
+
+    Either is None when absent; without an active heading, closed is the first closed heading.
+    Headings inside fenced examples do not count. The opening shows text[active:closed] and
+    `beyin.py checkpoint` writes a new thread there, so both read the same boundary (#1001)."""
+    starts = headings(text, 2)
+    active = next((i for i in starts if _ACTIVE_THREADS.match(text, i)), None)
+    closed = next((i for i in starts if (active is None or i > active) and _CLOSED_THREADS.match(text, i)), None)
+    return active, closed
+
+
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
-        # Recognize named active/open sections, including custom suffixes (#758).
-        # Keep a word boundary: Açıklama/Opening are not active headings (#153).
-        match = re.search(r'(?im)^## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$', text)
-        if match:
-            body = text[match.start():]
-            closed = re.search(r'(?im)^## (?:Closed|Kapan|Kapalı)', body)
-            return body[:closed.start()] if closed else body
+        active, closed = thread_section(text)
+        if active is not None:
+            return text[active:closed]
     if name == 'Journal.md':
         entries = list(re.finditer(r'(?m)^## ([^\n]+)', text))
         dated = [(moment, i) for i, item in enumerate(entries) if (moment := stamp(item[1]))]
