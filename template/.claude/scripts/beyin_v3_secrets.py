@@ -81,12 +81,16 @@ _SECRET_VALUE = (r"""(?:\\{0,8}["\']\S{8,}\\{0,8}["\']"""
                  + r""")|[^"\'\x60\s,;][^\x60\s,;]{7,})""")
 
 
+# A quoted name may close a subscript: os.environ["NAME"] = "value". The
+# quote is required so a Markdown reference link [token]: url stays text.
+_ASSIGNMENT = re.compile(
+    r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
+    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*[:=]\s*""" + _SECRET_VALUE)
+
+
 BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
-    # A quoted name may close a subscript: os.environ["NAME"] = "value". The
-    # quote is required so a Markdown reference link [token]: url stays text.
-    re.compile(r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
-               r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*[:=]\s*""" + _SECRET_VALUE),
+    _ASSIGNMENT,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
@@ -169,16 +173,35 @@ def _without_format(text):
     return ''.join(character for character in text if unicodedata.category(character) != 'Cf')
 
 
-def _sub_normalized(pattern, text, positions):
+_STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
+
+
+def _is_status_line(text, start, end):
+    # Keep a single lowercase word with a sentence-ending period only when the
+    # entire line looks like a prose label. Quoting or = signals an assignment.
+    if text[end - 1] != '.':
+        return False
+    if start and text[start - 1] != '\n':
+        return False
+    if end < len(text) and not text.startswith(('\n', '\r\n'), end):
+        return False
+    label, _, word = text[start:end - 1].partition(': ')
+    return word.isalpha() and word.islower() and _STATUS_LABEL.fullmatch(label) is not None
+
+
+def _sub_normalized(pattern, text, positions, status_source=None):
     parts, mapped, spans = [], [], []
     end, count = 0, 0
     for match in pattern.finditer(text):
+        start, stop = positions[match.start()], positions[match.end() - 1] + 1
+        if status_source is not None and pattern is _ASSIGNMENT and _is_status_line(status_source, start, stop):
+            continue
         value = '[REDACTED]'
         parts.append(text[end:match.start()])
         mapped.extend(positions[end:match.start()])
         parts.append(value)
         mapped.extend([positions[match.start()]] * len(value))
-        spans.append((positions[match.start()], positions[match.end() - 1] + 1, value))
+        spans.append((start, stop, value))
         end = match.end()
         count += 1
     parts.append(text[end:])
@@ -202,35 +225,44 @@ def _restore_original(text, spans):
     return ''.join(parts), len(merged)
 
 
-def _redact(text, patterns):
+def _redact(text, patterns, preserve_status=False):
     # ASCII cannot contain Cf characters; preserve the original substitution path.
     if text.isascii() or not any(unicodedata.category(character) == 'Cf' for character in text):
         result, count = text, 0
         for pattern in patterns:
-            result, matches = pattern.subn('[REDACTED]', result)
+            if preserve_status and pattern is _ASSIGNMENT:
+                spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
+                         if not _is_status_line(result, m.start(), m.end())]
+                result, matches = _restore_original(result, spans)
+            else:
+                result, matches = pattern.subn('[REDACTED]', result)
             count += matches
         return result, count
+    status_source = text if preserve_status else None
     positions = [index for index, character in enumerate(text)
                  if unicodedata.category(character) != 'Cf']
     normalized = ''.join(text[index] for index in positions)
     spans = []
     for pattern in patterns:
-        normalized, positions, found, _ = _sub_normalized(pattern, normalized, positions)
+        normalized, positions, found, _ = _sub_normalized(
+            pattern, normalized, positions, status_source)
         spans.extend(found)
     # Normalization can remove an existing regex boundary (x + Cf + sk-...).
     # Preserve raw matches too; union their original spans before replacing so a
     # raw partial match cannot prevent normalization from masking the whole key.
     raw, raw_positions = text, range(len(text))
     for pattern in patterns:
-        raw, raw_positions, found, _ = _sub_normalized(pattern, raw, raw_positions)
+        raw, raw_positions, found, _ = _sub_normalized(
+            pattern, raw, raw_positions, status_source)
         spans.extend(found)
     return _restore_original(text, spans)
 
 
-def redact(text, state):
+def redact(text, state, *, preserve_status=False):
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
-    result, count = _redact(text, BUILTIN_PATTERNS)
+    preserve_status = preserve_status and ': ' in text and '.' in text
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status)
     def redact_basic(match):
         nonlocal count
         try:
