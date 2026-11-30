@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -1109,7 +1110,8 @@ class WindowProviderTest(unittest.TestCase):
                 executable = '/usr/bin/' + tool
                 results = [subprocess.CompletedProcess([], 3, b'', b''),
                            subprocess.CompletedProcess([], code, output, b'')]
-                with patch.object(kapi.sys, 'platform', 'linux'), patch.object(kapi.os, 'name', 'posix'), patch.dict(os.environ, DISPLAY=':0'), \
+                with patch.object(kapi.sys, 'platform', 'linux'), patch.object(kapi.os, 'name', 'posix'), \
+                        patch.object(kapi.os, 'path', posixpath), patch.dict(os.environ, DISPLAY=':0'), \
                         patch.object(kapi.os.path, 'isfile', side_effect=lambda p: p == executable), \
                         patch.object(kapi.os, 'access', return_value=True), patch.object(kapi, '_run', side_effect=results) as run:
                     self.assertEqual(kapi.ask_window('İzin metni'), answer)
