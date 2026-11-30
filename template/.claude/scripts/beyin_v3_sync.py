@@ -24,7 +24,7 @@ if _MODULE_DIR not in sys.path:
 from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary,
                       _path_redirected, _plain_link, _rejected_inference, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
-from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
+from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
 from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
@@ -566,6 +566,9 @@ class SyncEngine:
         self.state = self.store.state_dir
         self.journal = self.state / 'markdown-journal'
         self.journal.mkdir(exist_ok=True, mode=0o700)
+        # (source, sha256 before, sha256 written, refresh) of each source this engine replaced, in order;
+        # refresh is True for a homepage refresh write, not the write the caller asked for (#771 item 4).
+        self.writes = None  # enabled only for the lifetime of an attributed CLI command
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS markdown_task_revisions(id_hash TEXT PRIMARY KEY, revision INTEGER NOT NULL)')
@@ -578,6 +581,7 @@ class SyncEngine:
         engine.root = store.vault_root
         engine.state = store.state_dir
         engine.journal = engine.state / 'markdown-journal'
+        engine.writes = None
         return engine
 
     def snapshot_context(self, **kwargs):
@@ -951,14 +955,13 @@ class SyncEngine:
         # what the list took out of the index.
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
         for directory, dirs, files in os.walk(self.root, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in EXCLUDED_DIRS
-                             and not sensitive_excluded(d) and not (Path(directory) / d).is_symlink())
+            dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
             if excluded:
                 # Pruned here, so an excluded tree is never listed, read or hashed.
                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions)
             siblings = {name.casefold(): name for name in files}
             for name in sorted(files):
-                if name.startswith('.') or not name.lower().endswith('.md') or name.casefold() in EXCLUDED_FILES or name.casefold().startswith('setup-'):
+                if scan_skips_file(name):
                     continue
                 path = Path(directory) / name
                 relative = path.relative_to(self.root).as_posix()
@@ -1209,7 +1212,7 @@ class SyncEngine:
     def _refresh_homepages(self, result, *, on_write=None):
         if getattr(self, '_homepage_busy', False):
             return
-        self._homepage_busy = True
+        self._homepage_busy = self._refreshing = True  # _refreshing marks refresh writes (#771 item 4)
         try:
             if _MODULE_DIR not in sys.path:
                 sys.path.insert(0, _MODULE_DIR)
@@ -1225,7 +1228,7 @@ class SyncEngine:
                     if result.get('status') == 'succeeded':
                         result['status'] = 'degraded'
         finally:
-            self._homepage_busy = False
+            self._homepage_busy = self._refreshing = False
 
     def _sync(self, full, recover_views, note_locks, index_only=False):
         # Serialize recovery, source scan and projection across local processes.
@@ -1445,6 +1448,26 @@ class SyncEngine:
         if excluded and any(dir_key(part) in excluded for part in Path(source).parts[:-1]):
             raise ValueError('source is under a directory excluded from the index (excluded_dirs in index.json)')
 
+    def log_writes(self, rows):
+        """Add (operation, ordinal, session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log`.
+
+        `operation` and `ordinal` name one write of one delivery, so a repeated delivery adds no
+        second row (#771 item 4). The log is its own database (`writes.sqlite3`), created on first
+        use, so it can never fail, lock or corrupt the memory index; a vault without session writes
+        has none. Each append also prunes one bounded batch of expired rows, so a vault whose writes
+        come only from the CLI, with no hook worker to run maintenance, still ages its rows out.
+        """
+        from beyin_v3_retention import PRUNE_BATCH, prune_write_log
+        from beyin_v3_writelog import connect_log
+        with connect_log(self.store, write=True) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS write_log(operation TEXT NOT NULL, ordinal INTEGER NOT NULL, '
+                       'session TEXT NOT NULL, harness TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, '
+                       'source TEXT NOT NULL, before_sha256 TEXT, after_sha256 TEXT NOT NULL, '
+                       'PRIMARY KEY(operation, ordinal))')
+            db.execute('CREATE INDEX IF NOT EXISTS write_log_at ON write_log(at)')
+            db.executemany('INSERT OR IGNORE INTO write_log VALUES (?,?,?,?,?,?,?,?,?)', rows)
+            prune_write_log(db, time.time(), PRUNE_BATCH)
+
     def _intent(self, relative, old_hash, content, kind, event=None):
         path = self._path(relative)
         entry = self.journal / (_hash(relative) + '.json')
@@ -1459,6 +1482,8 @@ class SyncEngine:
             entry.unlink()
             raise RevisionConflict('source changed before replace')
         atomic(path, content)
+        if self.writes is not None:
+            self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
         return entry
 
     def update_task(self, id, expected_revision, changes):
@@ -1891,7 +1916,7 @@ class SyncEngine:
                 kept.append(link)
         return kept
 
-    def receipt(self, event_id, summary, refs, harness, session=None, links=None):
+    def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=...):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
             raise ValueError('event id and summary required')
         if harness not in HARNESSES + ('manual',) or not isinstance(refs, list) or not refs:
@@ -1900,7 +1925,8 @@ class SyncEngine:
         refs = [self.store._source(ref) for ref in refs]
         links = self._links(links)
         source = 'receipts/' + _hash(event_id) + '.md'
-        event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': datetime.now(timezone.utc).isoformat()}
+        created = datetime.now(timezone.utc)
+        event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': created.isoformat()}
         if links:
             event['links'] = links
         if session is not None:
@@ -1943,6 +1969,18 @@ class SyncEngine:
         if _receipt_lf(self._path(source, existing=True).read_bytes()) != _receipt_lf(content.encode('utf-8')):
             raise ReceiptConflict('receipt source changed before readback')
         self.store.submit_receipt(event_id, summary, refs, event['harness'], links=links)
+        # The write-log key of the submitting session: a caller that knows the project passes it, and
+        # None means the lookup failed, so no context is kept and evidence stays unknown. It never
+        # falls back to the raw receipt session, which names another project's writes outside the vault.
+        log_session = session if write_session is ... else write_session
+        if not row and log_session and harness != 'manual':
+            # Only the original local submission can attest to a cutoff and project.
+            # An adopted file, older receipt or interrupted submission has no witness.
+            try:
+                from beyin_v3_writelog import remember_receipt
+                remember_receipt(self.store, event, log_session, created.timestamp())
+            except Exception:
+                pass  # optional evidence never costs the receipt that was just accepted
         self._record_redactions(redacted)
         receipt_res = {'id': event_id, 'event_id': event_id, 'status': 'succeeded', 'source': source,
                        'redacted': redacted, 'secrets_redacted': redacted}

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+import uuid
 
 
 def default_state(vault: Path) -> Path:
@@ -148,8 +149,8 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         pass  # reminder bookkeeping never costs the write that already succeeded
 
 
-def env_session(harness=None):
-    """Hashed session of the agent whose shell runs this command, as its hooks key it (#212).
+def raw_env_session(harness=None):
+    """Session ID of the agent whose shell runs this command, as its hooks key it (#212).
 
     Claude Code, Antigravity, and Pi export their real session ID to shell subprocesses. A receipt
     names its client, so `--harness pi` or `--harness antigravity` reads that client's ID even when
@@ -160,8 +161,60 @@ def env_session(harness=None):
              else ("ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID") if harness == "antigravity"
              else ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
-    raw = next((os.environ[name] for name in names if os.environ.get(name)), None)
+    return next((os.environ[name] for name in names if os.environ.get(name)), None)
+
+
+def env_session(harness=None):
+    raw = raw_env_session(harness)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24] if raw else None
+
+
+def write_log_session(vault, harness, explicit):
+    """The write-log key of this command's session, or None; it never costs the command (#967)."""
+    if explicit is not None and not isinstance(explicit, str):
+        return None  # receipt validation reports the invalid input
+    try:
+        from beyin_v3_writelog import session_key
+        raw = raw_env_session(harness)
+        if explicit and explicit != raw and re.fullmatch(r"[0-9a-f]{24}", explicit):
+            return explicit  # the key printed by the hook
+        session = explicit or raw
+        return session_key(session, vault) if session else None
+    except Exception:
+        return None  # e.g. a removed working directory: evidence becomes unknown, the receipt still lands
+
+
+def log_session_write(sync, vault=None) -> None:
+    """Record each source a CLI write command replaced, per client session, in `write_log` (#771 item 4).
+
+    The engine notes each source at the moment it replaces it, with the hash it checked before
+    and the hash it wrote (`SyncEngine.writes`). A row is therefore what the writer knows, not an
+    inference from the index: a keyed replay, an unchanged edit or a file the command only
+    indexed adds no row. The write the command asked for has kind `cli`; each homepage refresh
+    write during the command has kind `refresh`, because it can publish a pending edit of
+    someone else. Rows are logged whatever the command's top-level status. No event
+    is linked: a reader that needs one matches `after_sha256` with the event snapshots. The
+    session is hashed as the hook queue keys it, with the global bridge's cwd namespace outside
+    the vault. With both client IDs set (one client started inside the other's shell) the
+    writer is unknown and no row is written. The table holds the hashed session, the client, the
+    time, the hashed source path and two content hashes: no path, no text. Bookkeeping cannot
+    cost the write itself.
+    """
+    claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
+    writes = [write for write in (sync.writes or ()) if write[1] != write[2]]
+    if bool(claude) == bool(pi) or not writes:
+        return
+    harness, session = ("claude", claude) if claude else ("pi", pi)
+    try:
+        _ensure_scripts_path()
+        from beyin_v3_writelog import session_key
+        session = session_key(session, vault)
+        now, operation = time.time(), uuid.uuid4().hex
+        sync.log_writes([(operation, ordinal, session, harness, now, "refresh" if refresh else "cli",
+                          hashlib.sha256(source.encode("utf-8")).hexdigest()[:24], before, after)
+                         for ordinal, (source, before, after, refresh) in enumerate(writes)])
+    except Exception:
+        pass
 
 
 def _is_absolute_cross_platform(raw: str) -> bool:
@@ -1592,6 +1645,23 @@ def parser(note_namespace=None, is_json=False):
     update.add_argument("--file", default="-", help="JSON {id, expected_revision, changes}")
     history = sub.add_parser("history", help="Read ordered revision snapshots for a record")
     history.add_argument("record_id")
+    writes = sub.add_parser("session-writes", help="Read-only: sources a client session wrote, or sessions that wrote a source")
+    who = writes.add_mutually_exclusive_group(required=True)
+    who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
+    who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
+    who.add_argument("--harness", choices=["claude", "pi"], help="This client's own session from the environment")
+    who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
+    writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
+    undo = sub.add_parser("session-undo", help="Plan only: notes of one client session that could be restored, from which backup")
+    undo_who = undo.add_mutually_exclusive_group(required=True)
+    undo_who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
+    undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
+    undo.add_argument("--client", help="Only this client's rows (required when the key has rows of several clients)")
+    # Like context: the CLI never serves the private audience.
+    undo.add_argument("--audience", choices=["public", "internal"], default="internal",
+                      help="Leave out notes above this visibility (default internal)")
+    writes.add_argument("--audience", choices=["public", "internal"], default="internal",
+                        help="Leave out notes above this visibility (default internal)")
     pscope = sub.add_parser("project-scope", help="Manage folder project scopes in .beyin-projects.json")
     pscope.add_argument("action", choices=["list", "add", "remove", "prune"], nargs="?", default="list",
                         help="Action to perform: list, add, remove, prune")
@@ -1738,7 +1808,7 @@ def main(argv=None, return_result=False, outside_check=True):
             return result, 64
         print_error(result, sys.stdout)
         return 64
-    state = None
+    state = sync = None
     try:
         vault = args.vault.expanduser().resolve()
         if not vault.is_dir():
@@ -1754,7 +1824,7 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command == "triage" or args.command == "feedback" or dry_checkpoint:
+        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes", "session-undo") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -1772,6 +1842,9 @@ def main(argv=None, return_result=False, outside_check=True):
         sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
         if sync is not None and policy:
             sync.secret_policy = policy
+        if (args.command in SOURCE_WRITE_COMMANDS and
+                bool(os.environ.get("CLAUDE_CODE_SESSION_ID")) != bool(os.environ.get("PI_SESSION_ID"))):
+            sync.writes = []
         store = None
         if sync is not None:
             # SyncEngine has already loaded the runtime and opened its MemoryStore.
@@ -1780,7 +1853,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint") else None
+            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -2587,6 +2660,49 @@ def main(argv=None, return_result=False, outside_check=True):
                                          'warning_count': len(warnings), 'truncated': len(warnings) > 20}
                 if withheld:
                     result['source_sync']['privacy_frontmatter_count'] = withheld
+        elif args.command == "session-undo":
+            _ensure_scripts_path()
+            import beyin_v3_writelog as write_log
+            if args.session == "":
+                raise ValueError("--session cannot be empty")
+            key = write_log.session_key(args.session, vault) if args.session is not None else args.session_key
+            if not re.fullmatch(r"[0-9a-f]{24}", key):
+                raise ValueError("session key must be 24 lowercase hex characters")
+            if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
+                raise ValueError("--client names a client, such as claude or pi")
+            if not (state / "memory.sqlite3").exists():
+                result = {"session": key, "client": args.client, "applied": False, "log": "absent",
+                          "limits": write_log.UNDO_LIMITS, "notes": []}
+            else:
+                result = write_log.undo_plan(load_engine().MemoryStore(state, vault, read_only=True), vault, key,
+                                             client=args.client, audience=args.audience)
+        elif args.command == "session-writes":
+            _ensure_scripts_path()
+            import beyin_v3_writelog as write_log
+            key, client = args.session_key, args.client
+            if args.session == "":
+                raise ValueError("--session cannot be empty")
+            if args.session is not None:
+                key = write_log.session_key(args.session, vault)
+            elif args.harness:
+                if client is not None:
+                    raise ValueError("--harness already names the client; --client needs --session or --session-key")
+                raw = os.environ.get("CLAUDE_CODE_SESSION_ID" if args.harness == "claude" else "PI_SESSION_ID")
+                if not raw:
+                    raise ValueError("no " + args.harness + " session ID in this environment")
+                key, client = write_log.session_key(raw, vault), args.harness
+            if key is not None and not re.fullmatch(r"[0-9a-f]{24}", key):
+                raise ValueError("session key must be 24 lowercase hex characters")
+            if client is not None and (args.source or not re.fullmatch(r"[a-z]{1,32}", client)):
+                raise ValueError("--client names a client of a session query, such as claude or pi")
+            if args.source is not None:
+                write_log.check_source(args.source)
+            if not (state / "memory.sqlite3").exists():
+                result = {"session": key, "client": client, "source": None, "log": "absent",
+                          "limits": write_log.LIMITS, "writes": []}
+            else:
+                result = write_log.report(load_engine().MemoryStore(state, vault, read_only=True), vault,
+                                          key=key, source=args.source, client=client, audience=args.audience)
         elif args.command == "triage":
             _ensure_scripts_path()
             import beyin_v3_triage as triage_module
@@ -2719,7 +2835,8 @@ def main(argv=None, return_result=False, outside_check=True):
             result = beyin_v3_checkpoint.run_checkpoint(
                 checkpoint_sync, vault, state, payload,
                 harness=args.harness, session=args.session or env_session(args.harness),
-                dry_run=args.dry_run
+                dry_run=args.dry_run,
+                write_session=None if dry_checkpoint else write_log_session(vault, args.harness, args.session)
             )
         elif args.command == "mutation-queue":
             _ensure_scripts_path()
@@ -2900,17 +3017,21 @@ def main(argv=None, return_result=False, outside_check=True):
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
                 if args.session is not None:
                     payload["session"] = args.session
-                elif env_session(args.harness):
-                    payload["session"] = env_session(args.harness)
                 if args.link:
                     payload["links"] = args.link
             else:
                 payload = request_json(args.file if args.file is not None else "-")
-                if "session" not in payload and env_session(args.harness):
-                    payload["session"] = env_session(args.harness)
+            _ensure_scripts_path()
+            explicit = payload.get('session')
+            log_key = write_log_session(vault, args.harness, explicit)
+            if 'session' not in payload and env_session(args.harness):
+                payload['session'] = env_session(args.harness)
             result = sync.receipt(payload["event_id"], payload["summary"],
-                                          payload["refs"], args.harness, session=payload.get('session'),
-                                          links=payload.get('links'))
+                                  payload["refs"], args.harness, session=payload.get('session'),
+                                  links=payload.get('links'), write_session=log_key)
+            import beyin_v3_writelog as write_log
+            # Read-time evidence for the accepted receipt (#967); it never changes the receipt status.
+            result["evidence"] = write_log.receipt_evidence_for(sync, vault, result.get("source"))
         elif args.command == "history":
             # History is source-verified, so refresh first like context: an edit
             # made just before this command must not hide the audit trail.
@@ -3033,6 +3154,12 @@ def main(argv=None, return_result=False, outside_check=True):
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)
         return code
+    finally:
+        # Also after a failure: a source replaced before a later step failed (a partial note write,
+        # a refresh conflict) was still written. Not for a mutation-queue replay: it applies writes
+        # that other sessions queued.
+        if sync is not None and args.command in SOURCE_WRITE_COMMANDS:
+            log_session_write(sync, vault)
 
 
 if __name__ == "__main__":

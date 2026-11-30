@@ -155,8 +155,50 @@ def _parameters(cutoff, limit=None):
 def prune_events(db, now, limit, record_mark=True):
     """Delete at most `limit` prunable events; the caller holds a write transaction."""
     cutoff = _record_mark(db, now) if record_mark else _cutoff(_marks(db), now)
-    return db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
-                      ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
+    removed = db.execute('DELETE FROM events WHERE sequence IN (SELECT e.sequence ' + _PRUNABLE +
+                         ' ORDER BY e.sequence LIMIT :limit)', _parameters(cutoff, limit)).rowcount
+    return removed
+
+
+def prune_write_log(db, now, limit=None):
+    """Delete at most `limit` write_log rows older than the event window (#771 item 4); return the count."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
+        return 0
+    return db.execute('DELETE FROM write_log WHERE rowid IN (SELECT rowid FROM write_log WHERE at < ? LIMIT ?)',
+                      (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+
+
+def _write_log_retention(store, now, limit=None, dry_run=False):
+    """Prune (or count) expired rows in the separate write log database; 0 when it is absent.
+
+    The log has its own file and transactions: a damaged or busy log never blocks index
+    maintenance, and index maintenance never waits on it."""
+    from beyin_v3_writelog import LOG_DATABASE, connect_log
+    if not (store.state_dir / LOG_DATABASE).exists():
+        return 0  # nothing to prune, and maintenance never creates the log
+    try:
+        with connect_log(store, write=not dry_run) as log:
+            if dry_run:
+                return prunable_write_log(log, now)
+            removed = prune_write_log(log, now, limit)
+            # Receipt contexts age out with the rows they point to, also when no receipt arrives.
+            if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
+                removed += log.execute('DELETE FROM receipt_write_context WHERE rowid IN (SELECT rowid FROM '
+                                       'receipt_write_context WHERE cutoff < ? LIMIT ?)',
+                                       (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+            return removed
+    except (sqlite3.Error, OSError, ValueError):
+        return 0
+
+
+def prunable_write_log(db, now):
+    """Expired write_log rows plus expired receipt contexts, as `state-compact --dry-run` reports them."""
+    tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    cutoff = now - EVENT_RETENTION_DAYS * 86400
+    rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (cutoff,)).fetchone()[0] if 'write_log' in tables else 0
+    if 'receipt_write_context' in tables:
+        rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
+    return rows
 
 
 def prunable_events(db, now):
@@ -346,7 +388,7 @@ def sweep_jev_cache(state, now=None):
 def maintain(store, now=None, batch=PRUNE_BATCH):
     """Bounded background maintenance for the queue worker; throttled to once a day."""
     now = time.time() if now is None else now
-    result = {'status': 'done', 'events_removed': 0, 'pages_freed': 0, 'temp_files_removed': 0,
+    result = {'status': 'done', 'events_removed': 0, 'write_log_removed': 0, 'pages_freed': 0, 'temp_files_removed': 0,
               'jev_cache_removed': 0, 'session_markers_removed': 0}
     try:
         with store._connect() as db:
@@ -367,6 +409,8 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
         if not _busy(exc):
             raise
         return dict(result, status='busy')
+    # Every append also prunes a batch, so a log backlog does not hold back the daily throttle.
+    result['write_log_removed'] = _write_log_retention(store, now, batch)
     result['temp_files_removed'] = sweep_temp_files(store.state_dir, now)
     result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, now)
     result['session_markers_removed'] = sweep_session_markers(store.state_dir, now)
@@ -390,11 +434,14 @@ def compact(store, dry_run=False, now=None):
     if dry_run:
         with store._connect() as db:
             count, size = prunable_events(db, now)
+        write_log_prunable = _write_log_retention(store, now, dry_run=True)
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
+                    write_log_prunable=write_log_prunable,
                     stale_temp_files=len(stale_temp_files(store.state_dir, now)),
                     expired_jev_cache=len(expired_jev_cache(store.state_dir, now)),
                     stale_session_markers=len(stale_session_markers(store.state_dir, now)))
-    result = {'status': 'compacted', 'events_removed': 0, 'database_bytes_before': before['database_bytes']}
+    result = {'status': 'compacted', 'events_removed': 0, 'write_log_removed': 0,
+              'database_bytes_before': before['database_bytes']}
     try:
         while True:
             # One transaction per batch keeps hooks and the sync worker waiting briefly at most.
@@ -405,6 +452,11 @@ def compact(store, dry_run=False, now=None):
                     db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
             result['events_removed'] += batch
             if batch < COMPACT_BATCH:
+                break
+        while True:
+            rows = _write_log_retention(store, now, COMPACT_BATCH)
+            result['write_log_removed'] += rows
+            if rows < COMPACT_BATCH:
                 break
     except sqlite3.OperationalError as exc:
         if not _busy(exc):

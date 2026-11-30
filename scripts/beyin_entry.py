@@ -1086,7 +1086,19 @@ def human_result(result, command, installed_version=None):
         steps = result.get('steps') or {}
         parts = [f"{k}={v.get('status') if isinstance(v, dict) else v}" for k, v in steps.items()]
         summary = ', '.join(parts) if parts else 'adim yok'
-        return f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."
+        lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
+        if isinstance(result.get('evidence'), dict):
+            evidence_status = result['evidence'].get('status', 'unknown')
+            label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
+            lines.append(label + plain_text(str(evidence_status)))
+        touched = result.get('touched')
+        if isinstance(touched, dict) and isinstance(touched.get('notes'), list):
+            # The notes the session changed, from the write log (#968 item 4), not from the agent's claim.
+            names = [plain_text(str(note.get('source'))) for note in touched['notes'] if isinstance(note, dict)]
+            more = touched.get('more') or 0
+            lines.append('Bu oturumda değişen notlar (yazım kaydı): ' + (', '.join(names) if names else 'yok') +
+                         (f' (+{more})' if more else ''))
+        return '\n'.join(lines)
 
     if command == 'mutation-queue':
         if isinstance(result.get('enabled'), bool):
@@ -1673,6 +1685,11 @@ def human_result(result, command, installed_version=None):
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')))
+    if isinstance(result.get('evidence'), dict):
+        # Receipt evidence (#967): the status word, so a terminal does not hide a partial or claim-only receipt.
+        evidence_status = result['evidence'].get('status', 'unknown')
+        label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
+        message += '\n' + label + plain_text(str(evidence_status))
     if result.get('trust_review_required'):
         message += '\n' + trust_review_line(result.get('trust_review_files'))
     if result.get('view_conflicts'):
@@ -1725,7 +1742,7 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
-_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create'))
+_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo'))
 
 
 def _scan_leading_argv(argv):

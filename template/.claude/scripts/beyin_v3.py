@@ -1460,6 +1460,8 @@ class MemoryStore:
             try:
                 with self._connect() as db:
                     binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+                    identity = db.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()
+                    self.index_id = identity[0] if identity else None
             except sqlite3.Error as exc:
                 raise ValueError("read-only runtime is not initialized") from exc
             if not binding:
@@ -1494,6 +1496,9 @@ class MemoryStore:
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+            # Stable across a supported vault move, distinct for a new index at the same path.
+            db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
+            self.index_id = db.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()[0]
         self.database.chmod(0o600)
 
     @contextmanager

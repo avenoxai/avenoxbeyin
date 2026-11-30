@@ -16,6 +16,7 @@ from beyin_v3_companion import directory as locate_companion, headings, thread_s
 from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
+from beyin_v3_writelog import receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
 from beyin_v3_sync import parse
 import beyin_v3_chat_trace
@@ -279,7 +280,7 @@ def _learning_source(sync, source):
     return relative
 
 
-def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False):
+def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
     """Execute a unified session checkpoint handoff.
 
     Accepts a request dict with optional keys:
@@ -304,7 +305,16 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     else:
         now_dt = datetime.now(timezone.utc)
 
+    # None from the caller is a failed project lookup: no key, so touched and evidence stay unknown.
+    log_key = session if write_session is ... else write_session
+    try:
+        if not dry_run and log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
+            log_key = session_key(log_key, vault)
+    except Exception:
+        log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
     steps = {}
+    evidence = None
+
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
     preview_overrides = {}
@@ -441,9 +451,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     refs=refs,
                     harness=harness_val,
                     session=sess_id,
-                    links=links
+                    links=links, write_session=log_key
                 )
                 steps["receipt"] = receipt_res.get("status", "succeeded")
+                evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
             except Exception as exc:
                 steps["receipt"] = {"status": "error", "message": str(exc)}
 
@@ -471,8 +482,17 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     has_success = any(status not in failures and status != "skipped_within_limit" for status in statuses)
     status = ("partial" if has_success else "failed") if has_error else "succeeded"
 
-    return {
+    response = {
         "status": status,
         "steps": steps,
         "session": session or "cli"
     }
+    if evidence is not None:
+        response["evidence"] = evidence  # read-time receipt evidence (#967), apart from the step status
+    if sync is not None and not dry_run:
+        # Keep the receipt/card identity and the write log's cwd namespace independent.
+        try:
+            response["touched"] = touched(sync.store, vault, log_key, harness)
+        except Exception:
+            response["touched"] = {"status": "unknown", "reason": "write log unavailable"}
+    return response
