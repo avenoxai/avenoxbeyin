@@ -646,6 +646,8 @@ class AnswerTest(StoreCase):
         self.assertEqual([c['diagnostics'] for c in result['claims'][:10]], [['semantic_shadow']] * 10)
         self.assertNotIn('relation', result['claims'][0])
         self.assertEqual(result['claims'][10]['diagnostics'], ['source_context_incomplete'])
+        self.assertEqual(result['claims'][10]['context_limit'], laya.CONTEXT_CHARS['multilingual'])
+        self.assertEqual(result['claims'][10]['oversized_records'], ['long'])
         self.assertEqual((len(self.laya.hits), self.laya.peak), (10, 1))
         self.assertEqual(result['calibration'], 'unverified_for_provider')
 
@@ -662,6 +664,18 @@ class AnswerTest(StoreCase):
         self.assertEqual(result['jev']['relations']['support']['confidence'], 0.8)
         self.assertEqual(len(self.laya.hits), 3)
         self.assertFalse(result['memory_written'])
+
+    def test_memory_assessment_names_the_oversized_source(self):
+        self.config()
+        self.hand_edit(mode='on')
+        long = self.record('note', 'Quartz long note. ' + 'detay ' * 300, project='quartz')
+        proposal = dict(status='proposed', project='quartz', claim='Quartz has a long note.', prior_record_ids=[],
+                        evidence=[dict(record_id='note', source_sha256=long['source_sha256'], quote='Quartz long note.')])
+        result = assess_memory(self.store, proposal, project='quartz')
+        self.assertEqual(result['diagnostics'], ['source_context_incomplete'])
+        self.assertEqual(result['context_limit'], laya.CONTEXT_CHARS['multilingual'])
+        self.assertEqual(result['oversized_records'], ['note'])
+        self.assertFalse(self.laya.hits)
 
 
 HOOK_WRAPPER = '''import contextlib, importlib.util, io, json, sys

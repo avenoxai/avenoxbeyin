@@ -164,6 +164,26 @@ class AnswerTest(unittest.TestCase):
         self.assertTrue(result['claims'][0]['mechanical_verified'])
         self.assertEqual(result['claims'][0]['verdict'], 'uncertain')
         self.assertEqual(result['claims'][0]['diagnostics'], ['source_context_incomplete'])
+        # Sizes and the record id say which note to split; the note text itself is not echoed.
+        claim = result['claims'][0]
+        self.assertEqual(claim['context_limit'], fixtures.advisor.CONTEXT_LIMIT)
+        self.assertGreater(claim['context_chars'], claim['context_limit'])
+        self.assertEqual(claim['oversized_records'], ['long'])
+        self.assertNotIn('filler', json.dumps(claim))
+
+    def test_only_the_combined_context_is_too_long(self):
+        self.config('on')
+        half = 'filler words ' * 170
+        one = self.note('one', 'Quartz keeps notes short. ' + half)
+        two = self.note('two', 'Quartz reviews notes weekly. ' + half)
+        result = self.verify([dict(text='Quartz notes are short and reviewed.', citations=[
+            dict(record_id='one', source_sha256=one['source_sha256'], quote='Quartz keeps notes short.'),
+            dict(record_id='two', source_sha256=two['source_sha256'], quote='Quartz reviews notes weekly.')])])
+        self.assertFalse(self.calls)
+        claim = result['claims'][0]
+        self.assertEqual(claim['diagnostics'], ['source_context_incomplete'])
+        self.assertGreater(claim['context_chars'], claim['context_limit'])
+        self.assertEqual(claim['oversized_records'], [])
 
     def test_sensitive_text_around_a_quote_is_never_sent(self):
         self.config('on')

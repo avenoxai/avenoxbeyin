@@ -5,7 +5,7 @@ import json
 import beyin_v3_jev_client as client
 from beyin_v3 import rejected_matches
 from beyin_v3_jev import (_eligible, _verified_evidence, _safe, _signature, _calibration,
-                          context_limit, limits, remote_allowed, source_context)
+                          context_limit, context_size_detail, limits, remote_allowed, source_context)
 
 
 def _time(value):
@@ -78,6 +78,8 @@ def _assess(store, proposal, *, project, transport):
     # A long source is NOT silently summarized/truncated into seemingly complete evidence.
     if any(len(source_context(r)) > context_limit(mode) for r in all_records):
         result['diagnostics'] = ['source_context_incomplete']
+        detail = context_size_detail(all_records, context_limit(mode))
+        result.update(context_limit=detail['context_limit'], oversized_records=detail['oversized_records'])
         return result
     item = dict(claim=proposal['claim'], project=project, evidence=[
         dict(quote=e['quote'], context=source_context(r), updated_at=r.get('updated_at', ''))
