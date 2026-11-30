@@ -37,6 +37,9 @@ Köprü, komut satırındaki köklere ek olarak bu vault'un Kapı kaydındaki kl
 eder (`beyin.py bagla` ile tek tek bağlanan proje klasörleri; [KAPI.md](KAPI.md)). Kök vermeden
 kurulum `beyin.py kapi kur` ile yapılır: o komut satırında `--project-root` yoktur ve köprü yalnız
 bağlı klasörlerde çalışır.
+Bir olayda artık var olmayan kök hiçbir şeyi kapsamaz, diğer kökleri ve bağları susturmaz.
+Antigravity konuşmasında her çalışma alanı bir köke ya da aynı bağa düşmelidir; biri dışarıdaysa
+köprü sessiz kalır.
 
 Otomatik kurulum (`--install`):
 - İlgili harness'in global ayar dosyasını otomatik tespit eder ve köprü hook'larını güvenle ekler:
