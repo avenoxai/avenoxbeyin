@@ -796,6 +796,26 @@ def record_editor_writes(engine, entries):
         pass
 
 
+def _read_queue_event(path):
+    """Only typed metadata reaches checkpoint sorting and SQLite bindings."""
+    event = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(event, dict):
+        raise ValueError("invalid hook event")
+    at = event.get('at')
+    # REAL affinity accepts an integer epoch too, but SQLite bindings cannot
+    # represent arbitrary Python ints. The upper bound is the last UTC year.
+    if type(at) not in (int, float) or not 0 < at < 253402300800:
+        raise ValueError("invalid hook event timestamp")
+    for key in ('event', 'harness', 'session', 'project', 'project_id'):
+        value = event.get(key)
+        if value is None and key in ('project', 'project_id'):
+            continue
+        if not isinstance(value, str):
+            raise ValueError("invalid hook event metadata")
+        value.encode('utf-8')  # SQLite cannot bind lone JSON surrogate escapes.
+    return event
+
+
 def drain_queue(vault, state, maintenance=False):
     state = Path(state)
     from beyin_v3_sync import SyncEngine
@@ -806,12 +826,27 @@ def drain_queue(vault, state, maintenance=False):
             initialize(vault, state)
         engine = SyncEngine(vault, state)
         from beyin_v3_projections import record_checkpoints
-        loaded = [(path, json.loads(path.read_text(encoding='utf-8'))) for path in pending if path.exists()]
-        entries = [entry for _, entry in loaded]
-        record_checkpoints(engine, entries)
+        events = {}
+        quarantined = 0
+        for path in pending:
+            try:
+                events[path] = _read_queue_event(path)
+            except FileNotFoundError:
+                continue  # Another worker already moved the item.
+            except (ValueError, RecursionError):
+                # Keep the original bytes outside the pending glob. A read I/O
+                # failure, unlike malformed data, remains eligible for retry.
+                try:
+                    path.rename(path.with_suffix('.' + uuid.uuid4().hex + '.invalid'))
+                except FileNotFoundError:
+                    continue
+                quarantined += 1
+        record_checkpoints(engine, events.values())
         result = engine.sync()
-        # The queue file name keys the delivery: draining the same entry again adds no second row.
-        record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in loaded])
+        # Replaying a queue file must keep the same delivery id.
+        record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in events.items()])
+        if quarantined:
+            result['quarantined_hook_events'] = quarantined
         from beyin_v3_secrets import health as secret_filter_health
         result['secrets_redacted'] = secret_filter_health(state)['total']
         gap_path = state/'receipt-gaps.json'
@@ -832,7 +867,8 @@ def drain_queue(vault, state, maintenance=False):
             result = dict(result, skill_unmanaged=skills["unmanaged"])
     except Exception as exc:
         record_error(state, exc)
-        return {"processed": 0, "failed": len(pending), "pending": len(pending)}
+        remaining = len(list((state / "hook-queue").glob("*.json")))
+        return {"processed": 0, "failed": remaining, "pending": remaining}
     atomic(state / "hook-health.json", {"at": time.time(), "worker_pid": os.getpid(), "sync": result})
     # A degraded scan is complete but excluded one or more invalid sources. The
     # fresh healthy subset may be injected with an explicit warning. Source
@@ -848,7 +884,7 @@ def drain_queue(vault, state, maintenance=False):
         # moved file), so one event was counted twice once syncs got fast enough to overlap.
         with engine.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            for path in pending:
+            for path in events:
                 (state / "hook-done").mkdir(parents=True, exist_ok=True)
                 try:
                     os.replace(path, state / "hook-done" / path.name)
@@ -870,8 +906,12 @@ def drain_queue(vault, state, maintenance=False):
                 maintain(engine.store)
             except Exception:
                 pass
-        return {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
-    return {"processed": 0, "failed": len(pending), "pending": len(pending)}
+        drained = {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
+        if quarantined:
+            drained["quarantined"] = quarantined
+        return drained
+    remaining = len(list((state / "hook-queue").glob("*.json")))
+    return {"processed": 0, "failed": remaining, "pending": remaining}
 
 
 ANTIGRAVITY_TRANSCRIPT_LIMIT = 2 * 1024 * 1024

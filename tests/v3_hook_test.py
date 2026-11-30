@@ -2877,6 +2877,36 @@ class HookFailOpenTest(unittest.TestCase):
         context = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
         self.assertIn('V3 source sync failed', context)
 
+    def test_malformed_queue_entries_do_not_block_other_checkpoints(self):
+        queue = self.state / 'hook-queue'
+        queue.mkdir()
+        event = {'event': 'UserPromptSubmit', 'harness': 'claude', 'session': 'good', 'at': time.time()}
+        (queue / ('a' * 64 + '.json')).write_text(json.dumps(event), encoding='utf-8')
+        damaged = [json.dumps(dict(event, at=at)).encode() for at in
+                   ('damaged', True, None, 10 ** 100, float('nan'), float('inf'))]
+        damaged.extend([b'{incomplete', b'[]', bytes([255]), json.dumps(dict(event, session=[])).encode()])
+        for index, raw in enumerate(damaged):
+            (queue / (f'{index:064x}.json')).write_bytes(raw)
+
+        result = self.run_hook(b'', '--drain-queue')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(json.loads(result.stdout), {
+            'processed': 1, 'failed': 0, 'pending': 0, 'quarantined': len(damaged)})
+        self.assertCountEqual((p.read_bytes() for p in queue.glob('*.invalid')), damaged)
+        self.assertEqual(len(list((self.state / 'hook-done').glob('*.json'))), 1)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT session,prompt_at FROM receipt_checkpoints').fetchall(),
+                             [('good', event['at'])])
+        self.assertEqual(json.loads(self.run_hook(b'', '--drain-queue').stdout),
+                         {'processed': 0, 'failed': 0, 'pending': 0})
+        doctor = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault',
+                                 str(self.vault), '--state', str(self.state), 'doctor'],
+                                capture_output=True, env=self.env, timeout=30)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr.decode())
+        report = json.loads(doctor.stdout)
+        self.assertEqual(report['quarantined_hook_events'], len(damaged))
+        self.assertEqual(report['status'], 'needs_attention')
+
     def test_failed_drain_keeps_its_exit_code_and_single_result(self):
         # The foreground reads the worker's exit code to tell a failed sync from a finished one; a drain
         # that failed must not exit 0 or print a second JSON document.

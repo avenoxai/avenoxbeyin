@@ -371,6 +371,8 @@ Atlas projesinin `Kurallar.md` dosyasındaki eski madde şöyle olsun:
 - 2026-11-12: Atlas sürüm notlarını müşteriye göndermeden önce onayımı al. Yalnız yazım hatası düzeltilmişse tekrar onay isteme. Geçen sürümde bir özelliği hazır olmadan duyurduk.
 ```
 
+Yeni kurulumda ana companion klasöründe boş bir `Kurallar-Detay.md` şablonu bulunur. Bu dosya oturum açılışındaki companion listesine girmez. Mevcut kasada veya proje klasöründe ilk ayrıntı gerektiğinde aynı adla bir not oluşturabilirsiniz. Ayrıntıyı kaynakla aynı görünürlük ve proje kapsamında tutun.
+
 Önce maddeyi aynı proje klasöründeki `Kurallar-Detay.md` notuna **aynen** kopyalayın:
 
 ```markdown

@@ -395,6 +395,8 @@ def doctor_attention_count(result):
         count += 1  # the line names no note; `sync` does
     if result.get('hook-error.json'):
         count += 1
+    if result.get('quarantined_hook_events'):
+        count += 1
     if (result.get('pending_events') or 0) > 0:
         count += 1
     if isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale':
@@ -1137,6 +1139,9 @@ def human_result(result, command, installed_version=None):
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
+        if result.get('quarantined_hook_events'):
+            lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
+                         "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
         health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
         sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
         if sync_info.get('status') in ('conflict', 'degraded', 'error'):
@@ -1310,11 +1315,14 @@ def human_result(result, command, installed_version=None):
                          ' karakter) en fazla ' + str(rules_opening['share']) + ' karakterini tam gösterir' +
                          (' (gerekçeler de çıkarıldı)' if rules_opening.get('reasons_omitted') else '') +
                          '. Oturuma özel bildirimler gerçek açılışta bu payı azaltabilir. '
-                         'Kuralları kısa tutun; uzun gerekçeyi ve ayrıntıyı ayrı bir nota (ör. Kurallar-Detay.md) taşıyın.')
+                         'Eski tam metni aynı klasördeki Kurallar-Detay.md notuna aynen kopyalayın. '
+                         'Kısa kuralda koşulu, istisnayı ve ayrıntıya bağlantıyı koruyun.')
             omitted = rules_opening.get('omitted_rules')
             if omitted:
                 lines.append(f'Gösterilmeyen kural sıraları {omitted["first"]}-{omitted["last"]} '
                              f'({omitted["count"]}/{omitted["total"]}).')
+                if not rules_opening.get('pinned_omitted'):
+                    lines.append('Açılışta gerekli birkaç maddeyi <!-- beyin:pin --> ile işaretleyebilirsiniz.')
             if rules_opening.get('pinned_omitted'):
                 lines.append(pinned_overflow(rules_opening['pinned_omitted']))
         for proj in rules_opening.get('project_rules') or []:
@@ -1328,12 +1336,15 @@ def human_result(result, command, installed_version=None):
                              str(rules_opening.get('budget')) + ' karakter) en fazla ' + str(proj['share']) +
                              ' karakterini tam gösterir' +
                              (' (gerekçeler de çıkarıldı)' if proj.get('reasons_omitted') else '') +
-                             '. Kuralları kısa tutun; eski veya uzun ayrıntıyı arşiv ya da detay notuna taşıyın.')
+                             '. Eski tam metni proje klasöründeki Kurallar-Detay.md notuna aynen kopyalayın. '
+                             'Kısa kuralda koşulu, istisnayı ve ayrıntıya bağlantıyı koruyun.')
                 p_omitted = proj.get('omitted_rules')
                 if p_omitted:
                     lines.append(f'Gösterilmeyen proje kural sıraları ({source}) '
                                  f'{p_omitted["first"]}-{p_omitted["last"]} '
                                  f'({p_omitted["count"]}/{p_omitted["total"]}).')
+                    if not proj.get('pinned_omitted'):
+                        lines.append('Bu projede açılışta gerekli birkaç maddeyi <!-- beyin:pin --> ile işaretleyebilirsiniz.')
                 if proj.get('pinned_omitted'):
                     lines.append(pinned_overflow(proj['pinned_omitted'], source))
         checked, total = rules_opening.get('project_rules_checked'), rules_opening.get('project_rules_total')

@@ -77,10 +77,15 @@ class CompanionTest(unittest.TestCase):
             self.assertTrue((core.parent / name).exists())
         manifest = json.loads((self.state / 'v3-install.json').read_text())
         self.assertNotIn(f'{COMPANION}/Core.md', manifest['files'])
+        detail = core.parent / 'Kurallar-Detay.md'
+        self.assertEqual(detail.read_text(encoding='utf-8'), '# Kural ayrıntıları\n')
+        self.assertNotIn(f'{COMPANION}/Kurallar-Detay.md', manifest['files'])
+        detail.write_text('USER_OWNED_RULE_DETAIL', encoding='utf-8')
         core.write_text('USER_OWNED_IDENTITY', encoding='utf-8')
         self.run_cli(extracted / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
         self.run_cli(self.vault / 'beyin.py', 'rollback')
         self.assertEqual(core.read_text(), 'USER_OWNED_IDENTITY')
+        self.assertEqual(detail.read_text(encoding='utf-8'), 'USER_OWNED_RULE_DETAIL')
 
     def test_rich_identity_survives_all_three_client_contexts(self):
         self.seed()
