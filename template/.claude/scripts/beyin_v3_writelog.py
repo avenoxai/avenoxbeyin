@@ -32,13 +32,19 @@ LIMITS = ('Retained observations only: rows go after about 30 days, a failed or 
 _SHA256 = re.compile(r'[0-9a-f]{64}')
 
 
+# The log is optional: a locked log costs a row, never a wait of the command it observes.
+LOG_BUSY_TIMEOUT = 0.5
+
+
 @contextmanager
-def connect_log(state, *, write=False, timeout=10):
-    """A connection to the write log, or None when there is none yet and `write` is False.
+def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
+    """A connection to the write log of `store`, or None when there is none yet and `write` is False.
 
     A writer creates the file (0600) on first use. A reader opens it read-only, so it never
-    creates the file, its schema or a journal."""
-    path = Path(state) / LOG_DATABASE
+    creates the file, its schema or a journal. Like the index (`metadata.vault_root`), the log
+    records the vault root it belongs to and refuses any other: a copied or restored log of
+    another vault never attributes its writes here."""
+    path = Path(store.state_dir) / LOG_DATABASE
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('write log must be a regular file')
     if not path.exists():
@@ -51,7 +57,23 @@ def connect_log(state, *, write=False, timeout=10):
         if not write:
             db.execute('PRAGMA query_only=ON')
         with db:
+            _bind(db, str(store.vault_root), write)
             yield db
+
+
+def _bind(db, root, write):
+    tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    bound = (db.execute("SELECT value FROM log_binding WHERE key='vault_root'").fetchone()
+             if 'log_binding' in tables else None)
+    if bound is not None:
+        if bound[0] != root:
+            raise ValueError('write log belongs to another vault')
+        return
+    if tables - {'log_binding'}:
+        raise ValueError('write log has no vault binding')  # rows of unknown origin are never adopted
+    if write:
+        db.execute('CREATE TABLE IF NOT EXISTS log_binding(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        db.execute("INSERT INTO log_binding VALUES ('vault_root', ?)", (root,))
 
 
 def _has_log(log):
@@ -154,7 +176,7 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
     # `source` names the note only once a visible row does: a hidden note's path is never echoed.
     result = {'session': key, 'client': client, 'source': None, 'log': 'absent', 'limits': LIMITS, 'writes': []}
     try:
-        with connect_log(store.state_dir) as log, store._connect() as db:
+        with connect_log(store) as log, store._connect() as db:
             if not _has_log(log):
                 return result
             result['log'] = 'present'
@@ -232,7 +254,7 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         raise ValueError('invalid audience')
     allowed = {'public': {'public'}, 'internal': {'public', 'internal'}}[audience]
     result = {'session': key, 'client': client, 'applied': False, 'log': 'absent', 'limits': UNDO_LIMITS, 'notes': []}
-    with connect_log(store.state_dir) as log, store._connect() as db:
+    with connect_log(store) as log, store._connect() as db:
         if not _has_log(log):
             return result
         result['log'] = 'present'
@@ -316,7 +338,7 @@ def remember_receipt(store, event, session, cutoff):
     if not re.fullmatch(r'[0-9a-f]{24}', session):
         return
     try:
-        with connect_log(store.state_dir, write=True, timeout=store.busy_timeout) as db:
+        with connect_log(store, write=True) as db:
             db.execute('CREATE TABLE IF NOT EXISTS receipt_write_context '
                        '(fingerprint TEXT PRIMARY KEY, session TEXT NOT NULL, cutoff REAL NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS receipt_write_cutoff ON receipt_write_context(cutoff)')
@@ -337,7 +359,7 @@ def receipt_evidence(store, vault, event, audience='internal'):
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
     from beyin_v3 import _receipt_same_summary
-    with connect_log(store.state_dir) as log, store._connect() as db:
+    with connect_log(store) as log, store._connect() as db:
         if not _has_log(log):
             return dict(result, reason='no write log')
         log.execute('BEGIN')  # one snapshot of the log for the context and the rows
@@ -397,7 +419,7 @@ def touched(store, vault, key, client, audience='internal', limit=20):
     """The visible notes this session's client has rows for, at most `limit` plus a count of the rest (#968 item 4)."""
     if not isinstance(key, str) or not key or client in (None, 'manual'):
         return {'status': 'unknown', 'reason': 'no session or client', 'limits': TOUCHED_LIMITS}
-    with connect_log(store.state_dir) as log, store._connect() as db:
+    with connect_log(store) as log, store._connect() as db:
         if not _has_log(log):
             return {'status': 'unknown', 'reason': 'no write log', 'limits': TOUCHED_LIMITS}
         rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness=? '

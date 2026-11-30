@@ -1381,7 +1381,7 @@ class SyncEngine:
         """
         from beyin_v3_retention import PRUNE_BATCH, prune_write_log
         from beyin_v3_writelog import connect_log
-        with connect_log(self.state, write=True, timeout=self.store.busy_timeout) as db:
+        with connect_log(self.store, write=True) as db:
             db.execute('CREATE TABLE IF NOT EXISTS write_log(operation TEXT NOT NULL, ordinal INTEGER NOT NULL, '
                        'session TEXT NOT NULL, harness TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, '
                        'source TEXT NOT NULL, before_sha256 TEXT, after_sha256 TEXT NOT NULL, '

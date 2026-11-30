@@ -853,6 +853,26 @@ def vault_rebind(vault, state, manifest, allowed):
     return bound
 
 
+def rebind_write_log(state, old, vault):
+    """Move the optional session write log (writes.sqlite3) with its index (#771 item 4).
+
+    Best effort: a log left on the old root only reads as unavailable; it never blocks the rebind."""
+    path = state / "writes.sqlite3"
+    if path.is_symlink() or not path.is_file():
+        return
+    try:
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=1)
+        try:
+            with connection:
+                if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='log_binding'").fetchone():
+                    connection.execute("UPDATE log_binding SET value=? WHERE key='vault_root' AND value=?",
+                                       (str(vault), old))
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        pass
+
+
 def rebind_index(state, old, vault):
     """Back up memory.sqlite3, then move its binding from old to vault in one transaction (#593).
 
@@ -888,6 +908,7 @@ def rebind_index(state, old, vault):
                 reader.close()
             connection.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(vault),))
             connection.execute("COMMIT")
+            rebind_write_log(state, old, vault)
         except BaseException:
             try:
                 connection.execute("ROLLBACK")

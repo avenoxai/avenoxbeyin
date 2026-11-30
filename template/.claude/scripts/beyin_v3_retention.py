@@ -174,7 +174,7 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
     if not (store.state_dir / LOG_DATABASE).exists():
         return 0  # nothing to prune, and maintenance never creates the log
     try:
-        with connect_log(store.state_dir, write=not dry_run, timeout=1) as log:
+        with connect_log(store, write=not dry_run) as log:
             return prunable_write_log(log, now) if dry_run else prune_write_log(log, now, limit)
     except (sqlite3.Error, OSError, ValueError):
         return 0

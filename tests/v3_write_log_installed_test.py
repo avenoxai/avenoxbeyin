@@ -1,0 +1,156 @@
+"""Write log through an installed vault: the installed CLI and the real hook worker (#771 item 4, #967, #968)."""
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+from v3_package_helpers import install, isolated_env  # noqa: E402
+
+# Loaded only by a child that names this folder in PYTHONPATH: it slows the reads of one note,
+# as a slow or remote disk would, without touching the installed runtime.
+SLOW_READ = '''
+import os, pathlib, time
+_real = pathlib.Path.read_bytes
+def read_bytes(self):
+    if self.name == os.environ.get('SLOW_NOTE'):
+        time.sleep(float(os.environ['SLOW_SECONDS']))
+    return _real(self)
+pathlib.Path.read_bytes = read_bytes
+'''
+
+
+class InstalledWriteLogTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.vault, self.state = self.install('vault')
+
+    def install(self, name):
+        vault, state = self.root / name, self.root / (name + '-state')
+        vault.mkdir()
+        self.env = isolated_env(self.root / 'home')
+        done = install(vault, state, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', 'replace'))
+        return vault.resolve(), state.resolve()
+
+    def cli(self, *args, request=None, session=None, vault=None, cwd=None, env=None, check=True):
+        vault = vault or self.vault
+        environment = dict(self.env, **(env or {}))
+        if session:
+            environment['CLAUDE_CODE_SESSION_ID'] = session
+        done = subprocess.run([sys.executable, str(vault / 'beyin.py'), *args], cwd=str(cwd or vault), env=environment,
+                              input=None if request is None else json.dumps(request), text=True, encoding='utf-8',
+                              capture_output=True, timeout=120)
+        if check:
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done
+
+    def json(self, *args, **kwargs):
+        return json.loads(self.cli(*args, **kwargs).stdout)
+
+    def create(self, source, text, session=None, **kwargs):
+        return self.cli('note-create', '--file', '-', request={'source': source, 'text': text}, session=session, **kwargs)
+
+    def receipt(self, event_id, refs, session, **kwargs):
+        return self.json('receipt', '--harness', 'claude', '--file', '-', session=session,
+                         request={'event_id': event_id, 'summary': 'synthetic work', 'refs': refs}, **kwargs)
+
+    def hook(self, *args, payload=None):
+        return subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), '--harness', 'claude', *args], env=self.env, cwd=str(self.vault),
+                              input=None if payload is None else json.dumps(payload), text=True, encoding='utf-8',
+                              capture_output=True, timeout=120)
+
+    def test_a_log_of_another_vault_is_never_read_and_a_rebind_keeps_its_own(self):
+        self.create('notes/same.md', 'identical body', session='writer')
+        other, other_state = self.install('other')
+        self.create('notes/same.md', 'identical body', vault=other)
+        shutil.copyfile(self.state / 'writes.sqlite3', other_state / 'writes.sqlite3')  # a restored copy
+        result = self.json('session-writes', '--source', 'notes/same.md', vault=other)
+        self.assertEqual((result['log'], result['writes']), ('unavailable', []))
+        receipt = self.receipt('copied-log', ['notes/same.md'], 'writer', vault=other)
+        self.assertEqual(receipt['evidence']['status'], 'unknown')
+        # The supported move: the index and its log follow the vault to its new root.
+        moved = self.root / 'moved'
+        os.replace(self.vault, moved)
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved), '--state',
+                               str(self.state), '--rebind-state', '--version', '3.0.0'], env=self.env, cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        result = self.json('session-writes', '--source', 'notes/same.md', vault=moved.resolve())
+        self.assertEqual((result['log'], len(result['writes'])), ('present', 1))
+
+    def test_the_worker_drains_valid_entries_beside_a_malformed_write_fact(self):
+        for name in ('kept', 'damaged'):
+            path = self.vault / 'notes' / (name + '.md')
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b'# ' + name.encode() + b'\n')
+            self.assertEqual(self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': 'editor-' + name,
+                                                'cwd': str(self.vault), 'tool_name': 'Write',
+                                                'tool_input': {'file_path': str(path)}}).returncode, 0)
+        damaged_key = hashlib.sha256(b'notes/damaged.md').hexdigest()[:24]
+        damaged = [p for p in (self.state / 'hook-queue').glob('*.json')
+                   if json.loads(p.read_text(encoding='utf-8'))['writes'][0]['source'] == damaged_key]
+        self.assertEqual(len(damaged), 1)
+        entry = json.loads(damaged[0].read_text(encoding='utf-8'))
+        entry['writes'] = [{'source': 'notes/damaged.md', 'sha256': 'private text'}, 'not a fact', None]
+        damaged[0].write_text(json.dumps(entry), encoding='utf-8')
+        done = self.hook('--drain-queue')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(list((self.state / 'hook-queue').glob('*.json')), [])
+        kept = self.json('session-writes', '--session', 'editor-kept')
+        self.assertEqual([(row['source'], row['kind']) for row in kept['writes']], [('notes/kept.md', 'editor')])
+        self.assertEqual(self.json('session-writes', '--session', 'editor-damaged')['writes'], [])
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
+            self.assertNotIn('private text', json.dumps(db.execute('SELECT * FROM write_log').fetchall()))
+
+    def test_a_locked_log_costs_a_write_or_receipt_at_most_a_moment(self):
+        self.create('notes/seed.md', 'seed', session='lock-s')
+        holder = sqlite3.connect(self.state / 'writes.sqlite3', isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN EXCLUSIVE')
+        try:
+            started = time.monotonic()
+            self.create('notes/locked.md', 'written beside a locked log', session='lock-s')
+            receipt = self.receipt('locked-log', ['notes/seed.md'], 'lock-s')
+            elapsed = time.monotonic() - started
+        finally:
+            holder.execute('ROLLBACK')
+        self.assertIn(b'beside a locked log', (self.vault / 'notes/locked.md').read_bytes())
+        self.assertEqual((receipt['status'], receipt['evidence']['status']), ('succeeded', 'unknown'))
+        self.assertLess(elapsed, 8)  # the index's busy timeout made these two wait about 33 seconds
+
+    def test_a_receipt_alone_creates_the_log_file_without_a_write_table(self):
+        self.create('notes/plain.md', 'written outside any client')
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
+        self.receipt('receipt-only', ['notes/plain.md'], 'only-a-receipt')
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertEqual(tables, {'log_binding', 'receipt_write_context'})
+        self.assertEqual(self.json('session-writes', '--session', 'only-a-receipt')['log'], 'absent')
+
+    def test_a_case_variant_editor_path_is_no_observation_rather_than_a_wrong_one(self):
+        self.create('notes/İş Planı.md', 'plan body')
+        spelled = self.vault / 'NOTES' / 'İş Planı.md'
+        if not spelled.exists():
+            self.skipTest('case-sensitive volume: the two spellings are different files')
+        self.assertEqual(self.hook(payload={'hook_event_name': 'PostToolUse', 'session_id': 'case-s', 'cwd': str(self.vault),
+                                            'tool_name': 'Write', 'tool_input': {'file_path': str(spelled)}}).returncode, 0)
+        self.assertEqual(self.hook('--drain-queue').returncode, 0)
+        self.assertEqual(self.json('session-writes', '--session', 'case-s')['writes'], [])  # documented limit
+        self.assertEqual(self.json('session-writes', '--source', 'notes/İş Planı.md')['writes'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()
