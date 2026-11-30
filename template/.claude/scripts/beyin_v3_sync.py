@@ -1686,7 +1686,7 @@ class SyncEngine:
                 kept.append(link)
         return kept
 
-    def receipt(self, event_id, summary, refs, harness, session=None, links=None):
+    def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
             raise ValueError('event id and summary required')
         if harness not in HARNESSES + ('manual',) or not isinstance(refs, list) or not refs:
@@ -1695,7 +1695,8 @@ class SyncEngine:
         refs = [self.store._source(ref) for ref in refs]
         links = self._links(links)
         source = 'receipts/' + _hash(event_id) + '.md'
-        event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': datetime.now(timezone.utc).isoformat()}
+        created = datetime.now(timezone.utc)
+        event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': created.isoformat()}
         if links:
             event['links'] = links
         if session is not None:
@@ -1745,6 +1746,11 @@ class SyncEngine:
         if _receipt_lf(self._path(source, existing=True).read_bytes()) != _receipt_lf(content.encode('utf-8')):
             raise ReceiptConflict('receipt source changed before readback')
         self.store.submit_receipt(event_id, summary, refs, event['harness'], links=links)
+        if not row and session and harness != 'manual':
+            # Only the original local submission can attest to a cutoff and project.
+            # An adopted file, older receipt or interrupted submission has no witness.
+            from beyin_v3_writelog import remember_receipt
+            remember_receipt(self.store, event, write_session or session, created.timestamp())
         self._record_redactions(redacted)
         receipt_res = {'id': event_id, 'event_id': event_id, 'status': 'succeeded', 'source': source,
                        'redacted': redacted, 'secrets_redacted': redacted}

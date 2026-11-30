@@ -90,8 +90,8 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         pass  # reminder bookkeeping never costs the write that already succeeded
 
 
-def env_session(harness=None):
-    """Hashed session of the agent whose shell runs this command, as its hooks key it (#212).
+def raw_env_session(harness=None):
+    """Session ID of the agent whose shell runs this command, as its hooks key it (#212).
 
     Claude Code and Pi export their real session ID to shell subprocesses. A receipt names its
     client, so `--harness pi` reads Pi's ID even when Pi itself runs inside a Claude Code shell
@@ -100,8 +100,23 @@ def env_session(harness=None):
     names = (("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "pi"
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
-    raw = next((os.environ[name] for name in names if os.environ.get(name)), None)
+    return next((os.environ[name] for name in names if os.environ.get(name)), None)
+
+
+def env_session(harness=None):
+    raw = raw_env_session(harness)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24] if raw else None
+
+
+def write_log_session(vault, harness, explicit):
+    from beyin_v3_writelog import session_key
+    if explicit is not None and not isinstance(explicit, str):
+        return None  # receipt validation reports the invalid input
+    raw = raw_env_session(harness)
+    if explicit and explicit != raw and re.fullmatch(r"[0-9a-f]{24}", explicit):
+        return explicit  # the key printed by the hook
+    session = explicit or raw
+    return session_key(session, vault) if session else None
 
 
 def log_session_write(sync, vault=None) -> None:
@@ -2556,18 +2571,18 @@ def main(argv=None, return_result=False):
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
                 if args.session is not None:
                     payload["session"] = args.session
-                elif env_session(args.harness):
-                    payload["session"] = env_session(args.harness)
                 if args.link:
                     payload["links"] = args.link
             else:
                 payload = read_json(args.file if args.file is not None else "-")
-                if "session" not in payload and env_session(args.harness):
-                    payload["session"] = env_session(args.harness)
-            result = sync.receipt(payload["event_id"], payload["summary"],
-                                          payload["refs"], args.harness, session=payload.get('session'),
-                                          links=payload.get('links'))
             _ensure_scripts_path()
+            explicit = payload.get('session')
+            log_key = write_log_session(vault, args.harness, explicit)
+            if 'session' not in payload and env_session(args.harness):
+                payload['session'] = env_session(args.harness)
+            result = sync.receipt(payload["event_id"], payload["summary"],
+                                  payload["refs"], args.harness, session=payload.get('session'),
+                                  links=payload.get('links'), write_session=log_key)
             import beyin_v3_writelog as write_log
             # Read-time evidence for the accepted receipt (#967); it never changes the receipt status.
             result["evidence"] = write_log.receipt_evidence_for(sync, vault, result.get("source"))

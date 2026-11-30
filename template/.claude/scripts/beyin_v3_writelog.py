@@ -259,6 +259,26 @@ EVIDENCE_LIMITS = ('Evidence from the write log up to the receipt time, for the 
                    'clients without rows). It never shows that the work is correct.')
 
 
+def remember_receipt(store, event, session, cutoff):
+    """Keep local evidence separate from the immutable receipt and its rollback-compatible payload."""
+    from beyin_v3 import _json
+    from beyin_v3_retention import EVENT_RETENTION_DAYS, PRUNE_BATCH
+    fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
+    if not re.fullmatch(r'[0-9a-f]{24}', session):
+        return
+    try:
+        with store._connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS receipt_write_context '
+                       '(fingerprint TEXT PRIMARY KEY, session TEXT NOT NULL, cutoff REAL NOT NULL)')
+            db.execute('CREATE INDEX IF NOT EXISTS receipt_write_cutoff ON receipt_write_context(cutoff)')
+            db.execute('DELETE FROM receipt_write_context WHERE rowid IN '
+                       '(SELECT rowid FROM receipt_write_context WHERE cutoff < ? LIMIT ?)',
+                       (cutoff - EVENT_RETENTION_DAYS * 86400, PRUNE_BATCH))
+            db.execute('INSERT OR IGNORE INTO receipt_write_context VALUES (?,?,?)', (fingerprint, session, cutoff))
+    except sqlite3.DatabaseError:
+        pass  # Evidence is optional even when the receipt itself succeeded.
+
+
 def receipt_evidence(store, vault, event, audience='internal'):
     """`verified`, `partial`, `claim_only` or `unknown` for an accepted receipt event, with a state per ref."""
     result = {'status': 'unknown', 'limits': EVIDENCE_LIMITS}
@@ -267,11 +287,7 @@ def receipt_evidence(store, vault, event, audience='internal'):
         return dict(result, reason='receipts are internal')
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
-    from beyin_v3_projections import _receipt_instant
-    instant = _receipt_instant(event.get('created_at'))  # a stamp with no zone is UTC, as everywhere else
-    if instant is None:
-        return dict(result, reason='the receipt has no valid time')
-    cutoff = instant.timestamp()
+    from beyin_v3 import _receipt_same_summary
     with store._connect() as db:
         db.execute('BEGIN')  # one snapshot for the receipt, the index, the authorization and the rows
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
@@ -281,13 +297,27 @@ def receipt_evidence(store, vault, event, audience='internal'):
             accepted = json.loads(stored[0]) if stored else None
         except ValueError:
             accepted = None
+        # One answer for every refusal, so it gives no hint of what is hidden. The receipt file must
+        # still say what the engine accepted: a later edit of the file cannot borrow evidence.
+        if (not isinstance(accepted, dict)
+                or any(accepted.get(field) != event.get(field)
+                       for field in ('refs', 'links', 'session', 'harness', 'client', 'created_at'))
+                or not isinstance(accepted.get('summary'), str) or not isinstance(event.get('summary'), str)
+                or not (_receipt_same_summary(accepted['summary'], event['summary'])
+                        or _receipt_same_summary(event['summary'], accepted['summary']))):
+            return dict(result, reason='not available')
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
+            return dict(result, reason='not available')
+        fingerprint = hashlib.sha256(stored[0].encode('utf-8')).hexdigest()
+        context = db.execute('SELECT session, cutoff FROM receipt_write_context WHERE fingerprint=?',
+                             (fingerprint,)).fetchone()
+        if context is None:
+            return dict(result, reason='not available')
+        session, cutoff = context
         indexed = {source for (source,) in db.execute('SELECT source FROM markdown_sources')}
         keys = {ref: source_key(ref) for ref in refs if ref in indexed}  # the exact stored spelling only
         allowed = authorized(store, db, vault, set(keys.values()), audience)
-        # One answer for every refusal, so it gives no hint of what is hidden. The receipt file must
-        # still say what the engine accepted: a later edit of the file cannot borrow evidence.
-        if (not isinstance(accepted, dict) or accepted.get('refs') != refs or len(keys) != len(refs)
-                or any(key not in allowed for key in keys.values())):
+        if len(keys) != len(set(refs)) or any(key not in allowed for key in keys.values()):
             return dict(result, reason='not available')
         states = {}
         for ref, key in keys.items():

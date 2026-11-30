@@ -576,7 +576,7 @@ class ReceiptEvidenceTest(unittest.TestCase):
     setUp, run_cli, connect = WriteLogTest.setUp, WriteLogTest.run_cli, WriteLogTest.connect
     edit_as = SessionWritesTest.edit_as
 
-    def receipt(self, event_id, refs, session):
+    def receipt(self, event_id, refs, session, *, cwd=None):
         env = inherited_env()
         for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'BEYIN_V3_SESSION_ID'):
             env.pop(name, None)
@@ -584,9 +584,19 @@ class ReceiptEvidenceTest(unittest.TestCase):
         done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                '--state', str(self.state), 'receipt', '--harness', 'claude', '--file', '-'],
                               input=json.dumps({'event_id': event_id, 'summary': 'synthetic work', 'refs': refs}),
-                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env, cwd=str(self.vault))
+                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env, cwd=str(cwd or self.vault))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return json.loads(done.stdout)
+
+    def test_external_receipt_evidence_stays_in_the_original_project_on_replay(self):
+        project = Path(self.temp.name) / 'project'
+        project.mkdir()
+        self.run_cli('note-create', {'source': 'notes/local.md', 'text': 'inside'}, session='shared')
+        self.run_cli('note-create', {'source': 'notes/external.md', 'text': 'outside'}, session='shared', cwd=project)
+        refs = ['notes/local.md', 'notes/external.md']
+        for cwd in (project, self.vault):
+            result = self.receipt('cross-project', refs, 'shared', cwd=cwd)
+            self.assertEqual(result['evidence']['refs'], {refs[0]: 'no_row', refs[1]: 'written'})
 
     def test_the_issue_acceptance_cases(self):
         for name in ('a', 'b', 'c'):
@@ -621,6 +631,58 @@ class ReceiptEvidenceTest(unittest.TestCase):
             self.assertEqual(write_log.receipt_evidence(engine.store, self.vault, event)['status'], 'unknown')
         finally:
             engine.store.close()
+
+    def test_only_the_accepted_receipt_supplies_its_cutoff_and_owner(self):
+        from datetime import datetime, timezone
+        import beyin_v3_writelog as write_log
+        self.run_cli('note-create', {'source': 'notes/after.md', 'text': 'initial'}, session='seed')
+        first = self.receipt('accepted-first', ['notes/after.md'], 'initial-session')
+        self.edit_as('notes/after.md', 'initial', 'later', 'initial-session')
+        sync = SyncEngine(self.vault, self.state)
+        event = sync._receipt_event(first['source'])
+        self.assertEqual(write_log.receipt_evidence(sync.store, self.vault, event)['status'], 'claim_only')
+        for field, value in [('created_at', datetime.now(timezone.utc).isoformat()),
+                             ('session', session_key('another-session')), ('harness', 'pi'),
+                             ('summary', 'different claim')]:
+            with self.subTest(field=field):
+                altered = dict(event, **{field: value})
+                self.assertEqual(write_log.receipt_evidence(sync.store, self.vault, altered)['status'],
+                                 'unknown')
+
+    def test_a_restored_receipt_cannot_certify_its_own_clock(self):
+        from beyin_v3_sync import parse, render
+        self.run_cli('note-create', {'source': 'notes/restored.md', 'text': 'sample'}, session='writer')
+        first = self.receipt('restored', ['notes/restored.md'], 'writer')
+        self.assertEqual(first['evidence']['status'], 'verified')
+        path = self.vault / first['source']
+        metadata, body = parse(path.read_text(encoding='utf-8'))
+        self.assertEqual(set(metadata), {'kind', 'event_id', 'harness', 'refs', 'visibility', 'created_at', 'session'})
+        metadata.update(created_at='2099-01-01T00:00:00+00:00')
+        path.write_bytes(render(metadata, body).encode('utf-8'))
+        with self.connect() as db:
+            db.execute("DELETE FROM receipts WHERE id='restored'")
+            db.commit()
+        # Adoption on replay reproduces a receipt arriving from another device.
+        replay = self.receipt('restored', ['notes/restored.md'], 'writer')
+        self.assertEqual(replay['status'], 'succeeded')
+        self.assertEqual(replay['evidence']['status'], 'unknown')
+        self.assertNotIn('refs', replay['evidence'])
+
+    def test_duplicate_refs_do_not_invalidate_available_evidence(self):
+        self.run_cli('note-create', {'source': 'notes/repeated.md', 'text': 'sample'}, session='ev-s')
+        item = self.receipt('repeat-ref', ['notes/repeated.md', 'notes/repeated.md'], 'ev-s')
+        self.assertEqual(item['evidence']['status'], 'verified')
+        self.assertEqual(item['evidence']['refs'], {'notes/repeated.md': 'written'})
+
+    def test_terminal_labels_inconclusive_evidence_as_a_warning(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import beyin_entry
+        for status in ('claim_only', 'partial', 'unknown'):
+            result = beyin_entry.human_result({'status': 'succeeded', 'evidence': {'status': status}}, 'receipt')
+            self.assertIn('Uyarı: Kayıt kanıtı: ' + status, result)
+        result = beyin_entry.human_result({'status': 'succeeded', 'evidence': {'status': 'verified'}}, 'receipt')
+        self.assertIn('Kayıt kanıtı: verified', result)
+        self.assertNotIn('Uyarı:', result)
 
     def test_a_private_ref_gives_unknown_with_no_detail(self):
         self.run_cli('note-create', {'source': 'notes/p.md', 'text': 'base', 'metadata': {'visibility': 'private'}},
@@ -664,7 +726,7 @@ class CheckpointTouchedTest(unittest.TestCase):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
         self.assertIn('notes/a.md, notes/b.md', beyin_entry.human_result(result, 'checkpoint', None))
-        self.assertIn('Kayit kaniti: partial', beyin_entry.human_result(
+        self.assertIn('Kayıt kanıtı: partial', beyin_entry.human_result(
             {'status': 'succeeded', 'evidence': {'status': 'partial'}}, 'receipt', None))
 
 def key(rel):
