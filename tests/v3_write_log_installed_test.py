@@ -192,7 +192,7 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.create('notes/seed.md', 'seed', session='seed')
         for harness, name in [('claude', 'CLAUDE_CODE_SESSION_ID'), ('pi', 'PI_SESSION_ID')]:
             with self.subTest(harness=harness):
-                source = 'notes/' + harness + '.md'
+                source = 'notes/nested-' + harness + '.md'
                 outer = {name: 'outer-' + harness}
                 self.create(source, 'nested', env=dict(outer, ANTIGRAVITY_CONVERSATION_ID='inner'))
                 rows = self.json('session-writes', '--harness', harness, env=outer)['writes']
