@@ -76,10 +76,12 @@ def _assess(store, proposal, *, project, transport):
         result['diagnostics'] = ['source_local_only']
         return result
     # A long source is NOT silently summarized/truncated into seemingly complete evidence.
-    if any(len(source_context(r)) > context_limit(mode) for r in all_records):
+    detail = context_size_detail(all_records, context_limit(mode))
+    if detail['oversized_records']:
         result['diagnostics'] = ['source_context_incomplete']
-        detail = context_size_detail(all_records, context_limit(mode))
-        result.update(context_limit=detail['context_limit'], oversized_records=detail['oversized_records'])
+        result.update(context_limit=detail['context_limit'],
+                      oversized_records=detail['oversized_records'],
+                      oversized_record_chars=detail['oversized_record_chars'])
         return result
     item = dict(claim=proposal['claim'], project=project, evidence=[
         dict(quote=e['quote'], context=source_context(r), updated_at=r.get('updated_at', ''))

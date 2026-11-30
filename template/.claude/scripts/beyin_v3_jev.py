@@ -678,9 +678,19 @@ class SourceContextIncomplete(ValueError):
 
 def context_size_detail(refs, limit):
     """`oversized_records` lists sources that exceed the limit alone; empty means only the sum does."""
-    windows = list(dict.fromkeys(source_context(r) for r in refs))
+    windows = []
+    seen_windows = set()
+    oversized = {}
+    for record in refs:
+        text = source_context(record)
+        if text not in seen_windows:
+            seen_windows.add(text)
+            windows.append(text)
+        ident = record['id']
+        if ident not in oversized and len(text) > limit:
+            oversized[ident] = len(text)
     return dict(context_chars=sum(len(text) for text in windows), context_limit=limit,
-                oversized_records=list(dict.fromkeys(r['id'] for r in refs if len(source_context(r)) > limit)))
+                oversized_records=list(oversized), oversized_record_chars=oversized)
 
 
 def _context(refs, citations, limit=CONTEXT_LIMIT):

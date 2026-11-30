@@ -367,6 +367,33 @@ class DecisionQualityTest(unittest.TestCase):
         self.assertEqual(result['route'], 'inspect_sources')
         self.assertIn('temporal_order_unverified', result['diagnostics'])
 
+    def test_memory_assessment_keeps_per_record_limit_and_reports_oversized_sizes(self):
+        half = 'Quartz keeps notes compact. ' + 'detay ' * 400
+        row = self.note('target', half)
+        prior = self.note('prior', half)
+        self.assertLess(len(advisor.source_context(row)), advisor.CONTEXT_LIMIT)
+        self.assertGreater(len(advisor.source_context(row)) + len(advisor.source_context(prior)), advisor.CONTEXT_LIMIT)
+        self.config()
+        # Combined size over 4000 is allowed when each record stays within the per-record limit.
+        combined_ok = assess_memory(self.store, self.proposal(row, prior_record_ids=['prior']),
+                                    project='demo', transport=self.transport)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn('source_context_incomplete', combined_ok['diagnostics'])
+
+        long_note = self.note('long_note', 'Quartz long note. ' + 'uzun ' * 900)
+        proposal = dict(status='proposed', project='demo', claim='Quartz has a long note.', prior_record_ids=['prior'],
+                        evidence=[dict(record_id='long_note', source_sha256=long_note['source_sha256'],
+                                       quote='Quartz long note.')])
+        oversized = assess_memory(self.store, proposal, project='demo', transport=self.transport)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(oversized['diagnostics'], ['source_context_incomplete'])
+        self.assertEqual(oversized['context_limit'], advisor.CONTEXT_LIMIT)
+        self.assertEqual(oversized['oversized_records'], ['long_note'])
+        self.assertEqual(oversized['oversized_record_chars'], {'long_note': len(advisor.source_context(long_note))})
+        serialized = json.dumps(oversized)
+        self.assertNotIn('uzun', serialized)
+        self.assertNotIn(long_note['source'], serialized)
+
     def test_log_whitelist_and_real_percentiles(self):
         client.log_event(self.state, dict(prompt='SENSITIVE', note='SENSITIVE', purpose='retrieval', mode='on',
                                         latency_ms=10, network_requests=1))

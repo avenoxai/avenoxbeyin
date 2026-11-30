@@ -164,12 +164,14 @@ class AnswerTest(unittest.TestCase):
         self.assertTrue(result['claims'][0]['mechanical_verified'])
         self.assertEqual(result['claims'][0]['verdict'], 'uncertain')
         self.assertEqual(result['claims'][0]['diagnostics'], ['source_context_incomplete'])
-        # Sizes and the record id say which note to split; the note text itself is not echoed.
+        # Sizes and the record id say which note to split; the note text and path are not echoed.
         claim = result['claims'][0]
         self.assertEqual(claim['context_limit'], fixtures.advisor.CONTEXT_LIMIT)
         self.assertGreater(claim['context_chars'], claim['context_limit'])
         self.assertEqual(claim['oversized_records'], ['long'])
+        self.assertEqual(claim['oversized_record_chars'], {'long': len(fixtures.advisor.source_context(row))})
         self.assertNotIn('filler', json.dumps(claim))
+        self.assertNotIn(row['source'], json.dumps(claim))
 
     def test_only_the_combined_context_is_too_long(self):
         self.config('on')
@@ -184,6 +186,7 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(claim['diagnostics'], ['source_context_incomplete'])
         self.assertGreater(claim['context_chars'], claim['context_limit'])
         self.assertEqual(claim['oversized_records'], [])
+        self.assertEqual(claim['oversized_record_chars'], {})
 
     def test_sensitive_text_around_a_quote_is_never_sent(self):
         self.config('on')

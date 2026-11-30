@@ -148,8 +148,13 @@ için eşleşebilir. Sonuç yalnız yönlendirmeyi `inspect_sources`'a çevirir,
 
 `off` modunda kaynak/alıntı kontrolü yereldir; anahtar, Jev cache veya sağlayıcı
 erişimi olmaz. `shadow` değerlendirme yapabilir ama boyutları ve yönlendirmeyi
-uygulamaz. İzinli kanıtların ve eski kayıtların tam metni gönderilir; kaynak
-başına 4.000 karakter veya toplam istek bütçesi aşılırsa yerel incelemeye dönülür.
+uygulamaz. İzinli kanıtların ve eski kayıtların tam metni gönderilir; kayıt
+başına sınır (Jev'de 4.000, Laya'da modele göre 1.200 veya 400 karakter) aşılırsa
+`source_context_incomplete` ile yerel incelemeye dönülür. Bu durumda sonuçta
+`context_limit`, sınırı tek başına aşan kayıtların kimlikleri (`oversized_records`) ve
+her biri için seri hâle getirilmiş kaynak bağlamının ölçülen karakter sayısını veren
+`oversized_record_chars` (`{kayıt_kimliği: karakter_sayısı}`) döner; kaynak metni ve
+dosya yolu çıktıya eklenmez. Toplam istek bütçesi aşılırsa da yerel incelemeye dönülür.
 Bir kaynak yerel-only ise bütün anlamsal değerlendirme atlanır.
 
 ## Jev olmadan devam bağlamı
@@ -218,9 +223,10 @@ paketindeki iddiaları `degraded` yapar.
 Alıntıyla birlikte kaynak kayıtlarının tam indeks metni ve sınırlı kapsam
 metaverisi gönderilir (iddia başına toplam 4.000 karakter). Tam bağlam sığmazsa
 kesilmez: iddia `uncertain` ve `source_context_incomplete` ile yerel incelemeye döner. Sonuçta
-`context_chars`, `context_limit` ve tek başına sınırı aşan kayıtların kimlikleri (`oversized_records`)
-yer alır; liste boşsa sınırı yalnız alıntılanan kaynakların toplamı aşmıştır. Not metni bu alanlarda
-tekrarlanmaz. Alıntı birebir
+`context_chars`, `context_limit`, tek başına sınırı aşan kayıtların kimlikleri (`oversized_records`)
+ve her biri için ölçülen karakter sayısını veren `oversized_record_chars` (`{kayıt_kimliği: karakter_sayısı}`)
+yer alır; listeyle eşlemi boşsa sınırı yalnız alıntılanan kaynakların toplamı aşmıştır. Not metni ve
+dosya yolu bu alanlarda tekrarlanmaz. Alıntı birebir
 doğru olup notun devamı tersini söyleyebilir ("eski plan ... bu plan iptal
 edildi"); yalnız alıntı gönderildiğinde böyle iddialar `supported` çıkıyordu.
 Bu bağlam da aynı sır taramasından geçer; eşleşme varsa o iddia gönderilmez ve
