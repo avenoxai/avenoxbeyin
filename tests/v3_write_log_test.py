@@ -369,6 +369,27 @@ class EditorWriteLogTest(unittest.TestCase):
                     'notes/a.sync-conflict-20261129-120000-ABC.md'):
             self.edit(rel, '# Skipped\n', 'editor-skip')
         self.assertEqual([entry.get('writes') for entry in self.queued()], [None] * 6)
+        # The same producer does queue a note the scan reads, so the six Nones are not a silent hook.
+        self.edit('notes/included.md', '# Included\n', 'editor-skip')
+        self.assertEqual([entry['writes'] for entry in self.queued() if 'writes' in entry],
+                         [[{'source': key('notes/included.md'), 'sha256': hashlib.sha256(b'# Included\n').hexdigest()}]])
+
+    def test_a_file_growing_past_the_ceiling_after_stat_is_not_hashed(self):
+        from unittest.mock import patch
+        path = self.vault / 'notes/growing.md'
+        path.write_bytes(b'12345')
+        real_stat = Path.stat
+
+        def stale_stat(candidate, *args, **kwargs):
+            result = real_stat(candidate, *args, **kwargs)
+            if candidate == path:
+                fields = list(result)
+                fields[6] = 1  # st_size as it was before the file grew
+                return os.stat_result(fields)
+            return result
+
+        with patch.object(self.hook, 'EDITOR_WRITE_MAX_BYTES', 4), patch.object(Path, 'stat', stale_stat):
+            self.assertEqual(self.hook._editor_writes(self.vault, self.state, {'tool_input': {'file_path': str(path)}}), [])
 
     def test_a_codex_patch_keeps_its_vault_notes_when_one_path_fails(self):
         for rel in ('notes/p.md', 'notes/q.md'):

@@ -690,8 +690,12 @@ def _editor_writes(vault, state, payload):
                 continue
             if not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
                 continue
+            with path.open('rb') as handle:
+                content = handle.read(EDITOR_WRITE_MAX_BYTES + 1)  # a file growing after stat stays bounded
+            if len(content) > EDITOR_WRITE_MAX_BYTES:
+                continue
             writes.append({'source': hashlib.sha256('/'.join([*folders, name]).encode()).hexdigest()[:24],
-                           'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+                           'sha256': hashlib.sha256(content).hexdigest()})
         except Exception:
             continue
     return writes
