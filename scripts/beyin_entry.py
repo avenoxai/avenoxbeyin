@@ -1725,7 +1725,7 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
-_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create'))
+_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'receipt-forget-preview'))
 
 
 def _scan_leading_argv(argv):
@@ -1814,7 +1814,9 @@ def main(argv=None):
                 pinned_state = Path(raw_state).expanduser().resolve()
             except (OSError, ValueError, RuntimeError):
                 pinned_state = None
-            if state != pinned_state:
+            if state != pinned_state and command == 'receipt-forget-preview':
+                print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
+            elif state != pinned_state:
                 print('Uyari: yabanci varsayilan state yolu bu makinenin yerel state klasorune cozumlendi: ' +
                       plain_text(state) + '. Kalici duzeltme: bu makinede install_v3.py ile kur.', file=sys.stderr)
         else:
@@ -1826,10 +1828,13 @@ def main(argv=None):
             # so on stderr (#205): stdout stays the command's own result, JSON included.
             cli = load_cli(directory)
             state = cli.default_state(vault)
-            print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
-                  'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
-                  'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
-                  'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir.', file=sys.stderr)
+            if command == 'receipt-forget-preview':
+                print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
+            else:
+                print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
+                      'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
+                      'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
+                      'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir.', file=sys.stderr)
         if argv and argv[0] == 'yakala':
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala
@@ -1908,6 +1913,8 @@ def main(argv=None):
         return code
     except Exception as exc:
         error = {'error': type(exc).__name__, 'message': str(exc)}
+        if command == 'receipt-forget-preview':
+            error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
         if human:
             print_human(human_result(error, command, installed_version), sys.stderr)
         else:
