@@ -1488,8 +1488,7 @@ class MemoryStore:
             try:
                 with self._connect() as db:
                     binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-                    identity = db.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()
-                    self.index_id = identity[0] if identity else None
+                    self._read_write_log_binding(db)
             except sqlite3.Error as exc:
                 raise ValueError("read-only runtime is not initialized") from exc
             if not binding:
@@ -1525,9 +1524,19 @@ class MemoryStore:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
             # Stable across a supported vault move, distinct for a new index at the same path.
-            db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
-            self.index_id = db.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()[0]
+            created = db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
+            if created.rowcount and os.path.lexists(self.state_dir / 'writes.sqlite3'):
+                # A rebuilt index may sit beside a previous index's log. Keep that log intact,
+                # even if locked, and persist the new log choice before any writer can use it.
+                db.execute("INSERT OR REPLACE INTO metadata SELECT 'write_log_generation', value FROM metadata "
+                           "WHERE key='index_id'")
+            self._read_write_log_binding(db)
         self.database.chmod(0o600)
+
+    def _read_write_log_binding(self, db):
+        metadata = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('index_id', 'write_log_generation')"))
+        self.index_id = metadata.get('index_id')
+        self.write_log_generation = metadata.get('write_log_generation')
 
     @contextmanager
     def _connect(self):

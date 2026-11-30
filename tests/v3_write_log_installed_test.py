@@ -150,6 +150,57 @@ class InstalledWriteLogTest(unittest.TestCase):
         receipt = self.receipt('restored-log', ['notes/same.md'], 'writer')
         self.assertEqual(receipt['evidence']['status'], 'unknown')
 
+    def test_index_recovery_logs_new_writes_and_index_rollback_reads_only_its_own_log(self):
+        self.create('notes/original.md', 'original', session='original-writer')
+        original_log = self.state / 'writes.sqlite3'
+        original_bytes = original_log.read_bytes()
+        index = self.state / 'memory.sqlite3'
+        original_index = self.root / 'original-index.sqlite3'
+        index.rename(original_index)
+
+        with closing(sqlite3.connect(original_log)) as locked:
+            locked.execute('BEGIN EXCLUSIVE')
+            self.create('notes/rebuilt.md', 'rebuilt', session='fresh-writer')
+            rows = self.json('session-writes', '--session', 'fresh-writer')['writes']
+            self.assertEqual([r['source'] for r in rows], ['notes/rebuilt.md'])
+            self.assertEqual(self.json('session-writes', '--session', 'original-writer')['writes'], [])
+            self.assertEqual(self.receipt('fresh', ['notes/rebuilt.md'], 'fresh-writer')['evidence']['status'], 'verified')
+        self.assertEqual(original_log.read_bytes(), original_bytes)
+
+        rebuilt_index = self.root / 'rebuilt-index.sqlite3'
+        index.rename(rebuilt_index)
+        original_index.rename(index)
+        rows = self.json('session-writes', '--session', 'original-writer')['writes']
+        self.assertEqual([r['source'] for r in rows], ['notes/original.md'])
+        self.assertEqual(self.json('session-writes', '--session', 'fresh-writer')['writes'], [])
+
+        index.rename(original_index)
+        rebuilt_index.rename(index)
+        moved = self.root / 'recovered-move'
+        self.vault.rename(moved)
+        with closing(sqlite3.connect(original_log)) as locked:
+            locked.execute('BEGIN EXCLUSIVE')
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(moved),
+                                   '--state', str(self.state), '--rebind-state'], env=self.env, cwd=str(ROOT),
+                                  capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        rows = self.json('session-writes', '--session', 'fresh-writer', vault=moved)['writes']
+        self.assertEqual([r['source'] for r in rows], ['notes/rebuilt.md'])
+        self.assertEqual(original_log.read_bytes(), original_bytes)
+
+    def test_nested_antigravity_writes_never_verify_an_outer_clients_receipt(self):
+        self.create('notes/seed.md', 'seed', session='seed')
+        for harness, name in [('claude', 'CLAUDE_CODE_SESSION_ID'), ('pi', 'PI_SESSION_ID')]:
+            with self.subTest(harness=harness):
+                source = 'notes/nested-' + harness + '.md'
+                outer = {name: 'outer-' + harness}
+                self.create(source, 'nested', env=dict(outer, ANTIGRAVITY_CONVERSATION_ID='inner'))
+                rows = self.json('session-writes', '--harness', harness, env=outer)['writes']
+                self.assertEqual(rows, [])
+                receipt = self.json('receipt', '--harness', harness, '--file', '-', env=outer,
+                                    request={'event_id': 'nested-' + harness, 'summary': 'nested', 'refs': [source]})
+                self.assertEqual(receipt['evidence']['status'], 'claim_only')
+
     def test_a_forked_state_cannot_attribute_a_write_made_after_the_fork(self):
         self.create('notes/seed.md', 'seed', session='writer')
         fork, fork_state = self.root / 'fork', self.root / 'fork-state'

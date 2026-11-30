@@ -184,6 +184,14 @@ def write_log_session(vault, harness, explicit):
         return None  # e.g. a removed working directory: evidence becomes unknown, the receipt still lands
 
 
+def write_log_client():
+    """Only Claude or Pi alone can attribute a CLI write; nested client identities are ambiguous."""
+    claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or bool(claude) == bool(pi):
+        return None
+    return ("claude", claude) if claude else ("pi", pi)
+
+
 def log_session_write(sync, vault=None) -> None:
     """Record each source a CLI write command replaced, per client session, in `write_log` (#771 item 4).
 
@@ -200,11 +208,11 @@ def log_session_write(sync, vault=None) -> None:
     time, the hashed source path and two content hashes: no path, no text. Bookkeeping cannot
     cost the write itself.
     """
-    claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
+    client = write_log_client()
     writes = [write for write in (sync.writes or ()) if write[1] != write[2]]
-    if bool(claude) == bool(pi) or not writes:
+    if client is None or not writes:
         return
-    harness, session = ("claude", claude) if claude else ("pi", pi)
+    harness, session = client
     try:
         _ensure_scripts_path()
         from beyin_v3_writelog import session_key
@@ -1849,8 +1857,7 @@ def main(argv=None, return_result=False, outside_check=True):
         sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
         if sync is not None and policy:
             sync.secret_policy = policy
-        if (args.command in SOURCE_WRITE_COMMANDS and
-                bool(os.environ.get("CLAUDE_CODE_SESSION_ID")) != bool(os.environ.get("PI_SESSION_ID"))):
+        if args.command in SOURCE_WRITE_COMMANDS and write_log_client() is not None:
             sync.writes = []
         store = None
         if sync is not None:
