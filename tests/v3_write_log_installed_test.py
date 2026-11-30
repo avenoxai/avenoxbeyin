@@ -72,6 +72,25 @@ class InstalledWriteLogTest(unittest.TestCase):
                               input=None if payload is None else json.dumps(payload), text=True, encoding='utf-8',
                               capture_output=True, timeout=120)
 
+    def test_a_slow_reader_never_blocks_a_note_write(self):
+        self.create('notes/slow.md', 'slow body', session='reader-s')
+        inject = self.root / 'inject'
+        inject.mkdir()
+        (inject / 'sitecustomize.py').write_text(SLOW_READ, encoding='utf-8')
+        # Longer than the index's own busy timeout: a reader holding its lock this long cost the write.
+        reader = subprocess.Popen([sys.executable, str(self.vault / 'beyin.py'), 'session-writes', '--session', 'reader-s'],
+                                  cwd=str(self.vault), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  env=dict(self.env, PYTHONPATH=str(inject), SLOW_NOTE='slow.md', SLOW_SECONDS='12'))
+        self.addCleanup(reader.kill)
+        time.sleep(3)
+        self.assertIsNone(reader.poll(), 'the reader should still be hashing the slow note')
+        started = time.monotonic()
+        self.create('notes/during.md', 'written while the reader hashes')
+        self.assertLess(time.monotonic() - started, 8)
+        out, err = reader.communicate(timeout=120)
+        self.assertEqual(reader.returncode, 0, err)
+        self.assertEqual([row['source'] for row in json.loads(out)['writes']], ['notes/slow.md'])
+
     def test_a_log_of_another_vault_is_never_read_and_a_rebind_keeps_its_own(self):
         self.create('notes/same.md', 'identical body', session='writer')
         other, other_state = self.install('other')

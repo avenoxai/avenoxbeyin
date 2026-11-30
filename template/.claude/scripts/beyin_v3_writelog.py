@@ -128,15 +128,21 @@ def _sha(path):
         return None
 
 
-def authorized(store, db, vault, keys, audience):
+def authorized(store, vault, keys, audience):
     """{source key: (path, record, current sha256, revisions)} for the keys whose source the audience may see.
 
     `revisions` holds the byte hashes of the note's own retained revisions. A row is about this
     note only when its written bytes are one of them: a path that another note used before, or
     bytes the index never held for this note, are not this note's history.
+
+    No index transaction stays open while history() verifies sources or files are hashed, so a
+    slow disk under this reader never blocks a note write. History is read before the retained
+    count, so an event that lands or expires in between leaves the note out; the file must still
+    hold the newest visible revision when it is hashed.
     """
     from beyin_v3 import _rejected_inference, sensitive_source
-    index = {source_key(source): (source, rid) for source, rid in db.execute('SELECT source, id FROM markdown_sources')}
+    with store._connect() as db:
+        index = {source_key(source): (source, rid) for source, rid in db.execute('SELECT source, id FROM markdown_sources')}
     found = {}
     for key in keys:
         if key not in index:
@@ -144,8 +150,9 @@ def authorized(store, db, vault, keys, audience):
         source, rid = index[key]
         if sensitive_source(source):
             continue
-        retained = db.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (rid,)).fetchone()[0]
         visible = store.history(rid, audience)
+        with store._connect() as db:
+            retained = db.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (rid,)).fetchone()[0]
         if not visible or len(visible) != retained:
             continue  # a retained revision the audience may not see, or no verified current source
         if not all(isinstance(event, dict) and isinstance(event.get('record'), dict) for event in visible):
@@ -176,17 +183,15 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
     # `source` names the note only once a visible row does: a hidden note's path is never echoed.
     result = {'session': key, 'client': client, 'source': None, 'log': 'absent', 'limits': LIMITS, 'writes': []}
     try:
-        with connect_log(store) as log, store._connect() as db:
+        with connect_log(store) as log:
             if not _has_log(log):
                 return result
             result['log'] = 'present'
-            log.execute('BEGIN')  # one snapshot of the log
             if key:
                 found = _rows(log, 'session=?' + (' AND harness=?' if client else ''), (key, client) if client else (key,))
             else:
                 found = _rows(log, 'source=?', (source_key(source),))
-            db.execute('BEGIN')  # one snapshot of the index for the authorization
-            allowed = authorized(store, db, vault, {row[4] for row in found}, audience)
+        allowed = authorized(store, vault, {row[4] for row in found}, audience)
     except (sqlite3.DatabaseError, ValueError, OSError):
         return dict(result, log='unavailable')
     for session, harness, at, kind, hashed, before, after in found:
@@ -254,24 +259,26 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         raise ValueError('invalid audience')
     allowed = {'public': {'public'}, 'internal': {'public', 'internal'}}[audience]
     result = {'session': key, 'client': client, 'applied': False, 'log': 'absent', 'limits': UNDO_LIMITS, 'notes': []}
-    with connect_log(store) as log, store._connect() as db:
+    with connect_log(store) as log:
         if not _has_log(log):
             return result
         result['log'] = 'present'
         log.execute('BEGIN')  # one snapshot of the log for the selection and every history
-        db.execute('BEGIN')  # one snapshot of the index for the authorization
-        mine = log.execute('SELECT DISTINCT source, harness, after_sha256 FROM write_log WHERE session=?' +
-                          (' AND harness=?' if client else ''), (key, client) if client else (key,)).fetchall()
-        visible = authorized(store, db, vault, {source for source, _, _ in mine}, audience)
-        eligible = {(source, harness) for source, harness, after in mine
-                    if source in visible and after in visible[source][3]}
-        clients = {harness for _, harness in eligible}
-        if client is None and len(clients) > 1:
-            raise ValueError('this session key has rows from several clients; give --client')
-        client = client or next(iter(clients), None)
-        result['client'] = client
-        histories = {source: _rows(log, 'source=?', (source,)) for source in sorted(visible)
-                     if (source, client) in eligible}
+        where = 'session=?' + (' AND harness=?' if client else '')
+        mine = log.execute('SELECT DISTINCT source, harness, after_sha256 FROM write_log WHERE ' + where,
+                           (key, client) if client else (key,)).fetchall()
+        everything = _rows(log, 'source IN (SELECT source FROM write_log WHERE ' + where + ')',
+                           (key, client) if client else (key,))
+    visible = authorized(store, vault, {source for source, _, _ in mine}, audience)
+    eligible = {(source, harness) for source, harness, after in mine
+                if source in visible and after in visible[source][3]}
+    clients = {harness for _, harness in eligible}
+    if client is None and len(clients) > 1:
+        raise ValueError('this session key has rows from several clients; give --client')
+    client = client or next(iter(clients), None)
+    result['client'] = client
+    histories = {source: [row for row in everything if row[4] == source] for source in sorted(visible)
+                 if (source, client) in eligible}
     for hashed, history in histories.items():
         path, _, current, revisions = visible[hashed]
         own = lambda row: row[0] == key and row[1] == client
@@ -359,44 +366,46 @@ def receipt_evidence(store, vault, event, audience='internal'):
     if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
         return dict(result, reason='the receipt names no session or client')
     from beyin_v3 import _receipt_same_summary
-    with connect_log(store) as log, store._connect() as db:
+    with store._connect() as db:  # two statements: no index lock outlives them
+        stored = db.execute('SELECT payload FROM receipts WHERE id=?', (event.get('event_id'),)).fetchone()
+        indexed = {source for (source,) in db.execute('SELECT source FROM markdown_sources')}
+    try:
+        accepted = json.loads(stored[0]) if stored else None
+    except ValueError:
+        accepted = None
+    # One answer for every refusal, so it gives no hint of what is hidden. The receipt file must
+    # still say what the engine accepted: a later edit of the file cannot borrow evidence.
+    if (not isinstance(accepted, dict)
+            or any(accepted.get(field) != event.get(field)
+                   for field in ('refs', 'links', 'session', 'harness', 'client', 'created_at'))
+            or not isinstance(accepted.get('summary'), str) or not isinstance(event.get('summary'), str)
+            or not (_receipt_same_summary(accepted['summary'], event['summary'])
+                    or _receipt_same_summary(event['summary'], accepted['summary']))):
+        return dict(result, reason='not available')
+    keys = {ref: source_key(ref) for ref in refs if ref in indexed}  # the exact stored spelling only
+    if len(keys) != len(set(refs)):
+        return dict(result, reason='not available')
+    with connect_log(store) as log:
         if not _has_log(log):
             return dict(result, reason='no write log')
         log.execute('BEGIN')  # one snapshot of the log for the context and the rows
-        db.execute('BEGIN')  # one snapshot of the index for the receipt, the sources and the authorization
-        stored = db.execute('SELECT payload FROM receipts WHERE id=?', (event.get('event_id'),)).fetchone()
-        try:
-            accepted = json.loads(stored[0]) if stored else None
-        except ValueError:
-            accepted = None
-        # One answer for every refusal, so it gives no hint of what is hidden. The receipt file must
-        # still say what the engine accepted: a later edit of the file cannot borrow evidence.
-        if (not isinstance(accepted, dict)
-                or any(accepted.get(field) != event.get(field)
-                       for field in ('refs', 'links', 'session', 'harness', 'client', 'created_at'))
-                or not isinstance(accepted.get('summary'), str) or not isinstance(event.get('summary'), str)
-                or not (_receipt_same_summary(accepted['summary'], event['summary'])
-                        or _receipt_same_summary(event['summary'], accepted['summary']))):
-            return dict(result, reason='not available')
         if not log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
             return dict(result, reason='not available')
         fingerprint = hashlib.sha256(stored[0].encode('utf-8')).hexdigest()
         context = log.execute('SELECT session, cutoff FROM receipt_write_context WHERE fingerprint=?',
-                             (fingerprint,)).fetchone()
+                              (fingerprint,)).fetchone()
         if context is None:
             return dict(result, reason='not available')
         session, cutoff = context
-        indexed = {source for (source,) in db.execute('SELECT source FROM markdown_sources')}
-        keys = {ref: source_key(ref) for ref in refs if ref in indexed}  # the exact stored spelling only
-        allowed = authorized(store, db, vault, set(keys.values()), audience)
-        if len(keys) != len(set(refs)) or any(key not in allowed for key in keys.values()):
-            return dict(result, reason='not available')
-        states = {}
-        for ref, key in keys.items():
-            rows = log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness=? AND source=? '
-                              'AND at<=?', (session, harness, key, cutoff)).fetchall()
-            kinds = {kind for kind, after in rows if after in allowed[key][3]}  # this note's own revisions only
-            states[ref] = 'written' if 'cli' in kinds else 'observed' if kinds else 'no_row'
+        rows = {ref: log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness=? AND source=? '
+                                 'AND at<=?', (session, harness, key, cutoff)).fetchall() for ref, key in keys.items()}
+    allowed = authorized(store, vault, set(keys.values()), audience)
+    if any(key not in allowed for key in keys.values()):
+        return dict(result, reason='not available')
+    states = {}
+    for ref, key in keys.items():
+        kinds = {kind for kind, after in rows[ref] if after in allowed[key][3]}  # this note's own revisions only
+        states[ref] = 'written' if 'cli' in kinds else 'observed' if kinds else 'no_row'
     values = set(states.values())
     status = ('verified' if values == {'written'} else 'claim_only' if values == {'no_row'} else 'partial')
     return {'status': status, 'refs': states, 'limits': EVIDENCE_LIMITS}
@@ -419,13 +428,12 @@ def touched(store, vault, key, client, audience='internal', limit=20):
     """The visible notes this session's client has rows for, at most `limit` plus a count of the rest (#968 item 4)."""
     if not isinstance(key, str) or not key or client in (None, 'manual'):
         return {'status': 'unknown', 'reason': 'no session or client', 'limits': TOUCHED_LIMITS}
-    with connect_log(store) as log, store._connect() as db:
+    with connect_log(store) as log:
         if not _has_log(log):
             return {'status': 'unknown', 'reason': 'no write log', 'limits': TOUCHED_LIMITS}
         rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness=? '
                            'ORDER BY at, rowid', (key, client)).fetchall()
-        db.execute('BEGIN')
-        allowed = authorized(store, db, vault, {row[0] for row in rows}, audience)
+    allowed = authorized(store, vault, {row[0] for row in rows}, audience)
     kinds = {}
     for source, kind, after in rows:  # first-row order; ties keep the order the rows were written
         if source in allowed and after in allowed[source][3]:  # this note's own revisions only
