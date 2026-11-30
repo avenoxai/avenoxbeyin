@@ -28,15 +28,26 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
 ## Ne okunur, nereye yazılır, ne zaman silinir
 
 - **Okunan:** yalnız senin seçtiğin tek proje klasörü (`~/.claude/projects/<ad>/`). Varsayılan tarama
-  yoktur; `ozet.py --listele` adları gösterir, hiçbirini okumaz.
-- **Geçici özet:** sistemin geçici klasöründe yeni bir `ruya-xxxx/ruya-ozet.md`. Klasör ve dosya yalnız
-  sana açıktır (0700 ve 0600). Komut tam yolu yazdırır, skill bu yolu sana söyler.
-- **Silme:** koşunun son adımında `ozet.py --temizle <yol>` klasörü siler. Bu komut yalnız `ruya-`
-  önekli geçici klasördeki `ruya-ozet.md` dosyasını kabul eder; başka bir yolu silmez.
-- **Kasaya yazılan:** yalnız `📥 000-Inbox/Ruya/` altındaki inceleme notu ve durum dosyaları. Kabul
-  ettiğin öneriler ayrıca kendi notlarına işlenir.
-- **Jev'e giden (yalnız açarsan):** önce `--onizle` gidecek metni bir dosyaya yazar ve ağa çıkmaz.
-  Dosyayı okursun, istemediğin satırı silersin. `--gonder` yalnız o dosyadaki satırları yollar.
+  yoktur; `ozet.py --listele` adları gösterir, hiçbirini okumaz. Proje klasörü bir bağlantıysa
+  reddedilir. Klasördeki bağlantı ya da Windows reparse noktası olan dökümler okunmaz, sayısı
+  çıktıda `atlanan_baglanti` olarak görünür. Alt ajan dökümleri (alt klasörler) okunmaz.
+- **Nereden başlar:** her proje için rüyaya dahil olan en son oturum ve ondan alınan son mesajın
+  zamanı `📥 000-Inbox/Ruya/durum.json` içinde tutulur. Sonraki koşu yalnız bu zamandan sonraki
+  mesajları alır. İki projeyi art arda işlersen izleri birbirini etkilemez. İz yalnız koşunun son
+  adımındaki `--kapat` ile ilerler; yarım kalan ya da vazgeçilen koşu izi değiştirmez.
+- **Geçici özet:** sistemin geçici klasöründe yeni bir `ruya-xxxx/` klasörü. Klasör ve dosyalar
+  yalnız sana açıktır (0700 ve 0600). İçinde özet, bu koşuyu tanıtan `.ruya-kosu` işaret dosyası ve
+  Jev açıksa önizleme ile sonuç dosyası durur. Komut tam yolu yazdırır, skill bu yolu sana söyler.
+- **Silme:** `ozet.py --kapat <yol>` (ya da vazgeçince `--temizle <yol>`) yalnız bu dört dosyayı
+  siler, sonra boş klasörü kaldırır. İşaret dosyası olmayan bir klasöre dokunmaz. Klasörde başka bir
+  dosya varsa ona dokunmaz, klasörü bırakır, kalan dosyaları listeler ve hata koduyla döner.
+- **Kasaya yazılan:** yalnız `📥 000-Inbox/Ruya/` altında inceleme notu (`<tarih>-<proje>.md`, yalnız
+  yoksa açılır; aynı gün ikinci koşu `-2` ekli yeni not alır), `durum.json` ve skill'in tuttuğu
+  `Durum.md` ile `Reddedilenler.md`. Kabul ettiğin öneriler ayrıca kendi notlarına işlenir. Betikler
+  Python önbelleği (`__pycache__`) yazmaz.
+- **Jev'e giden (yalnız açarsan):** önce `--onizle` özetle aynı kapsamdaki gidecek metni koşu
+  klasörüne yazar ve ağa çıkmaz. Dosyayı okursun, istemediğin satırı silersin. `--gonder` yalnız o
+  dosyadaki satırları yollar.
 
 ## Kurulum
 
@@ -46,7 +57,7 @@ Bu paket çekirdek kurulumun parçası değildir, kurucu onu kendiliğinden geti
 python3 beyin.py skill-import --source /yol/avenoxbeyin/extras/ruya
 ```
 
-Sonra ajanına **"rüyaya başla"** de. İlk koşu son 7 güne bakar.
+Sonra ajanına **"rüyaya başla"** de. Bir projenin ilk koşusu son 7 güne bakar.
 
 ## Bilmen gerekenler
 

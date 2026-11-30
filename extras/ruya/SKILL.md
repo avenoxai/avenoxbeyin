@@ -25,42 +25,50 @@ Rüya karar vermez. Gözlemler, dayanağını gösterir ve önerir. Yazma karar�
 
 Hepsi kasada, `📥 000-Inbox/Ruya/` altında:
 
-- `<YYYY-MM-DD>.md`: haftalık inceleme notu.
+- `<YYYY-AA-GG>-<proje>.md`: haftalık inceleme notu. `ozet.py` açar; aynı gün ikinci koşu `-2`, `-3`
+  ekli yeni not alır, önceki not korunur.
 - `stratejik-<YYYY-MM>.md`: aylık stratejik not.
-- `Durum.md`: son koşu zamanı ve koşu tablosu (tarih, kapsam, oturum, özet karakteri, öneri, kabul, ret).
+- `durum.json`: her proje için rüyaya dahil olan en son oturum ve ondan alınan son mesajın zamanı.
+  Yalnız `ozet.py --kapat` yazar; elle düzenlenmez.
+- `Durum.md`: insan için koşu tablosu (tarih, proje, oturum, özet karakteri, öneri, kabul, ret).
 - `Reddedilenler.md`: reddedilen öneriler ve gerekçesi; aynı öneri tekrar getirilmez.
 
-`Durum.md` yoksa ilk koşudur: kapsam son 7 gündür.
+Bir projenin `durum.json` kaydı yoksa o proje için ilk koşudur: kapsam son 7 gündür.
 
 ## Haftalık akış (ana oturum)
 
-1. **Kapsam:** `Durum.md` içindeki son koşu zamanını oku. Yoksa 7 gün öncesi.
-2. **Proje seçimi ve özet:** Önce `python3 -I <paket>/ozet.py --listele` çıktısını kullanıcıya göster
-   ve hangi tek projenin okunacağını sor. Seçmeden devam etme; varsayılan proje yoktur. Sonra
-   `python3 -I <paket>/ozet.py --proje=<seçilen ad> --since <son koşu>`. Komut özeti yeni bir geçici
-   klasöre yazar ve tam yolunu yazdırır. Kullanıcıya şunları söyle: proje, oturum ve karakter sayısı,
-   özetin tam yolu ve 8. adımda silineceği. 300 bin karakteri aşarsa devam etmeden önce sor; ajan bu
-   boyutta kabaca aynı sayıda token harcar.
+`<paket>` bu skill'in klasörü, `<Ruya>` kasadaki `📥 000-Inbox/Ruya` klasörüdür.
+
+1. **Proje seçimi:** `python3 -I <paket>/ozet.py --listele` çıktısını kullanıcıya göster ve hangi tek
+   projenin okunacağını sor. Seçmeden devam etme; varsayılan proje yoktur. Liste hiçbir dökümü okumaz.
+2. **Özet:** `python3 -I <paket>/ozet.py --proje=<seçilen ad> --ruya <Ruya>`. Başlangıç kendiliğinden
+   projenin izinden gelir (`kaynak: iz`), ilk koşuda son 7 gündür (`kaynak: ilk`). Komut özeti yeni bir
+   geçici klasöre yazar, inceleme notunu açar ve ikisinin de tam yolunu yazdırır. Kullanıcıya şunları
+   söyle: proje, başlangıç, oturum ve karakter sayısı, atlanan bağlantı sayısı (sıfır değilse), özetin
+   tam yolu ve 8. adımda silineceği. 300 bin karakteri aşarsa devam etmeden önce sor; ajan bu boyutta
+   kabaca aynı sayıda token harcar. Vazgeçilirse `ozet.py --temizle <özet yolu>` ile sil; iz ilerlemez.
 3. **Ajan:** İstemci alt ajan destekliyorsa arka planda tek bir alt ajan başlat ve ona şu görevi ver:
-   "`<paket>/SKILL.md` dosyasındaki 'Ajan görevi' bölümünü oku ve uygula. Özet: <özet yolu>. Tarih: <bugün>."
-   Desteklemiyorsa aynı görevi ana oturumda yap. Beklerken kullanıcının işine devam et.
+   "`<paket>/SKILL.md` dosyasındaki 'Ajan görevi' bölümünü oku ve uygula. Özet: <özet yolu>. Not: <not yolu>.
+   Tarih: <bugün>." Desteklemiyorsa aynı görevi ana oturumda yap. Beklerken kullanıcının işine devam et.
 4. **İsteğe bağlı Jev ön elemesi:** Yalnız kullanıcı açtıysa ve `TYPESAFE_API_KEY` tanımlıysa. Kapalıysa atla.
-   a. `python3 -I <paket>/jev_onele.py --onizle <özet klasörü>/jev-onizleme.jsonl --proje=<seçilen ad> --since <son koşu>`.
-      Ağa çıkmaz. Kullanıcıya dosya yolunu, istek ve karakter sayısını söyle; dosyayı açıp okumasını iste.
-      İstemediği satırı silebilir.
-   b. Kullanıcı açıkça onaylarsa: `python3 -I <paket>/jev_onele.py --gonder <önizleme> --out <özet klasörü>/jev-onele.jsonl`.
-      Yalnız önizlemedeki satırlar gider. Onay yoksa gönderme. Rüyayı değiştirmez, yalnız ölçer.
+   a. `python3 -I <paket>/jev_onele.py --onizle <özet yolu>`. Ağa çıkmaz; özetle aynı proje ve aynı
+      başlangıcı okur, önizlemeyi aynı geçici klasöre yazar. Kullanıcıya dosya yolunu, istek ve karakter
+      sayısını söyle; dosyayı açıp okumasını iste. İstemediği satırı silebilir.
+   b. Kullanıcı açıkça onaylarsa: `python3 -I <paket>/jev_onele.py --gonder <özet yolu>`. Yalnız
+      önizlemedeki satırlar gider. Onay yoksa gönderme. Rüyayı değiştirmez, yalnız ölçer.
 5. **Sunuş:** Ajan bitince inceleme notunun yolunu ve öneri sayısını türlere göre söyle; ilk birkaç
    öneriyi kısa göster. Kullanıcı her öneri için kabul, ret ya da düzeltme der; toplu da olabilir
    ("1-5 kabul, 6 ret").
 6. **Uygula:** Yalnız kabul edilenleri, `note-read` ve `note-edit` ile. Reddedilenleri gerekçesiyle
    `Reddedilenler.md` sonuna ekle.
-7. **Jev ölçümü (adım 4 koştuysa):** `python3 -I <paket>/jev_onele.py --olc <jsonl> --rapor <inceleme notu>`.
+7. **Jev ölçümü (adım 4 koştuysa):** `python3 -I <paket>/jev_onele.py --olc <özet klasörü>/jev-sonuc.jsonl --rapor <not yolu>`.
    Yakalama oranını ve işaretli oranı kullanıcıya söyle. Öneri: yakalama en az %90 ve işaretli oran
    en çok %50 ise sonraki koşuda ajana yalnız işaretli mesajlar verilebilir; değilse bir koşu daha ölç.
-8. **Kapat:** `Durum.md` içine bu koşunun başlangıç zamanını ve sayıları yaz. Sonra geçici klasörü sil:
-   `python3 -I <paket>/ozet.py --temizle <özet yolu>`. Bu komut Jev önizleme ve sonuç dosyalarını da
-   siler, çünkü aynı klasördedir. Silinen yolu kullanıcıya söyle. Kullanıcıya bir sonraki koşu için
+8. **Kapat:** `Durum.md` tablosuna bu koşunun satırını ekle. Sonra `python3 -I <paket>/ozet.py --kapat <özet yolu>`.
+   Bu komut önce projenin izini bu koşuya dahil olan en son oturuma ilerletir, sonra yalnız bu koşunun
+   dosyalarını (özet, işaret, Jev önizleme ve sonuç) siler. Çıktıdaki `iz`, `silinen` ve varsa `kalan`
+   ile `hatalar` alanlarını kullanıcıya söyle. Klasörde başka dosya kaldıysa komut klasörü bırakır ve
+   hata koduyla döner; o dosyaya dokunma, kullanıcıya göster. Kullanıcıya bir sonraki koşu için
    hatırlatma kurmayı öner (kasanın kendi hatırlatma düzeni neyse).
 
 ## Ajan görevi
@@ -90,7 +98,7 @@ bak (ara, ilgili dosyayı aç). Beş tür öneri ve bir süzgeç:
 Her öneri için güven: yüksek (birden çok kaynak, açık söz), orta, düşük. Düşük güvenlileri "Emin
 değilim" bölümüne koy. En fazla 20 öneri; fazlası varsa önemliler.
 
-**Yaz:** `📥 000-Inbox/Ruya/<tarih>.md` (yalnız bu dosya). Biçim:
+**Yaz:** görevde verilen not yolu (yalnız bu dosya; `ozet.py` onu boş olarak açtı). Başka not açma. Biçim:
 
 ```
 # Rüya <tarih>

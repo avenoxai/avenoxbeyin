@@ -5,20 +5,24 @@ tercih ya da yeni bir olgu mu? Rüya akışını değiştirmez, yalnız sonuç d
 bitince `--olc` ile ajanın önerilerinin dayandığı mesajların kaçını Jev'in işaretlediği ölçülür.
 Yakalama yüksekse ileride ajan yalnız işaretli mesajları okuyabilir ve özet küçülür.
 
-Gönderim iki adımdır ve kullanıcı arada gidecek metni görür:
+Gönderim iki adımdır ve kullanıcı arada gidecek metni görür. İkisi de ozet.py'nin yazdırdığı
+özet yolunu alır ve dosyalarını o koşunun klasörüne yazar; böylece `ozet.py --kapat` onları da
+siler ve önizleme özetle tam olarak aynı kapsamı (aynı proje, aynı başlangıç) okur.
 
 1. `--onizle`: ağa çıkmaz, anahtar istemez. Gidecek her isteğin metnini (kullanıcı mesajı en çok
    1500 karakter, ozet.py'nin gizli değer maskesinden geçmiş; önceki asistan cevabının son 300
-   karakteri) bir JSONL dosyasına yazar ve yolunu yazdırır. Kullanıcı bu dosyayı okur, istemediği
-   satırı silebilir.
-2. `--gonder`: yalnız önizleme dosyasındaki satırları, olduğu gibi gönderir. Dökümü yeniden okumaz.
+   karakteri) `jev-onizleme.jsonl` dosyasına yazar ve yolunu yazdırır. Kullanıcı bu dosyayı okur,
+   istemediği satırı silebilir.
+2. `--gonder`: yalnız önizleme dosyasındaki satırları, olduğu gibi gönderir; sonucu
+   `jev-sonuc.jsonl` dosyasına yazar. Dökümü yeniden okumaz. Sonuç dosyası varsa durur;
+   ağ hatasından sonra yeniden denemek için `--yeniden` verilir.
 
 Anahtar: `TYPESAFE_API_KEY` ortam değişkeni (docs/v3/JEV.md ile aynı kural). Adres:
 `TYPESAFE_BASE_URL`, yoksa https://api.typesafe.ai.
 
 Kullanım:
-  python3 -I jev_onele.py --onizle <onizleme.jsonl> --proje=<klasör adı> --since <iso>
-  python3 -I jev_onele.py --gonder <onizleme.jsonl> --out <sonuc.jsonl>
+  python3 -I jev_onele.py --onizle <özet yolu>
+  python3 -I jev_onele.py --gonder <özet yolu> [--yeniden]
   python3 -I jev_onele.py --olc <sonuc.jsonl> --rapor <Ruya/tarih.md> [--esik 0.3]
 """
 import argparse
@@ -32,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # paket kasanın içinde durur; __pycache__ yazılmaz
 BURADA = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("ruya_ozet", BURADA / "ozet.py")
 ozet = importlib.util.module_from_spec(_spec)
@@ -77,41 +82,53 @@ def sor(key, adres, kayit):
 
 
 def onizle(a):
-    """Gidecek istekleri yazar; ağa çıkmaz. Kullanıcı bu dosyayı okuyup onaylar."""
-    since = datetime.fromisoformat(a.since).astimezone(timezone.utc)
-    kayitlar = []
-    for f, parca in ozet.mesajlar(since, a.proje, a.projects_dir):
+    """Gidecek istekleri koşu klasörüne yazar; ağa çıkmaz. Kullanıcı bu dosyayı okuyup onaylar."""
+    klasor, isaret = ozet.kosu_klasoru(a.onizle)
+    since = datetime.fromisoformat(isaret["since"])
+    sayac, kayitlar = {}, []
+    for f, parca in ozet.mesajlar(since, isaret["proje"], isaret["kok"], sayac):
         onceki = ""
         for ts, rol, t in parca:
             if rol == "ASISTAN":
                 onceki = t[-300:]
                 continue
             kayitlar.append({"oturum": f.stem[:8], "ts": ts[:16], "metin": t[:1500], "onceki": onceki})
-    fd = os.open(a.onizle, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    hedef = klasor / ozet.JEV_ONIZLEME
+    try:
+        fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        sys.exit(f"Önizleme zaten var: {hedef}. Onu oku ya da sil, sonra yeniden çalıştır.")
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         for k in kayitlar:
             out.write(json.dumps(k, ensure_ascii=False) + "\n")
-    print(json.dumps({"onizleme": str(Path(a.onizle).resolve()), "istek": len(kayitlar),
+    print(json.dumps({"onizleme": str(hedef), "istek": len(kayitlar),
                       "karakter": sum(len(k["metin"]) + len(k["onceki"]) for k in kayitlar),
-                      "gonderilen": 0}, ensure_ascii=False))
+                      "atlanan_baglanti": sayac.get("atlanan", 0), "gonderilen": 0}, ensure_ascii=False))
 
 
 def gonder(a):
     """Yalnız önizleme dosyasındaki satırları gönderir; dökümü yeniden okumaz."""
-    with open(a.gonder, encoding="utf-8") as akis:
+    klasor, _ = ozet.kosu_klasoru(a.gonder)
+    with open(klasor / ozet.JEV_ONIZLEME, encoding="utf-8") as akis:
         kayitlar = [json.loads(l) for l in akis if l.strip()]
     for k in kayitlar:
         if set(k) != {"oturum", "ts", "metin", "onceki"}:
             sys.exit("Önizleme satırı beklenen biçimde değil; gönderim yapılmadı.")
+    hedef = klasor / ozet.JEV_SONUC
+    if (hedef.exists() or hedef.is_symlink()) and not a.yeniden:
+        sys.exit(f"Sonuç zaten var: {hedef}. Yeniden göndermek için --yeniden ver.")
+    if hedef.is_symlink():
+        sys.exit(f"Sonuç yolu bir bağlantı, yazılmadı: {hedef}")
     key, adres = ayarlar()
     with ThreadPoolExecutor(max_workers=6) as ex:
         sonuc = list(ex.map(lambda k: sor(key, adres, k), kayitlar))
-    with open(a.out, "w", encoding="utf-8") as out:
+    fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
         for s in sonuc:
             s.pop("onceki", None)
             out.write(json.dumps(s, ensure_ascii=False) + "\n")
     tamam = [s for s in sonuc if s["noul"] is not None]
-    print(json.dumps({"mesaj": len(sonuc), "hata": len(sonuc) - len(tamam),
+    print(json.dumps({"sonuc": str(hedef), "mesaj": len(sonuc), "hata": len(sonuc) - len(tamam),
                       "isaretli": sum(s["noul"] >= a.esik for s in tamam), "esik": a.esik,
                       "token": sum(s.get("token") or 0 for s in tamam)}))
 
@@ -145,21 +162,20 @@ def olc(a):
 
 def main():
     ap = argparse.ArgumentParser(description="Rüya için isteğe bağlı Jev ön elemesi")
-    ap.add_argument("--onizle", metavar="JSONL", help="Gidecek metni bu dosyaya yaz, gönderme")
-    ap.add_argument("--proje"); ap.add_argument("--since"); ap.add_argument("--projects-dir")
-    ap.add_argument("--gonder", metavar="JSONL", help="Yalnız bu önizleme dosyasındaki satırları gönder")
-    ap.add_argument("--out")
+    ap.add_argument("--onizle", metavar="OZET", help="Bu koşunun gidecek metnini yaz, gönderme")
+    ap.add_argument("--gonder", metavar="OZET", help="Yalnız bu koşunun önizlemesindeki satırları gönder")
+    ap.add_argument("--yeniden", action="store_true", help="Var olan sonuç dosyasının üzerine yaz")
     ap.add_argument("--olc"); ap.add_argument("--rapor")
     ap.add_argument("--esik", type=float, default=0.3)
     a = ap.parse_args()
-    if a.onizle and a.proje and a.since:
+    if a.onizle:
         onizle(a)
-    elif a.gonder and a.out:
+    elif a.gonder:
         gonder(a)
     elif a.olc and a.rapor:
         olc(a)
     else:
-        ap.error("--onizle, --proje ve --since; ya da --gonder ve --out; ya da --olc ve --rapor gerekli")
+        ap.error("--onizle <özet>, --gonder <özet> ya da --olc ve --rapor gerekli")
 
 
 if __name__ == "__main__":
