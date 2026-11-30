@@ -1491,9 +1491,10 @@ class SyncEngine:
                 entry.unlink()
                 _fsync_parent(entry)
                 raise
+            if self.writes is not None:
+                # The rename is visible even if stage cleanup or directory fsync subsequently fails.
+                self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
         _fsync_parent(path)
-        if self.writes is not None:
-            self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
         return entry
 
     def update_task(self, id, expected_revision, changes):
