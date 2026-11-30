@@ -24,8 +24,11 @@ sonrası tercih tekrar uygulanır. Obsidian günlük not eklentisi düz görün�
 oraya yazılan metin de elle düzenlenmiş görünüm sayılır ve kurtarmada arşivlenir.
 
 Flat hedefinde motorun takip etmediği, generated olmayan bir insan günlüğü varsa dosya
-korunur, görünüm yazılmaz ve çakışma oluşmaz. Receipt'ler `knowledge/v3/outcomes.md`
-içinde kalır; insan günlüğüne referans veren receipt'ler bağlamdan gizlenmez.
+korunur, görünüm yazılmaz ve çakışma oluşmaz.
+`knowledge/v3/outcomes.md` yalnız en yeni 50 receipt'i gösterir; her receipt `receipts/`
+klasöründe kalır. İnsan günlüğü olan bir günün kayıtları örneğin
+`python3 beyin.py recap --since 2026-09-28 --until 2026-09-28 --limit 100` ile listelenir.
+İnsan günlüğüne referans veren receipt'ler bağlamdan gizlenmez.
 Düzen değişince eski takip edilen görünüm yalnız son yazılan baytlarla aynıysa kaldırılır.
 Elle düzenlenmiş görünüm korunur ve `sync` ile `doctor` görünür uyarı verir.
 `python3 beyin.py sync --recover-views` bu düzenlemeyi yanındaki `.archive/` içine
@@ -72,7 +75,7 @@ dışı bırakılan kaynağa bağlı) event id de gösterilmez; bağlantı yaln�
 
 Obsidian grafiği düğümleri dosya adıyla etiketler; `aliases` veya `title` özelliği çekirdek
 grafikteki etiketi değiştirmez. Receipt düğümleri bu yüzden grafikte hash adıyla görünür ve
-her receipt'e bağlanan `outcomes` büyük bir merkez düğüm olur. Beyin `.obsidian/` ayarlarına
+son kayıtlara bağlanan `outcomes` büyük bir merkez düğüm olur. Beyin `.obsidian/` ayarlarına
 dokunmaz; receipt'leri grafikten çıkarmak Obsidian'da kullanıcının seçimidir:
 
 - Yalnız grafikten gizlemek için Graph view ayarlarında (dişli simgesi) Filters > Search files

@@ -149,7 +149,7 @@ worker projects new structured receipt summaries into:
   stamps inside stay UTC. Up to 3.5.1 the name was the UTC day; the first sync
   after updating removes an old UTC-named view that was never edited, and an
   edited one is kept and reported as a conflict until you move or delete it.
-- `knowledge/v3/outcomes.md`: an index linking those outcomes to their receipts.
+- `knowledge/v3/outcomes.md`: an index linking the 50 newest outcomes to their receipts.
 
 Both views link a receipt as `[[receipts/<hash>.md|<event_id>]]`, so the reading
 view shows the event id instead of the hash file name; `[`, `]`, `|`, `#` and `^`
