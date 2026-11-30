@@ -1240,6 +1240,7 @@ Use Markdown source files as truth; run `python3 beyin.py sync` in the vault roo
                     continue
             text = re.sub(re.escape(START) + r".*?" + re.escape(END), lambda _: block, text, flags=re.S) if START in text else text.rstrip() + "\n\n" + block + "\n"
             add(name, text.encode())
+    conflicts = []
     for name in planned:
         item = manifest["files"].get(name)
         path = vault / name
@@ -1251,14 +1252,16 @@ Use Markdown source files as truth; run `python3 beyin.py sync` in the vault roo
         if item and not already and (current is None or digest(current) != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded):
-                raise ValueError("Reinstall conflict: managed file changed " + name +
+                conflicts.append("Reinstall conflict: managed file changed " + name +
                                  " (" + conflict_case(current) + ")")
         elif not item and current is not None and not line_endings_only(planned[name], current):
             semantic = name in ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml", ".beyin-version")
             legacy = (digest(current) in legacy_skill_hashes.get(name, []) or
                       stock_legacy_runner(name, digest(current), legacy_hashes.get(name)))
             if not semantic and not legacy:
-                raise ValueError("Unmanaged file conflict " + name)
+                conflicts.append("Unmanaged file conflict " + name)
+    if conflicts:
+        raise ValueError("; ".join(conflicts))
     # A file an excluded component installed earlier is planned as None (delete) when untouched,
     # or back to the user's original when it replaced one: the existing encode(None) path,
     # which installed 3.3/3.4 updaters already apply. An edited file stays and is the user's.
