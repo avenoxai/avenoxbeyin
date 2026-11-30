@@ -175,15 +175,27 @@ def _write_log_retention(store, now, limit=None, dry_run=False):
         return 0  # nothing to prune, and maintenance never creates the log
     try:
         with connect_log(store, write=not dry_run) as log:
-            return prunable_write_log(log, now) if dry_run else prune_write_log(log, now, limit)
+            if dry_run:
+                return prunable_write_log(log, now)
+            removed = prune_write_log(log, now, limit)
+            # Receipt contexts age out with the rows they point to, also when no receipt arrives.
+            if log.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_write_context'").fetchone():
+                removed += log.execute('DELETE FROM receipt_write_context WHERE rowid IN (SELECT rowid FROM '
+                                       'receipt_write_context WHERE cutoff < ? LIMIT ?)',
+                                       (now - EVENT_RETENTION_DAYS * 86400, -1 if limit is None else int(limit))).rowcount
+            return removed
     except (sqlite3.Error, OSError, ValueError):
         return 0
 
 
 def prunable_write_log(db, now):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
-        return 0
-    return db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (now - EVENT_RETENTION_DAYS * 86400,)).fetchone()[0]
+    """Expired write_log rows plus expired receipt contexts, as `state-compact --dry-run` reports them."""
+    tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    cutoff = now - EVENT_RETENTION_DAYS * 86400
+    rows = db.execute('SELECT COUNT(*) FROM write_log WHERE at < ?', (cutoff,)).fetchone()[0] if 'write_log' in tables else 0
+    if 'receipt_write_context' in tables:
+        rows += db.execute('SELECT COUNT(*) FROM receipt_write_context WHERE cutoff < ?', (cutoff,)).fetchone()[0]
+    return rows
 
 
 def prunable_events(db, now):

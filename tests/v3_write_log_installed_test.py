@@ -168,6 +168,17 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.assertEqual((receipt['status'], receipt['evidence']['status']), ('succeeded', 'unknown'))
         self.assertLess(elapsed, 8)  # the index's busy timeout made these two wait about 33 seconds
 
+    def test_compaction_ages_out_receipt_contexts_too(self):
+        self.create('notes/r.md', 'receipt target', session='context-s')
+        for event_id in ('first', 'second'):
+            self.receipt(event_id, ['notes/r.md'], 'context-s')
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db, db:
+            db.execute('UPDATE receipt_write_context SET cutoff=cutoff-31*86400')
+        self.assertEqual(self.json('state-compact', '--dry-run')['write_log_prunable'], 2)
+        self.assertEqual(self.json('state-compact')['write_log_removed'], 2)
+        with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM receipt_write_context').fetchone()[0], 0)
+
     def test_a_receipt_alone_creates_the_log_file_without_a_write_table(self):
         self.create('notes/plain.md', 'written outside any client')
         self.assertFalse((self.state / 'writes.sqlite3').exists())
