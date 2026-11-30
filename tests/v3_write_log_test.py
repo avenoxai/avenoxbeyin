@@ -485,6 +485,68 @@ class SessionUndoPlanTest(unittest.TestCase):
                           'the session created this note'])
         self.assertEqual((database.read_bytes(), (self.vault / 'notes/a.md').read_bytes()), before)
 
+    def test_a_reused_path_does_not_reveal_a_former_private_session(self):
+        source = 'notes/reused.md'
+        self.run_cli('note-create', {'source': source, 'text': 'private body',
+                                     'metadata': {'id': 'former', 'visibility': 'private'}},
+                     session='former-session')
+        from beyin_v3_sync import render
+        (self.vault / source).write_text(render({'id': 'replacement'}, 'replacement body\n'),
+                                        encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        engine.store.close()
+        plan = self.plan('--session', 'former-session')
+        self.assertIsNone(plan['client'])
+        self.assertEqual(plan['notes'], [])
+
+    def test_undo_chain_stops_at_a_previous_private_record_with_the_same_writer(self):
+        from beyin_v3_sync import render
+        source = 'notes/replaced.md'
+        self.run_cli('note-create', {'source': source, 'text': 'former',
+                                     'metadata': {'id': 'former', 'visibility': 'private'}}, session='same-writer')
+        raw = (self.vault / source).read_bytes().decode('utf-8')
+        self.edit_as(source, raw, render({'id': 'current', 'visibility': 'internal'}, 'current body\n'),
+                     'same-writer')
+        note, = self.plan('--session', 'same-writer')['notes']
+        self.assertEqual((note['writes'], note['action']), (1, 'skip'))
+        self.assertNotIn('target_sha256', note)
+        self.assertNotIn('chain_break', note)
+
+    def test_an_edit_during_a_later_backup_lookup_invalidates_an_earlier_candidate(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as write_log
+
+        first, second = sorted(('notes/a.md', 'notes/b.md'), key=write_log.source_key)
+        for source in (first, second):
+            self.run_cli('note-create', {'source': source, 'text': 'baseline'}, session='other')
+            self.edit_as(source, 'baseline', 'session change', 'undo-s')
+        engine = SyncEngine(self.vault, self.state)
+        backup = write_log._backup
+
+        def change_first_note(vault, source, sha256, allowed):
+            if source == second:
+                path = vault / first
+                path.write_bytes(path.read_bytes().replace(b'session change', b'hand edit'))
+            return backup(vault, source, sha256, allowed)
+
+        with patch.object(write_log, '_backup', side_effect=change_first_note):
+            plan = write_log.undo_plan(engine.store, self.vault, session_key('undo-s'))
+        self.assertEqual(plan['notes'][0],
+                         {'action': 'skip', 'reason': 'a note changed while the plan was made'})
+        self.assertEqual(plan['notes'][1]['action'], 'candidate')
+
+    def test_a_foreign_row_between_own_writes_marks_the_partial_chain(self):
+        source = 'notes/intervening.md'
+        self.run_cli('note-create', {'source': source, 'text': 'zero'}, session='other')
+        self.edit_as(source, 'zero', 'one', 'undo-s')
+        self.edit_as(source, 'one', 'two', 'other')
+        foreign_version = (self.vault / source).read_bytes()
+        self.edit_as(source, 'two', 'three', 'undo-s')
+        note, = self.plan('--session', 'undo-s')['notes']
+        self.assertEqual((note['action'], note['writes'], note['chain_break']), ('candidate', 1, True))
+        self.assertEqual(note['target_sha256'], hashlib.sha256(foreign_version).hexdigest())
+
     def test_bytes_before_that_the_index_never_held_are_not_offered(self):
         self.run_cli('note-create', {'source': 'notes/u.md', 'text': 'base'}, session='undo-t')
         note = self.vault / 'notes/u.md'

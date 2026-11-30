@@ -189,16 +189,18 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_log'").fetchone():
             return result
         result['log'] = 'present'
-        mine = db.execute('SELECT DISTINCT source, harness FROM write_log WHERE session=?' +
+        mine = db.execute('SELECT DISTINCT source, harness, after_sha256 FROM write_log WHERE session=?' +
                           (' AND harness=?' if client else ''), (key, client) if client else (key,)).fetchall()
-        visible = authorized(store, db, vault, {source for source, _ in mine}, audience)
-        clients = {harness for source, harness in mine if source in visible}
+        visible = authorized(store, db, vault, {source for source, _, _ in mine}, audience)
+        eligible = {(source, harness) for source, harness, after in mine
+                    if source in visible and after in visible[source][3]}
+        clients = {harness for _, harness in eligible}
         if client is None and len(clients) > 1:
             raise ValueError('this session key has rows from several clients; give --client')
         client = client or next(iter(clients), None)
         result['client'] = client
         histories = {source: _rows(db, 'source=?', (source,)) for source in sorted(visible)
-                     if (source, client) in set(mine)}
+                     if (source, client) in eligible}
     for hashed, history in histories.items():
         path, _, current, revisions = visible[hashed]
         own = lambda row: row[0] == key and row[1] == client
@@ -218,15 +220,17 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
         if current != last[6]:
             note.update(action='skip', reason='the note changed after the session wrote it')
             continue
-        run = [last]
-        for row in reversed(history[:-1]):
-            if not own(row) or row[3] != 'cli' or row[6] != run[0][5]:
-                if own(row) and row[3] == 'cli':
-                    note['chain_break'] = True  # an earlier own write does not join: something came between
+        writes, target = 1, last[5]
+        for index in range(len(history) - 2, -1, -1):
+            row = history[index]
+            if not own(row) or row[3] != 'cli' or row[6] != target or target not in revisions:
+                if any(own(earlier) and earlier[3] == 'cli' and earlier[6] in revisions
+                       for earlier in history[:index + 1]):
+                    note['chain_break'] = True
                 break
-            run.insert(0, row)
-        target = run[0][5]
-        note.update(writes=len(run), target_sha256=target, ownership='unverified')
+            writes += 1
+            target = row[5]
+        note.update(writes=writes, target_sha256=target, ownership='unverified')
         if target is None:
             note.update(action='skip', reason='the session created this note')
         elif target == current:
@@ -237,13 +241,15 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
             note.pop('target_sha256')
         else:
             found, backup = _backup(vault, path, target, allowed)
-            if found == 'found' and _sha(inside(vault, path)) != current:
-                note.update(action='skip', reason='the note changed while the plan was made')
-            elif found == 'found':
+            if found == 'found':
                 note.update(action='candidate', backup=backup)
             else:
                 note.update(action='skip', reason='a matching backup cannot be verified' if found == 'unreadable'
                             else 'no byte-exact backup of the bytes before the session that the audience may see')
+    # Check after all backup lookups. Changed bytes no longer certify visibility.
+    for index, note in enumerate(result['notes']):
+        if _sha(inside(vault, note['source'])) != note['current_sha256']:
+            result['notes'][index] = {'action': 'skip', 'reason': 'a note changed while the plan was made'}
     return result
 
 
