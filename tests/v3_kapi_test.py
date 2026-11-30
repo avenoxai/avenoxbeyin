@@ -506,6 +506,11 @@ class BridgeKapiTest(Base):
         self.assertEqual([row.get('skill') for row in result['clients']], ['written', 'foreign'])
         self.assertEqual(foreign.read_text(encoding='utf-8'), 'kullanıcının kendi skill dosyası\n')
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        # Asking for help or mistyping an option removes nothing.
+        self.assertEqual(self.cli('kapi', 'kaldir', '--help').returncode, 0)
+        self.assertEqual(self.cli('kapi', 'kaldir', '--bilinmeyen').returncode, 2)
+        self.assertEqual(len(kapi.read_links(self.state)), 1)
+        self.assertTrue(kapi.skill_path('claude').exists())
         result = self.cli('kapi', 'kaldir')
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(settings.read_text(encoding='utf-8'))

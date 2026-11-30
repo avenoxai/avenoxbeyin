@@ -477,7 +477,8 @@ def _shared_lines(vault, state, root, project):
 
 
 def window_text(vault, state, root, project, notes=()):
-    return '\n'.join(['Bu klasör Beyin\'e bağlanacak:', root, 'Beyin\'deki proje adı: ' + project, '',
+    return '\n'.join(['Bu klasör Beyin\'e bağlanacak:', root, 'Beyin\'deki proje adı: ' + project,
+                      'Alt klasörleri de bu projeye sayılır; kendi git deposu olan alt klasörler hariç.', '',
                       *_shared_lines(vault, state, root, project), '',
                       'Beyin\'e yazılanlar: oturum özetleri ve ajanın kaydettiği notlar.',
                       'Proje klasörüne ve git deposuna hiçbir dosya yazılmaz.',
