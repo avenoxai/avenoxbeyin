@@ -365,6 +365,22 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(f'{name}: Synth3ticValue99', self.state),
                                  ('[REDACTED]', 1))
 
+    def test_prefixed_camel_case_names_are_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        for text in ('"refreshToken": "%s"', 'authToken: %s', 'githubToken=%s', 'botToken=%s',
+                     'dbPassword: %s', '"adminPassword": "%s"', 'appSecret = "%s"',
+                     'jwtSecret: %s', 'stripeSecretKey: %s', 'openaiApiKey: %s'):
+            with self.subTest(text=text):
+                filtered, count = redact(text % value, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(value, filtered)
+        for text in ('maxTokens: 4096', 'padToken = eosToken', 'passwordHash: sha256',
+                     'showPassword: false', 'publicKey: Synth3ticValue99xyz',
+                     'tokenizer.padToken = tokenizer.eosToken', 'Tokenizer: Synth3ticValue99xyz',
+                     'NOTOKENS: Synth3ticValue99xyz'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_api_key_authorization_preserves_prose(self):
         prose = 'Authorization: API-Key credentials are required.'
         self.assertEqual(redact(prose, self.state), (prose, 0))
@@ -374,7 +390,7 @@ class SecretFilterTest(unittest.TestCase):
     def test_write_filter_intent_tables(self):
         save(self.vault, {'secret_filter': True})
         # Preserve the S3 row numbers so a change in either direction is visible.
-        mask_misses = {*range(1, 15), 16, 18, 41, 42, 43, 44, 45}
+        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44, 45}
         for row, text in enumerate(MUST_MASK, 1):
             with self.subTest(table='must mask', row=row, text=text):
                 expected = (text, 0) if row in mask_misses else ('[REDACTED]', 1)

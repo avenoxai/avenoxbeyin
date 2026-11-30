@@ -31,8 +31,12 @@ import sqlite3
 # .env credentials; PUBLIC_KEY and *_KEY_PATH names stay unmasked. clientSecret,
 # ENCRYPTION_KEY and the Turkish parola/şifre follow the same value rules.
 _TURKISH_NAME = r"(?:parola(?:sı)?|(?:şifre|sifre)m?)"
-_SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_token(?a:(?![a-z0-9_])))"
-                r"(?a:(?:[a-z_][a-z0-9_]*_|_)?)"
+# A camelCase prefix needs no underscore: an upper-case letter marks the seam
+# (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
+# tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
+# such as MYSECRET.
+_SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
+                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|secret|password|passwd|" + _TURKISH_NAME + ")")
