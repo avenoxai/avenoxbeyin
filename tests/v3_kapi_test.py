@@ -542,6 +542,37 @@ class BridgeKapiTest(Base):
         self.assertIn('Denetlenen genel köprüler', result.stdout)
         self.assertEqual(self.run_hook(start, dict(payload, session_id='s-5'), self.app), {})
 
+    def test_linked_cli_write_reaches_stop_from_another_subfolder(self):
+        setup = self.cli('kapi', 'kur', '--istemci', 'claude', '--istemci', 'antigravity')
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        grant = kapi.read_links(self.state)[0]['id']
+        for client, variable in [('claude', 'CLAUDE_CODE_SESSION_ID'), ('antigravity', 'ANTIGRAVITY_CONVERSATION_ID')]:
+            with self.subTest(client=client):
+                raw = client + '-session'
+                note = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-create', '--json'],
+                                      input=json.dumps({'source': 'notes/project-' + client + '-record.md', 'text': 'project work'}),
+                                      cwd=self.app / 'src', env=dict(self.env, **{variable: raw}),
+                                      capture_output=True, text=True, timeout=120)
+                self.assertEqual(note.returncode, 0, note.stderr)
+                if client == 'claude':
+                    command = self.hook_command('Stop')
+                    payload = dict(hook_event_name='Stop', session_id=raw, cwd=str(self.app))
+                else:
+                    config = json.loads(bridge.global_hook_path(client).read_text(encoding='utf-8'))
+                    command = config['beyin-v3-bridge']['Stop'][0]['command']
+                    payload = dict(hookEventName='Stop', conversationId=raw, fullyIdle=True, workspacePaths=[str(self.app)])
+                reminder = self.run_hook(command, payload, self.app)
+                self.assertIn('receipt', json.dumps(reminder))
+                observed = [e for e in self.queued() if e.get('observed') == 'cli' and e['harness'] == client]
+                session = hashlib.sha256(json.dumps([grant, raw]).encode()).hexdigest()[:24]
+                self.assertEqual([(e['session'], e['project_id']) for e in observed], [(session, grant)])
+                if client == 'claude':
+                    report = self.cli('session-writes', '--session', raw, '--json', cwd=self.app)
+                    self.assertEqual(report.returncode, 0, report.stderr)
+                    writes = json.loads(report.stdout)['writes']
+                    self.assertEqual([entry['session'] for entry in writes], [session])
+
     def test_the_next_session_gets_this_projects_receipt_and_no_other_projects_count(self):
         # The user story end to end: link, work, leave a receipt from a subfolder, open a new session.
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)

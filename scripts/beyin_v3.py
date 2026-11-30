@@ -99,7 +99,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
     Shell writes have no editor PostToolUse event. These clients expose the real session ID to
     shell subprocesses (CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, PI_SESSION_ID), as
     their hooks receive it; never guess an ID in a plain shell. External project writes use the
-    same cwd/session namespace as the global bridge; successful distilled-note writes retain
+    same project/session namespace as the global bridge; successful distilled-note writes retain
     knowledge evidence even though the note mtime precedes this marker. Bookkeeping cannot cost
     the write itself.
     A Claude or Antigravity write also leaves its time in a `.cli` flag: no PostToolUse event
@@ -112,10 +112,10 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
     if not session or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
         return
     try:
-        if vault is not None:
-            cwd = Path.cwd().resolve()
-            if not cwd.is_relative_to(Path(vault).resolve()):
-                session = json.dumps([str(cwd), session])
+        _ensure_scripts_path()
+        from beyin_v3_writelog import scoped_session
+        harness = "claude" if claude else "antigravity" if antigravity else "pi"
+        session = scoped_session(session, vault, state=state, harness=harness)
         folder = Path(state) / "receipt-reminders"
         name = hashlib.sha256(session.encode("utf-8")).hexdigest()
         now = time.time()
@@ -169,7 +169,7 @@ def env_session(harness=None):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24] if raw else None
 
 
-def write_log_session(vault, harness, explicit):
+def write_log_session(vault, harness, explicit, state=None):
     """The write-log key of this command's session, or None; it never costs the command (#967)."""
     if explicit is not None and not isinstance(explicit, str):
         return None  # receipt validation reports the invalid input
@@ -179,7 +179,7 @@ def write_log_session(vault, harness, explicit):
         if explicit and explicit != raw and re.fullmatch(r"[0-9a-f]{24}", explicit):
             return explicit  # the key printed by the hook
         session = explicit or raw
-        return session_key(session, vault) if session else None
+        return session_key(session, vault, state=state, harness=harness) if session else None
     except Exception:
         return None  # e.g. a removed working directory: evidence becomes unknown, the receipt still lands
 
@@ -202,7 +202,7 @@ def log_session_write(sync, vault=None) -> None:
     write during the command has kind `refresh`, because it can publish a pending edit of
     someone else. Rows are logged whatever the command's top-level status. No event
     is linked: a reader that needs one matches `after_sha256` with the event snapshots. The
-    session is hashed as the hook queue keys it, with the global bridge's cwd namespace outside
+    session is hashed as the hook queue keys it, with the global bridge's project namespace outside
     the vault. With both client IDs set (one client started inside the other's shell) the
     writer is unknown and no row is written. The table holds the hashed session, the client, the
     time, the hashed source path and two content hashes: no path, no text. Bookkeeping cannot
@@ -216,7 +216,7 @@ def log_session_write(sync, vault=None) -> None:
     try:
         _ensure_scripts_path()
         from beyin_v3_writelog import session_key
-        session = session_key(session, vault)
+        session = session_key(session, vault, state=sync.state, harness=harness)
         now, operation = time.time(), uuid.uuid4().hex
         sync.log_writes([(operation, ordinal, session, harness, now, "refresh" if refresh else "cli",
                           hashlib.sha256(source.encode("utf-8")).hexdigest()[:24], before, after)
@@ -2694,7 +2694,9 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_writelog as write_log
             if args.session == "":
                 raise ValueError("--session cannot be empty")
-            key = write_log.session_key(args.session, vault) if args.session is not None else args.session_key
+            key = args.session_key
+            if args.session is not None:
+                key = write_log.session_key(args.session, vault, state=state, harness=args.client)
             if not re.fullmatch(r"[0-9a-f]{24}", key):
                 raise ValueError("session key must be 24 lowercase hex characters")
             if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
@@ -2712,14 +2714,14 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.session == "":
                 raise ValueError("--session cannot be empty")
             if args.session is not None:
-                key = write_log.session_key(args.session, vault)
+                key = write_log.session_key(args.session, vault, state=state, harness=args.client)
             elif args.harness:
                 if client is not None:
                     raise ValueError("--harness already names the client; --client needs --session or --session-key")
                 raw = os.environ.get("CLAUDE_CODE_SESSION_ID" if args.harness == "claude" else "PI_SESSION_ID")
                 if not raw:
                     raise ValueError("no " + args.harness + " session ID in this environment")
-                key, client = write_log.session_key(raw, vault), args.harness
+                key, client = write_log.session_key(raw, vault, state=state, harness=args.harness), args.harness
             if key is not None and not re.fullmatch(r"[0-9a-f]{24}", key):
                 raise ValueError("session key must be 24 lowercase hex characters")
             if client is not None and (args.source or not re.fullmatch(r"[a-z]{1,32}", client)):
@@ -2865,7 +2867,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 checkpoint_sync, vault, state, payload,
                 harness=args.harness, session=args.session or env_session(args.harness),
                 dry_run=args.dry_run,
-                write_session=None if dry_checkpoint else write_log_session(vault, args.harness, args.session)
+                write_session=None if dry_checkpoint else write_log_session(vault, args.harness, args.session, state)
             )
         elif args.command == "mutation-queue":
             _ensure_scripts_path()
@@ -3072,7 +3074,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 payload = request_json(args.file if args.file is not None else "-")
             _ensure_scripts_path()
             explicit = payload.get('session')
-            log_key = write_log_session(vault, args.harness, explicit)
+            log_key = write_log_session(vault, args.harness, explicit, state)
             if 'session' not in payload and env_session(args.harness):
                 payload['session'] = env_session(args.harness)
             result = sync.receipt(payload["event_id"], payload["summary"],
