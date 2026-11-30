@@ -195,8 +195,9 @@ def _prefixed(prefix, rest):
 BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
-    # characters, so a short query value such as sig=short stays text.
-    re.compile(r"(?i)(?<=[?&])sig=[^&\s]{16,}"),
+    # characters, so a short query value such as sig=short stays text. Stop
+    # at the end of the encoded signature, preserving URL fragments and markup.
+    re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A

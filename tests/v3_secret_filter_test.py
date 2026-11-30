@@ -512,6 +512,12 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertGreaterEqual(count, 1)
                 self.assertNotIn(key, filtered)
                 self.assertNotIn(key[:12], filtered)
+        url = 'https://acct.blob.core.windows.net/c/b?'
+        signature = key.replace('=', '%3D')
+        for suffix in ('#section', ')', '"', '&se=2026'):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(redact(url + 'sig=' + signature + suffix, self.state),
+                                 (url + '[REDACTED]' + suffix, 1))
         for text in ('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=;',
                      'SharedAccessKeyName=RootManageSharedAccessKey;',
                      'AccountName=acct;EndpointSuffix=core.windows.net',
