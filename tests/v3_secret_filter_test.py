@@ -365,27 +365,6 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(f'{name}: Synth3ticValue99', self.state),
                                  ('[REDACTED]', 1))
 
-    def test_azure_connection_string_keys_and_sas_signature_are_redacted(self):
-        key = 'Zm9vYmFyU3ludGgzdGljS2V5OTl4eXpBQkNERUY='
-        for text in ('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=%s;'
-                     'EndpointSuffix=core.windows.net',
-                     '"AzureWebJobsStorage": "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=%s"',
-                     'Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=%s',
-                     'HostName=hub.azure-devices.net;DeviceId=d1;SharedAccessKey=%s',
-                     'storage_account_key: %s', 'ACCOUNT_KEY=%s',
-                     'https://acct.blob.core.windows.net/c/b?sv=2022-11-02&ss=b&sig=%s&se=2026'):
-            with self.subTest(text=text):
-                filtered, count = redact(text % key, self.state)
-                self.assertGreaterEqual(count, 1)
-                self.assertNotIn(key, filtered)
-                self.assertNotIn(key[:12], filtered)
-        for text in ('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=;',
-                     'SharedAccessKeyName=RootManageSharedAccessKey;',
-                     'AccountName=acct;EndpointSuffix=core.windows.net',
-                     'https://example.com/p?sig=short&x=1'):
-            with self.subTest(text=text):
-                self.assertEqual(redact(text, self.state), (text, 0))
-
     def test_api_key_authorization_preserves_prose(self):
         prose = 'Authorization: API-Key credentials are required.'
         self.assertEqual(redact(prose, self.state), (prose, 0))
@@ -451,6 +430,27 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertGreaterEqual(count, 1)
                 self.assertNotIn(secret, filtered)
                 self.assertEqual(filtered, expected)
+
+    def test_azure_connection_string_keys_and_sas_signature_are_redacted(self):
+        key = 'Zm9vYmFyU3ludGgzdGljS2V5OTl4eXpBQkNERUY='
+        for text in ('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=%s;'
+                     'EndpointSuffix=core.windows.net',
+                     '"AzureWebJobsStorage": "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=%s"',
+                     'Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=%s',
+                     'HostName=hub.azure-devices.net;DeviceId=d1;SharedAccessKey=%s',
+                     'storage_account_key: %s', 'ACCOUNT_KEY=%s',
+                     'https://acct.blob.core.windows.net/c/b?sv=2022-11-02&ss=b&sig=%s&se=2026'):
+            with self.subTest(text=text):
+                filtered, count = redact(text % key, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(key, filtered)
+                self.assertNotIn(key[:12], filtered)
+        for text in ('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=;',
+                     'SharedAccessKeyName=RootManageSharedAccessKey;',
+                     'AccountName=acct;EndpointSuffix=core.windows.net',
+                     'https://example.com/p?sig=short&x=1'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
 
     def test_database_uri_credentials_redaction(self):
         """Database connection strings with auth must have their credentials redacted, including @ in passwords."""
