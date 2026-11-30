@@ -1,26 +1,17 @@
-"""Plain-language Turkish daily summary for `recap --human [--days N] [--write]` (#970).
-
-Model-free and read-only by default; `--write` updates only the bounded
-`<!-- beyin-recap:start -->` ... `<!-- beyin-recap:end -->` section in
-`daily/YYYY-MM-DD.md`, preserving all surrounding user content.
-"""
+"""Plain-language Turkish daily summary for `recap --human [--days N]`."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
 import time
 import unicodedata
 
 
-RECAP_START = '<!-- beyin-recap:start -->'
-RECAP_END = '<!-- beyin-recap:end -->'
 
 MAX_READ_BYTES = 4 * 1024 * 1024
 MAX_THREADS_BYTES = 2 * 1024 * 1024
@@ -57,8 +48,12 @@ _STATUS_TR = {
     'inbox': 'henüz planlanmadı',
 }
 
+_TR_CASE = str.maketrans({'I': 'ı', 'İ': 'i'})
 _DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-_FENCE_RE = re.compile(r'^[ \t]{0,3}(`{3,}|~{3,})')
+
+
+def _turkish_key(text: str) -> str:
+    return unicodedata.normalize('NFC', text).translate(_TR_CASE).casefold()
 
 
 def plain_text(value) -> str:
@@ -113,7 +108,7 @@ def _safe_regular_file(path: Path, vault: Path, *, max_bytes: int = MAX_READ_BYT
         final_info = os.lstat(path)
         if _is_link_or_reparse(final_info) or not stat.S_ISREG(final_info.st_mode):
             return False
-        if final_info.st_size > max_bytes:
+        if final_info.st_nlink > 1 or final_info.st_size > max_bytes:
             return False
         return path.resolve().is_relative_to(vault_root)
     except (OSError, ValueError):
@@ -129,35 +124,43 @@ def _ensure_period(sentence: str) -> str:
     return text + '.'
 
 
-def _group_receipt_sessions(db, receipt_result: dict) -> list[dict]:
+def source_filter(vault: Path, state: Path | None):
+    """Authorize live evidence against the current vault and index exclusions."""
+    from beyin_v3 import sensitive_source
+    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_triage import _scan_allowed
+
+    keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
+    if report and report.get('error'):
+        raise ValueError('Dizin gizlilik ayarları okunamadı.')
+
+    def allowed(source, *, reference=False):
+        relative = Path(source)
+        if not relative.parts or relative.is_absolute() or relative.drive:
+            return False
+        if any(part.startswith('.') for part in relative.parts) or sensitive_source(source):
+            return False
+        # A receipt used as evidence can describe other withheld sources.
+        # Its own public header alone cannot authorize a second-hand claim.
+        if reference and dir_key(relative.parts[0]) == 'receipts':
+            return False
+        return _safe_regular_file(vault / relative, vault) and _scan_allowed(vault / relative, vault, keys)
+
+    return allowed
+
+
+def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
     """Group receipt items by session (one entry per session; sessionless receipts stay distinct)."""
     items = receipt_result.get('items') or []
     if not items:
         return []
 
-    meta_by_source = {}
-    try:
-        for ident, payload in db.execute('SELECT id, payload FROM receipts'):
-            try:
-                event = json.loads(payload)
-            except (TypeError, ValueError):
-                continue
-            source = 'receipts/' + hashlib.sha256(str(ident).encode('utf-8')).hexdigest() + '.md'
-            session = event.get('session')
-            meta_by_source[source] = {
-                'session': session if isinstance(session, str) and session.strip() else None,
-                'harness': event.get('harness'),
-            }
-    except Exception:
-        meta_by_source = {}
-
     groups = []
     index_by_key = {}
     for item in items:
         source = item.get('source', '')
-        meta = meta_by_source.get(source, {})
-        session_id = meta.get('session')
-        key = ('session', session_id) if session_id else ('item', source or item.get('created_at', ''))
+        session_id = item.get('session')
+        key = (item.get('day'), item.get('client'), session_id) if session_id else (None, source)
         idx = index_by_key.get(key)
         if idx is None:
             index_by_key[key] = len(groups)
@@ -238,7 +241,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> list[dict]:
         try:
             meta, _ = parse(text)
         except Exception:
-            meta = {}
+            return []
         if isinstance(meta, dict):
             vis = str(meta.get('visibility') or '').strip().lower()
             if vis and vis not in ('public', 'internal'):
@@ -264,7 +267,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> list[dict]:
                 step = plain_text(step)
                 if step.casefold() in _PLACEHOLDER_NEXT:
                     continue
-                key = (topic.casefold(), step.casefold())
+                key = (_turkish_key(topic), _turkish_key(step))
                 if key not in seen:
                     seen.add(key)
                     found.append({'topic': topic, 'next': step})
@@ -286,26 +289,21 @@ def _parse_iso_day(raw) -> date | None:
         return None
 
 
-def _collect_tasks(vault: Path, state: Path | None, store, db, local_today: date) -> tuple[list[dict], list[dict]]:
+def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict]]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import _status_word, _trusted_record
-        from beyin_v3_hygiene import fold, sensitive_excluded
-        from beyin_v3_index import dir_key, exclusions
+        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record
+        from beyin_v3_hygiene import fold
         from beyin_v3_triage import _unfenced_thread_lines
     except Exception:
         return [], []
-
-    try:
-        excluded = exclusions(state, vault)[0] if state is not None else frozenset()
-    except Exception:
-        excluded = frozenset()
 
     try:
         superseded = store._superseded_ids()
     except Exception:
         superseded = set()
 
+    closed_statuses = _CLOSED_STATUSES | RETIRED_STATUSES
     open_tasks = []
     overdue_tasks = []
     seen_sources = set()
@@ -334,25 +332,25 @@ def _collect_tasks(vault: Path, state: Path | None, store, db, local_today: date
         if not source or source in seen_sources:
             continue
         parts = Path(source).parts[:-1]
-        if any(sensitive_excluded(part) or dir_key(part) in excluded for part in parts):
-            continue
 
         is_task = record.get('kind') == 'task'
         if not is_task and parts:
             top_folded = fold(parts[0])
             is_task = 'task' in top_folded or 'gorev' in top_folded
-        if not is_task:
+        if not is_task or not allowed(source):
             continue
 
         status = _status_word(record) or 'active'
         body_text = str(record.get('text') or '')
-        if status not in _CLOSED_STATUSES and body_text:
+        if status not in closed_statuses and body_text:
             for line in _unfenced_thread_lines(body_text.splitlines()):
-                m = re.match(r'(?i)^status:\s*([a-zA-Z_-]+)', line.strip())
-                if m and m.group(1).lower() in _CLOSED_STATUSES:
-                    status = m.group(1).lower()
-                    break
-        if status in _CLOSED_STATUSES:
+                match = re.match(r'(?i)^status:\s*(\S.*)', line.strip())
+                if match:
+                    body_status = _status_word({'status': match.group(1)})
+                    if body_status in closed_statuses:
+                        status = body_status
+                        break
+        if status in closed_statuses:
             continue
 
         seen_sources.add(source)
@@ -385,18 +383,18 @@ def _collect_tasks(vault: Path, state: Path | None, store, db, local_today: date
                 'status': status,
             })
 
-    overdue_tasks.sort(key=lambda item: (item['due_date'], item['title'].casefold()))
-    open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', item['title'].casefold()))
+    overdue_tasks.sort(key=lambda item: (item['due_date'], _turkish_key(item['title'])))
+    open_tasks.sort(key=lambda item: (item['due_date'] is None, item['due_date'] or '', _turkish_key(item['title'])))
     return open_tasks, overdue_tasks
 
 
-def _collect_inbox(vault: Path, state: Path | None, now_ts: float) -> dict:
+def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> dict:
     """Collect unprocessed inbox note counts fail-open."""
     try:
         from beyin_v3_triage import scan_inbox
-        report = scan_inbox(vault, now_ts, state=state)
+        report = scan_inbox(vault, now_ts, state=state, include_note=lambda path: allowed(path.relative_to(vault).as_posix()))
     except Exception:
-        return {'count': 0, 'folders': [], 'scan_error': False}
+        return {'count': 0, 'folders': [], 'scan_error': True}
 
     folders = []
     scan_error = report.get('status') in ('unavailable', 'partial')
@@ -432,15 +430,10 @@ def _classify_warning_kind(warning: dict) -> str | None:
     return 'unreadable'
 
 
-def _collect_unreadable_notes(sync_result: dict | None) -> list[dict]:
+def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     """Turn sync warnings into deduplicated, privacy-safe unreadable note entries."""
     if not isinstance(sync_result, dict):
         return []
-    try:
-        from beyin_v3_hygiene import sensitive_excluded
-    except Exception:
-        sensitive_excluded = lambda _name: False  # noqa: E731
-
     items = []
     seen = set()
     for warning in sync_result.get('warnings') or []:
@@ -449,7 +442,7 @@ def _collect_unreadable_notes(sync_result: dict | None) -> list[dict]:
         source = warning.get('source')
         if not isinstance(source, str) or not source.strip():
             continue
-        if any(sensitive_excluded(part) for part in Path(source).parts[:-1]):
+        if not allowed(source):
             continue
         kind = _classify_warning_kind(warning)
         if kind is None:
@@ -462,15 +455,18 @@ def _collect_unreadable_notes(sync_result: dict | None) -> list[dict]:
     return items
 
 
-def _collect_over_limit_files(vault: Path, state: Path | None, store) -> list[dict]:
+def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -> list[dict]:
     """Collect over-limit companion files and clipped Kurallar.md files fail-open."""
     items = []
     seen = set()
+    directory = None
     try:
         import beyin_v3_companion as companion
         report = companion.hygiene(vault, state, include_projects=True)
+        directory = report.get('directory')
         for name, entry in (report.get('files') or {}).items():
-            if isinstance(entry, dict) and entry.get('over_limit'):
+            if (isinstance(entry, dict) and entry.get('over_limit')
+                    and directory and allowed((Path(directory) / name).as_posix())):
                 label = plain_text(name)
                 if label not in seen:
                     seen.add(label)
@@ -483,8 +479,9 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store) -> list[di
         for proj in report.get('projects') or []:
             proj_dir = proj.get('directory') or ''
             for name, entry in (proj.get('files') or {}).items():
-                if isinstance(entry, dict) and entry.get('over_limit'):
-                    label = plain_text(f'{proj_dir}/{name}' if proj_dir else name)
+                if (isinstance(entry, dict) and entry.get('over_limit')
+                        and allowed((Path(proj_dir) / name).as_posix())):
+                    label = plain_text((Path(proj_dir) / name).as_posix())
                     if label not in seen:
                         seen.add(label)
                         items.append({
@@ -507,7 +504,7 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store) -> list[di
                     'claude', companion.opening_budget(state, prefs.get('context_chars', 8000))
                 )
                 rules = companion.rules_opening(store, budget)
-                if rules and rules.get('clipped') and not rules.get('stale'):
+                if rules and rules.get('clipped') and not rules.get('stale') and directory and allowed((Path(directory) / 'Kurallar.md').as_posix()):
                     label = plain_text(rules.get('source') or 'Kurallar.md')
                     if label not in seen:
                         seen.add(label)
@@ -518,7 +515,7 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store) -> list[di
                             'kind': 'rules',
                         })
                 for proj in companion.project_rules_opening(store, budget) or []:
-                    if proj.get('clipped') and not proj.get('stale'):
+                    if proj.get('clipped') and not proj.get('stale') and allowed(proj.get('source') or ''):
                         label = plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md')
                         if label not in seen:
                             seen.add(label)
@@ -541,6 +538,7 @@ def collect_daily_summary(
     db,
     receipt_result: dict,
     sync_result: dict | None,
+    allowed,
     *,
     days: int = 1,
     today: date | None = None,
@@ -551,12 +549,12 @@ def collect_daily_summary(
     local_today = today or datetime.now(timezone.utc).astimezone().date()
     now_ts = time.time() if now is None else now
 
-    sessions = _group_receipt_sessions(db, receipt_result)
+    sessions = _group_receipt_sessions(receipt_result)
     thread_nexts = _collect_thread_nexts(vault, state)
-    open_tasks, overdue_tasks = _collect_tasks(vault, state, store, db, local_today)
-    inbox = _collect_inbox(vault, state, now_ts)
-    unreadable_notes = _collect_unreadable_notes(sync_result)
-    over_limit_files = _collect_over_limit_files(vault, state, store)
+    open_tasks, overdue_tasks = _collect_tasks(store, db, local_today, allowed)
+    inbox = _collect_inbox(vault, state, now_ts, allowed)
+    unreadable_notes = _collect_unreadable_notes(sync_result, allowed)
+    over_limit_files = _collect_over_limit_files(vault, state, store, allowed)
 
     return {
         'days': int(days),
@@ -571,6 +569,7 @@ def collect_daily_summary(
         'open_tasks': open_tasks,
         'overdue_tasks': overdue_tasks,
         'inbox': inbox,
+        'partial': (sync_result or {}).get('status') == 'degraded',
         'unreadable_notes': unreadable_notes,
         'over_limit_files': over_limit_files,
     }
@@ -578,11 +577,11 @@ def collect_daily_summary(
 
 def _format_session_line(session: dict, *, multi_day: bool) -> str:
     if session.get('all_withheld'):
-        summary_text = 'Özel bir kaynakla ilişkili oturum özeti gizlilik nedeniyle gösterilmedi'
+        summary_text = 'Kaynakları doğrulanamayan oturum özeti gizlendi'
     else:
         summary_text = '; '.join(session.get('summaries') or [])
         if session.get('withheld_count'):
-            summary_text = f'{summary_text}; ayrıca özel bir kayıt gizlendi' if summary_text else 'Özel bir kayıt gizlendi'
+            summary_text = f'{summary_text}; ayrıca bir kayıt gizlendi' if summary_text else 'Bir kayıt gizlendi'
 
     evidence_parts = []
     refs = session.get('refs') or []
@@ -642,17 +641,17 @@ def _format_over_limit_line(item: dict) -> str:
     )
 
 
-def format_human(result: dict, *, heading_level: int = 2, include_write_note: bool = True) -> str:
+def format_human(result: dict) -> str:
     """Render the plain-language Turkish daily summary with three clear headings."""
     summary = result.get('daily_summary') if isinstance(result.get('daily_summary'), dict) else result
     days = int(summary.get('days') or 1)
-    h = '#' * heading_level
 
     # 1. Bugün yapılanlar / Son N günde yapılanlar
-    done_heading = f'{h} Bugün yapılanlar' if days == 1 else f'{h} Son {days} günde yapılanlar'
+    done_heading = '## Bugün yapılanlar' if days == 1 else f'## Son {days} günde yapılanlar'
     done_lines = [done_heading]
     sessions = summary.get('sessions') or []
     if sessions:
+        done_lines.append('Oturum özetleri ajanların kayıtlarına dayanır. Bağımsız olarak doğrulanmamıştır.')
         for session in sessions:
             done_lines.append(_format_session_line(session, multi_day=days > 1))
     else:
@@ -675,7 +674,7 @@ def format_human(result: dict, *, heading_level: int = 2, include_write_note: bo
         done_lines.append(f'Dosyası artık bulunmayan {missing_sources} eski kayıt bu listede yer almadı.')
 
     # 2. Bekleyenler
-    pending_lines = [f'{h} Bekleyenler']
+    pending_lines = ['## Bekleyenler']
     pending_count = 0
 
     for item in summary.get('thread_nexts') or []:
@@ -727,7 +726,7 @@ def format_human(result: dict, *, heading_level: int = 2, include_write_note: bo
             pending_lines.append('Şu an bekleyen bir açık konu, görev ya da gelen kutusu notu görünmüyor.')
 
     # 3. Sizden beklenen
-    attention_lines = [f'{h} Sizden beklenen']
+    attention_lines = ['## Sizden beklenen']
     attention_count = 0
 
     unreadable = summary.get('unreadable_notes') or []
@@ -759,182 +758,12 @@ def format_human(result: dict, *, heading_level: int = 2, include_write_note: bo
         attention_lines.append('- Gelen kutusu klasörlerinden biri okunamadı; klasör izinlerini kontrol edip özeti yeniden çalıştırın.')
         attention_count += 1
 
+    if summary.get('partial') and not unreadable:
+        attention_lines.append('Bazı kaynaklar okunamadı. Özet eksik olabilir.')
+        attention_count += 1
+
     if attention_count == 0:
         attention_lines.append('Şu an müdahale etmeniz gereken bir sorun görünmüyor.')
 
     sections = ['\n'.join(done_lines), '\n'.join(pending_lines), '\n'.join(attention_lines)]
-    written = result.get('written_daily') if include_write_note and isinstance(result, dict) else None
-    if isinstance(written, dict) and written.get('path'):
-        wpath = plain_text(written['path'])
-        if written.get('action') == 'updated':
-            sections.append(f'Özet {wpath} dosyasındaki "Günün özeti" bölümünde güncellendi.')
-        else:
-            sections.append(f'Özet {wpath} dosyasına yazıldı.')
     return '\n\n'.join(sections)
-
-
-def _find_marker_span(lines: list[str]) -> tuple[int, int] | None:
-    """Locate a single valid pair of standalone marker lines outside fenced code blocks."""
-    starts = []
-    ends = []
-    fence = None
-    for idx, line in enumerate(lines):
-        stripped = line.rstrip('\r\n')
-        if fence:
-            if re.fullmatch(r'[ \t]{0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*', stripped):
-                fence = None
-            continue
-        opened = _FENCE_RE.match(stripped)
-        if opened and not (opened.group(1)[0] == '`' and '`' in stripped[opened.end():]):
-            fence = opened.group(1)
-            continue
-        trimmed = stripped.strip()
-        if trimmed == RECAP_START:
-            starts.append(idx)
-        elif trimmed == RECAP_END:
-            ends.append(idx)
-
-    if not starts and not ends:
-        return None
-    if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
-        raise ValueError('Malformed beyin-recap markers in daily note; refusing to modify user content')
-    return starts[0], ends[0]
-
-
-def _atomic_replace(source: Path, destination: Path) -> None:
-    """os.replace with brief Windows sharing-violation retry."""
-    for attempt in range(5):
-        try:
-            os.replace(source, destination)
-            return
-        except PermissionError:
-            if sys.platform != 'win32' or attempt == 4:
-                raise
-            time.sleep(0.05 * (attempt + 1))
-
-
-def write_daily_summary(vault: Path, body_text: str, *, today: date | None = None) -> dict:
-    """Atomically write or update the bounded 'Günün özeti' section in daily/YYYY-MM-DD.md.
-
-    Fails closed on symlinks, Windows junctions/reparse points, managed receipt-index
-    views, malformed markers, or non-regular files. Never writes inside daily/v3/.
-    """
-    vault_root = Path(vault).resolve()
-    if not vault_root.is_dir():
-        raise ValueError('vault must be an existing directory')
-
-    local_today = today or datetime.now(timezone.utc).astimezone().date()
-    day_str = local_today.isoformat()
-    if not _DAY_RE.fullmatch(day_str):
-        raise ValueError(f'invalid daily summary date: {day_str!r}')
-
-    daily_dir = vault_root / 'daily'
-    try:
-        dir_info = os.lstat(daily_dir)
-    except FileNotFoundError:
-        dir_info = None
-    if dir_info is not None:
-        if _is_link_or_reparse(dir_info):
-            raise ValueError('Refusing to write through symlink or junction: daily')
-        if not stat.S_ISDIR(dir_info.st_mode):
-            raise ValueError('daily path exists and is not a directory')
-    else:
-        daily_dir.mkdir(exist_ok=True)
-        dir_info = os.lstat(daily_dir)
-        if _is_link_or_reparse(dir_info) or not stat.S_ISDIR(dir_info.st_mode):
-            raise ValueError('Refusing to write through symlink or junction: daily')
-
-    if not daily_dir.resolve().is_relative_to(vault_root):
-        raise ValueError('daily directory resolves outside vault')
-
-    target = daily_dir / f'{day_str}.md'
-    relative = f'daily/{day_str}.md'
-    if relative.startswith('daily/v3/'):
-        raise ValueError('Refusing to write inside managed daily/v3 directory')
-
-    try:
-        target_info = os.lstat(target)
-    except FileNotFoundError:
-        target_info = None
-
-    existed = target_info is not None
-    if target_info is not None:
-        if _is_link_or_reparse(target_info):
-            raise ValueError(f'Refusing to write through symlink or junction: {relative}')
-        if not stat.S_ISREG(target_info.st_mode):
-            raise ValueError(f'Target is not a regular file: {relative}')
-        if target_info.st_size > MAX_READ_BYTES:
-            raise ValueError(f'Daily note exceeds size limit: {relative}')
-        if not target.resolve().is_relative_to(vault_root):
-            raise ValueError(f'Target resolves outside vault: {relative}')
-
-    block_lines = [RECAP_START, '## Günün özeti', '', *body_text.strip().splitlines(), RECAP_END]
-
-    if existed:
-        raw_bytes = target.read_bytes()
-        try:
-            existing = raw_bytes.decode('utf-8')
-        except UnicodeDecodeError as exc:
-            raise ValueError(f'Existing daily note is not valid UTF-8: {relative}') from exc
-
-        bom = '\ufeff' if existing.startswith('\ufeff') else ''
-        content = existing[1:] if bom else existing
-
-        # Never overwrite a managed flat receipt-index view.
-        try:
-            from beyin_v3_sync import parse
-            meta, _ = parse(content)
-        except Exception:
-            meta = None
-        if isinstance(meta, dict) and meta.get('generated') is True and meta.get('kind') == 'receipt-index':
-            raise ValueError(f'{relative} is a managed receipt-index view; refusing to overwrite')
-
-        nl = '\r\n' if '\r\n' in content else '\n'
-        managed_block = nl.join(block_lines)
-        raw_lines = content.splitlines(keepends=True)
-        span = _find_marker_span(raw_lines)
-        if span is not None:
-            start_idx, end_idx = span
-            end_has_nl = raw_lines[end_idx].endswith(('\r\n', '\n'))
-            replacement = managed_block + (nl if end_has_nl else '')
-            updated_content = ''.join(raw_lines[:start_idx]) + replacement + ''.join(raw_lines[end_idx + 1:])
-        else:
-            if not content:
-                updated_content = managed_block + nl
-            elif content.endswith(nl + nl):
-                updated_content = content + managed_block + nl
-            elif content.endswith(nl):
-                updated_content = content + nl + managed_block + nl
-            else:
-                updated_content = content + nl + nl + managed_block + nl
-        final_text = bom + updated_content
-    else:
-        managed_block = '\n'.join(block_lines)
-        final_text = f'# {day_str}\n\n{managed_block}\n'
-
-    temp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode='wb', dir=daily_dir, prefix='.beyin-recap-', suffix='.tmp', delete=False
-        ) as handle:
-            temp_path = Path(handle.name)
-            handle.write(final_text.encode('utf-8'))
-            handle.flush()
-            os.fsync(handle.fileno())
-        # Defense in depth: re-verify target before replace.
-        try:
-            post_info = os.lstat(target)
-        except FileNotFoundError:
-            post_info = None
-        if post_info is not None and (_is_link_or_reparse(post_info) or not stat.S_ISREG(post_info.st_mode)):
-            raise ValueError(f'Refusing to write through symlink or junction: {relative}')
-        _atomic_replace(temp_path, target)
-        temp_path = None
-    finally:
-        if temp_path is not None:
-            try:
-                temp_path.unlink()
-            except OSError:
-                pass
-
-    return {'path': relative, 'action': 'updated' if existed else 'created'}

@@ -384,11 +384,8 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(lines)
     if command == 'recap':
         if isinstance(result.get('daily_summary'), dict):
-            try:
-                from beyin_v3_recap import format_human
-                return format_human(result)
-            except Exception:
-                pass
+            from beyin_v3_recap import format_human
+            return format_human(result)
         # --since/--until select local calendar days (as daily/v3 is named); the --days window stays UTC.
         local = result.get('timezone') == 'local'
         lines = ['Kaynakli etkinlik: ' + (result['from'] or 'baslangic siniri yok') + ' - ' + result['through'] +
@@ -975,9 +972,9 @@ def _safe_print(text, stream):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     force_json = '--json' in argv or '--print-config' in argv
-    explicit_human = '--human' in argv
-    human = (explicit_human or sys.stdout.isatty()) and not force_json
+    human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
+    command = argv[0] if argv else 'doctor'
     if human:
         # A piped or redirected Windows console uses a legacy code page (cp1252 has no s-cedilla);
         # write redirected human output as UTF-8 so stored text and paths survive intact.
@@ -986,12 +983,11 @@ def main(argv=None):
             if hasattr(stream, 'reconfigure'):
                 try:
                     if stream.isatty():
-                        stream.reconfigure(errors='replace')
+                        stream.reconfigure(errors='strict' if command == 'recap' else 'replace')
                     else:
                         stream.reconfigure(encoding='utf-8', errors='replace')
                 except (OSError, ValueError):
                     pass
-    command = argv[0] if argv else 'doctor'
     if command in ('note-read', 'note-edit'):
         human = False  # These commands have a JSON contract, including on a terminal.
     vault = Path(__file__).resolve().parent
@@ -1079,14 +1075,7 @@ def main(argv=None):
         cli = cli or load_cli(directory)
         forwarded = list(argv or ['doctor'])
         if command == 'recap' and human:
-            recap_flags = forwarded[1:]
-            has_range = any(
-                a == '--since' or a.startswith('--since=') or a == '--until' or a.startswith('--until=')
-                for a in recap_flags
-            )
-            has_write = '--write' in recap_flags
-            if (not has_range and (explicit_human or not has_write)) or (explicit_human and has_write):
-                forwarded.append('--human')
+            forwarded.append('--human')
         cli_args = ['--vault', str(vault), '--state', str(state)] + (['--json'] if force_json else []) + forwarded
         if not human:
             return cli.main(cli_args)

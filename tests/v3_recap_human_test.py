@@ -1,26 +1,24 @@
-"""Plain-language Turkish daily summary for `recap --human [--days N] [--write]` (#970).
+"""Plain-language Turkish daily summary for `recap --human [--days N]` (#970).
 
 Synthetic fixtures only.
 """
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / 'tests') not in sys.path:
     sys.path.insert(0, str(ROOT / 'tests'))
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import install, isolated_env, run_python, snapshot
 
 
 FORBIDDEN_JARGON = (
@@ -80,7 +78,8 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         root = Path(tmp.name)
         vault, state = root / 'vault', root / 'state'
         vault.mkdir()
-        env = isolated_env(root / 'home')
+        env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1')
+        env['BEYIN_UPDATES_OFF'] = '1'
         installed = install(vault, state, env)
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
         return root, vault, state, env
@@ -105,7 +104,7 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         )
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        earlier_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        earlier_iso = datetime.now().astimezone().replace(hour=0, minute=0, second=0).isoformat()
         _write_receipt_file(
             vault, 'ev-sess-1', 'Rapor taslağı güncellendi', ['notes/rapor.md'],
             earlier_iso, session='sess-alpha',
@@ -169,7 +168,7 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
             encoding='utf-8',
         )
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now().astimezone().replace(hour=12, minute=30)
         _write_receipt_file(
             vault, 'ev-g1', 'İlk adım tamamlandı', ['notes/acik.md'],
             (now - timedelta(minutes=10)).isoformat(), session='sess-same',
@@ -238,6 +237,11 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
             '---\ntur: yakala\ndurum: islendi\n---\nİşlenmiş kaynak.\n',
             encoding='utf-8',
         )
+
+        (inbox_dir / 'private.md').write_text('---\nvisibility: private\n---\nPrivate', encoding='utf-8')
+        sensitive = inbox_dir / 'Müşteriler'
+        sensitive.mkdir()
+        (sensitive / 'one.md').write_text('Sensitive', encoding='utf-8')
 
         # Overdue open task + closed overdue task (closed must NOT appear)
         tasks_dir = vault / 'tasks'
@@ -340,162 +344,50 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
                 self.assertEqual(payload['total'], 2)
                 self.assertEqual(sorted(payload['items'][0]), ['created_at', 'refs', 'source', 'summary'])
 
-    def test_write_creates_and_updates_daily_note_preserving_user_content(self):
-        _, vault, _, env = self._make_vault()
-        (vault / 'notes').mkdir(parents=True, exist_ok=True)
-        (vault / 'notes/kaynak.md').write_text('# Kaynak\n\nMetin.\n', encoding='utf-8')
-        _write_receipt_file(
-            vault, 'ev-w1', 'Sabah toplantısı notlandı', ['notes/kaynak.md'],
-            datetime.now(timezone.utc).isoformat(), session='s-w1',
-        )
+    def test_write_is_rejected_before_touching_notes(self):
+        _, vault, state, env = self._make_vault()
+        daily = vault / 'daily' / f'{datetime.now().date()}.md'
+        daily.parent.mkdir()
+        daily.write_bytes(b'# Before\r\n<!-- beyin-recap:start -->\nPersonal text\n<!-- beyin-recap:end -->\n# After')
+        before = snapshot(vault), snapshot(state)
+        for flags in ([], ['--human'], ['--json'], ['--human', '--json']):
+            with self.subTest(flags=flags):
+                result = self._run_entry(vault, ['recap', *flags, '--write'], env)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b'--write', result.stderr)
+                self.assertEqual(result.stdout, b'')
+                self.assertEqual((snapshot(vault), snapshot(state)), before)
 
-        today_str = datetime.now().astimezone().date().isoformat()
-        target = vault / 'daily' / f'{today_str}.md'
-        self.assertFalse(target.exists())
+    def test_display_leaves_flat_vault_intact_and_defers_journal_replay(self):
+        _, vault, state, env = self._make_vault()
+        layout = self._run_entry(vault, ['preferences', '--daily-layout', 'flat'], env)
+        self.assertEqual(layout.returncode, 0, layout.stderr)
+        (vault / 'notes').mkdir(exist_ok=True)
+        (vault / 'notes/visible.md').write_text('Visible', encoding='utf-8')
+        stamp = datetime.now().astimezone().isoformat()
+        _write_receipt_file(vault, 'new', 'Public work', ['notes/visible.md'], stamp)
+        # A reference to a managed view also exercises durable quarantine markers.
+        _write_receipt_file(vault, 'derived', 'Derived work', ['daily/v3/2026-01-01.md'], stamp)
+        before = snapshot(vault)
+        agent_env = dict(env, BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1')
+        result = self._run_entry(vault, ['recap', '--human'], agent_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'Public work', result.stdout)
+        self.assertNotIn(b'Derived work', result.stdout)
+        self.assertEqual(snapshot(vault), before)
 
-        first = self._run_entry(vault, ['recap', '--human', '--write'], env)
-        self.assertEqual(first.returncode, 0, first.stderr.decode('utf-8', errors='replace'))
-        self.assertTrue(target.is_file())
-        content1 = target.read_text(encoding='utf-8')
-        self.assertIn('<!-- beyin-recap:start -->', content1)
-        self.assertIn('<!-- beyin-recap:end -->', content1)
-        self.assertIn('Günün özeti', content1)
-        self.assertIn('Sabah toplantısı notlandı', content1)
-        # Managed daily/v3 must NOT contain our recap markers
-        v3_daily = vault / 'daily/v3' / f'{today_str}.md'
-        if v3_daily.is_file():
-            self.assertNotIn('<!-- beyin-recap:start -->', v3_daily.read_text(encoding='utf-8'))
-
-        # Add user-written content before and after the managed block
-        prefix = '# Kişisel Günlük\n\nSabah kahvesi notlarım burada.\n\n'
-        suffix = '\n## Akşam düşünceleri\n\nKullanıcı notu korunmalı.\n'
-        marker_start = content1.index('<!-- beyin-recap:start -->')
-        marker_end = content1.index('<!-- beyin-recap:end -->') + len('<!-- beyin-recap:end -->')
-        target.write_text(prefix + content1[marker_start:marker_end] + suffix, encoding='utf-8')
-
-        # Add a second receipt and run --write again
-        _write_receipt_file(
-            vault, 'ev-w2', 'Öğleden sonra tasarım güncellendi', ['notes/kaynak.md'],
-            datetime.now(timezone.utc).isoformat(), session='s-w2',
-        )
-        second = self._run_entry(vault, ['recap', '--human', '--write'], env)
-        self.assertEqual(second.returncode, 0, second.stderr.decode('utf-8', errors='replace'))
-        content2 = target.read_text(encoding='utf-8')
-        self.assertTrue(content2.startswith(prefix), content2)
-        self.assertTrue(content2.endswith(suffix), content2)
-        self.assertEqual(content2.count('<!-- beyin-recap:start -->'), 1)
-        self.assertEqual(content2.count('<!-- beyin-recap:end -->'), 1)
-        self.assertIn('Sabah toplantısı notlandı', content2)
-        self.assertIn('Öğleden sonra tasarım güncellendi', content2)
-
-        # Idempotent third run with no changes
-        third = self._run_entry(vault, ['recap', '--human', '--write'], env)
-        self.assertEqual(third.returncode, 0, third.stderr.decode('utf-8', errors='replace'))
-        self.assertEqual(target.read_text(encoding='utf-8'), content2)
-
-    def test_write_appends_to_existing_user_daily_note_without_markers(self):
-        _, vault, _, env = self._make_vault()
-        today_str = datetime.now().astimezone().date().isoformat()
-        daily_dir = vault / 'daily'
-        daily_dir.mkdir(parents=True, exist_ok=True)
-        target = daily_dir / f'{today_str}.md'
-        user_body = '# Benim Günlüğüm\n\nÖzel kullanıcı metni dokunulmadan kalmalı.\n'
-        target.write_text(user_body, encoding='utf-8')
-
-        done = self._run_entry(vault, ['recap', '--human', '--write'], env)
-        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
-        updated = target.read_text(encoding='utf-8')
-        self.assertTrue(updated.startswith(user_body), updated)
-        self.assertIn('<!-- beyin-recap:start -->', updated)
-        self.assertIn('Günün özeti', updated)
-        self.assertIn('<!-- beyin-recap:end -->', updated)
-
-    def test_write_requires_human_and_rejects_range_and_malformed_markers(self):
-        _, vault, _, env = self._make_vault()
-        for args in (['recap', '--write'], ['recap', '--write', '--json']):
-            with self.subTest(args=args):
-                res = self._run_entry(vault, args, env)
-                self.assertNotEqual(res.returncode, 0)
-                self.assertEqual(res.stdout, b'')
-                self.assertIn('--write requires --human', res.stderr.decode('utf-8', errors='replace'))
-        self.assertFalse((vault / 'daily').exists())
-
-        ranged = self._run_entry(vault, ['recap', '--human', '--write', '--since', '2026-09-24'], env)
-        self.assertNotEqual(ranged.returncode, 0)
-        self.assertEqual(ranged.stdout, b'')
-        self.assertFalse((vault / 'daily').exists())
-
-        # Malformed unclosed marker refuses to overwrite user file
-        today_str = datetime.now().astimezone().date().isoformat()
-        (vault / 'daily').mkdir()
-        target = vault / 'daily' / f'{today_str}.md'
-        broken = '# Günlük\n\n<!-- beyin-recap:start -->\nYarım kalmış blok\n'
-        target.write_text(broken, encoding='utf-8')
-        bad = self._run_entry(vault, ['recap', '--human', '--write'], env)
-        self.assertNotEqual(bad.returncode, 0)
-        self.assertEqual(target.read_text(encoding='utf-8'), broken)
-
-    def test_write_rejects_managed_receipt_index_and_symlink_or_junction(self):
-        root, vault, _, env = self._make_vault()
-        today_str = datetime.now().astimezone().date().isoformat()
-
-        # Case 1: managed flat receipt-index file at daily/YYYY-MM-DD.md
-        (vault / 'daily').mkdir()
-        target = vault / 'daily' / f'{today_str}.md'
-        managed = '---\ngenerated: true\nkind: receipt-index\n---\n# Recorded outcomes\n'
-        target.write_text(managed, encoding='utf-8')
-        refused = self._run_entry(vault, ['recap', '--human', '--write'], env)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertEqual(target.read_text(encoding='utf-8'), managed)
-        target.unlink()
-        (vault / 'daily').rmdir()
-
-        # Case 2: real symlink (POSIX) or Windows directory junction (no admin needed) on daily/
-        outside = root / 'outside-daily'
-        outside.mkdir()
-        daily_link = vault / 'daily'
-        created_link = False
-        if sys.platform == 'win32':
-            mk = subprocess.run(
-                ['cmd', '/c', 'mklink', '/J', str(daily_link), str(outside)],
-                capture_output=True, text=True,
-            )
-            created_link = mk.returncode == 0
-        else:
-            try:
-                daily_link.symlink_to(outside, target_is_directory=True)
-                created_link = True
-            except OSError:
-                created_link = False
-
-        if created_link:
-            res = self._run_entry(vault, ['recap', '--human', '--write'], env)
-            self.assertNotEqual(res.returncode, 0)
-            self.assertEqual(list(outside.iterdir()), [], 'Must never write through symlink/junction')
-
-        # Case 3: direct unit test of reparse/symlink rejection on target file (portable across OSes)
-        recap_mod = _load_module('v3_recap_unit', ROOT / 'template/.claude/scripts/beyin_v3_recap.py')
-        with tempfile.TemporaryDirectory(prefix='v3-recap-sec-') as sec_tmp:
-            v2 = Path(sec_tmp) / 'vault'
-            (v2 / 'daily').mkdir(parents=True)
-            real_lstat = os.lstat
-
-            class _FakeReparse:
-                st_mode = stat.S_IFREG | 0o644
-                st_reparse_tag = 0xA0000003
-                st_file_attributes = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
-                st_size = 10
-
-            target2 = v2 / 'daily' / f'{today_str}.md'
-
-            def fake_lstat(path, *a, **kw):
-                if Path(path) == target2:
-                    return _FakeReparse()
-                return real_lstat(path, *a, **kw)
-
-            with patch('os.lstat', side_effect=fake_lstat):
-                with self.assertRaises(ValueError):
-                    recap_mod.write_daily_summary(v2, '## Bugün yapılanlar\nTest.\n', today=date.fromisoformat(today_str))
+        journal = state / 'markdown-journal' / 'pending.json'
+        journal.write_text(json.dumps({'source': 'notes/new.md', 'old_hash': None,
+                                       'kind': 'note', 'content': 'User draft'}), encoding='utf-8')
+        result = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'sync', result.stderr)
+        self.assertEqual(snapshot(vault), before)
+        self.assertTrue(journal.is_file())
+        synced = self._run_entry(vault, ['sync'], env)
+        self.assertEqual(synced.returncode, 0, synced.stderr)
+        self.assertEqual((vault / 'notes/new.md').read_bytes(), b'User draft')
+        self.assertTrue((vault / 'daily' / f'{datetime.now().date()}.md').exists())
 
     def test_non_utf8_stdout_fallback_and_control_char_sanitization(self):
         _, vault, state, env = self._make_vault()
@@ -543,6 +435,144 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertIn('recap --human', skill)
         self.assertIn('bugün ne yaptık', skill.lower())
         self.assertIn('nerede kaldık', skill.lower())
+        instructions = next(line for line in skill.splitlines() if 'recap --human' in line)
+        self.assertNotIn('--write', instructions)
+        self.assertIn('recap --days 7', instructions)
+
+
+    @unittest.skipIf(os.name == 'nt', 'requires a POSIX pseudo-terminal')
+    def test_installed_recap_transliterates_on_ascii_terminal(self):
+        import errno
+        import pty
+
+        _, vault, _, env = self._make_vault()
+        reader, writer = pty.openpty()
+        with subprocess.Popen(
+            [sys.executable, str(vault / 'beyin.py'), 'recap', '--human'],
+            cwd=vault, env=dict(env, PYTHONIOENCODING='ascii:strict'),
+            stdout=writer, stderr=subprocess.PIPE,
+        ) as process:
+            os.close(writer)
+            chunks = []
+            try:
+                while chunk := os.read(reader, 65536):
+                    chunks.append(chunk)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+            finally:
+                os.close(reader)
+            _, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertIn(b'## Bugun yapilanlar', b''.join(chunks))
+
+    def test_private_paths_and_private_receipt_body_never_enter_human_or_daily(self):
+        _, vault, _, env = self._make_vault()
+        (vault / 'notes').mkdir(exist_ok=True)
+        (vault / 'notes/private-path-marker.md').write_text(
+            '---\nvisibility: private\nrevision: invalid\n---\nPRIVATE NOTE BODY\n', encoding='utf-8')
+        (vault / 'notes/visible.md').write_text('# Visible\n', encoding='utf-8')
+        comp = vault / '🔮 850-Companion'
+        comp.mkdir(exist_ok=True)
+        (comp / 'Last-Session.md').write_text(
+            '---\nvisibility: private\n---\n' + 'PRIVATE COMPANION BODY\n' * 200, encoding='utf-8')
+        stamp = datetime.now().replace(hour=12, minute=0, second=0).astimezone().isoformat()
+        _write_receipt_file(vault, 'private-receipt', 'PRIVATE RECEIPT BODY', ['notes/visible.md'], stamp)
+        receipt = vault / 'receipts' / (hashlib.sha256(b'private-receipt').hexdigest() + '.md')
+        receipt.write_text(receipt.read_text(encoding='utf-8').replace('"internal"', '"private"'), encoding='utf-8')
+        for flags in (['--human'], ['--human', '--since', stamp[:10]]):
+            result = self._run_entry(vault, ['recap', *flags], env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = result.stdout.decode('utf-8')
+            if flags == ['--human']:
+                self.assertIn('Özet eksik olabilir.', output)
+            for marker in ('private-path-marker', 'Last-Session.md', 'PRIVATE NOTE BODY',
+                           'PRIVATE COMPANION BODY', 'PRIVATE RECEIPT BODY'):
+                with self.subTest(flags=flags, marker=marker):
+                    self.assertNotIn(marker, output)
+            self.assertFalse((vault / 'daily').exists())
+
+    def test_private_sources_do_not_consume_limit_or_supply_receipt_evidence(self):
+        _, vault, state, env = self._make_vault()
+        notes = vault / 'notes'
+        notes.mkdir(exist_ok=True)
+        (notes / 'visible.md').write_text('Public', encoding='utf-8')
+        stamp = datetime.now().astimezone().isoformat()
+        for ident in ('a-public', 'z-private'):
+            _write_receipt_file(vault, ident, ident, ['notes/visible.md'], stamp)
+        digest = hashlib.sha256(b'z-private').hexdigest()
+        receipt = vault / 'receipts' / f'{digest}.md'
+        receipt.write_text(receipt.read_text(encoding='utf-8').replace('"internal"', '"private"'), encoding='utf-8')
+        result = self._run_entry(vault, ['recap', '--human', '--limit', '1'], env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'a-public', result.stdout)
+        self.assertNotIn(b'z-private', result.stdout)
+        _write_receipt_file(vault, 'nested', 'HIDDEN RECEIPT CLAIM', [f'receipts/{digest}.md'], stamp)
+        nested = hashlib.sha256(b'nested').hexdigest()
+        _write_receipt_file(vault, 'indirect', 'INDIRECT PRIVATE CLAIM', [f'receipts/{nested}.md'], stamp)
+        _write_receipt_file(vault, 'gone', 'UNVERIFIABLE CLAIM', ['notes/removed.md'], stamp)
+        result = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for marker in (digest.encode(), nested.encode(), b'HIDDEN RECEIPT CLAIM', b'INDIRECT PRIVATE CLAIM',
+                       b'UNVERIFIABLE CLAIM'):
+            self.assertNotIn(marker, result.stdout)
+        (state / 'index.json').write_text('{broken', encoding='utf-8')
+        refused = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stdout, b'')
+
+    def test_recap_keeps_harness_sessions_distinct_and_labels_receipt_claims(self):
+        _, vault, _, env = self._make_vault()
+        (vault / 'notes').mkdir(exist_ok=True)
+        (vault / 'notes/visible.md').write_text('# Visible\n', encoding='utf-8')
+        stamp = datetime.now().replace(hour=12, minute=0, second=0).astimezone().isoformat()
+        for harness in ('codex', 'claude'):
+            _write_receipt_file(vault, harness, f'Çalışma {harness}', ['notes/visible.md'], stamp,
+                                session='shared', harness=harness)
+        yesterday = (datetime.fromisoformat(stamp) - timedelta(days=1)).isoformat()
+        _write_receipt_file(vault, 'earlier', 'Dünkü iş', ['notes/visible.md'], yesterday,
+                            session='shared', harness='codex')
+        result = self._run_entry(vault, ['recap', '--human', '--days', '2'], env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = result.stdout.decode('utf-8')
+        self.assertIn(f'{yesterday[:10]} tarihinde: Dünkü iş (', text)
+        self.assertIn('tarihinde: Çalışma codex (', text)
+        self.assertIn('tarihinde: Çalışma claude (', text)
+        self.assertIn('Bağımsız olarak doğrulanmamıştır.', text)
+
+    def test_turkish_thread_comparison_and_closed_task_status(self):
+        _, vault, _, env = self._make_vault()
+        comp = vault / '🔮 850-Companion'
+        comp.mkdir(exist_ok=True)
+        (comp / 'Threads.md').write_text(
+            '## Active Threads\n### İŞ TAKİBİ\n**Next:** IŞIĞI AÇ\n'
+            '### iş takibi\n**Next:** ışığı aç\n', encoding='utf-8')
+        (vault / 'tasks').mkdir(exist_ok=True)
+        (vault / 'tasks/one.md').write_text(
+            '---\nkind: task\ntitle: BODY CLOSED MARKER\nstatus: active\n---\nStatus: BİTTİ\n',
+            encoding='utf-8')
+        (vault / 'tasks/two.md').write_text(
+            '---\nkind: task\ntitle: RETIRED MARKER\nstatus: superseded\n---\nOld task.\n',
+            encoding='utf-8')
+        result = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = result.stdout.decode('utf-8')
+        self.assertEqual(output.count('sıradaki adım'), 1, output)
+        self.assertNotIn('BODY CLOSED MARKER', output)
+        self.assertNotIn('RETIRED MARKER', output)
+
+    def test_direct_json_wins_over_human_and_disallows_write(self):
+        _, vault, state, env = self._make_vault()
+        cli = ROOT / 'scripts/beyin_v3.py'
+        argv = ['--vault', vault, '--state', state, '--json', 'recap', '--human']
+        result = run_python(cli, argv, vault, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['timezone'], 'UTC')
+        self.assertNotIn('daily_summary', payload)
+        flagged_write = run_python(cli, [*argv, '--write'], vault, env)
+        self.assertNotEqual(flagged_write.returncode, 0, flagged_write.stdout)
+        self.assertFalse((vault / 'daily').exists())
 
 
 if __name__ == '__main__':
