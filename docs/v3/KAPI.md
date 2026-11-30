@@ -122,7 +122,7 @@ klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağ
   altındaki zenity ya da kdialog kullanılır.
 - Pencere yalnız `bagla` içindir. Sahibin eski komutu `bridge --install --project-root` ve istemci
   ayarlarını doğrudan düzenlemek pencere sormaz; kabuğu olan bir ajan bunlarla bir klasörü
-  penceresiz paylaşıma açabilir. Bu sürümde açık bir karar olarak duruyor.
+  penceresiz paylaşıma açabilir. Bu komut mevcut kurulumlarla uyum için korunur.
 - Açık bir konuşma, `ayir`dan önce aldığı açılış notunu tutar (OpenCode onu her turda yeniden
   ekler); `ayir` yeni oturumlarda ve sonraki olaylarda geçerlidir.
 - Aynı klasör boşaltılıp başka bir iş için kullanılırsa Kapı bunu fark edemez. Oturum notunun ilk
