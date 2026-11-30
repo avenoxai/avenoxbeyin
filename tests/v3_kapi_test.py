@@ -26,6 +26,33 @@ CLIENT_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME')
 PRE_KAPI_FLAGS = {'--vault', '--state', '--harness', '--context-chars', '--event', '--native-event'}
 
 
+def bridge_commands(path):
+    """Every Beyin bridge command in a client settings file, decoded (Windows hides the script name
+    inside PowerShell's -EncodedCommand)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    found = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            command = value.get('command')
+            if isinstance(command, str) and 'beyin_v3_bridge.py' in bridge._decoded_command(command):
+                found.append(command)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+    walk(data)
+    return found
+
+
+def decoded(path):
+    return '\n'.join(bridge._decoded_command(command) for command in bridge_commands(path))
+
+
 def no_window(text):
     raise AssertionError('the window must not open here')
 
@@ -367,9 +394,11 @@ class LinkTest(Base):
                               capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(sync.returncode, 0, sync.stderr)
         kapi.link(self.vault, self.state, self.app, confirm=self.answer('no'))
-        self.assertIn('Fatura gönder', self.shown[0])
-        self.assertNotIn('Başka müşteri', self.shown[0])
-        self.assertNotIn('disinda', self.shown[0])  # no count of other projects' tasks either
+        # KR2 #1/#2: a grant carries only what is recorded under its own id; no task is matched by
+        # name, so nothing can appear later that the window did not describe.
+        self.assertIn('yalnız bu bağın kendi özeti', self.shown[0])
+        for absent in ('Fatura gönder', 'Başka müşteri', 'disinda'):
+            self.assertNotIn(absent, self.shown[0])
 
     def test_unlink_from_a_subfolder_or_by_the_path_of_a_folder_that_is_gone(self):
         kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
@@ -419,14 +448,22 @@ class BridgeKapiTest(Base):
                                 stdin=subprocess.DEVNULL)
         return result
 
+    def bridge_install(self, harness, root, vault=None):
+        # The installed CLI of the vault, as a person runs it: the hook runs that vault's bridge.
+        result = subprocess.run([sys.executable, str((vault or self.vault) / 'beyin.py'), 'bridge', '--harness', harness,
+                                 '--project-root', str(root), '--install'], env=self.env, capture_output=True,
+                                text=True, encoding='utf-8', timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def hook_command(self, event='SessionStart', harness='claude'):
         settings = json.loads(bridge.global_hook_path(harness).read_text(encoding='utf-8'))
         groups = settings['hooks'][event]
-        return [h['command'] for g in groups for h in g['hooks'] if 'beyin_v3_bridge.py' in h['command']][0]
+        return [h['command'] for g in groups for h in g['hooks']
+                if 'beyin_v3_bridge.py' in bridge._decoded_command(h['command'])][0]
 
     def run_hook(self, command, payload, cwd):
-        arguments = bridge.hook_arguments(command)
-        result = subprocess.run(arguments, input=json.dumps(payload), env=self.env, capture_output=True,
+        # The command exactly as the client stores it, through a shell (PowerShell's encoded form on Windows).
+        result = subprocess.run(command, shell=True, input=json.dumps(payload), env=self.env, capture_output=True,
                                 text=True, encoding='utf-8', cwd=cwd, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -466,7 +503,7 @@ class BridgeKapiTest(Base):
         before = snapshot(self.app)
         text = self.run_hook(start, payload, self.app / 'src')['hookSpecificOutput']['additionalContext']
         self.assertIn('Linked folder', text)
-        self.assertIn(json.dumps('Örnek app'), text)
+        self.assertIn('"Örnek app"', text)  # the name as written, not escaped
         self.assertIn('ayir', text)
         self.assertIn(str(self.vault / 'beyin.py'), text)
         self.assertLessEqual(len(text), 1500)
@@ -497,7 +534,8 @@ class BridgeKapiTest(Base):
         # ayir, run where the person is, ends it for new sessions.
         result = self.cli('ayir', cwd=self.app / 'src')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Bağ kaldırıldı', result.stdout)
+        self.assertIn('Kapı bağı kaldırıldı', result.stdout)
+        self.assertIn('Denetlenen genel köprüler', result.stdout)
         self.assertEqual(self.run_hook(start, dict(payload, session_id='s-5'), self.app), {})
 
     def test_the_next_session_gets_this_projects_receipt_and_no_other_projects_count(self):
@@ -540,10 +578,19 @@ class BridgeKapiTest(Base):
     def test_durum_lists_links_this_folder_and_clients(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        # KR2 #7: the project-facing durum names only this folder; the inventory is --hepsi.
+        other = git_init(self.root / 'gizli müşteri')
+        kapi.link(self.vault, self.state, other, confirm=lambda text: 'yes')
         result = self.cli('durum', cwd=self.app / 'src')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Örnek app: ' + str(self.app) + ' (yerinde)', result.stdout)
+        self.assertNotIn(str(other), result.stdout)
+        self.assertIn('2 bağlı klasör', result.stdout)
         self.assertIn('Bu klasör: bağlı', result.stdout)
+        self.assertIn('Pi', result.stdout)  # the cut surfaces are named
+        everything = self.cli('durum', '--hepsi', cwd=self.app)
+        self.assertIn('Örnek app: ' + str(self.app) + ' (yerinde)', everything.stdout)
+        self.assertIn(str(other), everything.stdout)
+        self.assertNotIn(' durum --hepsi', kapi.skill_text(self.vault))
         self.assertIn('Köprü kurulu istemciler: Claude Code', result.stdout)
         data = json.loads(self.cli('durum', '--json', cwd=self.other).stdout)
         self.assertEqual(data['here']['state'], 'none')
@@ -572,7 +619,7 @@ class BridgeKapiTest(Base):
         data = json.loads(settings.read_text(encoding='utf-8'))
         self.assertEqual(data, {'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'echo baska'}]}]},
                                 'theme': 'dark'})
-        self.assertNotIn('beyin_v3_bridge', json.dumps(json.loads(bridge.global_hook_path('codex').read_text())))
+        self.assertEqual(bridge_commands(bridge.global_hook_path('codex')), [])
         self.assertFalse(kapi.skill_path('claude').exists())
         self.assertEqual(foreign.read_text(encoding='utf-8'), 'kullanıcının kendi skill dosyası\n')
         self.assertFalse((self.state / kapi.REGISTRY).exists())
@@ -581,7 +628,7 @@ class BridgeKapiTest(Base):
     def test_an_edited_skill_and_a_bridge_with_its_own_roots_stay(self):
         roots = self.root / 'Projelerim'
         roots.mkdir()
-        bridge.install_bridge(self.vault, self.state, 'claude', [roots])
+        self.bridge_install('claude', roots)
         result = json.loads(self.cli('kapi', 'kur', '--istemci', 'claude', '--json').stdout)
         self.assertEqual(result['clients'][0]['hooks'], 'kept')
         # The bridge installed with roots now also serves a folder linked outside them.
@@ -602,7 +649,7 @@ class BridgeKapiTest(Base):
         self.assertEqual(install(second, second_state, self.env).returncode, 0)
         roots = self.root / 'Projelerim'
         roots.mkdir()
-        bridge.install_bridge(second, second_state, 'codex', [roots])
+        self.bridge_install('codex', roots, vault=second)
         before = bridge.global_hook_path('codex').read_bytes()
         result = json.loads(self.cli('kapi', 'kur', '--istemci', 'codex', '--json').stdout)
         self.assertEqual(result['clients'], [{'harness': 'codex', 'hooks': 'other'}])
@@ -624,7 +671,7 @@ class BridgeKapiTest(Base):
         # KR1 #7: a legacy root must cover every workspace too, not only the first one.
         roots = self.root / 'Projelerim'
         (roots / 'a').mkdir(parents=True)
-        bridge.install_bridge(self.vault, self.state, 'antigravity', [roots])
+        self.bridge_install('antigravity', roots)
         start = json.loads(bridge.global_hook_path('antigravity').read_text(encoding='utf-8'))[
             'beyin-v3-bridge']['SessionStart'][0]['command']
         legacy = dict(base, conversationId='agy-3', workspacePaths=[str(roots / 'a'), str(self.other)])
@@ -654,55 +701,91 @@ class BridgeKapiTest(Base):
         return result['hookSpecificOutput']['additionalContext'] if result else ''
 
     def test_the_grant_fixes_what_is_shared_until_the_person_links_again(self):
-        # KR1 #3: a link approved without the project block must not start receiving it when the
-        # machine setting is turned on later; one approved with it gets exactly what the window showed.
+        # KR1 #3: a link approved without the project block never receives it.
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
-        tasks = self.vault / 'tasks'
-        tasks.mkdir(exist_ok=True)
-        for number in range(12):
-            (tasks / ('t%d.md' % number)).write_text(
-                '---\nkind: task\nid: t%d\ntitle: "Görev %d %s"\nstatus: active\ndue_at: 2026-01-0%d\n'
-                'project: "Örnek app"\nowner: user\n---\nGövde\n' % (number, number, 'uzun ' * 12, 1 + number % 9),
-                encoding='utf-8', newline='\n')
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         self.assertFalse(kapi.read_links(self.state)[0]['summary'])
         self.receipt_in(self.app, self.start_text(self.app, 's-1'), 'Eski karar burada')
         bridge.save_project_context(self.state, True)
-        text = self.start_text(self.app, 's-2')
-        self.assertNotIn('Project context', text)
-        self.assertNotIn('Görev', text)
-        self.assertNotIn('Eski karar', text)
-        # Linked again with the setting on: the window shows the block, and delivery is that block.
+        self.assertNotIn('Project context', self.start_text(self.app, 's-2'))
+
+    def test_a_relinked_grant_never_sees_the_previous_grants_receipt(self):
+        # KR2 #1, the reviewer's sequence on the installed hook: receipt under grant A, unlink,
+        # replace the checkout, link again, resume the same client session, then a fresh session.
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 'S'), 'MUSTERI_A_KARARI')
+        self.assertIn('MUSTERI_A_KARARI', self.start_text(self.app, 'same-grant'))  # continuity inside a grant
         kapi.unlink(self.state, self.app)
-        shown = []
-        kapi.link(self.vault, self.state, self.app, confirm=lambda text: (shown.append(text), 'yes')[1])
-        self.assertTrue(kapi.read_links(self.state)[0]['summary'])
-        after = shown[0].split('şu an en çok şu metin gider:\n')[1].splitlines()
-        preview = [line[4:] for line in after[:next(i for i, line in enumerate(after) if not line.startswith('    '))]]
-        delivered = self.start_text(self.app, 's-3').split('\n\n', 1)[1].splitlines()
-        # Never more than the window showed: the same lines, fewer when the startup note is long.
-        self.assertEqual(delivered[:3], preview[:3])
-        self.assertTrue(all(line in preview for line in delivered if 'sigmadi' not in line), (delivered, preview))
-        self.assertLessEqual(len('\n'.join(delivered)), kapi.SUMMARY_CHARS)
-        self.assertNotIn('Eski karar', '\n'.join(delivered))  # a new grant, a new identity (KR1 #6)
+        self.app.rename(self.app.with_name('müşteri a'))
+        git_init(self.app)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        stop = dict(hook_event_name='Stop', session_id='S', event_id='S-stop', cwd=str(self.app))
+        self.run_hook(self.hook_command('Stop'), stop, self.app)
+        drain = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault',
+                                str(self.vault), '--state', str(self.state), '--harness', 'claude', '--drain-queue'],
+                               env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=120)
+        self.assertEqual(drain.returncode, 0, drain.stderr)
+        text = self.start_text(self.app, 'NEW')
+        self.assertIn('Linked folder', text)
+        self.assertNotIn('MUSTERI_A_KARARI', text)
+
+    def test_the_project_block_is_the_grants_own_receipt_and_is_sent_whole(self):
+        # KR2 #2: delivery re-ran a selector with a smaller budget and showed a task the window had
+        # omitted. Now the block has no tasks, is rendered once at one cap, and is sent whole or not.
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        tasks = self.vault / 'tasks'
+        tasks.mkdir(exist_ok=True)
+        (tasks / 'gorev.md').write_text('---\nkind: task\nid: gorev\ntitle: "AYNI_ADLI_GOREV"\nstatus: active\n'
+                                        'due_at: 2026-01-01\nproject: "Örnek app"\nowner: user\n---\nGövde\n',
+                                        encoding='utf-8', newline='\n')
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 's-1'), 'Kendi özetim')
+        link = kapi.read_links(self.state)[0]
+        block = kapi.project_block(self.vault, self.state, link)
+        self.assertIn('Kendi özetim', block)
+        text = self.start_text(self.app, 's-2')
+        self.assertTrue(text.endswith('\n\n' + block), text[-300:])
+        self.assertNotIn('AYNI_ADLI_GOREV', text)
+
+    def test_a_long_turkish_name_keeps_the_startup_note(self):
+        # KR2 #13: an 80-letter Ş name was escaped to 480 characters and the whole note was dropped.
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        kapi.link(self.vault, self.state, self.app, name='Ş' * 80, confirm=lambda text: 'yes')
+        text = self.start_text(self.app, 's-1')
+        self.assertIn('Ş' * 80, text)
+        self.assertLessEqual(len(text), 1500)
+
+    def test_pi_does_not_serve_kapi_links_in_this_release(self):
+        # KR2 #6: the Pi route is cut; its own --beyin-project-root roots are a separate grant.
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        payload = dict(hook_event_name='SessionStart', session_id='p-1', cwd=str(self.app))
+        result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'), '--vault',
+                                 str(self.vault), '--state', str(self.state), '--harness', 'pi'],
+                                input=json.dumps(payload), env=self.env, capture_output=True, text=True,
+                                encoding='utf-8', cwd=self.app, timeout=60)
+        self.assertEqual((result.returncode, json.loads(result.stdout)), (0, {}))
 
     def test_ayir_and_durum_say_when_a_bridge_root_still_serves_the_folder(self):
         # KR1 #2, the other half: an existing --project-root keeps serving the folder after ayir.
         roots = self.root / 'kod'
-        bridge.install_bridge(self.vault, self.state, 'claude', [roots])
+        self.bridge_install('claude', roots)
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         result = self.cli('ayir', cwd=self.app / 'src')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('köprünün kendi proje kökü altında', result.stdout)
+        self.assertIn('köprüsünün kendi proje kökü bu klasörü kapsıyor', result.stdout)
+        self.assertIn('beyin.py bridge --harness claude --uninstall', result.stdout)
         self.assertIn(str(roots), result.stdout)
-        self.assertEqual(json.loads(self.cli('durum', '--json').stdout)['here']['still_served_by'], [str(roots)])
+        self.assertEqual(json.loads(self.cli('durum', '--json').stdout)['here']['still_served_by'], [['claude', str(roots)]])
         self.assertIn('Beyin bridge active', self.start_text(self.app, 's-1'))  # what ayir said is true
 
     def test_a_deleted_bridge_root_does_not_silence_linked_folders(self):
         # KR1 #11
         gone = self.root / 'silinecek'
         gone.mkdir()
-        bridge.install_bridge(self.vault, self.state, 'claude', [gone])
+        self.bridge_install('claude', gone)
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         shutil.rmtree(gone)
         self.assertIn('Linked folder', self.start_text(self.app, 's-1'))
@@ -713,7 +796,7 @@ class BridgeKapiTest(Base):
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         self.assertEqual(self.cli('kapi', 'kaldir', '--istemci', 'claude').returncode, 2)
         self.assertEqual(len(kapi.read_links(self.state)), 1)
-        self.assertIn('beyin_v3_bridge', bridge.global_hook_path('codex').read_text(encoding='utf-8'))
+        self.assertTrue(bridge_commands(bridge.global_hook_path('codex')))
 
     def test_kaldir_never_guesses_another_client_config_folder(self):
         # KR1 #10: kur with CLAUDE_CONFIG_DIR, kaldir without it must keep the record and say so.
@@ -726,17 +809,17 @@ class BridgeKapiTest(Base):
                                     stdin=subprocess.DEVNULL)
             self.assertEqual(result.returncode, 0, result.stderr)
         settings = custom / 'settings.json'
-        self.assertIn('beyin_v3_bridge', settings.read_text(encoding='utf-8'))
+        self.assertTrue(bridge_commands(settings))
         result = self.cli('kapi', 'kaldir')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('başka bir ayar klasörüyle', result.stdout)
-        self.assertIn('beyin_v3_bridge', settings.read_text(encoding='utf-8'))
+        self.assertTrue(bridge_commands(settings))
         self.assertTrue((self.state / kapi.RECORD).exists())
         result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'kapi', 'kaldir'],
                                 env=dict(self.env, CLAUDE_CONFIG_DIR=str(custom)), capture_output=True, text=True,
                                 encoding='utf-8', timeout=120, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('beyin_v3_bridge', settings.read_text(encoding='utf-8'))
+        self.assertEqual(bridge_commands(settings), [])
         self.assertFalse((self.state / kapi.RECORD).exists())
 
     def test_a_copied_vault_cannot_take_over_the_originals_kapi(self):
@@ -759,7 +842,92 @@ class BridgeKapiTest(Base):
                                 stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(str(copy / 'beyin.py'), kapi.skill_path('claude').read_text(encoding='utf-8'))
-        self.assertIn(str(copy), bridge.global_hook_path('claude').read_text(encoding='utf-8'))
+        self.assertIn(str(copy), decoded(bridge.global_hook_path('claude')))
+
+    def test_a_copied_vault_changes_nothing_through_any_command(self):
+        # KR2 #4: kur from a copy was refused, but kaldir (and ayir, bagla) from it went through.
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        before = (bridge.global_hook_path('claude').read_bytes(), (self.state / kapi.REGISTRY).read_bytes())
+        copy = self.root / 'Kopya Kasa'
+        shutil.copytree(self.vault, copy, symlinks=True)
+        for arguments in (('kapi', 'kaldir'), ('ayir',)):
+            result = subprocess.run([sys.executable, str(copy / 'beyin.py'), *arguments], env=self.env, cwd=self.app,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=120, stdin=subprocess.DEVNULL)
+            self.assertEqual(result.returncode, 1, arguments)
+            self.assertIn('başka bir kasaya ait', result.stderr)
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(copy, self.state, self.other, confirm=no_window)
+        self.assertEqual(caught.exception.code, 'other_vault')
+        self.assertEqual((bridge.global_hook_path('claude').read_bytes(), (self.state / kapi.REGISTRY).read_bytes()), before)
+
+    def test_a_home_checkout_that_tracks_the_vault_is_refused(self):
+        # KR2 #5: the dotfiles fallback won even when that repository holds the vault.
+        home_vault = self.home / 'kasa'
+        home_vault.mkdir()
+        home_state = self.root / 'state-home'
+        self.assertEqual(install(home_vault, home_state, self.env).returncode, 0)
+        git_init(self.home)
+        job = self.home / 'iş'
+        job.mkdir()
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(home_vault, home_state, job, confirm=no_window)
+        self.assertEqual(caught.exception.code, 'refused')
+
+    def test_a_second_client_profile_is_refused_and_unreadable_settings_stay_recorded(self):
+        # KR2 #8
+        first, second = self.root / 'profil A', self.root / 'profil B'
+        first.mkdir()
+        second.mkdir()
+
+        def run(profile, *arguments):
+            return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments],
+                                  env=dict(self.env, CLAUDE_CONFIG_DIR=str(profile)), capture_output=True, text=True,
+                                  encoding='utf-8', timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(run(first, 'kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        result = json.loads(run(second, 'kapi', 'kur', '--istemci', 'claude', '--json').stdout)
+        self.assertEqual(result['clients'][0]['hooks'], 'other_profile')
+        self.assertFalse((second / 'settings.json').exists())
+        settings = first / 'settings.json'
+        good = settings.read_bytes()
+        settings.write_text('{ bozuk', encoding='utf-8')
+        self.assertEqual(run(first, 'kapi', 'kaldir').returncode, 0)
+        self.assertTrue((self.state / kapi.RECORD).exists())  # the entry was not verified, so it stays
+        settings.write_bytes(good)
+        self.assertEqual(run(first, 'kapi', 'kaldir').returncode, 0)
+        self.assertEqual(bridge_commands(settings), [])
+        self.assertFalse((self.state / kapi.RECORD).exists())
+
+    def test_a_bridge_running_another_script_is_reported_not_promised(self):
+        # KR2 #9: a bridge installed from a source checkout never reads links; kur said "kept".
+        roots = self.root / 'Projelerim'
+        roots.mkdir()
+        bridge.install_bridge(self.vault, self.state, 'claude', [roots])  # the repo's script, not the vault's
+        result = json.loads(self.cli('kapi', 'kur', '--istemci', 'claude', '--json').stdout)
+        self.assertEqual(result['clients'], [{'harness': 'claude', 'hooks': 'other_script'}])
+        self.assertFalse(kapi.skill_path('claude').exists())
+        self.assertEqual(json.loads(self.cli('durum', '--json').stdout)['clients']['claude'], 'other_script')
+
+    def test_two_windows_for_one_folder_cannot_overwrite_each_other(self):
+        # KR2 #11
+        def inner(text):
+            kapi.link(self.vault, self.state, self.app, name='B', confirm=lambda text: 'yes')
+            return 'yes'
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.link(self.vault, self.state, self.app, name='A', confirm=inner)
+        self.assertEqual(caught.exception.code, 'changed')
+        self.assertEqual([link['project'] for link in kapi.read_links(self.state)], ['B'])
+
+    def test_unlinking_a_missing_folder_needs_the_recorded_spelling(self):
+        # KR2 #12: without the folder, only the exact recorded path removes a grant.
+        import unicodedata
+        nfc = self.root / unicodedata.normalize('NFC', 'çalış')
+        nfc.mkdir()
+        kapi.link(self.vault, self.state, nfc, confirm=lambda text: 'yes')
+        shutil.rmtree(nfc)
+        other_form = str(self.root / unicodedata.normalize('NFD', 'çalış'))
+        self.assertEqual(kapi.unlink(self.state, other_form)['status'], 'not_linked')
+        self.assertEqual(kapi.unlink(self.state, nfc)['status'], 'unlinked')
 
 
 class WindowProviderTest(unittest.TestCase):
