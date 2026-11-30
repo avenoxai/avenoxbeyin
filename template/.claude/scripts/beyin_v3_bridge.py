@@ -97,11 +97,12 @@ def working_directory(payload, harness):
 
 
 def origin(payload, harness, vault=None):
-    # A folder linked with `beyin.py bagla`: the bridge put the link here, its root is the identity
-    # (sessions in a subfolder are the same project) and its name the label.
+    # A folder linked with `beyin.py bagla`: the bridge put the link here. Its minted id is the
+    # identity (a subfolder is the same project; a later project at this path is not) and its name
+    # the label.
     link = payload.get('beyin_kapi')
-    if isinstance(link, dict) and isinstance(link.get('root'), str) and isinstance(link.get('project'), str):
-        return dict(project=link['project'][:80], project_id=hashlib.sha256(link['root'].encode()).hexdigest()[:24])
+    if isinstance(link, dict) and isinstance(link.get('id'), str) and isinstance(link.get('project'), str):
+        return dict(project=link['project'][:80], project_id=link['id'])
     cwd = working_directory(payload, harness)
     if cwd is None:
         return {}
@@ -1383,8 +1384,12 @@ def _main(argv=None):
         if state.is_relative_to(vault):
             raise ValueError('Runtime state must be outside vault')
         roots = [p.expanduser().resolve() for p in args.project_root or ()]
-        if any(not p.is_dir() for p in roots):
-            raise ValueError('Project roots must exist')
+        if args.install or args.print_config:
+            if any(not p.is_dir() for p in roots):
+                raise ValueError('Project roots must exist')
+        else:
+            # On an event a deleted root covers nothing; it must not silence the other roots and links.
+            roots = [p for p in roots if p.is_dir()]
         if args.install or args.print_config:
             for p in roots:
                 reason = refused_root(p, vault)
@@ -1484,12 +1489,18 @@ def _main(argv=None):
         if not isinstance(payload.get('session_id'), str) or payload['session_id'] in ('', 'unknown'):
             print(quiet); return 0
         link = None
+        if args.harness == 'antigravity':
+            try:
+                folders = [Path(p).resolve(strict=True) for p in payload['workspacePaths']] or [None]
+            except (OSError, RuntimeError, ValueError):
+                folders = [None]
+        else:
+            folders = [cwd]
         if links:
             from beyin_v3_kapi import linked_root
-            folders = ([Path(p) for p in payload['workspacePaths']] if args.harness == 'antigravity'
-                       else [cwd])
             link = linked_root(folders, vault, links)
-        if link is None and not eligible(cwd, vault, roots):
+        # Every workspace of the conversation must be served, not only the first one.
+        if link is None and not all(eligible(folder, vault, roots) for folder in folders):
             print(quiet); return 0
         from beyin_v3_preferences import read
         settings = read(vault)
@@ -1510,7 +1521,7 @@ def _main(argv=None):
         payload['cwd'] = str(cwd)
         scope = link['root'] if link else str(cwd)
         if link:
-            payload['beyin_kapi'] = {'root': link['root'], 'project': link['project']}
+            payload['beyin_kapi'] = {'root': link['root'], 'project': link['project'], 'id': link['id']}
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
         if payload.get('event_id'):
@@ -1578,8 +1589,13 @@ def _main(argv=None):
             try:
                 proj_info = origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))
-                extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
-                                        budget=rem_budget, other_count=link is None)
+                if link:
+                    # Only what the grant includes, rendered and capped as the window previewed it.
+                    from beyin_v3_kapi import project_block
+                    extra = project_block(vault, state, link, budget=rem_budget)
+                else:
+                    extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
+                                            budget=rem_budget)
                 if extra:
                     text = text + '\n\n' + extra
             except Exception:
