@@ -1437,9 +1437,10 @@ def parser(note_namespace=None, is_json=False):
     undo_who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
     undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
     undo.add_argument("--client", help="Only this client's rows (required when the key has rows of several clients)")
-    undo.add_argument("--audience", choices=["public", "internal", "private"], default="internal",
+    # Like context: the CLI never serves the private audience.
+    undo.add_argument("--audience", choices=["public", "internal"], default="internal",
                       help="Leave out notes above this visibility (default internal)")
-    writes.add_argument("--audience", choices=["public", "internal", "private"], default="internal",
+    writes.add_argument("--audience", choices=["public", "internal"], default="internal",
                         help="Leave out notes above this visibility (default internal)")
     pscope = sub.add_parser("project-scope", help="Manage folder project scopes in .beyin-projects.json")
     pscope.add_argument("action", choices=["list", "add", "remove", "prune"], nargs="?", default="list",
@@ -2322,7 +2323,7 @@ def main(argv=None, return_result=False):
             if args.source is not None:
                 write_log.check_source(args.source)
             if not (state / "memory.sqlite3").exists():
-                result = {"session": key, "client": client, "source": args.source, "log": "absent",
+                result = {"session": key, "client": client, "source": None, "log": "absent",
                           "limits": write_log.LIMITS, "writes": []}
             else:
                 result = write_log.report(load_engine().MemoryStore(state, vault, read_only=True), vault,

@@ -9,7 +9,8 @@ authorize is left out whole, so a hidden source looks like an unknown one. It ne
 
 The log is its own database, `writes.sqlite3` in the state directory, apart from the memory
 index: a damaged, locked or missing log can never fail, lock or corrupt the index whose writes it
-observes, and releases that do not know it never open it.
+observes, and releases that do not know it never open it. Like `context`, the readers serve the
+`public` and `internal` audiences only.
 """
 import base64
 from contextlib import closing, contextmanager
@@ -21,7 +22,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 
-AUDIENCES = ('public', 'internal', 'private')
+AUDIENCES = ('public', 'internal')
 LOG_DATABASE = 'writes.sqlite3'
 LIMITS = ('Retained observations only: rows go after about 30 days, a failed or crashed log write leaves no row, '
           'and writes from plain shells, other clients and the human have none. `recorded_at` is when a CLI row was '
@@ -143,7 +144,8 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
         raise ValueError('give one of a session or a source, and a valid audience')
     if source is not None:
         check_source(source)
-    result = {'session': key, 'client': client, 'source': source, 'log': 'absent', 'limits': LIMITS, 'writes': []}
+    # `source` names the note only once a visible row does: a hidden note's path is never echoed.
+    result = {'session': key, 'client': client, 'source': None, 'log': 'absent', 'limits': LIMITS, 'writes': []}
     try:
         with connect_log(store.state_dir) as log, store._connect() as db:
             if not _has_log(log):
@@ -166,6 +168,8 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
                                  'recorded_at': datetime.fromtimestamp(at, timezone.utc).isoformat(timespec='seconds'),
                                  'before_sha256': before if before in revisions else None, 'after_sha256': after,
                                  'current': 'same' if current == after else 'changed'})
+    if source is not None and result['writes']:
+        result['source'] = source
     return result
 
 
@@ -216,8 +220,7 @@ def undo_plan(store, vault, key, client=None, audience='internal'):
     or `skip` with a reason. Ownership is never proven by the log, so a candidate is not a verdict."""
     if audience not in AUDIENCES:
         raise ValueError('invalid audience')
-    allowed = {'public': {'public'}, 'internal': {'public', 'internal'},
-               'private': {'public', 'internal', 'private'}}[audience]
+    allowed = {'public': {'public'}, 'internal': {'public', 'internal'}}[audience]
     result = {'session': key, 'client': client, 'applied': False, 'log': 'absent', 'limits': UNDO_LIMITS, 'notes': []}
     with connect_log(store.state_dir) as log, store._connect() as db:
         if not _has_log(log):

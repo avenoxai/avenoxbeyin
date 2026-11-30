@@ -482,6 +482,7 @@ class SessionWritesTest(unittest.TestCase):
         self.assertEqual([(w['session'], w['current']) for w in by_source['writes']],
                          [(session_key('reader-s'), 'changed'), (session_key('reader-s'), 'changed'),
                           (session_key('reader-t'), 'same')])
+        self.assertEqual(by_source['source'], 'notes/a.md')  # named once a visible row names it
         self.assertEqual(self.read('--harness', 'claude', extra_env={'CLAUDE_CODE_SESSION_ID': 'reader-t'})['writes'][0]['source'],
                          'notes/a.md')
 
@@ -490,11 +491,17 @@ class SessionWritesTest(unittest.TestCase):
         self.run_cli('note-create', {'source': 'notes/secret.md', 'text': 'hidden body',
                                      'metadata': {'visibility': 'private'}}, session='reader-p')
         before = self.manifest()
-        # A hidden source looks like an unknown one: no row, no key, no hash.
+        # A hidden source looks like an unknown one: no row, no key, no hash, and its path is not echoed.
         self.assertEqual(self.read('--session', 'reader-p')['writes'], [])
         self.assertEqual(self.read('--source', 'notes/secret.md')['writes'], [])
-        self.assertEqual(self.read('--source', 'notes/secret.md'), dict(self.read('--source', 'notes/none.md'), source='notes/secret.md'))
-        self.assertEqual(self.read('--session', 'reader-p', '--audience', 'private')['writes'][0]['source'], 'notes/secret.md')
+        self.assertEqual(self.read('--source', 'notes/secret.md'), self.read('--source', 'notes/none.md'))
+        self.assertIsNone(self.read('--source', 'notes/secret.md')['source'])
+        self.assertIsNone(json.loads(self.reader('--source', 'notes/secret.md', state=self.state / 'absent').stdout)['source'])
+        # Like context, the CLI never serves the private audience (#1007).
+        for command in ('session-writes', 'session-undo'):
+            done = self.reader('--session', 'reader-p', '--audience', 'private', command=command)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+            self.assertNotIn('secret', done.stdout + done.stderr)
         self.assertEqual(before, self.manifest())
         # A note that became private on disk before the next sync is not named either.
         self.run_cli('note-create', {'source': 'notes/open.md', 'text': 'open body'}, session='reader-p')
@@ -511,7 +518,7 @@ class SessionWritesTest(unittest.TestCase):
         self.assertNotIn('"private"', (self.vault / 'notes/was.md').read_text(encoding='utf-8'), raw)
         # Its retained history still holds a private revision: no row at the internal audience.
         self.assertEqual(self.read('--session', 'reader-h')['writes'], [])
-        self.assertEqual(len(self.read('--session', 'reader-h', '--audience', 'private')['writes']), 2)
+        self.assertEqual(len(self.read('--session', 'reader-h', '--audience', 'public')['writes']), 0)
         # One raw ID used by two clients: each client sees only its own rows.
         self.run_cli('note-create', {'source': 'notes/pi.md', 'text': 'pi body'}, extra_env={'PI_SESSION_ID': 'reader-h'})
         self.assertEqual({w['harness'] for w in self.read('--session', 'reader-h', '--client', 'pi')['writes']}, {'pi'})
