@@ -1039,6 +1039,9 @@ def human_result(result, command, installed_version=None):
         if any(w.get('kind') == 'receipt_view' for w in result.get('source_sync', {}).get('warnings', [])):
             lines.append('Uyari: receipt view yerel duzenlemesi korundu; arsivleyip yenilemek icin beyin.py sync --recover-views kullan.')
         return '\n'.join(lines)
+    if command == 'journey':
+        from beyin_v3_journey import format_human
+        return format_human(result)
     if command == 'companion-compact':
         lines = []
         for name, entry in result.get('files', {}).items():
@@ -1879,7 +1882,7 @@ def main(argv=None):
         cli = cli or load_cli(directory)
         cli_args = (['--vault', str(vault), '--state', str(state)] +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
-        if command == 'recap' and human:
+        if command in ('recap', 'journey') and human:
             cli_args.append('--human')
         if not human:
             return cli.main(cli_args)

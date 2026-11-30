@@ -1398,6 +1398,11 @@ def parser(note_namespace=None, is_json=False):
     recap.add_argument("--human", action="store_true",
                        help="Plain-language Turkish daily summary (defaults to --days 1 unless specified)")
     recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
+    journey = sub.add_parser("journey", help="Read-only monthly counts of records with verifiable dates and sources")
+    journey.add_argument("--months", type=int, default=None,
+                         help="Optional number of recent local calendar months to include (1..120)")
+    journey.add_argument("--human", action="store_true",
+                         help="Plain-language Turkish monthly summary table")
     triage = sub.add_parser("triage", help="Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary")
     triage.add_argument("--stale-days", type=int, default=14, help="Age threshold for open tasks and Threads ISO date mentions (default: 14)")
     triage.add_argument("--digest-days", type=int, default=7, help="Days to look back for knowledge notes and outcomes (default: 7)")
@@ -1769,7 +1774,7 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:
             raise ValueError("--list is only available for local context")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
+        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
         if sync is not None and policy:
             sync.secret_policy = policy
         store = None
@@ -2587,6 +2592,30 @@ def main(argv=None, return_result=False, outside_check=True):
                                          'warning_count': len(warnings), 'truncated': len(warnings) > 20}
                 if withheld:
                     result['source_sync']['privacy_frontmatter_count'] = withheld
+        elif args.command == "journey":
+            if args.months is not None and not 1 <= args.months <= 120:
+                raise ValueError('journey months must be 1..120')
+            refreshed = sync.sync(index_only=True)
+            from beyin_v3_projections import is_receipt_view_conflict
+            source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
+            if source_conflicts:
+                raise RuntimeError('Journey blocked: source sync conflict. Run sync to inspect sources.')
+            _ensure_scripts_path()
+            import beyin_v3_journey as journey_mod
+            with store._connect() as db:
+                result = journey_mod.collect_journey(vault, state, store, db, months=args.months)
+            view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
+            if view_conflicts:
+                result['view_conflicts'] = view_conflicts
+            if refreshed.get('status') == 'degraded':
+                allowed = journey_mod.source_filter(vault, state)
+                warnings, withheld = engine.agent_sync_warnings(refreshed.get('warnings', []))
+                result['partial'] = True
+                warnings = [{'kind': w.get('kind')} for w in warnings if allowed(w.get('source') or '')]
+                result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
+                                         'warning_count': len(warnings), 'truncated': len(warnings) > 20}
+                if withheld:
+                    result['source_sync']['privacy_frontmatter_count'] = withheld
         elif args.command == "triage":
             _ensure_scripts_path()
             import beyin_v3_triage as triage_module
@@ -2995,6 +3024,11 @@ def main(argv=None, return_result=False, outside_check=True):
             _ensure_scripts_path()
             import beyin_v3_recap as recap_mod
             recap_mod.write_human_output(recap_mod.format_human(result), stream=sys.stdout)
+            return 0
+        if args.command == "journey" and args.human and not args.json:
+            _ensure_scripts_path()
+            import beyin_v3_journey as journey_mod
+            journey_mod.write_human_output(journey_mod.format_human(result), stream=sys.stdout)
             return 0
         if args.command == "context" and args.list_mode:
             print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
