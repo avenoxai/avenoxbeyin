@@ -206,7 +206,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         target.write_text('# Kendi kuralım\n\n' + self.legacy_pointer() + '\n', encoding='utf-8')
         self.assertEqual(json.loads(self.cli(self.old, 'doctor'))['antigravity_pointer']['owner'], 'mine')
         self.assertEqual(json.loads(self.cli(copy, 'doctor'))['antigravity_pointer']['owner'], 'other')
-        self.assertNotIn('bridge --harness antigravity ... --install', self.cli(copy, 'doctor', '--human'))
+        self.assertIn('Antigravity köprüsü bu kasaya ait değil', self.cli(copy, 'doctor', '--human'))
 
     def test_doctor_names_an_orphaned_pointer_and_uninstall_removes_it(self):
         # An older hooks.json restored without the handler still leaves the paths loaded in every workspace.
