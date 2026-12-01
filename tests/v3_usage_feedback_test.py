@@ -340,6 +340,32 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertEqual(self.rows(), {"artemis": (1, 0, 0, 0, 0)})
         self.assertFalse((self.state_path / "hook-error.json").exists())
 
+    def test_session_start_reports_notes_marked_wrong_or_stale_and_lists_them(self):
+        # A note marked wrong was delivered unchanged and only doctor showed a total (#786, #787).
+        artemis, zephyr, vega = "knowledge/Artemis.md", "knowledge/Zephyr.md", "knowledge/Vega.md"
+        self.note(artemis, "artemis", "Artemis calibration owner: synthetic note body A")
+        self.note(zephyr, "zephyr", "Zephyr propulsion engineer: synthetic note body B")
+        self.note(vega, "vega", "Vega telemetry archive: synthetic note body C")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        for session, prompt, target, verdicts in (
+                ("session-a", "Artemis calibration owner", artemis, ("wrong", "stale")),
+                ("session-b", "Zephyr propulsion engineer", zephyr, ("wrong", "ok")),
+                ("session-c", "Vega telemetry archive", vega, ("wrong",))):
+            self.assertIn(target, self.hook(session, session + "-1", prompt))
+            for verdict in verdicts:
+                result = self.cli("feedback", target, verdict, CLAUDE_CODE_SESSION_ID=session)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.note(vega, "vega", "Vega telemetry archive: synthetic note body C", visibility="private")
+        self.assertEqual(self.cli("sync").returncode, 0)
+
+        opening = self.hook("session-d", "d-1", "", event="SessionStart")
+        self.assertIn("Notes marked wrong or stale more often than ok: 1. "
+                      "List them with beyin.py feedback --list.", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(json.loads(listed.stdout)["notes"],
+                         [{"id": "artemis", "source": artemis, "ok": 0, "wrong": 1, "stale": 1}])
+
     def test_default_internal_visibility_tracks_injection_citation_and_feedback(self):
         internal_explicit = "knowledge/InternalGuide.md"
         plain_default = "knowledge/PlainDefault.md"
