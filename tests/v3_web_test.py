@@ -243,6 +243,60 @@ class WebGuardTest(WebFixture):
 
 
 class WebPrivacyTest(WebFixture):
+    def test_usage_tab_discovers_installed_extra_without_loading_it(self):
+        cookie, _ = self.login()
+        status, page = self.request('GET', '/', {'Cookie': cookie})
+        self.assertEqual(status.status, 200)
+        self.assertIn(b'data-gorunum="kullanim"', page)
+        self.assertIn(b'data-gorunum="envanter"', page)
+        self.assertEqual(self.request('GET', '/api/kullanim')[0].status, 401)
+        folder = self.vault / 'scripts/kullanim-paneli'
+        self.assertEqual(self.get_json('/api/kullanim', cookie), (200, {'kurulu': False, 'hedef': str(folder)}))
+        for name in ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js'):
+            self.write('scripts/kullanim-paneli/' + name, "raise RuntimeError('must never import')")
+        status, result = self.get_json('/api/kullanim', cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(result['kurulu'])
+        self.assertIn(str(folder / 'panel.py'), result['komut'])
+        self.assertIn('--state', result['komut'])
+        self.assertIn(str(self.state), result['komut'])
+        self.assertFalse(Path(result['ambar']).exists())
+
+    def test_inventory_authentication_sources_and_withheld_previews(self):
+        from urllib.parse import urlencode
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        (client / 'settings.json').write_text(json.dumps({
+            'hooks': {'Stop': [{'command': 'private-hook-argument'}]},
+            'mcpServers': {'fixture-mcp': {'env': {'KEY': 'private-key-value'}}},
+            'enabledPlugins': {'fixture-plugin': True}}), encoding='utf-8')
+        self.write('.agents/skills/demo/SKILL.md', '')
+        (self.vault / '.agents/skills/demo/SKILL.md').write_bytes(b'# Demo\r\nSkill preview.')
+        self.write('.claude/commands/private.md', '---\nvisibility: private\n---\nsecret command')
+        self.write('notes/acik.md', 'A broken [[missing target]].')
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            cookie, _ = self.login()
+            self.assertEqual(self.request('GET', '/api/envanter')[0].status, 401)
+            status, result = self.get_json('/api/envanter', cookie)
+            self.assertEqual(status, 200)
+            self.assertEqual(len(result['kategoriler']), 9)
+            text = json.dumps(result)
+            for word in ('Stop', 'fixture-mcp', 'fixture-plugin', 'demo'):
+                self.assertIn(word, text)
+            for word in ('private-hook-argument', 'private-key-value', 'secret command'):
+                self.assertNotIn(word, text)
+            for name, expected in (('.agents/skills/demo/SKILL.md', '# Demo\nSkill preview.'),
+                                   ('.claude/commands/private.md', None), ('notes/acik.md', None),
+                                   ('../client/settings.json', None)):
+                query = urlencode({'yol': str(self.vault / name)})
+                status, response = self.get_json('/api/envanter/onizle?' + query, cookie)
+                self.assertEqual(status, 200)
+                self.assertEqual(response['metin'], expected)
+            status, links = self.get_json('/api/envanter/baglantilar', cookie)
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(links['kirik'], 1)
+
+
     def test_private_untrusted_and_kasa_class_content_is_never_served(self):
         cookie, csrf = self.login()
         self.assertIn('notes/gizli.md', self.ids)  # the private rows really are in the index

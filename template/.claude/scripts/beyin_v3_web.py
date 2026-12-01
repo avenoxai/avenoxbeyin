@@ -312,6 +312,40 @@ class Core:
                 'kati_gorev_sorunu': completion.get('strict_issue_count', 0),
                 'hafiza': {'durum': _text(hygiene.get('status')), 'asan': list(hygiene.get('over_limit') or [])}}
 
+    def usage_panel(self):
+        """Show how to launch an installed extra. No import, transcript access or process startup."""
+        import shlex
+        from beyin_v3_web_inventory import safe_entry
+        installed = self.vault / 'scripts/kullanim-paneli'
+        files = ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js')
+        for folder in (installed, self.vault / 'extras/kullanim-paneli'):
+            if all(safe_entry(self.vault, folder / name) for name in files):
+                break
+        else:
+            return {'kurulu': False, 'hedef': str(installed)}
+        if self.state.is_relative_to(self.vault):
+            raise WebError(400, 'Kullanım ambarı için kasa dışında bir state klasörü gerekli.')
+        args = [sys.executable, '-I', str(folder / 'panel.py'), 'ac', '--state', str(self.state)]
+        if os.name == 'nt':
+            command = '& ' + ' '.join("'" + arg.replace("'", "''") + "'" for arg in args)
+        else:
+            command = shlex.join(args)
+        return {'kurulu': True, 'komut': command, 'kabuk': 'PowerShell' if os.name == 'nt' else 'Terminal',
+                'ambar': str(self.state / 'kullanim-paneli.sqlite3')}
+
+    def inventory(self):
+        from beyin_v3_web_inventory import inventory
+        return inventory(self.vault, self.state)
+
+    def inventory_preview(self, selected):
+        from beyin_v3_web_inventory import preview
+        return {'metin': preview(self.vault, self.state, selected)}
+
+    def inventory_links(self):
+        from beyin_v3_lint import lint_vault
+        result = lint_vault(self.vault, state=self.state)
+        return {'taranan': result['scanned_files_count'], 'kirik': result['broken_links_count']}
+
     def memory(self):
         result = self.run('companion-compact', '--dry-run')
         files = []
@@ -539,6 +573,10 @@ class Handler(BaseHTTPRequestHandler):
             '/api/kayit': lambda: core.record(query.get('id', [''])[0]),
             '/api/makbuzlar': core.receipts,
             '/api/hafiza': core.memory,
+            '/api/envanter': core.inventory,
+            '/api/kullanim': core.usage_panel,
+            '/api/envanter/onizle': lambda: core.inventory_preview(query.get('yol', [''])[0]),
+            '/api/envanter/baglantilar': core.inventory_links,
             '/api/gozden-gecir': core.review,
         }
         self._route(routes.get(url.path))
