@@ -8531,8 +8531,8 @@ AGENT_VIEWS = ('gizli', 'pencere')  # hidden headless run, or a visible interact
 AGENT_NETWORK = ('kisitli', 'acik')
 AGENT_ACTIVE = ('preparing', 'queued', 'running')
 AGENT_CARD_BUSY = ('ajanda', 'onay-bekliyor')
-# Card state of each finished job. A job owns its card only while the card is `ajanda` or in this state;
-# release, retry and bitti move it out, so a late reconcile never overwrites the user's step.
+# Card state of each finished job. A job owns its card only while the card is `ajanda`: once the result
+# is applied or the user releases, retries or finishes it, a late reconcile only clears its flag.
 AGENT_CARD_RESULT = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor',
                      'cancelled': 'bekliyor'}
 AGENT_MAX_REQUEST = 16000
@@ -9219,7 +9219,7 @@ def _agent_find_renamed_card(vault, state, job):
 
 
 def _agent_owns_card(meta, job):
-    return meta.get('ajan_isi') == job['id'] and meta.get('durum') in ('ajanda', AGENT_CARD_RESULT.get(job['state']))
+    return meta.get('ajan_isi') == job['id'] and meta.get('durum') == 'ajanda'
 
 
 def _agent_update_card(vault, job, status, reason='', **fields):
@@ -13302,6 +13302,10 @@ def _agent_end_cancelled(vault, state, job, reason):
     current, _body = read_card(_agent_card_path(vault, job))
     if current.get('ajan_isi') != job['id']:
         raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
+    if job['state'] == 'cancelled' and not _agent_owns_card(current, job):
+        job['card_reconcile'] = False  # restore already applied or the user took the card over
+        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+        return
     job.update(state='cancelled', result_summary=reason, card_reconcile=True)
     job.setdefault('ended', now().isoformat(timespec='seconds'))
     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
