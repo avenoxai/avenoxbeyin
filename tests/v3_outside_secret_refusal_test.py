@@ -34,6 +34,8 @@ SPEC.loader.exec_module(cli)
 # writers the docs list as still following the preference (yakala is routed before the CLI).
 # A new command must be added here or to OUTSIDE_SECRET_COMMANDS: that is the decision.
 NOT_COVERED = {
+    # Forget locates an existing receipt by identity and writes only an empty hash marker.
+    'receipt-forget',
     'init', 'sync', 'recover-views', 'skill-sync', 'doctor', 'scheduled-check', 'hook-reconcile',
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',

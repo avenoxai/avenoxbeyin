@@ -80,6 +80,17 @@ class ReceiptForgetTest(unittest.TestCase):
         with closing(sqlite3.connect(self.state/'memory.sqlite3')) as db:
             self.assertIsNone(db.execute('SELECT id FROM receipts WHERE id=?',(self.key,)).fetchone())
 
+    def test_outside_apply_keeps_raw_receipt_identity_out_of_outputs_and_marker(self):
+        for flags in ([], ['--apply']):
+            result = run_python(self.vault / 'beyin.py',
+                                ['--json', 'receipt-forget', '--event-id', self.key, *flags],
+                                self.root, self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(self.key.encode(), result.stdout + result.stderr)
+            self.assertNotIn(self.secret.encode(), result.stdout + result.stderr)
+            self.assertEqual(self.source.exists(), not flags)
+        self.assertEqual(self.source.with_suffix('.forgotten').read_bytes(), b'')
+
     def test_retry_after_source_was_parked(self):
         marker = self.source.with_suffix('.forgotten')
         marker.touch()
