@@ -733,18 +733,24 @@ def alive(running):
 
 def server_state(running):
     """'running' answers; 'busy' takes the connection but does not answer in time (the server
-    serves one request at a time); 'dead' refuses the connection or answers as another program."""
-    try:
-        socket.create_connection((HOST, running['port']), timeout=2.0).close()
-    except OSError:
-        return 'dead'
-    try:
+    serves one request at a time) while the process that wrote the record lives; 'dead' refuses
+    the connection, answers as another program, or its writer is gone."""
+    try:  # one probe: each extra connection would wait in the single-threaded server's queue
         status, _ = _request(running, 'GET', '/api/durum')
-    except TimeoutError:
-        return 'busy'
+    except TimeoutError:  # connect or read: indeterminate, decided by the record's process
+        return 'busy' if _owner_alive(running) else 'dead'
     except (OSError, http.client.HTTPException):
         return 'dead'
     return 'running' if status == 200 else 'dead'
+
+
+def _owner_alive(running):
+    """False only when the record's process is gone; a process the system cannot read counts as alive."""
+    from beyin_v3_yakala import _agent_process_identity  # OS process table; never a signal
+    try:
+        return _agent_process_identity(running.get('pid')) is not None
+    except OSError:
+        return True
 
 
 def _busy_message(running):
@@ -859,9 +865,16 @@ def stop(state):
         except (OSError, http.client.HTTPException):
             pass
         deadline = time.monotonic() + 5
-        while alive(running) and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            record = read_running(state)
+            if record is None or record['token'] != running['token']:
+                return {'durum': 'durduruldu', 'port': running['port']}  # the server removed its own record
+            if (current := server_state(running)) == 'dead':
+                break
             time.sleep(0.1)
-        if alive(running):
+        if current == 'busy':
+            return {'durum': 'mesgul', 'port': running['port']}  # live: keep its record
+        if current == 'running':
             return {'durum': 'durdurulamadi', 'port': running['port']}
         clear_running(state, running['token'])
         return {'durum': 'durduruldu', 'port': running['port']}
