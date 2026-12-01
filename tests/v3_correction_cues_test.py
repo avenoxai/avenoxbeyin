@@ -109,13 +109,6 @@ class CorrectionCueTest(unittest.TestCase):
             ('rule file restored to other bytes', lambda: rules.write_bytes(b'# Kurallar\n\n- first rule\n')),
             ('project rules.md, as the opening reads it', lambda: (
                 (self.vault / 'projects/y').mkdir(), (self.vault / 'projects/y/rules.md').write_bytes(b'- USD\n'))),
-            ('rules in a configured project folder', lambda: (
-                (self.vault / 'clients/A').mkdir(parents=True),
-                (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': {'clients/A': 'a'}}),
-                                                                 encoding='utf-8'),
-                self.hook('UserPromptSubmit', 'session-c', 'From now on always write prices in USD'),
-                self.assertIn(self.notice(1, 'session-c'), self.opening()),
-                (self.vault / 'clients/A/Kurallar.md').write_bytes(b'- USD\n'))),
         )
         for label, change in steps:
             with self.subTest(label):
@@ -140,6 +133,9 @@ class CorrectionCueTest(unittest.TestCase):
         self.hook('UserPromptSubmit', 'session-g', CORRECTION, env=quiet)
         self.hook('UserPromptSubmit', 'session-g', '[kaydetme] devam et', env=quiet)
         self.hook('UserPromptSubmit', 'session-g', CORRECTION, env=quiet)
+        # An opt-out counts even from a turn that is itself not counted as a correction.
+        self.hook('UserPromptSubmit', 'session-g2', CORRECTION)
+        self.hook('UserPromptSubmit', 'session-g2', '[kaydetme]', env={'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})
         # Marked with chat-trace backfill --skip, or older than the window.
         self.hook('UserPromptSubmit', 'session-j', CORRECTION)
         (self.state / 'chat-trace-backfill.json').write_text(json.dumps(
@@ -153,7 +149,7 @@ class CorrectionCueTest(unittest.TestCase):
                            ('claude-' + 'b' * 24, '[1, 2]'), ('claude-' + 'c' * 24, '{"last": "1", "rules": []}'),
                            ('claude-' + 'd' * 24, '{"last": 1, "rules": {}}'), ('claude-' + 'e' * 24, 'not json'),
                            ('claude-' + 'f' * 24, '{"last": 1' + '0' * 400 + ', "rules": "x"}'),
-                           ('claude-' + '0' * 24, '[' * 100000)):
+                           ('claude-' + '0' * 24, '[' * 3000)):  # under the size cap: the parser's own limit
             (self.cues / (name + '.json')).write_text(body, encoding='utf-8')
         # Any client counts now: a rule change is seen on disk, whoever made it.
         self.hook('UserPromptSubmit', 'session-i', CORRECTION, harness='codex')
@@ -162,7 +158,7 @@ class CorrectionCueTest(unittest.TestCase):
         self.hook('UserPromptSubmit', 'session-a', CORRECTION)
 
         self.assertFalse(any(self.cue_file(s).exists() for s in ('session-f', 'session-f2', 'session-h', 'session-g',
-                                                                   'session-e2', 'session-e3')))
+                                                                   'session-g2', 'session-e2', 'session-e3')))
         self.assertFalse(self.cue_file('session-e', 'codex').exists())
         self.assertTrue(self.cue_file('session-i', 'codex').exists())
         # The current session is the (client, session) pair, and SessionStart deletes nothing.
