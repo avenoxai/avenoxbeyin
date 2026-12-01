@@ -665,8 +665,10 @@ class WebLifecycleTest(unittest.TestCase):
     def test_read_only_request_never_opens_a_running_write_enabled_server(self):
         output = io.StringIO()
         with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
-            threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
-                             kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True).start()
+            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
+            serving.start()
+            self.addCleanup(serving.join, 10)  # runs after tearDown has stopped the server
             deadline = time.monotonic() + 30
             while web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -679,6 +681,14 @@ class WebLifecycleTest(unittest.TestCase):
         self.assertEqual([line['durum'] for line in lines], ['hata'])
         self.assertNotIn('adres', lines[0])
         self.assertEqual(web.read_running(self.state), running)
+        # The refusal issued no new launch link: the first one still opens the page once.
+        first = json.loads(output.getvalue().splitlines()[0])['adres']
+        connection = http.client.HTTPConnection('127.0.0.1', running['port'], timeout=5)
+        try:
+            connection.request('GET', first[first.index('/?token='):])
+            self.assertEqual(connection.getresponse().status, 303)
+        finally:
+            connection.close()
         # The same mode still reopens the running server.
         code, lines = self.call('ac', '--no-browser')
         self.assertEqual((code, lines[0]['durum'], lines[0]['salt_okunur']), (0, 'zaten_calisiyor', False))
