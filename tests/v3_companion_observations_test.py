@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -213,7 +214,39 @@ class ObservationOpeningTest(unittest.TestCase):
                 seen.add(state)
                 # Same session, same budget: a second render gives the same block.
                 self.assertEqual(self.state_of(self.opening(budget), whole), state)
-        self.assertEqual(seen, {'whole', 'count', 'none'})
+        # The block only takes what the companion sources leave, so which smaller states occur
+        # depends on that rest; the whole block must occur, a cut one never.
+        self.assertIn('whole', seen)
+        self.assertLessEqual(seen, {'whole', 'count', 'none'})
+        self.assertEqual(companion.observation_view(whole, len(COUNT.format(2)) + 1), '\n' + COUNT.format(2))
+        self.assertEqual(companion.observation_view(whole, len(COUNT.format(2))), '')
+
+    def test_the_block_never_costs_the_rules_a_line(self):
+        self.build(HEAVY)
+        rules = lambda opening: re.findall(r'RULE_\d\d: keep this synthetic working rule whole', opening)
+        before = {budget: rules(self.opening(budget)) for budget in range(1000, 24001, 1000)}
+        self.pending(1)
+        count_only = {budget: rules(self.opening(budget)) for budget in before}
+        self.note('Approved reading', BASE)
+        with_block = {budget: rules(self.opening(budget)) for budget in before}
+        self.assertEqual(count_only, before)
+        self.assertEqual(with_block, before)
+
+    def test_only_the_newest_approvals_are_read_and_all_are_counted(self):
+        for i in range(5):
+            self.note(f'Reading {i}', BASE + timedelta(hours=i))
+        with patch.object(companion, 'OBSERVATION_BATCH', 2):
+            text = self.opening()
+        self.assertIn(block(['Reading 4', 'Reading 3'], 0, total=5), text)
+        self.assertNotIn('Reading 2', text.split(HEADER)[1].split('\n[')[0])
+
+    def test_doctor_reports_zero_counts_too(self):
+        ro_store = runtime.MemoryStore(self.state, self.vault, read_only=True)
+        self.addCleanup(ro_store.close)
+        _, opening = companion.opening_report(ro_store, 8000)
+        self.assertEqual(opening['observations'], {'approved': 0, 'pending': 0})
+        human = entry.human_result({'status': 'ok', 'companion_opening': opening}, 'doctor', '3.20.0')
+        self.assertIn('Gözlemler (bilgi): onaylı 0, onay bekleyen 0.', human.splitlines())
 
     def test_doctor_reports_both_counts_and_nothing_is_written(self):
         self.note('Prefers short answers', BASE)
@@ -233,7 +266,7 @@ class ObservationOpeningTest(unittest.TestCase):
         _, opening = companion.opening_report(ro_store, 8000)
         self.assertEqual(opening['observations'], {'approved': 2, 'pending': 2})
         human = entry.human_result({'status': 'ok', 'companion_opening': opening}, 'doctor', '3.20.0')
-        self.assertIn('observations: approved 2, pending 2', human.splitlines())
+        self.assertIn('Gözlemler (bilgi): onaylı 2, onay bekleyen 2.', human.splitlines())
         self.assertIn(COUNT.format(2), self.opening())
         self.assertEqual(self.ledger_state(), before)
         self.assertEqual({p: p.read_bytes() for p in (self.vault / 'notes/gozlemler').iterdir()}, notes_before)

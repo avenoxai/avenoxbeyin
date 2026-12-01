@@ -154,9 +154,9 @@ again changes nothing; the other decision is refused. To withdraw an approval la
 `validity: rejected` with `note-edit` (the #91 fields); the note then leaves retrieval.
 Each session opening shows the approved notes' readings (newest approval first, at most 8
 lines and 800 characters, the rest as a count) and the number of pending observations, never
-their words; a withdrawn approval never appears. A tight opening keeps only the count line,
-then drops the block, before it cuts `Kurallar.md`. `doctor` shows
-`observations: approved N, pending M`.
+their words; a withdrawn approval never appears. The block only uses the room the companion
+files leave, so it never costs `Kurallar.md` a line: when that room is short it keeps only the
+count line, then nothing. `doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments
