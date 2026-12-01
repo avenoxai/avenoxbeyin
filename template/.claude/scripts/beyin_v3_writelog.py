@@ -506,3 +506,63 @@ def touched(store, vault, key, client, audience='internal', limit=20):
             kinds.setdefault(source, set()).add(kind)
     notes = [{'source': allowed[source][0], 'kinds': sorted(found)} for source, found in kinds.items()]
     return {'status': 'logged_so_far', 'notes': notes[:limit], 'more': max(0, len(notes) - limit), 'limits': TOUCHED_LIMITS}
+
+def turn_write_count(vault, state, client, event, payload, delivery, editor_keys):
+    """Read-and-consume one native turn's union of observed path hashes. Persist no paths or prompt text."""
+    import time
+    from beyin_v3 import MemoryStore
+    from beyin_v3_hook import prompt_text
+    raw = payload.get('session_id')
+    if not isinstance(raw, str) or raw in ('', 'unknown') or payload.get('stop_hook_active') is True:
+        return 0
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    if (Path(state) / 'receipt-reminders' / (digest + '.optout')).exists():
+        return 0
+    if event == 'UserPromptSubmit' and '[kaydetme]' in prompt_text(payload).casefold():
+        return 0
+    key = session_key(raw, vault, payload.get('cwd') or vault, state=state, harness=client)
+    shell_keys = set()
+    if event == 'Stop' and client == 'claude' and payload.get('transcript_path'):
+        from beyin_v3_shell_edits import shell_edit
+        paths = set()
+        shell_edit(payload, vault, state, harness=client, observed_paths=paths)
+        shell_keys = {source_key(path) for path in paths}
+    now = time.time()
+    store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
+    with connect_log(store, write=True, timeout=0.1) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS notice_turn '
+                   '(client TEXT, session TEXT, delivery TEXT, opened REAL, done INTEGER, PRIMARY KEY(client,session))')
+        db.execute('CREATE TABLE IF NOT EXISTS notice_paths '
+                   '(client TEXT, session TEXT, source TEXT, PRIMARY KEY(client,session,source))')
+        where = ' WHERE client=? AND session=?'
+        identity = (client, key)
+        previous = db.execute('SELECT delivery, opened, done FROM notice_turn' + where, identity).fetchone()
+        if event == 'UserPromptSubmit':
+            # A retry of the same prompt cannot erase a PostToolUse delivered in between.
+            if previous and previous[0] == delivery:
+                return 0
+            db.execute('DELETE FROM notice_paths' + where, identity)
+            db.execute('INSERT OR REPLACE INTO notice_turn VALUES (?,?,?,?,0)', (*identity, delivery, now))
+            db.execute('DELETE FROM notice_paths WHERE (client,session) IN '
+                       '(SELECT client,session FROM notice_turn WHERE opened < ?)', (now - 86400,))
+            db.execute('DELETE FROM notice_turn WHERE opened < ?', (now - 86400,))
+            return 0
+        if not previous:
+            if event == 'Stop' and not shell_keys:
+                return 0
+            db.execute('INSERT INTO notice_turn VALUES (?,?,?,?,0)', (*identity, delivery, now))
+        elif previous[2]:
+            return 0
+        if event == 'PostToolUse':
+            db.executemany('INSERT OR IGNORE INTO notice_paths VALUES (?,?,?)',
+                           [(*identity, source) for source in editor_keys])
+            return 0
+        sources = {source for (source,) in db.execute('SELECT source FROM notice_paths' + where, identity)}
+        sources.update(shell_keys)
+        if previous and _has_log(db):
+            sources.update(source for (source,) in db.execute(
+                "SELECT DISTINCT source FROM write_log WHERE harness=? AND session=? AND at BETWEEN ? AND ? "
+                "AND kind IN ('cli','refresh')", (*identity, previous[1], now)))
+        db.execute('UPDATE notice_turn SET done=1' + where, identity)
+        db.execute('DELETE FROM notice_paths' + where, identity)
+        return len(sources)

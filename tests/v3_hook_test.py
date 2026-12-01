@@ -509,6 +509,27 @@ class HookInstallerTest(unittest.TestCase):
         self.lifecycle('PostToolUse', 'off', 'claude')
         self.assertEqual(set(self.lifecycle('Stop', 'off', 'claude')), {'decision', 'reason'})
 
+    def test_turn_notice_counts_distinct_paths_without_naming_them(self):
+        from beyin_v3_preferences import receipt_notice
+        engine = self.seed()
+        receipt_notice(self.state, 'on')
+        for harness in ('claude', 'codex'):
+            name = 'turn-count-' + harness
+            self.lifecycle('UserPromptSubmit', name, harness, prompt='notları düzenle')
+            for leaf in ('Müşteri-sırrı', 'Genel', 'Müşteri-sırrı'):
+                relative = 'notes/' + leaf + '.md'
+                path = self.vault / relative
+                path.write_text(leaf, encoding='utf-8')
+                tool_input = ({'file_path': str(path)} if harness == 'claude' else
+                              {'command': f'*** Begin Patch\n*** Update File: {relative}\n@@\n-a\n+b\n*** End Patch'})
+                self.lifecycle('PostToolUse', name, harness, tool_input=tool_input, cwd=str(self.vault))
+            engine.receipt(name, 'İş bitti.', [relative], harness, session=hashlib.sha256(name.encode()).hexdigest()[:24])
+            result = self.lifecycle('Stop', name, harness)
+            self.assertEqual(result, {'systemMessage': 'Beyin: bu turda kasada 2 dosyada düzenleme gözlendi.'})
+            self.assertEqual(self.lifecycle('Stop', name, harness), {})
+            self.lifecycle('UserPromptSubmit', name, harness, prompt='soru')
+            self.assertEqual(self.lifecycle('Stop', name, harness), {})
+
     def test_stop_receipt_reminder_blocks_once_for_claude_and_codex(self):
         for harness in ('claude', 'codex'):
             session = 'reminder-' + harness

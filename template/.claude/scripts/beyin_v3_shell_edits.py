@@ -448,7 +448,7 @@ def _paths(token, bases, powershell=False):
                 yield base / path
 
 
-def shell_edit(payload, vault, state=None, *, harness='claude'):
+def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=None):
     """{'at': stamp, 'knowledge': bool} for the first shell command of this turn that changed a
     vault Markdown file it names, or None. `at` is the command's own call stamp."""
     try:
@@ -497,13 +497,15 @@ def shell_edit(payload, vault, state=None, *, harness='claude'):
                         hit = probe.changed(concrete, moment - SLACK, done + SLACK)
                         if hit is not None:
                             hits.append(hit[0])
+                            if observed_paths is not None:
+                                observed_paths.add(concrete.resolve().relative_to(probe.root).as_posix())
             if hits:
                 if first is None:
                     first = moment
                 if not knowledge:
                     from beyin_v3_projections import is_distilled_note
                     knowledge = any(is_distilled_note(relative) for relative in hits)
-            if probe.stats >= MAX_STATS or (first is not None and knowledge):
+            if probe.stats >= MAX_STATS or (observed_paths is None and first is not None and knowledge):
                 break
         return None if first is None else {'at': first, 'knowledge': knowledge}
     except Exception:
