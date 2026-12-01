@@ -280,6 +280,110 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                 self.assertFalse(self.path(name).exists(), name)
         self.assertEqual(self.install()['status'], 'installed')
 
+    def interrupted_uninstall(self):
+        """Stop an uninstall at the last file it deletes; return the record's file list."""
+        files = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+        created = [name for name, item in files.items() if item.get('original') is None]
+        blocked = self.path(created[-1])
+        if os.name == 'nt':
+            holder = open(blocked, 'rb')
+            release = holder.close
+        else:
+            mode = blocked.parent.stat().st_mode
+            blocked.parent.chmod(0o500)
+            release = lambda: blocked.parent.chmod(mode)
+        try:
+            failed = self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--uninstall')
+        finally:
+            release()
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        self.assertTrue(blocked.exists())
+        self.assertFalse(self.path(created[0]).exists(), created[0])  # earlier files are already gone
+        return files
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
+    def test_resumed_uninstall_reports_what_it_restored(self):
+        self.install()
+        files = self.interrupted_uninstall()
+        result = self.uninstall()
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertEqual(result['restored'], len(files))
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
+    def test_install_after_a_stopped_uninstall_installs(self):
+        self.install()
+        self.interrupted_uninstall()
+        result = self.install()
+        self.assertEqual(result['status'], 'installed')
+        self.assertNotIn('install_resumed', result)
+        self.assertTrue(self.path('beyin.py').is_file())
+        self.assertTrue((self.state / 'v3-install.json').is_file())
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
+    def test_rollback_refuses_a_stopped_uninstall_and_keeps_the_update_backup(self):
+        import importlib.util
+        self.install()
+        backup = self.state / 'last-update.json'
+        backup.write_bytes(b'{"schema": 1, "synthetic": "previous update backup"}\n')
+        self.interrupted_uninstall()
+        spec = importlib.util.spec_from_file_location('v3_uninstall_rollback', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
+        updater = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(updater)
+        with self.assertRaises(ValueError) as refused:
+            updater.rollback(self.vault, self.state)
+        self.assertIn('uninstall', str(refused.exception))
+        self.assertTrue(backup.is_file())
+        self.assertTrue((self.state / 'update-journal.json').is_file())
+
+    def test_uninstall_does_not_need_a_healthy_index(self):
+        import sqlite3
+        from contextlib import closing
+        self.install()
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
+            db.execute('DROP TABLE IF EXISTS records')
+            db.execute('CREATE TABLE records(id TEXT)')  # an index this runtime cannot read
+        result = self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--uninstall')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.state / 'v3-install.json').exists())
+
+    def test_uninstall_plans_under_the_lock_a_concurrent_install_needs(self):
+        import importlib.util
+        import threading
+        self.install()
+        spec = importlib.util.spec_from_file_location('v3_uninstall_race', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        update_spec = importlib.util.spec_from_file_location('v3_uninstall_race_lock', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
+        updater = importlib.util.module_from_spec(update_spec)
+        update_spec.loader.exec_module(updater)
+        record = self.state / 'v3-install.json'
+        extra = self.path('extra-managed.md')
+        planned = installer.uninstalled_content
+        def concurrent_install():
+            # A second installer finishes only when it gets the updater lock: it adds one managed file.
+            try:
+                with updater.locked(self.vault, self.state):
+                    manifest = json.loads(record.read_text(encoding='utf-8'))
+                    extra.write_bytes(b'added by another install\n')
+                    manifest['files'][extra.name] = {'original': None, 'installed_hash': hashlib.sha256(
+                        extra.read_bytes()).hexdigest(), 'installed_content': base64.b64encode(extra.read_bytes()).decode()}
+                    record.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
+            except ValueError:
+                pass  # busy: the uninstall holds the lock
+        ran = []
+        def planning(*args, **kwargs):
+            if not ran:
+                ran.append(True)
+                worker = threading.Thread(target=concurrent_install)
+                worker.start()
+                worker.join()
+            return planned(*args, **kwargs)
+        installer.uninstalled_content = planning
+        installer._install(self.vault, self.state, uninstall=True)
+        self.assertTrue(ran)
+        # Never a managed file that no record lists any more.
+        self.assertFalse(extra.exists() and not record.exists())
+
     def test_changed_managed_part_still_conflicts_without_writing(self):
         self.install()
         self.append('AGENTS.md', NOTE)
