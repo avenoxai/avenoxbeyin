@@ -318,12 +318,24 @@ class HookReconcileTest(unittest.TestCase):
         path = self.vault / '.claude/settings.local.json'
         data = json.loads(path.read_text())
         data['user_setting'] = 'preserve me'
+        data['permissions'] = {'allow': ['Bash(git status)']}  # what Claude Code adds by itself
         path.write_text(json.dumps(data))
         res = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile'], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)['status'], 'reconciled')
+        # The record follows the reconciled hook commands but never takes the user's own keys (#353).
+        import base64
+        record = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files']['.claude/settings.local.json']
+        baseline = json.loads(base64.b64decode(record['installed_content']))
+        self.assertNotIn('user_setting', baseline)
+        self.assertNotIn('permissions', baseline)
         uninstall = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state), '--uninstall'], env=self.env, capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(uninstall.returncode, 0)
-        self.assertEqual(json.loads(path.read_text())['user_setting'], 'preserve me')
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+        self.assertEqual(json.loads(uninstall.stdout)['status'], 'uninstalled')
+        left = json.loads(path.read_text())
+        self.assertEqual(left['user_setting'], 'preserve me')
+        self.assertEqual(left['permissions'], {'allow': ['Bash(git status)']})
+        self.assertNotIn('hooks', left)
 
 
     def test_hook_reconcile_syncs_runtime_json_and_launchers_and_manifest(self):
