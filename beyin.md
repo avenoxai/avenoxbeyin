@@ -127,6 +127,12 @@ bicimde bildir. Yarim kalan resmi V3 isleminde once mevcut vault'taki `beyin.py 
 yolunu kullan; basarisiz olmadan yeniden kopyalama yapma. Kendi curl, kopyalama veya
 `git pull` zincirinle kurulu bir vault'u guncelleme.
 
+### Terminalden `beyin` ile açma
+
+Yeni veya mevcut kasada kullanıcıya hangi CLI ile açmak istediğini sor (ör. `agy`, `codex`, `claude`). Seçerse kurulu kasada `python3 beyin.py launcher install --default codex --add-path` çalıştır; seçtiği adı kullan. Windows'ta `py -3` kullan. Bu işlem komutu yalnız bu kullanıcı için kurar ve gerekirse kullanıcı PATH ayarına ekler. Yeni terminal aç; Windows'ta gerekirse oturumu kapatıp aç. Komut çakışması varsa mevcut komutu koru.
+
+`beyin` seçilen istemciyi kendi hesabı ve ayarlarıyla kasada açar. `beyin agy` veya `beyin claude` tek seferlik seçimdir. `beyin doctor` kasa komutunu çalıştırır. `beyin launcher configure --default claude` varsayılanı değiştirir. Örnek izin tercihi: `beyin launcher configure --client claude --permission plan`. Codex için `read-only` ve `workspace-write`, Claude için `plan` ve `default` desteklenir. Her istemcide ilk tercih `inherit` olup kendi ayarlarını kullanır. `beyin launcher status` tercihleri gösterir. Eksik komutu `python3 beyin.py launcher repair` ile geri getir. Kasayı silmeden önce `python3 beyin.py launcher uninstall` ile kullanıcı komutunu ve eklenen PATH kaydını kaldır.
+
 ## 4. Kurulumu dogrula
 
 Vault kokunde su kontrolleri yap:

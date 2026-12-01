@@ -1,0 +1,202 @@
+"""User-scoped command that opens a native client inside the selected vault."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
+MODES = {'codex': {'read-only': ['--sandbox', 'read-only'], 'workspace-write': ['--sandbox', 'workspace-write']},
+         'claude': {'plan': ['--permission-mode', 'plan'], 'default': ['--permission-mode', 'default']}}
+
+
+def directories():
+    home = Path.home()
+    base = home / ('.local/bin' if os.name != 'nt' else 'AppData/Local/Beyin/bin')
+    return base, base.parent / 'beyin-launcher.json'
+
+
+def update_path(directory, data, remove=False):
+    if not remove and (str(directory) in os.get_exec_path() or data.get('path_setup')):
+        return
+    if os.name == 'nt':
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
+            try:
+                value, kind = winreg.QueryValueEx(key, 'Path')
+            except FileNotFoundError:
+                value, kind = '', winreg.REG_EXPAND_SZ
+            parts = value.split(';') if value else []
+            if remove:
+                if str(directory) not in parts:
+                    return
+                parts.remove(str(directory))
+            elif any(os.path.normcase(os.path.expandvars(part)) == os.path.normcase(str(directory)) for part in parts):
+                return
+            else:
+                parts.append(str(directory))
+            winreg.SetValueEx(key, 'Path', 0, kind, ';'.join(parts))
+        data['path_setup'] = 'windows'
+        return
+    shell = Path(os.environ.get('SHELL', 'sh')).name
+    profiles = {'zsh': '.zshrc', 'bash': '.bashrc', 'fish': '.config/fish/config.fish', 'sh': '.profile'}
+    profile = data.get('path_setup') if remove else profiles.get(shell)
+    if profile not in profiles.values():
+        raise ValueError('PATH kurulumu için desteklenen kabuklar: bash, zsh, fish, sh')
+    path = Path.home() / profile
+    block = ('\n# Beyin user launcher\n' + ('fish_add_path --path --append "$HOME/.local/bin"' if
+             profile == profiles['fish'] else 'export PATH="$PATH:$HOME/.local/bin"') + '\n').encode()
+    if remove:
+        if path.exists():
+            current = path.read_bytes()
+            if current.count(block) == 1:
+                path.write_bytes(current.replace(block, b'', 1))
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('ab') as stream:
+            stream.write(block)
+        data['path_setup'] = profile
+
+
+def native(client):
+    # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
+    for item in os.get_exec_path():
+        folder = Path(item)
+        if not folder.is_absolute() or folder == Path.cwd():
+            continue
+        for suffix in (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
+            path = folder / (client + suffix)
+            if path.is_file() and os.access(path, os.X_OK):
+                return path
+    raise ValueError(f'{client} PATH üzerinde bulunamadı')
+
+
+def wrapper(vault):
+    args = [sys.executable, '-I', str(vault / 'beyin.py'), 'user-launch']
+    if os.name != 'nt':
+        return ('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n').encode()
+    # The console stub shipped with CPython's bundled pip accepts argv without cmd.exe.
+    import ensurepip
+    wheel = next((Path(ensurepip.__file__).parent / '_bundled').glob('pip-*.whl'))
+    arch = '64-arm' if platform.machine().upper() == 'ARM64' else ('64' if sys.maxsize > 2**32 else '32')
+    with zipfile.ZipFile(wheel) as bundle:
+        stub = bundle.read(f'pip/_vendor/distlib/t{arch}.exe')
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, 'w') as archive:
+        source = 'import sys, subprocess\nsys.exit(subprocess.call(' + repr(args) + ' + sys.argv[1:]))\n'
+        archive.writestr(zipfile.ZipInfo('__main__.py'), source)
+    return stub + ('#!"' + sys.executable + '" -I\n').encode() + data.getvalue()
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            stream.write((json.dumps(data, ensure_ascii=False) + '\n').encode())
+            stream.flush()
+        except BaseException:
+            stream.close()
+            tmp.unlink()
+            raise
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def manage(vault, argv):
+    parser = argparse.ArgumentParser(prog='beyin launcher')
+    parser.add_argument('action', choices=('install', 'status', 'configure', 'repair', 'uninstall'), nargs='?', default='status')
+    parser.add_argument('--default', choices=CLIENTS)
+    parser.add_argument('--add-path', action='store_true', help='Kullanıcının kabuk PATH ayarına ekle')
+    parser.add_argument('--client', choices=CLIENTS)
+    parser.add_argument('--permission', help='inherit, codex: read-only/workspace-write, claude: default/plan')
+    opt = parser.parse_args(argv)
+    directory, config = directories()
+    command = directory / ('beyin.exe' if os.name == 'nt' else 'beyin')
+    exists = config.is_file()
+    data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
+    if data and data.get('vault') != str(vault):
+        raise ValueError('Başka bir kasa beyin komutunu kullanıyor: ' + str(data.get('vault')))
+    if opt.action == 'status':
+        print(json.dumps({'installed': exists and command.is_file(), 'command': str(command), **data}, ensure_ascii=False))
+        return 0
+    if opt.action != 'install' and not exists:
+        raise ValueError('Önce launcher install --default ile kurun')
+    if opt.action == 'install' and not (opt.default or data.get('default')):
+        parser.error('--default gerekli')
+    if command.is_symlink() or (command.exists() and (not exists or
+            hashlib.sha256(command.read_bytes()).hexdigest() != data.get('sha256'))):
+        raise ValueError('Mevcut komut korundu: ' + str(command))
+    if opt.action == 'uninstall':
+        try:
+            command.unlink(missing_ok=True)
+        except PermissionError as exc:
+            raise ValueError('Kasada çalıştırın: py -3 beyin.py launcher uninstall') from exc
+        if data.get('path_setup'):
+            update_path(directory, data, remove=True)
+        config.unlink()
+        return 0
+    data['vault'] = str(vault)
+    data['default'] = opt.default or data['default']
+    if opt.permission:
+        client = opt.client or data['default']
+        if opt.permission != 'inherit' and opt.permission not in MODES.get(client, {}):
+            parser.error(f'{client} bu izin seçimini desteklemiyor')
+        data.setdefault('permissions', {})[client] = opt.permission
+    if not command.exists():
+        other = shutil.which('beyin')
+        if other:
+            raise ValueError('Mevcut komut korundu: ' + other)
+        content = wrapper(vault)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with command.open('xb') as stream:
+            stream.write(content)
+        command.chmod(0o700)
+        data['sha256'] = hashlib.sha256(content).hexdigest()
+    save(config, data)
+    if opt.add_path:
+        update_path(directory, data)
+        save(config, data)
+    print(str(command))
+    if data.get('path_setup'):
+        print('Yeni oturumda beyin komutunu kullanabilirsiniz.')
+    elif str(directory) not in os.get_exec_path():
+        print('Kullanıcı PATH değişkenine bu klasörü ekleyin: ' + str(directory))
+    return 0
+
+
+def entry(vault, argv):
+    try:
+        if argv[:1] == ['launcher']:
+            return manage(vault, argv[1:])
+        _, config = directories()
+        data = json.loads(config.read_text(encoding='utf-8'))
+        if data['vault'] != str(vault):
+            raise ValueError('Komut başka kasaya bağlı')
+        if argv and argv[0] not in CLIENTS:
+            return subprocess.call([sys.executable, '-I', str(vault / 'beyin.py'), *argv], cwd=vault)
+        client = argv[0] if argv else data['default']
+        if client not in CLIENTS:
+            raise ValueError('Geçersiz istemci')
+        mode = data.get('permissions', {}).get(client, 'inherit')
+        flags = [] if mode == 'inherit' else MODES[client][mode]
+        executable = native(client)
+        args = [*flags, *argv[1:]]
+        if executable.suffix.lower() in ('.bat', '.cmd') and (
+                any(ch in str(executable) for ch in '%!&|<>^()') or
+                any(not re.fullmatch(r'[A-Za-z0-9_./:=+-]+', x) for x in args)):
+            raise ValueError('Windows .cmd istemcisi için bu argüman desteklenmiyor')
+        return subprocess.call([str(executable), *args], cwd=vault)
+    except (OSError, KeyError, ValueError, StopIteration) as exc:
+        print(f'Beyin launcher: {exc}', file=sys.stderr)
+        return 1
