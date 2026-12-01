@@ -214,8 +214,14 @@ def flagged_notes(state, store):
             "SELECT id, ok, wrong, stale FROM notes WHERE wrong + stale > ok")}
     if not counts:
         return []
-    records = [record for record in store._records() if record.get("id") in counts]
-    eligible, _ = store._eligible("internal", records=records)
+    # Only the flagged ids, never the whole index; the usage writer's own filter also applies,
+    # so a note renamed to a name the counters refuse is not listed under that name.
+    with store._connect() as db:
+        records = [json.loads(row[0]) for row in db.execute(
+            "SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(counts)),))]
+    eligible, _ = store._eligible("internal", records=[record for record in records if record.get("id") in counts
+                                                       and isinstance(record.get("source"), str)
+                                                       and not _is_private_or_sensitive(record)])
     return [dict(id=record["id"], source=record["source"], **dict(zip(VERDICTS, counts[record["id"]])))
             for record in sorted(eligible, key=lambda record: record["source"])]
 

@@ -83,7 +83,9 @@ SessionStart, `wrong` ve `stale` sayısının toplamı `ok` sayısından büyük
 sayar ve tek satır ekler: `Notes marked wrong or stale more often than ok: N. List them with beyin.py feedback --list.`
 Salt okunur `python3 beyin.py feedback --list` aynı notları kimlik, yol ve sayılarla listeler.
 İkisi de notun indeksteki güncel kaydını retrieval'ın görünürlük, güven ve kaynak tazeliği
-kapısından (`internal` hedef kitle) geçirir; sonradan özel yapılan veya silinen not sayılmaz.
+kapısından (`internal` hedef kitle) ve kullanım sayaçlarının kendi filtresinden geçirir; sonradan özel
+yapılan, silinen veya sayaçların reddettiği bir ada (ör. `private-plan.md`) taşınan not sayılmaz.
+İndeksten yalnız işaretli kimliklerin kaydı okunur.
 Sayaçlar geri bildirimin zamanını ve notun o anki sürümünü tutmaz: sonraki bir düzeltme veya
 `ok` öncekinden ayırt edilemez, yalnız sayıların dengesi kullanılır. Not, sıralama ve arşiv değişmez.
 
