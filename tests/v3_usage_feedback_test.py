@@ -366,6 +366,26 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertEqual(json.loads(listed.stdout)["notes"],
                          [{"id": "artemis", "source": artemis, "ok": 0, "wrong": 1, "stale": 1}])
 
+    def test_flagged_note_renamed_to_a_name_usage_never_tracks_is_not_listed(self):
+        # The id survives a rename; the new name is one the usage counters reject.
+        ordinary, renamed = "knowledge/Ordinary.md", "knowledge/private-plan.md"
+        self.note(ordinary, "ordinary", "Ordinary harbor schedule: synthetic note body", visibility="internal")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        self.assertIn(ordinary, self.hook("session-a", "a-1", "Ordinary harbor schedule"))
+        result = self.cli("feedback", ordinary, "wrong", CLAUDE_CODE_SESSION_ID="session-a")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.cli("feedback", "--list").stdout)["notes"],
+                         [{"id": "ordinary", "source": ordinary, "ok": 0, "wrong": 1, "stale": 0}])
+        (self.vault_path / ordinary).unlink()
+        self.note(renamed, "ordinary", "Ordinary harbor schedule: synthetic note body", visibility="internal")
+        self.assertEqual(self.cli("sync").returncode, 0)
+
+        opening = self.hook("session-b", "b-1", "", event="SessionStart")
+        self.assertNotIn("Notes marked wrong or stale", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(json.loads(listed.stdout)["notes"], [])
+
     def test_default_internal_visibility_tracks_injection_citation_and_feedback(self):
         internal_explicit = "knowledge/InternalGuide.md"
         plain_default = "knowledge/PlainDefault.md"
