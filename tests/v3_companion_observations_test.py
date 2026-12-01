@@ -1,0 +1,270 @@
+"""Approved observations in the session opening, pending ones only as a count (Refs #94).
+
+The user's approved decision notes under notes/gozlemler/ (kind: inference, validity: current,
+approved_at, observation_of) open every session as one-line readings, newest approval first, at
+most 8 lines and 800 characters. A pending observation of state/observations.jsonl shows only
+as a number, a rejected one never. The opening and doctor read the ledger and the notes and
+write nothing. Synthetic vaults only; the notes go through the real note writer and sync.
+"""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import clean_environ, inherited_env
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3 as runtime
+import beyin_v3_companion as companion
+import beyin_v3_hook as hook
+import beyin_v3_observations as observations
+from beyin_v3_sync import SyncEngine
+
+_spec = importlib.util.spec_from_file_location('beyin_entry_observations', ROOT / 'scripts/beyin_entry.py')
+entry = importlib.util.module_from_spec(_spec)
+sys.modules['beyin_entry_observations'] = entry
+_spec.loader.exec_module(entry)
+
+COMPANION = '🔮 850-Companion'
+SESSION = hashlib.sha256(b'synthetic-observation-session').hexdigest()[:24]
+HEADER = 'Kullanıcı hakkında onaylı gözlemler'
+COUNT = 'Onay bekleyen gözlem: {} (`beyin.py observation list`).\n'
+PENDING_TEXT = 'PENDING_TEXT_CANARY likes long reports'
+PENDING_QUOTE = 'PENDING_QUOTE_CANARY give me every detail'
+REJECTED_TEXT = 'REJECTED_TEXT_CANARY wants emoji'
+REJECTED_QUOTE = 'REJECTED_QUOTE_CANARY add more emoji'
+NOTES = {
+    'Core.md': '# Core\nKimlik notu.\n',
+    'Kurallar.md': '# Kurallar\n- Genel kural bir.\n',
+    'Last-Session.md': '## 2026-11-01 10:00 · etiket · abcd1234\nDevir kartı.\n',
+    'Threads.md': '## Active Threads\n### Thread: T1\n**Status:** active\n',
+    'Journal.md': '# Journal\n## 2026-11-01\nNot.\n',
+}
+RULES = [f'- RULE_{i:02d}: keep this synthetic working rule whole in the opening.' for i in range(60)]
+HEAVY = {
+    'Core.md': '# Core\n' + 'Identity detail line. ' * 80,
+    'Kurallar.md': '# Kurallar\n' + '\n'.join(RULES) + '\n',
+    'Last-Session.md': '## 2026-11-01 10:00 · etiket · abcd1234\n' + 'Handoff detail. ' * 90,
+    'Threads.md': '## Active Threads\n### Thread: T1\n**Status:** active\n' + 'Thread history. ' * 90,
+    'Journal.md': '# Journal\n## 2026-11-01\n' + 'Journal detail. ' * 90,
+}
+BASE = datetime(2026, 11, 20, 9, 0, tzinfo=timezone.utc)
+
+
+def block(texts, pending, total=None):
+    total = len(texts) if total is None else total
+    head = f'{HEADER} ({total}):\n' + ''.join(f'- {text}\n' for text in texts) if total else ''
+    more = total - len(texts)
+    return head + (f'(+{more})\n' if more else '') + COUNT.format(pending)
+
+
+class ObservationOpeningTest(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-companion-observations-')
+        self.addCleanup(self.tmp.cleanup)
+        environment = clean_environ()
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.build(NOTES)
+
+    def build(self, notes):
+        root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        self.vault, self.state = root / 'vault', root / 'state'
+        (self.vault / COMPANION).mkdir(parents=True)
+        for name, body in notes.items():
+            (self.vault / COMPANION / name).write_text(body, encoding='utf-8')
+        self.engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(lambda: getattr(self.engine.store, 'close', lambda: None)())
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.store = runtime.MemoryStore(self.state, self.vault)
+        self.addCleanup(self.store.close)
+        self.made = 0
+
+    def note(self, text, approved_at=None, rejected=False, **extra):
+        """One decision note in the shape `observation approve|reject` writes, at a chosen time."""
+        self.made += 1
+        ident = 'o-' + hashlib.sha256(f'note-{self.made}'.encode()).hexdigest()[:12]
+        metadata = {'kind': 'inference'}
+        if rejected:
+            metadata.update(validity='rejected', rejected_reason='The user said no.',
+                            rejected_at=BASE.isoformat())
+        else:
+            metadata.update(validity='current', approved_at=(approved_at or BASE).isoformat())
+        metadata.update(observation_type='tendency', observation_of=ident,
+                        evidence=[{'session': SESSION, 'quote': f'QUOTE_{self.made} said in session'}],
+                        visibility='internal')
+        metadata.update(extra)
+        source = f'notes/gozlemler/note-{self.made:03d}.md'
+        self.engine.note_create(source, f'# {text}\n\n{text}\n\nKanıt: "QUOTE_{self.made}"', metadata)
+        return source
+
+    def pending(self, count=1):
+        for i in range(count):
+            observations.add(self.vault, self.state, SESSION, 'reaction',
+                             f'{PENDING_TEXT} {i}', f'{PENDING_QUOTE} {i}')
+
+    def opening(self, budget=10000, report=None):
+        text = companion.context(self.store, budget, SESSION, 'claude', report=report)
+        self.assertLessEqual(len(text), budget)
+        return text
+
+    def ledger_state(self):
+        return {path.name: path.read_bytes() for path in sorted(self.state.glob('observations*'))}
+
+    def state_of(self, text, whole):
+        if whole in text:
+            return 'whole'
+        if HEADER in text or 'Approved reading' in text:
+            return 'partial'
+        if '\n' + COUNT.format(2) in text:
+            return 'count'
+        return 'partial' if 'Onay bekleyen' in text else 'none'
+
+    def test_approved_lines_newest_first_with_the_pending_count(self):
+        self.note('Prefers short answers', BASE)
+        self.note('Works late on Fridays', BASE + timedelta(days=2))
+        self.note('Wants plain words', BASE + timedelta(hours=5))
+        self.note(REJECTED_TEXT, rejected=True)
+        self.pending(2)
+        text = self.opening()
+        self.assertIn(block(['Works late on Fridays', 'Wants plain words', 'Prefers short answers'], 2), text)
+        for canary in (PENDING_TEXT, PENDING_QUOTE, REJECTED_TEXT, REJECTED_QUOTE, 'QUOTE_'):
+            self.assertNotIn(canary.split()[0], text)
+
+    def test_eight_lines_and_800_characters_at_most_the_rest_as_a_count(self):
+        texts = [f'Short reading number {i:02d}' for i in range(12)]
+        for i, text in enumerate(texts):
+            self.note(text, BASE + timedelta(minutes=i))
+        self.assertIn(block(texts[::-1][:8], 0, total=12), self.opening())
+        self.build(NOTES)
+        long = [f'LONG_{i} ' + 'w' * 290 for i in range(5)]
+        for i, text in enumerate(long):
+            self.note(text, BASE + timedelta(minutes=i))
+        # Each line is 299 characters: two fit in 800, the third would not.
+        self.assertIn(block(long[::-1][:2], 0, total=5), self.opening())
+
+    def test_no_block_without_an_approved_or_pending_observation(self):
+        for case in ('empty', 'rejected only'):
+            with self.subTest(case=case):
+                self.build(NOTES)
+                if case == 'rejected only':
+                    self.note(REJECTED_TEXT, rejected=True)
+                report = {}
+                text = self.opening(report=report)
+                self.assertNotIn(HEADER, text)
+                self.assertNotIn('Onay bekleyen gözlem', text)
+                self.assertNotIn('REJECTED_TEXT_CANARY', text)
+
+    def test_pending_alone_is_one_count_line(self):
+        self.pending(3)
+        text = self.opening()
+        self.assertIn('\n' + COUNT.format(3), text)
+        self.assertNotIn(HEADER, text)
+        self.assertNotIn('PENDING_', text)
+
+    def test_hidden_or_changed_notes_are_not_shown(self):
+        shown = self.note('Shown reading', BASE)
+        self.note('PRIVATE_CANARY reading', BASE + timedelta(hours=1), visibility='private')
+        self.note('UNTRUSTED_CANARY reading', BASE + timedelta(hours=2), trust='untrusted')
+        edited = self.note('EDITED_CANARY reading', BASE + timedelta(hours=3))
+        (self.vault / edited).write_text((self.vault / edited).read_text(encoding='utf-8') + '\nlater\n',
+                                         encoding='utf-8')  # changed after the last sync: not the indexed note
+        (self.vault / 'notes/gozlemler/hand.md').write_text(
+            '---\n{"kind": "inference", "validity": "current", "approved_at": "2026-11-25T00:00:00+00:00"}\n---\n'
+            '# NO_ID_CANARY reading\n', encoding='utf-8')  # no observation_of: not a decision note
+        self.engine.sync()
+        text = self.opening()
+        self.assertIn(block(['Shown reading'], 0), text)
+        for canary in ('PRIVATE_CANARY', 'UNTRUSTED_CANARY', 'EDITED_CANARY', 'NO_ID_CANARY'):
+            self.assertNotIn(canary, text)
+        self.assertTrue(shown)
+
+    def test_budget_pressure_keeps_the_count_line_then_drops_the_block_never_the_rules_first(self):
+        self.build(HEAVY)
+        for i in range(4):
+            self.note(f'Approved reading {i}', BASE + timedelta(hours=i))
+        self.note(REJECTED_TEXT, rejected=True)
+        self.pending(2)
+        whole = block([f'Approved reading {i}' for i in (3, 2, 1, 0)], 2)
+        seen = set()
+        for budget in range(1000, 24001, 1000):
+            with self.subTest(budget=budget):
+                report = {}
+                text = self.opening(budget, report)
+                for canary in ('PENDING_TEXT_CANARY', 'PENDING_QUOTE_CANARY', 'REJECTED_TEXT_CANARY',
+                               'REJECTED_QUOTE_CANARY'):
+                    self.assertNotIn(canary, text)
+                state = self.state_of(text, whole)
+                self.assertNotEqual(state, 'partial', text)
+                if report['Kurallar.md']['clipped']:
+                    # The block yields before the rules: never an approved line beside clipped rules.
+                    self.assertNotEqual(state, 'whole')
+                seen.add(state)
+                # Same session, same budget: a second render gives the same block.
+                self.assertEqual(self.state_of(self.opening(budget), whole), state)
+        self.assertEqual(seen, {'whole', 'count', 'none'})
+
+    def test_doctor_reports_both_counts_and_nothing_is_written(self):
+        self.note('Prefers short answers', BASE)
+        self.note(REJECTED_TEXT, rejected=True)
+        self.pending(2)
+        # A decision note whose ledger row never landed (a crash between the two writes):
+        # list counts it as decided, and so does the opening, without correcting the ledger.
+        ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Crash reading', 'Crash quote')['id']
+        observations.decide(self.engine, ident, 'approve')
+        rows = (self.state / 'observations.jsonl').read_text(encoding='utf-8').splitlines()
+        (self.state / 'observations.jsonl').write_text('\n'.join(rows[:-1]) + '\n', encoding='utf-8')
+        (self.state / 'observations.lock').unlink(missing_ok=True)
+        before = self.ledger_state()
+        notes_before = {p: p.read_bytes() for p in (self.vault / 'notes/gozlemler').iterdir()}
+        ro_store = runtime.MemoryStore(self.state, self.vault, read_only=True)
+        self.addCleanup(ro_store.close)
+        _, opening = companion.opening_report(ro_store, 8000)
+        self.assertEqual(opening['observations'], {'approved': 2, 'pending': 2})
+        human = entry.human_result({'status': 'ok', 'companion_opening': opening}, 'doctor', '3.20.0')
+        self.assertIn('observations: approved 2, pending 2', human.splitlines())
+        self.assertIn(COUNT.format(2), self.opening())
+        self.assertEqual(self.ledger_state(), before)
+        self.assertEqual({p: p.read_bytes() for p in (self.vault / 'notes/gozlemler').iterdir()}, notes_before)
+        self.assertEqual(len(observations.list_items(self.vault, self.state)), 2)  # list agrees
+
+    def test_session_start_hook_delivers_the_block_and_writes_no_ledger_row(self):
+        # The real path: observation add, approve and reject, then SessionStart through the hook.
+        approved = observations.add(self.vault, self.state, SESSION, 'tendency', 'Reads mail at 7', 'I read mail at 7')
+        rejected = observations.add(self.vault, self.state, SESSION, 'tendency', REJECTED_TEXT, REJECTED_QUOTE)
+        observations.decide(self.engine, approved['id'], 'approve')
+        observations.decide(self.engine, rejected['id'], 'reject', reason='Not true.')
+        self.pending(1)
+        before = self.ledger_state()
+        texts = []
+        for attempt in range(2):
+            payload = dict(hook_event_name='SessionStart', session_id='synthetic-observation-hook')
+            output = io.StringIO()
+            argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude']
+            with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
+                    patch.object(sys, 'stdout', output), \
+                    patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True):
+                hook.main()
+            texts.append(json.loads(output.getvalue())['hookSpecificOutput']['additionalContext'])
+        self.assertIn(block(['Reads mail at 7'], 1), texts[0])
+        for canary in ('PENDING_TEXT_CANARY', 'PENDING_QUOTE_CANARY', 'REJECTED_TEXT_CANARY',
+                       'REJECTED_QUOTE_CANARY', 'I read mail at 7'):
+            self.assertNotIn(canary, texts[0])
+        self.assertEqual(texts[0].count(HEADER), 1)
+        self.assertIn(block(['Reads mail at 7'], 1), texts[1])
+        self.assertEqual(self.ledger_state(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()
