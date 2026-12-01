@@ -668,11 +668,36 @@ def source_context(record):
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+class SourceContextIncomplete(ValueError):
+    """Sizes and record ids only, never text: says which source to split or shorten."""
+
+    def __init__(self, detail):
+        super().__init__('source_context_incomplete')
+        self.detail = detail
+
+
+def context_size_detail(refs, limit):
+    """`oversized_records` lists sources that exceed the limit alone; empty means only the sum does."""
+    windows = []
+    seen_windows = set()
+    oversized = {}
+    for record in refs:
+        text = source_context(record)
+        if text not in seen_windows:
+            seen_windows.add(text)
+            windows.append(text)
+        ident = record['id']
+        if ident not in oversized and len(text) > limit:
+            oversized[ident] = len(text)
+    return dict(context_chars=sum(len(text) for text in windows), context_limit=limit,
+                oversized_records=list(oversized), oversized_record_chars=oversized)
+
+
 def _context(refs, citations, limit=CONTEXT_LIMIT):
     """A cancelled status or far-away correction must not disappear around a quote."""
     windows = list(dict.fromkeys(source_context(r) for r in refs))
     if sum(len(text) for text in windows) > limit:
-        raise ValueError('source_context_incomplete')
+        raise SourceContextIncomplete(context_size_detail(refs, limit))
     return windows
 
 
@@ -733,8 +758,9 @@ def verify_answer(store, claims, *, project, transport=None):
             continue
         try:
             context = _context(refs, claim['citations'], context_limit(mode))
-        except ValueError:
-            item.update(verdict='uncertain', diagnostics=['source_context_incomplete'])
+        except ValueError as exc:
+            item.update(verdict='uncertain', diagnostics=['source_context_incomplete'],
+                        **getattr(exc, 'detail', {}))
             continue
         try:
             _safe(store, context)

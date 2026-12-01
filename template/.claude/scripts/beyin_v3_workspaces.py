@@ -349,7 +349,7 @@ def _validated_sources(vault_root, folders, workspace_id, sources):
         sources = [sources]
     validated = []
     for source in sources or []:
-        folder = _scope_path(source)
+        folder = _workspace_path(vault_root, source, {})
         if not _scope_folder_exists(vault_root, folder):
             raise ValueError(f"source folder not found in vault: {folder}")
         _, owner = _owner(folders, folder)
@@ -401,7 +401,7 @@ def connect_source(vault_root, workspace_id, folder):
     workspace_id = _required_id(workspace_id)
     if not folder:
         raise ValueError("source folder required")
-    norm_src = _scope_path(folder)
+    norm_src = _workspace_path(vault_root, folder, {})
     if not _scope_folder_exists(vault_root, norm_src):
         raise ValueError(f"source folder not found in vault: {norm_src}")
     if workspace_id not in read_workspaces(vault_root):
@@ -462,6 +462,29 @@ def plan_workspace(vault_root, workspace_id, kind="general", name=None, descript
     return _plan(vault_root, workspace_id, kind, name, description, sources, rules)
 
 
+def _workspace_path(vault_root, relative, planned):
+    """Use the unique on-disk spelling for each component of a case-folded binding."""
+    current = Path(vault_root)
+    parts = []
+    for requested in Path(_scope_path(relative)).parts:
+        key = _scope_key(requested)
+        try:
+            with os.scandir(current) as entries:
+                matches = [entry.name for entry in entries if _scope_key(entry.name) == key]
+        except FileNotFoundError:
+            matches = []
+        if len(matches) > 1:
+            raise ValueError(f"ambiguous workspace path: {relative}")
+        prefix = (current, key)
+        name = matches[0] if matches else planned.get(prefix, requested)
+        planned[prefix] = name
+        current = current / name
+        if current.is_symlink():
+            raise ValueError("workspace paths must remain inside the vault without symbolic links")
+        parts.append(name)
+    return "/".join(parts)
+
+
 def _plan(vault_root, workspace_id, kind="general", name=None, description=None, sources=None, rules=None, resume=False, project_parent=None):
     workspace_id = _validate_id(workspace_id)
     _validate_kind(kind)
@@ -474,15 +497,16 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
 
     # Default folders
     parent = _scope_path(project_parent) if project_parent is not None else _project_parent(vault_root)
-    default_project_dir = f"{parent}/{workspace_id}"
-    default_note_dir = f"notes/{workspace_id}"
+    planned = {}
+    default_project_dir = _workspace_path(vault_root, f"{parent}/{workspace_id}", planned)
+    default_note_dir = _workspace_path(vault_root, f"notes/{workspace_id}", planned)
 
     source_list = []
     if sources:
         if isinstance(sources, str):
             sources = [s.strip() for s in sources.split(",") if s.strip()]
         for s in sources:
-            norm = _scope_path(s)
+            norm = _workspace_path(vault_root, s, planned)
             if norm not in source_list:
                 source_list.append(norm)
     if not source_list:
@@ -495,7 +519,7 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
             dirs_to_create.append(norm_d)
 
     # Scaffolding templates
-    rules_file_path = f"{default_project_dir}/Kurallar.md"
+    rules_file_path = _workspace_path(vault_root, f"{default_project_dir}/Kurallar.md", planned)
     rules_body = rules.strip() if isinstance(rules, str) and rules.strip() else "- Bu çalışma alanına ait kararlar ve tercihler yerinde tutulur.\n- Genel vault kuralları geçerlidir."
 
     rules_content = f"""# {display_name} — Kurallar
@@ -513,13 +537,13 @@ def _plan(vault_root, workspace_id, kind="general", name=None, description=None,
 
     # The marker pair marks the only block `beyin.py moc` may later regenerate.
     from beyin_v3_lint import MOC_END_MARKER, MOC_START_MARKER
-    moc_file_path = f"{default_project_dir}/MOC.md"
+    moc_file_path = _workspace_path(vault_root, f"{default_project_dir}/MOC.md", planned)
     moc_content = f"""# {display_name} — Map of Content (MOC)
 
 {desc}
 
 ## Belgeler ve Notlar
-- [[{default_project_dir}/Kurallar|Çalışma Alanı Kuralları]]
+- [[{rules_file_path[:-3]}|Çalışma Alanı Kuralları]]
 
 {MOC_START_MARKER}
 {MOC_END_MARKER}
@@ -724,6 +748,8 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
     root = vault_root.resolve()
 
     def checked_path(relative):
+        if _workspace_path(root, relative, {}) != relative:
+            raise ValueError(f"workspace path spelling changed: {relative}")
         path = root / relative
         if not path.resolve().is_relative_to(root):
             raise ValueError("workspace output must remain inside the vault")
@@ -785,6 +811,9 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
         verification = inspect_workspace(root, workspace_id)
         if not verification.get("rules_exist"):
             raise RuntimeError(f"verification failed: rules file missing at {plan['rules_file']}")
+        for template in plan["files"]:
+            if not checked_path(template["path"]).is_file():
+                raise RuntimeError(f"verification failed: expected a template file at {template['path']}")
         if not all(s.get("exists") for s in verification.get("sources_detail", [])):
             raise RuntimeError("verification failed: one or more source folders not found after creation")
         bound_keys = {_source_key(source) for source in verification.get("sources", [])}

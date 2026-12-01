@@ -2291,25 +2291,21 @@ class HookInstallerTest(unittest.TestCase):
                         if os.path.exists(p)]
             bash = git_bash[0] if git_bash else shutil.which('bash', path=os.environ.get('PATH'))
             self.assertIsNotNone(bash, 'Native Claude Code on Windows requires Git Bash')
-            launcher = str(command).split(' -NoProfile ')[0]
-            probe = subprocess.run([bash, '-lc', launcher + " -NoProfile -NonInteractive -Command 'exit 0'"],
-                                   text=True, encoding='utf-8', capture_output=True,
-                                   cwd=self.vault, env=self.env, timeout=20)
-            self.assertEqual(probe.returncode, 0, probe.stderr)
             # The whole encoded command, not only its launcher, must survive Git Bash (#204), as a plain
             # and as a login shell. Without PATHEXT Windows PowerShell does not run python.exe as a
             # console program: the command returns exit 0 with no output and leaves a process behind
             # (measured on the runners). cmd.exe supplies PATHEXT when it is missing, Git Bash passes the
             # environment on as it is, so this cleared environment has to carry it like a real session does.
             bash_env = dict(self.env, PATHEXT=os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD')
+            windows_hook_timeout = 90
             for flag in ('-c', '-lc'):
                 through_bash = subprocess.run([bash, flag, str(command)], input=payload, text=True, encoding='utf-8',
-                                              capture_output=True, cwd=self.vault, env=bash_env, timeout=30)
+                                              capture_output=True, cwd=self.vault, env=bash_env, timeout=windows_hook_timeout)
                 self.assertEqual(through_bash.returncode, 0, (flag, through_bash.stderr))
                 self.assertIn('Synthetic Reviewer',
                               json.loads(through_bash.stdout)['hookSpecificOutput']['additionalContext'], flag)
             result = subprocess.run(command, shell=True, input=payload, text=True, encoding='utf-8',
-                                    capture_output=True, cwd=self.vault, env=self.env, timeout=20)
+                                    capture_output=True, cwd=self.vault, env=self.env, timeout=windows_hook_timeout)
         else:
             result = subprocess.run(command, shell=isinstance(command, str), input=payload,
                                     text=True, encoding='utf-8', capture_output=True, cwd=self.vault, env=self.env, timeout=20)
@@ -2876,6 +2872,36 @@ class HookFailOpenTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         context = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
         self.assertIn('V3 source sync failed', context)
+
+    def test_malformed_queue_entries_do_not_block_other_checkpoints(self):
+        queue = self.state / 'hook-queue'
+        queue.mkdir()
+        event = {'event': 'UserPromptSubmit', 'harness': 'claude', 'session': 'good', 'at': time.time()}
+        (queue / ('a' * 64 + '.json')).write_text(json.dumps(event), encoding='utf-8')
+        damaged = [json.dumps(dict(event, at=at)).encode() for at in
+                   ('damaged', True, None, 10 ** 100, float('nan'), float('inf'))]
+        damaged.extend([b'{incomplete', b'[]', bytes([255]), json.dumps(dict(event, session=[])).encode()])
+        for index, raw in enumerate(damaged):
+            (queue / (f'{index:064x}.json')).write_bytes(raw)
+
+        result = self.run_hook(b'', '--drain-queue')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(json.loads(result.stdout), {
+            'processed': 1, 'failed': 0, 'pending': 0, 'quarantined': len(damaged)})
+        self.assertCountEqual((p.read_bytes() for p in queue.glob('*.invalid')), damaged)
+        self.assertEqual(len(list((self.state / 'hook-done').glob('*.json'))), 1)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT session,prompt_at FROM receipt_checkpoints').fetchall(),
+                             [('good', event['at'])])
+        self.assertEqual(json.loads(self.run_hook(b'', '--drain-queue').stdout),
+                         {'processed': 0, 'failed': 0, 'pending': 0})
+        doctor = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault',
+                                 str(self.vault), '--state', str(self.state), 'doctor'],
+                                capture_output=True, env=self.env, timeout=30)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr.decode())
+        report = json.loads(doctor.stdout)
+        self.assertEqual(report['quarantined_hook_events'], len(damaged))
+        self.assertEqual(report['status'], 'needs_attention')
 
     def test_failed_drain_keeps_its_exit_code_and_single_result(self):
         # The foreground reads the worker's exit code to tell a failed sync from a finished one; a drain

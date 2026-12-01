@@ -611,6 +611,7 @@ class InstalledOpeningTest(unittest.TestCase):
         project = report['project_rules'][0]
         self.assertEqual((project['source'], project['status']), ('projects/alpha/Kurallar.md', 'clipped'))
         self.assertEqual(project['pinned_omitted'], project['omitted_rules']['count'])
+        self.assertNotIn('ile işaretleyebilirsiniz', human)
         self.assertIn(f'Sabitlenmiş (beyin:pin) {project["pinned_omitted"]} kural açılış payına sığmıyor '
                       '(projects/alpha/Kurallar.md) (bilgi)', human)
 
@@ -640,6 +641,8 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertEqual(report['measurement'], 'reference_opening')
         self.assertIn('Oturuma özel bildirimler gerçek açılışta bu payı azaltabilir.', human)
         self.assertIn(f'Gösterilmeyen kural sıraları {first}-{last} ({omitted}/{total}).', human)
+        self.assertIn('Kurallar-Detay.md', human)
+        self.assertIn('<!-- beyin:pin -->', human)
 
         self.assertIn(f'Kurallar.md açılışta kırpılıyor: kural metni {report["chars"]} karakter; '
                       f'Claude Code açılışı bu ayarlarla (5000 karakter) en fazla {report["share"]} karakterini tam gösterir',

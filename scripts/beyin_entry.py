@@ -395,6 +395,8 @@ def doctor_attention_count(result):
         count += 1  # the line names no note; `sync` does
     if result.get('hook-error.json'):
         count += 1
+    if result.get('quarantined_hook_events'):
+        count += 1
     if (result.get('pending_events') or 0) > 0:
         count += 1
     if isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale':
@@ -1086,7 +1088,19 @@ def human_result(result, command, installed_version=None):
         steps = result.get('steps') or {}
         parts = [f"{k}={v.get('status') if isinstance(v, dict) else v}" for k, v in steps.items()]
         summary = ', '.join(parts) if parts else 'adim yok'
-        return f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."
+        lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
+        if isinstance(result.get('evidence'), dict):
+            evidence_status = result['evidence'].get('status', 'unknown')
+            label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
+            lines.append(label + plain_text(str(evidence_status)))
+        touched = result.get('touched')
+        if isinstance(touched, dict) and isinstance(touched.get('notes'), list):
+            # The notes the session changed, from the write log (#968 item 4), not from the agent's claim.
+            names = [plain_text(str(note.get('source'))) for note in touched['notes'] if isinstance(note, dict)]
+            more = touched.get('more') or 0
+            lines.append('Bu oturumda değişen notlar (yazım kaydı): ' + (', '.join(names) if names else 'yok') +
+                         (f' (+{more})' if more else ''))
+        return '\n'.join(lines)
 
     if command == 'mutation-queue':
         if isinstance(result.get('enabled'), bool):
@@ -1125,6 +1139,9 @@ def human_result(result, command, installed_version=None):
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
+        if result.get('quarantined_hook_events'):
+            lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
+                         "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
         health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
         sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
         if sync_info.get('status') in ('conflict', 'degraded', 'error'):
@@ -1298,11 +1315,14 @@ def human_result(result, command, installed_version=None):
                          ' karakter) en fazla ' + str(rules_opening['share']) + ' karakterini tam gösterir' +
                          (' (gerekçeler de çıkarıldı)' if rules_opening.get('reasons_omitted') else '') +
                          '. Oturuma özel bildirimler gerçek açılışta bu payı azaltabilir. '
-                         'Kuralları kısa tutun; uzun gerekçeyi ve ayrıntıyı ayrı bir nota (ör. Kurallar-Detay.md) taşıyın.')
+                         'Eski tam metni aynı klasördeki Kurallar-Detay.md notuna aynen kopyalayın. '
+                         'Kısa kuralda koşulu, istisnayı ve ayrıntıya bağlantıyı koruyun.')
             omitted = rules_opening.get('omitted_rules')
             if omitted:
                 lines.append(f'Gösterilmeyen kural sıraları {omitted["first"]}-{omitted["last"]} '
                              f'({omitted["count"]}/{omitted["total"]}).')
+                if not rules_opening.get('pinned_omitted'):
+                    lines.append('Açılışta gerekli birkaç maddeyi <!-- beyin:pin --> ile işaretleyebilirsiniz.')
             if rules_opening.get('pinned_omitted'):
                 lines.append(pinned_overflow(rules_opening['pinned_omitted']))
         for proj in rules_opening.get('project_rules') or []:
@@ -1316,12 +1336,15 @@ def human_result(result, command, installed_version=None):
                              str(rules_opening.get('budget')) + ' karakter) en fazla ' + str(proj['share']) +
                              ' karakterini tam gösterir' +
                              (' (gerekçeler de çıkarıldı)' if proj.get('reasons_omitted') else '') +
-                             '. Kuralları kısa tutun; eski veya uzun ayrıntıyı arşiv ya da detay notuna taşıyın.')
+                             '. Eski tam metni proje klasöründeki Kurallar-Detay.md notuna aynen kopyalayın. '
+                             'Kısa kuralda koşulu, istisnayı ve ayrıntıya bağlantıyı koruyun.')
                 p_omitted = proj.get('omitted_rules')
                 if p_omitted:
                     lines.append(f'Gösterilmeyen proje kural sıraları ({source}) '
                                  f'{p_omitted["first"]}-{p_omitted["last"]} '
                                  f'({p_omitted["count"]}/{p_omitted["total"]}).')
+                    if not proj.get('pinned_omitted'):
+                        lines.append('Bu projede açılışta gerekli birkaç maddeyi <!-- beyin:pin --> ile işaretleyebilirsiniz.')
                 if proj.get('pinned_omitted'):
                     lines.append(pinned_overflow(proj['pinned_omitted'], source))
         checked, total = rules_opening.get('project_rules_checked'), rules_opening.get('project_rules_total')
@@ -1635,6 +1658,21 @@ def human_result(result, command, installed_version=None):
     elif command == 'bridge':
         status = result.get('status')
         harness = result.get('harness', 'bilinmiyor')
+        if status == 'installed' and harness == 'openbot':
+            lines = ['OpenBot çalışma alanı köprüsü kuruldu:']
+            for path in result.get('backup_files') or []:
+                lines.append('  Önceki AGENTS.md dosyasının tam yedeği: ' + plain_text(path))
+            for path in result.get('agent_files') or []:
+                lines.append('  Ajan talimatı: ' + plain_text(path))
+            for path in result.get('skill_files') or []:
+                lines.append('  Skill: ' + plain_text(path))
+            if result.get('project_roots'):
+                lines.append('  Kapsanan ajan alanları: ' + ', '.join(plain_text(r) for r in result['project_roots']))
+            for warning in result.get('warnings') or []:
+                lines.append('  Uyarı: ' + plain_text(warning))
+            for cmd in result.get('recommended_commands') or []:
+                lines.append('  Sağlayıcı köprüsü önerisi: ' + plain_text(cmd))
+            return '\n'.join(lines)
         if status == 'installed':
             lines = ['Global kopru kuruldu (' + harness + '):']
             if result.get('hook_file'):
@@ -1652,6 +1690,17 @@ def human_result(result, command, installed_version=None):
                 lines.append('Mevcut kullanici ayarlari korundu; .bak yedegi alindi.')
             return '\n'.join(lines)
         elif status == 'uninstalled':
+            if harness == 'openbot':
+                lines = ['OpenBot çalışma alanı köprüsü kaldırıldı:']
+                for path in result.get('backup_files') or []:
+                    lines.append('  Önceki AGENTS.md dosyasının tam yedeği: ' + plain_text(path))
+                for path in result.get('agent_files') or []:
+                    lines.append('  Temizlenen talimat: ' + plain_text(path))
+                for path in result.get('skill_files') or []:
+                    lines.append('  Kaldırılan skill: ' + plain_text(path))
+                lines.append('  Kaldırılan öğe sayısı: ' + str(result.get('removed_count', 0)))
+                lines.append('Kullanıcıya ait talimat ve skill dosyaları korundu.')
+                return '\n'.join(lines)
             lines = ['Global kopru kaldirildi (' + harness + '):']
             if result.get('hook_file'):
                 lines.append('  Hook ayari: ' + plain_text(result['hook_file']))
@@ -1673,6 +1722,11 @@ def human_result(result, command, installed_version=None):
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')))
+    if isinstance(result.get('evidence'), dict):
+        # Receipt evidence (#967): the status word, so a terminal does not hide a partial or claim-only receipt.
+        evidence_status = result['evidence'].get('status', 'unknown')
+        label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
+        message += '\n' + label + plain_text(str(evidence_status))
     if result.get('trust_review_required'):
         message += '\n' + trust_review_line(result.get('trust_review_files'))
     if result.get('view_conflicts'):
@@ -1725,7 +1779,7 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
-_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create'))
+_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview'))
 
 
 def _scan_leading_argv(argv):
@@ -1814,7 +1868,9 @@ def main(argv=None):
                 pinned_state = Path(raw_state).expanduser().resolve()
             except (OSError, ValueError, RuntimeError):
                 pinned_state = None
-            if state != pinned_state:
+            if state != pinned_state and command == 'receipt-forget-preview':
+                print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
+            elif state != pinned_state:
                 print('Uyari: yabanci varsayilan state yolu bu makinenin yerel state klasorune cozumlendi: ' +
                       plain_text(state) + '. Kalici duzeltme: bu makinede install_v3.py ile kur.', file=sys.stderr)
         else:
@@ -1826,14 +1882,21 @@ def main(argv=None):
             # so on stderr (#205): stdout stays the command's own result, JSON included.
             cli = load_cli(directory)
             state = cli.default_state(vault)
-            print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
-                  'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
-                  'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
-                  'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir.', file=sys.stderr)
+            if command == 'receipt-forget-preview':
+                print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
+            else:
+                print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
+                      'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
+                      'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
+                      'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir.', file=sys.stderr)
         if argv and argv[0] == 'yakala':
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala
             return yakala.main((['--json'] if force_json else []) + argv[1:], vault=vault, state=state)
+        if argv and argv[0] in ('bagla', 'ayir', 'durum', 'kapi'):
+            # Kapı: link a project folder from inside it; its own small CLI, no index or sync engine.
+            import beyin_v3_kapi as kapi
+            return kapi.main(argv, vault=vault, state=state, as_json=force_json)
         if argv and argv[0] == 'web':
             # Optional local web view; only this explicit command ever starts it.
             import beyin_v3_web as web
@@ -1908,6 +1971,8 @@ def main(argv=None):
         return code
     except Exception as exc:
         error = {'error': type(exc).__name__, 'message': str(exc)}
+        if command == 'receipt-forget-preview':
+            error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
         if human:
             print_human(human_result(error, command, installed_version), sys.stderr)
         else:

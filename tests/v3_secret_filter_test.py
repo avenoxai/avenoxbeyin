@@ -230,6 +230,37 @@ class SecretFilterTest(unittest.TestCase):
                     self.assertNotIn(value, filtered)
                     self.assertNotIn(value[8:], filtered)
 
+    def test_webhook_urls_and_more_provider_formats_are_redacted(self):
+        """Formats from the gitleaks default rules; repeated characters as above."""
+        values = [
+            'hooks.slack.com/services/T' + 'A'*10 + '/B' + 'B'*10 + '/' + 'c'*24,
+            'https://discord.com/api/webhooks/' + '1'*18 + '/' + 'd'*68,
+            'https://canary.discord.com/api/v10/webhooks/' + '4'*19 + '/' + 'k'*68,
+            '2'*10 + ':AA' + 'e'*33,
+            'shpat_' + 'f'*32,
+            'shpss_' + '0'*32,
+            'dop_v1_' + 'a'*64,
+            'dor_v1_' + 'b'*64,
+            'pypi-AgEIcHlwaS5vcmc' + 'g'*60,
+            'lin_api_' + 'h'*40,
+            'dp.pt.' + 'i'*43,
+            'ntn_' + '3'*11 + 'j'*35,
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+                    self.assertNotIn(value[8:], filtered)
+        for text in ('Webhook adresi hooks.slack.com/services/ altında oluşturulur.',
+                     'https://hooks.slack.com/services/T000/B000/XXXX',
+                     'https://discord.com/api/webhooks/123/abc',
+                     'shpat_' + 'f'*31, 'lin_api_ anahtarı', 'dop_v1_' + 'g'*64,
+                     'saat 12:30:AA', 'build 1234567:Abc', 'ntn_' + '3'*5):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
@@ -365,6 +396,22 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(f'{name}: Synth3ticValue99', self.state),
                                  ('[REDACTED]', 1))
 
+    def test_prefixed_camel_case_names_are_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        for text in ('"refreshToken": "%s"', 'authToken: %s', 'githubToken=%s', 'botToken=%s',
+                     'dbPassword: %s', '"adminPassword": "%s"', 'appSecret = "%s"',
+                     'jwtSecret: %s', 'stripeSecretKey: %s', 'openaiApiKey: %s'):
+            with self.subTest(text=text):
+                filtered, count = redact(text % value, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(value, filtered)
+        for text in ('maxTokens: 4096', 'padToken = eosToken', 'passwordHash: sha256',
+                     'showPassword: false', 'publicKey: Synth3ticValue99xyz',
+                     'tokenizer.padToken = tokenizer.eosToken', 'Tokenizer: Synth3ticValue99xyz',
+                     'NOTOKENS: Synth3ticValue99xyz'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_api_key_authorization_preserves_prose(self):
         prose = 'Authorization: API-Key credentials are required.'
         self.assertEqual(redact(prose, self.state), (prose, 0))
@@ -374,7 +421,7 @@ class SecretFilterTest(unittest.TestCase):
     def test_write_filter_intent_tables(self):
         save(self.vault, {'secret_filter': True})
         # Preserve the S3 row numbers so a change in either direction is visible.
-        mask_misses = {*range(1, 15), 16, 18, 41, 42, 43, 44, 45}
+        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44, 45}
         for row, text in enumerate(MUST_MASK, 1):
             with self.subTest(table='must mask', row=row, text=text):
                 expected = (text, 0) if row in mask_misses else ('[REDACTED]', 1)
@@ -409,6 +456,26 @@ class SecretFilterTest(unittest.TestCase):
         self.assertEqual(result['facts'], {'Şifre': '[REDACTED]'})
         self.assertEqual(result['secrets_redacted'], 1)
 
+    def test_long_cli_flags_with_a_space_are_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        for text in ('mysql --password %s -u root', 'docker login --password "%s"',
+                     'cli --token %s', 'cli --api-key %s', 'cli --client-secret %s',
+                     'cli --db-password %s', 'gh auth login --with-token %s',
+                     'cli --secret-key `%s`', 'cli --TOKEN %s'):
+            with self.subTest(text=text):
+                filtered, count = redact(text % value, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(value, filtered)
+        for text in ('cli --password-file /run/Synth3ticValue99xyz',
+                     'cli --token-file Synth3ticValue99xyz', 'cli --no-password Synth3ticValue99xyz',
+                     'docker login --password-stdin Synth3ticValue99xyz',
+                     'cli --password --user Synth3ticValue99xyz', 'cli --token $GITHUB_TOKEN',
+                     'the --password flag is deprecated', 'cli --max-tokens 4096',
+                     'cli --tokenizer Synth3ticValue99xyz', 'cli --passwords Synth3ticValue99xyz',
+                     'a--token Synth3ticValue99xyz'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"
@@ -430,6 +497,33 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertGreaterEqual(count, 1)
                 self.assertNotIn(secret, filtered)
                 self.assertEqual(filtered, expected)
+
+    def test_azure_connection_string_keys_and_sas_signature_are_redacted(self):
+        key = 'Zm9vYmFyU3ludGgzdGljS2V5OTl4eXpBQkNERUY='
+        for text in ('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=%s;'
+                     'EndpointSuffix=core.windows.net',
+                     '"AzureWebJobsStorage": "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=%s"',
+                     'Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=%s',
+                     'HostName=hub.azure-devices.net;DeviceId=d1;SharedAccessKey=%s',
+                     'storage_account_key: %s', 'ACCOUNT_KEY=%s',
+                     'https://acct.blob.core.windows.net/c/b?sv=2022-11-02&ss=b&sig=%s&se=2026'):
+            with self.subTest(text=text):
+                filtered, count = redact(text % key, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(key, filtered)
+                self.assertNotIn(key[:12], filtered)
+        url = 'https://acct.blob.core.windows.net/c/b?'
+        signature = key.replace('=', '%3D')
+        for suffix in ('#section', ')', '"', '&se=2026'):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(redact(url + 'sig=' + signature + suffix, self.state),
+                                 (url + '[REDACTED]' + suffix, 1))
+        for text in ('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=;',
+                     'SharedAccessKeyName=RootManageSharedAccessKey;',
+                     'AccountName=acct;EndpointSuffix=core.windows.net',
+                     'https://example.com/p?sig=short&x=1'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
 
     def test_database_uri_credentials_redaction(self):
         """Database connection strings with auth must have their credentials redacted, including @ in passwords."""

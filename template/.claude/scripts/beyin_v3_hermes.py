@@ -48,10 +48,16 @@ LOGGER = logging.getLogger(__name__)
 # reports a generic platform at finalize, so the platform seen on the first turn is kept.
 DEFAULT_UNATTENDED_PLATFORMS = frozenset({"a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"})
 UNATTENDED_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS
-# Only cwd-less gateway sessions use the vault as a project fallback. Attendance
-# configuration can name custom channels, but never makes a local surface a bot.
-GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS
-LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot"})
+# Gateway context (see ``make_hooks``): the callback's own platform is one
+# of Hermes' built-in messaging channels (gateway/config.py ``Platform``, minus the ones Hermes
+# itself counts as non-messaging: ``local``, ``api_server``, ``msgraph_webhook``; ``webhook``
+# stays as it always did), ``a2a``/``cron``, or a channel named in hermes-platforms.json.
+# Configuration never makes a local surface a channel.
+MESSAGING_PLATFORMS = frozenset({"telegram", "discord", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost",
+                                 "matrix", "email", "sms", "dingtalk", "feishu", "wecom", "wecom_callback", "weixin",
+                                 "bluebubbles", "qqbot", "yuanbao", "relay"})
+GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS | MESSAGING_PLATFORMS
+LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot", "local"})
 SETTINGS_FILE = "hermes-platforms.json"
 VAULT_SETTINGS_FILE = ".beyin-hermes.json"
 # Same cadence as the V2 nudge: remind a long interactive session to write a receipt.
@@ -415,8 +421,12 @@ def run_hook(vault, state, payload, python=None, timeout=HOOK_TIMEOUT):
     return text if isinstance(text, str) else ""
 
 
-def make_hooks(vault, state=None, python=None, session_cwd=None):
-    """Build the Hermes hook callables. Pure function so tests can drive them without Hermes."""
+def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=None, is_viewer_submission=None):
+    """Build Hermes hooks. A viewer needs a fresh native-local directory on each submission.
+
+    A messaging channel keeps its existing attendance and workspace policy. A session's
+    remembered platform, directory and conversation history cannot authorize a viewer.
+    """
     vault = Path(vault).expanduser().resolve()
     state = Path(state).expanduser().resolve() if state else _runtime(vault)
     # Hash-keyed, bounded cache of acknowledged counts and uncommitted deltas.
@@ -425,9 +435,13 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
     session_cwds = {}
     sessions_lock = threading.Lock()
 
-    def cwd_payload(kw, platform):
+    def gateway(platform):
+        configured, _ = read_platforms(state, vault)
+        gateways = GATEWAY_PLATFORMS | set(configured["attended"]) | set(configured["unattended"])
+        return isinstance(platform, str) and platform in gateways and platform not in LOCAL_PLATFORMS
+
+    def cwd_payload(kw):
         # Explicit values, including invalid ones, belong to the bridge validator.
-        # Never replace a refused/remote workspace with the gateway launch directory.
         if "cwd" in kw:
             return {"cwd": kw["cwd"] if kw["cwd"] is not None else ""}
         if callable(session_cwd):
@@ -438,11 +452,14 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
                 return {"cwd": ""}
             if cwd:
                 return {"cwd": cwd}
-        configured, _ = read_platforms(state, vault)
-        gateways = GATEWAY_PLATFORMS | set(configured["attended"]) | set(configured["unattended"])
-        if platform in gateways and platform not in LOCAL_PLATFORMS:
-            return {"cwd": str(vault)}
-        return {}
+        # A chat has no workspace: its checkpoint belongs to the vault, never the gateway folder.
+        return {"cwd": str(vault)}
+
+    def run_prompt(kw, selected_cwd):
+        event = "SessionStart" if kw.get("is_first_turn") else "UserPromptSubmit"
+        prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
+        payload = {"hook_event_name": event, "session_id": kw["session_id"], "prompt": prompt, **selected_cwd}
+        return run_hook(vault, state, payload, python)
 
     def before(**kw):
         nonlocal session_cwds
@@ -450,21 +467,38 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
         if not isinstance(session_id, str) or not session_id:
             return None
         first = bool(kw.get("is_first_turn"))
+        if is_viewer_submission is not None or submission_cwd is not None:
+            if not callable(is_viewer_submission):
+                return None
+            try:
+                viewer = is_viewer_submission()
+                if viewer is True:
+                    # Only the host can identify an ordinary CLI/TUI submission; an attached
+                    # viewer may inherit a channel platform. Never cache its current directory.
+                    raw = submission_cwd() if callable(submission_cwd) else None
+                    if not isinstance(raw, str) or not Path(raw).is_absolute():
+                        return None
+                    directory = Path(raw).resolve(strict=True)
+                    if not directory.is_dir() or not directory.is_relative_to(vault):
+                        return None
+                elif viewer is not False:
+                    return None
+            except Exception:
+                # The host or filesystem may reject this lookup. Paths stay out of logs.
+                return None
+            if viewer:
+                text = run_prompt(kw, {"cwd": str(directory)})
+                return {"context": text} if text else None
+        if not gateway(kw.get("platform")):
+            return None
         with sessions_lock:
             info = _update_turns(state, sessions, session_id, kw.get("platform"), first)
             turns = info["turns"]
             platform = info["platform"]
-            selected_cwd = cwd_payload(kw, platform)
-            # An absent cwd leaves the finalize cache intact, but an explicit invalid
-            # cwd or a refused context replaces it so finalize cannot reuse stale data.
-            if selected_cwd:
-                _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
-                session_cwds = _recent_turns(session_cwds, time.time())
-        event = "SessionStart" if first else "UserPromptSubmit"
-        prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
-        payload = {"hook_event_name": event, "session_id": session_id, "prompt": prompt}
-        payload.update(selected_cwd)
-        text = run_hook(vault, state, payload, python)
+            selected_cwd = cwd_payload(kw)
+            _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
+            session_cwds = _recent_turns(session_cwds, time.time())
+        text = run_prompt(kw, selected_cwd)
         parts = [text] if text else []
         unattended = resolve_unattended_platforms(vault, state)
         if turns % REMINDER_EVERY == 0 and platform not in unattended:
@@ -478,14 +512,18 @@ def make_hooks(vault, state=None, python=None, session_cwd=None):
         with sessions_lock:
             info = _update_turns(state, sessions, session_id, finalize=True)
             cached_cwd = session_cwds.pop(_session_key(session_id), None)
+        # Only a counted session on an attended channel closes a vault checkpoint. A local row
+        # (counted by an older release), a never-seen, expired or consumed one ends silently.
         unattended = resolve_unattended_platforms(vault, state)
-        if info and info["platform"] in unattended:
+        if not info or not info["turns"] or not gateway(info["platform"]) or info["platform"] in unattended:
             return None
         payload = {"hook_event_name": "SessionEnd", "session_id": session_id}
         if "cwd" in kw:
-            payload.update(cwd_payload(kw, None))
+            payload["cwd"] = kw["cwd"] if kw["cwd"] is not None else ""
         elif cached_cwd and 0 <= time.time() - cached_cwd["at"] <= TURNS_KEEP_SECONDS:
             payload.update(cached_cwd["payload"])
+        else:
+            payload["cwd"] = str(vault)  # never another session's context or the gateway folder
         run_hook(vault, state, payload, python)
         return None
 
@@ -501,7 +539,9 @@ def register(ctx, vault=None, state=None):
         # Older Hermes releases expose register_hook only. Resolve the optional API
         # inside each turn, not at registration (the gateway serves many sessions).
         cwd_reader = getattr(ctx, "session_cwd", None)
-        hooks = make_hooks(vault, state, session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None)
+        hooks = make_hooks(vault, state, session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None,
+                           submission_cwd=getattr(ctx, "submission_cwd", None),
+                           is_viewer_submission=getattr(ctx, "is_viewer_submission", None))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         # Fail open: a damaged runtime file disables this plugin, never Hermes. The
         # class is enough to diagnose; the file contents stay out of the log.
@@ -535,7 +575,7 @@ def plan_plugin(vault, state):
     manifest = (
         f"name: {PLUGIN_NAME}\n"
         "version: 1.0.0\n"
-        "description: Beyin V3 source-backed memory for Hermes (context on every turn, SessionEnd receipt tracking).\n"
+        "description: Beyin V3 source-backed context and receipt tracking for Hermes.\n"
         "provides_hooks:\n"
         "  - pre_llm_call\n"
         "  - on_session_finalize\n"

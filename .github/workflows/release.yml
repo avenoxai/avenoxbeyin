@@ -9,6 +9,7 @@ on:
       - 'scripts/download_v3_release_baselines.sh'
       - 'scripts/beyin_entry.py'
       - 'template/.claude/scripts/beyin_v3*.py'
+      - 'template/.claude/hermes-compat/**'
       - 'template/.agents/skills/**'
       - 'tests/v3_*.py'
       - 'tests/release_baseline_download_test.py'

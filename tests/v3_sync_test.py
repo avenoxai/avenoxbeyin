@@ -5,6 +5,7 @@ import importlib.util
 import json
 from datetime import datetime
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -858,6 +859,57 @@ class SourceSyncTest(unittest.TestCase):
         self.assertNotIn('done-task', [r['id'] for r in snapshot['records']])
         self.assertIn('violet calibration', json.dumps(snapshot))
         self.assertIn('Synthetic Reviewer', json.dumps(snapshot))
+
+    @unittest.skipUnless(sys.platform in ('darwin', 'linux'), 'POSIX note metadata')
+    def test_task_write_and_recovery_use_note_permissions_and_private_journal(self):
+        path = self.write()
+        path.chmod(0o640)
+        self.engine.sync()
+        self.engine.update_task('nebula-task', 1, {'status': 'waiting'})
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        self.assertEqual(list(self.engine.journal.glob('*.json')), [])
+        with patch('beyin_v3_note_metadata._apply_permissions_and_attributes', side_effect=OSError('refused')):
+            with self.assertRaisesRegex(OSError, 'refused'):
+                self.engine.update_task('nebula-task', 2, {'status': 'done'})
+        self.assertEqual(list(self.engine.journal.glob('*.json')), [])
+        replace = os.replace
+        def interrupt(src, dst):
+            if Path(dst).resolve() == path.resolve():
+                raise OSError('interrupted')
+            replace(src, dst)
+        with patch.object(os, 'replace', side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.engine.update_task('nebula-task', 2, {'status': 'done'})
+        journal, = self.engine.journal.glob('*.json')
+        self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o600)
+        path.chmod(0o604)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o604)
+        self.assertEqual(self.records()[0]['revision'], 3)
+        self.assertFalse(journal.exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'mode change after staging')
+    def test_task_metadata_change_after_journaling_does_not_replay_refused_write(self):
+        path = self.write()
+        path.chmod(0o640)
+        self.engine.sync()
+        original = path.read_bytes()
+        atomic = self.module.atomic
+
+        def change_mode_after_journaling(target, *args, **kwargs):
+            atomic(target, *args, **kwargs)
+            if target.parent == self.engine.journal:
+                path.chmod(0o600)
+
+        with patch.object(self.module, 'atomic', side_effect=change_mode_after_journaling):
+            with self.assertRaisesRegex(OSError, 'changed before replacement'):
+                self.engine.update_task('nebula-task', 1, {'status': 'waiting'})
+        self.assertEqual(list(self.engine.journal.glob('*.json')), [])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(self.records()[0]['revision'], 1)
+        self.assertEqual(path.read_bytes(), original)
 
     def test_source_replace_failure_recovers_consistently(self):
         path = self.write()

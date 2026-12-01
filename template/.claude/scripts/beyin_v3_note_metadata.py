@@ -1,0 +1,202 @@
+"""Stage Markdown rewrites on the destination filesystem and validate metadata before rename."""
+from contextlib import contextmanager, ExitStack
+import errno
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+
+class NoteReplacementRefused(OSError):
+    """The final metadata check refused publication before os.replace was called."""
+
+
+def _snapshot(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError('note replacement requires a single-link regular file')
+    return info
+
+
+def _stamp(info):
+    if info is None:
+        return None
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid, info.st_gid,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns, getattr(info, 'st_flags', 0),
+            getattr(info, 'st_file_attributes', 0))
+
+
+class _DarwinAttributes:
+    """Python does not expose Darwin's descriptor-based extended attribute API."""
+    def __init__(self):
+        import ctypes
+        self.lib = ctypes.CDLL(None, use_errno=True)
+        pointer, size = ctypes.c_void_p, ctypes.c_size_t
+        self.lib.flistxattr.argtypes = [ctypes.c_int, pointer, size, ctypes.c_int]
+        self.lib.fgetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p, pointer, size, ctypes.c_uint32, ctypes.c_int]
+        self.lib.fsetxattr.argtypes = self.lib.fgetxattr.argtypes
+        self.lib.acl_free.argtypes = [pointer]
+        self.lib.acl_get_fd.restype = ctypes.c_void_p
+        self.lib.flistxattr.restype = self.lib.fgetxattr.restype = ctypes.c_ssize_t
+
+    def check_acl(self, fd):
+        import ctypes
+        acl = self.lib.acl_get_fd(fd)
+        if acl:
+            self.lib.acl_free(ctypes.c_void_p(acl))
+            raise OSError('cannot safely replace a note with an extended ACL')
+        error = ctypes.get_errno()
+        if error != errno.ENOENT:  # Darwin reports no ACL on this open inode.
+            raise OSError(error, 'cannot inspect note ACL')
+
+    def _read(self, function, args, tail):
+        import ctypes
+        size = function(*args, None, 0, *tail)
+        if size < 0:
+            raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
+        if size > 1024 * 1024:
+            raise OSError('note extended attribute exceeds the supported copy size')
+        buffer = ctypes.create_string_buffer(size)
+        count = function(*args, buffer, size, *tail)
+        if count != size:
+            raise OSError('note extended attributes changed or could not be read')
+        return buffer.raw
+
+    def names(self, fd):
+        names = self._read(self.lib.flistxattr, (fd,), (0,))
+        return set(filter(None, names.split(b'\0')))
+
+    def get(self, fd, name):
+        return self._read(self.lib.fgetxattr, (fd, name), (0, 0))
+
+    def set(self, fd, name, value):
+        import ctypes
+        if self.lib.fsetxattr(fd, name, value, len(value), 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), 'cannot preserve note extended attribute')
+
+
+class _LinuxAttributes:
+    @staticmethod
+    def names(fd):
+        return {os.fsencode(name) for name in os.listxattr(fd)}
+
+    @staticmethod
+    def get(fd, name):
+        return os.getxattr(fd, name)
+
+    @staticmethod
+    def set(fd, name, value):
+        os.setxattr(fd, name, value)
+
+
+def _apply_permissions_and_attributes(api, source, staged, mode):
+    names, inherited = api.names(source), api.names(staged)
+    if b'system.posix_acl_access' in names | inherited:
+        raise OSError('cannot safely replace a note with an extended ACL')
+    if inherited - names:
+        raise OSError('staged note inherited different extended attributes')
+    for name in names:
+        if name.startswith(b'user.'):
+            api.set(staged, name, api.get(source, name))
+        elif name not in inherited:
+            raise OSError('cannot safely transfer a non-user note extended attribute')
+    # Some filesystems require write permission to set user xattrs on a read-only note.
+    os.fchmod(staged, mode)
+    if api.names(staged) != names or any(api.get(source, n) != api.get(staged, n) for n in names):
+        raise OSError('could not verify note extended attributes after applying permissions')
+
+
+def _prepare_posix(source, staged, info, api):
+    if info.st_mode & 0o7000 or getattr(info, 'st_flags', 0):
+        raise OSError('cannot safely replace a note with special permission bits or file flags')
+    target = os.fstat(staged)
+    if target.st_uid != info.st_uid:
+        raise OSError('cannot preserve note owner')
+    if target.st_gid != info.st_gid:
+        os.fchown(staged, -1, info.st_gid)
+    _apply_permissions_and_attributes(api, source, staged, stat.S_IMODE(info.st_mode))
+    target = os.fstat(staged)
+    if (target.st_uid, target.st_gid, target.st_mode) != (info.st_uid, info.st_gid, info.st_mode):
+        raise OSError('could not verify note owner, group and permissions')
+    if getattr(target, 'st_flags', 0) != getattr(info, 'st_flags', 0):
+        raise OSError('staged note has different file flags')
+
+
+@contextmanager
+def staged_note(path, data, *, expected_exists=None):
+    """Yield the rename so note-edit can journal before it and record success before cleanup."""
+    from beyin_v3_sync import _safe_replace
+    path.parent.mkdir(parents=True, exist_ok=True)
+    info = _snapshot(path)
+    if expected_exists is not None and expected_exists != (info is not None):
+        raise OSError('note existence changed before replacement')
+    with ExitStack() as stack:
+        directory = path.parent
+        source = None
+        if info is not None and os.name != 'nt':
+            if sys.platform == 'darwin':
+                api = _DarwinAttributes()
+            elif sys.platform.startswith('linux') and hasattr(os, 'listxattr'):
+                api = _LinuxAttributes()
+            else:
+                raise OSError('cannot verify note access metadata on this platform')
+            source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stack.callback(os.close, source)
+            if _stamp(os.fstat(source)) != _stamp(info):
+                raise OSError('note changed before staging')
+            # A writable or readable final mode must never expose a pending rewrite.
+            directory = Path(tempfile.mkdtemp(prefix='.beyin-note-', dir=path.parent))
+            stack.callback(directory.rmdir)
+            directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, directory_fd)
+            private = os.fstat(directory_fd)
+            if private.st_uid != os.geteuid() or private.st_mode & 0o077:
+                raise OSError('filesystem cannot provide a private staging directory for this note')
+            if sys.platform == 'darwin':
+                api.check_acl(source)
+                api.check_acl(directory_fd)
+        fd, name = tempfile.mkstemp(prefix='.beyin-note-', suffix='.tmp', dir=directory)
+        try:
+            with os.fdopen(fd, 'wb') as handle:
+                if source is not None and sys.platform == 'darwin':
+                    api.check_acl(fd)
+                if info is not None and os.name == 'nt':
+                    from beyin_v3_bridge import _check_windows_replacement_metadata
+                    _check_windows_replacement_metadata(path, name)
+                    # Keep encryption, compression and other file attributes inherited on the stage.
+                    ignored = stat.FILE_ATTRIBUTE_ARCHIVE | stat.FILE_ATTRIBUTE_NORMAL
+                    if (info.st_file_attributes ^ os.stat(name).st_file_attributes) & ~ignored:
+                        raise OSError('staged note has different Windows file attributes')
+                handle.write(data)
+                handle.flush()
+                if source is not None:
+                    _prepare_posix(source, fd, info, api)
+                os.fsync(fd)
+
+            def publish():
+                try:
+                    if _stamp(_snapshot(path)) != _stamp(info):
+                        raise OSError('note or permissions changed before replacement')
+                    if info is not None and os.name == 'nt':
+                        # Windows ctime can be the creation time, even after an ACL change.
+                        _check_windows_replacement_metadata(path, name)
+                except OSError as exc:
+                    raise NoteReplacementRefused(str(exc)) from exc
+                _safe_replace(name, path)
+
+            yield publish
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+
+def atomic_note(path, text, *, expected_exists=None):
+    from beyin_v3_notes import _fsync_parent
+    with staged_note(path, text.encode('utf-8'), expected_exists=expected_exists) as publish:
+        publish()
+    _fsync_parent(path)

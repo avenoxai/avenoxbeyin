@@ -2,6 +2,7 @@
 """Install or exactly roll back project-local V3 adapters. No global settings."""
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 import importlib.util
 import io
@@ -19,6 +20,19 @@ import zipfile
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
+# Release archives embed these files in this checksum-listed module so older updaters
+# can validate the existing ZIP member allowlist before loading the new installer.
+HERMES_COMPAT_ASSETS = None
+
+
+def hermes_compat_assets():
+    if HERMES_COMPAT_ASSETS is not None:
+        return {name: base64.b64decode(data, validate=True) for name, data in HERMES_COMPAT_ASSETS.items()}
+    directory = ROOT / "template/.claude/hermes-compat"
+    paths = [directory / "LICENSE", *sorted(directory.glob("hermes-agent-*.patch"))]
+    return {path.name: path.read_bytes() for path in paths}
+
+
 # Load the incoming release's rules even when an older updater already imported its own runtime.
 _managed_spec = importlib.util.spec_from_file_location("beyin_install_managed",
     ROOT / "template/.claude/scripts/beyin_v3_managed.py")
@@ -778,6 +792,24 @@ def vault_rebind(vault, state, manifest, allowed):
     return bound
 
 
+def _attach_write_log(connection, state):
+    """Attach an existing regular log to the rebind transaction; never create a missing log."""
+    spec = importlib.util.spec_from_file_location("beyin_install_writelog", ROOT / "template/.claude/scripts/beyin_v3_writelog.py")
+    writelog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(writelog)
+    generation = connection.execute("SELECT value FROM metadata WHERE key='write_log_generation'").fetchone()
+    log = writelog.log_path(state, generation[0] if generation else None)
+    if log.is_symlink() or not log.is_file():
+        return False
+    try:
+        connection.execute("ATTACH DATABASE ? AS observations", (log.resolve().as_uri() + "?mode=rw",))
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+            return False  # A damaged optional log stays unavailable after the move.
+        raise
+    return True
+
+
 def rebind_index(state, old, vault):
     """Back up memory.sqlite3, then move its binding from old to vault in one transaction (#593).
 
@@ -792,36 +824,33 @@ def rebind_index(state, old, vault):
             break
         except FileExistsError:
             index += 1  # an earlier rebind's copy stays the user's
-    connection = sqlite3.connect(database, timeout=10, isolation_level=None)
+    uri = database.resolve().as_uri() + "?mode=rw"
     try:
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as exc:
-            raise ValueError("runtime/updater busy; retry after active work finishes") from exc
-        try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
+            try:
+                log_attached = _attach_write_log(connection, state)
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise ValueError("runtime/updater busy; retry after active work finishes") from exc
+                raise
             row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
             if not row or row[0] != old:
                 raise ValueError("vault binding changed during rebind; rerun the installer")
-            reader = sqlite3.connect(database, timeout=10)
-            try:
-                target = sqlite3.connect(backup)
-                try:
-                    reader.backup(target)
-                finally:
-                    target.close()
-            finally:
-                reader.close()
+            with closing(sqlite3.connect(database, timeout=10)) as reader, closing(sqlite3.connect(backup)) as target:
+                reader.backup(target)
+            if log_attached and connection.execute("SELECT 1 FROM observations.sqlite_master "
+                                                   "WHERE type='table' AND name='log_binding'").fetchone():
+                # Both bindings move under the same transaction; a different or older log is never adopted.
+                connection.execute("UPDATE observations.log_binding SET value=? WHERE key='vault_root' AND value=? "
+                                   "AND (SELECT value FROM observations.log_binding WHERE key='index_id') = "
+                                   "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
             connection.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(vault),))
             connection.execute("COMMIT")
-        except BaseException:
-            try:
-                connection.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            backup.unlink(missing_ok=True)  # the binding is unchanged, so is the database
-            raise
-    finally:
-        connection.close()
+    except BaseException:
+        # Closing the connection rolled back the uncommitted bindings.
+        backup.unlink(missing_ok=True)
+        raise
     return backup
 
 
@@ -961,6 +990,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             add(name, stub)
     for source in sorted((ROOT / "template/.claude/scripts").glob("beyin_v3*.py")):
         add(".claude/scripts/" + source.name, source.read_bytes())
+    for name, data in hermes_compat_assets().items():
+        add(".claude/hermes-compat/" + name, data)
     add("beyin.py", (ROOT / "scripts/beyin_entry.py").read_bytes())
     add(".beyin-runtime.json", jbytes({"state": str(state), "schema": 1}))
     add(".beyin-version", (version + "\n").encode())
@@ -1109,6 +1140,8 @@ Bu vault'ta kullanıcının düşünme ortağı ve ikinci beynisin. Kullanıcın
 Her yeni oturumda mevcut companion klasöründeki Core.md (varsa Soul.md), Kurallar.md, Last-Session.md, aktif Threads.md gövdeleri ve son Journal.md girişini yükle. Hook bunları sınırlı bütçeyle önceliklendirir. Eksik/kırpılmışsa ilgili dosyayı oku; hook çalışmıyorsa da aynı yükleme sırasını izle. Bağlamda `Memory hygiene:` satırı varsa büyük dosyayı okumadan önce `beyin.py companion-compact` çalıştır; eski kayıtlar silinmeden arşive taşınır. Mevcut kişiselleştirilmiş klasörü kullan; ikinci kimlik açma. İlk kurulumda kimlik boşsa kısa bir konuşmayla hitap, çalışma alanı ve beklentileri öğren; cevapları Core.md'ye kaydet. Mevcut kimliği tekrar sorgulama veya şablonla değiştirme.
 
 Anlamlı bir iş parçası bittiğinde (her cevapta değil) beyin skill'indeki ilişki ve öğrenme protokolünü uygula (var olan insan notlarını `note-read` ile oku, `note-edit` ile düzenle): Last-Session'da oturum kartını en üste `## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>` başlığıyla aç (son parça Receipt session kimliğinin ilk 8 karakteri), sonra yalnız kendi kartını baştan yeniden yaz (dosyanın tamamını yeniden yazma, başka oturumların kartını ezme, önceki oturumlar bölümüne dokunma), açık konuyu Threads'te yerinde güncelle, açık kullanıcı düzeltmesini bir iki satırlık kural olarak, kalıcı öğrenimi kaynak bağlantılı knowledge notuna kaydet. Kullanıcının doğrudan söylediği tercih, karar ve olgu çıkarım değildir; istenmesini beklemeden kaydedilir. Beklemeden kaydetmek hedefi değiştirmez: tek bir projeye ya da alana ait düzeltme `mevcut-proje-klasörü/Kurallar.md` (resmî şablonda `🏰 300-Projects/<proje>/Kurallar.md`, eski kasalarda `projects/<proje>/Kurallar.md`; aynı proje için ikinci klasör açma) dosyasına gider, Kurallar.md'de en çok bir satırlık işaretçi kalır; yalnız her işte geçerli kural Kurallar.md'ye tam metin girer. Core ve Journal'ı yalnız yeni ve dayanaklı bir şey olduğunda güncelle. Bunlar kullanıcı notlarıdır; güncellemelerde korunur. Ardından kaynak bağlantılı receipt gönder. Kavram yazınca `knowledge/index.md` kaydını tek satırla güncelle; yalnız gerçek ilişki varsa `knowledge/connections/` altında gerekçeli bağlantı kur, kullanıcının farklı bilgi düzenini koru. Kaynak bağlantılı receipt en son, kart ve Threads düzenlemelerinden sonra gönderilir. Tarih ve saati kartı yazdığın turdaki hook bağlamının `now=` değerinden al; o turda verilmediyse yerel sistem saatini oku, tahmin etme.
+
+İlk mesajın konusu belirsizse istemcinin zaten gösterdiği sohbet bölümünün adını bir ipucu olarak kullan. Arama kapsamını, işlem hedefini ve yetkisini kullanıcının isteğinden belirle. Hedef hala belirsizse sor.
 
 **Dış proje kurulum hedefi:** Cwd'nin vault olması dış bir projeyi buraya kurma izni değildir. Dış kodu klonlamadan, bağımlılık kurmadan veya build çalıştırmadan önce hedefin vault dışında olduğunu doğrula; kullanıcının açıkça belirttiği hedefi izle. Açık hedef vault içindeyse, işlemden önce bu çelişkiyi kullanıcıyla netleştir. Projenin notları ve kararları vault'ta, kodu ve bağımlılıkları ayrı çalışma dizininde tutulur. Beyin'in kendi yönetilen runtime/skill dosyaları dış proje değildir. Bu bir ajan davranış talimatıdır, teknik sandbox garantisi değildir. Mevcut iç içe repo bulgusunu otomatik silme veya taşıma; doctor'ın salt-okunur boundary bulgusunu bildir. Beyin indeksinden dışlamak Obsidian'ın aynı ağacı taramasını engellemez.
 

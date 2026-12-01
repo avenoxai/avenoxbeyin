@@ -79,15 +79,19 @@ class FakeLaya:
                     outer.hits.append(dict(path=self.path, headers=dict(self.headers), body=body))
                     outer.active += 1
                     outer.peak = max(outer.peak, outer.active)
+                # The request leaves the active count before the reply is written: the
+                # client may send its next request as soon as it reads the reply, and
+                # that request must not overlap a thread that has not yet run finally.
                 try:
                     if outer.wait is not None:
                         outer.wait.wait(10)
                     time.sleep(outer.delay)
                     code = outer.status.get(index, 200)
-                    self.reply(code, outer.answer(body) if code == 200 else dict(detail='PRIVATE server detail'))
+                    payload = outer.answer(body) if code == 200 else dict(detail='PRIVATE server detail')
                 finally:
                     with outer.lock:
                         outer.active -= 1
+                self.reply(code, payload)
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
@@ -646,6 +650,9 @@ class AnswerTest(StoreCase):
         self.assertEqual([c['diagnostics'] for c in result['claims'][:10]], [['semantic_shadow']] * 10)
         self.assertNotIn('relation', result['claims'][0])
         self.assertEqual(result['claims'][10]['diagnostics'], ['source_context_incomplete'])
+        self.assertEqual(result['claims'][10]['context_limit'], laya.CONTEXT_CHARS['multilingual'])
+        self.assertEqual(result['claims'][10]['oversized_records'], ['long'])
+        self.assertEqual(result['claims'][10]['oversized_record_chars'], {'long': len(advisor.source_context(long))})
         self.assertEqual((len(self.laya.hits), self.laya.peak), (10, 1))
         self.assertEqual(result['calibration'], 'unverified_for_provider')
 
@@ -662,6 +669,44 @@ class AnswerTest(StoreCase):
         self.assertEqual(result['jev']['relations']['support']['confidence'], 0.8)
         self.assertEqual(len(self.laya.hits), 3)
         self.assertFalse(result['memory_written'])
+
+    def test_memory_assessment_names_the_oversized_source(self):
+        self.config()
+        self.hand_edit(mode='on')
+        long = self.record('note', 'Quartz long note. ' + 'detay ' * 300, project='quartz')
+        proposal = dict(status='proposed', project='quartz', claim='Quartz has a long note.', prior_record_ids=[],
+                        evidence=[dict(record_id='note', source_sha256=long['source_sha256'], quote='Quartz long note.')])
+        result = assess_memory(self.store, proposal, project='quartz')
+        self.assertEqual(result['diagnostics'], ['source_context_incomplete'])
+        self.assertEqual(result['context_limit'], laya.CONTEXT_CHARS['multilingual'])
+        self.assertEqual(result['oversized_records'], ['note'])
+        self.assertEqual(result['oversized_record_chars'], {'note': len(advisor.source_context(long))})
+        serialized = json.dumps(result)
+        self.assertNotIn('detay', serialized)
+        self.assertNotIn(long['source'], serialized)
+        self.assertFalse(self.laya.hits)
+
+    def test_memory_assessment_reports_each_oversized_record_size_without_calling_provider(self):
+        self.config()
+        self.hand_edit(mode='on')
+        long = self.record('note', 'Quartz long note. ' + 'detay ' * 300, project='quartz')
+        short_prior = self.record('short_prior', 'Quartz keeps short summaries.', project='quartz')
+        big_prior = self.record('big_prior', 'Quartz prior archive. ' + 'arsiv ' * 250, project='quartz')
+        proposal = dict(status='proposed', project='quartz', claim='Quartz has a long note.',
+                        prior_record_ids=['short_prior', 'big_prior'],
+                        evidence=[dict(record_id='note', source_sha256=long['source_sha256'], quote='Quartz long note.')])
+        result = assess_memory(self.store, proposal, project='quartz')
+        self.assertEqual(result['diagnostics'], ['source_context_incomplete'])
+        self.assertEqual(result['context_limit'], laya.CONTEXT_CHARS['multilingual'])
+        self.assertEqual(result['oversized_records'], ['note', 'big_prior'])
+        self.assertEqual(result['oversized_record_chars'], {
+            'note': len(advisor.source_context(long)),
+            'big_prior': len(advisor.source_context(big_prior)),
+        })
+        serialized = json.dumps(result)
+        for leaked in ('detay', 'arsiv', long['source'], big_prior['source'], short_prior['source']):
+            self.assertNotIn(leaked, serialized)
+        self.assertFalse(self.laya.hits)
 
 
 HOOK_WRAPPER = '''import contextlib, importlib.util, io, json, sys

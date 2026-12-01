@@ -8,3 +8,5 @@
 *.md  text eol=lf
 *.json text eol=lf
 *.png binary
+# Distribute upstream diffs byte-for-byte. Empty context lines carry a literal space.
+template/.claude/hermes-compat/*.patch -text whitespace=-blank-at-eol,-blank-at-eof

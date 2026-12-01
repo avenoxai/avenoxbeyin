@@ -428,6 +428,59 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(diag2["pending_count"], 1)
         self.assertEqual(diag2["queue_exists"], True)
 
+    def replay_cli(self, session, expected_marker, *flags):
+        proc = subprocess.run([sys.executable, str(CLI), '--vault', str(self.vault), '--state', str(self.state),
+                               'mutation-queue', *(flags or ('--replay',))], cwd=self.vault,
+                              capture_output=True, text=True, env=inherited_env(CLAUDE_CODE_SESSION_ID=session))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        base = self.state / 'receipt-reminders' / _hash(session)
+        for suffix in ('.edited', '.cli'):
+            self.assertEqual(base.with_suffix(suffix).exists(), expected_marker, (session, suffix))
+        return json.loads(proc.stdout)
+
+    def test_replay_window_for_a_new_conflict_copy_and_its_reconciled_retry(self):
+        source = 'notes/shared.md'
+        self.sync.note_create(source, 'initial')
+        mutation_id = mutation.enqueue_mutation(self.state, 'note_create', source, {'text': 'queued'})['mutation_id']
+        conflict = self.replay_cli('conflict-only', True)
+        self.assertEqual((conflict['applied'], conflict['conflicts']), (0, 1))
+        saved = conflict['mutations'][0]['conflict_path']
+        self.assertTrue((self.vault / saved).is_file())
+
+        self.sync.note_edit({'source': source, 'expected_sha256': _hash((self.vault / source).read_bytes()),
+                             'edits': [{'old': 'initial', 'new': 'queued'}]})
+        self.replay_cli('retry-only', False, '--retry', mutation_id)
+        reconciled = self.replay_cli('reconciled-copy', False)
+        self.assertEqual((reconciled['applied'], reconciled['conflicts']), (1, 0))
+        self.assertTrue(reconciled['mutations'][0]['idempotent'])
+        self.assertEqual(reconciled['mutations'][0]['conflict_path'], saved)
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
+
+    def test_mixed_replay_window_follows_writes_even_when_receipts_or_notes_already_match(self):
+        source = 'notes/existing.md'
+        self.sync.note_create(source, 'same')
+        receipt = {'event_id': 'queue-window', 'summary': 'done', 'refs': [source]}
+        receipt_source = 'receipts/' + _hash(receipt['event_id']) + '.md'
+
+        mutation.enqueue_mutation(self.state, 'receipt', receipt_source, receipt)
+        self.assertEqual(self.replay_cli('new-receipt', True)['applied'], 1)
+        original_receipt = (self.vault / receipt_source).read_bytes()
+        mutation.enqueue_mutation(self.state, 'receipt', receipt_source, receipt)
+        mutation.enqueue_mutation(self.state, 'note_update', source,
+                                  {'text': 'same', 'expected_hash': _hash((self.vault / source).read_bytes())})
+        mutation.enqueue_mutation(self.state, 'note_update', source, {'text': 'same', 'expected_hash': '0' * 64})
+        unchanged = self.replay_cli('unchanged-mixed', False)
+        self.assertEqual(unchanged['applied'], 3)
+        self.assertEqual((self.vault / receipt_source).read_bytes(), original_receipt)
+
+        mutation.enqueue_mutation(self.state, 'receipt', receipt_source, receipt)
+        mutation.enqueue_mutation(self.state, 'note_create', source, {'text': 'same'})
+        mutation.enqueue_mutation(self.state, 'note_create', 'notes/fresh.md', {'text': 'new source'})
+        self.assertEqual(self.replay_cli('mixed-with-write', True)['applied'], 3)
+        self.assertTrue((self.vault / 'notes/fresh.md').is_file())
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
+        self.assertEqual(self.replay_cli('empty-replay', False)['replayed'], 0)
+
     def test_cli_mutation_queue_commands(self):
         def run_cli(*args):
             cmd = [sys.executable, str(CLI), "--vault", str(self.vault), "--state", str(self.state)] + list(args)

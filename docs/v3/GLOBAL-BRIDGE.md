@@ -23,6 +23,9 @@ python3 beyin.py bridge --harness codex --project-root "/tam/yol/Projelerim" --i
 
 # OpenCode için (global eklenti dosyası):
 python3 beyin.py bridge --harness opencode --project-root "/tam/yol/Projelerim" --install
+
+# OpenBot ajan çalışma alanı için (AGENTS.md işaretçisi ve skill):
+python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agents/ajanim" --install
 ```
 
 Windows'ta `python3` yerine `py -3` ve gerçek Windows yollarınızı kullanın.
@@ -32,6 +35,14 @@ Ev klasörünüz, onun üst klasörleri, disk ya da bağlı birim kökü ve vaul
 klasörler proje kökü olarak kabul edilmez: `--install` ve `--print-config` hata vererek durur.
 Daha önce böyle bir kökle kurulmuş köprü çalışmaya devam eder; yeniden kurulumda
 aynı kök reddedilir.
+
+Köprü, komut satırındaki köklere ek olarak bu vault'un Kapı kaydındaki klasörlere de hizmet
+eder (`beyin.py bagla` ile tek tek bağlanan proje klasörleri; [KAPI.md](KAPI.md); Pi hariç). Kök vermeden
+kurulum `beyin.py kapi kur` ile yapılır: o komut satırında `--project-root` yoktur ve köprü yalnız
+bağlı klasörlerde çalışır.
+Bir olayda artık var olmayan kök hiçbir şeyi kapsamaz, diğer kökleri ve bağları susturmaz.
+Antigravity konuşmasında her çalışma alanı bir köke ya da aynı bağa düşmelidir; biri dışarıdaysa
+köprü sessiz kalır.
 
 Otomatik kurulum (`--install`):
 - İlgili harness'in global ayar dosyasını otomatik tespit eder ve köprü hook'larını güvenle ekler:
@@ -82,6 +93,11 @@ geçerlidir. `--print-config --harness pi` kullanılmaz. Pi desteği olmayan bir
 sürüme (3.12.0 ve öncesi) `rollback` veya `uninstall` yapmadan önce bu `-e` yolunu
 kişisel Pi ayarından ve takma adlardan kaldırın; extension dosyası silinince Pi
 `--beyin-project-root` bayrağını tanımaz ve açılmaz.
+
+OpenBot için global bir hook ayar dosyası yoktur: `bridge --harness openbot` doğrudan
+seçilen ajan çalışma klasörüne (`--project-root`) sınırlı `AGENTS.md` işaretçisi ile
+`.agents/skills/beyin-v3/SKILL.md` ve `.claude/skills/beyin-v3/SKILL.md` becerilerini
+yazar; ayrıntılar [OpenBot belgesinde](OPENBOT.md).
 
 ### 2. Manuel İnceleme ve Yazdırma (`--print-config`)
 
@@ -309,6 +325,9 @@ python3 beyin.py bridge --harness claude --uninstall
 
 # Codex için:
 python3 beyin.py bridge --harness codex --uninstall
+
+# OpenBot ajan çalışma alanı için:
+python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agents/ajanim" --uninstall
 ```
 
 Otomatik kaldırma (`--uninstall`):

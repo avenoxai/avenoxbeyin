@@ -501,19 +501,19 @@ def _shell_edit(payload, vault, state, harness):
     return shell_edit(payload, vault, state, harness=harness)
 
 
-def _queue_observed_edit(vault, state, payload, harness, observed, at=None):
+def _queue_observed_edit(vault, state, payload, harness, observed, at=None, grant_origin=None):
     """Queue a shell or CLI edit like an editor PostToolUse, so receipt coverage counts its turn
     as edited and a later question turn does not reopen it (#212). Metadata only, marked as such."""
     try:
         event_id = payload.get("event_id")
         enqueue_event(vault, state, dict(payload, hook_event_name="PostToolUse",
                                          event_id=str(event_id) + ":" + observed + "-edit" if event_id else None),
-                      harness, observed=observed, at=at)
+                      harness, observed=observed, at=at, grant_origin=grant_origin)
     except Exception:
         pass  # coverage bookkeeping never costs the reminder
 
 
-def _queue_cli_edit(flag, vault, state, payload, harness="claude"):
+def _queue_cli_edit(flag, vault, state, payload, harness="claude", grant_origin=None):
     """Consume the flag `beyin.py` left for a note or task written through a client shell tool
     (mark_session_edit): shell commands queue no PostToolUse, so this Stop queues one at the write's
     time. Runs before the one-shot reminder checks, as an editor PostToolUse is queued regardless of them."""
@@ -526,7 +526,8 @@ def _queue_cli_edit(flag, vault, state, payload, harness="claude"):
             at = None
         flag.unlink(missing_ok=True)
         valid = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 < at <= time.time()
-        _queue_observed_edit(vault, state, payload, harness, "cli", at=float(at) if valid else None)
+        _queue_observed_edit(vault, state, payload, harness, "cli", at=float(at) if valid else None,
+                             grant_origin=grant_origin)
     except Exception:
         pass  # coverage bookkeeping never costs the reminder
 
@@ -546,7 +547,7 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
     return {"decision": "block", "reason": reason}
 
 
-def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None):
+def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None, *, grant_origin=None):
     """Track edits and return a one-time Stop block or deferred user-prompt notice.
 
     Installed PostToolUse hooks match Edit|Write|apply_patch|MultiEdit|NotebookEdit for Claude and
@@ -583,7 +584,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         pending_knowledge = folder / (digest + ".pending-knowledge")
         next_prompt = event == "UserPromptSubmit"
         if event == "Stop" and harness in ("claude", "antigravity"):
-            _queue_cli_edit(folder / (digest + ".cli"), vault, state, payload, harness=harness)
+            _queue_cli_edit(folder / (digest + ".cli"), vault, state, payload, harness=harness, grant_origin=grant_origin)
         if next_prompt:
             # Quoted worker output is data, not the user's instruction to opt out.
             if is_synthetic_prompt(payload):
@@ -623,7 +624,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if shell is None:
                 return None
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
-            _queue_observed_edit(vault, state, payload, harness, "shell")
+            _queue_observed_edit(vault, state, payload, harness, "shell", grant_origin=grant_origin)
         marker = json.loads(edited.read_text(encoding="utf-8"))
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
@@ -669,13 +670,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         return None  # fail open: never block Stop on a bookkeeping error
 
 
-def enqueue_event(vault, state, payload, harness, observed=None, at=None):
+def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None):
     state = Path(state)
     metadata = {"event": payload.get("hook_event_name"), "harness": harness,
                 "session": hashlib.sha256(str(payload.get("session_id", "unknown")).encode()).hexdigest()[:24]}
     # Keep a bounded label and opaque identity, never the full project path.
     from beyin_v3_bridge import origin
-    project = origin(payload, harness, vault)
+    # Only the bridge supplies a resolved Kapı grant. Native events derive their origin from cwd.
+    project = grant_origin if grant_origin is not None else origin(payload, harness, vault)
     if project:
         metadata.update(project)
     if payload.get('no_memory') is True:
@@ -683,6 +685,11 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None):
     if observed:
         # Recorded by the hook itself, not delivered by the client (a Stop-time shell or CLI edit).
         metadata['observed'] = observed
+    elif (payload.get('hook_event_name') == 'PostToolUse' and vault is not None
+          and isinstance(payload.get('session_id'), str) and payload['session_id'] not in ('', 'unknown')):
+        writes = _editor_writes(vault, state, payload)
+        if writes:
+            metadata['writes'] = writes
     if payload.get('hook_event_name') in ('UserPromptSubmit', 'SessionStart') and is_synthetic_prompt(payload):
         # No person typed this turn (#373): the event stays observable, but it opens no receipt checkpoint.
         metadata['synthetic'] = True
@@ -699,6 +706,118 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None):
     return key
 
 
+EDITOR_WRITE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _exact_editor_path(anchor, parts):
+    """Only observe the spelling the directory inventory uses, including on case-insensitive disks."""
+    for part in parts:
+        with os.scandir(anchor) as entries:
+            if not any(entry.name == part for entry in entries):
+                return False
+        anchor = anchor / part
+    return True
+
+
+def _editor_writes(vault, state, payload):
+    """[{source, sha256}] for vault notes an editor tool wrote (#771 item 4): facts only.
+
+    `source` is the sha256 of the vault-relative path cut to 24 hex, `sha256` the bytes the tool
+    left. The hook cannot know which index event will hold them, so it links nothing; a reader
+    compares these facts with `events`. A path the sync scan never reads is never read here
+    (the scan's own name rules, its file-sync clash copies and `excluded_dirs`). No path and no
+    text enter the queue.
+    """
+    try:
+        from beyin_v3 import _path_redirected
+        from beyin_v3_hygiene import edited_paths, sensitive_excluded
+        from beyin_v3_index import applied_keys, dir_key, exclusions
+        from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file
+        root = Path(vault).resolve()
+        paths = edited_paths(payload, limit=20)
+        if paths:
+            from beyin_v3_sync import stamped_copy
+        excluded = applied_keys(exclusions(state, root)[0], EXCLUDED_DIRS) if paths else frozenset()
+    except Exception:
+        return []
+    writes = []
+    for path in paths:
+        try:
+            relative = path.resolve().relative_to(root)
+            *folders, name = relative.parts
+            # A scan never follows a redirected entry. Compare the editor's spelling
+            # below the vault root, allowing a platform alias above it (e.g. /var).
+            anchor = path.parents[len(folders)]
+            if anchor.resolve() != root or (path.is_relative_to(root) and anchor != root):
+                continue
+            if any(_path_redirected(parent) for parent in (path, *path.parents[:len(folders) + 1])):
+                continue
+            if scan_skips_file(name) or stamped_copy(name) or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders):
+                continue
+            relative = path.relative_to(anchor)
+            if not _exact_editor_path(anchor, relative.parts):
+                continue
+            if not path.is_file() or path.stat().st_size > EDITOR_WRITE_MAX_BYTES:
+                continue
+            with path.open('rb') as handle:
+                content = handle.read(EDITOR_WRITE_MAX_BYTES + 1)  # a file growing after stat stays bounded
+            if len(content) > EDITOR_WRITE_MAX_BYTES:
+                continue
+            writes.append({'source': hashlib.sha256(relative.as_posix().encode()).hexdigest()[:24],
+                           'sha256': hashlib.sha256(content).hexdigest()})
+        except Exception:
+            continue
+    return writes
+
+
+def record_editor_writes(engine, entries):
+    """Store each queued editor write as a `write_log` fact (kind `editor`, no before hash); it never costs the drain."""
+    from beyin_v3 import HARNESSES
+    rows = []
+    for entry in entries:
+        at = entry.get('at')
+        if (not isinstance(at, (float, int)) or not 0 < at < 253402300800
+                or entry.get('harness') not in HARNESSES or not isinstance(entry.get('writes'), list)):
+            continue
+        session, delivery = entry.get('session'), entry.get('delivery')
+        if (not isinstance(session, str) or not re.fullmatch(r'[0-9a-f]{24}', session)
+                or not isinstance(delivery, str) or not re.fullmatch(r'[0-9a-f]{64}', delivery)):
+            continue
+        for ordinal, write in enumerate(entry['writes'][:20]):
+            if not isinstance(write, dict):
+                continue
+            source, digest = write.get('source'), write.get('sha256')
+            if (isinstance(source, str) and re.fullmatch(r'[0-9a-f]{24}', source)
+                    and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)):
+                rows.append((delivery, ordinal, session, entry['harness'], at, 'editor', source, None, digest))
+    if not rows:
+        return
+    try:
+        engine.log_writes(rows)
+    except Exception:
+        pass
+
+
+def _read_queue_event(path):
+    """Only typed metadata reaches checkpoint sorting and SQLite bindings."""
+    event = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(event, dict):
+        raise ValueError("invalid hook event")
+    at = event.get('at')
+    # REAL affinity accepts an integer epoch too, but SQLite bindings cannot
+    # represent arbitrary Python ints. The upper bound is the last UTC year.
+    if type(at) not in (int, float) or not 0 < at < 253402300800:
+        raise ValueError("invalid hook event timestamp")
+    for key in ('event', 'harness', 'session', 'project', 'project_id'):
+        value = event.get(key)
+        if value is None and key in ('project', 'project_id'):
+            continue
+        if not isinstance(value, str):
+            raise ValueError("invalid hook event metadata")
+        value.encode('utf-8')  # SQLite cannot bind lone JSON surrogate escapes.
+    return event
+
+
 def drain_queue(vault, state, maintenance=False):
     state = Path(state)
     from beyin_v3_sync import SyncEngine
@@ -709,8 +828,27 @@ def drain_queue(vault, state, maintenance=False):
             initialize(vault, state)
         engine = SyncEngine(vault, state)
         from beyin_v3_projections import record_checkpoints
-        record_checkpoints(engine, [json.loads(path.read_text(encoding='utf-8')) for path in pending if path.exists()])
+        events = {}
+        quarantined = 0
+        for path in pending:
+            try:
+                events[path] = _read_queue_event(path)
+            except FileNotFoundError:
+                continue  # Another worker already moved the item.
+            except (ValueError, RecursionError):
+                # Keep the original bytes outside the pending glob. A read I/O
+                # failure, unlike malformed data, remains eligible for retry.
+                try:
+                    path.rename(path.with_suffix('.' + uuid.uuid4().hex + '.invalid'))
+                except FileNotFoundError:
+                    continue
+                quarantined += 1
+        record_checkpoints(engine, events.values())
         result = engine.sync()
+        # Replaying a queue file must keep the same delivery id.
+        record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in events.items()])
+        if quarantined:
+            result['quarantined_hook_events'] = quarantined
         from beyin_v3_secrets import health as secret_filter_health
         result['secrets_redacted'] = secret_filter_health(state)['total']
         gap_path = state/'receipt-gaps.json'
@@ -731,7 +869,8 @@ def drain_queue(vault, state, maintenance=False):
             result = dict(result, skill_unmanaged=skills["unmanaged"])
     except Exception as exc:
         record_error(state, exc)
-        return {"processed": 0, "failed": len(pending), "pending": len(pending)}
+        remaining = len(list((state / "hook-queue").glob("*.json")))
+        return {"processed": 0, "failed": remaining, "pending": remaining}
     atomic(state / "hook-health.json", {"at": time.time(), "worker_pid": os.getpid(), "sync": result})
     # A degraded scan is complete but excluded one or more invalid sources. The
     # fresh healthy subset may be injected with an explicit warning. Source
@@ -747,7 +886,7 @@ def drain_queue(vault, state, maintenance=False):
         # moved file), so one event was counted twice once syncs got fast enough to overlap.
         with engine.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            for path in pending:
+            for path in events:
                 (state / "hook-done").mkdir(parents=True, exist_ok=True)
                 try:
                     os.replace(path, state / "hook-done" / path.name)
@@ -769,8 +908,12 @@ def drain_queue(vault, state, maintenance=False):
                 maintain(engine.store)
             except Exception:
                 pass
-        return {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
-    return {"processed": 0, "failed": len(pending), "pending": len(pending)}
+        drained = {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
+        if quarantined:
+            drained["quarantined"] = quarantined
+        return drained
+    remaining = len(list((state / "hook-queue").glob("*.json")))
+    return {"processed": 0, "failed": remaining, "pending": remaining}
 
 
 ANTIGRAVITY_TRANSCRIPT_LIMIT = 2 * 1024 * 1024
@@ -1238,7 +1381,7 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     return 'UserPromptSubmit', False
 
 
-def main():
+def main(*, grant_origin=None):
     started = time.monotonic()
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
@@ -1504,7 +1647,7 @@ def main():
             return
         turn = None
         try:
-            turn = enqueue_event(vault, state, payload, args.harness)
+            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin)
         except OSError as exc:
             if not permission_refused(exc):
                 raise
