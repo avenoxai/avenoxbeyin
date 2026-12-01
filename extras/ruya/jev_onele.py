@@ -172,4 +172,5 @@ def main():
 
 
 if __name__ == "__main__":
+    ozet.komut_cikisi()
     main()
