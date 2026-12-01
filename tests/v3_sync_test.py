@@ -633,6 +633,17 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(self.records()[0]['metadata'], {'status': 'draft', 'kind': 'memory'})
 
+    def test_nested_capitalised_untrusted_marker_keeps_source_excluded(self):
+        source = self.vault / 'nested-gate.md'
+        for header, key in (('metadata:\n  status: Untrusted', 'status'), ('metadata:\n  kind: UNTRUSTED', 'kind')):
+            with self.subTest(header=header):
+                source.write_text('---\nid: nested-gate\nproject: nebula\n' + header +
+                                  '\n---\nNebula calibration nested gate fixture.\n', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'nested ' + key + ' is not applied'):
+                    self.module.parse(source.read_text(encoding='utf-8'))
+                self.assertEqual(self.engine.sync()['status'], 'degraded')
+                self.assertEqual(self.records(), [])
+
     def test_nested_mapping_crlf_and_turkish_keys(self):
         source = self.vault / 'crlf.md'
         source.write_bytes('---\r\nid: crlf-map\r\nproject: nebula\r\nmetadata:\r\n  öncelik: yüksek\r\n'

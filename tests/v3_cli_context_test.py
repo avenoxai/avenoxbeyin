@@ -347,6 +347,32 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(row['id'] for row in json.loads(result.stdout)['records']), ['kept', 'victim'])
 
+    def test_trust_and_rejection_markers_are_whole_words_and_read_the_durum_alias(self):
+        # A marker is the whole value (a custom word that starts with it is not one); `durum` stands in
+        # for a missing status, and the rejection kind folds like the marker.
+        rejection = 'validity: rejected\nrejected_reason: User corrected this.\nrejected_at: 2026-09-24'
+        notes = {
+            'kept': 'kind: preference',
+            'custom-kind': 'kind: untrusted-source-review',
+            'custom-status': 'kind: preference\nstatus: rejected-then-approved',
+            'durum-untrusted': 'durum: Untrusted',
+            'durum-rejected': 'kind: preference\ndurum: Rejected',
+            'kind-upper': 'kind: Preference\nstatus: Rejected',
+            'validity-upper-kind': 'kind: Inference\n' + rejection,
+        }
+        for number, (ident, front) in enumerate(notes.items()):
+            (self.vault / 'notes' / (ident + '.md')).write_text(
+                '---\nid: ' + ident + '\n' + front + '\n---\nSynthetic okapi marmalade note ' + str(number) + '.\n',
+                encoding='utf-8')
+        self.assertEqual(json.loads(self.run_cli('sync').stdout)['status'], 'succeeded')
+        result = self.run_cli('context', 'okapi marmalade', '--no-sync', '--limit', '20')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(row['id'] for row in json.loads(result.stdout)['records']),
+                         ['custom-kind', 'custom-status', 'kept'])
+        doctor = self.run_cli('doctor')
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertEqual(json.loads(doctor.stdout)['validity']['ignored_rejection_count'], 0)
+
     def test_doctor_reports_rejection_on_a_note_without_inference_kind(self):
         rejection = {'validity': 'rejected', 'rejected_reason': 'User corrected this.', 'rejected_at': '2026-09-24'}
         for name, kind in (('plain', None), ('fact', 'fact'), ('inference', 'inference')):
