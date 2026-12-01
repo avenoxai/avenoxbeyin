@@ -1,4 +1,4 @@
-"""A correction said only in chat reaches the next session as a count when nothing was saved (#406, #463)."""
+"""A correction said only in chat reaches the next session as a count when no rule file changed (#406, #463)."""
 from datetime import date
 import hashlib
 import json
@@ -29,26 +29,31 @@ class CorrectionCueTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.vault = Path(self.temp.name) / 'vault'
         self.state = Path(self.temp.name) / 'state'
-        self.vault.mkdir()
-        (self.vault / 'Kurallar.md').write_bytes(b'# Kurallar\n\n- first rule\n')
+        self.cues = self.state / 'correction-cues'
+        (self.vault / 'Companion').mkdir(parents=True)
+        (self.vault / 'Companion/Kurallar.md').write_bytes(b'# Kurallar\n\n- first rule\n')
         (self.vault / 'notes').mkdir()
         (self.vault / 'notes/other.md').write_bytes(b'# Other\n\nfirst body\n')
         SyncEngine(self.vault, self.state).sync()
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
-        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CODEX_THREAD_ID'):
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CODEX_THREAD_ID',
+                     'BEYIN_V3_NO_RECEIPT_REMINDER'):
             self.env.pop(name, None)
         self.events = 0
 
-    def hook(self, event, session, prompt='', harness='claude', **extra):
+    def hook(self, event, session, prompt='', harness='claude', env=None, **extra):
         self.events += 1
         payload = dict({'hook_event_name': event, 'session_id': session, 'event_id': f'e{self.events}',
                         'cwd': str(self.vault), 'prompt': prompt}, **extra)
         done = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault),
                                '--state', str(self.state), '--harness', harness],
                               input=json.dumps(payload), text=True, encoding='utf-8', capture_output=True,
-                              timeout=60, env=self.env, cwd=str(self.vault))
+                              timeout=60, env=dict(self.env, **(env or {})), cwd=str(self.vault))
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout or '{}').get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def opening(self, session='session-z', harness='claude'):
+        return self.hook('SessionStart', session, harness=harness)
 
     def cli(self, *args, session=None, request=None):
         env = dict(self.env, **({'CLAUDE_CODE_SESSION_ID': session} if session else {}))
@@ -64,61 +69,88 @@ class CorrectionCueTest(unittest.TestCase):
         self.cli('note-edit', '--file', '-', session=session,
                  request={'source': source, 'expected_sha256': digest, 'edits': [{'old': old, 'new': new}]})
 
-    def notice(self, count, latest_session, read='Read it'):
-        return (f'Earlier sessions with a user correction or preference and no write to Kurallar.md, Core.md or '
-                f'Soul.md: {count} (latest {date.today().isoformat()}, session {receipt_session(latest_session)[:8]}). '
-                f'{read} and save what still holds.')
+    def cue_file(self, session, harness='claude'):
+        return self.cues / f'{harness}-{receipt_session(session)}.json'
 
-    def test_a_correction_with_no_rule_write_is_named_at_the_next_session_start(self):
+    def notice(self, count, latest_session, read='Read it'):
+        return (f'Earlier sessions with a possible user correction or preference and no change to Kurallar.md, '
+                f'Core.md or Soul.md since: {count} (latest {date.today().isoformat()}, session '
+                f'{receipt_session(latest_session)[:8]}). {read} and save what still holds.')
+
+    def test_a_correction_with_no_rule_change_is_named_at_the_next_session_start(self):
         self.hook('UserPromptSubmit', 'session-a', CORRECTION)
-        opening = self.hook('SessionStart', 'session-b')
+        opening = self.opening('session-b')
         self.assertIn(self.notice(1, 'session-a'), opening)
         self.assertNotIn('satır', opening)
         stored = b''.join(path.read_bytes() for path in self.state.rglob('*') if path.is_file())
         self.assertNotIn('satır'.encode(), stored)
         self.assertNotIn(b'satir', stored)
+        self.assertEqual(set(json.loads(self.cue_file('session-a').read_text(encoding='utf-8'))), {'last', 'rules'})
 
-    def test_only_human_cue_sessions_without_a_rule_file_write_count(self):
-        self.hook('UserPromptSubmit', 'session-a', CORRECTION)
-        # A rule saved with note-edit, or with an editor tool in a project folder, closes the session.
-        self.hook('UserPromptSubmit', 'session-c', 'From now on always write prices in USD')
-        self.note_edit('Kurallar.md', '- first rule', '- first rule\n- prices in USD', 'session-c')
-        self.hook('UserPromptSubmit', 'session-e', 'bundan sonra her zaman USD yaz')
-        rules = self.vault / 'projects/x/Kurallar.md'
-        rules.parent.mkdir(parents=True)
-        rules.write_bytes(b'# Kurallar\n\n- USD\n')
-        self.hook('PostToolUse', 'session-e', tool_name='Write',
-                  tool_input={'file_path': str(rules), 'content': '# Kurallar\n\n- USD\n'})
-        import beyin_v3_hook
-        beyin_v3_hook.drain_queue(self.vault, self.state)
+    def test_any_change_to_a_rule_file_after_the_cue_closes_the_session(self):
+        rules = self.vault / 'Companion/Kurallar.md'
+        project_rules = self.vault / 'projects/x/Kurallar.md'
+        project_rules.parent.mkdir(parents=True)
+        project_rules.write_bytes(b'# Kurallar\n\n- EUR\n')
+        steps = (
+            ('note-edit', lambda: self.note_edit('Companion/Kurallar.md', '- first rule',
+                                                 '- first rule\n- prices in USD', 'session-c')),
+            ('editor Write', lambda: (
+                (self.vault / 'Companion/Soul.md').write_bytes(b'# Soul\n\n- short answers\n'),
+                self.hook('PostToolUse', 'session-c', tool_name='Write',
+                          tool_input={'file_path': str(self.vault / 'Companion/Soul.md'),
+                                      'content': '# Soul\n\n- short answers\n'}))),
+            ('plain write', lambda: (self.vault / 'Companion/Core.md').write_bytes(b'# Core\n\n- Name: Ada\n')),
+            ('project rules', lambda: project_rules.write_bytes(b'# Kurallar\n\n- USD, not EUR\n')),
+            ('rule file restored to other bytes', lambda: rules.write_bytes(b'# Kurallar\n\n- first rule\n')),
+        )
+        for label, change in steps:
+            with self.subTest(label):
+                self.hook('UserPromptSubmit', 'session-c', 'From now on always write prices in USD')
+                self.assertIn(self.notice(1, 'session-c'), self.opening())
+                change()
+                self.assertNotIn('Earlier sessions', self.opening())
+
+    def test_only_human_cue_sessions_with_unchanged_rules_count(self):
         # A write to an unrelated note does not save the correction.
         self.hook('UserPromptSubmit', 'session-d', 'No, that is wrong.')
         self.note_edit('notes/other.md', 'first body', 'second body', 'session-d')
-        # No person typed it, the person opted out, no memory, or a client whose writes are not attributed.
+        # No person typed it, a delegated agent sent it, or no memory.
         self.hook('UserPromptSubmit', 'session-f', CORRECTION, origin={'kind': 'task-notification'})
-        self.hook('UserPromptSubmit', 'session-g', CORRECTION)
-        self.hook('UserPromptSubmit', 'session-g', '[kaydetme] devam et')
+        self.hook('UserPromptSubmit', 'session-f2', CORRECTION, agent_id='agent-1', agent_type='helper')
         self.hook('UserPromptSubmit', 'session-h', CORRECTION, no_memory=True)
-        self.hook('UserPromptSubmit', 'session-i', CORRECTION, harness='codex')
+        # [kaydetme] holds for the rest of the session, also with the receipt reminder off.
+        quiet = {'BEYIN_V3_NO_RECEIPT_REMINDER': '1'}
+        self.hook('UserPromptSubmit', 'session-g', CORRECTION, env=quiet)
+        self.hook('UserPromptSubmit', 'session-g', '[kaydetme] devam et', env=quiet)
+        self.hook('UserPromptSubmit', 'session-g', CORRECTION, env=quiet)
         # Marked with chat-trace backfill --skip, or older than the window.
         self.hook('UserPromptSubmit', 'session-j', CORRECTION)
         (self.state / 'chat-trace-backfill.json').write_text(json.dumps(
             {'schema': 1, 'sessions': {receipt_session('session-j'): 'skipped'}}), encoding='utf-8')
         self.hook('UserPromptSubmit', 'session-k', CORRECTION)
-        old = self.state / 'correction-cues' / f'claude-{receipt_session("session-k")}.json'
-        value = json.loads(old.read_text(encoding='utf-8'))
-        old.write_text(json.dumps(dict(value, last=time.time() - 8 * 86400)), encoding='utf-8')
-
-        self.assertEqual(sorted(path.name for path in (self.state / 'correction-cues').iterdir()), sorted(
-            f'claude-{receipt_session(s)}.json' for s in ('session-a', 'session-c', 'session-d', 'session-e',
-                                                         'session-j', 'session-k')))
-        # The current session is not an earlier one.
-        self.assertIn(self.notice(1, 'session-a'), self.hook('SessionStart', 'session-d'))
-        self.assertIn(self.notice(2, 'session-d'), self.hook('SessionStart', 'session-z'))
-        self.assertFalse(old.exists())
+        old = self.cue_file('session-k')
+        old.write_text(json.dumps(dict(json.loads(old.read_text(encoding='utf-8')), last=time.time() - 8 * 86400)),
+                       encoding='utf-8')
+        # One damaged file does not hide the others.
+        for name, body in (('claude-' + 'a' * 24, '{"last": Infinity, "rules": []}'),
+                           ('claude-' + 'b' * 24, '[1, 2]'), ('claude-' + 'c' * 24, '{"last": "1", "rules": []}'),
+                           ('claude-' + 'd' * 24, '{"last": 1, "rules": {}}'), ('claude-' + 'e' * 24, 'not json')):
+            (self.cues / (name + '.json')).write_text(body, encoding='utf-8')
+        # Any client counts now: a rule change is seen on disk, whoever made it.
+        self.hook('UserPromptSubmit', 'session-i', CORRECTION, harness='codex')
         self.cli('chat-trace', 'on')
-        command = f'Read it with beyin.py chat-trace backfill --session {receipt_session("session-d")} --show'
-        self.assertIn(self.notice(2, 'session-d', command), self.hook('SessionStart', 'session-y'))
+        self.assertIn(self.notice(2, 'session-i'), self.opening())  # latest is Codex: no backfill command
+        self.hook('UserPromptSubmit', 'session-a', CORRECTION)
+
+        self.assertFalse(any(self.cue_file(s).exists() for s in ('session-f', 'session-f2', 'session-h', 'session-g')))
+        self.assertTrue(self.cue_file('session-i', 'codex').exists())
+        # The current session is the (client, session) pair, and SessionStart deletes nothing.
+        command = f'Read it with beyin.py chat-trace backfill --session {receipt_session("session-a")} --show'
+        self.assertIn(self.notice(2, 'session-a', command), self.opening('session-d'))
+        self.assertIn(self.notice(3, 'session-a', command), self.opening('session-i'))
+        self.assertIn(self.notice(2, 'session-i'), self.opening('session-a'))
+        self.assertTrue(old.exists())
         self.assertNotIn('Earlier sessions', self.hook('UserPromptSubmit', 'session-y', 'next task'))
 
     def test_ordinary_requests_and_pasted_text_are_not_corrections(self):
@@ -127,10 +159,30 @@ class CorrectionCueTest(unittest.TestCase):
         for prompt in ('Artık sorunsuz çalışıyor mu?', 'Always run the tests. Do not skip any, never.',
                        'Bu ürünü neden tercih etmişler?', 'Paste: ' + 'hayır, yanlış anladın ' * 30):
             self.hook('UserPromptSubmit', 'session-p', prompt)
-        self.assertFalse((self.state / 'correction-cues' / f'claude-{receipt_session("session-p")}.json').exists())
-        for prompt in ('Hayır, sabitlensin', 'SANA LİNK ATTIĞIMDA HER ZAMAN BU TARAYICIYI KULLAN',
-                       'Mekanik bir şey istemiyorum', 'From now on, answer in English.'):
-            self.hook('UserPromptSubmit', 'session-q', prompt)
-        value = json.loads((self.state / 'correction-cues' / f'claude-{receipt_session("session-q")}.json')
-                           .read_text(encoding='utf-8'))
-        self.assertEqual(value['count'], 4)
+        self.assertFalse(self.cue_file('session-p').exists())
+        for index, prompt in enumerate(('Hayır, sabitlensin', 'SANA LİNK ATTIĞIMDA HER ZAMAN BU TARAYICIYI KULLAN',
+                                        'Mekanik bir şey istemiyorum', 'From now on, answer in English.')):
+            self.hook('UserPromptSubmit', f'session-q{index}', prompt)
+            self.assertTrue(self.cue_file(f'session-q{index}').exists(), prompt)
+
+    def test_worker_retention_removes_expired_cues_and_leftover_temp_files(self):
+        import beyin_v3_retention
+        self.hook('UserPromptSubmit', 'session-old', CORRECTION)
+        self.hook('UserPromptSubmit', 'session-new', CORRECTION)
+        self.hook('UserPromptSubmit', 'session-new', '[kaydetme]')
+        self.hook('UserPromptSubmit', 'session-new2', CORRECTION)
+        leftover = self.cues / (self.cue_file('session-new2').name + '.' + 'f' * 32 + '.tmp')
+        leftover.write_bytes(b'{')
+        old = time.time() - 8 * 86400
+        for path in (self.cue_file('session-old'), leftover):
+            os.utime(path, (old, old))
+        marker = self.cues / (self.cue_file('session-new').stem + '.optout')
+        self.assertTrue(marker.exists())
+        beyin_v3_retention.sweep_session_markers(self.state)
+        beyin_v3_retention.sweep_temp_files(self.state)
+        self.assertEqual(sorted(path.name for path in self.cues.iterdir()),
+                         sorted((marker.name, self.cue_file('session-new2').name)))
+
+
+if __name__ == '__main__':
+    unittest.main()
