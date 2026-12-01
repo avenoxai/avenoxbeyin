@@ -342,6 +342,49 @@ class AgentBridgeLeaseTest(unittest.TestCase):
         self.assertNotIn('tools', responses[1].get('result', {}))
 
 
+class AgentLateReconcileTest(fixtures.AgentFiles):
+    def cli(self, *argv):
+        output = io.StringIO()
+        with patch.object(yakala.sys, 'stdout', output):
+            self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=self.state), 0)
+        return json.loads(output.getvalue())
+
+    def worker(self):
+        self.assertEqual(yakala.main(['_ajan-worker', '--state', str(self.state)],
+                                     vault=self.vault, state=self.state), 0)
+
+    def durum(self, card_id):
+        return {row['id']: row['durum'] for row in self.cli('liste')['kartlar']}[card_id]
+
+    def test_late_reconcile_never_reverts_a_card_the_user_finished(self):
+        real = yakala._agent_json
+
+        def locked_once(path, value):
+            # One transient lock (antivirus, sync) on the write that clears card_reconcile.
+            if path.name == 'job.json' and value.get('card_reconcile') is False and \
+                    value.get('state') in ('approval_required', 'failed'):
+                raise OSError('simulated file lock')
+            return real(path, value)
+
+        for failure, ended, user_steps in (
+                (FileNotFoundError('claude'), 'onay-bekliyor', (('ajan-serbest',), ('isle',), ('bitti',))),
+                (RuntimeError('client crashed'), 'hata', (('bitti',),))):
+            with self.subTest(ended=ended):
+                self.configure()
+                _, job, card = self.queued(text='Kart ' + ended)
+                with patch.object(yakala, '_agent_executable', side_effect=failure), \
+                        patch.object(yakala, '_agent_json', side_effect=locked_once):
+                    self.worker()
+                self.assertEqual(self.durum(card['id']), ended)
+                self.assertTrue(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+                for step in user_steps:
+                    self.cli(*step, card['id'])
+                self.assertEqual(self.durum(card['id']), 'islendi')
+                self.worker()  # any later Ctrl+Enter, ajan-gonder or ajan-devam wakes it
+                self.assertEqual(self.durum(card['id']), 'islendi')
+                self.assertFalse(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+
+
 @unittest.skipIf(os.name == 'nt', 'POSIX guardian integration; Windows uses its native Job Object.')
 class AgentPosixGuardianTest(unittest.TestCase):
     def setUp(self):
