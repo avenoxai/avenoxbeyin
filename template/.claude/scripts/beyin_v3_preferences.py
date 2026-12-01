@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import tempfile
@@ -56,6 +57,31 @@ def _load(path):
 def read(vault):
     path = preferences_path(vault)
     return validate(_load(path) if path.exists() else {})
+
+
+def note_language_tag(value):
+    if not isinstance(value, str) or (value and not re.fullmatch(r'[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,5}', value)):
+        raise ValueError('note-language requires a language tag such as en or pt-BR, or an empty string')
+    return value
+
+
+def read_note_language(vault):
+    path = Path(vault) / '.beyin-note-language.json'
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return ''
+    if _is_redirected_or_nonregular(info) or info.st_size > 1024:
+        raise ValueError('Invalid .beyin-note-language.json')
+    return note_language_tag(_load(path))
+
+
+def save_note_language(vault, tag):
+    from beyin_v3_sync import atomic
+    read_note_language(vault)
+    path = Path(vault) / '.beyin-note-language.json'
+    atomic(path, json.dumps(note_language_tag(tag)) + '\n')
+    return tag
 
 
 def _daily_layout_path(vault):

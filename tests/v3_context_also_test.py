@@ -65,6 +65,26 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertIn(b'The boiler is serviced in October.', human.stdout)
 
+    def test_installed_note_language_hint_is_independent_of_hidden_notes(self):
+        def command(*args):
+            result = run_python(self.vault / 'beyin.py', list(args), self.vault, self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        query = 'Kombi bakımı ne zaman'
+        self.assertNotIn('hint', self.search(query))
+        self.assertEqual(command('preferences', '--note-language', 'en')['note_language'], 'en')
+        self.assertEqual(command('doctor')['note_language'], 'en')
+        self.note('schedule', 'The boiler is serviced in October.')
+        empty = self.search(query)
+        self.assertIn('note language is en', empty['hint'])
+        self.note('hidden', query, visibility='private')
+        self.assertEqual(self.search(query), empty)
+        found = self.search(query, '--also', 'boiler service')
+        self.assertEqual([item['id'] for item in found['records']], ['schedule'])
+        self.assertNotIn('hint', found)
+        command('preferences', '--note-language', '')
+        self.assertNotIn('hint', self.search(query))
+
     def test_alternate_correction_names_only_its_delivered_evidence(self):
         self.note('pump', 'Zorblat is the irrigation pump in the east field.')
         self.note('heating', 'Boiler service takes place in October.')
