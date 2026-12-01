@@ -1481,6 +1481,7 @@ def parser(note_namespace=None, is_json=False):
         epilog=_preferences_env_epilog(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty string clears it")
     settings.add_argument("--profile", choices=("normal", "economical", "manual"))
     settings.add_argument("--auto-sync", choices=("on", "off"))
     settings.add_argument("--interval-minutes", type=int)
@@ -1943,6 +1944,9 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "preferences":
             _ensure_scripts_path()
             import beyin_v3_preferences as preferences
+            note_language = preferences.read_note_language(vault)
+            if args.note_language is not None:
+                preferences.note_language_tag(args.note_language)
             daily_layout = preferences.read_daily_layout(vault)  # validate before saving any setting
             import beyin_v3_companion as companion
             limits = {name: value for name, value in (('Last-Session.md', args.last_session_chars),
@@ -2028,6 +2032,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 cfg = dict(context_fill.load_config(state), **fill_changes)
                 context_fill.save_config(state, cfg)
                 result.update(status="saved", context_fill=cfg)
+            result['note_language'] = (preferences.save_note_language(vault, args.note_language)
+                                       if args.note_language is not None else note_language)
             result['daily_layout'] = daily_layout
             if args.daily_layout is not None:
                 result['daily_layout'] = preferences.save_daily_layout(vault, args.daily_layout)
@@ -2232,6 +2238,10 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_preferences as preferences
             prefs = preferences.read(vault)
             result['preferences'] = prefs
+            try:
+                result['note_language'] = preferences.read_note_language(vault)
+            except (ValueError, OSError):
+                result['note_language_notice'] = 'Invalid .beyin-note-language.json'
             result['env_overrides'] = read_env_overrides()
             # First-use setup summary: context budget, secret filter, remote transmission (#691.3)
             result['setup_summary'] = {
@@ -3053,6 +3063,15 @@ def main(argv=None, return_result=False, outside_check=True):
                 return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
                                if engine._stem(word) not in engine.STOPWORDS | covered})
 
+            if not args.jev and also is None and result.get('abstained'):
+                import beyin_v3_preferences as preferences
+                try:
+                    language = preferences.read_note_language(vault)
+                except (ValueError, OSError):
+                    language = ''
+                if language:
+                    result['hint'] = (f'The configured note language is {language}. If your query uses another '
+                                      'language, retry with --also and subject words in the note language. Keep names as given.')
             result['unmatched_terms'] = unmatched(params['query'])
             if also is not None:
                 result['also_unmatched_terms'] = unmatched(also)
