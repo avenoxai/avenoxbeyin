@@ -306,6 +306,43 @@ APP_JS = r"""
   }
 
   // --- hafıza -----------------------------------------------------------
+  async function envanter() {
+    const alan = bosalt($('envanter-kategoriler'));
+    const veri = await api('/api/envanter');
+    Object.entries(veri.kategoriler).forEach(function ([ad, ogeler]) {
+      const kart = el('details', { class: 'kart' }, el('summary', { text: ad + ' (' + ogeler.length + ')' }));
+      const gruplar = new Map();
+      ogeler.forEach(function (oge) {
+        if (!gruplar.has(oge.grup)) {
+          const grup = el('details', {}, el('summary', { text: oge.grup }));
+          gruplar.set(oge.grup, grup);
+          kart.append(grup);
+        }
+        const detay = el('details', {}, el('summary', { text: oge.ad }),
+          el('p', { text: oge.yol }), el('p', { text: oge.bilgi }));
+        if (oge.yol.toLowerCase().endsWith('.md')) {
+          const metin = el('pre', { class: 'onizleme' });
+          detay.append(metin);
+          detay.addEventListener('toggle', async function () {
+            if (!detay.open) { return; }
+            try {
+              const yanit = await api('/api/envanter/onizle?yol=' + encodeURIComponent(oge.yol));
+              metin.textContent = yanit.metin ?? 'Önizleme kapalı.';
+            } catch (error) { metin.textContent = error.message; }
+          });
+        }
+        gruplar.get(oge.grup).append(detay);
+      });
+      alan.append(kart);
+    });
+  }
+  $('envanter-baglantilar').addEventListener('click', async function () {
+    try {
+      const sonuc = await api('/api/envanter/baglantilar');
+      $('envanter-sonuc').textContent = sonuc.taranan + ' dosya tarandı, ' + sonuc.kirik + ' kırık bağlantı.';
+    } catch (error) { bildir(error.message, true); }
+  });
+
   async function hafiza() {
     const liste = bosalt($('hafiza-listesi'));
     try {
@@ -425,7 +462,7 @@ APP_JS = r"""
   }
 
   // --- gezinme ------------------------------------------------------------
-  const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza };
+  const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter };
   function goster() {
     let ad = window.location.hash.replace('#', '');
     if (!(ad in YUKLE)) { ad = 'kokpit'; }
@@ -505,6 +542,7 @@ _INDEX = """<!DOCTYPE html>
       <a href="#gozden-gecir" data-gorunum="gozden-gecir">Gözden geçir</a>
       <a href="#arama" data-gorunum="arama">Arama</a>
       <a href="#makbuzlar" data-gorunum="makbuzlar">Receipt'ler</a>
+      <a href="#envanter" data-gorunum="envanter">Envanter</a>
       <a href="#hafiza" data-gorunum="hafiza">Hafıza</a>
     </nav>
     <div class="alt">
@@ -570,6 +608,12 @@ _INDEX = """<!DOCTYPE html>
       <h1>Receipt'ler</h1>
       <p id="makbuz-notu" class="aciklama"></p>
       <ul id="makbuz-listesi" class="liste"></ul>
+    </section>
+    <section id="gorunum-envanter" class="gorunum" hidden>
+      <h1>Envanter</h1>
+      <div id="envanter-kategoriler"></div>
+      <p><button id="envanter-baglantilar" type="button">Kırık bağlantıları denetle</button></p>
+      <p id="envanter-sonuc" aria-live="polite"></p>
     </section>
     <section id="gorunum-hafiza" class="gorunum" hidden>
       <h1>Hafıza</h1>
