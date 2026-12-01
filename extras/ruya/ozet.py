@@ -378,16 +378,23 @@ def ozet_yaz(a):
     since, kaynak = baslangic(ruya, a.proje, a.since)
     kok = Path(a.projects_dir) if a.projects_dir else varsayilan_kok()
     sayac, satirlar, oturum_say, aday = {}, [], 0, None
+    jev_kayitlari = []
     for f, parca in mesajlar(since, a.proje, kok, sayac):
         out = []
+        onceki = ""
         for ts, rol, t in parca:
             if aday is None or _zaman(ts) > _zaman(aday["zaman"]):
                 aday = {"oturum": f.stem, "zaman": ts}
             if rol == "KULLANICI":
                 kesik = " [...]" if len(t) > a.mesaj_sinir else ""
-                out.append(f"[{ts[:16]}] KULLANICI: {t[:a.mesaj_sinir]}{kesik}")
+                gorunen = t[:a.mesaj_sinir]
+                out.append(f"[{ts[:16]}] KULLANICI: {gorunen}{kesik}")
+                jev_kayitlari.append({"oturum": f.stem[:8], "ts": ts[:16], "metin": gorunen[:1500],
+                                      "onceki": onceki})
             elif a.cevap_sinir > 0:
-                out.append(f"[{ts[:16]}] ASISTAN: {t[:a.cevap_sinir]}")
+                gorunen = t[:a.cevap_sinir]
+                out.append(f"[{ts[:16]}] ASISTAN: {gorunen}")
+                onceki = gorunen[-300:]
         oturum_say += 1
         satirlar.append(f"\n## Oturum {f.stem[:8]}\n" + "\n".join(out))
     not_yolu = not_ac(ruya, a.proje) if oturum_say else None  # yeni oturum yoksa not açılmaz
@@ -396,7 +403,7 @@ def ozet_yaz(a):
     isaret = {"proje": a.proje, "kok": str(kok.resolve()), "since": since.isoformat(), "ruya": str(ruya),
               "klasor_kimlik": kimlik(klasor),
               "not": not_yolu.name if not_yolu else None,
-              "aday": aday}
+              "aday": aday, "jev_kayitlari": jev_kayitlari, "atlanan_baglanti": sayac.get("atlanan", 0)}
     fd = os.open(klasor / ISARET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:
         json.dump(isaret, yaz, ensure_ascii=False)

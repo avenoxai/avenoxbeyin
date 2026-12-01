@@ -305,6 +305,15 @@ class RuyaPackTest(unittest.TestCase):
 
     # --- Jev: preview first, send only the preview ---
 
+    def test_jev_preview_uses_only_the_saved_summary_snapshot(self):
+        info = self.summary("-home-u-kasa", "--since", SINCE, "--mesaj-sinir", "6", "--cevap-sinir", "0")
+        project = self.projects / "-home-u-kasa"
+        write_session(project, "aaaaaaaa1111", "Sonradan eklendi", hour=12)
+        write_session(project, "new-backdated-session", "Önceki tarihle eklendi", hour=9)
+        preview = json.loads(self.run_script("jev_onele.py", "--onizle", info["yol"]).stdout)
+        rows = [json.loads(line) for line in Path(preview["onizleme"]).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(r["metin"], r["onceki"]) for r in rows], [("Bundan", "")])
+
     def test_jev_preview_makes_no_call_and_send_uses_only_the_preview(self):
         info = self.summary("-home-u-kasa", "--since", SINCE)
         env = inherited_env(); env.pop("TYPESAFE_API_KEY", None)

@@ -49,7 +49,8 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
   yoksa açılır; aynı gün ikinci koşu `-2` ekli yeni not alır), `durum/` altındaki iz dosyaları ve skill'in tuttuğu
   `Durum.md` ile `Reddedilenler.md`. Kabul ettiğin öneriler ayrıca kendi notlarına işlenir. Betikler
   Python önbelleği (`__pycache__`) yazmaz.
-- **Jev'e giden (yalnız açarsan):** önce `--onizle` özetle aynı kapsamdaki gidecek metni koşu
+- **Jev'e giden (yalnız açarsan):** İşaret dosyası özet oluşturulurken görünen maskeli mesajların
+  önizleme satırlarını içerir ve koşu temizlenirken silinir. Önizleme dökümleri yeniden okumaz; önce `--onizle` özetle aynı kapsamdaki gidecek metni koşu
   klasörüne yazar ve ağa çıkmaz. Dosyayı okursun, istemediğin satırı silersin. `--gonder` yalnız o
   dosyadaki satırları yollar.
 
