@@ -1017,6 +1017,29 @@ class MutationQueueTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'mutation_id'):
             mutation.enqueue_mutation(self.state, 'note_create', 'notes/once.md', payload, mutation_id='../x')
 
+    def test_retried_note_update_conflict_reuses_its_copy_and_lists_every_copy(self):
+        path = self.vault / 'notes/b.md'
+        self.sync.note_edit({'source': 'notes/b.md', 'expected_sha256': None, 'content': 'one\n'})
+        old = _hash(path.read_bytes())
+        path.write_bytes(b'two\n')  # Another device changed the note before this update replays.
+        item = mutation.enqueue_mutation(self.state, 'note_update', 'notes/b.md',
+                                         {'text': 'offline text', 'expected_hash': old})
+        first = mutation.replay_mutations(self.vault, self.state, self.sync)['mutations'][0]
+        self.assertEqual(first['status'], 'conflict')
+        for _ in range(2):
+            mutation.resolve(self.state, item['mutation_id'], retry=True)
+            self.assertEqual(mutation.replay_mutations(self.vault, self.state, self.sync)['conflicts'], 1)
+        copies = lambda: sorted(p.relative_to(self.vault).as_posix() for p in path.parent.glob('b.sync-conflict-*.md'))
+        self.assertEqual(copies(), [first['conflict_path']], 'a retry with the same offline text adds no copy')
+        path.write_bytes(b'---\nproject: nebula\n---\nthree\n')  # Now the copy carries other metadata.
+        mutation.resolve(self.state, item['mutation_id'], retry=True)
+        mutation.replay_mutations(self.vault, self.state, self.sync)
+        record, = mutation.list_mutations(self.state)
+        self.assertEqual(len(copies()), 2)
+        self.assertEqual(record['conflict_paths'][0], first['conflict_path'])
+        self.assertEqual(sorted(record['conflict_paths']), copies())
+        self.assertEqual(record['conflict_path'], record['conflict_paths'][-1])
+
     def test_enqueue_and_replay_keep_the_runtime_vault_binding(self):
         # An enqueue for another vault is refused like an ordinary write, so a replay from this
         # vault cannot write that vault's content here (review on #409).
