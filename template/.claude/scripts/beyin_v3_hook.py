@@ -586,13 +586,15 @@ def _queue_cli_edit(flag, vault, state, payload, harness="claude", grant_origin=
         pass  # coverage bookkeeping never costs the reminder
 
 
-def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None):
+def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
     if deferred and event == "Stop":
         # Empty, per-session markers carry neither transcript nor rendered text.
         pending.touch(exist_ok=False)
         return None
-    with marker.open("x", encoding="utf-8"):
-        pass  # An overlapping hook already gave the reminder if this marker exists.
+    with marker.open("x", encoding="utf-8") as handle:
+        # An overlapping hook already gave the reminder if this marker exists. It names its edit
+        # window, so closing that window clears it; an empty pair is an older hook's opt-out (#754).
+        handle.write(json.dumps({"at": window}))
     if deferred:
         pending.unlink(missing_ok=True)
         return {"context": "Reminder from the previous turn: " + reason}
@@ -654,7 +656,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 return None
             if not deferred or not (pending_receipt.is_file() or pending_knowledge.is_file()):
                 return None
-        if optout.exists() or (done.exists() and kdone.exists()):
+        if optout.exists() or (done.exists() and kdone.exists() and not edited.exists()):
             return None
         if event == "PostToolUse":
             if bridge_cli is None and _edits_only_outside_vault(vault, payload):
@@ -692,7 +694,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 # Keep the edit window so a later Stop can check a new receipt for learning.
                 reason = (BRIDGE_RECEIPT_REMINDER.format(cli=_bridge_cli(bridge_cli), harness=harness, session=session)
                           if bridge_cli is not None else RECEIPT_REMINDER.format(harness=harness, session=session))
-                result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness)
+                result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness,
+                                                  window=since)
                 if result and event == 'Stop' and harness in ('claude', 'codex') and bridge_cli is None:
                     from beyin_v3_preferences import receipt_notice
                     try:
@@ -722,10 +725,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                     cli = _bridge_cli(bridge_cli)
                     reason = (reason.replace("python3 beyin.py", cli) +
                               f" Beyin CLI for this project: {cli}; write the note with note-create.")
-                return _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness)
+                return _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness,
+                                                window=since)
 
         if deferred:
             pending_knowledge.unlink(missing_ok=True)
+        for reminded in (done, kdone):
+            if reminded.is_file() and reminded.stat().st_size:
+                reminded.unlink(missing_ok=True)  # this window's reminders; an opt-out pair stays
         edited.unlink(missing_ok=True)  # later edits open a new window
         return None
     except Exception:
