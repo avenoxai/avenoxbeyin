@@ -66,8 +66,8 @@ def cases(vault):
             except (OSError, ValueError):
                 unreadable.append(source)
                 continue
-            if not _approved(metadata):
-                continue
+            if not _approved(metadata) or path.stem != metadata['observation_of']:
+                continue  # `observation approve` names the note by its id: notes/gozlemler/<id>.md
             title = next((line[2:].strip() for line in body if line.startswith('# ')), '')
             if not title:
                 unreadable.append(source)

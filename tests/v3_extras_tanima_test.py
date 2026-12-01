@@ -26,6 +26,7 @@ APPROVED = [('tendency', 'Prefers the weekly digest after Monday noon', 'Never s
             ('correction', 'Wants plain words, no jargon', 'Stop using jargon with me')]
 REJECTED = ('reaction', 'Dislikes tables', 'I did not read that table')
 PENDING = ('reaction', 'Likes a one-line summary first', 'Give me one line first')
+WITHDRAWN = ('tendency', 'Starts work before dawn', 'I start before dawn')
 
 
 def tree(root):
@@ -61,7 +62,16 @@ class TanimaPackTest(unittest.TestCase):
             if (kind, text, quote) in APPROVED:
                 self.sources[text] = beyin_v3_observations.decide(engine, ident, 'approve')['source']
             elif (kind, text, quote) == REJECTED:
-                self.sources[text] = beyin_v3_observations.decide(engine, ident, 'reject', reason='Not true')['source']
+                beyin_v3_observations.decide(engine, ident, 'reject', reason='Not true')
+        # An approval the user withdrew later (#91 fields by note-edit) is no case either.
+        ident = beyin_v3_observations.add(self.vault, self.state, SESSION, *WITHDRAWN)['id']
+        source = beyin_v3_observations.decide(engine, ident, 'approve')['source']
+        path = self.vault / source
+        text = path.read_text(encoding='utf-8').replace('"validity": "current"', '"validity": "rejected", '
+                                                         '"rejected_reason": "No longer true", "rejected_at": "2026-12-02"')
+        path.write_bytes(text.encode('utf-8'))
+        # A note that claims an id under another name is not an approval note.
+        (self.vault / 'notes/gozlemler/copy.md').write_bytes((self.vault / self.sources[APPROVED[0][1]]).read_bytes())
 
     def run_script(self, *args, ok=True):
         result = subprocess.run([sys.executable, '-I', str(PACK / 'tanima.py'), *args], capture_output=True,
@@ -89,7 +99,7 @@ class TanimaPackTest(unittest.TestCase):
         self.assertEqual(sorted(case['id'] for case in data['cases']),
                          sorted(self.sources[text] for _, text, _ in APPROVED))
         dump = json.dumps(data, ensure_ascii=False)
-        for _, text, quote in (REJECTED, PENDING):
+        for _, text, quote in (REJECTED, PENDING, WITHDRAWN):
             self.assertNotIn(text, dump)
             self.assertNotIn(quote, dump)
 
