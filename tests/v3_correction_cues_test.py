@@ -37,7 +37,7 @@ class CorrectionCueTest(unittest.TestCase):
         SyncEngine(self.vault, self.state).sync()
         self.env = inherited_env(BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
         for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CODEX_THREAD_ID',
-                     'BEYIN_V3_NO_RECEIPT_REMINDER'):
+                     'BEYIN_V3_NO_RECEIPT_REMINDER', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED'):
             self.env.pop(name, None)
         self.events = 0
 
@@ -78,7 +78,11 @@ class CorrectionCueTest(unittest.TestCase):
                 f'{receipt_session(latest_session)[:8]}). {read} and save what still holds.')
 
     def test_a_correction_with_no_rule_change_is_named_at_the_next_session_start(self):
+        private = self.vault / 'projects/Acquisition-Target/Kurallar.md'
+        private.parent.mkdir(parents=True)
+        private.write_bytes(b'# Kurallar\n\n- keep it quiet\n')
         self.hook('UserPromptSubmit', 'session-a', CORRECTION)
+        self.assertNotIn(b'Acquisition', self.cue_file('session-a').read_bytes())  # no project name in state
         opening = self.opening('session-b')
         self.assertIn(self.notice(1, 'session-a'), opening)
         self.assertNotIn('satır', opening)
@@ -103,6 +107,15 @@ class CorrectionCueTest(unittest.TestCase):
             ('plain write', lambda: (self.vault / 'Companion/Core.md').write_bytes(b'# Core\n\n- Name: Ada\n')),
             ('project rules', lambda: project_rules.write_bytes(b'# Kurallar\n\n- USD, not EUR\n')),
             ('rule file restored to other bytes', lambda: rules.write_bytes(b'# Kurallar\n\n- first rule\n')),
+            ('project rules.md, as the opening reads it', lambda: (
+                (self.vault / 'projects/y').mkdir(), (self.vault / 'projects/y/rules.md').write_bytes(b'- USD\n'))),
+            ('rules in a configured project folder', lambda: (
+                (self.vault / 'clients/A').mkdir(parents=True),
+                (self.vault / '.beyin-projects.json').write_text(json.dumps({'folders': {'clients/A': 'a'}}),
+                                                                 encoding='utf-8'),
+                self.hook('UserPromptSubmit', 'session-c', 'From now on always write prices in USD'),
+                self.assertIn(self.notice(1, 'session-c'), self.opening()),
+                (self.vault / 'clients/A/Kurallar.md').write_bytes(b'- USD\n'))),
         )
         for label, change in steps:
             with self.subTest(label):
@@ -119,6 +132,9 @@ class CorrectionCueTest(unittest.TestCase):
         self.hook('UserPromptSubmit', 'session-f', CORRECTION, origin={'kind': 'task-notification'})
         self.hook('UserPromptSubmit', 'session-f2', CORRECTION, agent_id='agent-1', agent_type='helper')
         self.hook('UserPromptSubmit', 'session-h', CORRECTION, no_memory=True)
+        self.hook('UserPromptSubmit', 'session-e', CORRECTION, harness='codex', originator='codex_exec')
+        self.hook('UserPromptSubmit', 'session-e2', CORRECTION, env={'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})
+        self.hook('UserPromptSubmit', 'session-e3', CORRECTION, env={'CLAUDE_CODE_SESSION_ATTENDED': 'false'})
         # [kaydetme] holds for the rest of the session, also with the receipt reminder off.
         quiet = {'BEYIN_V3_NO_RECEIPT_REMINDER': '1'}
         self.hook('UserPromptSubmit', 'session-g', CORRECTION, env=quiet)
@@ -135,7 +151,9 @@ class CorrectionCueTest(unittest.TestCase):
         # One damaged file does not hide the others.
         for name, body in (('claude-' + 'a' * 24, '{"last": Infinity, "rules": []}'),
                            ('claude-' + 'b' * 24, '[1, 2]'), ('claude-' + 'c' * 24, '{"last": "1", "rules": []}'),
-                           ('claude-' + 'd' * 24, '{"last": 1, "rules": {}}'), ('claude-' + 'e' * 24, 'not json')):
+                           ('claude-' + 'd' * 24, '{"last": 1, "rules": {}}'), ('claude-' + 'e' * 24, 'not json'),
+                           ('claude-' + 'f' * 24, '{"last": 1' + '0' * 400 + ', "rules": "x"}'),
+                           ('claude-' + '0' * 24, '[' * 100000)):
             (self.cues / (name + '.json')).write_text(body, encoding='utf-8')
         # Any client counts now: a rule change is seen on disk, whoever made it.
         self.hook('UserPromptSubmit', 'session-i', CORRECTION, harness='codex')
@@ -143,7 +161,9 @@ class CorrectionCueTest(unittest.TestCase):
         self.assertIn(self.notice(2, 'session-i'), self.opening())  # latest is Codex: no backfill command
         self.hook('UserPromptSubmit', 'session-a', CORRECTION)
 
-        self.assertFalse(any(self.cue_file(s).exists() for s in ('session-f', 'session-f2', 'session-h', 'session-g')))
+        self.assertFalse(any(self.cue_file(s).exists() for s in ('session-f', 'session-f2', 'session-h', 'session-g',
+                                                                   'session-e2', 'session-e3')))
+        self.assertFalse(self.cue_file('session-e', 'codex').exists())
         self.assertTrue(self.cue_file('session-i', 'codex').exists())
         # The current session is the (client, session) pair, and SessionStart deletes nothing.
         command = f'Read it with beyin.py chat-trace backfill --session {receipt_session("session-a")} --show'
