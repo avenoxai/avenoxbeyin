@@ -11,6 +11,7 @@ import json
 import os
 import re
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1490,6 +1491,8 @@ def parser(note_namespace=None, is_json=False):
     settings.add_argument("--companion-context-chars", type=int,
                           help="Opening context budget (SessionStart, continuity questions), 1000..24000; 0 uses --context-chars")
     # Context-fill reminder (issue #685): machine-local, opt-in, never in preferences file.
+    settings.add_argument("--receipt-notice", choices=("on", "off"),
+                          help="Show users a short notice when Stop delivers a missing-receipt reminder")
     settings.add_argument("--context-fill", choices=("on", "off"),
                           help="Opt-in reminder at Stop when context tokens exceed threshold; never a preferences key")
     settings.add_argument("--context-fill-first", type=int,
@@ -2132,6 +2135,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['context_share'] = share_mode
                 if not share_valid:
                     result['context_share_notice'] = 'context-share.json gecersiz; baglam paylasimi varsayilan (top) olarak kullaniliyor.'
+            result['receipt_notice'] = 'on' if preferences.receipt_notice(state, args.receipt_notice) else 'off'
+            if args.receipt_notice is not None:
+                result['status'] = 'saved'
             # Machine-local Hermes platform settings (state/hermes-platforms.json, #350)
             try:
                 import beyin_v3_hermes as hermes_settings
@@ -2220,6 +2226,26 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['antigravity_pointer'] = pointer
             except Exception as exc:
                 result['antigravity_pointer'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            if store is not None:
+                from beyin_v3_notes import repeated_rules
+                from beyin_v3_projections import recent_receipts
+                from beyin_v3_recap import evidence_counts, evidence_sentence, source_filter
+                from beyin_v3_writelog import snapshot_status
+                try:
+                    with store._connect() as db:
+                        shown = recent_receipts(db, days=7, limit=100, vault=vault,
+                                                source_allowed=source_filter(vault, state),
+                                                evidence_status=lambda event: snapshot_status(store, event))
+                    counts = evidence_counts(shown)
+                    if counts:
+                        result['weekly_write_evidence'] = {'counts': counts, 'truncated': shown['truncated'],
+                                                           'message': evidence_sentence(counts)}
+                except (ValueError, OSError, sqlite3.Error):
+                    pass
+                try:
+                    result['repeated_rules'] = repeated_rules(store, vault, state)
+                except (ValueError, OSError, sqlite3.Error):
+                    result['repeated_rules'] = []
             result['tracked_machine_files'] = tracked_machine_files(vault)
             # Information only; a split or container-bound state root never raises the status.
             try:
@@ -2691,9 +2717,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 if is_daily_human:
                     from datetime import datetime, timedelta, timezone
                     local_today = datetime.now(timezone.utc).astimezone().date()
+                    from beyin_v3_writelog import snapshot_status
                     since_day = local_today - timedelta(days=days - 1)
                     result = recent_receipts(db, days=days, limit=args.limit, vault=vault,
-                                             since=since_day, until=local_today, source_allowed=allowed, include_session=True)
+                                             since=since_day, until=local_today, source_allowed=allowed, include_session=True,
+                                             evidence_status=lambda event: snapshot_status(store, event))
                     result = {'daily_summary': recap_mod.collect_daily_summary(
                         vault, state, store, db, result, refreshed, allowed, days=days, today=local_today
                     )}

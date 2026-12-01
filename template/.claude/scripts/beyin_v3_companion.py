@@ -1346,7 +1346,7 @@ def _is_pinned(item):
     return _pin_match(item) is not None
 
 
-def _pinned(items, room):
+def _pinned(items, room, repeated=None):
     """Pinned items (#890) in source order, as many as fit in half the rule room.
 
     The cap keeps pinning from bringing back the clipping it works around: pins past it
@@ -1356,6 +1356,19 @@ def _pinned(items, room):
         if _is_pinned(item) and used + len(item) <= max(0, room) // 2:
             chosen.append(i)
             used += len(item)
+    if repeated:
+        ranked = []
+        for i, item in enumerate(items):
+            if i not in chosen:
+                line = item.partition('\n')[0].strip()
+                count = repeated.get(hashlib.sha256(line.encode()).hexdigest(), 0)
+                if count > 1:
+                    ranked.append((-count, i))
+        for _, i in sorted(ranked):
+            if used + len(items[i]) <= max(0, room) // 2:
+                chosen.append(i)
+                used += len(items[i])
+        chosen.sort()  # A correction changes retention priority, never reading order.
     return chosen
 
 
@@ -1383,7 +1396,7 @@ def _rule_gap(head, tail, first, last, total, report, items=(), shown=()):
     return head + f'\n[truncated: rules {first}-{last} ({count} of {total}) omitted here; read source]\n' + tail
 
 
-def ends(text, budget, *, rules_report=None):
+def ends(text, budget, *, rules_report=None, repeated=None):
     """Opening plus closing lines of a rule set, with the omitted rules named.
 
     The first marker is sized with the widest form the final one can take, so the
@@ -1406,7 +1419,7 @@ def ends(text, budget, *, rules_report=None):
     if total and text.startswith(LATEST_RULES + '\n'):
         if keep < 0:
             return CLIP_MARKER.strip()[:budget]
-        pins = _pinned(items, keep)
+        pins = _pinned(items, keep, repeated)
         # Room the pins before item i take; complete items from the source's end use the rest.
         before = [0] * (total + 1)
         for i in range(total):
@@ -1445,7 +1458,7 @@ def ends(text, budget, *, rules_report=None):
     # Cut on rule boundaries so multi-line rules are never split in half (#535);
     # the closing part also takes whatever the opening gave back. Pinned rules (#890)
     # reserve their room first; a pin that lands in head or closing gives it back.
-    pins = _pinned(items, keep)
+    pins = _pinned(items, keep, repeated)
     room = keep - sum(len(items[p]) for p in pins)
 
     def pinned_gap(k, j):
@@ -1510,12 +1523,12 @@ def fit_opening_overflow(harness, text, budget):
     return prefix.rstrip() + marker
 
 
-def clip(text, budget, tail=False, both=False, *, rules_report=None):
+def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=None):
     budget = max(0, budget)
     if len(text) <= budget:
         return text
     if both:
-        kept = ends(text, budget, rules_report=rules_report)
+        kept = ends(text, budget, rules_report=rules_report, repeated=repeated)
         if kept:
             return kept
     marker = CLIP_MARKER
@@ -2063,6 +2076,23 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
     needs = [core_need(body, name, brief) for _, body, name in sections]
 
+    repeated_by_source = {}
+
+    def correction_counts(label):
+        from beyin_v3_writelog import connect_log, source_key
+        source = label.strip()[1:-1]
+        if source not in repeated_by_source:
+            counts = {}
+            try:
+                with connect_log(store, timeout=0.05) as db:
+                    if db is not None and db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
+                        counts = dict(db.execute('SELECT rule,count FROM repeated_rules WHERE source=?',
+                                                 (source_key(source),)))
+            except Exception:
+                pass
+            repeated_by_source[source] = counts
+        return repeated_by_source[source]
+
     def share(available, parts, protect=False):
         # Rules and the handoff get a floor first: an even split leaves the two continuity
         # sources the same share as a one-line style note. The rest water-fills, so small
@@ -2190,6 +2220,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             else:
                 rendered += label + (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
                                      clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
+                                          repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
                                           tail=name == 'Kurallar.md' or (name == 'Journal.md' and not re.search(r'(?m)^## ', body))))
         return rendered, rules, project_rules, opening_files
 

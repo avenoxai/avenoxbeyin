@@ -1183,6 +1183,16 @@ def human_result(result, command, installed_version=None):
                          'eski bir sürüme dönülürse not açığa çıkabilir ya da indeksten düşebilir. Not adlarını ve '
                          'doğru yazımı görmek için: ' + py_cmd + ' beyin.py sync')
         lines += unreadable_notes_lines(result)
+        weekly = result.get('weekly_write_evidence')
+        if weekly:
+            lines.append('Son 7 gün. ' + weekly['message'])
+            if weekly.get('truncated'):
+                lines.append('Sayım en güncel 100 kaydı kapsar.')
+        repeated = result.get('repeated_rules') or []
+        if repeated:
+            top = repeated[0]
+            lines.append(f"{len(repeated)} kural birden fazla kez düzeltildi. En sık tekrarlanan "
+                         f"({top['count']} kez): {plain_text(top['line'])}. Bu kural bir otomatik kontrole aday.")
         lines += missing_companion_lines(result.get('companion_sources'))
         if result.get('hook-error.json'):
             lines.append('Son kanca (hook) çalışmasında hata kaydedildi; ayrıntıyı görmek için ajanınıza "beyin doktor" deyin.')

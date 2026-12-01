@@ -385,8 +385,35 @@ def remember_receipt(store, event, session, cutoff):
                        '(SELECT rowid FROM receipt_write_context WHERE cutoff < ? LIMIT ?)',
                        (cutoff - EVENT_RETENTION_DAYS * 86400, PRUNE_BATCH))
             db.execute('INSERT OR IGNORE INTO receipt_write_context VALUES (?,?,?)', (fingerprint, session, cutoff))
+        # Save only the aggregate at submission. Opening context must never rescan
+        # the history of every ref, and older readers insert three context columns.
+        status = receipt_evidence(store, store.vault_root, event)['status']
+        with connect_log(store, write=True) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS receipt_evidence_snapshot '
+                       '(fingerprint TEXT PRIMARY KEY, status TEXT NOT NULL, cutoff REAL NOT NULL)')
+            db.execute('CREATE INDEX IF NOT EXISTS snapshot_cutoff ON receipt_evidence_snapshot(cutoff)')
+            db.execute('DELETE FROM receipt_evidence_snapshot WHERE rowid IN '
+                       '(SELECT rowid FROM receipt_evidence_snapshot WHERE cutoff < ? LIMIT ?)',
+                       (cutoff - EVENT_RETENTION_DAYS * 86400, PRUNE_BATCH))
+            db.execute('INSERT OR IGNORE INTO receipt_evidence_snapshot VALUES (?,?,?)', (fingerprint, status, cutoff))
     except Exception:
         pass  # Evidence is optional: the receipt itself already succeeded.
+
+
+def snapshot_status(store, event):
+    """Read the local submission verdict only for the exact, already audience-filtered event."""
+    from beyin_v3 import _json
+    fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
+    try:
+        with connect_log(store) as db:
+            if db is not None:
+                row = db.execute('SELECT status FROM receipt_evidence_snapshot JOIN receipt_write_context '
+                                 'USING (fingerprint) WHERE fingerprint=?', (fingerprint,)).fetchone()
+                if row and row[0] in ('verified', 'partial', 'claim_only'):
+                    return row[0]
+    except (ValueError, OSError, sqlite3.Error):
+        pass
+    return 'unknown'
 
 
 def receipt_evidence(store, vault, event, audience='internal'):

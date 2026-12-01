@@ -301,6 +301,18 @@ def receipt_context(vault, state):
             expected = None
         if content != expected:
             content = "[Receipt source differs from index. Showing the indexed summary.]\n" + indexed["summary"]
+    if indexed.get('session'):
+        from beyin_v3 import MemoryStore
+        from beyin_v3_writelog import snapshot_status
+        try:
+            store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
+            try:
+                status = snapshot_status(store, indexed)
+            finally:
+                store.close()
+        except (ValueError, OSError, sqlite3.Error):
+            status = 'unknown'
+        content = 'Referenced writes at submission: ' + status + '\n' + content
     if len(content) > budget:
         content = content[:budget - len(marker)] + marker
     # Name the source in the header: callers clip this block from the end, which would
@@ -644,7 +656,15 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 # Keep the edit window so a later Stop can check a new receipt for learning.
                 reason = (BRIDGE_RECEIPT_REMINDER.format(cli=_bridge_cli(bridge_cli), harness=harness, session=session)
                           if bridge_cli is not None else RECEIPT_REMINDER.format(harness=harness, session=session))
-                return _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness)
+                result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness)
+                if result and event == 'Stop' and harness in ('claude', 'codex') and bridge_cli is None:
+                    from beyin_v3_preferences import receipt_notice
+                    try:
+                        if receipt_notice(state):
+                            result['systemMessage'] = 'Beyin: iş kaydı yazılmadı. Ajana hatırlatıldı.'
+                    except OSError:
+                        pass
+                return result
             return None
 
         if deferred:

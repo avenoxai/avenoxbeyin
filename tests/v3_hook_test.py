@@ -493,6 +493,22 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(drained['processed'], 1)
         self.assertEqual(drained['pending'], 0)
 
+    def test_opt_in_stop_notice_only_accompanies_a_missing_receipt(self):
+        from beyin_v3_preferences import receipt_notice
+        self.seed()
+        receipt_notice(self.state, 'on')
+        for harness in ('claude', 'codex'):
+            session = 'sensitive-project-' + harness
+            self.assertEqual(self.lifecycle('Stop', session, harness), {})
+            self.lifecycle('PostToolUse', session, harness)
+            result = self.lifecycle('Stop', session, harness)
+            self.assertEqual(result['decision'], 'block')
+            self.assertEqual(result['systemMessage'], 'Beyin: iş kaydı yazılmadı. Ajana hatırlatıldı.')
+            self.assertEqual(self.lifecycle('Stop', session, harness), {})
+        receipt_notice(self.state, 'off')
+        self.lifecycle('PostToolUse', 'off', 'claude')
+        self.assertEqual(set(self.lifecycle('Stop', 'off', 'claude')), {'decision', 'reason'})
+
     def test_stop_receipt_reminder_blocks_once_for_claude_and_codex(self):
         for harness in ('claude', 'codex'):
             session = 'reminder-' + harness

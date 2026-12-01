@@ -127,6 +127,27 @@ def _is_redirected_or_nonregular(info):
             or not stat.S_ISREG(info.st_mode))
 
 
+def receipt_notice(state, setting=None):
+    """An empty local marker opts into the client-visible missing-receipt notice."""
+    path = Path(state) / 'receipt-notice.enabled'
+    if setting == 'on':
+        try:
+            with path.open('xb'):
+                pass
+        except FileExistsError:
+            pass
+    elif setting == 'off':
+        path.unlink(missing_ok=True)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    valid = not _is_redirected_or_nonregular(info) and info.st_size == 0
+    if setting == 'on' and not valid:
+        raise ValueError('receipt-notice.enabled must be an empty regular file')
+    return valid
+
+
 def read_context_share(state):
     """(mode, valid). Machine-local in <state>/context-share.json, never in .beyin-preferences.json:
     older releases reject unknown vault preference keys, so rollback stays safe (#975).

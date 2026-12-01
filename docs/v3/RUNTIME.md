@@ -332,3 +332,5 @@ default; the explicit audit uses its keyword-only `strict=True` option.
 `preferences --session-goal on` ile Claude Code, Codex ve Pi ilk kullanıcı mesajının en çok 240 karakterini sır süzgecinden geçirip makineye özel oturum durumunda tutar. İlk mesajda ve sıkıştırma sonrasında hedefi tekrar bağlama ekler. `goal --session ID --harness claude --set "Yeni hedef"` hedefi günceller. Aynı komut `--set` olmadan önceki hedefleri de gösterir.
 
 Checkpoint, yazım kayıtlarında adı geçen notları hedef cümlesiyle karşılaştırır. Bir not adı hedefte varsa diğer gözlenen adları ayrıca listeler. Anlamsal kapsam kararı kullanıcıya aittir. Hedefi taşınabilir Last-Session kartına da yazmak için checkpoint kartında açıkça `"include_goal": true` verilir. `preferences --session-goal off` yeni kaydı ve hedef aktarımını kapatır.
+
+`beyin.py preferences --receipt-notice on` Claude Code ve Codex Stop kancasında, ajana eksik iş kaydı hatırlatması gönderildiğinde kullanıcıya da kısa bir ileti verir. Varsayılan kapalıdır. İleti dosya adı içermez. Claude ertelenmiş kipte Stop sırasında hatırlatma göndermediği için bu ileti de gösterilmez.

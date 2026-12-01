@@ -818,6 +818,8 @@ class ReceiptEvidenceTest(unittest.TestCase):
         sync = SyncEngine(self.vault, self.state)
         event = sync._receipt_event(first['source'])
         self.assertEqual(write_log.receipt_evidence(sync.store, self.vault, event)['status'], 'claim_only')
+        from beyin_v3_hook import receipt_context
+        self.assertIn('Referenced writes at submission: claim_only', receipt_context(self.vault, self.state))
         for field, value in [('created_at', datetime.now(timezone.utc).isoformat()),
                              ('session', session_key('another-session')), ('harness', 'pi'),
                              ('summary', 'different claim')]:
