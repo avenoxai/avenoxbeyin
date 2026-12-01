@@ -287,7 +287,7 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         self.assertTrue(any('duplicate source id' in c.get('reason', '') for c in sync_res['conflicts']))
 
         from beyin_v3_hook import enqueue_event, drain_queue
-        enqueue_event(self.vault, self.state, {'event': 'test'}, 'codex')
+        enqueue_event(self.vault, self.state, {'hook_event_name': 'SessionStart', 'session_id': 'conflict'}, 'codex')
         self.assertEqual(len(list((self.state / 'hook-queue').glob('*.json'))), 1)
 
         result = drain_queue(self.vault, self.state)

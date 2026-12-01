@@ -4,6 +4,7 @@ import tempfile
 import hashlib
 import json
 import re
+import runpy
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -499,9 +500,9 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(data["status"], "succeeded")
         self.assertEqual(data["session"], hashlib.sha256(b"checkpoint-test-session").hexdigest()[:24])
 
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-        import beyin_entry
-        human_text = beyin_entry.human_result(data, "checkpoint")
+        with patch.object(sys, "dont_write_bytecode", True):
+            entry = runpy.run_path(str(script_path.with_name("beyin_entry.py")))
+        human_text = entry["human_result"](data, "checkpoint")
         self.assertIn("Oturum kontrol noktasi (succeeded):", human_text)
 
     def test_antigravity_checkpoint_with_chat_trace_succeeds(self):

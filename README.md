@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.19.0** ile Obsidian'da elle yazdığın `private: true` gibi gizlilik alanları notu gerçekten gizli yapıyor, `doctor --human` Türkçe ve sade konuşuyor, Antigravity izleri Claude Code ile eşitlendi, Yakala kısayoluna Hatırla ve `recap --human` ile sade Türkçe günlük özet geldi. [Sürüm notu](docs/v3/releases/3.19.0.md) · [Önceki sürüm](docs/v3/releases/3.18.0.md).
+> **V3.20.0** ile bir oturumda hangi notların yazıldığını görebilir, geri alma planını dosyalara dokunmadan inceleyebilirsin. [Sürüm notu](docs/v3/releases/3.20.0.md) · [Önceki sürüm](docs/v3/releases/3.19.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -120,15 +120,16 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 | **Codex** | Yeni hook tanımlarını `/hooks` ile incele; yeni oturum aç. |
 | **Google Antigravity** | Vault'u workspace olarak aç ve klasöre güven. [Kurulum](SETUP-V3.md) |
 | **Kiro** | Hook'ları incele; yeni oturum aç. [Rehber](docs/v3/KIRO.md) |
-| **Hermes Agent** | Profil bağlantısını yap, `beyin-v3` eklentisini etkinleştir. [Rehber](docs/v3/HERMES.md) |
+| **Hermes Agent** | Profilde `beyin-v3` eklentisini etkinleştir. Normal CLI/TUI için paketle gelen dizin uyarlamasını kur. [Rehber](docs/v3/HERMES.md) |
 | **OpenCode** | Vault klasöründe aç; eklenti yüklenir. [Rehber](docs/v3/OPENCODE.md) |
 | **OMP / Oh My Pi** | Vault klasöründe aç; hook yüklenir. [Rehber](docs/v3/OMP.md) |
 | **Pi** | Extension için proje güvenini onayla; yeni oturum aç. [Rehber](docs/v3/PI.md) |
+| **OpenBot** | Açık CLI ile bağlam ve makbuz kullan. Yerel ajan klasörü için isteğe bağlı köprü bulunur. [Rehber](docs/v3/OPENBOT.md) |
 | **DeepSeek Harness (DSH)** | Yalnız açık `context`/`receipt` CLI kullanımı; otomatik teslim doğrulanmadı. [Rehber](docs/v3/DSH.md) |
 
 İstemcilerin hook ve güven akışları farklıdır. Codex Desktop'ta açık skill kullanımı ile otomatik hook teslimi aynı şey değildir; otomatik Desktop akışı henüz doğrulanmış sayılmaz. [Gerçek istemci kontrolleri](docs/v3/LIVE-CLIENTS.md).
 
-Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var.
+Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md).
 
 ## Bir kaynağı tek tuşla yakala
 

@@ -1,11 +1,10 @@
-"""Text without a backtick is redacted exactly as in 3.17.0: synthetic values only.
+"""Track redaction against the 3.17.0 baseline using only synthetic values.
 
 The backtick rule for unquoted values (#907, #910) changed only how a backtick
 run is read. Compact JSON, connection strings, key=value lists, .env and YAML
 lines, shell commands, URLs with credentials, headers and Turkish prose hold no
-backtick, so their redacted text and count stay byte for byte as 3.17.0 wrote
-them. The expected values below were produced once by the 3.17.0 source; the
-test does not need that source to run.
+backtick. BASELINE retains the outputs produced by 3.17.0. Later intentional
+changes to specific cases are recorded separately.
 """
 from pathlib import Path
 import sys
@@ -165,24 +164,34 @@ BASELINE = (
 )
 
 
+# #1025 added Azure AccountKey redaction.
+CHANGED_CASES = {
+    'AccountName=demo;AccountKey=QUJDREVGR0hJSktMTU5PUA==;EndpointSuffix=core.windows.net':
+        ('AccountName=demo;[REDACTED];EndpointSuffix=core.windows.net', 1),
+}
+CURRENT_CASES = [(text, *CHANGED_CASES.get(text, (output, count)))
+                 for text, output, count in BASELINE]
+
+
 class SecretBaselineTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='beyin-secret-baseline-')
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name) / 'state'
 
-    def test_text_without_a_backtick_is_redacted_as_in_3_17_0(self):
+    def test_each_baseline_line(self):
         self.assertGreater(len(BASELINE), 60)
-        for text, expected, count in BASELINE:
+        self.assertTrue(CHANGED_CASES.keys() <= {row[0] for row in BASELINE})
+        for text, expected, count in CURRENT_CASES:
             with self.subTest(text=text):
                 self.assertNotIn('`', text)
                 self.assertEqual(redact(text, self.state), (expected, count))
 
-    def test_baseline_lines_joined_into_one_note_are_redacted_as_in_3_17_0(self):
+    def test_baseline_lines_joined_into_one_note(self):
         # A note holds many such lines; each one is still redacted on its own.
-        text = '\n'.join(row[0] for row in BASELINE)
-        expected = '\n'.join(row[1] for row in BASELINE)
-        self.assertEqual(redact(text, self.state), (expected, sum(row[2] for row in BASELINE)))
+        text = '\n'.join(row[0] for row in CURRENT_CASES)
+        expected = '\n'.join(row[1] for row in CURRENT_CASES)
+        self.assertEqual(redact(text, self.state), (expected, sum(row[2] for row in CURRENT_CASES)))
 
 
 if __name__ == '__main__':

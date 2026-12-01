@@ -1,6 +1,7 @@
 """A source whose opening share cannot hold an excerpt arrives as one omission pointer, and doctor
 reports every companion file's share (#916). Class test against the 3.18.0 path, which is the
 same code with the pointer turned off. Synthetic companion files only."""
+from datetime import datetime, timezone
 import importlib.util
 import os
 from pathlib import Path
@@ -93,7 +94,10 @@ class OpeningReportTest(unittest.TestCase):
         report = {}
         return companion.context(self.store, budget, '0' * 24, 'claude', report=report), report
 
-    def test_pointer_replaces_only_shares_too_small_for_an_excerpt(self):
+    @mock.patch.object(companion, 'datetime')
+    def test_pointer_replaces_only_shares_too_small_for_an_excerpt(self, clock):
+        # Both openings include the current local minute in their text.
+        clock.now.return_value = datetime(2026, 11, 27, 10, tzinfo=timezone.utc)
         # Invariants per shape and budget: inside the budget; with no file omitted the opening is
         # byte for byte the 3.18.0 one (the same code with the pointer off); an omitted file shows
         # only the pointer and every other source keeps at least its 3.18.0 text; and a file is

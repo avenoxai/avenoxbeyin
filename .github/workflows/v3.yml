@@ -9,6 +9,7 @@ on:
       - 'tests/release_baseline_download_test.py'
       - '.github/workflows/release.yml'
       - 'template/.claude/scripts/beyin_v3*.py'
+      - 'template/.claude/hermes-compat/**'
       - 'scripts/*v3*.py'
       - 'scripts/setup_v3_poppler.ps1'
       - 'scripts/beyin_entry.py'
@@ -20,6 +21,7 @@ on:
     branches: [main, 'codex/v3-foundation']
     paths:
       - 'template/.claude/scripts/beyin_v3*.py'
+      - 'template/.claude/hermes-compat/**'
       - 'scripts/*v3*.py'
       - 'scripts/setup_v3_poppler.ps1'
       - 'scripts/beyin_entry.py'

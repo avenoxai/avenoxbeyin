@@ -1,5 +1,6 @@
 """Cooperative note writes: real processes, exact bytes and CLI/session contracts."""
 import base64
+import errno
 import hashlib
 import importlib.util
 import io
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -73,6 +75,126 @@ class NoteEditTest(unittest.TestCase):
         with self.assertRaises(NoteConflict):
             self.engine.note_edit(request)
         self.assertFalse((self.state / 'receipt-reminders').exists())
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX note metadata')
+    def test_note_edit_preserves_sharing_and_keeps_new_notes_private(self):
+        path = self.write()
+        path.chmod(0o654)
+        original = path.stat()
+        self.engine.note_edit(self.request())
+        final = path.stat()
+        self.assertNotEqual(final.st_ino, original.st_ino)
+        self.assertEqual((final.st_uid, final.st_gid, stat.S_IMODE(final.st_mode)),
+                         (original.st_uid, original.st_gid, 0o654))
+        created = self.vault / 'new.md'
+        self.engine.note_edit({'source': created.name, 'expected_sha256': None, 'content': 'new'})
+        self.assertEqual(stat.S_IMODE(created.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native user xattrs')
+    def test_note_edit_preserves_binary_user_xattr(self):
+        path = self.write()
+        key, value = 'user.beyin_probe', bytes(range(32))
+        if sys.platform == 'darwin':
+            result = subprocess.run(['/usr/bin/xattr', '-wx', key, value.hex(), path], capture_output=True)
+            if result.returncode:
+                self.skipTest('fixture filesystem refused user xattr')
+        else:
+            try:
+                os.setxattr(path, key, value)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTSUP, errno.EPERM):
+                    raise
+                self.skipTest('fixture filesystem refused user xattr')
+        path.chmod(0o440)
+        self.engine.note_edit(self.request())
+        if sys.platform == 'darwin':
+            output = subprocess.check_output(['/usr/bin/xattr', '-px', key, path])
+            actual = bytes.fromhex(output.decode('ascii'))
+        else:
+            actual = os.getxattr(path, key)
+        self.assertEqual(actual, value)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin extended ACL')
+    def test_note_edit_refuses_extended_acl(self):
+        path = self.write()
+        acl = subprocess.run(['/bin/chmod', '+a', 'everyone allow read', path], capture_output=True)
+        if acl.returncode:
+            self.skipTest('fixture filesystem refused extended ACL')
+        original = path.stat()
+        with self.assertRaisesRegex(OSError, 'ACL'):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.stat().st_ino, original.st_ino)
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX metadata')
+    def test_failed_metadata_copy_preserves_source_and_cleans_stage(self):
+        path = self.write()
+        path.chmod(0o640)
+        original = path.stat()
+        with patch('beyin_v3_note_metadata._apply_permissions_and_attributes', side_effect=PermissionError('metadata denied')):
+            with self.assertRaisesRegex(PermissionError, 'metadata denied'):
+                self.engine.note_edit(self.request())
+        self.assertEqual((path.stat().st_ino, stat.S_IMODE(path.stat().st_mode)), (original.st_ino, 0o640))
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(list(self.vault.glob('.beyin-note-*')), [self.vault / LOCAL_DIRECTORY])
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX metadata')
+    def test_pending_stage_is_private_and_permission_change_cancels_publish(self):
+        from beyin_v3_note_metadata import staged_note
+        path = self.write()
+        path.chmod(0o664)
+        with staged_note(path, b'changed') as publish:
+            stage, = self.vault.glob('.beyin-note-*/*.tmp')
+            self.assertEqual(stat.S_IMODE(stage.parent.stat().st_mode), 0o700)
+            path.chmod(0o600)
+            with self.assertRaisesRegex(OSError, 'permissions changed'):
+                publish()
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX metadata')
+    def test_note_edit_refuses_multiple_links_and_special_bits(self):
+        path = self.write()
+        alias = self.vault / 'alias.md'
+        os.link(path, alias)
+        with self.assertRaisesRegex(OSError, 'single-link'):
+            self.engine.note_edit(self.request())
+        self.assertTrue(path.samefile(alias))
+        alias.unlink()
+        path.chmod(0o1640)
+        with self.assertRaisesRegex(OSError, 'special permission bits'):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX ownership')
+    def test_owner_and_group_must_match_before_publication(self):
+        from types import SimpleNamespace
+        from beyin_v3_note_metadata import _prepare_posix
+        source = SimpleNamespace(st_uid=10, st_gid=20, st_mode=stat.S_IFREG | 0o640)
+        target = SimpleNamespace(st_uid=11, st_gid=21, st_mode=stat.S_IFREG | 0o600)
+        with patch.object(os, 'fstat', return_value=target), patch.object(os, 'fchmod') as chmod:
+            with self.assertRaisesRegex(OSError, 'owner'):
+                _prepare_posix(1, 2, source, None)
+            chmod.assert_not_called()
+        target.st_uid = source.st_uid
+        with patch.object(os, 'fstat', return_value=target), patch.object(os, 'fchown') as chown, \
+                patch.object(os, 'fchmod'), patch('beyin_v3_note_metadata._apply_permissions_and_attributes'):
+            with self.assertRaisesRegex(OSError, 'verify'):
+                _prepare_posix(1, 2, source, None)
+            chown.assert_called_once_with(2, -1, source.st_gid)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
+    def test_note_edit_refuses_windows_named_stream(self):
+        path = self.write()
+        stream = Path(str(path) + ':synthetic')
+        try:
+            stream.write_bytes(b'marker')
+        except OSError:
+            self.skipTest('fixture filesystem lacks named streams')
+        with self.assertRaisesRegex(OSError, 'alternate data streams'):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(stream.read_bytes(), b'marker')
 
     def test_bom_crlf_and_backup_are_exact_and_index_is_current(self):
         original = b'\xef\xbb\xbf# Journal\r\nalpha\r\nbeta\r\n'
