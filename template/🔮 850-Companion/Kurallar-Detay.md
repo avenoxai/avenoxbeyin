@@ -1,1 +1,0 @@
-# Kural ayrıntıları
