@@ -82,11 +82,14 @@ _FOLDER_TEMP = {
     'receipt-reminders': re.compile(r'[0-9a-f]{64}\.edited\.[0-9a-f]{32}\.tmp'),
     'antigravity-sessions': re.compile(r'(?:[0-9a-f]{64}|key)\.json\.[0-9a-f]{32}\.tmp'),
     'antigravity-notices': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
+    'correction-cues': re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)\.[0-9a-f]{32}\.tmp'),
 }
 # Per-conversation markers and deferred notices the hook and bridge write (#903); never key.json.
+# Each with its maximum age: correction cues stay for their 7-day window (beyin_v3_corrections).
 _SESSION_MARKERS = {
-    'antigravity-sessions': re.compile(r'[0-9a-f]{64}\.json'),
-    'antigravity-notices': re.compile(r'[0-9a-f]{64}\.json'),
+    'antigravity-sessions': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
+    'antigravity-notices': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
+    'correction-cues': (re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)'), 7 * 86400),
 }
 
 _JEV_CACHE_ENTRY = re.compile(r'[0-9a-f]{64}\.json')
@@ -224,12 +227,13 @@ def _incremental_vacuum(db):
 
 def stale_temp_files(state, now=None):
     """Our own leftover temp files older than TEMP_MAX_AGE_SECONDS; never follows a link."""
+    from beyin_v3 import _path_redirected
     now = time.time() if now is None else now
     state = Path(state)
     found = []
     for folder, pattern in ((state, _ROOT_TEMP), *((state / name, rule) for name, rule in _FOLDER_TEMP.items())):
         try:
-            if folder.is_symlink() or not folder.is_dir():
+            if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
                 continue
             with os.scandir(folder) as listing:
                 entries = list(listing)
@@ -242,19 +246,20 @@ def stale_temp_files(state, now=None):
                 info = os.lstat(entry.path)
             except OSError:
                 continue
-            if stat.S_ISREG(info.st_mode) and now - info.st_mtime > TEMP_MAX_AGE_SECONDS:
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) and now - info.st_mtime > TEMP_MAX_AGE_SECONDS:
                 found.append(Path(entry.path))
     return sorted(found)
 
 
 def stale_session_markers(state, now=None):
-    """Per-conversation markers older than SESSION_MARKER_MAX_AGE_SECONDS; never follows a link."""
+    """Per-conversation markers older than their folder's maximum age; never follows a link."""
+    from beyin_v3 import _path_redirected
     now = time.time() if now is None else now
     found = []
-    for name, pattern in _SESSION_MARKERS.items():
+    for name, (pattern, max_age) in _SESSION_MARKERS.items():
         folder = Path(state) / name
         try:
-            if folder.is_symlink() or not folder.is_dir():
+            if _path_redirected(folder) or not folder.is_dir():  # also a junction on Python 3.11
                 continue
             with os.scandir(folder) as listing:
                 entries = list(listing)
@@ -267,7 +272,7 @@ def stale_session_markers(state, now=None):
                 info = os.lstat(entry.path)
             except OSError:
                 continue
-            if stat.S_ISREG(info.st_mode) and now - info.st_mtime > SESSION_MARKER_MAX_AGE_SECONDS:
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) and now - info.st_mtime > max_age:
                 found.append(Path(entry.path))
     return sorted(found)
 

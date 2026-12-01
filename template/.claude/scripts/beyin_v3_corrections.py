@@ -1,30 +1,32 @@
-"""Sessions where the user corrected the agent or stated a preference, and nothing was saved.
+"""Sessions where the user possibly corrected the agent or stated a preference, and no rule file changed.
 
 A correction said only in chat is lost when the agent writes nothing (the hook keeps only
-`prompted: true`). On UserPromptSubmit this module counts prompts that contain a correction or
-preference cue, in `correction-cues/<harness>-<session>.json` under the state directory: a count,
-the first and last time and the session's write-log keys. Never the prompt text. At SessionStart
-it reads the write log (`beyin_v3_writelog.report`) of each other session with cues in the last
-CUE_WINDOW_DAYS, and counts the sessions that wrote no file named Kurallar.md, Core.md or Soul.md.
-
-Only Claude and Pi: their CLI writes and editor writes are both attributed to a session in the
-write log (`write_log_client`); for another client a saved rule would still look unsaved.
+`prompted: true`). On a human UserPromptSubmit with a correction or preference cue this module
+writes `correction-cues/<harness>-<session>.json` under the state directory: the time of the cue
+and a stat signature (path, size, mtime_ns) of the rule files. Never the prompt text, and no read
+of the old file. At SessionStart a session counts while the current signature still equals the
+stored one: no rule file changed since its last cue, by anyone (an agent, the CLI, an editor, the
+person). The worker retention step removes cue files after CUE_WINDOW_DAYS; SessionStart deletes
+nothing.
 """
 from datetime import datetime
 import hashlib
 import json
+import math
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
+import stat
 import time
 
 from beyin_v3 import sensitive_fold
 
 FOLDER = 'correction-cues'
 CUE_WINDOW_DAYS = 7
-HARNESSES = ('claude', 'pi')
-RULE_FILES = frozenset(('Kurallar.md', 'Core.md', 'Soul.md'))
-_FILE = re.compile(r'(claude|pi)-([0-9a-f]{24})\.json')
+COMPANION_RULES = ('Kurallar.md', 'Core.md', 'Soul.md')
+PROJECT_RULES = 'Kurallar.md'
+MAX_CUE_BYTES = 65536
+_FILE = re.compile(r'([a-z]+)-([0-9a-f]{24})\.json')
 # Matched on sensitive_fold text (Turkish letters folded to ASCII, lower case), as feedback_hint does.
 # Narrow on purpose: on one real user's typed messages, broad words (artik, asla, always, never,
 # do not) and pasted documents raised 142 of 702 sessions; this list raised 25, about three in
@@ -46,78 +48,126 @@ def has_cue(prompt):
             and CUES.search(sensitive_fold(prompt)) is not None)
 
 
-def record_prompt(vault, state, harness, payload, prompt, opted_out):
-    """Count one human prompt with a cue; an opted-out session keeps no file at all."""
+def rule_signature(vault):
+    """Sorted [path, size, mtime_ns] of the companion rule files and projects' Kurallar.md; stat only."""
+    from beyin_v3 import _path_redirected
+    from beyin_v3_companion import directory
+    from beyin_v3_projects import candidate_project_folders
+    root = Path(vault).resolve()
+    paths = []
+    companion = directory(root)
+    if companion is not None and not _path_redirected(companion):
+        paths += [companion / name for name in COMPANION_RULES]
+    seen = set()
+    for folder in candidate_project_folders(root):
+        parent = root / folder
+        try:
+            if _path_redirected(parent):
+                continue  # missing, a link or a junction
+            info = os.stat(parent)
+            if (info.st_dev, info.st_ino) in seen:
+                continue  # `projects` and `Projects` on a case-insensitive disk
+            seen.add((info.st_dev, info.st_ino))
+            with os.scandir(parent) as listing:
+                paths += [Path(entry.path) / PROJECT_RULES for entry in listing
+                          if entry.is_dir(follow_symlinks=False) and not _path_redirected(entry.path)]
+        except OSError:
+            continue
+    signature = []
+    for path in paths:
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+            signature.append([path.relative_to(root).as_posix(), info.st_size, info.st_mtime_ns])
+    return sorted(signature)
+
+
+def record_prompt(vault, state, harness, payload):
+    """Note one human prompt with a cue; `[kaydetme]` keeps a marker that ends it for the session."""
     raw = payload.get('session_id')
-    if harness not in HARNESSES or not isinstance(raw, str) or raw in ('', 'unknown'):
+    if not isinstance(raw, str) or raw in ('', 'unknown') or not re.fullmatch(r'[a-z]+', harness):
         return
-    from beyin_v3_hook import atomic
-    path = Path(state) / FOLDER / f'{harness}-{session_hash(raw)}.json'
-    if opted_out:
-        path.unlink(missing_ok=True)
+    from beyin_v3_chat_trace import _human_content
+    from beyin_v3_hook import atomic, prompt_text
+    from beyin_v3_notes import _unlinked
+    if not _human_content(payload):
+        return  # delegated, synthetic or no-memory turns are not the person's words
+    prompt = prompt_text(payload)
+    opt_out = '[kaydetme]' in prompt.casefold()
+    if not opt_out and not has_cue(prompt):
         return
-    if not has_cue(prompt):
-        return
-    from beyin_v3_writelog import session_key
-    try:
-        value = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        value = {}
-    now = time.time()
-    keys = set(value.get('keys') or ()) | {session_key(raw, vault, payload.get('cwd') or vault,
-                                                         state=state, harness=harness)}
-    atomic(path, {'count': int(value.get('count') or 0) + 1, 'first': value.get('first') or now,
-                  'last': now, 'keys': sorted(keys)})
-
-
-def _ledger(state):
-    try:
-        from beyin_v3_chat_backfill import _read_ledger
-        return _read_ledger(state)
-    except Exception:
-        return {}
-
-
-def unsaved_sessions(vault, state, store, current=None, now=None):
-    """[(last time, harness, session)] of other recent sessions with cues and no rule-file write."""
-    from beyin_v3_writelog import report
     folder = Path(state) / FOLDER
-    if folder.is_symlink() or not folder.is_dir():
+    name = f'{harness}-{session_hash(raw)}'
+    cue, marker = folder / (name + '.json'), folder / (name + '.optout')
+    for path in (folder, cue, marker):
+        _unlinked(path)  # never write or delete through a link or junction
+    if opt_out:
+        atomic(marker, {})
+        cue.unlink(missing_ok=True)
+    elif not marker.exists():
+        atomic(cue, {'last': time.time(), 'rules': rule_signature(vault)})
+
+
+def _read(path):
+    with open(path, encoding='utf-8') as handle:
+        raw = handle.read(MAX_CUE_BYTES + 1)
+    return json.loads(raw) if len(raw) <= MAX_CUE_BYTES else None
+
+
+def unsaved_sessions(vault, state, current=None, now=None):
+    """[(last time, harness, session)] of other recent cue sessions whose rule files are unchanged."""
+    from beyin_v3_hook import _is_link_or_reparse
+    from beyin_v3_notes import _unlinked
+    folder = Path(state) / FOLDER
+    try:
+        _unlinked(folder)
+        if not folder.is_dir():
+            return []
+        with os.scandir(folder) as listing:
+            entries = list(listing)
+    except (OSError, ValueError):
         return []
     now = time.time() if now is None else now
-    ledger = None
+    names = {entry.name for entry in entries}
+    rules = ledger = None
     found = []
-    with os.scandir(folder) as listing:
-        entries = list(listing)
     for entry in entries:
         match = _FILE.fullmatch(entry.name)
-        if not match or not entry.is_file(follow_symlinks=False):
+        if not match or match.groups() == current or entry.name[:-5] + '.optout' in names:
             continue
         harness, session = match.groups()
         try:
-            value = json.loads(Path(entry.path).read_text(encoding='utf-8'))
-            last = float(value['last'])
-            keys = {session, *(key for key in value.get('keys') or () if re.fullmatch(r'[0-9a-f]{24}', key))}
-        except (OSError, ValueError, KeyError, TypeError):
+            info = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info):
+                continue
+            value = _read(entry.path)
+        except (OSError, ValueError):
             continue
-        if now - last > CUE_WINDOW_DAYS * 86400:
-            Path(entry.path).unlink(missing_ok=True)  # past the window: nothing reads it again
+        last = value.get('last') if isinstance(value, dict) else None
+        if (type(last) not in (int, float) or not math.isfinite(last) or not isinstance(value.get('rules'), list)
+                or not 0 <= now - last <= CUE_WINDOW_DAYS * 86400):
             continue
-        if session == current:
-            continue
-        if ledger is None:
-            ledger = _ledger(state)
-        if session in ledger:
-            continue  # chat-trace backfill already wrote it or marked it as nothing worth keeping
-        if any(PurePosixPath(write['source']).name in RULE_FILES
-               for key in sorted(keys) for write in report(store, vault, key=key, client=harness)['writes']):
-            continue
-        found.append((last, harness, session))
+        if harness == 'claude':
+            if ledger is None:
+                try:
+                    from beyin_v3_chat_backfill import _read_ledger
+                    ledger = _read_ledger(state)
+                except Exception:
+                    ledger = False  # unreadable: whether backfill reviewed it is unknown, so not named
+            if ledger is False or session in ledger:
+                continue  # chat-trace backfill already wrote it or marked it as nothing worth keeping
+        if rules is None:
+            rules = rule_signature(vault)
+        if value['rules'] == rules:
+            found.append((last, harness, session))
     return sorted(found)
 
 
-def session_notice(vault, state, store, current=None):
-    found = unsaved_sessions(vault, state, store, current)
+def session_notice(vault, state, current=None):
+    """current is the opening session's (harness, 24-hex session) pair."""
+    found = unsaved_sessions(vault, state, current)
     if not found:
         return ''
     last, harness, session = found[-1]
@@ -126,6 +176,6 @@ def session_notice(vault, state, store, current=None):
         from beyin_v3_chat_trace import settings
         if settings(state)['enabled']:
             read = f'Read it with beyin.py chat-trace backfill --session {session} --show'
-    return (f'Earlier sessions with a user correction or preference and no write to Kurallar.md, Core.md or '
-            f'Soul.md: {len(found)} (latest {datetime.fromtimestamp(last).date().isoformat()}, session '
-            f'{session[:8]}). {read} and save what still holds.\n')
+    return (f'Earlier sessions with a possible user correction or preference and no change to Kurallar.md, '
+            f'Core.md or Soul.md since: {len(found)} (latest {datetime.fromtimestamp(last).date().isoformat()}, '
+            f'session {session[:8]}). {read} and save what still holds.\n')
