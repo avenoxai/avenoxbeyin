@@ -130,6 +130,8 @@ def source_filter(vault: Path, state: Path | None):
     from beyin_v3_index import dir_key, exclusions
     from beyin_v3_triage import _scan_allowed
 
+    # Resolve the trusted root once, leaving each candidate component for lstat.
+    vault = Path(vault).resolve()
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
     if report and report.get('error'):
         raise ValueError('Dizin gizlilik ayarları okunamadı.')
