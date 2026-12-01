@@ -489,6 +489,30 @@ class TriageTest(unittest.TestCase):
         for name in ['t_bitti.md', 't_cozuldu.md', 't_resolved.md', 't_canceled.md']:
             self.assertNotIn(name, open_titles)
 
+    def test_triage_closes_a_task_by_the_core_status_word(self):
+        # One task file, two surfaces (#761): triage must call a task closed exactly when the core does.
+        import beyin_v3
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        statuses = {'t_emoji.md': 'done ✅', 't_dated.md': 'Done (2026-09-20)',
+                    't_turkish.md': 'Tamamlandı - teslim edildi', 't_plain.md': 'done', 't_active.md': 'active',
+                    't_kapali.md': 'kapalı'}
+        for name, status in statuses.items():
+            (tasks / name).write_text(f'---\ntitle: {name}\nstatus: {status}\nupdated_at: 2026-09-01\n---\nBody\n',
+                                      encoding='utf-8')
+            # task-create writes JSON frontmatter.
+            meta = {'id': name, 'kind': 'task', 'title': 'j_' + name, 'status': status, 'updated_at': '2026-09-01'}
+            (tasks / ('j_' + name)).write_text('---\n' + json.dumps(meta, ensure_ascii=False) + '\n---\nBody\n',
+                                               encoding='utf-8')
+        (tasks / 't_body.md').write_text('# t_body.md\nstatus: Tamamlandı\n', encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        open_titles = sorted(t['title'] for t in report['stale_tasks'] + report['undated_tasks'])
+        core_open = sorted(name for name, status in statuses.items()
+                           if not beyin_v3._is_closed_task({'kind': 'task', 'status': status}))
+        self.assertEqual(core_open, ['t_active.md', 't_kapali.md'])
+        self.assertEqual(open_titles, sorted(core_open + ['j_' + name for name in core_open]))
+        self.assertEqual((report['open_count'], report['stale_count']), (4, 4))
+
     def test_knowledge_digest_scanning(self):
         knowledge = self.vault / '🧠 500-Knowledge' / 'concepts'
         knowledge.mkdir(parents=True)
