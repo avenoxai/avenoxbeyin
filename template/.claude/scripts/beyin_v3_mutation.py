@@ -29,7 +29,7 @@ import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import tempfile
 import time
@@ -349,19 +349,28 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
     metadata.update(payload.get('metadata') or {})
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
-    previous = mutation.get('conflict_path')
-    if isinstance(previous, str):
-        # A retry that would copy the same bytes again reuses the earlier copy.
+    # The queue file is local state, not trusted input: check the copy history before any file I/O.
+    history = mutation.get('conflict_paths')
+    if history is None:
+        history = [mutation['conflict_path']] if mutation.get('conflict_path') is not None else []
+    folder = PurePosixPath(original.relative_to(engine.root).as_posix()).parent
+    stamped = re.compile(re.escape(original.stem) + r'\.sync-conflict-\d{8}-\d{6}-[0-9a-f]{8}\.md')
+    if not isinstance(history, list) or not all(
+            isinstance(item, str) and PurePosixPath(item).parent == folder and stamped.fullmatch(PurePosixPath(item).name)
+            for item in history):
+        raise ValueError('invalid conflict copy history; preserve and repair the queue record')
+    from beyin_v3_notes import _unlinked
+    for previous in reversed(history):
+        # A retry that would copy the same bytes again reuses that earlier copy.
+        copy = cursor = engine._path(previous)
+        while cursor != engine.root:
+            _unlinked(cursor)
+            cursor = cursor.parent
         try:
-            from beyin_v3_notes import _unlinked
-            copy = cursor = engine._path(previous)
-            while cursor != engine.root:
-                _unlinked(cursor)
-                cursor = cursor.parent
             if copy.read_bytes() == content.encode('utf-8'):
                 return previous
-        except (OSError, ValueError):
-            pass
+        except FileNotFoundError:
+            continue  # the person deleted that copy
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')
     # An exclusive create plus a fresh suffix prevents same-second overwrites.
     with locked(engine):
