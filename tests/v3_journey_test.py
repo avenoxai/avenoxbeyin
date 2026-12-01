@@ -202,9 +202,9 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         comp = vault / '🔮 850-Companion'
         (comp / 'Journal.md').write_text(
             '# Journal\n\n## {{TODAY}}\nŞablon başlık sayılmaz.\n\n'
-            '## 2026-08-14\nİlk gözlem.\n\n'
+            '## 2026-08-14 — 2026-07-01 toplantısının sonucu\nİlk gözlem.\n\n'
             '```markdown\n## 2026-07-01\nKod bloğu içi sayılmaz.\n```\n\n'
-            '## 2026-09-22\nİkinci gözlem.\n',
+            '## 2026-09-22 — 2026-10-05 için hazırlık\nİkinci gözlem.\n',
             encoding='utf-8',
         )
         (comp / 'Threads.md').write_text(
