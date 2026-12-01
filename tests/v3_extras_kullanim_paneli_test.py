@@ -173,7 +173,7 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         fork.parent.mkdir()
         shutil.copyfile(self.main_jsonl, fork)
         usage.ingest(self.state, projects_dir=self.projects)
-        with sqlite3.connect(usage.db_path(self.state)) as db:
+        with contextlib.closing(sqlite3.connect(usage.db_path(self.state))) as db, db:
             # A v1 warehouse contains live measurements even after a transcript expires.
             db.execute("UPDATE meta SET value='1' WHERE key='schema'")
             for table in ('tools', 'hooks'):
@@ -184,7 +184,7 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         with self.main_jsonl.open('a', encoding='utf-8') as stream:
             stream.write('\n')
         usage.ingest(self.state, projects_dir=self.projects)
-        with sqlite3.connect(usage.db_path(self.state)) as db:
+        with contextlib.closing(sqlite3.connect(usage.db_path(self.state))) as db:
             for table in ('tools', 'hooks'):
                 self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 2)
                 self.assertEqual(db.execute(f'SELECT session FROM u{table}').fetchall(), [('sess-001',)])
@@ -194,11 +194,9 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
     def test_ingest_stores_no_raw_message_text_and_counts_accurately(self):
         # Eski şemadan kalma prompts tablosu varsa bile silindiğini doğrula
         self.state.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(usage.db_path(self.state))
-        con.execute('CREATE TABLE prompts(file TEXT, idx INTEGER, session TEXT, ts TEXT, text TEXT)')
-        con.execute("INSERT INTO prompts VALUES('f', 0, 's', 't', ?)", (self.secret_prompt,))
-        con.commit()
-        con.close()
+        with contextlib.closing(sqlite3.connect(usage.db_path(self.state))) as con, con:
+            con.execute('CREATE TABLE prompts(file TEXT, idx INTEGER, session TEXT, ts TEXT, text TEXT)')
+            con.execute("INSERT INTO prompts VALUES('f', 0, 's', 't', ?)", (self.secret_prompt,))
 
         res = usage.ingest(self.state, projects_dir=self.projects)
         self.assertEqual(res['durum'], 'tamam')
@@ -209,14 +207,13 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         res2 = usage.ingest(self.state, projects_dir=self.projects)
         self.assertEqual(res2['guncellenen'], 0)
 
-        con = sqlite3.connect(usage.db_path(self.state))
-        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertNotIn('prompts', tables)
-        session_cols = {r[1] for r in con.execute('PRAGMA table_info(sessions)')}
-        self.assertNotIn('title', session_cols)
-        file_cols = {r[1] for r in con.execute('PRAGMA table_info(files)')}
-        self.assertNotIn('agent_desc', file_cols)
-        con.close()
+        with contextlib.closing(sqlite3.connect(usage.db_path(self.state))) as con:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertNotIn('prompts', tables)
+            session_cols = {r[1] for r in con.execute('PRAGMA table_info(sessions)')}
+            self.assertNotIn('title', session_cols)
+            file_cols = {r[1] for r in con.execute('PRAGMA table_info(files)')}
+            self.assertNotIn('agent_desc', file_cols)
 
         db_bytes = usage.db_path(self.state).read_bytes()
         for canary in (self.secret_prompt, self.secret_title, self.secret_agent_desc,
