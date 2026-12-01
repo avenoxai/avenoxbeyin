@@ -120,3 +120,17 @@ class CorrectionCueTest(unittest.TestCase):
         command = f'Read it with beyin.py chat-trace backfill --session {receipt_session("session-d")} --show'
         self.assertIn(self.notice(2, 'session-d', command), self.hook('SessionStart', 'session-y'))
         self.assertNotIn('Earlier sessions', self.hook('UserPromptSubmit', 'session-y', 'next task'))
+
+    def test_ordinary_requests_and_pasted_text_are_not_corrections(self):
+        # On one real user's 702 sessions the broad words and pasted documents raised 142 sessions,
+        # most of them no correction; a correction is a short typed line.
+        for prompt in ('Artık sorunsuz çalışıyor mu?', 'Always run the tests. Do not skip any, never.',
+                       'Bu ürünü neden tercih etmişler?', 'Paste: ' + 'hayır, yanlış anladın ' * 30):
+            self.hook('UserPromptSubmit', 'session-p', prompt)
+        self.assertFalse((self.state / 'correction-cues' / f'claude-{receipt_session("session-p")}.json').exists())
+        for prompt in ('Hayır, sabitlensin', 'SANA LİNK ATTIĞIMDA HER ZAMAN BU TARAYICIYI KULLAN',
+                       'Mekanik bir şey istemiyorum', 'From now on, answer in English.'):
+            self.hook('UserPromptSubmit', 'session-q', prompt)
+        value = json.loads((self.state / 'correction-cues' / f'claude-{receipt_session("session-q")}.json')
+                           .read_text(encoding='utf-8'))
+        self.assertEqual(value['count'], 4)
