@@ -200,6 +200,27 @@ class RuyaPackTest(unittest.TestCase):
         self.assertIn("YENI MESAJ", text)
         self.assertNotIn("Bundan sonra kısa yaz.", text)
 
+    def test_late_assistant_reply_kept_only_in_a_real_user_session(self):
+        folder = self.projects / "-home-u-kasa"
+        original = folder / "aaaaaaaa1111.jsonl"
+        # Close the first run while the user is still waiting for a reply.
+        first_line = original.read_text(encoding="utf-8").splitlines()[0]
+        original.write_text(first_line + "\n", encoding="utf-8")
+        first = self.summary("-home-u-kasa", "--since", SINCE)
+        self.run_script("ozet.py", "--kapat", first["yol"])
+        for path, text in ((original, "Late completion"), (folder / "agent-only.jsonl", "Agent-only completion")):
+            with path.open("a", encoding="utf-8") as stream:
+                row = {"type": "assistant", "timestamp": "2026-02-01T11:00:00Z", "message": {"content": text}}
+                stream.write(json.dumps(row) + "\n")
+        second = self.summary("-home-u-kasa")
+        text = Path(second["yol"]).read_text(encoding="utf-8")
+        self.assertEqual(second["oturum"], 1)
+        self.assertIn("Late completion", text)
+        self.assertNotIn("Agent-only completion", text)
+        self.assertNotIn("Bundan sonra kısa yaz.", text)
+        self.run_script("ozet.py", "--kapat", second["yol"])
+        self.assertEqual(self.summary("-home-u-kasa")["oturum"], 0)
+
     def test_same_day_rerun_keeps_the_earlier_note(self):
         first = self.summary("-home-u-kasa", "--since", SINCE)
         Path(first["not"]).write_text("ILK INCELEME", encoding="utf-8")
