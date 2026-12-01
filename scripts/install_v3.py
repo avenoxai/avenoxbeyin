@@ -792,22 +792,29 @@ def vault_rebind(vault, state, manifest, allowed):
     return bound
 
 
-def _attach_write_log(connection, state):
-    """Attach an existing regular log to the rebind transaction; never create a missing log."""
+def _attach_bound_logs(connection, state):
+    """Attach every existing regular file bound to this index and vault (the write log and the
+    session goals) to the rebind transaction; never create a missing one. Returns their aliases."""
     spec = importlib.util.spec_from_file_location("beyin_install_writelog", ROOT / "template/.claude/scripts/beyin_v3_writelog.py")
     writelog = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(writelog)
     generation = connection.execute("SELECT value FROM metadata WHERE key='write_log_generation'").fetchone()
-    log = writelog.log_path(state, generation[0] if generation else None)
-    if log.is_symlink() or not log.is_file():
-        return False
-    try:
-        connection.execute("ATTACH DATABASE ? AS observations", (log.resolve().as_uri() + "?mode=rw",))
-    except sqlite3.DatabaseError as exc:
-        if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
-            return False  # A damaged optional log stays unavailable after the move.
-        raise
-    return True
+    bound = [("observations", writelog.log_path(state, generation[0] if generation else None))]
+    index_id = connection.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()
+    if index_id and re.fullmatch("[0-9a-f]{32}", index_id[0] or ""):
+        bound.append(("goals", state / ("session-goals-" + index_id[0] + ".sqlite3")))
+    attached = []
+    for alias, log in bound:
+        if log.is_symlink() or not log.is_file():
+            continue
+        try:
+            connection.execute("ATTACH DATABASE ? AS " + alias, (log.resolve().as_uri() + "?mode=rw",))
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                continue  # A damaged optional log stays unavailable after the move.
+            raise
+        attached.append(alias)
+    return attached
 
 
 def rebind_index(state, old, vault):
@@ -828,7 +835,7 @@ def rebind_index(state, old, vault):
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
             try:
-                log_attached = _attach_write_log(connection, state)
+                attached = _attach_bound_logs(connection, state)
                 connection.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
                 if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
@@ -839,12 +846,13 @@ def rebind_index(state, old, vault):
                 raise ValueError("vault binding changed during rebind; rerun the installer")
             with closing(sqlite3.connect(database, timeout=10)) as reader, closing(sqlite3.connect(backup)) as target:
                 reader.backup(target)
-            if log_attached and connection.execute("SELECT 1 FROM observations.sqlite_master "
-                                                   "WHERE type='table' AND name='log_binding'").fetchone():
-                # Both bindings move under the same transaction; a different or older log is never adopted.
-                connection.execute("UPDATE observations.log_binding SET value=? WHERE key='vault_root' AND value=? "
-                                   "AND (SELECT value FROM observations.log_binding WHERE key='index_id') = "
-                                   "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
+            for alias in attached:
+                if connection.execute("SELECT 1 FROM " + alias + ".sqlite_master "
+                                      "WHERE type='table' AND name='log_binding'").fetchone():
+                    # Every binding moves under the same transaction; a different or older log is never adopted.
+                    connection.execute("UPDATE " + alias + ".log_binding SET value=? WHERE key='vault_root' AND value=? "
+                                       "AND (SELECT value FROM " + alias + ".log_binding WHERE key='index_id') = "
+                                       "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
             connection.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(vault),))
             connection.execute("COMMIT")
     except BaseException:
