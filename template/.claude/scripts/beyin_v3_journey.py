@@ -37,12 +37,6 @@ COMPLETED_TASK_STATUSES = frozenset({
 })
 _THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
 _THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
-_THREAD_PROSE_KEYS = frozenset({
-    'aciklama', 'description', 'desc', 'not', 'notlar', 'note', 'notes',
-    'ozet', 'summary', 'detay', 'detaylar', 'details', 'detail',
-    'takip', 'follow up', 'followup', 'sonraki', 'sonraki adim', 'next', 'next action', 'next step',
-    'baglam', 'context', 'sahip', 'owner', 'karar', 'decision', 'sebep', 'reason', 'sonuc', 'outcome',
-})
 _THREAD_CLOSING_KEYS = frozenset({
     'closed', 'closed_at', 'closed at', 'closed on', 'closed date', 'closed_date',
     'completed', 'completed_at', 'completed at', 'completed on', 'completed date', 'completed_date',
@@ -54,27 +48,12 @@ _THREAD_CLOSING_KEYS = frozenset({
 })
 
 _COMPANION_STRUCTURAL_FILES = frozenset({
-    'Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md', 'Kararlar.md',
+    'Core.md', 'Soul.md', 'Kurallar.md', 'Kurallar-Detay.md', 'Last-Session.md', 'Threads.md', 'Journal.md', 'Kararlar.md',
 })
 _NON_CONTENT_NOTES = frozenset({'knowledge/index.md', 'knowledge/log.md'})
 _CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan|Kapal[ıi])')
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
 _POINTER_LINE = re.compile(r'^(?:Ar[şs]iv(?:lenen metin)?|Archive(?:d text)?):', re.IGNORECASE)
-_INLINE_THREAD_FIELD_RE = re.compile(
-    r'(?i)(?:^|[\s—–/|,-])('
-    r'status|durum|'
-    r'tamamland[ıi]|tamamlanma(?:[ _]+tarihi)?|'
-    r'kapand[ıi]|kapan[ıi][şs](?:[ _]+tarihi)?|kapat[ıi]ld[ıi](?:[ _]+tarihi)?|'
-    r'closed(?:[ _]+(?:at|on|date))?|'
-    r'completed(?:[ _]+(?:at|on|date))?|'
-    r'done(?:[ _]+(?:at|on))?|'
-    r'resolved(?:[ _]+(?:at|on))?|'
-    r'bitti|[çc][öo]z[üu]ld[üu]'
-    r')[ \t]*:[ \t]*(.+)$'
-)
-_FIELD_VALUE_STOP_RE = re.compile(
-    r'(?:[;|]|\.[ \t]+|[ \t]+(?:[-—–][ \t]+)?[^\W\d_][\w \t-]{0,30}[ \t]*:)'
-)
 _ISO_DAY_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
 _ISO_STAMP_RE = re.compile(
     r'\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?'
@@ -285,11 +264,6 @@ def _split_bullet_entries(lines: list[str]) -> list[str]:
     return entries
 
 
-def _thread_status_word(value: str) -> str:
-    head = re.sub(r'^[^\w]+', '', str(value or '').strip())
-    return _status_word({'status': head}) if head else ''
-
-
 def _strip_thread_field_line(raw_line: str) -> str:
     cleaned = raw_line.strip()
     cleaned = re.sub(r'^(?:[-*+]|\d+[.)])[ \t]+', '', cleaned)
@@ -297,72 +271,44 @@ def _strip_thread_field_line(raw_line: str) -> str:
     return cleaned.replace('*', '').replace('`', '').strip()
 
 
-def _field_first_date(value: str) -> date | None:
-    segment = _FIELD_VALUE_STOP_RE.split(value, maxsplit=1)[0]
-    dates = _extract_inline_dates(segment)
-    return dates[0] if dates else None
+def _closing_date(value: str) -> date | None:
+    """Accept a whole field value, optionally enclosed in parentheses."""
+    value = value.strip()
+    if value.startswith('(') and value.endswith(')'):
+        value = value[1:-1].strip()
+    parsed = _verifiable_date(value)
+    if parsed is not None:
+        return parsed
+    if _WRITTEN_DATE_RE.fullmatch(value):
+        dates = _extract_inline_dates(value)
+        return dates[0] if dates else None
+    return None
 
 
 def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[bool, date | None]:
-    """Determine if a thread entry is closed and extract its date from status/closing fields only."""
-    has_closed_status = in_closed_section
-    explicit_closing_date: date | None = None
-    status_closing_date: date | None = None
-    header_closing_date: date | None = None
-
-    scan_lines = lines if in_closed_section else lines[1:]
-    for idx, raw_line in enumerate(scan_lines):
-        cleaned = _strip_thread_field_line(raw_line)
-        if not cleaned:
+    """Only attribute dates directly attached to a thread's closure."""
+    closed = in_closed_section
+    explicit = status_date = heading_date = None
+    for i, raw in enumerate(lines):
+        cleaned = _strip_thread_field_line(raw)
+        head, colon, value = cleaned.partition(':')
+        if not colon:
             continue
-        m = re.match(r'^([^\W\d_][\w \t-]{0,40}?)[ \t]*:[ \t]*(.*)$', cleaned)
-        if m:
-            key = fold(m.group(1)).strip()
-            val = m.group(2).strip()
-            if key in _THREAD_STATUS_KEYS:
-                st = _thread_status_word(val)
-                if st in _THREAD_CLOSED_STATUSES:
-                    has_closed_status = True
-                    if status_closing_date is None:
-                        status_closing_date = _field_first_date(val)
-                elif not in_closed_section:
-                    return False, None
-                continue
-            if key in _THREAD_CLOSING_KEYS or key.replace('_', ' ') in _THREAD_CLOSING_KEYS:
-                if explicit_closing_date is None:
-                    explicit_closing_date = _field_first_date(val)
-                continue
-            if key in _THREAD_PROSE_KEYS or key.replace('_', ' ') in _THREAD_PROSE_KEYS:
-                continue
-
-        inline = _INLINE_THREAD_FIELD_RE.search(cleaned)
-        if inline:
-            key = fold(inline.group(1)).replace('_', ' ').strip()
-            val = inline.group(2).strip()
-            if key in _THREAD_STATUS_KEYS:
-                st = _thread_status_word(val)
-                if st in _THREAD_CLOSED_STATUSES:
-                    has_closed_status = True
-                    if status_closing_date is None:
-                        status_closing_date = _field_first_date(val)
-                elif not in_closed_section:
-                    return False, None
-                continue
-            if key in _THREAD_CLOSING_KEYS or fold(inline.group(1)).strip() in _THREAD_CLOSING_KEYS:
-                if explicit_closing_date is None:
-                    explicit_closing_date = _field_first_date(val)
-                continue
-
-        if idx == 0 and in_closed_section and header_closing_date is None and ':' in cleaned:
-            head, _, tail = cleaned.partition(':')
-            if _thread_status_word(tail) in _THREAD_CLOSED_STATUSES:
-                dates = _extract_inline_dates(head)
-                if dates:
-                    header_closing_date = dates[0]
-
-    if not has_closed_status:
-        return False, None
-    return True, explicit_closing_date or status_closing_date or header_closing_date
+        key = fold(head).strip().replace('_', ' ')
+        if key in _THREAD_STATUS_KEYS:
+            status = re.match(r'\s*(\w+)\s*(.*)$', value)
+            if status and fold(status[1]) in _THREAD_CLOSED_STATUSES:
+                closed = True
+                status_date = status_date or _closing_date(status[2])
+            elif not in_closed_section:
+                return False, None
+        elif key in _THREAD_CLOSING_KEYS:
+            explicit = explicit or _closing_date(value)
+        elif i == 0 and in_closed_section and fold(value.strip().rstrip('.')) in _THREAD_CLOSED_STATUSES:
+            # Historical bullet form: "Topic (12 Ekim 2026): Tamamlandı."
+            suffix = re.search(r'\(([^()]*)\)\s*$', head)
+            heading_date = _closing_date(suffix[1] if suffix else head)
+    return closed, explicit or status_date or heading_date
 
 
 def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[list[str], int, Path | None]:

@@ -330,7 +330,9 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
             '### Açık kapanış tarihi olmayan kapanan konu\n'
             '**Status:** closed\n'
             'Açıklama: 30 Kasım 2027 tarihli takip denetimi planlandı; önceki tur tamamlandı: 30 Kasım 2027.\n'
-            '30 Kasım 2027: Kapalı denetim notu.\n',
+            '30 Kasım 2027: Kapalı denetim notu.\n'
+            '### Follow-up audit\nStatus: closed (follow-up audit scheduled for 2027-11-30)\n'
+            '### Separate milestone\nPrevious milestone completed: 2027-11-30\n',
             encoding='utf-8',
         )
 
@@ -348,7 +350,7 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(by_month['2025-08']['completed_tasks'], 1)
         self.assertEqual(payload['totals']['closed_threads'], 2)
         self.assertEqual(payload['totals']['completed_tasks'], 1)
-        self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
+        self.assertEqual(payload['omitted']['undated']['closed_threads'], 3)
         self.assertEqual(payload['omitted']['undated']['completed_tasks'], 1)
 
         human_res = self._run_entry(vault, ['journey', '--human'], env)
