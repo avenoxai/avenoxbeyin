@@ -765,6 +765,23 @@ class ReceiptEvidenceTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return json.loads(done.stdout)
 
+    def test_explicit_outside_work_is_its_own_category_without_vault_edits(self):
+        from beyin_v3_writelog import receipt_evidence_for, snapshot_status
+        from beyin_v3_projections import recent_receipts
+        from beyin_v3_recap import source_filter
+        engine = SyncEngine(self.vault, self.state)
+        args = ('external-case', 'Reviewed a remote report', [], 'claude')
+        result = engine.receipt(*args, evidence='none', reason='Remote report')
+        self.assertEqual(receipt_evidence_for(engine, self.vault, result['source'])['status'], 'external')
+        with engine.store._connect() as db:
+            shown = recent_receipts(db, vault=self.vault, source_allowed=source_filter(self.vault, self.state),
+                                    evidence_status=lambda event: snapshot_status(engine.store, event))
+        self.assertEqual(shown['items'][0]['refs'], [])
+        self.assertEqual(shown['items'][0]['write_evidence'], 'external')
+        self.assertIn('Remote report', shown['items'][0]['summary'])
+        with self.assertRaises(ValueError):
+            engine.receipt(*args, evidence='none', reason='')
+
     def test_external_receipt_evidence_stays_in_the_original_project_on_replay(self):
         project = Path(self.temp.name) / 'project'
         project.mkdir()

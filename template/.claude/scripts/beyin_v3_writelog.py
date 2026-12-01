@@ -403,6 +403,9 @@ def remember_receipt(store, event, session, cutoff):
 def snapshot_status(store, event):
     """Read the local submission verdict only for the exact, already audience-filtered event."""
     from beyin_v3 import _json
+    from beyin_v3_sync import external_work_reason
+    if external_work_reason(event):
+        return 'external'
     fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
     try:
         with connect_log(store) as db:
@@ -422,8 +425,6 @@ def receipt_evidence(store, vault, event, audience='internal'):
     session, harness, refs = event.get('session'), event.get('harness'), event.get('refs')
     if audience not in AUDIENCES or audience == 'public':
         return dict(result, reason='receipts are internal')
-    if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
-        return dict(result, reason='the receipt names no session or client')
     from beyin_v3 import _receipt_same_summary
     with store._connect() as db:  # two statements: no index lock outlives them
         stored = db.execute('SELECT payload FROM receipts WHERE id=?', (event.get('event_id'),)).fetchone()
@@ -441,6 +442,12 @@ def receipt_evidence(store, vault, event, audience='internal'):
             or not (_receipt_same_summary(accepted['summary'], event['summary'])
                     or _receipt_same_summary(event['summary'], accepted['summary']))):
         return dict(result, reason='not available')
+    from beyin_v3_sync import external_work_reason
+    reason = external_work_reason(event)
+    if reason:
+        return {'status': 'external', 'reason': reason, 'limits': 'Agent-declared outside-vault work.'}
+    if not isinstance(session, str) or harness in (None, 'manual') or not isinstance(refs, list) or not refs:
+        return dict(result, reason='the receipt names no session or client')
     keys = {ref: source_key(ref) for ref in refs if ref in indexed}  # the exact stored spelling only
     if len(keys) != len(set(refs)):
         return dict(result, reason='not available')

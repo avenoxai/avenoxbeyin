@@ -160,7 +160,7 @@ def evidence_counts(receipts):
 
 def evidence_sentence(counts):
     labels = [('verified', 'yazımı gözlendi'), ('partial', 'kısmen gözlendi'),
-              ('claim_only', 'yalnızca beyan'), ('unknown', 'kanıt durumu bilinmiyor')]
+              ('claim_only', 'yalnızca beyan'), ('external', 'kasa dışı iş'), ('unknown', 'kanıt durumu bilinmiyor')]
     return 'Gösterilen iş kayıtlarında kaynak değişikliği: ' + ', '.join(
         f'{counts[status]} {label}' for status, label in labels if counts.get(status)) + '.'
 
