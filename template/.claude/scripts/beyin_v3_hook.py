@@ -295,6 +295,18 @@ def receipt_context(vault, state):
             expected = None
         if content != expected:
             content = "[Receipt source differs from index. Showing the indexed summary.]\n" + indexed["summary"]
+    if indexed.get('session'):
+        from beyin_v3 import MemoryStore
+        from beyin_v3_writelog import snapshot_status
+        try:
+            store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
+            try:
+                status = snapshot_status(store, indexed)
+            finally:
+                store.close()
+        except (ValueError, OSError, sqlite3.Error):
+            status = 'unknown'
+        content = 'Referenced writes at submission: ' + status + '\n' + content
     if len(content) > budget:
         content = content[:budget - len(marker)] + marker
     # Name the source in the header: callers clip this block from the end, which would
