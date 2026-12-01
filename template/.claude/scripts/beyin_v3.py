@@ -395,8 +395,8 @@ def _rejected_inference(record):
 
     Old sources may use status=rejected; status is still the task lifecycle field.
     """
-    return (record.get("kind") in ("inference", "preference") and
-            (record.get("validity") == "rejected" or _status_word({"status": record.get("status")}) == "rejected"))
+    return (_rejection_kind(record) and
+            (record.get("validity") == "rejected" or _marker(_status_value(record)) == "rejected"))
 
 
 # A note whose own status says it was replaced is history, like a note another trusted note
@@ -408,14 +408,32 @@ RETIRED_STATUSES = frozenset(("superseded", "retired", "archived", "archive", "d
 _STATUS_FOLD = str.maketrans("ŞşĞğÜüÇçÖöİIı", "SsGgUuCcOoiii")
 
 
+def _status_value(record):
+    """The status field, or its Turkish alias `durum` when the status is missing or blank."""
+    value = record.get("status")
+    if (value is None or (isinstance(value, str) and not value.strip())) and record.get("durum") is not None:
+        value = record.get("durum")
+    return value
+
+
+def _marker(value):
+    """A whole trust or rejection marker, case and Turkish-letter folded; '' when not a string.
+
+    Unlike a lifecycle status, a marker is never its first word: `untrusted-source-review` is not one.
+    """
+    return unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold() if isinstance(value, str) else ""
+
+
+def _rejection_kind(record):
+    return _marker(record.get("kind")) in ("inference", "preference")
+
+
 def _status_word(record):
     """First word of the status, case and Turkish-letter folded; missing status means active.
 
     A task without a status is not active: task_create always writes one.
     """
-    value = record.get("status")
-    if (value is None or (isinstance(value, str) and not value.strip())) and record.get("durum") is not None:
-        value = record.get("durum")
+    value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
     word = re.match(r"[^\W_]+", unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold())
@@ -429,9 +447,9 @@ def _status_allowed(record, allowed):
 
 
 def _untrusted(record):
-    """Untrusted marker in trust, status or kind; the words fold like the retirement gate."""
-    return record.get("trusted") is False or any(
-        _status_word({"status": record.get(key)}) == "untrusted" for key in ("trust", "status", "kind"))
+    """Untrusted marker in trust, status (or durum) or kind, folded like the retirement gate."""
+    return record.get("trusted") is False or "untrusted" in (
+        _marker(record.get("trust")), _marker(_status_value(record)), _marker(record.get("kind")))
 
 
 def _allowed_statuses(statuses):
@@ -1685,7 +1703,7 @@ class MemoryStore:
         for field in ("project", "kind", "status", "updated_at"):
             if field in record and not isinstance(record[field], str):
                 raise ValueError(field + " must be a string")
-        if record.get("kind") in ("inference", "preference"):
+        if _rejection_kind(record):
             if record.get("validity", "current") not in ("current", "rejected"):
                 raise ValueError("inference validity must be current or rejected")
             for field in ("rejected_reason", "rejected_at"):
