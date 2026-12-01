@@ -652,6 +652,106 @@ def collect_journey(
     }
 
 
+def live_details(vault, state, store, window):
+    from beyin_v3 import _list_title
+    allowed = source_filter(vault, state)
+    records, _ = store._eligible()
+    superseded = store._superseded_ids()
+    concepts, earliest = [], {}
+    def in_window(day):
+        month = day[:7]
+        return (not window['from'] or month >= window['from']) and (not window['through'] or month <= window['through'])
+    for record in records:
+        source = record['source']
+        if (record['id'] in superseded or record.get('generated') or not allowed(source)
+                or source.startswith(('receipts/', 'knowledge/v3/')) or source in _NON_CONTENT_NOTES):
+            continue
+        day = next((stamp.isoformat() for field in ('created', 'created_at', 'date', 'tarih')
+                    if (stamp := _verifiable_date(record.get(field))) is not None), None)
+        if not day:
+            continue
+        if is_distilled_note(source) and in_window(day):
+            concepts.append({'date': day, 'title': plain_text(_list_title(record)), 'source': source})
+        tags = record.get('tags', [])
+        names = [('project', record.get('project'))]
+        if isinstance(tags, list):
+            names.extend(('tag', tag) for tag in tags)
+        for kind, name in names:
+            if isinstance(name, str) and name.strip():
+                key = (kind, plain_text(name))
+                if key not in earliest or (day, source) < earliest[key]:
+                    earliest[key] = (day, source)
+    return {
+        'concepts': sorted(concepts, key=lambda item: (item['date'], item['source'])),
+        'first_observed': sorted(({'kind': kind, 'name': name, 'date': day, 'source': source}
+                                  for (kind, name), (day, source) in earliest.items() if in_window(day)),
+                                 key=lambda item: (item['date'], item['kind'], item['name'])),
+        'basis': 'Earliest explicitly dated record among currently visible, source-verified records.',
+        'rule_history': 'unavailable: retained snapshots do not establish dated monthly changes',
+        'nonrecurrence': 'unavailable: local repeated-rule counts do not establish coverage of all later edits',
+    }
+
+
+def _owned_page(kind, body):
+    data = body.encode('utf-8')
+    marker = hashlib.sha256(data).hexdigest()
+    return (f'---\nvisibility: private\ngenerated: true\n---\n<!-- beyin-journey:{kind}:v1 {marker} -->\n'
+            .encode('utf-8') + data)
+
+
+def _page_target(path, kind, body):
+    from beyin_v3_notes import _unlinked
+    _unlinked(path)
+    desired = _owned_page(kind, body)
+    if not path.exists():
+        return None, desired, 'created'
+    if not path.is_file() or path.stat().st_size > 4_000_000:
+        return None, desired, 'user_owned'
+    original = path.read_bytes()
+    _, marker, content = original.partition(b' -->\n')
+    if not marker:
+        return original, desired, 'user_owned'
+    try:
+        owned = _owned_page(kind, content.decode('utf-8'))
+    except UnicodeError:
+        return original, desired, 'user_owned'
+    if owned != original:
+        return original, desired, 'user_owned'
+    return original, desired, 'unchanged' if original == desired else 'updated'
+
+
+def write_journey(vault, state, result):
+    """Publish only aggregate counts. The private MOC carries a fixed navigation link."""
+    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_note_metadata import staged_note
+    from beyin_v3_notes import _unlinked, vault_locked
+    keys, report = exclusions(state, vault)
+    if (report and report.get('error')) or any(dir_key(part) in keys for part in ('knowledge', 'v3')):
+        raise ValueError('Journey destination is excluded or its index settings are invalid')
+    folder = vault / 'knowledge' / 'v3'
+    # A fixed private MOC never advertises a private page in a shared MOC.
+    pages = [('journey.md', 'page', format_human({k: result[k] for k in ('months', 'totals', 'omitted')}) + '\n'),
+             ('MOC.md', 'moc', '# Yolculuk\n\n- [[knowledge/v3/journey|Aylık kayıt sayıları]]\n')]
+    with vault_locked(vault):
+        for parent in (folder.parent, folder):
+            _unlinked(parent)
+            parent.mkdir(exist_ok=True)
+        targets = [(name, *_page_target(folder / name, kind, body)) for name, kind, body in pages]
+        if any(status == 'user_owned' for _, _, _, status in targets):
+            return {'status': 'skipped_user_edit'}
+        for name, original, desired, status in targets:
+            if status == 'unchanged':
+                continue
+            path = folder / name
+            with staged_note(path, desired, expected_exists=original is not None) as publish:
+                for parent in (folder.parent, folder, path):
+                    _unlinked(parent)
+                if original is not None and path.read_bytes() != original:
+                    raise ValueError('Journey page changed during publication')
+                publish()
+        return {'status': 'ok', 'files': {f'knowledge/v3/{name}': status for name, _, _, status in targets}}
+
+
 def format_human(result: dict) -> str:
     """Render plain-language Turkish monthly counts without commentary or permanent writes."""
     lines = [
@@ -699,4 +799,11 @@ def format_human(result: dict) -> str:
         lines.append(f'Dosyası artık bulunmayan {missing_receipts} eski iş kaydı sayıma dahil edilmedi.')
     if result.get('partial') or (result.get('source_sync') or {}).get('status') == 'degraded':
         lines.append('Uyarı: bazı kaynaklar okunamadı; sayılar eksik olabilir.')
+    details = result.get('details', {})
+    for entry in details.get('concepts', []):
+        lines.append(f"{entry['date']} · {entry['title']} ({plain_text(entry['source'])})")
+    for entry in details.get('first_observed', []):
+        lines.append(f"İlk gözlem ({entry['kind']}): {entry['name']} · {entry['date']} ({plain_text(entry['source'])})")
+    if result.get('publication'):
+        lines.append('Yolculuk sayfası: ' + result['publication']['status'])
     return '\n'.join(lines)
