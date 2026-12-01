@@ -153,6 +153,30 @@ A zero means the inspected index had no matching row. File and row counts are
 independent. Event IDs use exact case and Unicode spelling. Hash lookup also
 works on older indexes by hashing their stored IDs locally.
 
+**Forget one receipt.** Inspect first, then use the same filename hash to apply the deletion.
+
+```sh
+python3 beyin.py receipt-forget --hash HASH
+python3 beyin.py receipt-forget --hash HASH --apply
+```
+
+The default preview is read-only. It reports the file, local index, possible generated
+views, and whether the filename appears in this checkout's Git index, local refs or
+remote-tracking refs. Remote-tracking refs reflect your last fetch. No network operation
+or Git history rewrite occurs. On apply, Beyin checks the immutable receipt's identity,
+removes its canonical local source and SQLite row and regenerates owned views. Manually
+changed or aliased sources are preserved for inspection. `view_sync` reports whether
+projection finished. If the process was interrupted, repeat the command with the same hash.
+
+Keep the empty `receipts/HASH.forgotten` file when syncing between devices. A compatible
+client removes a matching indexed row on sync, skips re-import and refuses to write the
+same ID again. If an old source is still present on another device, inspect it and run
+the apply command there to remove that copy. Older clients need to be updated first.
+Independently authored notes, past note revisions, manual edits to generated views,
+conflict archives, exports, backups and previously committed Git objects may still contain
+the text. This operation performs a logical deletion and makes no secure-erasure claim.
+
+
 For a dated row, `candidate_views_from_index` names the daily file in both supported
 layouts (using this machine's local day) and the outcomes index. It describes
 possible projection destinations. A flat daily can be handwritten, historical

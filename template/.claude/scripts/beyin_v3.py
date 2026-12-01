@@ -1781,6 +1781,9 @@ class MemoryStore:
         payload = _json(event)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            from beyin_v3_receipt_forget import is_forgotten
+            if is_forgotten(self.vault_root, hashlib.sha256(event_id.encode('utf-8')).hexdigest()):
+                raise ReceiptConflict('Receipt was explicitly forgotten')
             old = db.execute("SELECT payload FROM receipts WHERE id=?", (event_id,)).fetchone()
             if old:
                 previous = json.loads(old[0])

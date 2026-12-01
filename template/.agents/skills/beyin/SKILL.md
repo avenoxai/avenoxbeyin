@@ -196,3 +196,5 @@ Jev varsayılan kapalıdır. Kullanıcı istemeden açma, API anahtarı isteme v
 Sonuç hiçbir zaman kayıt onayı veya görev tamamlandığının kanıtı değildir. Geçici fikirleri tercihe dönüştürme, başka projedeki farkı çelişki sayma. Belirsiz, eski, iptal edilmiş veya tam bağlamı sığmayan kaynakları açıp incele. Son karardan sonra yalnız gerekli `note-create`, `task-update` ve receipt akışını kullan. Jev olmadan aynı kaynak incelemesini mevcut konuşmada yap; temel hafıza akışını durdurma.
 
 `remote_allowed: false` kaydı yerelde tutar, başlığı dahil Jev'e göndermez. `visibility: private` otomatik bağlama da girmez. Kullanıcının mahremiyetini model puanıyla aşma. Yerel devam referanslarını geçmiş konuşmanın tamamı gibi sunma.
+
+Kullanıcı belirli bir makbuzu unutturmak istediğinde önce `python3 beyin.py receipt-forget --hash HASH` ile yerel kapsamı göster. Seçilen makbuz için silme kararı verildiğinde aynı komutu `--apply` ile çalıştır. Görünüm sonucunu kontrol et. Not geçmişindeki ayrı metinler, yedekler ve Git nesneleri kapsam dışındadır.
