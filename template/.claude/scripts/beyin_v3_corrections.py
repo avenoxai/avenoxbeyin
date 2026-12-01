@@ -26,10 +26,14 @@ HARNESSES = ('claude', 'pi')
 RULE_FILES = frozenset(('Kurallar.md', 'Core.md', 'Soul.md'))
 _FILE = re.compile(r'(claude|pi)-([0-9a-f]{24})\.json')
 # Matched on sensitive_fold text (Turkish letters folded to ASCII, lower case), as feedback_hint does.
+# Narrow on purpose: on one real user's typed messages, broad words (artik, asla, always, never,
+# do not) and pasted documents raised 142 of 702 sessions; this list raised 25, about three in
+# four of them a real correction or preference. A correction is a short typed line.
 CUES = re.compile(
-    r"\bhayir\b|\byanlis|\boyle degil\b|\bbundan sonra\b|\bartik\b|\bher zaman\b|\basla\b|\btercih"
-    r"|\bistemiyorum\b|\bdemistim\b|^\W*no\b|\bwrong\b|\bfrom now on\b|\balways\b|\bnever\b"
-    r"|\bdon[’']?t\b|\bdo not\b|\bi prefer\b|\bi told you\b")
+    r"^\W*hayir\b|\byanlis (anladin|yaptin|oldu|olmus|yazdin|soyledin)|\boyle degil\b|\bbundan sonra\b"
+    r"|\bher zaman\b|\btercih ediyorum\b|\btercihim\b|\bistemiyorum\b|\bdemistim\b|\bsoylemistim\b"
+    r"|^\W*no[,.!]|\bthat'?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
+MAX_PROMPT_CHARS = 500
 
 
 def session_hash(raw):
@@ -38,7 +42,8 @@ def session_hash(raw):
 
 
 def has_cue(prompt):
-    return isinstance(prompt, str) and CUES.search(sensitive_fold(prompt)) is not None
+    return (isinstance(prompt, str) and len(prompt) <= MAX_PROMPT_CHARS
+            and CUES.search(sensitive_fold(prompt)) is not None)
 
 
 def record_prompt(vault, state, harness, payload, prompt, opted_out):
