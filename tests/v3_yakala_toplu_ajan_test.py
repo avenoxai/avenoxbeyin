@@ -653,6 +653,25 @@ class BatchCancelTest(BatchFiles):
             self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
         run.assert_not_called()
 
+    def test_repeated_cancel_after_bitti_finishes_the_batch(self):
+        result, originals = self.prepared(1)
+        real = yakala._agent_json
+
+        def locked_once(path, value):
+            if path.name == 'job.json' and value.get('state') == 'cancelled' and value.get('card_reconcile') is False:
+                raise OSError('simulated file lock')
+            return real(path, value)
+
+        with patch.object(yakala, '_agent_json', side_effect=locked_once):
+            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'bekliyor')
+        yakala.finish(self.vault, originals[0]['id'], state=self.state)
+        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(again['kart_uzlastirma_bekleyen'], 0)
+        self.assertTrue(again['bitti'])
+        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'islendi')
+
     def test_cancel_intent_is_durable_before_card_restore(self):
         result, _ = self.prepared(1)
         job = self.members(result)[0]

@@ -384,6 +384,31 @@ class AgentLateReconcileTest(fixtures.AgentFiles):
                 self.assertEqual(self.durum(card['id']), 'islendi')
                 self.assertFalse(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
 
+    def test_late_reconcile_never_reclaims_a_released_card_that_failed_again(self):
+        real = yakala._agent_json
+
+        def locked_once(path, value):
+            if path.name == 'job.json' and value.get('card_reconcile') is False and value.get('state') == 'failed':
+                raise OSError('simulated file lock')
+            return real(path, value)
+
+        self.configure()
+        _, job, card = self.queued(text='Kart serbest')
+        with patch.object(yakala, '_agent_executable', side_effect=RuntimeError('client crashed')),                 patch.object(yakala, '_agent_json', side_effect=locked_once):
+            self.worker()
+        self.assertEqual(self.durum(card['id']), 'hata')
+        self.assertTrue(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+        self.cli('ajan-serbest', card['id'])
+        with patch.object(yakala, 'extract', side_effect=OSError('source unreachable')):
+            self.assertEqual(self.cli('isle', card['id'])['kartlar'][0]['durum'], 'hata')  # the user's own run
+        before = card['path'].read_bytes()
+        self.assertIn(b'kullaniciya-devredildi', before)
+        with patch.object(yakala, '_agent_notify') as notify:
+            self.worker()
+        notify.assert_not_called()
+        self.assertEqual(card['path'].read_bytes(), before)
+        self.assertFalse(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+
 
 @unittest.skipIf(os.name == 'nt', 'POSIX guardian integration; Windows uses its native Job Object.')
 class AgentPosixGuardianTest(unittest.TestCase):
