@@ -223,9 +223,16 @@ class _AnswerInvalid(ValueError):
         self.issue = issue
 
 
+def kill_source(vault):
+    """'file': jev.disabled stops every process of this state; 'env': BEYIN_JEV_DISABLE=1 stops
+    only the processes that inherit it (a hook started without it still calls); else None."""
+    if (Path(vault) / 'jev.disabled').exists(): return 'file'
+    return 'env' if os.environ.get('BEYIN_JEV_DISABLE') == '1' else None
+
+
 def killed(vault):
     """Session-level stop that leaves the saved mode alone: a stream, a sensitive task."""
-    return os.environ.get('BEYIN_JEV_DISABLE') == '1' or (Path(vault) / 'jev.disabled').exists()
+    return kill_source(vault) is not None
 
 
 def _supplied(vault):
@@ -711,7 +718,7 @@ def status(vault):
     try: saved=_validated(dict(DEFAULTS,**_supplied(vault)))['mode']
     except Exception: saved='off'
     result=dict(mode=info['mode'],saved_mode=saved,config_valid=info['valid'],configured=(Path(vault)/'jev.json').exists(),
-                kill_switch=killed(vault),features={name:name in features for name in FEATURES},key_present=key_present,key_checked=key_checked,
+                kill_switch=killed(vault),kill_switch_source=kill_source(vault),features={name:name in features for name in FEATURES},key_present=key_present,key_checked=key_checked,
                 automatic_model_calls=info['mode']!='off' and 'auto_context' in features,last_24h=_recent(vault))
     if provider:
         result['provider']=provider
