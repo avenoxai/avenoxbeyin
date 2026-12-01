@@ -948,6 +948,8 @@ def human_result(result, command, installed_version=None):
                  'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
                  'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
+        if result.get('note_language'):
+            lines.append('Not dili: ' + plain_text(result['note_language']))
         if result.get('daily_layout') in ('flat', 'v3'):
             layout = result['daily_layout']
             lines.append('Daily duzeni: ' + layout + ' (' +
@@ -1139,6 +1141,10 @@ def human_result(result, command, installed_version=None):
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
+        if result.get('note_language'):
+            lines.append('Not dili: ' + plain_text(result['note_language']))
+        elif result.get('note_language_notice'):
+            lines.append(plain_text(result['note_language_notice']))
         if result.get('quarantined_hook_events'):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
@@ -1618,6 +1624,8 @@ def human_result(result, command, installed_version=None):
     elif command == 'context':
         records = result.get('records', [])
         message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
+        if result.get('hint'):
+            message += '\n' + plain_text(result['hint'])
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':
