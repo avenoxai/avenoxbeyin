@@ -2032,7 +2032,6 @@ def main(argv=None, return_result=False, outside_check=True):
                 current_excluded = set(exclusions.read_exclusions(vault))
                 current_excluded.update(exclude_args)
                 current_excluded.difference_update(include_args)
-                result_excluded = exclusions.save_exclusions(vault, current_excluded)
                 exclusion_notice = 'Haric tutma tercihleri kaydedildi; bir sonraki kurulum ya da guncellemede uygulanir.'
             else:
                 # A hand-edited typo must not block unrelated preference changes.
@@ -2041,6 +2040,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 except (ValueError, OSError) as exc:
                     result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
             settings = preferences.save(vault, changes, args.profile) if changes or args.profile else preferences.read(vault)
+            if args.exclude_component or args.include_component:  # saved only after every value above is valid
+                result_excluded = exclusions.save_exclusions(vault, current_excluded)
             result = {'status': 'saved' if changes or args.profile or (args.exclude_component or args.include_component) else 'current',
                       'preferences': settings, 'excluded_components': result_excluded,
                       'model_calls': False, 'timer_installed': False}
