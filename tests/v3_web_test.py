@@ -251,7 +251,8 @@ class WebPrivacyTest(WebFixture):
             'hooks': {'Stop': [{'command': 'private-hook-argument'}]},
             'mcpServers': {'fixture-mcp': {'env': {'KEY': 'private-key-value'}}},
             'enabledPlugins': {'fixture-plugin': True}}), encoding='utf-8')
-        self.write('.agents/skills/demo/SKILL.md', '# Demo\nSkill preview.')
+        self.write('.agents/skills/demo/SKILL.md', '')
+        (self.vault / '.agents/skills/demo/SKILL.md').write_bytes(b'# Demo\r\nSkill preview.')
         self.write('.claude/commands/private.md', '---\nvisibility: private\n---\nsecret command')
         self.write('notes/acik.md', 'A broken [[missing target]].')
         with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):

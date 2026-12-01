@@ -157,7 +157,8 @@ def preview(vault, state, selected):
             data = stream.read(65537)
         if len(data) > 65536:
             return None
-        metadata, body = parse(data.decode('utf-8-sig'))
+        text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+        metadata, body = parse(text)
         if (_withheld_metadata(metadata) or effective_visibility(metadata) not in ('internal', 'public')
                 or metadata.get('trust') == 'untrusted' or metadata.get('trusted') is False
                 or 'untrusted' in (metadata.get('status'), metadata.get('kind'))):
