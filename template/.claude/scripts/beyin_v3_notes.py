@@ -768,20 +768,28 @@ def _similar_rule(engine, source, original, updated):
                 continue
             score = len(common) / len(terms | old_terms)
             if score >= 1 / 3 and (best is None or score > best[0]):
-                best = (score, existing)
+                best = (score, existing, line)
     if best is None:
         return
-    score, existing = best
-    key = hashlib.sha256(existing.encode()).hexdigest()
+    score, existing, line = best
+    # Term overlap cannot tell a repeat from a reversal, so the count moves to the newest
+    # wording: in both cases it is what the user means now. Only the best match gives it
+    # up; overlap cannot prove that any other similar line is superseded.
+    old_key = hashlib.sha256(existing.encode()).hexdigest()
+    key = hashlib.sha256(line.encode()).hexdigest()
     source = source_key(source)
     with connect_log(engine.store, write=True) as db:
         db.execute('CREATE TABLE IF NOT EXISTS repeated_rules '
                    '(source TEXT, rule TEXT, count INTEGER, last_at REAL, PRIMARY KEY(source, rule))')
-        db.execute('INSERT INTO repeated_rules VALUES (?,?,2,?) ON CONFLICT(source,rule) '
-                   'DO UPDATE SET count=count+1,last_at=excluded.last_at', (source, key, time.time()))
+        row = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?', (source, old_key)).fetchone()
+        db.execute('DELETE FROM repeated_rules WHERE source=? AND rule=?', (source, old_key))
+        db.execute('INSERT INTO repeated_rules VALUES (?,?,?,?) ON CONFLICT(source,rule) '
+                   'DO UPDATE SET count=max(count,excluded.count),last_at=excluded.last_at',
+                   (source, key, (row[0] if row else 1) + 1, time.time()))
         count, = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?', (source, key)).fetchone()
     return {'existing': existing, 'similarity': round(score, 3), 'count': count,
-            'suggestion': 'Koşulları ve istisnaları kontrol ederek benzer kuralları birleştirmeyi değerlendirin.'}
+            'suggestion': 'Yeni kural eskisini tersine çeviriyorsa eskisini silin; aynı kuralın tekrarıysa '
+                          'ikisini birleştirin. Kırpmada yeni yazım önce tutulur.'}
 
 
 def repeated_rules(store, vault, state):
