@@ -28,6 +28,7 @@ from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir,
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
 from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
+                                  is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
                                   _receipt_view_contents, receipt_view_rows,
                                   _record_excluded_dirs, _record_unreadable_sources,
@@ -701,7 +702,7 @@ class SyncEngine:
     def _source_issues(result, source, record_id=None):
         return [item for key in ('warnings', 'conflicts') for item in result.get(key, [])
                 if isinstance(item, dict)
-                and not (key == 'warnings' and item.get('kind') == 'privacy_frontmatter')
+                and not (key == 'warnings' and is_informational_sync_warning(item))
                 and (item.get('source') == source or
                      (record_id is not None and item.get('id') == record_id))]
 
@@ -1426,7 +1427,7 @@ class SyncEngine:
                 db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
             # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
             # informational (the source is safely indexed as private); they don't degrade the sync status.
-            degraded_warnings = [w for w in warnings if not str(w.get('reason', '')).startswith('possible file sync copy') and w.get('kind') not in ('missing_receipt_source', 'privacy_frontmatter')]
+            degraded_warnings = [w for w in warnings if not is_informational_sync_warning(w)]
             sync_status = 'conflict' if conflicts else 'degraded' if degraded_warnings else 'succeeded'
             actionable_warnings = [w for w in degraded_warnings if is_actionable_sync_warning(w)]
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',

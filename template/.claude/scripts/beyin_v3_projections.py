@@ -678,17 +678,21 @@ def is_receipt_view_conflict(item):
             item.get('reason') in RECEIPT_VIEW_REASONS)
 
 
+def is_informational_sync_warning(item):
+    """True for a warning whose source is indexed: it keeps the sync succeeded and blocks no write.
+
+    Numbered copy, missing-receipt-source and privacy-frontmatter (#963) warnings are these."""
+    return isinstance(item, dict) and (str(item.get('reason', '')).startswith('possible file sync copy') or
+                                       item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter'))
+
+
 def is_actionable_sync_warning(item):
     """True for sync warnings that excluded or flagged a note/source, excluding info-only and receipt views.
 
     A privacy_frontmatter warning (#963) is not one: its note is indexed as private and the sync
     stays succeeded, and its path must not reach doctor's sync_warnings or the SessionStart count
     (agent_sync_warnings withholds it everywhere but `sync`)."""
-    if not isinstance(item, dict):
-        return False
-    reason = str(item.get('reason', ''))
-    if (reason.startswith('possible file sync copy') or
-            item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter')):
+    if not isinstance(item, dict) or is_informational_sync_warning(item):
         return False
     if item.get('kind') == 'receipt_view' or is_receipt_view_conflict(item):
         return False
