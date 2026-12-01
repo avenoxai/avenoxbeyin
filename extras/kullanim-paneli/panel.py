@@ -689,7 +689,7 @@ def main(argv=None):
 
 def _main(argv=None):
     _replace_unprintable(sys.stdout)
-    common = argparse.ArgumentParser(add_help=False)
+    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     common.add_argument('--vault', type=Path, help=argparse.SUPPRESS)
     common.add_argument('--state', type=Path, help=argparse.SUPPRESS)
@@ -708,7 +708,8 @@ def _main(argv=None):
     ozet_p.add_argument('--days', type=int, default=30, help='Gün penceresi (0 = tümü)')
     ozet_p.add_argument('--project', default=None, help='Proje filtresi')
 
-    args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    defaults = argparse.Namespace(json=False, vault=None, state=None, projects_dir=None)
+    args = parser.parse_args(argv, namespace=defaults)
     port = getattr(args, 'port', None)
     if port is not None and not 1024 <= port <= 65535:
         parser.error('--port 1024 ile 65535 arasında olmalı')

@@ -3,8 +3,7 @@
 It reads one chosen project and nothing a link points to, removes only the temporary files its own
 run created, tracks the last session it included in a separate file per project (written through a
 private temporary file, so files with lookalike names keep their bytes and two closes at once keep
-both cursors), keeps earlier review notes on a same-day rerun, deletes a note on give-up only when it
-is the very file this run created, sends nothing to Jev that the user has not seen, and writes no
+both cursors), keeps earlier review notes on a same-day rerun, preserves notes on cancellation, sends nothing to Jev that the user has not seen, and writes no
 Python cache.
 """
 import importlib.util
@@ -68,7 +67,7 @@ def cursors(ruya):
 
 
 def tree(root):
-    return sorted(str(p.relative_to(root)) for p in Path(root).rglob("*"))
+    return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*"))
 
 
 class RuyaPackTest(unittest.TestCase):
@@ -83,7 +82,7 @@ class RuyaPackTest(unittest.TestCase):
 
     def run_script(self, name, *args, env=None, ok=True):
         result = subprocess.run([sys.executable, "-I", str(self.scripts / name), *args], capture_output=True,
-                                text=True, env=env or inherited_env(), timeout=60)
+                                text=True, encoding="utf-8", env=env or inherited_env(), timeout=60)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
@@ -201,6 +200,27 @@ class RuyaPackTest(unittest.TestCase):
         self.assertIn("YENI MESAJ", text)
         self.assertNotIn("Bundan sonra kısa yaz.", text)
 
+    def test_late_assistant_reply_kept_only_in_a_real_user_session(self):
+        folder = self.projects / "-home-u-kasa"
+        original = folder / "aaaaaaaa1111.jsonl"
+        # Close the first run while the user is still waiting for a reply.
+        first_line = original.read_text(encoding="utf-8").splitlines()[0]
+        original.write_text(first_line + "\n", encoding="utf-8")
+        first = self.summary("-home-u-kasa", "--since", SINCE)
+        self.run_script("ozet.py", "--kapat", first["yol"])
+        for path, text in ((original, "Late completion"), (folder / "agent-only.jsonl", "Agent-only completion")):
+            with path.open("a", encoding="utf-8") as stream:
+                row = {"type": "assistant", "timestamp": "2026-02-01T11:00:00Z", "message": {"content": text}}
+                stream.write(json.dumps(row) + "\n")
+        second = self.summary("-home-u-kasa")
+        text = Path(second["yol"]).read_text(encoding="utf-8")
+        self.assertEqual(second["oturum"], 1)
+        self.assertIn("Late completion", text)
+        self.assertNotIn("Agent-only completion", text)
+        self.assertNotIn("Bundan sonra kısa yaz.", text)
+        self.run_script("ozet.py", "--kapat", second["yol"])
+        self.assertEqual(self.summary("-home-u-kasa")["oturum"], 0)
+
     def test_same_day_rerun_keeps_the_earlier_note(self):
         first = self.summary("-home-u-kasa", "--since", SINCE)
         Path(first["not"]).write_text("ILK INCELEME", encoding="utf-8")
@@ -305,6 +325,15 @@ class RuyaPackTest(unittest.TestCase):
 
     # --- Jev: preview first, send only the preview ---
 
+    def test_jev_preview_uses_only_the_saved_summary_snapshot(self):
+        info = self.summary("-home-u-kasa", "--since", SINCE, "--mesaj-sinir", "6", "--cevap-sinir", "0")
+        project = self.projects / "-home-u-kasa"
+        write_session(project, "aaaaaaaa1111", "Sonradan eklendi", hour=12)
+        write_session(project, "new-backdated-session", "Önceki tarihle eklendi", hour=9)
+        preview = json.loads(self.run_script("jev_onele.py", "--onizle", info["yol"]).stdout)
+        rows = [json.loads(line) for line in Path(preview["onizleme"]).read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(r["metin"], r["onceki"]) for r in rows], [("Bundan", "")])
+
     def test_jev_preview_makes_no_call_and_send_uses_only_the_preview(self):
         info = self.summary("-home-u-kasa", "--since", SINCE)
         env = inherited_env(); env.pop("TYPESAFE_API_KEY", None)
@@ -340,6 +369,38 @@ class RuyaPackTest(unittest.TestCase):
 
     # --- side effects in an installed vault ---
 
+    def test_installed_commands_with_cp1252_pipes(self):
+        vault = self.base / "Kasa 📥"; vault.mkdir()
+        state = self.base / "state"; state.mkdir()
+        skills_module().import_skill(vault, state, PACK, mode="copy")
+        scripts = vault / ".agents/skills/ruya"
+        project = "-çalışma-📥"
+        write_session(self.projects / project, "oturum", "Türkçe örnek")
+        # -I ignores PYTHONIOENCODING. Set the original streams explicitly to
+        # exercise the same code-page fallback on every CI platform.
+        bootstrap = ("import sys, runpy; sys.stdout.reconfigure(encoding='cp1252'); "
+                     "sys.stderr.reconfigure(encoding='cp1252'); sys.argv=sys.argv[1:]; "
+                     "runpy.run_path(sys.argv[0], run_name='__main__')")
+        def run(script, *args):
+            return subprocess.run([sys.executable, "-I", "-c", bootstrap, str(scripts / script), *args],
+                                  env=inherited_env(), capture_output=True, timeout=60)
+        ruya = vault / "📥 000-Inbox/Ruya"
+        result = run("ozet.py", f"--proje={project}", "--projects-dir", str(self.projects),
+                     "--ruya", str(ruya), "--since", SINCE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout.decode("utf-8"))
+        self.addCleanup(shutil.rmtree, Path(summary["yol"]).parent, True)
+        self.assertEqual(summary["proje"], project)
+        preview = run("jev_onele.py", "--onizle", summary["yol"])
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(json.loads(preview.stdout.decode("utf-8"))["istek"], 1)
+        duplicate = run("jev_onele.py", "--onizle", summary["yol"])
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn("Önizleme zaten var", duplicate.stderr.decode("utf-8"))
+        closed = run("ozet.py", "--kapat", summary["yol"])
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertTrue(json.loads(closed.stdout.decode("utf-8"))["klasor_silindi"])
+
     def test_installed_run_changes_only_the_note_and_cursor(self):
         vault = self.base / "deneme-kasa"; vault.mkdir(); vault = vault.resolve()
         state = self.base / "state"; state.mkdir()
@@ -353,7 +414,7 @@ class RuyaPackTest(unittest.TestCase):
         self.run_script("jev_onele.py", "--onizle", info["yol"], env=env)
         self.run_script("ozet.py", "--kapat", info["yol"], env=env)
         added = sorted(set(tree(vault)) - set(before))
-        note = str(Path(info["not"]).relative_to(vault))
+        note = Path(info["not"]).relative_to(vault).as_posix()
         cursor = [p for p in added if p.startswith("📥 000-Inbox/Ruya/durum/")]
         self.assertEqual(sorted(Path(p).suffix for p in cursor), [".json", ".lock"], added)
         self.assertEqual(added, sorted(["📥 000-Inbox", "📥 000-Inbox/Ruya", note, "📥 000-Inbox/Ruya/durum"] + cursor))

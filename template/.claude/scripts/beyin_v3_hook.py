@@ -264,6 +264,33 @@ def prompt_text(payload):
     return ""
 
 
+def goal_context(vault, state, harness, event, payload):
+    if (harness not in ('claude', 'codex', 'pi') or event not in ('SessionStart', 'UserPromptSubmit')
+            or not (state / 'session-goal.enabled').is_file() or is_synthetic_prompt(payload)):
+        return ''
+    raw = payload.get('session_id')
+    if not isinstance(raw, str) or raw in ('', 'unknown'):
+        return ''
+    try:
+        from beyin_v3 import MemoryStore
+        from beyin_v3_checkpoint import session_goal
+        from beyin_v3_writelog import session_key
+        store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
+        try:
+            key = session_key(raw, vault, payload.get('cwd') or vault, state=state, harness=harness)
+            if event == 'UserPromptSubmit':
+                goal = session_goal(store, harness, key, prompt_text(payload))
+            elif payload.get('source') == 'compact':
+                goal = session_goal(store, harness, key)
+            else:
+                goal = None
+            return 'Session goal: ' + goal + '\n' if goal else ''
+        finally:
+            store.close()
+    except Exception:
+        return ''
+
+
 def receipt_context(vault, state):
     """The newest receipt by its created_at stamp (#112), read from the runtime index."""
     import sqlite3
@@ -1595,6 +1622,11 @@ def main(*, grant_origin=None):
             from beyin_v3_releases import session_start
             notice += session_start(vault, state)
         settings = read(vault)
+        if args.harness == 'pi' and event == 'SessionStart' and payload.get('goal_replay_only') is True:
+            text = (goal_context(vault, state, 'pi', event, payload) if not args.metadata_only
+                    and settings['auto_sync'] and settings['context_mode'] != 'off' else '')
+            print(json.dumps(output_context('pi', event, text)) if text else quiet('pi', event))
+            return
         if event == 'SessionStart' and not args.metadata_only and (state / 'yakala.json').is_file():
             # Opt-in capture queue (beyin.py yakala kur): one directory listing, never a model call.
             try:
@@ -1745,30 +1777,8 @@ def main(*, grant_origin=None):
                 notice += hint(state, args.harness, payload)
             except Exception:
                 pass  # Optional conversation hints cannot cost a turn or replace its context.
-        if (not args.metadata_only and not sync_note and args.harness in ('claude', 'codex', 'pi')
-                and event in ('SessionStart', 'UserPromptSubmit') and settings['context_mode'] != 'off'
-                and (state / 'session-goal.enabled').is_file() and not is_synthetic_prompt(payload)):
-            from beyin_v3 import MemoryStore
-            from beyin_v3_checkpoint import session_goal
-            from beyin_v3_writelog import session_key
-            raw_session = payload.get('session_id')
-            if isinstance(raw_session, str) and raw_session not in ('', 'unknown'):
-                try:
-                    goal_store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
-                    try:
-                        key = session_key(raw_session, vault, payload.get('cwd') or vault, state=state, harness=args.harness)
-                        if event == 'UserPromptSubmit':
-                            goal = session_goal(goal_store, args.harness, key, prompt_text(payload))
-                        elif payload.get('source') == 'compact':
-                            goal = session_goal(goal_store, args.harness, key)
-                        else:
-                            goal = None
-                        if goal:
-                            notice += 'Session goal: ' + goal + '\n'
-                    finally:
-                        goal_store.close()
-                except Exception:
-                    pass  # Optional goal state cannot cost this prompt.
+        if not args.metadata_only and not sync_note and settings['context_mode'] != 'off':
+            notice += goal_context(vault, state, args.harness, event, payload)
         fb_hint = ''
         usage_session = None
         if not args.metadata_only and turn and event in ('SessionStart', 'UserPromptSubmit') and not is_synthetic_prompt(payload):

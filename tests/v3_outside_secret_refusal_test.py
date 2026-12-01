@@ -37,6 +37,7 @@ NOT_COVERED = {
     # Forget locates an existing receipt by identity and writes only an empty hash marker.
     'receipt-forget',
     'init', 'sync', 'recover-views', 'skill-sync', 'doctor', 'scheduled-check', 'hook-reconcile',
+    'journey',  # Read-only monthly counts; the command accepts no caller-supplied text.
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'goal', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',
     'jev-audit', 'jev-answer', 'history', 'project-scope', 'selftest', 'ingest-server', 'bridge',

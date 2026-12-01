@@ -21,7 +21,7 @@ import time
 
 DB_NAME = 'kullanim-paneli.sqlite3'
 CHARS_PER_TOKEN = 4.0  # yalnız "tahmin" etiketli karakter/token dönüşümlerinde kullanılır
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _lock = threading.Lock()
 
 SCHEMA = """
@@ -43,11 +43,19 @@ CREATE TABLE IF NOT EXISTS tools(file TEXT, session TEXT, project TEXT, id TEXT,
 CREATE VIEW IF NOT EXISTS ureq AS SELECT * FROM (
   SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.key ORDER BY COALESCE(s.first_ts, r.ts), r.file) rn
   FROM requests r LEFT JOIN sessions s ON s.session = r.session) WHERE rn = 1;
-CREATE VIEW IF NOT EXISTS utools AS SELECT * FROM tools WHERE rowid IN (SELECT MIN(rowid) FROM tools GROUP BY id);
-CREATE VIEW IF NOT EXISTS uhooks AS SELECT * FROM hooks WHERE rowid IN (SELECT MIN(rowid) FROM hooks GROUP BY id);
 CREATE INDEX IF NOT EXISTS req_session ON requests(session);
 CREATE INDEX IF NOT EXISTS req_day ON requests(day);
 """
+
+# Forks copy the same event IDs. Attribute them to the earliest known session;
+# the file path breaks ties independently of the order transcripts were ingested.
+EVENT_VIEWS = ''.join(f"""
+CREATE VIEW IF NOT EXISTS u{table} AS SELECT * FROM (
+  SELECT e.*, ROW_NUMBER() OVER (
+    PARTITION BY e.id ORDER BY s.first_ts IS NULL, s.first_ts, e.file
+  ) AS rn FROM {table} e LEFT JOIN sessions s ON s.session = e.session
+) WHERE rn = 1;
+""" for table in ('tools', 'hooks'))
 
 
 def projects_root(projects_dir=None):
@@ -75,11 +83,15 @@ def connect(state):
         pass
     # Eski sürümlerden kalabilecek ham metin tablolarını temizle.
     con.execute('DROP TABLE IF EXISTS prompts')
-    if row is not None and row['value'] != str(SCHEMA_VERSION):
+    if row is not None and row['value'] == '1':
+        # Only views changed. Retain measurements whose original transcripts have expired.
+        con.executescript("BEGIN IMMEDIATE; DROP VIEW IF EXISTS utools; DROP VIEW IF EXISTS uhooks;"
+                          + EVENT_VIEWS + "UPDATE meta SET value='2' WHERE key='schema'; COMMIT;")
+    elif row is not None and row['value'] != str(SCHEMA_VERSION):
         con.executescript('DROP VIEW IF EXISTS ureq; DROP VIEW IF EXISTS utools; DROP VIEW IF EXISTS uhooks; '
                           'DROP TABLE IF EXISTS hooks; DROP TABLE IF EXISTS tools; '
                           'DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS files;')
-    con.executescript(SCHEMA)
+    con.executescript(SCHEMA + EVENT_VIEWS)
     row = con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
     if row is None:
         con.execute("INSERT INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))

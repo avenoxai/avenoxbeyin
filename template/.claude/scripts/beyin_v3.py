@@ -1245,12 +1245,9 @@ def _within_edits(left, right, limit):
     return previous[-1] <= limit
 
 
-def _name_expansion(word, names, dictation, near_name):
+def _name_expansion(word, names):
     """Return (candidate stems, method), or None to keep ordinary typo tolerance."""
-    specified = dictation.get(word)
-    if specified:
-        return ({_stem(specified)} if specified in names else set()), 'dictation'
-    if not near_name or not 5 <= len(word) <= 64:
+    if not 5 <= len(word) <= 64:
         return None
     distance = 2 if len(word) >= 9 else 1
     neighbors = [name for name in names if _within_edits(name, word, distance + 1)]
@@ -2361,6 +2358,25 @@ class MemoryStore:
 
     def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
                     explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None):
+        names = set()
+        if explicit and (near_name or dictation):
+            for record in scanned:
+                aliases = record.get('aliases', [])
+                aliases = aliases[:32] if isinstance(aliases, list) else []
+                parts = [_list_title(record), *(a[:160] for a in aliases if isinstance(a, str))]
+                names.update(re.findall(r'[a-z]+', _fold(' '.join(parts))))
+        mapped = {}
+        if explicit and dictation:
+            # User mappings are literal token replacements even for short/known words.
+            # Only names from the eligible source pool can become search targets.
+            def substitute(match):
+                word = _fold(match[0])
+                target = dictation.get(word)
+                if target in names and word != target:
+                    mapped[_stem(word)] = {_stem(target)}
+                    return target
+                return match[0]
+            query = re.sub(r'\w+', substitute, query)
         query_tokens = _tokens(query)
         project_tokens = _tokens(project or "")
         terms = query_tokens - STOPWORDS - project_tokens
@@ -2375,7 +2391,7 @@ class MemoryStore:
         vocabularies = {}
         term_counts = {}
         name_scores = {}
-        names, methods = set(), {}
+        methods = {}
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
         for record in scanned:
@@ -2396,8 +2412,6 @@ class MemoryStore:
                 # The stock heading alone is not a lexical topic (#811).
                 # Preserve actual rule mentions, scoped names and aliases.
                 title_text = ""
-            if explicit and (near_name or dictation):
-                names.update(re.findall(r'[a-z]+', _fold(_list_title(record) + " " + alias_text)))
             search_body = record["text"]
             if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
                 # The stock Markdown section label is structure, not body evidence.
@@ -2431,11 +2445,11 @@ class MemoryStore:
                 letters = Counter(term)
                 typo_fixes[term] = {word for word in difflib.get_close_matches(term, known, n=3, cutoff=0.75)
                                     if sum(((letters - Counter(word)) + (Counter(word) - letters)).values()) <= 1}
-                if explicit and (near_name or dictation):
+                if explicit and near_name:
                     raw_words = {word for word in re.findall(r'[a-z]+', _fold(query)) if _stem(word) == term}
                     if len(raw_words) == 1:
                         raw_word = next(iter(raw_words))
-                        expansion = _name_expansion(raw_word, names, dictation, near_name)
+                        expansion = _name_expansion(raw_word, names)
                         if expansion is not None:
                             typo_fixes[term], methods[term] = expansion
                 fixes.update(typo_fixes[term])
@@ -2460,6 +2474,11 @@ class MemoryStore:
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors)
+        if mapped:
+            typo_fixes.update(mapped)
+            for source, targets in mapped.items():
+                fixes.update(targets)
+                methods[source] = 'dictation'
         evidence = (typo_fixes, fixes, vocabularies, methods) if explicit and fixes else None
         return ranked, terms, count_cache, evidence
 

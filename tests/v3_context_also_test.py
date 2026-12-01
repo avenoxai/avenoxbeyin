@@ -104,8 +104,13 @@ class AlternateContextTest(unittest.TestCase):
         self.assertNotIn('query_corrections', self.search('Xorblat', '--near-name'))
         path = self.vault / 'knowledge/v3/query-aliases.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"gardenword": "zorblat"}', encoding='utf-8')
+        path.write_text('{"gardenword": "zorblat", "zor": "zorblat"}', encoding='utf-8')
+        self.note('unrelated', 'gardenword is also ordinary vocabulary.')
+        short = self.search('zor')
+        self.assertEqual([row['id'] for row in short['records']], ['manual'])
+        self.assertEqual(short['query_corrections'], [{'from': 'zor', 'to': 'zorblat', 'by': 'dictation'}])
         found = self.search('gardenword')
+        self.assertEqual([row['id'] for row in found['records']], ['manual'])
         self.assertEqual(found['query_corrections'], [{'from': 'gardenword', 'to': 'zorblat', 'by': 'dictation'}])
         self.assertNotIn('query_corrections', self.search('gardenword', '--budget-chars', '0'))
 
