@@ -837,7 +837,7 @@ def skill_text(vault):
     return ('---\n'
             'name: ' + SKILL + '\n'
             'description: Kullanıcı bulunduğu klasörde Beyin hafızasını kullanmak, klasörü ya da projeyi '
-            'Beyin\'e bağlamak, bağı kaldırmak veya bağlı klasörleri görmek istediğinde kullan '
+            'Beyin\'e bağlamak, bağı kaldırmak, bağlı klasörleri veya bu projenin son oturum özetini görmek istediğinde kullan '
             '("hafızamı burada kullan", "beyni bağla", "bu projeyi beynime bağla", "Beyin\'den ayır").\n'
             '---\n' + SKILL_MARKER + '\n\n'
             '# Beyin: bu klasörü bağla\n\n'

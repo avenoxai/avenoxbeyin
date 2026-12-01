@@ -91,7 +91,11 @@ python3 beyin.py durum --hepsi
 python3 beyin.py kapi baglam "../kod/ödeme"
 ```
 
-Her proje için pencerede kendi bağını onayla. Projeyi klasör yolu seçer. Depoda veya
+Önceden Kapı kuruluysa güncellemeden sonra `kapi kur` komutunu aynı istemcilerle
+yeniden çalıştır. Böylece ajanın kullandığı komut açıklaması güncellenir. Mevcut bağlar
+ve Beyin’deki kayıtlar korunur.
+
+Her yeni proje için pencerede kendi bağını onayla. Projeyi klasör yolu seçer. Depoda veya
 alt klasöründeyken ajana “bu projenin son özetini göster” diyebilirsin. Ajan o klasörde
 `kapi baglam` çalıştırır. Bağın onayladığı son oturum özetini okur. Henüz özet
 yazılmadıysa veya paylaşım kapalıysa bunu bildirir. Kaynak kodunu taramaz.

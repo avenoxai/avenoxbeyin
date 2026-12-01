@@ -852,6 +852,11 @@ class BridgeKapiTest(Base):
             self.assertEqual(json.loads(empty.stdout)['status'], 'empty', empty.stderr)
             self.receipt_in(folder, self.start_text(folder, summary[:5]), summary)
 
+        # Refresh an existing installation with two populated grants.
+        before = (self.state / kapi.REGISTRY).read_bytes()
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        self.assertEqual((self.state / kapi.REGISTRY).read_bytes(), before)
+
         def context(*args, cwd=None):
             result = self.cli('kapi', 'baglam', *args, '--json', cwd=cwd)
             return json.loads(result.stdout)
