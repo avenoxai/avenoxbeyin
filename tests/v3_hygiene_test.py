@@ -186,6 +186,17 @@ class ClosedTasksTest(unittest.TestCase):
         report = hygiene.closed_tasks(self.vault, days=30, now=now)
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/eski-tr.md'])
 
+    def test_closed_status_with_words_after_it_is_recognized(self):
+        # The core rule: the first status word decides (done ✅, Tamamlandı - teslim edildi).
+        now = time.time()
+        for name, status in (('emoji', 'done ✅'), ('turkish', 'Tamamlandı - teslim edildi'), ('kapali', 'kapalı')):
+            path = self.vault / f'tasks/{name}.md'
+            path.write_text(f'---\nid: {name}\nstatus: {status}\n---\n# {name}\n', encoding='utf-8')
+            os.utime(path, (now - 45 * 86400, now - 45 * 86400))
+        report = hygiene.closed_tasks(self.vault, days=30, now=now)
+        self.assertEqual(sorted(entry['source'] for entry in report['closed']),
+                         ['tasks/emoji.md', 'tasks/kapali.md', 'tasks/turkish.md'])
+
     def test_active_tasks_never_listed_and_missing_folder_is_empty(self):
         active = self.vault / 'tasks/aktif.md'
         active.write_text('---\nid: a\nstatus: active\n---\n# aktif\n')
