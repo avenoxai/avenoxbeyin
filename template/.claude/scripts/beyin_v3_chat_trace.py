@@ -388,6 +388,13 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
             record()
             value.pop('backfill_digest', None)
             value.pop('backfill_month', None)
+        elif harness == 'claude' and re.fullmatch(r'[0-9a-f]{24}', session):
+            # A live trace answers for the session too: backfill must not offer it again once it ends.
+            from beyin_v3_chat_backfill import _record_locked
+            try:
+                _record_locked(state, session, 'written')
+            except (OSError, ValueError):
+                pass  # a full or damaged ledger is backfill's own loud error; the trace stays written
         # A committed, verified trace closes this checkpoint. Replaying after a crash
         # finds the exact paragraph before acknowledging, so it cannot duplicate it.
         value.update(covered=value['turns'], since=time.time(), next_due=value['turns'] + 2)

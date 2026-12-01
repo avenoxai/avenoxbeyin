@@ -114,7 +114,9 @@ python beyin.py chat-trace backfill --session OTURUM --skip           # kaydedil
   işaret, iz kapalıyken geçen eski oturumları da kapsar. İstemcinin eklediği `system-reminder`
   bloklarındaki alıntı opt-out sayılmaz.
 - Yazılan veya atlanan oturumlar yalnız hash olarak `state/chat-trace-backfill.json` içinde
-  tutulur; komut yeniden çalışınca bunlar atlanır. Bozuk defterin üzerine yazılmaz, hata verilir.
+  tutulur; komut yeniden çalışınca bunlar atlanır. Çalışırken `chat-trace write` veya checkpoint
+  `chat_trace` ile izini yazan Claude oturumu da deftere yazılmış olarak girer. Bozuk defterin
+  üzerine yazılmaz, hata verilir.
   Defter oturum başına tek kayıttır: daha sonra devam ettirilen ya da aynı anda başka bir
   pencerede süren bir oturum yeniden listelenmez. Geri aktarım izi açık ister; o oturumun yeni
   turlarını normal iz kancası kapsar.
