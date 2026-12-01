@@ -148,6 +148,7 @@ def mesajlar(since, proje, kok=None, sayac=None):
         if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
             continue
         parca = []
+        kullanici_var = False
         with f.open(encoding="utf-8", errors="replace") as akis:
             for line in akis:
                 try:
@@ -155,17 +156,20 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 except ValueError:
                     continue
                 ts = d.get("timestamp")
-                if (not ts or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary")
-                        or _zaman(ts) <= since):
+                tur = d.get("type")
+                if not ts or tur not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
+                    continue
+                yeni = _zaman(ts) > since
+                if not yeni and (tur == "assistant" or kullanici_var):
                     continue
                 t = temiz(metin((d.get("message") or {}).get("content")))
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
-                if d.get("type") == "user":
-                    parca.append((ts, "KULLANICI", t))
-                elif d.get("type") == "assistant":
-                    parca.append((ts, "ASISTAN", t))
-        if any(r == "KULLANICI" for _, r, _ in parca):
+                if tur == "user":
+                    kullanici_var = True
+                if yeni:
+                    parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
+        if kullanici_var and parca:
             yield f, parca
 
 
