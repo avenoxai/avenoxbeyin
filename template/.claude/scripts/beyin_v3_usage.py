@@ -201,6 +201,25 @@ def summarize_usage(state, *, window_days=30, now=None):
     return result
 
 
+def flagged_notes(state, store):
+    """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
+
+    Verdicts are counters with no time or note revision, so a later fix or `ok` cannot be told
+    apart from an earlier one: the balance of the counters is the only stored fact.
+    """
+    if not (state / DATABASE).is_file():
+        return []
+    with _connect(state, mode="ro") as db:
+        counts = {note_id: (ok, wrong, stale) for note_id, ok, wrong, stale in db.execute(
+            "SELECT id, ok, wrong, stale FROM notes WHERE wrong + stale > ok")}
+    if not counts:
+        return []
+    records = [record for record in store._records() if record.get("id") in counts]
+    eligible, _ = store._eligible("internal", records=records)
+    return [dict(id=record["id"], source=record["source"], **dict(zip(VERDICTS, counts[record["id"]])))
+            for record in sorted(eligible, key=lambda record: record["source"])]
+
+
 def feedback_hint(state, query, *, session):
     if not session or not query:
         return ""

@@ -1100,6 +1100,10 @@ def human_result(result, command, installed_version=None):
             lines.append('VACUUM tamamlanamadi: ' + ascii_text(result.get('vacuum')))
         return '\n'.join(lines + ['Vault dosyalarina dokunulmadi.'])
     if command == 'feedback':
+        if isinstance(result.get('notes'), list):
+            return '\n'.join([f"ok'dan çok wrong/stale işaretli not: {len(result['notes'])}"] + [
+                f"- {item.get('source')}: ok={item.get('ok', 0)}, wrong={item.get('wrong', 0)}, stale={item.get('stale', 0)}"
+                for item in result['notes']])
         if result.get('success'):
             fb = result.get('feedback', {})
             return f"Geri bildirim kaydedildi ({result.get('target')} -> {result.get('verdict')}): ok={fb.get('ok', 0)}, wrong={fb.get('wrong', 0)}, stale={fb.get('stale', 0)}"

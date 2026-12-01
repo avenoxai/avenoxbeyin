@@ -79,6 +79,14 @@ Komut `--session` verilmezse geçerli istemci sürecinin oturum kimliğini kulla
 Oturum belirsizse veya hedef o oturumda sunulan notlardan biriyle tekil olarak
 eşleşmiyorsa komut hata verir. Geri bildirim notu düzenlemez, yerel sayacı artırır.
 
+SessionStart, `wrong` ve `stale` sayısının toplamı `ok` sayısından büyük olan notları
+sayar ve tek satır ekler: `Notes marked wrong or stale more often than ok: N. List them with beyin.py feedback --list.`
+Salt okunur `python3 beyin.py feedback --list` aynı notları kimlik, yol ve sayılarla listeler.
+İkisi de notun indeksteki güncel kaydını retrieval'ın görünürlük, güven ve kaynak tazeliği
+kapısından (`internal` hedef kitle) geçirir; sonradan özel yapılan veya silinen not sayılmaz.
+Sayaçlar geri bildirimin zamanını ve notun o anki sürümünü tutmaz: sonraki bir düzeltme veya
+`ok` öncekinden ayırt edilemez, yalnız sayıların dengesi kullanılır. Not, sıralama ve arşiv değişmez.
+
 Codex reports edits when its PostToolUse event names an editor matched by the installed hook. In code-mode hosts that report only the outer `exec` call, an inner `apply_patch` can change Markdown without opening the edit window. Receipt coverage can then undercount edits. Record a receipt explicitly after meaningful work. SessionStart context and the Stop event have separate triggers.
 
 The Claude/Codex Stop learning reminder treats knowledge references as citations, not proof that a note was updated. Its filesystem evidence accepts either a distilled Markdown note cited in the receipt's `refs` with modification time at or after the edit window began, or a PostToolUse editor write of such a note (Claude file path, Codex apply_patch header) in the same window, since that write precedes the hook that opens the window. The editor check examines all parsed paths in the hook's bounded input payload, rather than only the first five. File symlinks are rejected, and resolved paths must remain inside the vault and within the existing distillation roots, outside generated-file exclusions; the mtime check also requires the cited path itself to name a distilled note. An unrelated recent note elsewhere in the vault no longer satisfies the receipt's learning claim, and citing an older note alone does not suppress the reminder. Candidates staged for this session in the current edit window can also satisfy the separate candidate-ledger check. Filesystem evidence remains a time heuristic, not content-hash verification, proof of authorship or a semantic check that the declared learning was saved; a sync tool can change modification times without changing content.
