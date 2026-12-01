@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -465,6 +466,21 @@ class OfflineUpdateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.module.update(self.vault, self.state, older)
         self.assertEqual(self.version(), '3.0.10')
+
+    def test_next_updater_can_wait_for_a_slow_update(self):
+        waiting = threading.Event()
+
+        def acquire():
+            waiting.set()
+            with self.module.locked(self.vault, self.state):
+                return
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.module.locked(self.vault, self.state):
+                next_writer = pool.submit(acquire)
+                self.assertTrue(waiting.wait(5))
+                time.sleep(6)  # Longer than the runtime database's five-second busy timeout.
+            next_writer.result(timeout=10)
 
     def test_parallel_updates_are_serialized_and_idempotent(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
