@@ -24,7 +24,7 @@ if _MODULE_DIR not in sys.path:
 from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary,
                       _path_redirected, _plain_link, _rejected_inference, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
-from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file
+from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, inside_nested_checkout, scan_skips_dir, scan_skips_file
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
 from beyin_v3_projections import (is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
@@ -715,6 +715,8 @@ class SyncEngine:
             if cursor.is_symlink():
                 raise ValueError('symlink source rejected')
             cursor = cursor.parent
+        if inside_nested_checkout(self.root, resolved):
+            raise ValueError('source belongs to a nested Git repository')
         if existing and not path.is_file():
             raise ValueError('source missing')
         return path
@@ -956,6 +958,9 @@ class SyncEngine:
         # what the list took out of the index.
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
         for directory, dirs, files in os.walk(self.root, followlinks=False):
+            if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
+                dirs.clear()
+                continue
             dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
             if excluded:
                 # Pruned here, so an excluded tree is never listed, read or hashed.

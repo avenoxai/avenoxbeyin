@@ -75,7 +75,7 @@ def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
 
 
-def _hidden_ref_sources(db, refs):
+def _hidden_ref_sources(db, refs, vault=None):
     """Sources that default internal context never shows: indexed records behind the _eligible
     visibility/trust gate, every path under a directory the last sync kept out of the index, and
     every source the last sync could not read or parse.
@@ -94,6 +94,15 @@ def _hidden_ref_sources(db, refs):
         return '/'.join(dir_key(part) for part in ref.replace('\\', '/').split('/'))
 
     hidden = {ref for ref in refs if sensitive_source(ref)}
+    if vault is not None:
+        from beyin_v3_source_paths import inside_nested_checkout
+        root = Path(vault).resolve()
+        for ref in refs:
+            try:
+                if inside_nested_checkout(root, (root / ref).resolve()):
+                    hidden.add(ref)
+            except (OSError, RuntimeError, ValueError):
+                hidden.add(ref)
     # View provenance survives removal of its indexed privacy/trust metadata.
     # All claimed paths and proven aliases are withheld, including in fresh state.
     try:
@@ -188,7 +197,7 @@ def latest_receipts(db, vault, sessions=None):
             refs = [ref for ref in event.get('refs') or [] if isinstance(ref, str)] if isinstance(event.get('refs'), list) else []
             if not (vault / source).is_symlink() and _vault_file(vault, source):
                 readable.append((index, source, event, [source, *refs]))
-        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs])
+        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault)
         for index, source, event, refs in readable:
             if not hidden.intersection(refs):
                 position, batch_size = index + 1, 1
@@ -290,7 +299,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
     shown = [(stamp, source, event, day, [ref for ref in event.get('refs') or [] if isinstance(ref, str)]
               if isinstance(event.get('refs'), list) else []) for stamp, _, source, event, day in matches[:limit]]
-    hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs]) if vault is not None else set()
+    hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault) if vault is not None else set()
     items = []
     for stamp, source, event, day, refs in shown:
         kept, private, missing = [], 0, 0
@@ -890,7 +899,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
     # An ownership proof selects a few linked receipts; skip parsing the rest.
     events = [json.loads(payload) for event_id, payload in rows
               if receipt_sources is None or 'receipts/' + _hash(event_id) + '.md' in receipt_sources]
-    hidden = set() if released_format else _hidden_ref_sources(db, [ref for event in events for ref in _event_refs(event)])
+    hidden = set() if released_format else _hidden_ref_sources(db, [ref for event in events for ref in _event_refs(event)], engine.root)
     for event in events:
         source = 'receipts/' + _hash(event['event_id']) + '.md'
         if source in historical or not event.get('created_at'):

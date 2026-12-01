@@ -103,6 +103,25 @@ Başka projenin bağını etkilemeden çıkmak için `python3 beyin.py ayir "../
 Git worktree ayrı bir çalışma klasörüdür ve kendi bağını ister. Klasörün adı veya
 yeri değişirse eski yolu `ayir` ile kaldırıp yeni yolu `bagla` ile onayla.
 
+### Proje ve Beyin zaten iç içeyse
+
+`git -C "projenin/yolu" rev-parse --show-toplevel` depo kökünü gösterir.
+Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin içindeyse
+`bagla` bağlantıyı reddeder. Beyin’in kendi Git deposu olabilir.
+
+- **Depo Beyin’in içindeyse** Beyin eşitlemesi iç deponun `.git` klasörünü veya
+  worktree dosyasını gördüğünde o ağacı atlar. Önceden indekslenmiş Markdown
+  kayıtlarını temizlemek için Beyin klasöründe `python3 beyin.py sync` çalıştır.
+  Kaynak dosyalar yerlerinde kalır.
+- **Beyin proje deposunun içindeyse** proje kökünü veya onun alt klasörünü bağlama.
+  Normalde kullandığın bağımsız bir çalışma kopyası varsa onu seç. Yoksa dosyalarını,
+  kaydedilmemiş değişikliklerini ve Git geçmişini kendi taşıma/yedekleme yönteminle
+  koruyarak iki klasörü ayır. Bağlantı komutları klasör taşımaz. Bir worktree
+  taşınacaksa Git’in worktree taşıma yöntemini kullan.
+- Ayrı konumlar hazır olduğunda depoda `git status` ile önceki değişikliklerinin
+  durduğunu doğrula. Beyin’in yeri değiştiyse yeni yerden `kapi kur` çalıştır.
+  Projeyi kendi yolunda `bagla`, ardından `durum` ve `kapi baglam` ile kontrol et.
+
 ## Görmek ve geri almak
 
 - `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler.

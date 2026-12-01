@@ -844,7 +844,15 @@ class BridgeKapiTest(Base):
 
     def test_explicit_context_follows_two_independent_repositories(self):
         git_init(self.other)
+        dirty = self.other / 'not-yayımlanmadı.md'
+        dirty.write_bytes(b'uncommitted work')
+        git_status = ['git', '-C', str(self.other), 'status', '--porcelain']
+        before_dirty = subprocess.check_output(git_status)
+        self.assertTrue(before_dirty)
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        installed_skill = kapi.skill_path('claude').read_text(encoding='utf-8')
+        self.assertIn('kapi baglam', installed_skill)
+        self.assertIn('bu projenin son oturum özetini', installed_skill.split('---')[1])
         bridge.save_project_context(self.state, True)
         for folder, summary in ((self.app, 'MAGAZA kararı'), (self.other, 'ODEME kararı')):
             kapi.link(self.vault, self.state, folder, confirm=lambda text: 'yes')
@@ -874,7 +882,9 @@ class BridgeKapiTest(Base):
         self.assertEqual(context(cwd=self.other), selected)
         bridge.save_project_context(self.state, False)
         self.assertEqual(context(cwd=self.other)['status'], 'disabled')
-        for folder in (self.app, self.other, worktree):
+        self.assertEqual(subprocess.check_output(git_status), before_dirty)
+        self.assertEqual(dirty.read_bytes(), b'uncommitted work')
+        for folder in (self.app, worktree):
             self.assertEqual(subprocess.check_output(['git', '-C', str(folder), 'status', '--porcelain']), b'')
 
     def test_the_grant_fixes_what_is_shared_until_the_person_links_again(self):

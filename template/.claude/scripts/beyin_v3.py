@@ -1593,6 +1593,9 @@ class MemoryStore:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
             raise ValueError("source missing or outside vault")
+        from beyin_v3_source_paths import inside_nested_checkout
+        if inside_nested_checkout(self.vault_root, target):
+            raise ValueError("source belongs to a nested Git repository")
         return Path(value).as_posix()
 
     def _validate(self, record, *, _resolved_source=None):
