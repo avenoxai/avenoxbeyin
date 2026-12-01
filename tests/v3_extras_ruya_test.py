@@ -3,8 +3,7 @@
 It reads one chosen project and nothing a link points to, removes only the temporary files its own
 run created, tracks the last session it included in a separate file per project (written through a
 private temporary file, so files with lookalike names keep their bytes and two closes at once keep
-both cursors), keeps earlier review notes on a same-day rerun, deletes a note on give-up only when it
-is the very file this run created, sends nothing to Jev that the user has not seen, and writes no
+both cursors), keeps earlier review notes on a same-day rerun, preserves notes on cancellation, sends nothing to Jev that the user has not seen, and writes no
 Python cache.
 """
 import importlib.util
@@ -68,7 +67,7 @@ def cursors(ruya):
 
 
 def tree(root):
-    return sorted(str(p.relative_to(root)) for p in Path(root).rglob("*"))
+    return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*"))
 
 
 class RuyaPackTest(unittest.TestCase):
@@ -83,7 +82,7 @@ class RuyaPackTest(unittest.TestCase):
 
     def run_script(self, name, *args, env=None, ok=True):
         result = subprocess.run([sys.executable, "-I", str(self.scripts / name), *args], capture_output=True,
-                                text=True, env=env or inherited_env(), timeout=60)
+                                text=True, encoding="utf-8", env=env or inherited_env(), timeout=60)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
@@ -349,6 +348,38 @@ class RuyaPackTest(unittest.TestCase):
 
     # --- side effects in an installed vault ---
 
+    def test_installed_commands_with_cp1252_pipes(self):
+        vault = self.base / "Kasa 📥"; vault.mkdir()
+        state = self.base / "state"; state.mkdir()
+        skills_module().import_skill(vault, state, PACK, mode="copy")
+        scripts = vault / ".agents/skills/ruya"
+        project = "-çalışma-📥"
+        write_session(self.projects / project, "oturum", "Türkçe örnek")
+        # -I ignores PYTHONIOENCODING. Set the original streams explicitly to
+        # exercise the same code-page fallback on every CI platform.
+        bootstrap = ("import sys, runpy; sys.stdout.reconfigure(encoding='cp1252'); "
+                     "sys.stderr.reconfigure(encoding='cp1252'); sys.argv=sys.argv[1:]; "
+                     "runpy.run_path(sys.argv[0], run_name='__main__')")
+        def run(script, *args):
+            return subprocess.run([sys.executable, "-I", "-c", bootstrap, str(scripts / script), *args],
+                                  env=inherited_env(), capture_output=True, timeout=60)
+        ruya = vault / "📥 000-Inbox/Ruya"
+        result = run("ozet.py", f"--proje={project}", "--projects-dir", str(self.projects),
+                     "--ruya", str(ruya), "--since", SINCE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout.decode("utf-8"))
+        self.addCleanup(shutil.rmtree, Path(summary["yol"]).parent, True)
+        self.assertEqual(summary["proje"], project)
+        preview = run("jev_onele.py", "--onizle", summary["yol"])
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(json.loads(preview.stdout.decode("utf-8"))["istek"], 1)
+        duplicate = run("jev_onele.py", "--onizle", summary["yol"])
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn("Önizleme zaten var", duplicate.stderr.decode("utf-8"))
+        closed = run("ozet.py", "--kapat", summary["yol"])
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertTrue(json.loads(closed.stdout.decode("utf-8"))["klasor_silindi"])
+
     def test_installed_run_changes_only_the_note_and_cursor(self):
         vault = self.base / "deneme-kasa"; vault.mkdir(); vault = vault.resolve()
         state = self.base / "state"; state.mkdir()
@@ -362,7 +393,7 @@ class RuyaPackTest(unittest.TestCase):
         self.run_script("jev_onele.py", "--onizle", info["yol"], env=env)
         self.run_script("ozet.py", "--kapat", info["yol"], env=env)
         added = sorted(set(tree(vault)) - set(before))
-        note = str(Path(info["not"]).relative_to(vault))
+        note = Path(info["not"]).relative_to(vault).as_posix()
         cursor = [p for p in added if p.startswith("📥 000-Inbox/Ruya/durum/")]
         self.assertEqual(sorted(Path(p).suffix for p in cursor), [".json", ".lock"], added)
         self.assertEqual(added, sorted(["📥 000-Inbox", "📥 000-Inbox/Ruya", note, "📥 000-Inbox/Ruya/durum"] + cursor))

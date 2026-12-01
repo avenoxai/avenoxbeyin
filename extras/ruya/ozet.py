@@ -36,6 +36,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -419,6 +420,17 @@ def ozet_yaz(a):
             "vazgecmek_icin": f"python3 -I ozet.py --temizle {hedef}"}
 
 
+def komut_cikisi():
+    """Terminal kodlamasını koru; yönlendirilen JSON ve hata iletileri UTF-8 olsun."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        if stream.isatty():
+            stream.reconfigure(errors="backslashreplace")
+        else:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Rüya için modelsiz oturum özeti (tek proje)")
     is_ = ap.add_mutually_exclusive_group(required=True)
@@ -448,4 +460,5 @@ def main():
 
 
 if __name__ == "__main__":
+    komut_cikisi()
     main()
