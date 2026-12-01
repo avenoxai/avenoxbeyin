@@ -49,6 +49,9 @@ class UserLauncherTest(unittest.TestCase):
             self.assertEqual(run(command).stdout.strip(), str(vault))
             run(command, 'launcher', 'configure', '--default', 'claude', '--permission', 'inherit')
             self.assertEqual(run(command).stdout.strip(), str(vault))
+            if os.name != 'nt':
+                with profile.open('ab') as stream:
+                    stream.write(b'# later edit\n')
             command.unlink()
             run(*entry, 'repair')
             self.assertTrue(command.is_file())
@@ -61,4 +64,55 @@ class UserLauncherTest(unittest.TestCase):
                 '--uninstall')
             self.assertFalse(command.exists())
             if os.name != 'nt':
-                self.assertEqual(profile.read_bytes(), b'# existing\n')
+                self.assertEqual(profile.read_bytes(), b'# existing\n# later edit\n')
+
+
+class LauncherRecoveryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('test_launcher',
+                      ROOT / 'template/.claude/scripts/beyin_v3_user_launcher.py')
+        cls.launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.launcher)
+
+    def test_interrupted_publish_can_repair_without_clobbering(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            directory = home / 'bin'
+            config = home / 'config'
+            with patch.object(self.launcher, 'directories', return_value=(directory, config)), \
+                    patch.object(self.launcher, 'wrapper', return_value=b'complete command'), \
+                    patch.object(self.launcher.shutil, 'which', return_value=None):
+                with patch.object(os, 'link', side_effect=OSError('interrupted')):
+                    with self.assertRaisesRegex(OSError, 'interrupted'):
+                        self.launcher.manage(home, ['install', '--default', 'agy'], report=False)
+                self.assertTrue(config.is_file())
+                self.assertFalse(any(directory.iterdir()))
+                trace = self.launcher.manage(home, ['repair'], report=False)
+                self.assertEqual(Path(trace['command']).read_bytes(), b'complete command')
+
+    def test_windows_user_path_uses_an_isolated_registry(self):
+        from unittest.mock import MagicMock
+        registry = MagicMock()
+        registry.REG_EXPAND_SZ = 2
+        key = registry.CreateKey.return_value.__enter__.return_value
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'config'
+            directory = r'C:\User With Spaces\Beyin\bin'
+            data = {}
+            registry.QueryValueEx.return_value = (r'%USERPROFILE%\bin', 2)
+            self.launcher.register_windows_path(registry, directory, data, config)
+            registry.SetValueEx.assert_called_once_with(key, 'Path', 0, 2, r'%USERPROFILE%\bin;' + directory)
+            self.assertEqual(json.loads(config.read_text())['path_setup'], 'windows')
+            registry.QueryValueEx.return_value = (r'%USERPROFILE%\bin;' + directory + ';later', 2)
+            self.launcher.register_windows_path(registry, directory, data, config, remove=True)
+            registry.SetValueEx.assert_called_with(key, 'Path', 0, 2, r'%USERPROFILE%\bin;later')
+            registry.QueryValueEx.side_effect = FileNotFoundError()
+            data = {}
+            self.launcher.register_windows_path(registry, directory, data, config)
+            registry.QueryValueEx.side_effect = None
+            registry.QueryValueEx.return_value = (directory, 2)
+            self.launcher.register_windows_path(registry, directory, data, config, remove=True)
+            registry.DeleteValue.assert_called_once_with(key, 'Path')

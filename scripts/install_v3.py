@@ -1493,7 +1493,10 @@ def main():
             options = ['install', '--default', args.launcher_default]
             if args.launcher_add_path:
                 options.append('--add-path')
-            result['launcher'] = user_launcher().manage(args.vault.resolve(), options, report=False)
+            try:
+                result['launcher'] = user_launcher().manage(args.vault.resolve(), options, report=False)
+            except (OSError, ValueError) as exc:
+                result['launcher'] = {'status': 'needs_attention', 'message': str(exc)}
         print(json.dumps(plan_report(result) if args.plan else result))
     except Exception as exc:
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
