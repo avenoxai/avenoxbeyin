@@ -282,6 +282,54 @@ class HookReconcileTest(unittest.TestCase):
         command = json.loads(path.read_text(encoding='utf-8'))['hooks']['SessionStart'][0]['hooks'][0]['command']
         self.assertIn(str(self.state.resolve()), decoded_command(command))
 
+    def hook_states(self):
+        from beyin_v3_bridge import hook_arguments
+        data = json.loads((self.vault / '.claude/settings.local.json').read_text(encoding='utf-8'))
+        found = set()
+        for groups in data['hooks'].values():
+            for group in groups:
+                for handler in group.get('hooks', []):
+                    arguments = hook_arguments(handler.get('command', ''))
+                    if '--state' in arguments:
+                        found.add(str(Path(arguments[arguments.index('--state') + 1]).resolve()))
+        return found
+
+    def test_reconcile_with_another_state_moves_the_hooks_with_the_pin(self):
+        import shutil
+        self.install()
+        other = self.root / 'copied state'
+        shutil.copytree(self.state, other)
+        beyin = [sys.executable, str(self.vault / 'beyin.py')]
+        result = subprocess.run([*beyin, '--state', str(other), 'hook-reconcile'],
+                                env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pin = json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))['state']
+        self.assertEqual(pin, str(other.resolve()))
+        self.assertEqual(self.hook_states(), {str(other.resolve())})
+
+    def test_doctor_reports_hooks_bound_to_another_state_and_reconcile_repairs_them(self):
+        # The split an earlier hook-reconcile --state left behind: the pin names a copy, the hooks the original.
+        import shutil
+        self.install()
+        other = self.root / 'copied state'
+        shutil.copytree(self.state, other)
+        runtime = self.vault / '.beyin-runtime.json'
+        data = json.loads(runtime.read_text(encoding='utf-8'))
+        data['state'] = str(other.resolve())
+        runtime.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        self.assertEqual(self.hook_states(), {str(self.state.resolve())})
+        beyin = [sys.executable, str(self.vault / 'beyin.py')]
+        doctor = subprocess.run([*beyin, 'doctor'], env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        report = json.loads(doctor.stdout)
+        self.assertEqual(report['hook_paths']['status'], 'stale', report['hook_paths'])
+        self.assertIn('other_state', {row['reason'] for row in report['hook_paths']['stale']})
+        repaired = subprocess.run([*beyin, 'hook-reconcile'], env=self.env, capture_output=True, text=True,
+                                  encoding='utf-8', timeout=30)
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        self.assertEqual(json.loads(repaired.stdout)['status'], 'reconciled')
+        self.assertEqual(self.hook_states(), {str(other.resolve())})
+
     def test_reconciled_vault_uninstalls_cleanly(self):
         # Issue #353: install, simulate stale hook or reconcile, verify uninstall succeeds without conflict
         self.install()
