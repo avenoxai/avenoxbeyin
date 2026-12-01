@@ -270,7 +270,8 @@ class InstalledWriteLogTest(unittest.TestCase):
     def test_a_receipt_alone_creates_the_log_file_without_a_write_table(self):
         self.create('notes/plain.md', 'written outside any client')
         self.assertFalse((self.state / 'writes.sqlite3').exists())
-        self.receipt('receipt-only', ['notes/plain.md'], 'only-a-receipt')
+        receipt = self.receipt('receipt-only', ['notes/plain.md'], 'only-a-receipt')
+        self.assertEqual(receipt['evidence']['status'], 'unknown')
         with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
             tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual(tables, {'log_binding', 'receipt_write_context'})
