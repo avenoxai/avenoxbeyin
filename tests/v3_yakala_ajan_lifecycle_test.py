@@ -320,6 +320,40 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
         self.assertEqual(self.waiting(), (0, 0))
         self.assertNotIn('onay', yakala.session_notice(self.vault, self.state))
 
+    def test_approval_with_failed_card_write_is_still_counted(self):
+        self.configure()
+        _, job, card = self.queued()
+        # The job record says approval_required; every result write to the card fails, so it stays ajanda.
+        real = yakala._agent_update_card
+
+        def locked(vault, job, status, *args, **kwargs):
+            if status != 'ajanda':
+                raise OSError('simulated file lock')
+            return real(vault, job, status, *args, **kwargs)
+
+        with patch.object(yakala, '_agent_update_card', side_effect=locked):
+            self.stop_without_client()
+        self.assertEqual(yakala._agent_load_job(self.vault, self.state, job['id'])['state'], 'approval_required')
+        self.assertEqual({row['id']: row['durum'] for row in self.cli('liste')['kartlar']}[card['id']], 'ajanda')
+        status = self.cli('ajan')
+        self.assertEqual((status['sirada'], status['calisiyor'], status['onay_bekliyor']), (0, 0, 1))
+
+    def test_approval_in_a_previous_inbox_is_still_counted(self):
+        self.configure()
+        self.queued()
+        self.stop_without_client()
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+        moved = self.cli('kur', '--kisayol-yok', '--klasor', 'Notlar/Yakala')
+        self.assertEqual(moved['klasor'], 'Notlar/Yakala')
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+
+    def test_renamed_waiting_card_is_counted_once(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
+        self.assertEqual(self.waiting(), (1, 1))
+
 
 
 class AgentBridgeLeaseTest(unittest.TestCase):
