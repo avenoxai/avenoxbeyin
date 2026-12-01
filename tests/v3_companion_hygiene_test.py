@@ -1374,5 +1374,43 @@ class CompactionRaceTest(unittest.TestCase):
         self.assertNotIn('projects/secret_proj', rep['project_directories'])
 
 
+    def test_hygiene_notice_scopes_compaction_advice_to_main_companion(self):
+        project = self.vault / 'projects' / 'demo'
+        project.mkdir(parents=True)
+        (project / 'Threads.md').write_text('x' * 8100, encoding='utf-8')
+
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel):
+                report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+                notice = companion_module.hygiene_notice(report, parallel=parallel)
+                main_line, project_line = notice.splitlines()
+                self.assertIn('Last-Session.md', main_line)
+                self.assertIn('fresh cards' if parallel else 'companion-compact', main_line)
+                self.assertIn('projects/demo/Threads.md is 8100 chars', project_line)
+                self.assertIn('separate archive note', project_line)
+                self.assertNotIn('companion-compact', project_line)
+
+        self.live.unlink()
+        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+        notice = companion_module.hygiene_notice(report)
+        self.assertIn('projects/demo/Threads.md is 8100 chars', notice)
+        self.assertNotIn('companion-compact', notice)
+
+    def test_project_handoff_notice_defers_archiving_during_parallel_sessions(self):
+        project = self.vault / 'projects' / 'demo'
+        project.mkdir(parents=True)
+        (project / 'Last-Session.md').write_text('x' * 3100, encoding='utf-8')
+        self.live.unlink()
+        (self.directory / 'Threads.md').write_text('x' * 8100, encoding='utf-8')
+
+        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+        main_line, project_line = companion_module.hygiene_notice(report, parallel=True).splitlines()
+        self.assertIn('Threads.md is 8100 chars', main_line)
+        self.assertIn('companion-compact', main_line)
+        self.assertIn('projects/demo/Last-Session.md is 3100 chars', project_line)
+        self.assertIn('After other sessions finish', project_line)
+        self.assertNotIn('companion-compact', project_line)
+
+
 if __name__ == '__main__':
     unittest.main()
