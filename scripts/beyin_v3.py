@@ -734,7 +734,7 @@ def hook_paths(vault: Path, state: Path | None = None) -> dict:
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM is valid, as for the installer
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
@@ -752,8 +752,9 @@ def hook_paths(vault: Path, state: Path | None = None) -> dict:
                     if not isinstance(group, dict):
                         continue
                     for handler in group.get("hooks", [group]) if "hooks" in group else [group]:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            handlers.append((event, handler["command"]))
+                        for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
+                            if isinstance(handler, dict) and isinstance(handler.get(field), str):
+                                handlers.append((event, handler[field]))
         for event, command in handlers:
             arguments = _hook_arguments(command)
             expected = "/beyin_v3_kiro.py" if name == ".kiro/hooks/beyin-v3.json" else "/beyin_v3_hook.py"
@@ -772,8 +773,13 @@ def hook_paths(vault: Path, state: Path | None = None) -> dict:
                     same = False
                 if not same:
                     reasons.append(("other_vault", bound))
-            if state is not None and "--state" in arguments[:-1]:
-                bound = arguments[arguments.index("--state") + 1]
+            bound = None  # read as the hook's argparse does: "--state X" or "--state=X", the last one wins
+            for index, argument in enumerate(arguments):
+                if argument == "--state" and index + 1 < len(arguments):
+                    bound = arguments[index + 1]
+                elif argument.startswith("--state="):
+                    bound = argument[len("--state="):]
+            if state is not None and bound is not None:
                 try:
                     same = Path(bound).resolve() == Path(state).resolve()
                 except OSError:
@@ -790,6 +796,7 @@ def hook_paths(vault: Path, state: Path | None = None) -> dict:
         return {"status": "not_installed", "checked": 0}
     result = {"status": "stale" if stale else "ok", "checked": checked}
     if stale:
+        result["files"] = sorted({entry["file"] for entry in stale})  # every affected file, before the row limit
         result["stale"] = stale[:20]
         result["hint"] = ("Hook commands point to another install location (vault moved, or hook files synced "
                           "from another machine). Run the installer again on this machine with this vault; if the "
@@ -955,7 +962,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             "message": "Hook paths are already valid; no reconciliation needed.",
         }
 
-    stale_files = {item["file"] for item in paths_report.get("stale", [])} if not force else set(HOOK_FILES)
+    stale_files = set(paths_report.get("files", [])) if not force else set(HOOK_FILES)
     reconciled_files = []
     total_reconciled = 0
     all_new_commands = []
@@ -970,7 +977,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
         try:
             original_bytes = path.read_bytes()
-            data = json.loads(original_bytes.decode("utf-8"))
+            data = json.loads(original_bytes.decode("utf-8-sig"))
             if not isinstance(data, dict):
                 continue
         except (OSError, ValueError, UnicodeError):
