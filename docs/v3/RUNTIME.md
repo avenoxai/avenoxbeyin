@@ -326,3 +326,7 @@ unchanged. The lower-level `scan_audit_candidates` helper keeps its best-effort
 default; the explicit audit uses its keyword-only `strict=True` option.
 
 `beyin.py preferences --receipt-notice on` Claude Code ve Codex Stop kancasında, ajana eksik iş kaydı hatırlatması gönderildiğinde kullanıcıya da kısa bir ileti verir. Varsayılan kapalıdır. İleti dosya adı içermez. Claude ertelenmiş kipte Stop sırasında hatırlatma göndermediği için bu ileti de gösterilmez.
+
+Kasa dışında yapılan işler için iş kaydına `--evidence none --reason "Dış hizmette inceleme"` verilir. Bu biçim not kaynağı istemez. Eski sürümlerin kaydı okuyabilmesi için dosyada kayıt kendi yoluna işaret eder. Bu bağlantı değişen not kanıtı sayılmaz. Gerekçe özette saklanır. Açılış, haftalık denetim ve günlük özet bu kayıtları “kasa dışı iş” diye ayırır. Karşılaştırma işin doğruluğunu değil, kaynak yazımı gözlemini gösterir.
+
+Kurallar.md içindeki yeni bir liste maddesi aynı kapsamdaki mevcut bir maddeye benziyorsa `note-edit` çıktısında `similar_rule` görünür. Yazım engellenmez. Doctor hâlâ görünür kurallar için tekrar sayısını bildirir. Açılış bütçesi daraldığında açık kullanıcı sabitlemeleri önce gelir, kalan yer içinde tekrar edilen kurallar korunur.

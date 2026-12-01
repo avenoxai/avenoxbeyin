@@ -1657,6 +1657,8 @@ def parser(note_namespace=None, is_json=False):
     receipt.add_argument("--event-id", help="Required receipt event identifier in flag mode")
     receipt.add_argument("--summary", help="Receipt summary text, preserving literal newlines")
     receipt.add_argument("--summary-file", type=Path, metavar="PATH", help="Read the receipt summary from a UTF-8 file")
+    receipt.add_argument("--evidence", choices=["none"], help="Explicitly declare work outside the vault")
+    receipt.add_argument("--reason", help="A short reason for outside-vault work")
     receipt.add_argument("--ref", action="append", help="Vault-relative source path; repeat for multiple refs")
     receipt.add_argument("--link", action="append",
                          help="External result as an http(s) URL (pull request, published page); repeatable, never a vault source")
@@ -1797,7 +1799,7 @@ def main(argv=None, return_result=False, outside_check=True):
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
         receipt_flags = args.command == "receipt" and any(
-            getattr(args, name) is not None for name in ("event_id", "summary", "summary_file", "ref", "link", "session"))
+            getattr(args, name) is not None for name in ("event_id", "summary", "summary_file", "ref", "link", "session", "evidence", "reason"))
         if receipt_flags:
             if not return_result:
                 utf8_output()
@@ -1809,7 +1811,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 argument_parser.error("use exactly one of --summary and --summary-file")
             if args.summary is None and args.summary_file is None:
                 argument_parser.error("--summary or --summary-file is required in flag mode")
-            if not args.ref:
+            if args.evidence == 'none':
+                if not args.reason or args.ref:
+                    argument_parser.error("--evidence none requires --reason and no --ref")
+            elif args.reason:
+                argument_parser.error("--reason requires --evidence none")
+            elif not args.ref:
                 argument_parser.error("--ref is required in flag mode (at least one)")
         if args.command == "recap":
             # Usage errors, raised before any state is opened or synced.
@@ -3094,6 +3101,8 @@ def main(argv=None, return_result=False, outside_check=True):
                         with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
                             summary = stream.read()
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
+                if args.evidence:
+                    payload.update(evidence=args.evidence, reason=args.reason)
                 if args.session is not None:
                     payload["session"] = args.session
                 if args.link:
@@ -3106,8 +3115,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if 'session' not in payload and env_session(args.harness):
                 payload['session'] = env_session(args.harness)
             result = sync.receipt(payload["event_id"], payload["summary"],
-                                  payload["refs"], args.harness, session=payload.get('session'),
-                                  links=payload.get('links'), write_session=log_key)
+                                  payload.get('refs'), args.harness, session=payload.get('session'),
+                                  links=payload.get('links'), write_session=log_key,
+                                  evidence=payload.get('evidence'), reason=payload.get('reason'))
             import beyin_v3_writelog as write_log
             # Read-time evidence for the accepted receipt (#967); it never changes the receipt status.
             result["evidence"] = write_log.receipt_evidence_for(sync, vault, result.get("source"))

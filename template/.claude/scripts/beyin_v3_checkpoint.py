@@ -451,7 +451,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     refs=refs,
                     harness=harness_val,
                     session=sess_id,
-                    links=links, write_session=log_key
+                    links=links, write_session=log_key, evidence=receipt_data.get("evidence"), reason=receipt_data.get("reason")
                 )
                 steps["receipt"] = receipt_res.get("status", "succeeded")
                 evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))

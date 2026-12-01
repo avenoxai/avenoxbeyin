@@ -292,7 +292,10 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
               if isinstance(event.get('refs'), list) else []) for stamp, _, source, event, day in matches[:limit]]
     hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs]) if vault is not None else set()
     items = []
+    from beyin_v3_sync import external_work_reason
     for stamp, source, event, day, refs in shown:
+        if external_work_reason(event):
+            refs = []  # The compatibility self-reference is never evidence of a changed note.
         kept, private, missing = [], 0, 0
         for ref in refs:
             if ref in hidden:
