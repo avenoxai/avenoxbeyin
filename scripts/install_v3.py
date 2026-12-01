@@ -873,11 +873,22 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     manifest_path = state / "v3-install.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"files": {}}
     if uninstall:
+        spec = importlib.util.spec_from_file_location("beyin_uninstall_transaction", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        journal_path = state / "update-journal.json"
+        if journal_path.exists():
+            # An uninstall that stopped part way is finished from its own journal; a journal of an
+            # install or update is never mixed with an uninstall.
+            if json.loads(journal_path.read_text(encoding="utf-8")).get("direction") != "uninstall":
+                raise ValueError("Pending installation; run installed beyin.py recover or rollback first")
+            with updater.locked(vault, state):
+                updater._recover_locked(vault, state)
+            return {"status": "uninstalled", "resumed": True}
         previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
-        restore, kept_user_text = {}, []
+        restore, kept_user_text, currents = {}, [], {}
         for name, item in manifest["files"].items():
             path = vault / name
-            current = path.read_bytes() if path.exists() else None
+            current = currents[name] = path.read_bytes() if path.exists() else None
             if current is None or digest(current) != item["installed_hash"]:
                 baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
                 # Text added outside the managed part is the user's, as on reinstall; it stays below.
@@ -891,13 +902,19 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             original = item.get("original")
             if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
                 kept_user_text.append(name)
-        for name, content in restore.items():
-            path = vault / name
-            if content is None:
-                path.unlink()
-            else:
-                atomic(path, content)
-        manifest_path.unlink(missing_ok=True)
+        if manifest_path.exists():
+            # A journal like install's: a file that cannot be replaced or deleted stops the uninstall,
+            # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
+            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
+                          for name, content in restore.items()]
+            operations.append({"scope": "state", "name": "v3-install.json",
+                               "old": encode(manifest_path.read_bytes()), "new": None})
+            journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations}
+            with updater.locked(vault, state):
+                if journal_path.exists():
+                    raise ValueError("Pending installation; run installed beyin.py recover or rollback first")
+                atomic(journal_path, jbytes(journal))
+                updater._apply(vault, state, journal)
         result = {"status": "uninstalled", "restored": len(manifest["files"])}
         if kept_user_text:
             result["kept_user_text"] = sorted(kept_user_text)
