@@ -703,6 +703,63 @@ class WebLifecycleTest(unittest.TestCase):
             time.sleep(0.2)
         self.assertEqual(web.stop(self.state), {'durum': 'durduruldu', 'port': running['port']})
 
+    def test_stop_keeps_the_record_while_a_server_turns_busy_during_shutdown(self):
+        output = io.StringIO()
+        with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
+            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
+            serving.start()
+            deadline = time.monotonic() + 30
+            while web.read_running(self.state) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+        running = web.read_running(self.state)
+        self.assertTrue(web.alive(running))
+        done, held = threading.Event(), []
+
+        def trickle():
+            # A request line that never ends: the server stays inside one request.
+            held.append(socket.create_connection(('127.0.0.1', running['port'])))
+            while not done.wait(1):
+                held[0].sendall(b'G')
+        original = web.server_state
+
+        def answer_then_turn_busy(record):
+            # The first probe answers; a long request starts before the stop request arrives.
+            result = original(record)
+            if not held:
+                threading.Thread(target=trickle, daemon=True).start()
+                while not held:
+                    time.sleep(0.01)
+                time.sleep(0.2)
+            return result
+        try:
+            with patch.object(web, 'server_state', answer_then_turn_busy):
+                stopped = web.stop(self.state)
+            self.assertNotEqual(stopped['durum'], 'durduruldu')
+            self.assertEqual(web.read_running(self.state), running)
+        finally:
+            done.set()
+            if held:
+                held[0].close()
+        serving.join(timeout=20)  # the queued stop request runs once the long request ends
+        self.assertFalse(serving.is_alive())
+        self.assertIsNone(web.read_running(self.state))
+
+    def test_a_dead_owner_record_on_a_port_that_never_answers_is_stale(self):
+        # After a crash another program can take the port, accept and never answer HTTP.
+        child = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True,
+                               text=True, check=True)
+        with contextlib.closing(socket.socket()) as squatter:
+            squatter.bind(('127.0.0.1', 0))
+            squatter.listen(8)
+            (self.state / 'web').mkdir(parents=True)
+            record = {'schema': 1, 'port': squatter.getsockname()[1], 'pid': int(child.stdout), 'token': 'x',
+                      'read_only': False, 'started_at': 1}
+            (self.state / 'web' / web.RUNNING).write_text(json.dumps(record), encoding='utf-8')
+            self.assertEqual(web.status(self.state), {'durum': 'calismiyor', 'eski_kayit': True})
+            self.assertEqual(web.stop(self.state), {'durum': 'calismiyor', 'eski_kayit_temizlendi': True})
+        self.assertIsNone(web.read_running(self.state))
+
     def test_rejects_bad_port_and_state_inside_vault(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             web.main(['ac', '--port', '80'], vault=self.vault, state=self.state, cli=CLI)
