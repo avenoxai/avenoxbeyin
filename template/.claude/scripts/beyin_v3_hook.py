@@ -1534,6 +1534,7 @@ def main(*, grant_origin=None):
             # the Claude-shaped payload, so only the session field needs mapping.
             payload["session_id"] = payload.get("session_id") or payload.get("conversationId", "unknown")
         antigravity_compacted = False
+        native_start = False
         if args.harness == "antigravity":
             conversation = payload.get("conversationId")
             # The per-conversation marker is kept only for a conversation this hook serves: never
@@ -1543,16 +1544,16 @@ def main(*, grant_origin=None):
                       and os.environ.get("BEYIN_V3_SKIP") != "1" and payload.get("no_memory") is not True)
             marker = (antigravity_session_marker(state, conversation)
                       if serves and isinstance(conversation, str) and conversation else None)
-            if event == "SessionStart" and not args.metadata_only:
+            # The native SessionStart has its own 5 s limit and opens the conversation with companion
+            # context only (#1082): its lastUserInput is searched by the first PreInvocation instead.
+            native_start = event == "SessionStart" and not args.metadata_only
+            if native_start:
                 if _antigravity_nonhuman_start(payload):
                     print("{}")
                     return
                 if marker is not None:
                     try:
                         record = {"at": time.time()}
-                        digest = _antigravity_prompt_digest(marker.parent, payload.get("lastUserInput"))
-                        if digest is not None:
-                            record["pending"] = digest
                         cp = antigravity_latest_checkpoint(payload.get("transcriptPath"))
                         if cp is not None:
                             record["checkpoint_step"] = cp
@@ -1611,7 +1612,7 @@ def main(*, grant_origin=None):
                 # This Stop ends work a Stop hook asked for: no second reminder in the same turn.
                 payload["stop_hook_active"] = True
             if (event in ("SessionStart", "UserPromptSubmit") and not payload.get("prompt")
-                    and isinstance(payload.get("lastUserInput"), str)):
+                    and not native_start and isinstance(payload.get("lastUserInput"), str)):
                 payload["prompt"] = payload["lastUserInput"]
             payload["session_id"] = payload.get("conversationId", "unknown")
         payload["hook_event_name"] = event
