@@ -24,6 +24,80 @@ import beyin_v3_chat_trace
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
 
+def goal_setting(state, setting=None):
+    path = Path(state) / 'session-goal.enabled'
+    if setting == 'on':
+        try:
+            with path.open('xb'):
+                pass
+        except FileExistsError:
+            pass
+    if setting == 'off':
+        path.unlink(missing_ok=True)
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(entry.st_mode) and not getattr(entry, 'st_reparse_tag', 0) and entry.st_size == 0
+
+
+def session_goal(store, harness, key, text=None, *, replace=False, history=False):
+    """Keep short filtered goals in the machine-local, vault-bound session log."""
+    from beyin_v3_secrets import redact
+    from beyin_v3_writelog import connect_bound_database
+    if not key or not harness or not goal_setting(store.state_dir):
+        return None
+    suppressed = isinstance(text, str) and '[kaydetme]' in text.casefold()
+    if text is not None and not suppressed:
+        if not isinstance(text, str) or len(text) > 12000:
+            return None
+        clean, _ = redact(text, store.state_dir)
+        text = ' '.join(clean.split())[:240].strip()
+        if not text:
+            return None
+    if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
+        return None
+    path = store.state_dir / ('session-goals-' + store.index_id + '.sqlite3')
+    with connect_bound_database(store, path, write=text is not None) as db:
+        if text is not None:
+            db.execute('CREATE TABLE IF NOT EXISTS session_goals '
+                       '(client TEXT, session TEXT, revision INTEGER, goal TEXT, created_at INTEGER, '
+                       'PRIMARY KEY(client, session, revision))')
+            db.execute("DELETE FROM session_goals WHERE created_at < CAST(strftime('%s','now','-30 days') AS INTEGER)")
+        elif db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_goals'").fetchone():
+            return None
+        if suppressed:
+            # Only an empty marker survives the opted-out prompt. Never pass its
+            # text to redaction, SQLite, the opening context, or a checkpoint.
+            db.execute("INSERT OR REPLACE INTO session_goals VALUES (?,?,0,'',CAST(strftime('%s','now') AS INTEGER))",
+                       (harness, key))
+            return None
+        rows = db.execute('SELECT revision, goal FROM session_goals WHERE client=? AND session=? '
+                          'ORDER BY revision DESC', (harness, key)).fetchall()
+        if rows and rows[-1][0] == 0:
+            if replace:
+                raise ValueError('session goal suppressed by [kaydetme]')
+            return None
+        if text is not None:
+            if rows and (not replace or rows[0][1] == text):
+                return rows[0][1] if replace else None
+            revision = rows[0][0] + 1 if rows else 1
+            db.execute("INSERT INTO session_goals VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER))",
+                       (harness, key, revision, text))
+            return text
+        return [row[1] for row in reversed(rows)] if history else rows[0][1] if rows else None
+
+
+def goal_review(goal, observations):
+    """List only notes not named in the goal when at least one note is identifiable."""
+    paths = [row['source'] for row in observations.get('notes', [])]
+    named = {path for path in paths if re.search(r'(?<!\w)' + re.escape(Path(path).stem) + r'(?!\w)',
+                                                  goal, re.IGNORECASE)}
+    others = [path for path in paths if path not in named] if named else []
+    return {'text': goal, 'other_named_sources': others, 'matched_source': bool(named),
+            'more': observations.get('more', 0)}
+
+
 def _step_key(session, step, *content):
     data = json.dumps([session, step, *content], ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
@@ -321,6 +395,24 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # 1. Last-Session card update
     card_data = request.get("card")
+    review = None
+    if log_key and goal_setting(state):
+        try:
+            from beyin_v3 import MemoryStore
+            goal_store = sync.store if sync is not None else MemoryStore(state, vault, read_only=True)
+            goal = session_goal(goal_store, harness, log_key)
+            if goal:
+                observed = touched(goal_store, vault, log_key, harness)
+                review = goal_review(goal, observed)
+        except Exception:
+            pass  # Unavailable optional state must never prevent a checkpoint.
+    if review and isinstance(card_data, dict) and card_data.get('include_goal') is True:
+        # Sharing private machine-local text into a portable card is a separate choice.
+        lines = ['Oturum hedefi: ' + review['text']]
+        if review['other_named_sources']:
+            lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
+        lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
+        card_data = dict(card_data, body='\n'.join(lines) + '\n' + (card_data.get('body') or ''))
     if card_data:
         if dry_run:
             steps["card"] = "planned"
@@ -451,7 +543,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     refs=refs,
                     harness=harness_val,
                     session=sess_id,
-                    links=links, write_session=log_key
+                    links=links, write_session=log_key, evidence=receipt_data.get("evidence"), reason=receipt_data.get("reason")
                 )
                 steps["receipt"] = receipt_res.get("status", "succeeded")
                 evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
@@ -487,6 +579,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         "steps": steps,
         "session": session or "cli"
     }
+    if review is not None:
+        response["goal"] = review
     if evidence is not None:
         response["evidence"] = evidence  # read-time receipt evidence (#967), apart from the step status
     if sync is not None and not dry_run:

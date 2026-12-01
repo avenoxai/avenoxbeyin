@@ -149,6 +149,22 @@ def source_filter(vault: Path, state: Path | None):
     return allowed
 
 
+def evidence_counts(receipts):
+    counts = {}
+    for item in receipts.get('items', []):
+        status = item.get('write_evidence')
+        if status:
+            counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+def evidence_sentence(counts):
+    labels = [('verified', 'yazımı gözlendi'), ('partial', 'kısmen gözlendi'),
+              ('claim_only', 'yalnızca beyan'), ('external', 'kasa dışı iş'), ('unknown', 'kanıt durumu bilinmiyor')]
+    return 'Gösterilen iş kayıtlarında kaynak değişikliği: ' + ', '.join(
+        f'{counts[status]} {label}' for status, label in labels if counts.get(status)) + '.'
+
+
 def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
     """Group receipt items by session (one entry per session; sessionless receipts stay distinct)."""
     items = receipt_result.get('items') or []
@@ -570,6 +586,7 @@ def collect_daily_summary(
         'days': int(days),
         'date': local_today.isoformat(),
         'sessions': sessions,
+        'write_evidence': evidence_counts(receipt_result),
         'total_receipts': int(receipt_result.get('total', len(receipt_result.get('items') or []))),
         'shown_receipts': int(receipt_result.get('shown', len(receipt_result.get('items') or []))),
         'truncated_receipts': bool(receipt_result.get('truncated', False)),
@@ -662,6 +679,8 @@ def format_human(result: dict) -> str:
     # 1. Bugün yapılanlar / Son N günde yapılanlar
     done_heading = '## Bugün yapılanlar' if days == 1 else f'## Son {days} günde yapılanlar'
     done_lines = [done_heading]
+    if summary.get('write_evidence'):
+        done_lines.append(evidence_sentence(summary['write_evidence']))
     sessions = summary.get('sessions') or []
     if sessions:
         done_lines.append('Oturum özetleri ajanların kayıtlarına dayanır. Bağımsız olarak doğrulanmamıştır.')

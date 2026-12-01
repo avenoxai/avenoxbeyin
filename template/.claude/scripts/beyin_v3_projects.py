@@ -504,7 +504,41 @@ def resolve_active_project(vault, cwd):
     return None
 
 
-def resolve_project_from_query(vault, query):
+def _project_rule_triggers(store, query):
+    """Read opted-in triggers only from current, agent-visible Markdown rule records."""
+    from beyin_v3_recap import source_filter
+    allowed = None
+    with store._connect() as db:
+        rows = db.execute("""
+            SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id=m.id
+            WHERE m.source LIKE '%/Kurallar.md' AND instr(r.payload, '"tetikler"') > 0
+        """).fetchall()
+    matched = set()
+    for source, payload in rows:
+        path = Path(source)
+        folder = _scope_key(path.parent.as_posix())
+        if path.name != 'Kurallar.md':
+            continue
+        triggers = json.loads(payload).get('tetikler')
+        if not isinstance(triggers, list) or not any(
+            isinstance(term, str) and _query_mentions(_scope_key(term.strip()), query) for term in triggers
+        ):
+            continue
+        if allowed is None:
+            allowed = source_filter(store.vault_root, store.state_dir)
+        if allowed(source):
+            snapshot = store.source_snapshot([path.name], source_directory=path.parent.as_posix(),
+                                             budget_chars=2048)
+            if any(item['source'] == source for item in snapshot['records']):
+                matched.add(folder)
+    return matched
+
+
+def _query_mentions(key, query):
+    return len(key) >= 3 and re.search(r'(?<![\w\-])' + re.escape(key) + r'(?![\w\-])', query)
+
+
+def resolve_project_from_query(vault, query, *, store=None, require_trigger=False):
     """Detect if the query explicitly mentions a known project scope from the vault.
     Returns the canonical project name if exactly one known project is mentioned,
     or None if ambiguous (multiple mentioned) or none mentioned.
@@ -516,14 +550,27 @@ def resolve_project_from_query(vault, query):
     except (RuntimeError, OSError, TypeError, ValueError):
         return None
 
+    q_folded = _scope_key(query)
+    trigger_folders = set()
+    if store is not None:
+        import sqlite3
+        try:
+            trigger_folders = _project_rule_triggers(store, q_folded)
+        except (ValueError, OSError, sqlite3.Error):
+            pass  # An unavailable index cannot disable explicit project-name matching.
+    if require_trigger and not trigger_folders:
+        return None
+
     try:
         scopes = read_project_scopes(vault_root)
     except ValueError:
         scopes = None
 
     known = {}
+    folders = {}
     if scopes and "folders" in scopes:
         for folder, proj in scopes.get("folders", []):
+            folders[_scope_key(folder)] = proj
             known.setdefault(_scope_key(proj), set()).add(proj)
             base = folder.split("/")[-1]
             if base:
@@ -535,6 +582,7 @@ def resolve_project_from_query(vault, query):
             try:
                 for cand in p_dir.iterdir():
                     if cand.is_dir() and not cand.is_symlink():
+                        folders.setdefault(_scope_key(cand.relative_to(vault_root).as_posix()), cand.name)
                         known.setdefault(_scope_key(cand.name), {cand.name})
             except OSError:
                 pass
@@ -542,15 +590,11 @@ def resolve_project_from_query(vault, query):
     if not known:
         return None
 
-    q_folded = _scope_key(query)
-    matches = set()
+    triggers = {folders[folder] for folder in trigger_folders if folder in folders}
+    matches = set(triggers)
     for key, canon in known.items():
-        if len(key) < 3:
-            continue
-        pattern = r'(?<![\w\-])' + re.escape(key) + r'(?![\w\-])'
-        if re.search(pattern, q_folded):
+        if _query_mentions(key, q_folded):
             matches.update(canon)
-
-    if len(matches) == 1:
+    if len(matches) == 1 and (triggers or not require_trigger):
         return next(iter(matches))
     return None

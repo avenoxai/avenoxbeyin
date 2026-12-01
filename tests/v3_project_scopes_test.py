@@ -331,6 +331,40 @@ class ProjectScopesTest(unittest.TestCase):
         self.assertNotIn('ARCHIVE_SCOPE_CANARY', contexts['UserPromptSubmit'])
         self.assertFalse((state / 'hook-error.json').exists())
 
+    def test_project_rule_triggers_require_unique_visible_current_rule(self):
+        from beyin_v3_projects import resolve_project_from_query
+        from beyin_v3_sync import SyncEngine
+        for project, fields in [('alpha', 'tetikler: [mutfak, teklif]'), ('beta', 'tetikler: [teklif]'),
+                                ('hidden', 'tetikler: [mutfak, secret]\nvisibility: private'),
+                                ('ordinary', '')]:
+            folder = self.vault / 'projects' / project
+            folder.mkdir(parents=True)
+            (folder / 'Kurallar.md').write_text(f'---\n{fields}\n---\n# Rules\n- RULE_{project}_CANARY\n', encoding='utf-8')
+        companion = self.vault / '🔮 850-Companion'
+        companion.mkdir()
+        (companion / 'Core.md').write_text('# Core\nPRIVATE_CONTEXT_CANARY\n', encoding='utf-8')
+        SyncEngine(self.vault, self.store.state_dir).sync()
+        def resolve(query):
+            return resolve_project_from_query(self.vault, query, store=self.store)
+        self.assertEqual(resolve('Mutfak dolabı'), 'alpha')
+        self.assertEqual(resolve('ordinary question'), 'ordinary')
+        for query in ('teklif geldi', 'secret', 'mutfaklar', 'mutfak-beta', 'beta ve mutfak'):
+            self.assertIsNone(resolve(query), query)
+        env = inherited_env(BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1', PYTHONIOENCODING='utf-8')
+        for prompt, expected in [('mutfak dolabı için fiyat geldi', True), ('teklif geldi', False)]:
+            payload = dict(hook_event_name='UserPromptSubmit', session_id='trigger-test', cwd=str(self.vault),
+                           prompt=prompt)
+            proc = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+                                   '--vault', str(self.vault), '--state', str(self.store.state_dir),
+                                   '--harness', 'codex'], input=json.dumps(payload), env=env,
+                                  capture_output=True, text=True, encoding='utf-8', timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual('RULE_alpha_CANARY' in proc.stdout, expected, proc.stdout)
+            self.assertNotIn('RULE_hidden_CANARY', proc.stdout)
+            self.assertNotIn('PRIVATE_CONTEXT_CANARY', proc.stdout)
+        (self.vault / 'projects/alpha/Kurallar.md').write_text('Updated rule', encoding='utf-8')
+        self.assertIsNone(resolve('mutfak'))
+
     def test_skipped_entries_keep_project_resolution_and_sibling_repositories(self):
         # #496: a sibling repository resolves through its project or mapped folder name,
         # never through a '..' path, and one bad entry no longer drops every mapping.

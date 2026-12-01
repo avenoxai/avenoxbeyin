@@ -234,7 +234,13 @@ def record_error(state, exc):
         pass
 
 
+# A single ASCII replacement preserves byte, character and UTF-16 budgets. Markdown,
+# JSON quoting and ordinary HTML remain readable on both output transports.
+_CLIENT_TAG = re.compile(r"<(?=/?(?:system-reminder|task-notification|agent-message|command-name|local-command-[a-z0-9-]+)(?=[\s/>]|$))", re.I)
+
+
 def output_context(harness, event, text):
+    text = _CLIENT_TAG.sub("[", text)
     # OpenCode's vault plugin parses the Claude/Codex shape, so one parser serves three clients.
     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
@@ -295,6 +301,18 @@ def receipt_context(vault, state):
             expected = None
         if content != expected:
             content = "[Receipt source differs from index. Showing the indexed summary.]\n" + indexed["summary"]
+    if indexed.get('session'):
+        from beyin_v3 import MemoryStore
+        from beyin_v3_writelog import snapshot_status
+        try:
+            store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
+            try:
+                status = snapshot_status(store, indexed)
+            finally:
+                store.close()
+        except (ValueError, OSError, sqlite3.Error):
+            status = 'unknown'
+        content = 'Referenced writes at submission: ' + status + '\n' + content
     if len(content) > budget:
         content = content[:budget - len(marker)] + marker
     # Name the source in the header: callers clip this block from the end, which would
@@ -638,7 +656,15 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 # Keep the edit window so a later Stop can check a new receipt for learning.
                 reason = (BRIDGE_RECEIPT_REMINDER.format(cli=_bridge_cli(bridge_cli), harness=harness, session=session)
                           if bridge_cli is not None else RECEIPT_REMINDER.format(harness=harness, session=session))
-                return _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness)
+                result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness)
+                if result and event == 'Stop' and harness in ('claude', 'codex') and bridge_cli is None:
+                    from beyin_v3_preferences import receipt_notice
+                    try:
+                        if receipt_notice(state):
+                            result['systemMessage'] = 'Beyin: iş kaydı yazılmadı. Ajana hatırlatıldı.'
+                    except OSError:
+                        pass
+                return result
             return None
 
         if deferred:
@@ -670,7 +696,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         return None  # fail open: never block Stop on a bookkeeping error
 
 
-def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None):
+def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None, observed_keys=None):
     state = Path(state)
     metadata = {"event": payload.get("hook_event_name"), "harness": harness,
                 "session": hashlib.sha256(str(payload.get("session_id", "unknown")).encode()).hexdigest()[:24]}
@@ -690,6 +716,8 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, gra
         writes = _editor_writes(vault, state, payload)
         if writes:
             metadata['writes'] = writes
+            if observed_keys is not None:
+                observed_keys.update(row['source'] for row in writes)
     if payload.get('hook_event_name') in ('UserPromptSubmit', 'SessionStart') and is_synthetic_prompt(payload):
         # No person typed this turn (#373): the event stays observable, but it opens no receipt checkpoint.
         metadata['synthetic'] = True
@@ -1646,8 +1674,9 @@ def main(*, grant_origin=None):
             print(json.dumps(output_context(args.harness, event, notice)) if notice else quiet(args.harness, event))
             return
         turn = None
+        observed_keys = set()
         try:
-            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin)
+            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin, observed_keys=observed_keys)
         except OSError as exc:
             if not permission_refused(exc):
                 raise
@@ -1693,12 +1722,53 @@ def main(*, grant_origin=None):
         if not args.metadata_only and not sync_note and not reminder and event == 'Stop' and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
             from beyin_v3_context_fill import context_fill_reminder
             reminder = context_fill_reminder(payload, state, args.harness, event)
+        if (turn and not args.metadata_only and not sync_note and args.harness in ('claude', 'codex')
+                and event in ('UserPromptSubmit', 'PostToolUse', 'Stop')
+                and (state / 'receipt-notice.enabled').is_file() and not is_synthetic_prompt(payload)):
+            try:
+                from beyin_v3_preferences import receipt_notice
+                from beyin_v3_writelog import turn_write_count
+                if receipt_notice(state):
+                    count = turn_write_count(vault, state, args.harness, event, payload, turn, observed_keys)
+                    if count:
+                        result = dict(reminder or {})
+                        message = f'Beyin: bu turda kasada {count} dosyada düzenleme gözlendi.'
+                        if 'systemMessage' in result:
+                            message += ' İş kaydı yazılmadı. Ajana hatırlatıldı.'
+                        result['systemMessage'] = message
+                        reminder = result
+            except Exception:
+                pass  # A failed optional tally must preserve the original decision and reminder.
         if not args.metadata_only and event == 'UserPromptSubmit' and (state / 'chat-trace.json').is_file():
             try:
                 from beyin_v3_chat_trace import hint
                 notice += hint(state, args.harness, payload)
             except Exception:
                 pass  # Optional conversation hints cannot cost a turn or replace its context.
+        if (not args.metadata_only and not sync_note and args.harness in ('claude', 'codex', 'pi')
+                and event in ('SessionStart', 'UserPromptSubmit') and settings['context_mode'] != 'off'
+                and (state / 'session-goal.enabled').is_file() and not is_synthetic_prompt(payload)):
+            from beyin_v3 import MemoryStore
+            from beyin_v3_checkpoint import session_goal
+            from beyin_v3_writelog import session_key
+            raw_session = payload.get('session_id')
+            if isinstance(raw_session, str) and raw_session not in ('', 'unknown'):
+                try:
+                    goal_store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
+                    try:
+                        key = session_key(raw_session, vault, payload.get('cwd') or vault, state=state, harness=args.harness)
+                        if event == 'UserPromptSubmit':
+                            goal = session_goal(goal_store, args.harness, key, prompt_text(payload))
+                        elif payload.get('source') == 'compact':
+                            goal = session_goal(goal_store, args.harness, key)
+                        else:
+                            goal = None
+                        if goal:
+                            notice += 'Session goal: ' + goal + '\n'
+                    finally:
+                        goal_store.close()
+                except Exception:
+                    pass  # Optional goal state cannot cost this prompt.
         fb_hint = ''
         usage_session = None
         if not args.metadata_only and turn and event in ('SessionStart', 'UserPromptSubmit') and not is_synthetic_prompt(payload):
@@ -1870,7 +1940,7 @@ def main(*, grant_origin=None):
                         rules_project = None
                     if rules_project is None and query:
                         try:
-                            rules_project = resolve_project_from_query(vault, query)
+                            rules_project = resolve_project_from_query(vault, query, store=store)
                         except Exception:
                             rules_project = None
                 # Local import syntax cannot prove client delivery. Keep the normal
@@ -1914,6 +1984,21 @@ def main(*, grant_origin=None):
                             text = fit_opening_overflow(args.harness, notice + text, opening_limit)
                             notice, limit, usage_records = '', opening_limit, []
             else:
+                if query and project is None:
+                    from beyin_v3_bridge import working_directory
+                    from beyin_v3_companion import clip, project_rule_record
+                    from beyin_v3_projects import resolve_active_project, resolve_project_from_query
+                    try:
+                        triggered = resolve_project_from_query(vault, query, store=store, require_trigger=True)
+                        if triggered and resolve_active_project(vault, working_directory(payload, args.harness)) in (None, triggered):
+                            rule = project_rule_record(store, triggered)
+                            if rule:
+                                label = f"Project rules [{rule['source']}]\n"
+                                room = min(limit // 3, limit - len(notice)) - len(label) - 1
+                                if room > 0:
+                                    notice += label + clip(rule['text'], room) + '\n'
+                    except (OSError, ValueError):
+                        pass
                 # Per-turn automatic context is strict: only meaningful lexical matches are
                 # injected, and an empty match injects nothing at all instead of a receipt
                 # header plus the newest unrelated notes. Superseded and retired-status notes are

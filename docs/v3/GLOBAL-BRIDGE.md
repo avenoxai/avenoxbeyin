@@ -349,3 +349,53 @@ eski bir sürüme dönülürse eski köprü `PostToolUse` olayına `{}` cevabı 
 uninstall yapmadan **önce global handler'ları kaldırın** (`--uninstall`). Olmayan scripti global
 hook'ta bırakmak istemci hatası üretir. Yeniden etkinleştirirken güncel JSON'u
 üretin ve gerekli güven incelemesini tamamlayın.
+
+## Codex açılış maliyetini yerelde karşılaştırma
+
+Köprünün kapsamını `--project-root` ile seçebilirsiniz. Alt dizinler de kapsama
+girdiğinden devre dışı kalacak projeleri seçilen köklerin dışında tutun.
+Genel teknik sorularda köprü hafıza araması istemez. Kasa içindeki yönetilen
+`AGENTS.md` hafıza skill'ini görev gerektirince okumaya yönlendirir. Köprü
+global Codex `AGENTS.md` dosyasını yazmaz. Kişisel yönergeler ayrıca yüklenebilir.
+`--context-chars 0` köprünün açılış metnini kapatır.
+
+Aşağıdaki POSIX denemesi için kaynak deposunun kökünden başlayın. İki koşul
+aynı boş projeyi, sentetik kasayı, istemi ve Codex model ayarını kullanır.
+Codex sağlayıcısına yalnız bu deneme ortamını verin. Ham JSONL dosyaları
+komut, araç çıktısı ve yanıt içerebilir. Yerelde tutun.
+
+```sh
+(
+repo=$PWD
+deneme=$(mktemp -d)
+mkdir -p "$deneme/project" "$deneme/vault" "$deneme/client"
+export CODEX_HOME="$deneme/client"
+codex login
+python3 scripts/install_v3.py --vault "$deneme/vault" --state "$deneme/state"
+cd "$deneme/project"
+git init -q
+istem='What is 7 + 5? Answer in one short sentence.'
+codex exec --trust --ephemeral --json -s read-only "$istem" > "$deneme/baseline.jsonl"
+printf '{}\n' > "$deneme/baseline-hook.json"
+
+python3 "$deneme/vault/beyin.py" bridge --harness codex --project-root "$PWD" --install
+# İstemci kanca onayı istiyorsa aynı CODEX_HOME ile Codex'te /hooks üzerinden inceleyin.
+codex exec --ephemeral --json -s read-only "$istem" > "$deneme/enabled.jsonl"
+python3 -c 'import json,os; print(json.dumps(dict(hook_event_name="SessionStart",session_id="sample",cwd=os.getcwd())))' |
+  python3 "$deneme/vault/.claude/scripts/beyin_v3_bridge.py" --vault "$deneme/vault" --state "$deneme/state" --harness codex --project-root "$PWD" --event SessionStart > "$deneme/enabled-hook.json"
+
+python3 "$repo/scripts/measure_codex_context.py" "$deneme/baseline.jsonl" "$deneme/enabled.jsonl" \
+  --baseline-hook "$deneme/baseline-hook.json" --enabled-hook "$deneme/enabled-hook.json" --vault "$deneme/vault"
+)
+```
+
+Her JSONL tek bir tamamlanmış tur içermeli. Rapor girdiyi, önbelleğe alınmış
+girdiyi (girdinin bir bölümüdür) ve çıktıyı ayrı gösterir. Eksik sayaç
+`null` olur. Tamamlanmayan koşulda karşılaştırma çıkış kodu 1 verir.
+İsteğe bağlı `--vault` yönetilen talimat ve hafıza skill dosyalarının diskteki baytlarını gösterir. Bu boyutlar otomatik yükleme miktarını ölçmez. Kanca baytları ayrı bir SessionStart çağrısının UTF-8 metin boyudur.
+Gerçek oturumda kancanın çalıştığını istemci kanca kaydında doğrulayın.
+`memory_read_commands`, tamamlanan kabuk araçlarında hem bilinen bir okuma
+komutu hem de talimat/companion dosyası adı geçenlerin sayısıdır. Bir
+komutun dosyayı başarıyla okuduğunu kanıtlamaz. MCP çağrıları ayrıca sayılır.
+Otomatik talimat yükleme kabuk çağrısı üretmeyebilir. Koşulları ters sırada
+tekrarlamak önbellek ve yanıt değişkenliğini değerlendirmeye yardımcı olur.

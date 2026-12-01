@@ -1,9 +1,24 @@
 #!/usr/bin/env python3
 """Vault-local entry point; configuration contains no credentials."""
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 11):
+    import os
+    import shlex
+    import shutil
+    import subprocess
+
+    # Match a versioned interpreter even when an older python3 occurs first on PATH.
+    executable = next(filter(None, (shutil.which("python3.%d" % minor) for minor in range(11, 21))), None)
+    command = ([executable] if executable else
+               (["py", "-3.11"] if os.name == "nt" else ["python3.11"]))
+    command.extend(sys.argv)
+    example = subprocess.list2cmdline(command) if os.name == "nt" else " ".join(map(shlex.quote, command))
+    sys.exit("Beyin için Python 3.11+ gerekir. Desteklenen Python ile yeniden deneyin:\n" + example)
+
 import importlib.util
 import json
 from pathlib import Path
-import sys
 import unicodedata
 sys.dont_write_bytecode = True
 
@@ -948,6 +963,8 @@ def human_result(result, command, installed_version=None):
                  'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
                  'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
+        if result.get('note_language'):
+            lines.append('Not dili: ' + plain_text(result['note_language']))
         if result.get('daily_layout') in ('flat', 'v3'):
             layout = result['daily_layout']
             lines.append('Daily duzeni: ' + layout + ' (' +
@@ -1041,6 +1058,9 @@ def human_result(result, command, installed_version=None):
         if any(w.get('kind') == 'receipt_view' for w in result.get('source_sync', {}).get('warnings', [])):
             lines.append('Uyari: receipt view yerel duzenlemesi korundu; arsivleyip yenilemek icin beyin.py sync --recover-views kullan.')
         return '\n'.join(lines)
+    if command == 'journey':
+        from beyin_v3_journey import format_human
+        return format_human(result)
     if command == 'companion-compact':
         lines = []
         for name, entry in result.get('files', {}).items():
@@ -1093,6 +1113,11 @@ def human_result(result, command, installed_version=None):
             evidence_status = result['evidence'].get('status', 'unknown')
             label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
             lines.append(label + plain_text(str(evidence_status)))
+        goal = result.get('goal')
+        if goal:
+            lines.append('Bu oturumun hedefi: ' + plain_text(goal['text']))
+            if goal.get('other_named_sources'):
+                lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(plain_text(path) for path in goal['other_named_sources']))
         touched = result.get('touched')
         if isinstance(touched, dict) and isinstance(touched.get('notes'), list):
             # The notes the session changed, from the write log (#968 item 4), not from the agent's claim.
@@ -1139,6 +1164,10 @@ def human_result(result, command, installed_version=None):
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
+        if result.get('note_language'):
+            lines.append('Not dili: ' + plain_text(result['note_language']))
+        elif result.get('note_language_notice'):
+            lines.append(plain_text(result['note_language_notice']))
         if result.get('quarantined_hook_events'):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
@@ -1154,6 +1183,16 @@ def human_result(result, command, installed_version=None):
                          'eski bir sürüme dönülürse not açığa çıkabilir ya da indeksten düşebilir. Not adlarını ve '
                          'doğru yazımı görmek için: ' + py_cmd + ' beyin.py sync')
         lines += unreadable_notes_lines(result)
+        weekly = result.get('weekly_write_evidence')
+        if weekly:
+            lines.append('Son 7 gün. ' + weekly['message'])
+            if weekly.get('truncated'):
+                lines.append('Sayım en güncel 100 kaydı kapsar.')
+        repeated = result.get('repeated_rules') or []
+        if repeated:
+            top = repeated[0]
+            lines.append(f"{len(repeated)} kural birden fazla kez düzeltildi. En sık tekrarlanan "
+                         f"({top['count']} kez): {plain_text(top['line'])}. Bu kural bir otomatik kontrole aday.")
         lines += missing_companion_lines(result.get('companion_sources'))
         if result.get('hook-error.json'):
             lines.append('Son kanca (hook) çalışmasında hata kaydedildi; ayrıntıyı görmek için ajanınıza "beyin doktor" deyin.')
@@ -1618,6 +1657,8 @@ def human_result(result, command, installed_version=None):
     elif command == 'context':
         records = result.get('records', [])
         message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
+        if result.get('hint'):
+            message += '\n' + plain_text(result['hint'])
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':
@@ -1942,7 +1983,7 @@ def main(argv=None):
         cli = cli or load_cli(directory)
         cli_args = (['--vault', str(vault), '--state', str(state)] +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
-        if command == 'recap' and human:
+        if command in ('recap', 'journey') and human:
             cli_args.append('--human')
         if not human:
             return cli.main(cli_args)

@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import tempfile
@@ -58,6 +59,31 @@ def read(vault):
     return validate(_load(path) if path.exists() else {})
 
 
+def note_language_tag(value):
+    if not isinstance(value, str) or (value and not re.fullmatch(r'[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,5}', value)):
+        raise ValueError('note-language requires a language tag such as en or pt-BR, or an empty string')
+    return value
+
+
+def read_note_language(vault):
+    path = Path(vault) / '.beyin-note-language.json'
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return ''
+    if _is_redirected_or_nonregular(info) or info.st_size > 1024:
+        raise ValueError('Invalid .beyin-note-language.json')
+    return note_language_tag(_load(path))
+
+
+def save_note_language(vault, tag):
+    from beyin_v3_sync import atomic
+    read_note_language(vault)
+    path = Path(vault) / '.beyin-note-language.json'
+    atomic(path, json.dumps(note_language_tag(tag)) + '\n')
+    return tag
+
+
 def _daily_layout_path(vault):
     # Vault-owned like exclusions: all machines must project to the same paths.
     # Separate from the old strict schema so older releases can still read it.
@@ -99,6 +125,27 @@ def save_daily_layout(vault, layout):
 def _is_redirected_or_nonregular(info):
     return (stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
             or not stat.S_ISREG(info.st_mode))
+
+
+def receipt_notice(state, setting=None):
+    """An empty local marker opts into the client-visible missing-receipt notice."""
+    path = Path(state) / 'receipt-notice.enabled'
+    if setting == 'on':
+        try:
+            with path.open('xb'):
+                pass
+        except FileExistsError:
+            pass
+    elif setting == 'off':
+        path.unlink(missing_ok=True)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    valid = not _is_redirected_or_nonregular(info) and info.st_size == 0
+    if setting == 'on' and not valid:
+        raise ValueError('receipt-notice.enabled must be an empty regular file')
+    return valid
 
 
 def read_context_share(state):
