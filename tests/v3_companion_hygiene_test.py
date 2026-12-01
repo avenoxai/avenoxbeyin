@@ -1250,6 +1250,11 @@ class CompactionRaceTest(unittest.TestCase):
         self.assertEqual(report['over_limit'], ['Last-Session.md'])
         self.assertIn('Memory hygiene: Last-Session.md is', companion_module.hygiene_notice(report))
 
+    def test_hygiene_without_state_uses_the_default_limits(self):
+        report = companion_module.hygiene(self.vault)
+        self.assertEqual(report['limits'], companion_module.LIMITS)
+        self.assertEqual(report['over_limit'], ['Last-Session.md'])
+
     def test_compact_rejects_unreadable_identity_without_writing(self):
         blocked = self.vault / 'Blocked Companion'
         blocked.mkdir()
