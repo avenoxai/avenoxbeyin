@@ -690,7 +690,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         return None  # fail open: never block Stop on a bookkeeping error
 
 
-def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None):
+def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None, observed_keys=None):
     state = Path(state)
     metadata = {"event": payload.get("hook_event_name"), "harness": harness,
                 "session": hashlib.sha256(str(payload.get("session_id", "unknown")).encode()).hexdigest()[:24]}
@@ -710,6 +710,8 @@ def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, gra
         writes = _editor_writes(vault, state, payload)
         if writes:
             metadata['writes'] = writes
+            if observed_keys is not None:
+                observed_keys.update(row['source'] for row in writes)
     if payload.get('hook_event_name') in ('UserPromptSubmit', 'SessionStart') and is_synthetic_prompt(payload):
         # No person typed this turn (#373): the event stays observable, but it opens no receipt checkpoint.
         metadata['synthetic'] = True
@@ -1666,8 +1668,9 @@ def main(*, grant_origin=None):
             print(json.dumps(output_context(args.harness, event, notice)) if notice else quiet(args.harness, event))
             return
         turn = None
+        observed_keys = set()
         try:
-            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin)
+            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin, observed_keys=observed_keys)
         except OSError as exc:
             if not permission_refused(exc):
                 raise
@@ -1713,6 +1716,23 @@ def main(*, grant_origin=None):
         if not args.metadata_only and not sync_note and not reminder and event == 'Stop' and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
             from beyin_v3_context_fill import context_fill_reminder
             reminder = context_fill_reminder(payload, state, args.harness, event)
+        if (turn and not args.metadata_only and not sync_note and args.harness in ('claude', 'codex')
+                and event in ('UserPromptSubmit', 'PostToolUse', 'Stop')
+                and (state / 'receipt-notice.enabled').is_file() and not is_synthetic_prompt(payload)):
+            try:
+                from beyin_v3_preferences import receipt_notice
+                from beyin_v3_writelog import turn_write_count
+                if receipt_notice(state):
+                    count = turn_write_count(vault, state, args.harness, event, payload, turn, observed_keys)
+                    if count:
+                        result = dict(reminder or {})
+                        message = f'Beyin: bu turda kasada {count} dosyada düzenleme gözlendi.'
+                        if 'systemMessage' in result:
+                            message += ' İş kaydı yazılmadı. Ajana hatırlatıldı.'
+                        result['systemMessage'] = message
+                        reminder = result
+            except Exception:
+                pass  # A failed optional tally must preserve the original decision and reminder.
         if not args.metadata_only and event == 'UserPromptSubmit' and (state / 'chat-trace.json').is_file():
             try:
                 from beyin_v3_chat_trace import hint

@@ -325,7 +325,9 @@ note filtering, and the existing skip behavior for invalid frontmatter are
 unchanged. The lower-level `scan_audit_candidates` helper keeps its best-effort
 default; the explicit audit uses its keyword-only `strict=True` option.
 
-`beyin.py preferences --receipt-notice on` Claude Code ve Codex Stop kancasında, ajana eksik iş kaydı hatırlatması gönderildiğinde kullanıcıya da kısa bir ileti verir. Varsayılan kapalıdır. İleti dosya adı içermez. Claude ertelenmiş kipte Stop sırasında hatırlatma göndermediği için bu ileti de gösterilmez.
+`beyin.py preferences --receipt-notice on` Claude Code ve Codex Stop kancasında bu turda düzenlendiği gözlenen farklı kasa dosyalarının sayısını gösterir. Gerçekten gönderilen eksik kayıt hatırlatması da bildirilir. Varsayılan kapalıdır. Dosya adları, yollar ve metin kullanıcı iletisine girmez. Aynı yol birkaç kez düzenlense bile bir kez sayılır. Sayaç istemcinin bildirdiği editör olaylarını, oturuma atfedilebilen CLI yazımlarını ve Claude’un var olan sınırlı kabuk denetimini kullanır. Desteklenmeyen araçların yazımları sayıma girmeyebilir. Claude ertelenmiş kipte Stop sırasında ajana hatırlatma gönderilmediyse bildirim yalnızca gözlenen sayıyı söyler.
+
+Ekran kontrolü için geçici kasada ayarı açın. Claude Code ve Codex’te ayrı oturumlar başlatın. Bir turda iki test notu düzenleyip birincisini tekrar düzenleyin. İş kaydını yazdıktan sonra Stop bildirimindeki sayının 2 olduğunu, dosya adlarının bulunmadığını ve sonraki değişikliksiz turda bildirim çıkmadığını kontrol edin. Ayarı `--receipt-notice off` ile kapatıp yineleyin.
 
 Kasa dışında yapılan işler için iş kaydına `--evidence none --reason "Dış hizmette inceleme"` verilir. Bu biçim not kaynağı istemez. Eski sürümlerin kaydı okuyabilmesi için dosyada kayıt kendi yoluna işaret eder. Bu bağlantı değişen not kanıtı sayılmaz. Gerekçe özette saklanır. Açılış, haftalık denetim ve günlük özet bu kayıtları “kasa dışı iş” diye ayırır. Karşılaştırma işin doğruluğunu değil, kaynak yazımı gözlemini gösterir.
 
