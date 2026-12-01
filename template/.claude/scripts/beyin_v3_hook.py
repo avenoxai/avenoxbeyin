@@ -1856,7 +1856,15 @@ def main(*, grant_origin=None):
                     notice += own_notice
                 except Exception:
                     own_notice, own_card = '', ''
-            if event == 'SessionStart' or relevant(query):
+            opening_requested = event == 'SessionStart' or relevant(query)
+            triggered_project = None
+            if not opening_requested and query and project is None:
+                from beyin_v3_projects import resolve_project_from_query
+                try:
+                    triggered_project = resolve_project_from_query(vault, query, store=store, require_trigger=True)
+                except Exception:
+                    pass
+            if opening_requested or triggered_project:
                 # Claude Code and Antigravity send a working directory, not a project (#288, #403).
                 # A project found from it selects the project rules only: as a retrieval scope it
                 # would hide every note that does not carry that project field.
@@ -1870,7 +1878,7 @@ def main(*, grant_origin=None):
                         rules_project = None
                     if rules_project is None and query:
                         try:
-                            rules_project = resolve_project_from_query(vault, query)
+                            rules_project = triggered_project or resolve_project_from_query(vault, query, store=store)
                         except Exception:
                             rules_project = None
                 # Local import syntax cannot prove client delivery. Keep the normal
