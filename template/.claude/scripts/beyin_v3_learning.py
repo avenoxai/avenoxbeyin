@@ -206,6 +206,22 @@ def list_candidates(state: Path, session: str | None = None, status: str = "cand
     callers additionally see recent unscoped "cli" candidates. An explicit session list
     disables that fallback so it matches the resolver's session boundary.
     """
+    try:
+        return list(_iter_candidates(state, session, status, scope, since, strict=strict,
+                                     include_cli_fallback=include_cli_fallback))
+    except _LedgerReadError as exc:
+        # A failed read never returns the rows read before it.
+        if strict:
+            raise OSError('learning candidate listing failed') from exc.__cause__
+        return []
+
+
+class _LedgerReadError(OSError):
+    pass
+
+
+def _iter_candidates(state, session, status, scope, since, *, strict, include_cli_fallback):
+    """Yield the rows list_candidates returns, one at a time; a failed read raises _LedgerReadError."""
     ledger = Path(state) / LEARNING_STATE_FILE
     if strict:
         # is_file suppresses more IO errors on newer Python versions. Keep absent
@@ -213,18 +229,17 @@ def list_candidates(state: Path, session: str | None = None, status: str = "cand
         try:
             regular = stat.S_ISREG(ledger.stat().st_mode)
         except (FileNotFoundError, NotADirectoryError):
-            return []
+            return
         except OSError as exc:
             raise OSError('learning candidate listing failed') from exc
         if not regular:
-            return []
+            return
     elif not ledger.is_file():
-        return []
+        return
     target_sess = _normalize_session(session) if session else None
     # Legacy callers treated a session that normalizes to empty as unfiltered.
     if include_cli_fallback and target_sess == "":
         target_sess = None
-    results = []
     try:
         with open(ledger, "r", encoding="utf-8") as f:
             for line in f:
@@ -243,22 +258,25 @@ def list_candidates(state: Path, session: str | None = None, status: str = "cand
                         created = _created_at(item)
                         if created is None or created < since:
                             continue
-                    results.append(item)
                 except Exception:
                     continue
+                yield item
     except OSError as exc:
-        if strict:
-            raise OSError('learning candidate listing failed') from exc
-        return []
-    return results
+        raise _LedgerReadError('learning candidate listing failed') from exc
 
 
 def open_candidates_summary(state: Path) -> tuple[int, str | None]:
-    """Count and oldest UTC date of the candidates that `learn --list --all` lists."""
-    items = list_candidates(state, session=None, scope=None, strict=True, include_cli_fallback=False)
-    created = [stamp for stamp in (_created_at(item) for item in items) if stamp is not None]
-    oldest = datetime.fromtimestamp(min(created), timezone.utc).date().isoformat() if created else None
-    return len(items), oldest
+    """Count and oldest UTC date of the candidates that `learn --list --all` lists.
+
+    One pass over the same reader; no candidate row is kept.
+    """
+    count, oldest = 0, None
+    for item in _iter_candidates(state, None, "candidate", None, None, strict=True, include_cli_fallback=False):
+        count += 1
+        created = _created_at(item)
+        if created is not None and (oldest is None or created < oldest):
+            oldest = created
+    return count, datetime.fromtimestamp(oldest, timezone.utc).date().isoformat() if oldest is not None else None
 
 
 def has_candidates(state: Path, session: str | None = None, scope: str | None = None,
