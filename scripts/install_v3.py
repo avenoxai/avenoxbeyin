@@ -794,7 +794,8 @@ def vault_rebind(vault, state, manifest, allowed):
 
 def _attach_bound_logs(connection, state):
     """Attach every existing regular file bound to this index and vault (the write log and the
-    session goals) to the rebind transaction; never create a missing one. Returns their aliases."""
+    session goals) to the rebind transaction; never create a missing one. Returns their aliases
+    and the names of files whose log_binding table cannot hold a binding (left as they are)."""
     spec = importlib.util.spec_from_file_location("beyin_install_writelog", ROOT / "template/.claude/scripts/beyin_v3_writelog.py")
     writelog = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(writelog)
@@ -803,7 +804,7 @@ def _attach_bound_logs(connection, state):
     index_id = connection.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()
     if index_id and re.fullmatch("[0-9a-f]{32}", index_id[0] or ""):
         bound.append(("goals", state / ("session-goals-" + index_id[0] + ".sqlite3")))
-    attached = []
+    attached, unusable = [], []
     for alias, log in bound:
         if log.is_symlink() or not log.is_file():
             continue
@@ -813,8 +814,13 @@ def _attach_bound_logs(connection, state):
             if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
                 continue  # A damaged optional log stays unavailable after the move.
             raise
+        columns = {row[1] for row in connection.execute("PRAGMA " + alias + ".table_info(log_binding)")}
+        if columns and not {"key", "value"} <= columns:
+            connection.execute("DETACH DATABASE " + alias)
+            unusable.append(log.name)
+            continue
         attached.append(alias)
-    return attached
+    return attached, unusable
 
 
 def rebind_index(state, old, vault):
@@ -835,7 +841,7 @@ def rebind_index(state, old, vault):
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
             try:
-                attached = _attach_bound_logs(connection, state)
+                attached, unusable = _attach_bound_logs(connection, state)
                 connection.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
                 if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
@@ -859,7 +865,50 @@ def rebind_index(state, old, vault):
         # Closing the connection rolled back the uncommitted bindings.
         backup.unlink(missing_ok=True)
         raise
-    return backup
+    return backup, unusable
+
+
+def repair_bound_logs(state, vault):
+    """An explicit --rebind-state on an index already bound here: move a bound log that an earlier
+    rebind left on the old path. Only a root that a saved pre-rebind copy of this same index
+    recorded is replaced, so a log of another vault or index is never adopted. Returns the
+    names of the repaired files."""
+    database = state / "memory.sqlite3"
+    proven = set()
+    for backup in state.glob("memory-before-rebind*.sqlite3"):
+        try:
+            with closing(sqlite3.connect(backup.resolve().as_uri() + "?mode=ro", uri=True)) as copy:
+                values = dict(copy.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))
+        except sqlite3.DatabaseError:
+            continue
+        proven.add((values.get("vault_root"), values.get("index_id")))
+    if not proven or not database.is_file():
+        return []
+    repaired = []
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=10,
+                                 isolation_level=None)) as connection:
+        try:
+            attached, _ = _attach_bound_logs(connection, state)
+            connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise ValueError("runtime/updater busy; retry after active work finishes") from exc
+            raise
+        main = dict(connection.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))
+        if main.get("vault_root") != str(vault):
+            return []
+        names = {"observations": "write log", "goals": "session goals"}
+        for alias in attached:
+            if not connection.execute("SELECT 1 FROM " + alias + ".sqlite_master "
+                                      "WHERE type='table' AND name='log_binding'").fetchone():
+                continue
+            found = dict(connection.execute("SELECT key, value FROM " + alias + ".log_binding"))
+            if (found.get("index_id") == main.get("index_id") and found.get("vault_root") != str(vault)
+                    and (found.get("vault_root"), main.get("index_id")) in proven):
+                connection.execute("UPDATE " + alias + ".log_binding SET value=? WHERE key='vault_root'", (str(vault),))
+                repaired.append(names[alias])
+        connection.execute("COMMIT")
+    return repaired
 
 
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
@@ -1285,9 +1334,14 @@ On an empty local context search, use a configured note-language hint to retry w
         return plan
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
-    rebound = None
+    rebound, repaired = None, []
     if rebind is not None:
-        rebound = {"from": rebind, "to": str(vault), "backup": str(rebind_index(state, rebind, vault))}
+        backup, unusable = rebind_index(state, rebind, vault)
+        rebound = {"from": rebind, "to": str(vault), "backup": str(backup)}
+        if unusable:
+            rebound["unusable"] = unusable
+    elif rebind_state:
+        repaired = repair_bound_logs(state, vault)
     spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     operations = []
@@ -1331,6 +1385,8 @@ On an empty local context search, use a configured note-language hint to retry w
         result['skills']['kept_user_skills'] = kept_user_skills
     if rebound:
         result['rebound'] = rebound
+    if repaired:
+        result['rebind_repaired'] = repaired
     # V2 flush sentinels whose writer provably died: the cutover went ahead, and the summaries
     # they were writing most likely never reached daily/.
     if migration_plan and migration_plan.get('orphaned_legacy_state'):
