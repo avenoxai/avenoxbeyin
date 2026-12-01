@@ -708,11 +708,16 @@ def _clear_applied(state: str | Path) -> dict:
     pruned = len(all_mutations) - len(remaining)
     if pruned:
         from beyin_v3_sync import atomic
-        tombstones = _read_tombstones(state_dir) + [
-            {key: m[key] for key in ("mutation_id", "action", "source", "status", "vault_binding") if key in m}
-            | {"payload_sha256": _payload_digest(m.get("payload"))}
-            for m in all_mutations if m.get("status") in ("applied", "dismissed")]
-        atomic(_tombstone_path(state_dir), json.dumps(tombstones[-TOMBSTONE_MAX_RECORDS:], ensure_ascii=False) + "\n")
+        # One entry per id, newest last: a clear retried after a failed queue rewrite adds no second copy.
+        tombstones = {}
+        for item in _read_tombstones(state_dir) + [
+                {key: m[key] for key in ("mutation_id", "action", "source", "status", "vault_binding") if key in m}
+                | {"payload_sha256": _payload_digest(m.get("payload"))}
+                for m in all_mutations if m.get("status") in ("applied", "dismissed")]:
+            tombstones.pop(item["mutation_id"], None)
+            tombstones[item["mutation_id"]] = item
+        kept = list(tombstones.values())[-TOMBSTONE_MAX_RECORDS:]
+        atomic(_tombstone_path(state_dir), json.dumps(kept, ensure_ascii=False) + "\n")
         _save_all_mutations(state_dir, remaining)
     return {"status": "succeeded", "pruned": pruned, "remaining": len(remaining)}
 
@@ -747,6 +752,7 @@ def status(state: str | Path) -> dict:
         queue_file = _queue_path(state)
         result["queue_exists"] = queue_file.is_file()
         all_mutations = list_mutations(state) if result["queue_exists"] else []
+        _read_tombstones(state)
     except ValueError as exc:
         result.update(status="invalid", error=str(exc)[:240])
         return result
