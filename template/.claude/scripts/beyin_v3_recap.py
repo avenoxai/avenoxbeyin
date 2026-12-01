@@ -439,9 +439,10 @@ def _collect_inbox(vault: Path, state: Path | None, now_ts: float, allowed) -> d
 
 
 def _classify_warning_kind(warning: dict) -> str | None:
-    kind = warning.get('kind')
-    if kind == 'missing_receipt_source':
+    from beyin_v3_projections import is_informational_sync_warning
+    if is_informational_sync_warning(warning):
         return None
+    kind = warning.get('kind')
     if kind == 'receipt_view':
         return 'receipt_view'
     reason = str(warning.get('reason') or '').lower()
