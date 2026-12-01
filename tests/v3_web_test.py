@@ -662,6 +662,27 @@ class WebLifecycleTest(unittest.TestCase):
         self.assertEqual(web.stop(self.state), {'durum': 'calismiyor', 'eski_kayit_temizlendi': True})
         self.assertIsNone(web.read_running(self.state))
 
+    def test_read_only_request_never_opens_a_running_write_enabled_server(self):
+        output = io.StringIO()
+        with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
+            threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                             kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True).start()
+            deadline = time.monotonic() + 30
+            while web.read_running(self.state) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+        running = web.read_running(self.state)
+        self.assertFalse(running['read_only'])
+        with patch.object(web.webbrowser, 'open') as opened:
+            code, lines = self.call('ac', '--read-only')
+        opened.assert_not_called()
+        self.assertEqual(code, 1)
+        self.assertEqual([line['durum'] for line in lines], ['hata'])
+        self.assertNotIn('adres', lines[0])
+        self.assertEqual(web.read_running(self.state), running)
+        # The same mode still reopens the running server.
+        code, lines = self.call('ac', '--no-browser')
+        self.assertEqual((code, lines[0]['durum'], lines[0]['salt_okunur']), (0, 'zaten_calisiyor', False))
+
     def test_rejects_bad_port_and_state_inside_vault(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             web.main(['ac', '--port', '80'], vault=self.vault, state=self.state, cli=CLI)
