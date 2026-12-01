@@ -1880,6 +1880,51 @@ def person_sources(vault, target=None):
     return found
 
 
+OBSERVATIONS = 'observations'  # the section name of the approved-observations block (#94)
+OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
+
+
+def _observation_line(text):
+    """The reading of a decision note: its first line, without the heading mark."""
+    first = next((line.strip() for line in text.splitlines() if line.strip()), '')
+    return first[2:].strip() if first.startswith('# ') else first
+
+
+def observations_block(store):
+    """(block, approved sources, approved count, pending count) for the opening; read-only.
+
+    The approved notes pass the same gates as every companion source (index, privacy, trust,
+    freshness); a pending observation is only a number, its words never reach the opening."""
+    from beyin_v3_observations import FOLDER, opening_counts
+    sources, pending = opening_counts(store.vault_root, store.state_dir)
+    texts = []
+    if sources:
+        snapshot = store.source_snapshot([Path(source).name for source in sources], source_directory=FOLDER,
+                                         budget_chars=200000, text_transform=lambda name, text: _observation_line(text))
+        shown = {record['source']: record['text'] for record in snapshot['records']}
+        texts = [shown[source] for source in sources if shown.get(source)]
+    count = f'Onay bekleyen gözlem: {pending} (`beyin.py observation list`).\n'
+    if not texts and not pending:
+        return '', [], 0, 0
+    lines = []
+    for text in texts:
+        line = f'- {text}\n'
+        if len(lines) == OBSERVATION_LINES or sum(map(len, lines)) + len(line) > OBSERVATION_CHARS:
+            break
+        lines.append(line)
+    more = len(texts) - len(lines)
+    head = f'\nKullanıcı hakkında onaylı gözlemler ({len(texts)}):\n' + ''.join(lines) if texts else '\n'
+    return head + (f'(+{more})\n' if more else '') + count, sources, len(texts), pending
+
+
+def observation_view(block, budget):
+    """The whole block, else its last line (the pending count), else nothing: never a cut line."""
+    if len(block) <= budget:
+        return block
+    count = '\n' + block.splitlines(keepends=True)[-1]
+    return count if len(count) <= budget else ''
+
+
 # Optional routing card (#595): an author-written INDEKS.md that says, row by row, what each
 # note is and when to open it. When knowledge/ has one, the opening carries it in place of the
 # article list in knowledge/index.md; without one nothing changes. The Turkish spellings are
@@ -2043,6 +2088,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     person_count += 1
         except (ValueError, OSError):
             pass
+    observed = []
+    try:
+        block, observed, approved, pending = observations_block(store)
+        if block:
+            # No label: under pressure the block shrinks to its count line, then to nothing.
+            sections.append(('', block, OBSERVATIONS))
+        if report is not None and block:
+            report['observations'] = {'approved': approved, 'pending': pending}
+    except Exception:
+        pass  # Like the size check: observations must never cost the session its context.
     fixed = len(header) + len(notice) + sum(len(label) for label, _, _ in sections)
     if fixed > budget:
         if report is not None:
@@ -2179,7 +2234,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         spare_saved = 0
         lengths = list(lengths)
         for i, (label, body, name) in enumerate(parts):
-            if (name not in ('Kurallar.md', 'Threads.md', 'Last-Session.md')
+            if (name not in ('Kurallar.md', 'Threads.md', 'Last-Session.md', OBSERVATIONS)
                     and lengths[i] < len(body) and lengths[i] <= MIN_USABLE_EXCERPT):
                 stub = _omitted_section(len(sections[i][1]), lengths[i])
                 omitted_stubs[i] = stub
@@ -2219,6 +2274,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 rendered += label + omitted_stubs[i]
             else:
                 rendered += label + (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
+                                     observation_view(body, lengths[i]) if name == OBSERVATIONS else
                                      clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
                                           repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
                                           tail=name == 'Kurallar.md' or (name == 'Journal.md' and not re.search(r'(?m)^## ', body))))
@@ -2289,6 +2345,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                         for p in all_persons)
         except (ValueError, OSError):
             pass
+        used.update(observed)  # nor the approved observations, with their quotes
     retrieval_used = 0
     retrieval_cap = retrieval_share if companion_clipped else remaining
     for record in ranked.get('records', []):
@@ -2397,6 +2454,8 @@ def opening_report(store, budget, receipt=''):
         'identity_warn_share': IDENTITY_WARN_SHARE,
         'files': files,
     }
+    if 'observations' in report:
+        opening['observations'] = report['observations']
     return rules, opening
 
 

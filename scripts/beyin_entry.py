@@ -370,6 +370,9 @@ def companion_opening_lines(opening):
                          f'(bütçe {opening.get("budget")} karakter). Açılış payını önce Kurallar.md, '
                          'Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı kısaltın veya açılış '
                          'bütçesini gözden geçirin.')
+    counts = opening.get('observations')
+    if isinstance(counts, dict):
+        lines.append(f'observations: approved {counts.get("approved", 0)}, pending {counts.get("pending", 0)}')
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):

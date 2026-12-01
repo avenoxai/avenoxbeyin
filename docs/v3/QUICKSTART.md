@@ -152,6 +152,11 @@ ledger after a fresh secret check). `observation reject ID --reason TEXT` only r
 in the local ledger: the words of a refused reading never enter the vault. The same decision
 again changes nothing; the other decision is refused. To withdraw an approval later, set
 `validity: rejected` with `note-edit` (the #91 fields); the note then leaves retrieval.
+Each session opening shows the approved notes' readings (newest approval first, at most 8
+lines and 800 characters, the rest as a count) and the number of pending observations, never
+their words; a withdrawn approval never appears. A tight opening keeps only the count line,
+then drops the block, before it cuts `Kurallar.md`. `doctor` shows
+`observations: approved N, pending M`.
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments

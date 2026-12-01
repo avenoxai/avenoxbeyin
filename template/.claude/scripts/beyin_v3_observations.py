@@ -228,3 +228,32 @@ def decide(engine, ident, decision, reason=None):
     if 'source_sync' in written:
         result['source_sync'] = written['source_sync']
     return result
+
+
+def opening_counts(vault, state):
+    """Read-only, for the session opening and doctor: (approved note sources, newest approval first;
+    pending count). Approved: an approval note `notes/gozlemler/<id>.md` of this id with validity
+    current and a readable approved_at, read from the folder, so another device that shares the
+    vault (and not this ledger) sees it too. Pending: what list shows, corrected in memory only:
+    no lock, no ledger row."""
+    from beyin_v3_projections import _receipt_instant
+    from beyin_v3_sync import parse
+    root = Path(vault)
+    folder = root / FOLDER
+    approved = []
+    if folder.is_dir() and not folder.is_symlink():
+        for path in sorted(folder.glob('o-*.md')):
+            ident = path.stem
+            if not _ID.fullmatch(ident) or not _approved_note(vault, ident):
+                continue
+            try:
+                metadata, _ = parse(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            instant = _receipt_instant(metadata.get('approved_at'))
+            if metadata.get('validity') == 'current' and instant is not None:
+                approved.append((instant, note_source(ident)))
+    approved.sort(reverse=True)
+    pending = sum(row['status'] == 'pending' and not _approved_note(vault, ident)
+                  for ident, row in _rows(state).items())
+    return [source for _, source in approved], pending

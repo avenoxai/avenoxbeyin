@@ -92,7 +92,7 @@ class ObservationOpeningTest(unittest.TestCase):
         self.made = 0
 
     def note(self, text, approved_at=None, rejected=False, **extra):
-        """One decision note in the shape `observation approve|reject` writes, at a chosen time."""
+        """One approval note in the shape `observation approve` writes (or one later withdrawn), at a chosen time."""
         self.made += 1
         ident = 'o-' + hashlib.sha256(f'note-{self.made}'.encode()).hexdigest()[:12]
         metadata = {'kind': 'inference'}
@@ -105,7 +105,7 @@ class ObservationOpeningTest(unittest.TestCase):
                         evidence=[{'session': SESSION, 'quote': f'QUOTE_{self.made} said in session'}],
                         visibility='internal')
         metadata.update(extra)
-        source = f'notes/gozlemler/note-{self.made:03d}.md'
+        source = f'notes/gozlemler/{ident}.md'  # the approval note is named by its id
         self.engine.note_create(source, f'# {text}\n\n{text}\n\nKanıt: "QUOTE_{self.made}"', metadata)
         return source
 
@@ -178,12 +178,12 @@ class ObservationOpeningTest(unittest.TestCase):
         self.note('PRIVATE_CANARY reading', BASE + timedelta(hours=1), visibility='private')
         self.note('UNTRUSTED_CANARY reading', BASE + timedelta(hours=2), trust='untrusted')
         edited = self.note('EDITED_CANARY reading', BASE + timedelta(hours=3))
-        (self.vault / edited).write_text((self.vault / edited).read_text(encoding='utf-8') + '\nlater\n',
-                                         encoding='utf-8')  # changed after the last sync: not the indexed note
         (self.vault / 'notes/gozlemler/hand.md').write_text(
             '---\n{"kind": "inference", "validity": "current", "approved_at": "2026-11-25T00:00:00+00:00"}\n---\n'
             '# NO_ID_CANARY reading\n', encoding='utf-8')  # no observation_of: not a decision note
         self.engine.sync()
+        (self.vault / edited).write_text((self.vault / edited).read_text(encoding='utf-8') + '\nlater\n',
+                                         encoding='utf-8')  # changed after the last sync: not the indexed note
         text = self.opening()
         self.assertIn(block(['Shown reading'], 0), text)
         for canary in ('PRIVATE_CANARY', 'UNTRUSTED_CANARY', 'EDITED_CANARY', 'NO_ID_CANARY'):
