@@ -1856,15 +1856,7 @@ def main(*, grant_origin=None):
                     notice += own_notice
                 except Exception:
                     own_notice, own_card = '', ''
-            opening_requested = event == 'SessionStart' or relevant(query)
-            triggered_project = None
-            if not opening_requested and query and project is None:
-                from beyin_v3_projects import resolve_project_from_query
-                try:
-                    triggered_project = resolve_project_from_query(vault, query, store=store, require_trigger=True)
-                except Exception:
-                    pass
-            if opening_requested or triggered_project:
+            if event == 'SessionStart' or relevant(query):
                 # Claude Code and Antigravity send a working directory, not a project (#288, #403).
                 # A project found from it selects the project rules only: as a retrieval scope it
                 # would hide every note that does not carry that project field.
@@ -1878,7 +1870,7 @@ def main(*, grant_origin=None):
                         rules_project = None
                     if rules_project is None and query:
                         try:
-                            rules_project = triggered_project or resolve_project_from_query(vault, query, store=store)
+                            rules_project = resolve_project_from_query(vault, query, store=store)
                         except Exception:
                             rules_project = None
                 # Local import syntax cannot prove client delivery. Keep the normal
@@ -1922,6 +1914,21 @@ def main(*, grant_origin=None):
                             text = fit_opening_overflow(args.harness, notice + text, opening_limit)
                             notice, limit, usage_records = '', opening_limit, []
             else:
+                if query and project is None:
+                    from beyin_v3_bridge import working_directory
+                    from beyin_v3_companion import clip, project_rule_record
+                    from beyin_v3_projects import resolve_active_project, resolve_project_from_query
+                    try:
+                        triggered = resolve_project_from_query(vault, query, store=store, require_trigger=True)
+                        if triggered and resolve_active_project(vault, working_directory(payload, args.harness)) in (None, triggered):
+                            rule = project_rule_record(store, triggered)
+                            if rule:
+                                label = f"Project rules [{rule['source']}]\n"
+                                room = min(limit // 3, limit - len(notice)) - len(label) - 1
+                                if room > 0:
+                                    notice += label + clip(rule['text'], room) + '\n'
+                    except (OSError, ValueError):
+                        pass
                 # Per-turn automatic context is strict: only meaningful lexical matches are
                 # injected, and an empty match injects nothing at all instead of a receipt
                 # header plus the newest unrelated notes. Superseded and retired-status notes are

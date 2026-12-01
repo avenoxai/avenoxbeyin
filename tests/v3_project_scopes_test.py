@@ -340,6 +340,9 @@ class ProjectScopesTest(unittest.TestCase):
             folder = self.vault / 'projects' / project
             folder.mkdir(parents=True)
             (folder / 'Kurallar.md').write_text(f'---\n{fields}\n---\n# Rules\n- RULE_{project}_CANARY\n', encoding='utf-8')
+        companion = self.vault / '🔮 850-Companion'
+        companion.mkdir()
+        (companion / 'Core.md').write_text('# Core\nPRIVATE_CONTEXT_CANARY\n', encoding='utf-8')
         SyncEngine(self.vault, self.store.state_dir).sync()
         def resolve(query):
             return resolve_project_from_query(self.vault, query, store=self.store)
@@ -358,6 +361,7 @@ class ProjectScopesTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual('RULE_alpha_CANARY' in proc.stdout, expected, proc.stdout)
             self.assertNotIn('RULE_hidden_CANARY', proc.stdout)
+            self.assertNotIn('PRIVATE_CONTEXT_CANARY', proc.stdout)
         (self.vault / 'projects/alpha/Kurallar.md').write_text('Updated rule', encoding='utf-8')
         self.assertIsNone(resolve('mutfak'))
 

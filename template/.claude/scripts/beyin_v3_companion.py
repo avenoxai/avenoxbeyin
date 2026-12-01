@@ -1909,6 +1909,55 @@ def receipt_header(session):
     return f'Receipt session={session}; now={now}; '
 
 
+def project_rule_record(store, rules_project, budget=200000):
+    """Return the first current rule source selected by the opening's existing precedence."""
+    if rules_project and isinstance(rules_project, str) and rules_project.strip():
+        proj_clean = rules_project.strip()
+        if not (proj_clean.startswith(('/', '\\')) or '..' in proj_clean.replace('\\', '/').split('/')):
+            candidate_dirs = []
+            try:
+                from beyin_v3_projects import read_project_scopes, _scope_key
+                scopes = read_project_scopes(store.vault_root)
+                if scopes and scopes.get('folders'):
+                    p_key = _scope_key(proj_clean)
+                    for f_key, p_name in scopes['folders']:
+                        if _scope_key(p_name) == p_key:
+                            candidate_dirs.append(project_rule_directory(store.vault_root, f_key))
+            except Exception:
+                pass
+            for folder in ('projects', 'Projeler', 'projeler'):
+                candidate_dirs.append(project_rule_directory(store.vault_root, folder + '/' + proj_clean))
+            try:
+                from beyin_v3_projects import candidate_project_folders
+                for folder in candidate_project_folders(store.vault_root):
+                    candidate_dirs.append(project_rule_directory(store.vault_root, folder + '/' + proj_clean))
+            except Exception:
+                pass
+
+            for cand_dir in candidate_dirs:
+                if cand_dir is None:
+                    continue
+                for p_name in ('Kurallar.md', '.rules.md', 'rules.md'):
+                    lexical = cand_dir / p_name
+                    from beyin_v3 import _path_redirected
+                    if any(_path_redirected(part) for part in (lexical, *lexical.parents)
+                           if part != store.vault_root and part.is_relative_to(store.vault_root)):
+                        continue
+                    candidate = lexical.resolve()
+                    try:
+                        if candidate.is_relative_to(store.vault_root.resolve()) and candidate.is_file() and not candidate.is_symlink():
+                            p_rel = candidate.relative_to(store.vault_root.resolve()).parent.as_posix()
+                            project_snapshot = store.source_snapshot(
+                                [p_name], source_directory=p_rel, budget_chars=budget,
+                                text_transform=lambda name, text: without_v2_window(text))
+                            for record in project_snapshot['records']:
+                                if record['text'].strip():
+                                    return record
+                    except (ValueError, OSError):
+                        pass
+    return None
+
+
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
             rules_project=None, loaded=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
@@ -1951,56 +2000,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         notice += 'Changed companion sources excluded; read current files.\n'
     sections = [(f'\n[{r["source"]}]\n', r['text'], Path(r['source']).name)
                 for r in records]
-    if rules_project and isinstance(rules_project, str) and rules_project.strip():
-        proj_clean = rules_project.strip()
-        if not (proj_clean.startswith(('/', '\\')) or '..' in proj_clean.replace('\\', '/').split('/')):
-            candidate_dirs = []
-            try:
-                from beyin_v3_projects import read_project_scopes, _scope_key
-                scopes = read_project_scopes(store.vault_root)
-                if scopes and scopes.get('folders'):
-                    p_key = _scope_key(proj_clean)
-                    for f_key, p_name in scopes['folders']:
-                        if _scope_key(p_name) == p_key:
-                            candidate_dirs.append(project_rule_directory(store.vault_root, f_key))
-            except Exception:
-                pass
-            for folder in ('projects', 'Projeler', 'projeler'):
-                candidate_dirs.append(project_rule_directory(store.vault_root, folder + '/' + proj_clean))
-            try:
-                from beyin_v3_projects import candidate_project_folders
-                for folder in candidate_project_folders(store.vault_root):
-                    candidate_dirs.append(project_rule_directory(store.vault_root, folder + '/' + proj_clean))
-            except Exception:
-                pass
-
-            found = False
-            for cand_dir in candidate_dirs:
-                if cand_dir is None:
-                    continue
-                for p_name in ('Kurallar.md', '.rules.md', 'rules.md'):
-                    lexical = cand_dir / p_name
-                    from beyin_v3 import _path_redirected
-                    if any(_path_redirected(part) for part in (lexical, *lexical.parents)
-                           if part != store.vault_root and part.is_relative_to(store.vault_root)):
-                        continue
-                    candidate = lexical.resolve()
-                    try:
-                        if candidate.is_relative_to(store.vault_root.resolve()) and candidate.is_file() and not candidate.is_symlink():
-                            p_rel = candidate.relative_to(store.vault_root.resolve()).parent.as_posix()
-                            project_snapshot = store.source_snapshot(
-                                [p_name], source_directory=p_rel, budget_chars=200000,
-                                text_transform=lambda name, text: without_v2_window(text))
-                            for record in project_snapshot['records']:
-                                if record['text'].strip():
-                                    sections.append((f"\n[{record['source']}]\n", record['text'], 'Kurallar.md'))
-                                    found = True
-                            if found:
-                                break
-                    except (ValueError, OSError):
-                        pass
-                if found:
-                    break
+    project_record = project_rule_record(store, rules_project)
+    if project_record:
+        sections.append((f"\n[{project_record['source']}]\n", project_record['text'], 'Kurallar.md'))
     all_persons = person_sources(store.vault_root, target=target)
     person_count = 0
     for p_file in all_persons:
