@@ -77,6 +77,28 @@ Alt klasörde açılan oturum da aynı projedir. Projenin içindeki ayrı bir gi
 içeri klonlanmış başka depo) ayrı sayılır ve bir şey almaz. Bağlar iç içe olmaz: bağlı bir
 klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağlanamaz.
 
+## Birden çok Git deposuyla çalışma
+
+Örneğin kodun iki ayrı depoda, Beyin ise ayrı bir klasörde olsun. Aşağıdaki komutları
+Beyin klasöründe çalıştır. Tırnak içindeki yolları kendi depolarının yollarıyla değiştir.
+Windows'ta `python3` yerine `py -3` kullan.
+
+```sh
+python3 beyin.py preferences --project-context on
+python3 beyin.py bagla "../kod/mağaza" --ad "Mağaza"
+python3 beyin.py bagla "../kod/ödeme" --ad "Ödeme"
+python3 beyin.py durum --hepsi
+python3 beyin.py kapi baglam "../kod/ödeme"
+```
+
+Her proje için pencerede kendi bağını onayla. Projeyi klasör yolu seçer. Depoda veya
+alt klasöründeyken ajana “bu projenin son özetini göster” diyebilirsin. Ajan o klasörde
+`kapi baglam` çalıştırır. Bağın onayladığı son oturum özetini okur. Henüz özet
+yazılmadıysa veya paylaşım kapalıysa bunu bildirir. Kaynak kodunu taramaz.
+Başka projenin bağını etkilemeden çıkmak için `python3 beyin.py ayir "../kod/ödeme"` çalıştır.
+Git worktree ayrı bir çalışma klasörüdür ve kendi bağını ister. Klasörün adı veya
+yeri değişirse eski yolu `ayir` ile kaldırıp yeni yolu `bagla` ile onayla.
+
 ## Görmek ve geri almak
 
 - `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler.

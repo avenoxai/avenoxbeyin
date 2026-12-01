@@ -397,6 +397,25 @@ def project_block(vault, state, link):
         return ''
 
 
+def folder_context(vault, state, target=None):
+    """Read the same grant-scoped block as the bridge without starting a client session."""
+    folder = _real(target if target is not None else os.getcwd())
+    owner_guard(vault, state)
+    links, problem = _read_registry(state, vault)
+    if problem:
+        raise KapiError(problem, 'Kapı kaydı okunamadı. Kaydı beyin.py durum ile denetle.')
+    if not os.path.isdir(folder):
+        raise KapiError('missing', 'Klasör bulunamadı: ' + folder)
+    chosen = linked_root([folder], vault, links)
+    if chosen is None:
+        raise KapiError('not_linked', 'Bu klasörde geçerli bir Kapı bağı yok. beyin.py durum ile denetle.')
+    import beyin_v3_bridge as bridge
+    enabled = chosen['summary'] and bridge.read_project_context(state)
+    block = project_block(vault, state, chosen) if enabled else ''
+    return {'status': 'ready' if block else ('empty' if enabled else 'disabled'),
+            'project': chosen['project'], 'context': block}
+
+
 # --- the confirmation window ---------------------------------------------------------------
 
 _MAC_DIALOG = ('on run argv\n'
@@ -828,6 +847,8 @@ def skill_text(vault):
             'Onayı kullanıcı verir; pencereyi sen tıklama, başka yoldan geçmeye ya da kayıt dosyasını elle '
             'düzenlemeye çalışma. Komut pencere açılamadığını söylerse çıktıdaki komutu kullanıcıya ver; '
             'kendi terminalinde çalıştırsın.\n'
+            '- Kullanıcı bu projenin son özetini istediğinde: `' + cli + ' kapi baglam`\n'
+            '  Özet yoksa bunu söyle; başka projelerde arama yapma.\n'
             '- Bu klasörün durumu: `' + cli + ' durum`\n'
             '- Bağı kaldır: `' + cli + ' ayir` (Beyin\'in kendiliğinden gönderdiğini durdurur)\n\n'
             'Açılış notunu almak için bu klasörde yeni bir oturum aç. Onaydan sonra zaten açık olan '
@@ -1053,6 +1074,10 @@ def uninstall(state, vault=None):
 
 def _lines(command, result):
     status_ = result.get('status')
+    if command == 'baglam':
+        detail = {'disabled': 'Bu bağ için oturum özeti paylaşımı kapalı.',
+                  'empty': 'Bu bağ için kullanılabilir bir oturum özeti yok.'}
+        return ['Proje: ' + result['project'], result['context'] or detail[status_]]
     if command == 'bagla':
         if status_ == 'linked':
             return ['Bağlandı: ' + result['root'], 'Beyin\'deki proje adı: ' + result['project'],
@@ -1173,10 +1198,12 @@ def main(argv, vault, state, as_json=False):
     show.add_argument('--hepsi', action='store_true', help='Bütün bağlı klasörleri yollarıyla listele')
     kapi = sub.add_parser('kapi', help='Kapı kurulumu: kur ya da kaldir')
     actions = kapi.add_subparsers(dest='islem', required=True)
+    context = actions.add_parser('baglam', help='Seçilen klasörün onaylanmış son proje özetini göster')
+    context.add_argument('klasor', nargs='?', help='Proje ya da alt klasörü (varsayılan: bulunduğun klasör)')
     setup = actions.add_parser('kur', help='Köprü kancalarını ve beyin-bagla skill\'ini istemcilere yaz')
     setup.add_argument('--istemci', action='append', choices=HARNESSES, help='Yalnız bu istemci (tekrarlanabilir)')
     teardown = actions.add_parser('kaldir', help='kur\'un yazdıklarını ve bütün bağları kaldır')
-    for each in (add, remove, show, setup, teardown):
+    for each in (add, remove, show, context, setup, teardown):
         each.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     try:
         args = parser.parse_args(argv)
@@ -1191,6 +1218,8 @@ def main(argv, vault, state, as_json=False):
             result = unlink(state, args.klasor, vault)
         elif command == 'durum':
             result = status(vault, state, args.klasor, args.hepsi)
+        elif command == 'baglam':
+            result = folder_context(vault, state, args.klasor)
         elif command == 'kur':
             result = install(vault, state, args.istemci)
         else:
