@@ -111,6 +111,8 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
 
+Onayladığın gözlemlerin işte gerçekten uygulanıp uygulanmadığını bir sayıyla görmek için [Tanıma karnesi paketini](extras/tanima/README.md) içe aktarabilirsin.
+
 </details>
 
 <a id="istemciler"></a>
