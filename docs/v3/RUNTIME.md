@@ -327,3 +327,8 @@ Healthy report fields, excluded directories, private/untrusted/generated/retired
 note filtering, and the existing skip behavior for invalid frontmatter are
 unchanged. The lower-level `scan_audit_candidates` helper keeps its best-effort
 default; the explicit audit uses its keyword-only `strict=True` option.
+
+
+`preferences --session-goal on` ile Claude Code, Codex ve Pi ilk kullanıcı mesajının en çok 240 karakterini sır süzgecinden geçirip makineye özel oturum durumunda tutar. İlk mesajda ve sıkıştırma sonrasında hedefi tekrar bağlama ekler. `goal --session ID --harness claude --set "Yeni hedef"` hedefi günceller. Aynı komut `--set` olmadan önceki hedefleri de gösterir.
+
+Checkpoint, yazım kayıtlarında adı geçen notları hedef cümlesiyle karşılaştırır. Bir not adı hedefte varsa diğer gözlenen adları ayrıca listeler. Anlamsal kapsam kararı kullanıcıya aittir. Hedefi taşınabilir Last-Session kartına da yazmak için checkpoint kartında açıkça `"include_goal": true` verilir. `preferences --session-goal off` yeni kaydı ve hedef aktarımını kapatır.

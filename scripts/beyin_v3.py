@@ -1526,6 +1526,7 @@ def parser(note_namespace=None, is_json=False):
                           help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
     settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
                           help="Remove a name from the index exclusion list (repeatable)")
+    settings.add_argument("--session-goal", choices=("on", "off"), help="Remember a short filtered goal in local session state")
     settings.add_argument("--parallel-sessions", choices=("on", "off"),
                           help="Opt-in one-line notice when another session is open on this vault")
     settings.add_argument("--context-dedupe", choices=("on", "off"),
@@ -1586,6 +1587,10 @@ def parser(note_namespace=None, is_json=False):
     feedback_p.add_argument("verdict", choices=["ok", "wrong", "stale"], help="Feedback verdict")
     feedback_p.add_argument("--session", help="Session identifier or the receipt session value shown by the hook")
 
+    goal = sub.add_parser("goal", help="Inspect or change this session’s opt-in local goal")
+    goal.add_argument("--set", dest="goal_text")
+    goal.add_argument("--session", required=True)
+    goal.add_argument("--harness", required=True, choices=("claude", "codex", "pi"))
     checkpoint_p = sub.add_parser("checkpoint", help="Execute unified session checkpoint handoff")
     checkpoint_p.add_argument("--file", default="-", help="JSON checkpoint payload; - for stdin")
     checkpoint_p.add_argument("--harness", default=None, help="Client harness identifier")
@@ -2105,6 +2110,10 @@ def main(argv=None, return_result=False, outside_check=True):
             result['parallel_sessions'] = 'on' if parallel_on else 'off'
             if not parallel_valid:
                 result['parallel_sessions_notice'] = 'parallel-sessions.json gecersiz; paralel oturum bildirimi kapali sayiliyor.'
+            from beyin_v3_checkpoint import goal_setting
+            result['session_goal'] = 'on' if goal_setting(state, args.session_goal) else 'off'
+            if args.session_goal is not None:
+                result['status'] = 'saved'
             # Machine-local context deduplication (#363)
             import beyin_v3_dedupe as dedupe
             if args.context_dedupe is not None:
@@ -2895,6 +2904,16 @@ def main(argv=None, return_result=False, outside_check=True):
                 session = usage.session_key(identities.pop()) if len(identities) == 1 else None
             result = usage.record_feedback(state, args.target, args.verdict, session=session)
 
+        elif args.command == "goal":
+            from beyin_v3_checkpoint import goal_setting, session_goal
+            if not goal_setting(state):
+                raise ValueError('enable local goals with preferences --session-goal on')
+            key = write_log_session(vault, args.harness, args.session, state)
+            if not key:
+                raise ValueError('a valid session is required')
+            if args.goal_text is not None and not session_goal(store, args.harness, key, args.goal_text, replace=True):
+                raise ValueError('the goal must contain 1 to 12000 characters')
+            result = {'goals': session_goal(store, args.harness, key, history=True) or []}
         elif args.command == "checkpoint":
             payload = request_json(args.file)
             _ensure_scripts_path()
@@ -2906,7 +2925,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 checkpoint_sync, vault, state, payload,
                 harness=args.harness, session=args.session or env_session(args.harness),
                 dry_run=args.dry_run,
-                write_session=None if dry_checkpoint else write_log_session(vault, args.harness, args.session, state)
+                write_session=write_log_session(vault, args.harness, args.session, state)
             )
         elif args.command == "mutation-queue":
             _ensure_scripts_path()

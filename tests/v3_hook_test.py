@@ -473,6 +473,17 @@ class HookInstallerTest(unittest.TestCase):
         # No runtime index yet: no receipt block, never an error.
         self.assertEqual(self.hook.receipt_context(str(self.vault), str(self.root / 'empty-state')), '')
 
+    def test_goal_on_first_prompt_and_after_compaction(self):
+        from beyin_v3_checkpoint import goal_setting
+        self.seed()
+        goal_setting(self.state, 'on')
+        first = self.lifecycle('UserPromptSubmit', 'local-goal', prompt='A notunu düzelt')
+        self.assertIn('Session goal: A notunu düzelt', str(first))
+        self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'local-goal', prompt='devam')))
+        self.assertIn('Session goal: A notunu düzelt', str(self.lifecycle('SessionStart', 'local-goal', source='compact')))
+        goal_setting(self.state, 'off')
+        self.assertNotIn('Session goal:', str(self.lifecycle('SessionStart', 'local-goal', source='compact')))
+
     def test_stop_stdin_queues_and_explicit_worker_drains(self):
         self.seed()
         response = self.invoke(dict(self.payload, hook_event_name='Stop'), 'claude')
