@@ -305,6 +305,31 @@ class PiHarnessTest(unittest.TestCase):
         self.assertEqual(self.plugin.read_bytes(), before)
 
     @unittest.skipUnless(BUN, 'bun is required to execute the generated Pi extension')
+    def test_long_goal_and_first_model_input_after_successful_compaction(self):
+        self.assertEqual(self.cli('preferences', '--session-goal', 'on').returncode, 0)
+        secret = 'AKIA' + 'SYNTHETICKEY0042'
+        prompt = 'A notunu düzelt ' + secret + ' görev açıklaması' * 900
+        self.assertGreater(len(prompt), 12000)
+        steps = [dict(event='session_start'),
+                 dict(event='before_agent_start', payload=dict(messageType='user', prompt=prompt)),
+                 dict(event='before_agent_start', payload=dict(messageType='user', prompt='continue')),
+                 dict(event='session_before_compact'),
+                 dict(event='context', payload=dict(messages=[])),
+                 dict(event='session_compact'),
+                 dict(event='context', payload=dict(messages=[])),
+                 dict(event='context', payload=dict(messages=[]))]
+        result = self.drive(steps)['outputs']
+        self.assertIn('Session goal: A notunu düzelt', result[1]['message']['content'])
+        self.assertNotIn('Session goal:', (result[2] or {}).get('message', {}).get('content', ''))
+        self.assertIsNone(result[4])
+        self.assertIsNone(result[7])
+        message, = result[6]['messages']
+        self.assertTrue(message['content'].startswith('Session goal: A notunu düzelt [REDACTED]'))
+        self.assertLessEqual(len(message['content'].removeprefix('Session goal: ').strip()), 240)
+        self.assertNotIn(secret, message['content'])
+        self.assertEqual([row['event'] for row in self.queued()].count('SessionStart'), 1)
+
+    @unittest.skipUnless(BUN, 'bun is required to execute the generated Pi extension')
     def test_generated_extension_maps_lifecycle_and_reminder_continuation(self):
         steps = [dict(event='session_start'),
                  dict(event='before_agent_start', payload=dict(messageType='user', prompt='merhaba')),
@@ -319,7 +344,7 @@ class PiHarnessTest(unittest.TestCase):
                  dict(event='session_shutdown')]
         result = self.drive(steps)
         self.assertEqual(result['keys'], sorted(['session_start', 'before_agent_start', 'tool_result',
-                                                'agent_before_settle', 'session_before_compact', 'session_shutdown']))
+                                                'agent_before_settle', 'session_before_compact', 'session_compact', 'context', 'session_shutdown']))
         outputs = result['outputs']
         self.assertIn('Receipt session=', outputs[1]['message']['content'])
         self.assertIn('notes/klima.md', outputs[2]['message']['content'])
@@ -506,6 +531,7 @@ class PiHarnessTest(unittest.TestCase):
 
     @unittest.skipUnless(BUN and os.environ.get('PI_TEST_PACKAGE'), 'set PI_TEST_PACKAGE to an installed Pi 1.3 package for the offline host check')
     def test_actual_pi_loader_and_boundary_runner(self):
+        self.assertEqual(self.cli('preferences', '--session-goal', 'on').returncode, 0)
         result = subprocess.run([BUN, 'run', str(ROOT / 'tests/fixtures/v3/pi-runner.ts')],
                                 env=dict(self.env, PI_PACKAGE=os.environ['PI_TEST_PACKAGE'], TEST_VAULT=str(self.vault)),
                                 capture_output=True, text=True, encoding='utf-8', timeout=60)
