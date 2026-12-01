@@ -1169,6 +1169,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     file_path = vault / name
                     baseline = base64.b64decode(files[name].get("installed_content") or "")
                     original = reconciled_originals.get(name, b"")
+                    if not baseline and original and hashlib.sha256(original).hexdigest() == files[name].get("installed_hash"):
+                        baseline = original  # an older record keeps only the hash: the bytes it names
                     # Never adopt user edits as installer-owned content.
                     adopt = False
                     if baseline.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
@@ -1193,7 +1195,21 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                             base_bytes = (json.dumps(base_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
                             files[name]["installed_hash"] = hashlib.sha256(base_bytes).hexdigest()
                             files[name]["installed_content"] = base64.b64encode(base_bytes).decode("ascii")
-            _write_hook_json(manifest_path, manifest)
+            try:
+                _write_hook_json(manifest_path, manifest)
+            except OSError as exc:
+                # Files and record change together or not at all: a plain rerun would find valid hooks
+                # and stop, so put the reconciled files back before reporting the failure.
+                kept = []
+                for name, data in reconciled_originals.items():
+                    try:
+                        (vault / name).write_bytes(data)
+                    except OSError:
+                        kept.append(name)
+                raise RuntimeError("v3-install.json could not be updated (" + str(exc) + "); " +
+                                   ("reconciled files left changed: " + ", ".join(kept) + "; fix the cause, then run "
+                                    "beyin.py hook-reconcile --force" if kept else
+                                    "nothing changed; fix the cause, then run beyin.py hook-reconcile again")) from exc
         except (OSError, ValueError, UnicodeError):
             pass
 
