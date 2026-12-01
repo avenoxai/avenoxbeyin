@@ -66,7 +66,7 @@ class AlternateContextTest(unittest.TestCase):
         self.assertIn(b'The boiler is serviced in October.', human.stdout)
 
     def test_explicit_near_name_and_user_dictation(self):
-        self.note('manual', 'Irrigation requirements.', title='Zorblat pump')
+        self.note('manual', '# Zorblat pump manual\n\nIrrigation requirements.')
         near = self.search('Tell me about the Xorblat pump', '--near-name')
         self.assertEqual(near['query_corrections'], [{'from': 'xorblat', 'to': 'zorblat', 'by': 'near_title'}])
         self.assertNotIn('query_corrections', self.search('Xorblat'))

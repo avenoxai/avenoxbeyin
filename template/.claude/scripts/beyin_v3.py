@@ -2379,7 +2379,7 @@ class MemoryStore:
                 # Preserve actual rule mentions, scoped names and aliases.
                 title_text = ""
             if explicit and (near_name or dictation):
-                names.update(re.findall(r'[a-z]+', _fold(title_text + " " + alias_text)))
+                names.update(re.findall(r'[a-z]+', _fold(_list_title(record) + " " + alias_text)))
             search_body = record["text"]
             if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
                 # The stock Markdown section label is structure, not body evidence.
