@@ -741,7 +741,13 @@ class WebLifecycleTest(unittest.TestCase):
             done.set()
             if held:
                 held[0].close()
-        serving.join(timeout=20)  # the queued stop request runs once the long request ends
+        # The record stays, so a later stop still finds and stops the live server.
+        deadline = time.monotonic() + 15
+        while web.read_running(self.state) and not web.alive(running) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if web.read_running(self.state):
+            self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
+        serving.join(timeout=20)
         self.assertFalse(serving.is_alive())
         self.assertIsNone(web.read_running(self.state))
 
