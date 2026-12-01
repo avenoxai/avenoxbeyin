@@ -46,6 +46,27 @@ class CheckpointTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
+    def test_local_goal_is_filtered_once_and_shared_only_on_request(self):
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        key = 'a' * 24
+        goal_setting(self.state, 'on')
+        goal = session_goal(self.sync.store, 'claude', key, 'A notunu düzelt')
+        self.assertIsNone(session_goal(self.sync.store, 'claude', key, 'later prompt'))
+        self.assertIsNone(session_goal(self.sync.store, 'codex', key))
+        observations = {'notes': [{'source': 'notes/A.md'}, {'source': 'notes/B.md'}]}
+        with patch('beyin_v3_checkpoint.touched', return_value=observations):
+            card = {'body': 'running'}
+            result = run_checkpoint(self.sync, self.vault, self.state, {'card': card}, 'claude', key)
+            self.assertEqual(result['goal']['other_named_sources'], ['notes/B.md'])
+            self.assertNotIn(goal, (self.comp / 'Last-Session.md').read_text(encoding='utf-8'))
+            card['include_goal'] = True
+            run_checkpoint(self.sync, self.vault, self.state, {'card': card}, 'claude', key)
+            self.assertIn('Hedefte adı geçmeyen notlar: notes/B.md', (self.comp / 'Last-Session.md').read_text(encoding='utf-8'))
+        secret = 'AKIA' + 'SYNTHETICKEY0042'
+        updated = session_goal(self.sync.store, 'claude', key, 'new goal ' + secret, replace=True)
+        self.assertNotIn(secret, updated)
+        self.assertEqual(session_goal(self.sync.store, 'claude', key, history=True), [goal, updated])
+
     def test_single_checkpoint_creates_and_updates(self):
         beyin_v3_chat_trace.configure(self.state, True)
         session_id = "123456789012345678901234"

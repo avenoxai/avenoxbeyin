@@ -1093,6 +1093,11 @@ def human_result(result, command, installed_version=None):
             evidence_status = result['evidence'].get('status', 'unknown')
             label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
             lines.append(label + plain_text(str(evidence_status)))
+        goal = result.get('goal')
+        if goal:
+            lines.append('Bu oturumun hedefi: ' + plain_text(goal['text']))
+            if goal.get('other_named_sources'):
+                lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(plain_text(path) for path in goal['other_named_sources']))
         touched = result.get('touched')
         if isinstance(touched, dict) and isinstance(touched.get('notes'), list):
             # The notes the session changed, from the write log (#968 item 4), not from the agent's claim.

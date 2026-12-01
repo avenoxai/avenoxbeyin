@@ -1699,6 +1699,30 @@ def main(*, grant_origin=None):
                 notice += hint(state, args.harness, payload)
             except Exception:
                 pass  # Optional conversation hints cannot cost a turn or replace its context.
+        if (not args.metadata_only and not sync_note and args.harness in ('claude', 'codex', 'pi')
+                and event in ('SessionStart', 'UserPromptSubmit') and settings['context_mode'] != 'off'
+                and (state / 'session-goal.enabled').is_file() and not is_synthetic_prompt(payload)):
+            from beyin_v3 import MemoryStore
+            from beyin_v3_checkpoint import session_goal
+            from beyin_v3_writelog import session_key
+            raw_session = payload.get('session_id')
+            if isinstance(raw_session, str) and raw_session not in ('', 'unknown'):
+                try:
+                    goal_store = MemoryStore(state, vault, read_only=True, busy_timeout=0.1)
+                    try:
+                        key = session_key(raw_session, vault, payload.get('cwd') or vault, state=state, harness=args.harness)
+                        if event == 'UserPromptSubmit':
+                            goal = session_goal(goal_store, args.harness, key, prompt_text(payload))
+                        elif payload.get('source') == 'compact':
+                            goal = session_goal(goal_store, args.harness, key)
+                        else:
+                            goal = None
+                        if goal:
+                            notice += 'Session goal: ' + goal + '\n'
+                    finally:
+                        goal_store.close()
+                except Exception:
+                    pass  # Optional goal state cannot cost this prompt.
         fb_hint = ''
         usage_session = None
         if not args.metadata_only and turn and event in ('SessionStart', 'UserPromptSubmit') and not is_synthetic_prompt(payload):
