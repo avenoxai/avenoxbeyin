@@ -2005,6 +2005,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 _, share_valid = preferences.read_context_share(state)
                 if not share_valid:
                     raise ValueError(preferences.CONTEXT_SHARE_FILE + ' in the runtime state is invalid; fix or remove it first')
+            if args.receipt_notice == 'on':  # validated before anything is saved, as receipt_notice() checks it
+                try:
+                    marker = (Path(state) / 'receipt-notice.enabled').lstat()
+                except FileNotFoundError:
+                    marker = None
+                if marker is not None and (preferences._is_redirected_or_nonregular(marker) or marker.st_size != 0):
+                    raise ValueError('receipt-notice.enabled must be an empty regular file')
             # Context-fill config (issue #685): machine-local in state/context-fill.json
             import beyin_v3_context_fill as context_fill
             fill_changes = {}
