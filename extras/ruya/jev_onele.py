@@ -33,7 +33,6 @@ import re
 import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # paket kasanın içinde durur; __pycache__ yazılmaz
@@ -84,15 +83,9 @@ def sor(key, adres, kayit):
 def onizle(a):
     """Gidecek istekleri koşu klasörüne yazar; ağa çıkmaz. Kullanıcı bu dosyayı okuyup onaylar."""
     klasor, isaret = ozet.kosu_klasoru(a.onizle)
-    since = datetime.fromisoformat(isaret["since"])
-    sayac, kayitlar = {}, []
-    for f, parca in ozet.mesajlar(since, isaret["proje"], isaret["kok"], sayac):
-        onceki = ""
-        for ts, rol, t in parca:
-            if rol == "ASISTAN":
-                onceki = t[-300:]
-                continue
-            kayitlar.append({"oturum": f.stem[:8], "ts": ts[:16], "metin": t[:1500], "onceki": onceki})
+    kayitlar = isaret.get("jev_kayitlari")
+    if not isinstance(kayitlar, list):
+        sys.exit("Bu eski koşuda mesaj anlık görüntüsü yok. Önizleme için yeni bir özet oluştur.")
     hedef = klasor / ozet.JEV_ONIZLEME
     try:
         fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -103,7 +96,7 @@ def onizle(a):
             out.write(json.dumps(k, ensure_ascii=False) + "\n")
     print(json.dumps({"onizleme": str(hedef), "istek": len(kayitlar),
                       "karakter": sum(len(k["metin"]) + len(k["onceki"]) for k in kayitlar),
-                      "atlanan_baglanti": sayac.get("atlanan", 0), "gonderilen": 0}, ensure_ascii=False))
+                      "atlanan_baglanti": isaret["atlanan_baglanti"], "gonderilen": 0}, ensure_ascii=False))
 
 
 def gonder(a):
