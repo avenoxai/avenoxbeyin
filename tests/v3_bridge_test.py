@@ -833,6 +833,19 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(moved.returncode, 0, moved.stderr)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['vault'], str(self.vault))
 
+    def test_uninstall_with_a_home_relative_vault_removes_its_own_bridge(self):
+        vault = self.home / 'Tilde Brain'; vault.mkdir()
+        self.state.mkdir()
+        (vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(self.state)}), encoding='utf-8')
+        bridge.install_bridge(vault, self.state, 'claude', [self.project], home=self.home)
+        removal = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', '~/Tilde Brain',
+                                  '--harness', 'claude', '--uninstall'],
+                                 capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.project,
+                                 timeout=30)
+        self.assertEqual(removal.returncode, 0, removal.stderr)
+        self.assertGreater(json.loads(removal.stdout)['removed_count'], 0)
+        self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
+
     def test_owner_and_mutation_use_the_same_global_settings_snapshot(self):
         for harness in ('claude', 'opencode'):
             for removing in (False, True):
