@@ -646,6 +646,22 @@ class HookInstallerTest(unittest.TestCase):
                 # Edits after that receipt open a new window.
                 self.lifecycle('PostToolUse', name, 'claude')
                 self.assertEqual(self.lifecycle('Stop', name, 'claude').get('decision'), 'block')
+                if name == 'both-reminded':
+                    # The new window's receipt with learnings gets its own learning reminder.
+                    engine.receipt(name + '-2', summary, ['notes/task.md'], 'claude', session=session)
+                    self.assertIn('Learnings were reported', self.lifecycle('Stop', name, 'claude').get('reason', ''))
+
+    def test_stop_receipt_reminder_returns_after_a_window_closed_by_a_continued_stop(self):
+        # The receipt is written while answering the reminder, so the Stop that sees it is a continued one.
+        engine = self.seed()
+        session = hashlib.sha256(b'continued').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'continued', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'continued', 'claude')['decision'], 'block')
+        engine.receipt('continued-1', 'Edited the task note.', ['notes/task.md'], 'claude', session=session)
+        self.assertEqual(self.lifecycle('Stop', 'continued', 'claude', stop_hook_active=True), {})
+        self.lifecycle('UserPromptSubmit', 'continued', 'claude', prompt='Next')
+        self.lifecycle('PostToolUse', 'continued', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'continued', 'claude').get('decision'), 'block')
 
     def test_user_prompt_submit_accepts_null_and_block_list_prompts(self):
         self.seed()
