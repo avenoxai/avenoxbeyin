@@ -234,7 +234,13 @@ def record_error(state, exc):
         pass
 
 
+# A single ASCII replacement preserves byte, character and UTF-16 budgets. Markdown,
+# JSON quoting and ordinary HTML remain readable on both output transports.
+_CLIENT_TAG = re.compile(r"<(?=/?(?:system-reminder|task-notification|agent-message|command-name|local-command-[a-z0-9-]+)(?=[\s/>]|$))", re.I)
+
+
 def output_context(harness, event, text):
+    text = _CLIENT_TAG.sub("[", text)
     # OpenCode's vault plugin parses the Claude/Codex shape, so one parser serves three clients.
     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
