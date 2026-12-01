@@ -137,6 +137,21 @@ conflict requires reading current state and reconciling the intended change.
 snapshots, including the original source synchronization, subsequent updates and a
 final `delete` event for removed sources, so changes can be reviewed from local state.
 
+`observation add --session SESSION --type TYPE --text TEXT --quote QUOTE` keeps what the
+user showed in a session as a pending row of the machine-local `state/observations.jsonl`:
+TYPE is `tendency`, `reaction` or `correction`, TEXT the agent's one-line reading (1-300
+characters), QUOTE the user's exact words (1-500 characters; line breaks become one space).
+SESSION is the hook's `Receipt session` value; without it the client session of this shell
+is used. A text or quote with a known secret pattern is refused, never redacted; the same
+input again returns the same id; at most 50 observations wait at a time. Pending rows are
+local state like learning candidates: no receipt, note, context or other device sees them.
+`observation list [--all]` shows the pending ones (id, day, type, text, quote).
+`observation approve ID` or `observation reject ID --reason TEXT` records the user's
+decision as one `kind: inference` note under `notes/gozlemler/` (`validity: current` with
+`approved_at`, or the rejected fields), text and quote copied from the ledger. The same
+decision again returns that note; the other decision is refused (change it with
+`note-edit`; the next `list` follows the note).
+
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments
 in its history.

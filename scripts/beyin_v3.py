@@ -37,7 +37,7 @@ NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
 # while secret_filter is off, such a request is refused before anything is read from state or
 # written if any string in it holds a recognized secret (refuse_outside_secret). Nothing is
 # masked, so a retry, duplicate or conflict compares exactly what was asked, as before.
-OUTSIDE_SECRET_COMMANDS = SOURCE_WRITE_COMMANDS + ("receipt", "checkpoint", "chat-trace", "mutation-queue")
+OUTSIDE_SECRET_COMMANDS = SOURCE_WRITE_COMMANDS + ("receipt", "checkpoint", "chat-trace", "mutation-queue", "observation")
 
 # Strict allowlist of non-secret BEYIN_V3_* runtime toggle env vars (#961).
 # Never iterate arbitrary os.environ keys or expose session/token variables here.
@@ -183,6 +183,11 @@ def write_log_session(vault, harness, explicit, state=None):
         return session_key(session, vault, state=state, harness=harness) if session else None
     except Exception:
         return None  # e.g. a removed working directory: evidence becomes unknown, the receipt still lands
+
+
+def writes_source(args):
+    """A command that writes a vault source: write-log rows and the Stop edit window follow it."""
+    return args.command in SOURCE_WRITE_COMMANDS or (args.command == "observation" and args.action in ("approve", "reject"))
 
 
 def write_log_client():
@@ -1229,6 +1234,8 @@ def _outside_inputs(args, receipt_flags):
         return None if args.dry_run else {"--file": "json"}
     if command == "mutation-queue":
         return {"--file": "json"} if args.enqueue else None
+    if command == "observation":
+        return {} if args.action in ("add", "reject") else None  # flags only; approve copies the ledger row
     if command == "receipt":
         if receipt_flags:
             return {} if args.summary_file is None else {"--summary-file": "text"}
@@ -1417,6 +1424,10 @@ class ArgumentParsingError(Exception):
     pass
 
 
+OBSERVATION_USAGE = ("observation usage: add --type tendency|reaction|correction --text TEXT --quote QUOTE "
+                     "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID | reject ID --reason TEXT")
+
+
 def parser(note_namespace=None, is_json=False):
     class ResultParser(argparse.ArgumentParser):
         def error(self, message):
@@ -1425,6 +1436,9 @@ def parser(note_namespace=None, is_json=False):
             if (self.prog.endswith(" receipt-forget-preview") or
                     getattr(note_namespace, "command", None) == "receipt-forget-preview"):
                 raise ArgumentParsingError("receipt-forget-preview requires exactly one event ID or receipt hash")
+            if self.prog.endswith(" observation") or getattr(note_namespace, "command", None) == "observation":
+                # Fixed text: the message never repeats an argument, which can hold the user's words.
+                raise ArgumentParsingError(OBSERVATION_USAGE)
             if getattr(note_namespace, 'command', None) in NOTE_JSON_COMMANDS:
                 raise NoteUsageError(message)
             if is_json:
@@ -1726,6 +1740,16 @@ def parser(note_namespace=None, is_json=False):
     bridge.add_argument("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd"), action="append")
     bridge.add_argument("--context-chars", type=int, default=1500)
     bridge.add_argument("--replace", action="store_true", help="Overwrite an existing global bridge owned by another vault")
+    observation = sub.add_parser("observation", help="Keep what the user showed in a session, or write the user's decision on it as a note")
+    observation.add_argument("action", choices=("add", "list", "approve", "reject"))
+    observation.add_argument("id", nargs="?", help="approve/reject: the observation id that list shows")
+    observation.add_argument("--session", help="add: the Receipt session value of the hook, or the client session ID")
+    observation.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot"), help="add without --session: this client's session from the environment")
+    observation.add_argument("--type", dest="observation_type", choices=("tendency", "reaction", "correction"))
+    observation.add_argument("--text", help="add: your one-line reading of what the user showed (1-300 characters)")
+    observation.add_argument("--quote", help="add: the user's exact words of this session (1-500 characters)")
+    observation.add_argument("--reason", help="reject: why the user said no")
+    observation.add_argument("--all", action="store_true", help="list: also observations that have a decision")
     learn = sub.add_parser("learn", help="Stage or inspect learning candidates before distillation (RFC #368)")
     learn.add_argument("--candidate", help="Candidate learning content text")
     learn.add_argument("--source", default="", help="Source file or note path linking to this learning")
@@ -1830,6 +1854,14 @@ def main(argv=None, return_result=False, outside_check=True):
                 argument_parser.error("--reason requires --evidence none")
             elif not args.ref:
                 argument_parser.error("--ref is required in flag mode (at least one)")
+        if args.command == "observation":
+            adding = args.action == "add"
+            if ((args.id is None) != (args.action in ("add", "list"))
+                    or (args.reason is not None) != (args.action == "reject")
+                    or (args.all and args.action != "list")
+                    or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
+                    or (not adding and (args.session is not None or args.harness is not None))):
+                argument_parser.error(OBSERVATION_USAGE)
         if args.command == "recap":
             # Usage errors, raised before any state is opened or synced.
             if args.days is not None and (args.since is not None or args.until is not None):
@@ -1884,10 +1916,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
+        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or writes_source(args) else None
         if sync is not None and policy:
             sync.secret_policy = policy
-        if args.command in SOURCE_WRITE_COMMANDS and write_log_client() is not None:
+        if writes_source(args) and write_log_client() is not None:
             sync.writes = []
         store = None
         if sync is not None:
@@ -3208,6 +3240,18 @@ def main(argv=None, return_result=False, outside_check=True):
                 if withheld:
                     report['privacy_frontmatter_count'] = withheld
                 print_error({'source_sync': report}, sys.stderr, embedded=return_result)
+        elif args.command == "observation":
+            _ensure_scripts_path()
+            import beyin_v3_observations as observations
+            if args.action == "add":
+                session = write_log_session(vault, args.harness, args.session, state)
+                if session is None:
+                    raise ValueError("observation add needs --session (the Receipt session value) or a client session")
+                result = observations.add(vault, state, session, args.observation_type, args.text, args.quote)
+            elif args.action == "list":
+                result = {"observations": observations.list_items(vault, state, include_decided=args.all)}
+            else:
+                result = observations.decide(sync, args.id, args.action, reason=args.reason)
         elif args.command == "learn":
             _ensure_scripts_path()
             from beyin_v3_learning import stage_candidate, list_candidates, resolve_candidates
@@ -3264,8 +3308,8 @@ def main(argv=None, return_result=False, outside_check=True):
             if not isinstance(changes, dict):
                 raise ValueError("task-update requires 'changes' object")
             result = sync.update_task(task_id, payload["expected_revision"], changes)
-        if (args.command in SOURCE_WRITE_COMMANDS
-                and (args.command not in ("note-edit", "homepage-create") or result.get('status') == 'written')
+        if (writes_source(args)
+                and (args.command not in ("note-edit", "homepage-create", "observation") or result.get('status') == 'written')
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
                      or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
@@ -3325,7 +3369,7 @@ def main(argv=None, return_result=False, outside_check=True):
         # Also after a failure: a source replaced before a later step failed (a partial note write,
         # a refresh conflict) was still written. Not for a mutation-queue replay: it applies writes
         # that other sessions queued.
-        if sync is not None and args.command in SOURCE_WRITE_COMMANDS:
+        if sync is not None and writes_source(args):
             log_session_write(sync, vault)
 
 
