@@ -292,6 +292,28 @@ class HookInstallerTest(unittest.TestCase):
             self.assertIn('notes/task.md', contexts[-1])
         self.assertEqual(without_hook_clock(contexts[0]), without_hook_clock(contexts[1]))
 
+    def test_client_tags_in_companion_and_search_are_display_only(self):
+        marker = '<system-reminder>**fixture**</system-reminder> <span>text</span>'
+        companion = self.vault / '🔮 850-Companion'
+        companion.mkdir()
+        card = companion / 'Threads.md'
+        card.write_text(marker, encoding='utf-8')
+        engine = self.seed()
+        note = self.vault / 'notes/task.md'
+        with note.open('a', encoding='utf-8') as stream:
+            stream.write(marker)
+        engine.sync()
+        source = note.read_bytes()
+        for event, citation in [('SessionStart', 'Threads.md'), ('UserPromptSubmit', 'notes/task.md')]:
+            payload = dict(self.payload, hook_event_name=event, prompt='Nebula calibration owner')
+            text = self.invoke(payload)['hookSpecificOutput']['additionalContext']
+            self.assertIn('[system-reminder>**fixture**[/system-reminder> <span>text</span>', text)
+            self.assertIn(citation, text)
+            self.assertNotIn('<system-reminder>', text)
+        self.assertEqual(card.read_text(encoding='utf-8'), marker)
+        self.assertEqual(note.read_bytes(), source)
+        self.assertIn(marker, str(engine.store.context_for('codex', 'Nebula calibration owner')))
+
     def test_cross_client_context_comparison_survives_minute_rollover(self):
         # Keep real subprocess hooks/source delivery; advance only the observed clock
         # field to reproduce a CI boundary without waiting for wall time.
@@ -451,6 +473,23 @@ class HookInstallerTest(unittest.TestCase):
         # No runtime index yet: no receipt block, never an error.
         self.assertEqual(self.hook.receipt_context(str(self.vault), str(self.root / 'empty-state')), '')
 
+    def test_goal_on_first_prompt_and_after_compaction(self):
+        from beyin_v3_checkpoint import goal_setting
+        self.seed()
+        goal_setting(self.state, 'on')
+        first = self.lifecycle('UserPromptSubmit', 'local-goal', prompt='A notunu düzelt')
+        self.assertIn('Session goal: A notunu düzelt', str(first))
+        self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'local-goal', prompt='devam')))
+        private = 'SYNTHETIC_GOAL_PRIVATE_882'
+        self.lifecycle('UserPromptSubmit', 'optout-session', prompt='[kaydetme] ' + private)
+        self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'optout-session', prompt='new request')))
+        self.assertNotIn('Session goal:', str(self.lifecycle('SessionStart', 'optout-session', source='compact')))
+        for database in self.state.glob('session-goals*'):
+            self.assertNotIn(private.encode(), database.read_bytes())
+        self.assertIn('Session goal: A notunu düzelt', str(self.lifecycle('SessionStart', 'local-goal', source='compact')))
+        goal_setting(self.state, 'off')
+        self.assertNotIn('Session goal:', str(self.lifecycle('SessionStart', 'local-goal', source='compact')))
+
     def test_stop_stdin_queues_and_explicit_worker_drains(self):
         self.seed()
         response = self.invoke(dict(self.payload, hook_event_name='Stop'), 'claude')
@@ -459,6 +498,43 @@ class HookInstallerTest(unittest.TestCase):
         drained = self.invoke({}, 'claude', extra=['--drain-queue'])
         self.assertEqual(drained['processed'], 1)
         self.assertEqual(drained['pending'], 0)
+
+    def test_opt_in_stop_notice_only_accompanies_a_missing_receipt(self):
+        from beyin_v3_preferences import receipt_notice
+        self.seed()
+        receipt_notice(self.state, 'on')
+        for harness in ('claude', 'codex'):
+            session = 'sensitive-project-' + harness
+            self.assertEqual(self.lifecycle('Stop', session, harness), {})
+            self.lifecycle('PostToolUse', session, harness)
+            result = self.lifecycle('Stop', session, harness)
+            self.assertEqual(result['decision'], 'block')
+            self.assertEqual(result['systemMessage'], 'Beyin: iş kaydı yazılmadı. Ajana hatırlatıldı.')
+            self.assertEqual(self.lifecycle('Stop', session, harness), {})
+        receipt_notice(self.state, 'off')
+        self.lifecycle('PostToolUse', 'off', 'claude')
+        self.assertEqual(set(self.lifecycle('Stop', 'off', 'claude')), {'decision', 'reason'})
+
+    def test_turn_notice_counts_distinct_paths_without_naming_them(self):
+        from beyin_v3_preferences import receipt_notice
+        engine = self.seed()
+        receipt_notice(self.state, 'on')
+        for harness in ('claude', 'codex'):
+            name = 'turn-count-' + harness
+            self.lifecycle('UserPromptSubmit', name, harness, prompt='notları düzenle')
+            for leaf in ('Müşteri-sırrı', 'Genel', 'Müşteri-sırrı'):
+                relative = 'notes/' + leaf + '.md'
+                path = self.vault / relative
+                path.write_text(leaf, encoding='utf-8')
+                tool_input = ({'file_path': str(path)} if harness == 'claude' else
+                              {'command': f'*** Begin Patch\n*** Update File: {relative}\n@@\n-a\n+b\n*** End Patch'})
+                self.lifecycle('PostToolUse', name, harness, tool_input=tool_input, cwd=str(self.vault))
+            engine.receipt(name, 'İş bitti.', [relative], harness, session=hashlib.sha256(name.encode()).hexdigest()[:24])
+            result = self.lifecycle('Stop', name, harness)
+            self.assertEqual(result, {'systemMessage': 'Beyin: bu turda kasada 2 dosyada düzenleme gözlendi.'})
+            self.assertEqual(self.lifecycle('Stop', name, harness), {})
+            self.lifecycle('UserPromptSubmit', name, harness, prompt='soru')
+            self.assertEqual(self.lifecycle('Stop', name, harness), {})
 
     def test_stop_receipt_reminder_blocks_once_for_claude_and_codex(self):
         for harness in ('claude', 'codex'):
@@ -2338,6 +2414,28 @@ class HookInstallerTest(unittest.TestCase):
         for name in ('Last-Session.md', 'Threads.md', 'Kurallar.md', 'Journal.md'):
             self.assertIn(name, text)
         self.assertIn('LATEST_JOURNAL_SENTINEL', text)
+
+    @unittest.skipUnless(os.name == 'posix', 'uses POSIX shell command quoting')
+    def test_installed_entry_old_python_reports_working_retry(self):
+        import shlex
+        self.install()
+        entry = self.vault / 'beyin.py'
+        directory = self.root / 'interpreters with spaces'
+        directory.mkdir()
+        (directory / 'python3.11').symlink_to(sys.executable)
+        env = dict(self.env, PATH=str(directory) + os.pathsep + self.env['PATH'])
+        # Exercise the early branch on CI runners that lack a real Python 3.9.
+        probe = ('import runpy,sys;sys.argv=sys.argv[1:];sys.version_info=(3,9,6);'
+                 'runpy.run_path(sys.argv[0],run_name="__main__")')
+        old = subprocess.run([sys.executable, '-c', probe, str(entry), 'doctor', '--json'],
+                             capture_output=True, text=True, encoding='utf-8', env=env)
+        self.assertNotEqual(old.returncode, 0)
+        self.assertIn('Python 3.11+', old.stderr)
+        retry = shlex.split(old.stderr.splitlines()[-1])
+        self.assertEqual(retry, [str(directory / 'python3.11'), str(entry), 'doctor', '--json'])
+        result = subprocess.run(retry, capture_output=True, text=True, encoding='utf-8', env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('lifecycle', json.loads(result.stdout))
 
     def test_cli_unicode_json_with_non_utf8_redirected_environment(self):
         unicode_state = self.root / 'runtime-ölçüm-🔭'

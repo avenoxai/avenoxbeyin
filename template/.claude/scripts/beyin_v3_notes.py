@@ -729,6 +729,91 @@ def _anchor_matches(text, old, crlf):
             for match in re.finditer('(?=(%s))' % pattern, text)]
 
 
+def _rule_lines(text):
+    from beyin_v3_companion import FENCE, RULE
+    from beyin_v3_sync import parse
+    _, body = parse(text)
+    fence = None
+    for line in body.splitlines():
+        marker = FENCE.match(line)
+        if marker:
+            delimiter = marker.group(1)
+            if fence is None:
+                fence = delimiter
+            elif delimiter.startswith(fence):
+                fence = None
+        elif fence is None and len(line) <= 1000 and RULE.match(line):
+            yield line.strip()
+
+
+def _similar_rule(engine, source, original, updated):
+    """A hint about one newly appended rule, scoped to a retained rule in the same file."""
+    from collections import Counter
+    from beyin_v3 import _tokens
+    from beyin_v3_companion import rule_scopes, SCOPE_TAG
+    from beyin_v3_writelog import connect_log, source_key
+    old = Counter(_rule_lines(original))
+    new = Counter(_rule_lines(updated))
+    # Bound diagnostics for huge rewrites without delaying the actual edit.
+    if len(old) > 1000 or sum((new - old).values()) > 20:
+        return
+    retained = [(line, rule_scopes(line), _tokens(SCOPE_TAG.sub('', line))) for line in old if new[line]]
+    best = None
+    for line in new - old:
+        terms = _tokens(SCOPE_TAG.sub('', line))
+        scope = rule_scopes(line)
+        for existing, old_scope, old_terms in retained:
+            common = terms & old_terms
+            if scope != old_scope or len(common) < 2:
+                continue
+            score = len(common) / len(terms | old_terms)
+            if score >= 1 / 3 and (best is None or score > best[0]):
+                best = (score, existing)
+    if best is None:
+        return
+    score, existing = best
+    key = hashlib.sha256(existing.encode()).hexdigest()
+    source = source_key(source)
+    with connect_log(engine.store, write=True) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS repeated_rules '
+                   '(source TEXT, rule TEXT, count INTEGER, last_at REAL, PRIMARY KEY(source, rule))')
+        db.execute('INSERT INTO repeated_rules VALUES (?,?,2,?) ON CONFLICT(source,rule) '
+                   'DO UPDATE SET count=count+1,last_at=excluded.last_at', (source, key, time.time()))
+        count, = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?', (source, key)).fetchone()
+    return {'existing': existing, 'similarity': round(score, 3), 'count': count,
+            'suggestion': 'Koşulları ve istisnaları kontrol ederek benzer kuralları birleştirmeyi değerlendirin.'}
+
+
+def repeated_rules(store, vault, state):
+    from beyin_v3_recap import source_filter
+    from beyin_v3_writelog import authorized, connect_log
+    with connect_log(store) as db:
+        if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
+            return []
+        rows = db.execute('SELECT source, rule, count FROM repeated_rules ORDER BY count DESC, source, rule').fetchall()
+    allowed = source_filter(vault, state)
+    keys = {source for source, _, _ in rows}
+    visible = authorized(store, vault, keys, 'internal')
+    by_source = {}
+    matched = []
+    for source_hash, key, count in rows:
+        record = visible.get(source_hash)
+        if not record:
+            continue
+        source = record[0]
+        if source not in by_source:
+            lines = {}
+            if Path(source).name == 'Kurallar.md' and allowed(source):
+                raw = (Path(vault) / source).read_bytes()
+                if hashlib.sha256(raw).hexdigest() == record[2]:
+                    for line in _rule_lines(decode_utf8(raw)):
+                        lines[hashlib.sha256(line.encode()).hexdigest()] = line
+            by_source[source] = lines
+        if key in by_source[source]:
+            matched.append({'line': by_source[source][key], 'count': count})
+    return matched
+
+
 def _apply(engine, request, committed, finalize=None):
     from beyin_v3_sync import _hash
     from beyin_v3_note_metadata import staged_note
@@ -894,6 +979,13 @@ def _apply(engine, request, committed, finalize=None):
         # Derived homepage cells may update this source again. Finish them under
         # the writer lock before publishing the keyed operation's final hash.
         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
+        if raw is not None and Path(source).name == 'Kurallar.md':
+            try:
+                similar = _similar_rule(engine, source, decode_utf8(raw), text)
+            except Exception:
+                similar = None  # Optional local diagnostics cannot invalidate a committed write.
+            if similar:
+                written_details['similar_rule'] = similar
         if idempotency_file:
             _seal_idempotency(idempotency_file, written_details, fingerprint, written_details)
     if refs:

@@ -11,6 +11,7 @@ import json
 import os
 import re
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1462,6 +1463,11 @@ def parser(note_namespace=None, is_json=False):
     recap.add_argument("--human", action="store_true",
                        help="Plain-language Turkish daily summary (defaults to --days 1 unless specified)")
     recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
+    journey = sub.add_parser("journey", help="Read-only monthly counts of records with verifiable dates and sources")
+    journey.add_argument("--months", type=int, default=None,
+                         help="Optional number of recent local calendar months to include (1..120)")
+    journey.add_argument("--human", action="store_true",
+                         help="Plain-language Turkish monthly summary table")
     triage = sub.add_parser("triage", help="Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary")
     triage.add_argument("--stale-days", type=int, default=14, help="Age threshold for open tasks and Threads ISO date mentions (default: 14)")
     triage.add_argument("--digest-days", type=int, default=7, help="Days to look back for knowledge notes and outcomes (default: 7)")
@@ -1476,6 +1482,7 @@ def parser(note_namespace=None, is_json=False):
         epilog=_preferences_env_epilog(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty string clears it")
     settings.add_argument("--profile", choices=("normal", "economical", "manual"))
     settings.add_argument("--auto-sync", choices=("on", "off"))
     settings.add_argument("--interval-minutes", type=int)
@@ -1484,6 +1491,8 @@ def parser(note_namespace=None, is_json=False):
     settings.add_argument("--companion-context-chars", type=int,
                           help="Opening context budget (SessionStart, continuity questions), 1000..24000; 0 uses --context-chars")
     # Context-fill reminder (issue #685): machine-local, opt-in, never in preferences file.
+    settings.add_argument("--receipt-notice", choices=("on", "off"),
+                          help="Show users a short notice when Stop delivers a missing-receipt reminder")
     settings.add_argument("--context-fill", choices=("on", "off"),
                           help="Opt-in reminder at Stop when context tokens exceed threshold; never a preferences key")
     settings.add_argument("--context-fill-first", type=int,
@@ -1520,6 +1529,7 @@ def parser(note_namespace=None, is_json=False):
                           help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
     settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
                           help="Remove a name from the index exclusion list (repeatable)")
+    settings.add_argument("--session-goal", choices=("on", "off"), help="Remember a short filtered goal in local session state")
     settings.add_argument("--parallel-sessions", choices=("on", "off"),
                           help="Opt-in one-line notice when another session is open on this vault")
     settings.add_argument("--context-dedupe", choices=("on", "off"),
@@ -1580,6 +1590,10 @@ def parser(note_namespace=None, is_json=False):
     feedback_p.add_argument("verdict", choices=["ok", "wrong", "stale"], help="Feedback verdict")
     feedback_p.add_argument("--session", help="Session identifier or the receipt session value shown by the hook")
 
+    goal = sub.add_parser("goal", help="Inspect or change this session’s opt-in local goal")
+    goal.add_argument("--set", dest="goal_text")
+    goal.add_argument("--session", required=True)
+    goal.add_argument("--harness", required=True, choices=("claude", "codex", "pi"))
     checkpoint_p = sub.add_parser("checkpoint", help="Execute unified session checkpoint handoff")
     checkpoint_p.add_argument("--file", default="-", help="JSON checkpoint payload; - for stdin")
     checkpoint_p.add_argument("--harness", default=None, help="Client harness identifier")
@@ -1606,6 +1620,7 @@ def parser(note_namespace=None, is_json=False):
     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
+    context.add_argument("--near-name", action="store_true", help="Expand a missing word to a unique nearby title or alias in local context")
     context.add_argument("--also", action="append", metavar="QUERY",
                          help="Search one additional wording in the same local scope and alternate unique results")
     context.add_argument("--file", help="JSON retrieval arguments, or - for stdin")
@@ -1654,6 +1669,8 @@ def parser(note_namespace=None, is_json=False):
     receipt.add_argument("--event-id", help="Required receipt event identifier in flag mode")
     receipt.add_argument("--summary", help="Receipt summary text, preserving literal newlines")
     receipt.add_argument("--summary-file", type=Path, metavar="PATH", help="Read the receipt summary from a UTF-8 file")
+    receipt.add_argument("--evidence", choices=["none"], help="Explicitly declare work outside the vault")
+    receipt.add_argument("--reason", help="A short reason for outside-vault work")
     receipt.add_argument("--ref", action="append", help="Vault-relative source path; repeat for multiple refs")
     receipt.add_argument("--link", action="append",
                          help="External result as an http(s) URL (pull request, published page); repeatable, never a vault source")
@@ -1794,7 +1811,7 @@ def main(argv=None, return_result=False, outside_check=True):
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
         receipt_flags = args.command == "receipt" and any(
-            getattr(args, name) is not None for name in ("event_id", "summary", "summary_file", "ref", "link", "session"))
+            getattr(args, name) is not None for name in ("event_id", "summary", "summary_file", "ref", "link", "session", "evidence", "reason"))
         if receipt_flags:
             if not return_result:
                 utf8_output()
@@ -1806,7 +1823,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 argument_parser.error("use exactly one of --summary and --summary-file")
             if args.summary is None and args.summary_file is None:
                 argument_parser.error("--summary or --summary-file is required in flag mode")
-            if not args.ref:
+            if args.evidence == 'none':
+                if not args.reason or args.ref:
+                    argument_parser.error("--evidence none requires --reason and no --ref")
+            elif args.reason:
+                argument_parser.error("--reason requires --evidence none")
+            elif not args.ref:
                 argument_parser.error("--ref is required in flag mode (at least one)")
         if args.command == "recap":
             # Usage errors, raised before any state is opened or synced.
@@ -1862,7 +1884,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
+        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context else None
         if sync is not None and policy:
             sync.secret_policy = policy
         if args.command in SOURCE_WRITE_COMMANDS and write_log_client() is not None:
@@ -1938,6 +1960,9 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "preferences":
             _ensure_scripts_path()
             import beyin_v3_preferences as preferences
+            note_language = preferences.read_note_language(vault)
+            if args.note_language is not None:
+                preferences.note_language_tag(args.note_language)
             daily_layout = preferences.read_daily_layout(vault)  # validate before saving any setting
             import beyin_v3_companion as companion
             limits = {name: value for name, value in (('Last-Session.md', args.last_session_chars),
@@ -2023,6 +2048,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 cfg = dict(context_fill.load_config(state), **fill_changes)
                 context_fill.save_config(state, cfg)
                 result.update(status="saved", context_fill=cfg)
+            result['note_language'] = (preferences.save_note_language(vault, args.note_language)
+                                       if args.note_language is not None else note_language)
             result['daily_layout'] = daily_layout
             if args.daily_layout is not None:
                 result['daily_layout'] = preferences.save_daily_layout(vault, args.daily_layout)
@@ -2093,6 +2120,10 @@ def main(argv=None, return_result=False, outside_check=True):
             result['parallel_sessions'] = 'on' if parallel_on else 'off'
             if not parallel_valid:
                 result['parallel_sessions_notice'] = 'parallel-sessions.json gecersiz; paralel oturum bildirimi kapali sayiliyor.'
+            from beyin_v3_checkpoint import goal_setting
+            result['session_goal'] = 'on' if goal_setting(state, args.session_goal) else 'off'
+            if args.session_goal is not None:
+                result['status'] = 'saved'
             # Machine-local context deduplication (#363)
             import beyin_v3_dedupe as dedupe
             if args.context_dedupe is not None:
@@ -2111,6 +2142,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['context_share'] = share_mode
                 if not share_valid:
                     result['context_share_notice'] = 'context-share.json gecersiz; baglam paylasimi varsayilan (top) olarak kullaniliyor.'
+            result['receipt_notice'] = 'on' if preferences.receipt_notice(state, args.receipt_notice) else 'off'
+            if args.receipt_notice is not None:
+                result['status'] = 'saved'
             # Machine-local Hermes platform settings (state/hermes-platforms.json, #350)
             try:
                 import beyin_v3_hermes as hermes_settings
@@ -2199,6 +2233,26 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['antigravity_pointer'] = pointer
             except Exception as exc:
                 result['antigravity_pointer'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            if store is not None:
+                from beyin_v3_notes import repeated_rules
+                from beyin_v3_projections import recent_receipts
+                from beyin_v3_recap import evidence_counts, evidence_sentence, source_filter
+                from beyin_v3_writelog import snapshot_status
+                try:
+                    with store._connect() as db:
+                        shown = recent_receipts(db, days=7, limit=100, vault=vault,
+                                                source_allowed=source_filter(vault, state),
+                                                evidence_status=lambda event: snapshot_status(store, event))
+                    counts = evidence_counts(shown)
+                    if counts:
+                        result['weekly_write_evidence'] = {'counts': counts, 'truncated': shown['truncated'],
+                                                           'message': evidence_sentence(counts)}
+                except (ValueError, OSError, sqlite3.Error):
+                    pass
+                try:
+                    result['repeated_rules'] = repeated_rules(store, vault, state)
+                except (ValueError, OSError, sqlite3.Error):
+                    result['repeated_rules'] = []
             result['tracked_machine_files'] = tracked_machine_files(vault)
             # Information only; a split or container-bound state root never raises the status.
             try:
@@ -2227,6 +2281,10 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_preferences as preferences
             prefs = preferences.read(vault)
             result['preferences'] = prefs
+            try:
+                result['note_language'] = preferences.read_note_language(vault)
+            except (ValueError, OSError):
+                result['note_language_notice'] = 'Invalid .beyin-note-language.json'
             result['env_overrides'] = read_env_overrides()
             # First-use setup summary: context budget, secret filter, remote transmission (#691.3)
             result['setup_summary'] = {
@@ -2666,9 +2724,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 if is_daily_human:
                     from datetime import datetime, timedelta, timezone
                     local_today = datetime.now(timezone.utc).astimezone().date()
+                    from beyin_v3_writelog import snapshot_status
                     since_day = local_today - timedelta(days=days - 1)
                     result = recent_receipts(db, days=days, limit=args.limit, vault=vault,
-                                             since=since_day, until=local_today, source_allowed=allowed, include_session=True)
+                                             since=since_day, until=local_today, source_allowed=allowed, include_session=True,
+                                             evidence_status=lambda event: snapshot_status(store, event))
                     result = {'daily_summary': recap_mod.collect_daily_summary(
                         vault, state, store, db, result, refreshed, allowed, days=days, today=local_today
                     )}
@@ -2734,6 +2794,29 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 result = write_log.report(load_engine().MemoryStore(state, vault, read_only=True), vault,
                                           key=key, source=args.source, client=client, audience=args.audience)
+        elif args.command == "journey":
+            if args.months is not None and not 1 <= args.months <= 120:
+                raise ValueError('journey months must be 1..120')
+            refreshed = sync.sync(index_only=True)
+            from beyin_v3_projections import is_receipt_view_conflict
+            source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
+            if source_conflicts:
+                raise RuntimeError('Journey blocked: source sync conflict. Run sync to inspect sources.')
+            _ensure_scripts_path()
+            import beyin_v3_journey as journey_mod
+            with store._connect() as db:
+                result = journey_mod.collect_journey(vault, state, store, db, months=args.months)
+            view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
+            if view_conflicts:
+                result['view_conflicts'] = view_conflicts
+            if refreshed.get('status') == 'degraded':
+                allowed = journey_mod.source_filter(vault, state)
+                warnings, _ = engine.agent_sync_warnings(refreshed.get('warnings', []))
+                warnings = [{'kind': w.get('kind')} for w in warnings if allowed(w.get('source') or '')]
+                if warnings:
+                    result['partial'] = True
+                    result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
+                                             'warning_count': len(warnings), 'truncated': len(warnings) > 20}
         elif args.command == "triage":
             _ensure_scripts_path()
             import beyin_v3_triage as triage_module
@@ -2856,6 +2939,16 @@ def main(argv=None, return_result=False, outside_check=True):
                 session = usage.session_key(identities.pop()) if len(identities) == 1 else None
             result = usage.record_feedback(state, args.target, args.verdict, session=session)
 
+        elif args.command == "goal":
+            from beyin_v3_checkpoint import goal_setting, session_goal
+            if not goal_setting(state):
+                raise ValueError('enable local goals with preferences --session-goal on')
+            key = write_log_session(vault, args.harness, args.session, state)
+            if not key:
+                raise ValueError('a valid session is required')
+            if args.goal_text is not None and not session_goal(store, args.harness, key, args.goal_text, replace=True):
+                raise ValueError('the goal must contain 1 to 12000 characters')
+            result = {'goals': session_goal(store, args.harness, key, history=True) or []}
         elif args.command == "checkpoint":
             payload = request_json(args.file)
             _ensure_scripts_path()
@@ -2867,7 +2960,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 checkpoint_sync, vault, state, payload,
                 harness=args.harness, session=args.session or env_session(args.harness),
                 dry_run=args.dry_run,
-                write_session=None if dry_checkpoint else write_log_session(vault, args.harness, args.session, state)
+                write_session=write_log_session(vault, args.harness, args.session, state)
             )
         elif args.command == "mutation-queue":
             _ensure_scripts_path()
@@ -2914,6 +3007,8 @@ def main(argv=None, return_result=False, outside_check=True):
                       "statuses": args.statuses,
                       "limit": default_limit if args.limit is None else args.limit,
                       "budget_chars": args.budget_chars}
+            if args.near_name and args.jev:
+                raise ValueError("--near-name requires local context")
             explicit_share = args.share
             if args.file:
                 supplied = read_json(args.file)
@@ -2924,6 +3019,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     if explicit_share is None:
                         explicit_share = file_share
                 params.update(supplied)
+            if args.near_name:
+                params["near_name"] = True
             if args.project is not None:
                 params["project"] = args.project
             if params["audience"] not in ("internal", "public"):
@@ -3025,6 +3122,15 @@ def main(argv=None, return_result=False, outside_check=True):
                 return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
                                if engine._stem(word) not in engine.STOPWORDS | covered})
 
+            if not args.jev and also is None and result.get('abstained'):
+                import beyin_v3_preferences as preferences
+                try:
+                    language = preferences.read_note_language(vault)
+                except (ValueError, OSError):
+                    language = ''
+                if language:
+                    result['hint'] = (f'The configured note language is {language}. If your query uses another '
+                                      'language, retry with --also and subject words in the note language. Keep names as given.')
             result['unmatched_terms'] = unmatched(params['query'])
             if also is not None:
                 result['also_unmatched_terms'] = unmatched(also)
@@ -3066,6 +3172,8 @@ def main(argv=None, return_result=False, outside_check=True):
                         with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
                             summary = stream.read()
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
+                if args.evidence:
+                    payload.update(evidence=args.evidence, reason=args.reason)
                 if args.session is not None:
                     payload["session"] = args.session
                 if args.link:
@@ -3078,8 +3186,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if 'session' not in payload and env_session(args.harness):
                 payload['session'] = env_session(args.harness)
             result = sync.receipt(payload["event_id"], payload["summary"],
-                                  payload["refs"], args.harness, session=payload.get('session'),
-                                  links=payload.get('links'), write_session=log_key)
+                                  payload.get('refs'), args.harness, session=payload.get('session'),
+                                  links=payload.get('links'), write_session=log_key,
+                                  evidence=payload.get('evidence'), reason=payload.get('reason'))
             import beyin_v3_writelog as write_log
             # Read-time evidence for the accepted receipt (#967); it never changes the receipt status.
             result["evidence"] = write_log.receipt_evidence_for(sync, vault, result.get("source"))
@@ -3166,6 +3275,11 @@ def main(argv=None, return_result=False, outside_check=True):
             _ensure_scripts_path()
             import beyin_v3_recap as recap_mod
             recap_mod.write_human_output(recap_mod.format_human(result), stream=sys.stdout)
+            return 0
+        if args.command == "journey" and args.human and not args.json:
+            _ensure_scripts_path()
+            import beyin_v3_journey as journey_mod
+            journey_mod.write_human_output(journey_mod.format_human(result), stream=sys.stdout)
             return 0
         if args.command == "context" and args.list_mode:
             print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

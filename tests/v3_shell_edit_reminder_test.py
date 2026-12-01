@@ -128,6 +128,25 @@ class ShellEditReminderTest(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(CANARY.encode(), path.read_bytes(), path.name)
 
+    def test_notice_merges_native_editor_and_shell_paths(self):
+        from beyin_v3_preferences import receipt_notice
+        self.engine().sync()
+        receipt_notice(self.state, 'on')
+        self.prompt('count', 'notları düzenle')
+        self.write('notes/a.md', 'editor edit\n', append=True)
+        self.hook('PostToolUse', 'count', tool_input={'file_path': str(self.vault / 'notes/a.md')})
+        self.shell('count', 'append notes/a.md notes/b.md # ' + CANARY, lambda: (
+            self.write('notes/a.md', 'shell edit\n', append=True), self.write('notes/b.md', 'shell edit\n', append=True)))
+        result = self.stop('count')
+        self.assertEqual(result['decision'], 'block')
+        self.assertIn('2 dosyada', result['systemMessage'])
+        self.assertNotIn(CANARY, result['systemMessage'])
+        self.prompt('count', 'soru')
+        self.assertNotIn('systemMessage', self.stop('count'))
+        for path in self.state.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(CANARY.encode(), path.read_bytes())
+
     def test_named_paths_in_heredocs_quotes_globs_and_powershell(self):
         absolute = self.vault / 'notes/b.md'
         cases = {

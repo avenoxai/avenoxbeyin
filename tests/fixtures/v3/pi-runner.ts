@@ -19,6 +19,12 @@ const result = await runner.emitBeforeAgentStart({ messageType: "user", prompt: 
 assert.ok(result.messages.length > 0)
 assert.ok(result.messages.some((m: any) => m.content.includes("notes/klima.md")))
 assert.ok(!JSON.stringify(result).includes("PRIVATE_PI_SENTINEL"))
+// A completed compaction also fires during an active turn, with no new user message.
+await runner.emit({ type: "session_compact", reason: "threshold", fromExtension: false, willRetry: false })
+const afterCompact = await runner.emitContext([])
+assert.equal(afterCompact.length, 1)
+assert.equal(afterCompact[0].content.trim(), "Session goal: klima kargo DHL")
+assert.deepEqual(await runner.emitContext([]), [])
 const state = JSON.parse(readFileSync(join(vault, ".beyin-runtime.json"), "utf8")).state
 writeFileSync(join(state, "hygiene.json"), JSON.stringify({ schema: 1, word_cap_warning: true }))
 const longNote = join(vault, "notes", "long.md")
@@ -40,4 +46,4 @@ await runner.emit({ type: "session_shutdown", reason: "quit" })
 assert.deepEqual(errors, [])
 console.log(JSON.stringify({ status: "passed", host: "Pi 1.3.0 actual loader + ExtensionRunner", model_calls: 0,
   context: true, private_sentinel_excluded: true, reminder_continuation: true, bounded_continuation: true,
-  editor_notice: true, structured_output_preserved: true, extension_errors: errors.length }))
+  post_compact_goal: true, editor_notice: true, structured_output_preserved: true, extension_errors: errors.length }))
