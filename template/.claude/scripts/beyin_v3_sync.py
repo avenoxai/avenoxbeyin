@@ -21,7 +21,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
+from beyin_v3 import (receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary,
                       _path_redirected, _plain_link, _rejected_inference, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file
@@ -1051,8 +1051,7 @@ class SyncEngine:
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
                 if intent.get('kind') == 'receipt':
-                    from beyin_v3_receipt_forget import is_forgotten
-                    if is_forgotten(self.root, _hash(intent['event']['event_id'])):
+                    if receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
                         completed.append(entry)
                         continue
                 # Failed note-create operations can leave an intent behind. Its
@@ -1958,8 +1957,7 @@ class SyncEngine:
             event['session'] = session
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            from beyin_v3_receipt_forget import is_forgotten
-            if is_forgotten(self.root, _hash(event_id)):
+            if receipt_forgotten(self.root, _hash(event_id)):
                 raise ReceiptConflict('Receipt was explicitly forgotten')
             row = db.execute('SELECT payload FROM receipts WHERE id=?', (event_id,)).fetchone()
             if not row and self._path(source).exists():

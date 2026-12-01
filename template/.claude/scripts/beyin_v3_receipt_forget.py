@@ -7,6 +7,7 @@ import stat
 import subprocess
 from pathlib import Path
 
+from beyin_v3 import receipt_forgotten
 from beyin_v3_receipt_preview import PreviewError, _digest, _file, _stat, preview
 
 SUFFIX = '.forgotten'
@@ -20,14 +21,6 @@ def _checked_folder(vault):
     return folder
 
 
-def is_forgotten(vault, digest):
-    marker = _checked_folder(vault) / (digest + SUFFIX)
-    info = _stat(marker)
-    if info and (not _file(info) or info.st_size or info.st_nlink != 1):
-        raise PreviewError('Invalid receipt deletion marker')
-    return info is not None
-
-
 def forgotten_names(vault, names, warnings):
     selected = set()
     for name in names:
@@ -35,9 +28,9 @@ def forgotten_names(vault, names, warnings):
             continue
         digest = name[:-len(SUFFIX)]
         try:
-            if is_forgotten(vault, digest):
+            if receipt_forgotten(vault, digest):
                 selected.add(digest)
-        except (PreviewError, OSError):
+        except (ValueError, OSError):
             warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
     return selected
 
@@ -68,7 +61,7 @@ def _evidence(vault, relative):
 def plan(vault, state, event_id, digest):
     result = preview(vault, state, event_id, digest)
     source = result['source_path']
-    result['marker_present'] = is_forgotten(vault, Path(source).stem)
+    result['marker_present'] = receipt_forgotten(vault, Path(source).stem)
     result['git'] = _evidence(vault, source)
     return result
 
@@ -137,7 +130,7 @@ def apply(engine, event_id, digest):
     pending = folder / ('.' + digest + '.forget-pending')
     with vault_locked(engine.root), engine.store._connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        already = is_forgotten(engine.root, digest)
+        already = receipt_forgotten(engine.root, digest)
         if event_id is None:
             event_id = next((key for key, in db.execute('SELECT id FROM receipts') if _digest(key) == digest), None)
         row = db.execute('SELECT payload FROM receipts WHERE id=?', (event_id,)).fetchone()
