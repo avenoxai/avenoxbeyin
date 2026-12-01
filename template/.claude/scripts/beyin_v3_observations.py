@@ -9,8 +9,14 @@ nothing pending reaches context or another device. `approve` writes one ordinary
 of a refused reading never enter the vault. The ledger is the decision record; the one repair it
 takes from the vault is a pending row whose approval note exists (a crash between the two writes).
 Withdrawing an approval later is the note's own #91 lifecycle (`validity: rejected` by note-edit).
+
+A question the agent needs the user to answer waits in a second ledger of the same kind,
+`state/observation-questions.jsonl` (same lock, append and per-line rules). The opening shows at
+most one question, the one waiting longest, and records nothing: the agent runs `asked` when it
+puts the question to the user, and the question then rests for 7 days. The answer is an
+observation like any other (`add`, then the user's yes or no), linked by its id.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -29,6 +35,13 @@ UNKNOWN = 'unknown observation id'
 _BREAKS = re.compile(r'[\n\r\v\f\x1c-\x1e\x85  ]+')
 _ID = re.compile(r'o-[0-9a-f]{12}', re.ASCII)
 _SESSION = re.compile(r'[0-9a-f]{24}', re.ASCII)
+QUESTIONS = 'observation-questions.jsonl'
+QUESTION_STATUSES = ('open', 'answered', 'dropped')
+MAX_OPEN = 20
+QUIET = timedelta(days=7)
+UNKNOWN_QUESTION = 'unknown question id'
+QUESTION_TEXT = 'question must be one line of 1 to 200 characters'
+_QID = re.compile(r'q-[0-9a-f]{8}', re.ASCII)
 
 
 def _lock(state):
@@ -48,7 +61,7 @@ def _valid(row):
             and (row.get('note') is None or isinstance(row['note'], str)))
 
 
-def _rows(state):
+def _rows(state, ledger=LEDGER, valid=_valid, identity=IDENTITY):
     """{id: last valid row}, in first-seen order.
 
     Each physical line is decoded on its own, so a torn line (also one cut inside a multibyte
@@ -56,8 +69,11 @@ def _rows(state):
     when it carries the first row's identity; it never replaces the observation with other words.
     """
     rows = {}
+    path = Path(state) / ledger
+    if path.is_symlink():
+        return rows  # a linked ledger could be any file; like the lock file, it is never followed
     try:
-        data = (Path(state) / LEDGER).read_bytes()
+        data = path.read_bytes()
     except FileNotFoundError:
         return rows
     for line in data.split(b'\n'):
@@ -65,18 +81,20 @@ def _rows(state):
             row = json.loads(line.decode('utf-8'))
         except ValueError:
             continue
-        if not _valid(row):
+        if not valid(row):
             continue
         first = rows.get(row['id'])
-        if first is None or all(first[key] == row[key] for key in IDENTITY):
+        if first is None or all(first[key] == row[key] for key in identity):
             rows[row['id']] = row
     return rows
 
 
-def _append(state, row):
+def _append(state, row, ledger=LEDGER):
     """Append one row under the ledger lock's protection; a torn last line is ended first."""
-    path = Path(state) / LEDGER
+    path = Path(state) / ledger
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise OSError('observation ledger must not be a link')
     data = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
     # The user's own words: owner-only from the first append, like the mutation queue.
     fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
@@ -257,3 +275,146 @@ def opening_counts(vault, state):
     pending = sum(row['status'] == 'pending' and not _approved_note(vault, ident)
                   for ident, row in _rows(state).items())
     return [source for _, source in approved], pending
+
+
+def _question_text(text):
+    if not isinstance(text, str) or not text.strip() or len(text) > 200 or text.splitlines() != [text]:
+        return False
+    try:
+        text.encode('utf-8')  # an escaped lone surrogate in a hand-edited row is no question
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _instant(value):
+    from beyin_v3_projections import _receipt_instant
+    return _receipt_instant(value) if isinstance(value, str) else None
+
+
+def _valid_question(row):
+    return (isinstance(row, dict) and isinstance(row.get('id'), str) and bool(_QID.fullmatch(row['id']))
+            and row.get('status') in QUESTION_STATUSES and _question_text(row.get('text'))
+            and _instant(row.get('created_at')) is not None
+            and (row.get('asked_at') is None or _instant(row['asked_at']) is not None)
+            and (row.get('answer') is None or (isinstance(row['answer'], str) and bool(_ID.fullmatch(row['answer'])))))
+
+
+def _questions(state):
+    """{id: last valid question row}; a later row never changes a question's words."""
+    return _rows(state, QUESTIONS, _valid_question, ('text', 'created_at'))
+
+
+def ask(state, text):
+    """Keep one open question; the same text again returns its id and writes nothing."""
+    from beyin_v3_notes import require_utf8_text
+    if not isinstance(text, str):
+        raise ValueError(QUESTION_TEXT)
+    require_utf8_text(text, 'question')
+    try:
+        # Unconditional, like add: the original and the folded spelling are both screened.
+        _refuse_secret(state, text, _fold(text))
+    except ValueError:
+        raise ValueError('question contains a secret') from None
+    if not _question_text(text):
+        raise ValueError(QUESTION_TEXT)
+    ident = 'q-' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]
+    with _lock(state):
+        rows = _questions(state)
+        if ident in rows:
+            if rows[ident]['text'] != text:
+                raise ValueError('question id collision; change the text slightly and ask again')
+            return {'status': 'unchanged', 'id': ident, 'question': rows[ident]['status']}
+        if sum(row['status'] == 'open' for row in rows.values()) >= MAX_OPEN:
+            raise ValueError(f'at most {MAX_OPEN} questions can be open')
+        _append(state, {'id': ident, 'text': text, 'status': 'open',
+                        'created_at': datetime.now(timezone.utc).isoformat(), 'asked_at': None, 'answer': None},
+                QUESTIONS)
+    return {'status': 'added', 'id': ident, 'question': 'open'}
+
+
+def _open_row(state, ident):
+    if not isinstance(ident, str) or not _QID.fullmatch(ident):
+        raise ValueError(UNKNOWN_QUESTION)
+    row = _questions(state).get(ident)
+    if row is None:
+        raise ValueError(UNKNOWN_QUESTION)
+    return row
+
+
+def _close(state, ident, status, answer=None):
+    """Move an open question to answered or dropped; the same close again changes nothing."""
+    with _lock(state):
+        row = _open_row(state, ident)
+        if answer is not None and answer not in _rows(state):
+            raise ValueError(UNKNOWN)
+        result = {'id': ident, 'question': status}
+        if answer is not None:
+            result['answer'] = answer
+        if row['status'] == status and row['answer'] == answer:
+            return dict(result, status='unchanged')
+        if row['status'] != 'open':
+            raise ValueError(f"question already {row['status']}")
+        _append(state, dict(row, status=status, answer=answer), QUESTIONS)
+    return dict(result, status='recorded')
+
+
+def answer(vault, state, ident, observation):
+    """Link the observation that holds the user's answer (its `add` id) and close the question.
+
+    The observation keeps its own life: it waits for the user's yes to its reading like any other."""
+    if not isinstance(observation, str) or not _ID.fullmatch(observation):
+        raise ValueError(UNKNOWN)
+    return _close(state, ident, 'answered', observation)
+
+
+def drop(state, ident):
+    return _close(state, ident, 'dropped')
+
+
+def asked(state, ident, now=None):
+    """The agent put the open question to the user: it rests for 7 days. The only show record."""
+    with _lock(state):
+        row = _open_row(state, ident)
+        if row['status'] != 'open':
+            raise ValueError(f"question already {row['status']}")
+        at = (now or datetime.now(timezone.utc)).isoformat()
+        _append(state, dict(row, asked_at=at), QUESTIONS)
+    return {'status': 'recorded', 'id': ident, 'asked_at': at}
+
+
+def _clean(state, row):
+    try:
+        _refuse_secret(state, row['text'])  # the secret rules can have grown since ask
+    except ValueError:
+        return False
+    return True
+
+
+def questions(state):
+    """The open questions; one whose text the current secret rules refuse is listed without it."""
+    from beyin_v3_projections import _local_zone, receipt_day
+    rows = sorted((row for row in _questions(state).values() if row['status'] == 'open'),
+                  key=lambda row: (row['created_at'], row['id']))
+    listed = []
+    for row in rows:
+        item = {'id': row['id'], 'date': receipt_day(row['created_at'], _local_zone()), 'asked_at': row['asked_at']}
+        item.update(text=row['text']) if _clean(state, row) else item.update(withheld=True)
+        listed.append(item)
+    return listed
+
+
+def opening_question(state, now=None):
+    """(id, text, open count) of the question the opening shows, or None; read-only.
+
+    The open question never asked comes first (oldest first), else the one asked longest ago, and
+    only when that was at least 7 days ago. Every render and every session gets the same answer
+    until the agent records `asked`, `answer` or `drop`."""
+    now = now or datetime.now(timezone.utc)
+    candidates = [row for row in _questions(state).values() if row['status'] == 'open' and _clean(state, row)]
+    waiting = [(_instant(row['asked_at']), row) for row in candidates]
+    waiting = [(last, row) for last, row in waiting if last is None or now - last >= QUIET]
+    if not waiting:
+        return None
+    last, row = min(waiting, key=lambda item: (item[0] is not None, item[0] or now, item[1]['created_at'], item[1]['id']))
+    return row['id'], row['text'], len(candidates)

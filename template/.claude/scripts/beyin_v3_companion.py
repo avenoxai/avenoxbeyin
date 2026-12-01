@@ -1890,13 +1890,24 @@ def _observation_line(text):
     return first[2:].strip() if first.startswith('# ') else first
 
 
-def observations_block(store):
+def observations_block(store, ask=False):
     """(block, approved sources, approved count, pending count) for the opening; read-only.
 
     The approved notes pass the same gates as every companion source (index, privacy, trust,
-    freshness); a pending observation is only a number, its words never reach the opening."""
-    from beyin_v3_observations import FOLDER, opening_counts
+    freshness); a pending observation is only a number, its words never reach the opening.
+    With ask, the one open question waiting longest sits before the count line, so a tight
+    opening drops it first. Showing it records nothing: the agent records when it asks."""
+    from beyin_v3_observations import FOLDER, opening_counts, opening_question
     sources, pending = opening_counts(store.vault_root, store.state_dir)
+    asked = ''
+    if ask:
+        try:
+            chosen = opening_question(store.state_dir)
+        except Exception:
+            chosen = None  # a question must never cost the approved readings their place
+        if chosen:
+            ident, text, total = chosen
+            asked = f'Açık soru (1/{total}): {text} (`{ident}`)\n'
     texts = []
     batch = sources[:OBSERVATION_BATCH]
     if batch:
@@ -1909,7 +1920,7 @@ def observations_block(store):
     approved = len(texts) + len(sources) - len(batch)
     count = f'Onay bekleyen gözlem: {pending} (`beyin.py observation list`).\n'
     if not approved and not pending:
-        return '', [], 0, 0
+        return ('\n' + asked if asked else ''), [], 0, 0
     lines = []
     for text in texts:
         line = f'- {text}\n'
@@ -1918,7 +1929,7 @@ def observations_block(store):
         lines.append(line)
     more = approved - len(lines)
     head = f'\nKullanıcı hakkında onaylı gözlemler ({approved}):\n' + ''.join(lines) if approved else '\n'
-    return head + (f'(+{more})\n' if more else '') + count, batch, approved, pending
+    return head + (f'(+{more})\n' if more else '') + asked + count, batch, approved, pending
 
 
 def observation_view(block, budget):
@@ -2021,14 +2032,15 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None):
+            rules_project=None, loaded=None, ask=False):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
     records included in the opening. project scopes rules and retrieval;
     rules_project, the project found from the working directory, scopes the rules alone (#288).
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
-    do not establish client delivery, so every source keeps its normal gates and budget."""
+    do not establish client delivery, so every source keeps its normal gates and budget.
+    ask (the hook's SessionStart only) adds the open question waiting longest (#94)."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2094,7 +2106,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     block, observed = '', []
     try:
-        block, observed, approved, pending = observations_block(store)
+        block, observed, approved, pending = observations_block(store, ask)
         if report is not None:
             report['observations'] = {'approved': approved, 'pending': pending}
     except Exception:

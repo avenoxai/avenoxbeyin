@@ -1649,6 +1649,7 @@ def main(*, grant_origin=None):
                 notice += hook_limit_notice(vault, state, payload, harness=args.harness)
             except Exception:
                 pass
+        folder_asked = False  # one question per opening: a folder question leaves no room for an observation question
         if not args.metadata_only and event in ('SessionStart', 'PostToolUse') and (state / 'hygiene.json').is_file():
             # Opt-in hygiene signals (#130), machine-local in state/hygiene.json. Independent of the
             # performance profile, and never able to cost the session or the turn itself.
@@ -1660,6 +1661,7 @@ def main(*, grant_origin=None):
                     if questions:
                         # ASCII Turkish; a question is data for the agent, never exact user knowledge.
                         notice += 'Soru sirasi (bilgi): ' + ' | '.join(questions) + '\n'
+                        folder_asked = True
                 elif event == 'PostToolUse':
                     if hygiene['promotion']:
                         touch_log(state, vault, payload)
@@ -1958,11 +1960,14 @@ def main(*, grant_origin=None):
                 # The opening may carry its own machine-local budget (#140); never a vault preference.
                 opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars']))
                 limit = opening_limit
+                # One open question about the user (#94); read-only: the agent records when it asks.
+                ask = event == 'SessionStart' and not folder_asked
+
                 def render_opening(budget):
                     report = {}
                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
                                                  query, receipt, warning, project=project, report=report,
-                                                 rules_project=rules_project)
+                                                 rules_project=rules_project, ask=ask)
                     return rendered, report.get('related_records', [])
 
                 text, usage_records = render_opening(limit)

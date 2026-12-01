@@ -157,6 +157,18 @@ lines and 800 characters, the rest as a count) and the number of pending observa
 their words; a withdrawn approval never appears. The block only uses the room the companion
 files leave, so it never costs `Kurallar.md` a line: when that room is short it keeps only the
 count line, then nothing. `doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`
+`observation ask TEXT` keeps a question about the user (one line, 1-200 characters, no secret)
+as an open row of the machine-local `state/observation-questions.jsonl`; the same text again
+returns the same `q-` id; at most 20 are open. `observation questions` lists the open ones (a
+question the current secret rules refuse is listed without its text). The SessionStart opening
+shows at most one inside the block above, as ``Açık soru (1/N): TEXT (`ID`)`` before the count
+line, so a tight opening drops it first: the open question never asked (oldest first), else the
+one asked longest ago, at least 7 days ago. No opening shows one when the hygiene folder
+question is in it. The opening records nothing: `observation asked QID` records that the agent
+put the question to the user, and it then rests for 7 days. The answer is an observation:
+`observation add` with the user's words as the quote, then
+`observation answer QID --observation ID` closes the question with that id (a rerun changes
+nothing); the reading still waits for the user's yes. `observation drop QID` closes it unanswered.
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments
