@@ -441,7 +441,7 @@ def gemini_md_unclear(home=None):
     return bool(_GEMINI_STRAY.search(GEMINI_BLOCK.sub('', read[1])))
 
 
-def _antigravity_owner(state, home=None):
+def _antigravity_owner(state, home=None, vault=None):
     target = global_hook_path('antigravity', home=home)
     if not target.exists():
         return 'absent'
@@ -449,10 +449,10 @@ def _antigravity_owner(state, home=None):
         data = json.loads(target.read_text(encoding='utf-8')) if target.is_file() else None
     except (OSError, ValueError, UnicodeError):
         data = None
-    return _bridge_owner('antigravity', state, data)['state'] if isinstance(data, dict) else 'unidentified'
+    return _bridge_owner('antigravity', state, data, vault)['state'] if isinstance(data, dict) else 'unidentified'
 
 
-def antigravity_pointer(state, home=None):
+def antigravity_pointer(state, home=None, vault=None):
     """Doctor's read-only view of GEMINI.md: an earlier release's path block, or text the bridge
     will not edit, reported whether or not a handler remains (an older hooks.json can drop it and
     leave the paths loaded everywhere), with the hook owner for the hint. None when clean."""
@@ -462,7 +462,7 @@ def antigravity_pointer(state, home=None):
         status = 'legacy_paths'
     else:
         return None
-    return {'status': status, 'owner': _antigravity_owner(state, home=home)}
+    return {'status': status, 'owner': _antigravity_owner(state, home=home, vault=vault)}
 
 
 def _backup_file(path, *, source=None):
@@ -1445,8 +1445,8 @@ def _main(argv=None):
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0
             target_state = args.state
-            if not target_state and args.vault:
-                vault_dir = args.vault.expanduser().resolve()
+            vault_dir = args.vault.expanduser().resolve() if args.vault else None
+            if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
                     try:
                         rt = json.loads((vault_dir / '.beyin-runtime.json').read_text(encoding='utf-8'))
@@ -1455,7 +1455,7 @@ def _main(argv=None):
                         pass
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
-            result = uninstall_bridge(args.harness, state=target_state, vault=args.vault)
+            result = uninstall_bridge(args.harness, state=target_state, vault=vault_dir)
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
 

@@ -795,10 +795,10 @@ def global_bridge_paths(vault: Path, state: Path) -> dict | None:
     return inspect(vault, state)
 
 
-def antigravity_pointer(state: Path) -> dict | None:
+def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
     _ensure_scripts_path()
     from beyin_v3_bridge import antigravity_pointer as inspect
-    return inspect(state)
+    return inspect(state, vault=vault)
 
 
 def _hook_commands(argv):
@@ -2235,7 +2235,7 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['global_bridge_paths'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # read only: an earlier release's GEMINI.md block outlives an update and its handler
-                pointer = antigravity_pointer(state)
+                pointer = antigravity_pointer(state, vault)
                 if pointer is not None:
                     result['antigravity_pointer'] = pointer
             except Exception as exc:
