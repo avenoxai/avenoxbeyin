@@ -330,6 +330,89 @@ class HookReconcileTest(unittest.TestCase):
         self.assertEqual(json.loads(repaired.stdout)['status'], 'reconciled')
         self.assertEqual(self.hook_states(), {str(other.resolve())})
 
+    def all_hook_states(self, vault):
+        # Every managed handler of every hook file, `command` and `commandWindows`, `--state X` and `--state=X`.
+        from beyin_v3_bridge import hook_arguments
+        found = {}
+        def walk(name, value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key in ('command', 'commandWindows') and isinstance(item, str):
+                        arguments = hook_arguments(item)
+                        if any(a.replace('\\', '/').endswith(('/beyin_v3_hook.py', '/beyin_v3_kiro.py')) for a in arguments):
+                            states = [arguments[i + 1] for i, a in enumerate(arguments[:-1]) if a == '--state']
+                            states += [a[len('--state='):] for a in arguments if a.startswith('--state=')]
+                            found.setdefault(name, set()).add(str(Path(states[-1]).resolve()) if states else None)
+                    else:
+                        walk(name, item)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(name, item)
+        for name in ('.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json', '.kiro/hooks/beyin-v3.json'):
+            path = vault / name
+            if path.is_file():
+                walk(name, json.loads(path.read_text(encoding='utf-8-sig')))
+        return found
+
+    def test_reconcile_of_a_copied_vault_moves_every_hook_file_to_the_new_state(self):
+        # A copy with the original still present: each handler names another vault and another state,
+        # which is more than the 20 report rows hold.
+        import shutil
+        self.install()
+        copy = self.root / 'Copied Beyin Space'
+        shutil.copytree(self.vault, copy)
+        other = self.root / 'copy state'
+        shutil.copytree(self.state, other)
+        result = subprocess.run([sys.executable, str(copy / 'beyin.py'), '--state', str(other), 'hook-reconcile'],
+                                env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        states = self.all_hook_states(copy)
+        self.assertEqual(set(states), {'.claude/settings.local.json', '.codex/hooks.json', '.agents/hooks.json',
+                                       '.kiro/hooks/beyin-v3.json'})
+        for name, found in states.items():
+            self.assertEqual(found, {str(other.resolve())}, name)
+
+    def test_doctor_reads_every_form_of_the_hook_state(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("v3_hook_installer", INSTALLER)
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        self.install()
+        old = str(self.root / 'old state')
+        hook = str((self.vault / '.claude/scripts/beyin_v3_hook.py').resolve())
+        here, state = str(self.vault.resolve()), str(self.state.resolve())
+        def commands(*state_args):
+            return installer.commands([sys.executable, hook, '--vault', here, *state_args, '--harness', 'codex'])
+        cases = {
+            'commandWindows': lambda handler: handler.update(commandWindows=commands('--state', old)[1]),
+            '--state=OLD': lambda handler: handler.update(command=commands('--state=' + old)[0 if os.name != 'nt' else 1]),
+            '--state NEW --state OLD': lambda handler: handler.update(
+                command=commands('--state', state, '--state', old)[0 if os.name != 'nt' else 1]),
+        }
+        path = self.vault / '.codex/hooks.json'
+        saved = path.read_bytes()
+        for label, change in cases.items():
+            with self.subTest(form=label):
+                data = json.loads(saved)
+                change(data['hooks']['SessionStart'][0]['hooks'][0])
+                path.write_text(json.dumps(data, indent=2), encoding='utf-8')
+                report = self.doctor_report()['hook_paths']
+                self.assertEqual(report['status'], 'stale', report)
+                self.assertIn('other_state', {row['reason'] for row in report['stale']})
+        path.write_bytes(saved)
+
+    def test_reconcile_moves_a_hook_file_saved_with_a_byte_order_mark(self):
+        import shutil
+        self.install()
+        path = self.vault / '.claude/settings.local.json'
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        other = self.root / 'copied state'
+        shutil.copytree(self.state, other)
+        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), '--state', str(other), 'hook-reconcile'],
+                                env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.all_hook_states(self.vault)['.claude/settings.local.json'], {str(other.resolve())})
+
     def test_reconciled_vault_uninstalls_cleanly(self):
         # Issue #353: install, simulate stale hook or reconcile, verify uninstall succeeds without conflict
         self.install()
