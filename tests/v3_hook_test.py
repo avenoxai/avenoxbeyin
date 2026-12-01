@@ -630,6 +630,23 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('no-session-1', 'Edited the task note.', ['notes/task.md'], 'claude')
         self.assertEqual(self.lifecycle('Stop', 'no-session', 'claude')['decision'], 'block')
 
+    def test_stop_receipt_reminder_returns_in_each_new_edit_window(self):
+        # A window that needed a reminder (and a learning reminder) closes like one that did not.
+        engine = self.seed()
+        for name, summary in (('reminded', 'Edited the task note.'),
+                              ('both-reminded', 'Edited the task note.\nÖğrenilen: WAL timeout en az 5 sn.')):
+            with self.subTest(session=name):
+                session = hashlib.sha256(name.encode()).hexdigest()[:24]
+                self.lifecycle('PostToolUse', name, 'claude')
+                self.assertEqual(self.lifecycle('Stop', name, 'claude')['decision'], 'block')
+                engine.receipt(name + '-1', summary, ['notes/task.md'], 'claude', session=session)
+                if name == 'both-reminded':
+                    self.assertIn('Learnings were reported', self.lifecycle('Stop', name, 'claude')['reason'])
+                self.assertEqual(self.lifecycle('Stop', name, 'claude'), {})
+                # Edits after that receipt open a new window.
+                self.lifecycle('PostToolUse', name, 'claude')
+                self.assertEqual(self.lifecycle('Stop', name, 'claude').get('decision'), 'block')
+
     def test_user_prompt_submit_accepts_null_and_block_list_prompts(self):
         self.seed()
         for index, prompt in enumerate((None, [{'type': 'text', 'text': 'Nebula calibration owner'}], 42)):
