@@ -18,7 +18,6 @@ from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict,
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
-from beyin_v3_sync import parse
 import beyin_v3_chat_trace
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
@@ -165,6 +164,7 @@ def _update_card(sync, source, card, session, now):
 
 
 def _prepare_threads(content, threads, session):
+    from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
     applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$",
                              content, re.MULTILINE))
@@ -270,6 +270,7 @@ def _update_threads(sync, source, threads, session):
 
 
 def _learning_source(sync, source):
+    from beyin_v3_sync import parse
     path = sync._path(source, existing=True)
     relative = path.resolve().relative_to(sync.root).as_posix()
     sync._refuse_excluded(relative)
