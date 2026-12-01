@@ -94,9 +94,61 @@ class NoteEditTest(unittest.TestCase):
         body = rules + first + '\n' + rules
         self.assertNotIn(first, ends(body, 240))
         self.assertIn(first, ends(body, 240, repeated={hashlib.sha256(first.encode()).hexdigest(): 2}))
-        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': first, 'count': 2}])
-        other = self.engine.note_edit(self.request(second, second + '\n- [scope: X] ' + second[2:], source))
+        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': second, 'count': 2}])
+        other =self.engine.note_edit(self.request(second, second + '\n- [scope: X] ' + second[2:], source))
         self.assertNotIn('similar_rule', other)
+
+    def test_reversed_rule_takes_the_priority_from_the_older_wording(self):
+        # Term overlap cannot tell a repeat from a reversal: both keep most words. In both
+        # cases the newest wording is what the user means now, so it gets the retention
+        # priority and the older line loses it.
+        from beyin_v3_notes import repeated_rules
+        from beyin_v3_companion import ends
+        source = 'companion/Kurallar.md'
+        old = '- Cevaplar en fazla üç satır olsun; uzun yazma.'
+        new = '- Cevaplar en az on satır olsun; uzun yaz.'
+        self.write(source, (old + '\n').encode())
+        res = self.engine.note_edit(self.request(old, old + '\n' + new, source))
+        self.assertEqual(res['similar_rule']['existing'], old)
+        self.assertEqual(res['similar_rule']['count'], 2)
+        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': new, 'count': 2}])
+        counts = {hashlib.sha256(line['line'].encode()).hexdigest(): line['count']
+                  for line in repeated_rules(self.engine.store, self.vault, self.state)}
+        filler = ''.join(f'- Background example {i} adds context.\n' for i in range(14))
+        kept = ends(filler + old + '\n' + filler + new + '\n' + filler, 300, repeated=counts)
+        self.assertIn(new, kept)
+        self.assertNotIn(old, kept)
+        third = '- Cevaplar en az on satır olsun; uzun yaz, örnek ver.'
+        res = self.engine.note_edit(self.request(new, new + '\n' + third, source))
+        self.assertEqual(res['similar_rule']['count'], 3)
+        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': third, 'count': 3}])
+
+    def test_repeating_one_rule_keeps_the_count_of_an_independent_similar_rule(self):
+        # Word overlap cannot prove which older lines a new line supersedes, so only the best
+        # match gives up its count; an exact repeat matches itself and touches no other row.
+        from beyin_v3_notes import repeated_rules
+        source = 'companion/Kurallar.md'
+        encrypt = '- Encrypt payroll exports'
+        archive = '- Archive payroll exports'
+        self.write(source, (encrypt + '\n' + archive + '\n').encode())
+        self.engine.note_edit(self.request(archive, archive + '\n' + archive, source))
+        self.engine.note_edit(self.request(encrypt, encrypt + '\n' + encrypt, source))
+        stored = {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
+        self.assertEqual(stored, {archive: 2, encrypt: 2})
+
+    def test_hint_count_is_the_stored_count_when_a_removed_wording_returns(self):
+        from beyin_v3_notes import repeated_rules
+        source = 'companion/Kurallar.md'
+        a = '- replies must have at most three lines.'
+        b = '- replies must have at most three lines please.'
+        c = '- replies must have at most three lines please, thanks.'
+        self.write(source, (a + '\n').encode())
+        self.engine.note_edit(self.request(a, a + '\n' + b, source))
+        self.assertEqual(self.engine.note_edit(self.request(b, b + '\n' + c, source))['similar_rule']['count'], 3)
+        self.engine.note_edit(self.request(a + '\n' + b + '\n' + c, a, source))
+        res = self.engine.note_edit(self.request(a, a + '\n' + c, source))
+        stored = {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
+        self.assertEqual(res['similar_rule']['count'], stored[c])
 
     def test_missing_read_and_create_do_not_overwrite(self):
         missing = {'source': 'project/Journal.md', 'exists': False, 'sha256': None, 'content': None}
