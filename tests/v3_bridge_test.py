@@ -2295,5 +2295,33 @@ assert bridge['hook_arguments'](command) == paths
         uninstalled_data = json.loads(dotfiles_target.read_text(encoding='utf-8'))
         self.assertEqual(uninstalled_data, {})
 
+class WindowsOwnerMetadataTest(unittest.TestCase):
+    """An elevated process may own settings.json; the staged copy is owned by this user (#1092)."""
+
+    def check(self, descriptors):
+        """Run the real check against a fake GetFileSecurityW: descriptors[path] = (owner, group_and_dacl) bytes."""
+        import ctypes
+
+        def get_file_security(name, parts, buffer, length, needed):
+            owner, rest = descriptors[name.value]
+            data = (owner if parts & 0x01 else b'') + (rest if parts & 0x06 else b'')
+            needed._obj.value = len(data)
+            if buffer is None:
+                return 0
+            ctypes.memmove(buffer, data, len(data))
+            return 1
+
+        fake = type('Advapi', (), {'GetFileSecurityW': staticmethod(get_file_security)})
+        with patch.object(ctypes, 'WinDLL', create=True, return_value=fake):
+            bridge._check_windows_replacement_metadata('source', 'staged')
+
+    def test_owner_only_difference_names_the_cause_and_the_fix(self):
+        with self.assertRaisesRegex(OSError, r'different owner.*icacls .*/setowner'):
+            self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
+
+    def test_dacl_or_group_difference_keeps_the_access_metadata_refusal(self):
+        with self.assertRaisesRegex(OSError, 'different access metadata'):
+            self.check({'source': (b'admins', b'a'), 'staged': (b'user', b'b')})
+
 if __name__ == '__main__':
     unittest.main()
