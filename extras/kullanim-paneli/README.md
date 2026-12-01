@@ -32,6 +32,8 @@ python3 extras/kullanim-paneli/panel.py guncelle --state /tmp/panel-state
 python3 extras/kullanim-paneli/panel.py ozet --state /tmp/panel-state --json
 ```
 
+Açıkça `--state` verildiğinde çalışma dizini bir kasa olsa bile kasanın Python modülleri yüklenmez.
+
 Bir beyin kasasının state klasörünü otomatik kullanmak için `--vault /kasa/yolu` verilebilir;
 panel yine de kasaya hiçbir şey yazmaz ve çekirdek web sunucusuyla çakışmaz (varsayılan port
 aralığı `7474–7494`, çalışma kaydı `<state>/kullanim-paneli/running.json`).

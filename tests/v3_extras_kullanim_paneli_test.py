@@ -336,6 +336,16 @@ class PanelServerAndCliTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_explicit_state_never_loads_an_ambient_vault_cli(self):
+        (self.vault / 'beyin.py').touch()
+        script = self.vault / '.claude/scripts/beyin_v3_cli.py'
+        script.parent.mkdir(parents=True)
+        script.write_text("raise RuntimeError('unexpected vault import')", encoding='utf-8')
+        result = subprocess.run([sys.executable, '-I', str(PACK / 'panel.py'), 'durum', '--state',
+                                 str(self.state), '--json'], cwd=self.vault, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['durum'], 'calismiyor')
+
     def test_state_inside_vault_is_refused(self):
         with self.assertRaises(panel.PanelError) as ctx:
             panel.resolve_state(vault=self.vault, state=self.vault / 'ic-state')

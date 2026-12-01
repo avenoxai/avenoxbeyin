@@ -716,7 +716,8 @@ def _main(argv=None):
         parser.error('--vault mevcut bir klasör olmalı')
 
     vault_arg = args.vault if args.vault is not None else _detect_cwd_vault()
-    cli = load_cli(vault_arg)
+    # Explicit state needs no CLI, even if the terminal happens to be inside a vault.
+    cli = load_cli(vault_arg) if args.state is None else None
     try:
         resolved_vault, resolved_state = resolve_state(vault=vault_arg, state=args.state, cli=cli)
         cmd = args.komut or 'ac'
