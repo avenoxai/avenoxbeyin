@@ -338,6 +338,57 @@ class HookReconcileTest(unittest.TestCase):
         self.assertNotIn('hooks', left)
 
 
+    def moved_vault(self):
+        import shutil
+        moved = self.root / 'Moved Vault'
+        shutil.move(str(self.vault), str(moved))
+        self.vault = moved
+
+    def uninstall_result(self):
+        return subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state),
+                               '--uninstall'], env=self.env, capture_output=True, text=True, timeout=30)
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
+    def test_failed_record_write_is_reported_and_force_repairs_it(self):
+        import stat
+        self.install()
+        self.moved_vault()
+        record = self.state / 'v3-install.json'
+        before = record.read_bytes()
+        if os.name == 'nt':
+            record.chmod(stat.S_IREAD)  # Windows refuses to replace a read-only file
+            release = lambda: record.chmod(stat.S_IREAD | stat.S_IWRITE)
+        else:
+            mode = self.state.stat().st_mode
+            self.state.chmod(0o500)
+            release = lambda: self.state.chmod(mode)
+        try:
+            failed = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile'],
+                                    env=self.env, capture_output=True, text=True, timeout=30)
+        finally:
+            release()
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertIn('v3-install.json', failed.stderr)
+        self.assertEqual(record.read_bytes(), before)
+        repaired = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile', '--force'],
+                                  env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        uninstall = self.uninstall_result()
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+
+    def test_hash_only_hook_record_follows_the_reconcile(self):
+        self.install()
+        record = self.state / 'v3-install.json'
+        manifest = json.loads(record.read_text(encoding='utf-8'))
+        manifest['files']['.claude/settings.local.json'].pop('installed_content')  # an older record keeps only the hash
+        record.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
+        self.moved_vault()
+        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile'],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        uninstall = self.uninstall_result()
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+
     def test_hook_reconcile_syncs_runtime_json_and_launchers_and_manifest(self):
         self.install()
         import shutil
