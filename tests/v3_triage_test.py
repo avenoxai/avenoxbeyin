@@ -25,6 +25,21 @@ from tests.v3_package_helpers import inherited_env
 
 
 class TriageTest(unittest.TestCase):
+    def test_flat_yaml_values_match_sync_parser(self):
+        # A `#` starts a YAML comment only after whitespace; quotes inside a value are text.
+        from beyin_v3_sync import parse
+        lines = ['title: C# notları', 'baslik: "Bekir\'in planı" # yorum', "durum: Bekir's plan",
+                 'status: done # bitti', 'type:', 'tur: 2 # high']
+        text = '---\n' + '\n'.join(lines) + '\n---\nGövde\n'
+        expected = {'title': 'C# notları', 'baslik': "Bekir'in planı", 'durum': "Bekir's plan",
+                    'status': 'done', 'type': '', 'tur': '2'}
+        metadata, _ = parse(text)
+        self.assertEqual({key: '' if value is None else str(value) for key, value in metadata.items()},
+                         expected)
+        self.assertEqual(triage_module._front_values(text, tuple(expected), fold_values=False), expected)
+        self.assertEqual(hygiene_module._front_values(text, tuple(expected)),
+                         {key: hygiene_module.fold(value) for key, value in expected.items()})
+
     def test_frontmatter_reader_never_consumes_unbounded_body(self):
         import io
         from unittest.mock import Mock
