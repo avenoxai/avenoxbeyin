@@ -3,7 +3,7 @@
 A correction said only in chat is lost when the agent writes nothing (the hook keeps only
 `prompted: true`). On a human UserPromptSubmit with a correction or preference cue this module
 writes `correction-cues/<harness>-<session>.json` under the state directory: the time of the cue
-and a stat signature (path, size, mtime_ns) of the rule files. Never the prompt text, and no read
+and a digest of the rule files' stat values (path, size, mtime_ns). Never the prompt text, and no read
 of the old file. At SessionStart a session counts while the current signature still equals the
 stored one: no rule file changed since its last cue, by anyone (an agent, the CLI, an editor, the
 person). The worker retention step removes cue files after CUE_WINDOW_DAYS; SessionStart deletes
@@ -24,7 +24,7 @@ from beyin_v3 import sensitive_fold
 FOLDER = 'correction-cues'
 CUE_WINDOW_DAYS = 7
 COMPANION_RULES = ('Kurallar.md', 'Core.md', 'Soul.md')
-PROJECT_RULES = 'Kurallar.md'
+PROJECT_RULES = ('Kurallar.md', '.rules.md', 'rules.md')  # the names project_rule_record reads
 MAX_CUE_BYTES = 65536
 _FILE = re.compile(r'([a-z]+)-([0-9a-f]{24})\.json')
 # Matched on sensitive_fold text (Turkish letters folded to ASCII, lower case), as feedback_hint does.
@@ -49,39 +49,65 @@ def has_cue(prompt):
 
 
 def rule_signature(vault):
-    """Sorted [path, size, mtime_ns] of the companion rule files and projects' Kurallar.md; stat only."""
+    """sha256 of the sorted [path, size, mtime_ns] of every rule file the opening can read; stat only.
+
+    A digest, so the state keeps no project name. None when a folder or file cannot be read:
+    an incomplete scan must never compare equal to another incomplete scan.
+    """
     from beyin_v3 import _path_redirected
-    from beyin_v3_companion import directory
+    from beyin_v3_companion import directory, project_rule_directory
     from beyin_v3_projects import candidate_project_folders
     root = Path(vault).resolve()
     paths = []
     companion = directory(root)
     if companion is not None and not _path_redirected(companion):
         paths += [companion / name for name in COMPANION_RULES]
+    folders = []
+    try:
+        from beyin_v3_projects import read_project_scopes
+        scopes = read_project_scopes(root)
+        # A configured project folder holds its rules directly (project_rule_record).
+        folders += [folder for folder in (project_rule_directory(root, key)
+                                          for key, _ in (scopes or {}).get('folders') or ()) if folder is not None]
+    except Exception:
+        pass  # the opening skips a bad scope file the same way
     seen = set()
-    for folder in candidate_project_folders(root):
-        parent = root / folder
+    for name in candidate_project_folders(root):
+        parent = root / name
+        if _path_redirected(parent) or not parent.is_dir():
+            continue  # missing, a link or a junction
         try:
-            if _path_redirected(parent):
-                continue  # missing, a link or a junction
             info = os.stat(parent)
             if (info.st_dev, info.st_ino) in seen:
                 continue  # `projects` and `Projects` on a case-insensitive disk
             seen.add((info.st_dev, info.st_ino))
             with os.scandir(parent) as listing:
-                paths += [Path(entry.path) / PROJECT_RULES for entry in listing
-                          if entry.is_dir(follow_symlinks=False) and not _path_redirected(entry.path)]
+                folders += [Path(entry.path) for entry in listing
+                            if entry.is_dir(follow_symlinks=False) and not _path_redirected(entry.path)]
         except OSError:
-            continue
-    signature = []
+            return None
+    paths += [folder / name for folder in folders for name in PROJECT_RULES]
+    signature = set()
     for path in paths:
         try:
             info = os.lstat(path)
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError:
+            return None
         if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
-            signature.append([path.relative_to(root).as_posix(), info.st_size, info.st_mtime_ns])
-    return sorted(signature)
+            signature.add((path.relative_to(root).as_posix(), info.st_size, info.st_mtime_ns))
+    return hashlib.sha256(json.dumps(sorted(signature)).encode()).hexdigest()
+
+
+def _automated(harness, payload):
+    """Turns the chat-trace pilot (human_turn) already names as automated, without its stricter allow list."""
+    if harness == 'codex':
+        return payload.get('originator') == 'codex_exec'
+    if harness == 'claude':
+        return (os.environ.get('CLAUDE_CODE_ENTRYPOINT', '') == 'sdk-cli'
+                or os.environ.get('CLAUDE_CODE_SESSION_ATTENDED', '').lower() in ('0', 'false'))
+    return False
 
 
 def record_prompt(vault, state, harness, payload):
@@ -92,8 +118,8 @@ def record_prompt(vault, state, harness, payload):
     from beyin_v3_chat_trace import _human_content
     from beyin_v3_hook import atomic, prompt_text
     from beyin_v3_notes import _unlinked
-    if not _human_content(payload):
-        return  # delegated, synthetic or no-memory turns are not the person's words
+    if not _human_content(payload) or _automated(harness, payload):
+        return  # delegated, synthetic, unattended or no-memory turns are not the person's words
     prompt = prompt_text(payload)
     opt_out = '[kaydetme]' in prompt.casefold()
     if not opt_out and not has_cue(prompt):
@@ -107,7 +133,9 @@ def record_prompt(vault, state, harness, payload):
         atomic(marker, {})
         cue.unlink(missing_ok=True)
     elif not marker.exists():
-        atomic(cue, {'last': time.time(), 'rules': rule_signature(vault)})
+        rules = rule_signature(vault)
+        if rules is not None:
+            atomic(cue, {'last': time.time(), 'rules': rules})
 
 
 def _read(path):
@@ -143,12 +171,12 @@ def unsaved_sessions(vault, state, current=None, now=None):
             if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info):
                 continue
             value = _read(entry.path)
-        except (OSError, ValueError):
-            continue
-        last = value.get('last') if isinstance(value, dict) else None
-        if (type(last) not in (int, float) or not math.isfinite(last) or not isinstance(value.get('rules'), list)
-                or not 0 <= now - last <= CUE_WINDOW_DAYS * 86400):
-            continue
+            last = value.get('last') if isinstance(value, dict) else None
+            if (type(last) not in (int, float) or not math.isfinite(last) or not isinstance(value.get('rules'), str)
+                    or not 0 <= now - last <= CUE_WINDOW_DAYS * 86400):
+                continue
+        except (OSError, ValueError, OverflowError, RecursionError):
+            continue  # one damaged file hides only itself
         if harness == 'claude':
             if ledger is None:
                 try:
@@ -160,6 +188,8 @@ def unsaved_sessions(vault, state, current=None, now=None):
                 continue  # chat-trace backfill already wrote it or marked it as nothing worth keeping
         if rules is None:
             rules = rule_signature(vault)
+            if rules is None:
+                return []  # the rule files cannot be read now, so whether one changed is unknown
         if value['rules'] == rules:
             found.append((last, harness, session))
     return sorted(found)
