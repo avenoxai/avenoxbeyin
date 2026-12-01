@@ -261,6 +261,14 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_planetscale_sentence_punctuation(self):
+        for size in (32, 43, 64):
+            token = 'pscale_pw_' + 'x.y' + 'a' * (size - 3)
+            for punctuation in ('.', '...', '!,', ''):
+                with self.subTest(size=size, punctuation=punctuation):
+                    self.assertEqual(redact('Use ' + token + punctuation, self.state),
+                                     ('Use [REDACTED]' + punctuation, 1))
+
     def test_infrastructure_and_platform_token_formats_are_redacted(self):
         """More fixed-prefix formats from the gitleaks default rules. Each one passed through
         untouched when it stood alone, outside a NAME=value assignment."""
