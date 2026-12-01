@@ -2807,7 +2807,8 @@ def main(argv=None, return_result=False, outside_check=True):
             _ensure_scripts_path()
             import beyin_v3_journey as journey_mod
             with store._connect() as db:
-                result = journey_mod.collect_journey(vault, state, store, db, months=args.months)
+                result = journey_mod.collect_journey(vault, state, store, db, months=args.months,
+                                                     details=args.details, publication=args.write)
             view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
             if view_conflicts:
                 result['view_conflicts'] = view_conflicts
@@ -2819,8 +2820,6 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['partial'] = True
                     result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
                                              'warning_count': len(warnings), 'truncated': len(warnings) > 20}
-            if args.details:
-                result['details'] = journey_mod.live_details(vault, state, store, result['window'])
             if args.write:
                 if result.get('partial'):
                     raise ValueError('Journey publication requires a successful source sync')

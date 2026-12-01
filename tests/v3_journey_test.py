@@ -192,13 +192,21 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
+        comp = vault / '🔮 850-Companion'
+        (comp / 'Threads.md').write_text('# Threads\n## Active Threads\n### Verified\nOpened: 2026-03-03\n'
+                                          '### Planned\nFollow-up: 2026-03-22\n', encoding='utf-8')
+        _write_receipt(vault, 'first-client', 'Checked the pump.', ['knowledge/concepts/learning.md'],
+                       '2026-04-03T12:00:00Z')
+        shared_moc = vault / 'knowledge/MOC.md'
+        shared_moc.write_bytes(b'# Shared map\n')
         before = snapshot(vault)
         result = run('journey', '--details')
+        self.assertEqual(result['opened_threads'], {'2026-03': 1})
         self.assertEqual(snapshot(vault), before)
         details = result['details']
         self.assertEqual([row['title'] for row in details['concepts']], ['PumpTitleCanary'])
         self.assertEqual(sorted((row['name'], row['date']) for row in details['first_observed']),
-                         [('hydraulics', '2026-04-01'), ('workshop', '2026-04-01')])
+                         [('codex', '2026-04-03'), ('hydraulics', '2026-04-01'), ('workshop', '2026-04-01')])
         self.assertNotIn('SecretTitleCanary', str(details))
         self.assertNotIn('secret-tag', str(details))
 
@@ -211,6 +219,7 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
             self.assertIn('visibility: private', data)
             self.assertNotIn('Canary', data)
             self.assertNotIn('workshop', data)
+        self.assertEqual(shared_moc.read_bytes(), b'# Shared map\n')
         self.assertIn('[[knowledge/v3/journey|', moc.read_text(encoding='utf-8'))
         self.assertIn('2026-04', page.read_text(encoding='utf-8'))
         self.assertEqual(set(run('journey', '--write')['publication']['files'].values()), {'unchanged'})
@@ -229,6 +238,21 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
             self.assertEqual(run('journey', '--write')['publication']['status'], 'skipped_user_edit')
             self.assertEqual(snapshot(vault), checkpoint)
             path.write_bytes(original)
+
+    def test_write_refuses_redirected_page(self):
+        root, vault, _, env = self._make_vault()
+        folder = vault / 'knowledge/v3'
+        folder.mkdir(parents=True, exist_ok=True)
+        outside = root / 'outside.md'
+        outside.write_bytes(b'untouched')
+        try:
+            (folder / 'journey.md').symlink_to(outside)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+        result = self._run_entry(vault, ['journey', '--write'], env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(outside.read_bytes(), b'untouched')
+        self.assertFalse((folder / 'MOC.md').exists())
 
     def test_completed_tasks_journal_and_thread_variants(self):
         """Completed tasks, dated Journal.md headings, bullet/active-status closed threads are counted accurately."""
