@@ -64,6 +64,22 @@ class NoteEditTest(unittest.TestCase):
                               text=True, encoding='utf-8', capture_output=True, timeout=30,
                               env=os.environ.copy(), cwd=cwd)
 
+    def test_evidence_filter_allows_root_alias_but_rejects_links_under_it(self):
+        from beyin_v3_recap import source_filter
+        note = self.write('notes/visible.md')
+        alias = self.vault.parent / 'vault-alias'
+        try:
+            alias.symlink_to(self.vault, target_is_directory=True)
+            (self.vault / 'redirect').symlink_to(note.parent, target_is_directory=True)
+            (self.vault / 'linked.md').symlink_to(note)
+        except OSError as exc:
+            self.skipTest(f'symlinks unavailable: {exc}')
+        allowed = source_filter(alias, self.state)
+        self.assertTrue(allowed('notes/visible.md'))
+        self.assertFalse(allowed('redirect/visible.md'))
+        self.assertFalse(allowed('linked.md'))
+        self.assertFalse(allowed('../vault/notes/visible.md'))
+
     def test_similar_rules_count_only_in_the_same_scope(self):
         from beyin_v3_notes import repeated_rules
         source = 'companion/Kurallar.md'
