@@ -289,6 +289,38 @@ class AgentOrphanRecoveryTest(fixtures.AgentFiles):
         self.assertFalse(saved.get('card_reconcile'))
 
 
+class AgentApprovalCountTest(fixtures.AgentFiles):
+    def cli(self, *argv):
+        output = io.StringIO()
+        with patch.object(yakala.sys, 'stdout', output):
+            self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=self.state), 0)
+        return json.loads(output.getvalue())
+
+    def stop_without_client(self):
+        # No agent CLI: the real worker ends the job as approval_required at once.
+        with patch.object(yakala, '_agent_executable', side_effect=FileNotFoundError('claude')):
+            self.assertEqual(yakala.main(['_ajan-worker', '--state', str(self.state)],
+                                         vault=self.vault, state=self.state), 0)
+
+    def waiting(self):
+        cards = self.cli('liste', '--durum', 'onay-bekliyor')['kartlar']
+        return self.cli('ajan')['onay_bekliyor'], len(cards)
+
+    def test_released_and_resent_approvals_leave_the_status_count(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        self.assertEqual(self.waiting(), (1, 1))
+        self.assertEqual(self.cli('ajan-serbest', card['id'])['status'], 'ajan_karti_serbest')
+        self.assertEqual(self.waiting(), (0, 0))
+        self.cli('ajan-gonder', card['id'], '--istek', 'Yeniden özetle.')
+        self.stop_without_client()
+        self.assertEqual(self.waiting(), (1, 1))
+        self.cli('ajan-serbest', card['id'])
+        self.assertEqual(self.waiting(), (0, 0))
+        self.assertNotIn('onay', yakala.session_notice(self.vault, self.state))
+
+
 
 class AgentBridgeLeaseTest(unittest.TestCase):
     setUp = fixtures.AgentBridgeFilesTest.setUp
