@@ -10390,6 +10390,30 @@ def _agent_ask_view(client, as_json):
     return 'pencere' if answer in ('2', 'pencere', 'p') else 'gizli'
 
 
+def _agent_waiting_cards(vault, state, jobs):
+    """Cards an approval_required job still owns: its onay-bekliyor card, or ajanda while the card write is pending."""
+    waiting, renamed = set(), None
+    for job in jobs:
+        if job['state'] != 'approval_required':
+            continue
+        try:
+            path = _agent_card_path(vault, job)  # also a card left in a previous inbox
+        except (OSError, ValueError, KeyError, TypeError):
+            if renamed is None:
+                renamed = {card['meta'].get('ajan_isi'): card['path'] for card in cards(vault, state)}
+            path = renamed.get(job['id'])
+            if path is None:
+                continue
+        try:
+            meta, _ = read_card(path)
+        except (OSError, UnicodeDecodeError):
+            continue
+        if meta.get('ajan_isi') == job['id'] and (
+                meta.get('durum') == 'onay-bekliyor' or (meta.get('durum') == 'ajanda' and job.get('card_reconcile'))):
+            waiting.add(os.path.normcase(str(Path(path).resolve())))
+    return waiting
+
+
 def agent_status(vault, state):
     config = agent_settings(vault, state)
     jobs = _agent_jobs(vault, state)
@@ -10397,8 +10421,8 @@ def agent_status(vault, state):
             'sinir': 1,
             'sirada': sum(job['state'] in ('preparing', 'queued') for job in jobs),
             'calisiyor': sum(job['state'] == 'running' for job in jobs),
-            # The card owns "waiting for the user": release, re-send and bitti change only the card.
-            'onay_bekliyor': len(listing(vault, 'onay-bekliyor', state)['kartlar']),
+            # Release, re-send and bitti change only the card, so a job waits only while it still owns it.
+            'onay_bekliyor': len(_agent_waiting_cards(vault, state, jobs)),
             'isler': [{key: job.get(key) for key in ('id', 'card_id', 'client', 'session_id', 'state', 'result_summary')}
                      for job in jobs[-50:]]}
 
