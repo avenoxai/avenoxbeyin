@@ -1924,7 +1924,7 @@ def main(argv=None, return_result=False, outside_check=True):
                         argument_parser.error("--project-root is required with --uninstall for openbot")
                     result = bridge_mod.uninstall_bridge(args.harness, vault=vault, state=state, roots=args.project_root)
                 else:
-                    result = bridge_mod.uninstall_bridge(args.harness, state=state)
+                    result = bridge_mod.uninstall_bridge(args.harness, state=state, vault=vault)
             elif args.install:
                 if not args.project_root:
                     argument_parser.error("--project-root is required with --install")

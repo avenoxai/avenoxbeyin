@@ -687,7 +687,9 @@ def bridge_owner(harness, state=None, home=None):
     return _bridge_owner(harness, state, settings)
 
 
-def _bridge_owner(harness, state, settings):
+def _bridge_owner(harness, state, settings, vault=None):
+    """With a vault, this state's bridge that calls another vault still installed (a copy that kept
+    the state pin, not a move) is 'other', as in Kapı (#765)."""
     my_state = Path(state).resolve() if state is not None else None
     bindings = set()
     if harness == 'opencode':
@@ -717,9 +719,13 @@ def _bridge_owner(harness, state, settings):
     elif len(bindings) > 1:
         status = 'mixed'
     else:
-        owner, vault = next(iter(bindings))
-        return {'state': 'mine' if owner == my_state else 'other',
-                'owner_state': str(owner), 'vault': str(vault)}
+        owner, bound = next(iter(bindings))
+        mine = owner == my_state
+        if mine and vault is not None:
+            from beyin_v3_kapi import _other_installed_vault
+            mine = not _other_installed_vault(str(bound), os.path.realpath(vault))
+        return {'state': 'mine' if mine else 'other',
+                'owner_state': str(owner), 'vault': str(bound)}
     return {'state': status, 'owner_state': None, 'vault': None}
 
 
@@ -1184,7 +1190,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    owner_info = _bridge_owner(harness, state, data)
+    owner_info = _bridge_owner(harness, state, data, vault)
     if owner_info['state'] in ('unidentified', 'mixed'):
         raise ValueError(f'Global bridge for {harness} has {owner_info["state"]} ownership; preserved')
     replaced_owner = None
@@ -1307,7 +1313,7 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    owner = _bridge_owner(harness, state, data)['state'] if state is not None else None
+    owner = _bridge_owner(harness, state, data, vault)['state'] if state is not None else None
     if state is not None and owner != 'mine':
         # With no Beyin handler left at all, the GEMINI.md block has no owner to keep it.
         orphan = remove_gemini_md(home=home) if harness == 'antigravity' and owner == 'absent' else 0
@@ -1449,7 +1455,7 @@ def _main(argv=None):
                         pass
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
-            result = uninstall_bridge(args.harness, state=target_state)
+            result = uninstall_bridge(args.harness, state=target_state, vault=args.vault)
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
 
