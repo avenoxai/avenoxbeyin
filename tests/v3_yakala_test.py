@@ -408,6 +408,41 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('ikinci bakış', body)
         self.assertEqual(yakala.pending(self.vault), 1)
 
+    def test_recapture_requeues_a_finished_card_and_keeps_an_agent_card(self):
+        state = Path(self.tmp.name) / 'state'
+
+        def cli(*argv):
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=state), 0)
+            return json.loads(out.getvalue())
+
+        for index, (before, after) in enumerate((('islendi', 'bekliyor'), ('cikarildi', 'bekliyor'),
+                                                 ('hata', 'bekliyor'), ('bekliyor', 'bekliyor'),
+                                                 ('ajanda', 'ajanda'), ('onay-bekliyor', 'onay-bekliyor'))):
+            with self.subTest(before=before):
+                url = 'https://ornek.com/yazi-' + str(index)
+                first = cli('ekle', url, '--neden', 'ilk neden')
+                card = yakala.find_card(self.vault, first['id'], state)
+                card['meta']['durum'] = before
+                yakala.write_card(card['path'], card['meta'], card['body'])
+                self.assertEqual(yakala.find_card(self.vault, first['id'], state)['meta']['durum'], before)
+                again = cli('ekle', url, '--neden', 'yeni neden')
+                self.assertEqual((again['status'], again['id']), ('mevcut_karta_eklendi', first['id']))
+                rows = {row['id']: row['durum'] for row in cli('liste')['kartlar']}
+                self.assertEqual(rows[first['id']], after)
+                self.assertIn('yeni neden', yakala.find_card(self.vault, first['id'], state)['body'])
+                card = yakala.find_card(self.vault, first['id'], state)
+                card['meta']['durum'] = 'islendi'  # out of the queue before the next case
+                yakala.write_card(card['path'], card['meta'], card['body'])
+        self.assertEqual(cli('liste')['bekleyen'], 0)
+        # A replay of one delivery is not a new capture: the finished card stays finished.
+        url = 'https://ornek.com/tekrar-gonderim'
+        first = yakala.capture(self.vault, url=url, why='ilk', state=state, capture_id='a' * 32)
+        yakala.finish(self.vault, first['id'], state=state)
+        replay = yakala.capture(self.vault, url=url, why='ilk', state=state, capture_id='a' * 32)
+        self.assertEqual(replay['status'], 'ayni_yakalama')
+        self.assertEqual(yakala.pending(self.vault, state), 0)
+
     def test_capture_requires_something(self):
         with self.assertRaises(ValueError):
             yakala.capture(self.vault, why='yalniz neden')
