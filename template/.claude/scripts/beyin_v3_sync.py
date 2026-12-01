@@ -1189,8 +1189,17 @@ class SyncEngine:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts = [], []
         known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
-        from beyin_v3_receipt_forget import forgotten_names
-        forgotten = forgotten_names(self.root, names, warnings)
+        forgotten = set()
+        for name in names:
+            marker = re.fullmatch(r'([0-9a-f]{64})\.forgotten', name)
+            if not marker:
+                continue
+            digest = marker.group(1)
+            try:
+                if receipt_forgotten(self.root, digest):
+                    forgotten.add(digest)
+            except (ValueError, OSError):
+                warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
         for filename, event in known.items():
             if filename[:-3] in forgotten:
                 db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))

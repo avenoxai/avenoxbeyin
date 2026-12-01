@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-import re
 import stat
 import subprocess
 from pathlib import Path
@@ -19,20 +18,6 @@ def _checked_folder(vault):
     if info and (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0)):
         raise PreviewError('Redirected or non-directory receipts path')
     return folder
-
-
-def forgotten_names(vault, names, warnings):
-    selected = set()
-    for name in names:
-        if not re.fullmatch(r'[0-9a-f]{64}\.forgotten', name):
-            continue
-        digest = name[:-len(SUFFIX)]
-        try:
-            if receipt_forgotten(vault, digest):
-                selected.add(digest)
-        except (ValueError, OSError):
-            warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
-    return selected
 
 
 def _evidence(vault, relative):
