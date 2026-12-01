@@ -196,3 +196,5 @@ Jev varsayılan kapalıdır. Kullanıcı istemeden açma, API anahtarı isteme v
 Sonuç hiçbir zaman kayıt onayı veya görev tamamlandığının kanıtı değildir. Geçici fikirleri tercihe dönüştürme, başka projedeki farkı çelişki sayma. Belirsiz, eski, iptal edilmiş veya tam bağlamı sığmayan kaynakları açıp incele. Son karardan sonra yalnız gerekli `note-create`, `task-update` ve receipt akışını kullan. Jev olmadan aynı kaynak incelemesini mevcut konuşmada yap; temel hafıza akışını durdurma.
 
 `remote_allowed: false` kaydı yerelde tutar, başlığı dahil Jev'e göndermez. `visibility: private` otomatik bağlama da girmez. Kullanıcının mahremiyetini model puanıyla aşma. Yerel devam referanslarını geçmiş konuşmanın tamamı gibi sunma.
+
+Kullanıcı bir oturumun değişikliklerini geri almak istediğinde önce `session-undo --session ID --plan` çalıştır; gerekiyorsa `--note YOL` ile kapsamı daralt. Plandaki geri dönecek, arşivlenecek ve atlanacak dosyaları kullanıcıya göster. Kullanıcı bu planı açıkça onaylayınca aynı seçimlerle `--apply PLAN_ID` çalıştır. Plan değişmişse yeni planı göster ve yeni onay iste. Çıktıdaki arşiv yolunu kullanıcıya ver.

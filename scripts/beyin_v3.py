@@ -1669,7 +1669,11 @@ def parser(note_namespace=None, is_json=False):
     who.add_argument("--harness", choices=["claude", "pi"], help="This client's own session from the environment")
     who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
     writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
-    undo = sub.add_parser("session-undo", help="Plan only: notes of one client session that could be restored, from which backup")
+    undo = sub.add_parser("session-undo", help="Preview session note restores and archives; apply only a reviewed plan")
+    undo_mode = undo.add_mutually_exclusive_group()
+    undo_mode.add_argument("--plan", action="store_true", help="Read-only preview (default)")
+    undo_mode.add_argument("--apply", metavar="PLAN_ID", help="Apply exactly the preview with this digest")
+    undo.add_argument("--note", help="Limit preview or application to this exact source")
     undo_who = undo.add_mutually_exclusive_group(required=True)
     undo_who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
     undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
@@ -2701,12 +2705,25 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("session key must be 24 lowercase hex characters")
             if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
                 raise ValueError("--client names a client, such as claude or pi")
-            if not (state / "memory.sqlite3").exists():
+            if args.note is not None:
+                write_log.check_source(args.note)
+            if args.apply and not (state / "memory.sqlite3").is_file():
+                raise ValueError('no local history for the reviewed plan')
+            if args.apply:
+                restore_sync = load_sync()(vault, state)
+                result = write_log.apply_restore(restore_sync, key, args.client, args.audience, args.note, args.apply)
+            elif not (state / "memory.sqlite3").exists():
                 result = {"session": key, "client": args.client, "applied": False, "log": "absent",
                           "limits": write_log.UNDO_LIMITS, "notes": []}
             else:
-                result = write_log.undo_plan(load_engine().MemoryStore(state, vault, read_only=True), vault, key,
-                                             client=args.client, audience=args.audience)
+                reader = load_engine().MemoryStore(state, vault, read_only=True)
+                result = write_log.undo_plan(reader, vault, key, client=args.client, audience=args.audience)
+                if args.note:
+                    result['notes'] = [row for row in result['notes'] if row.get('source') == args.note]
+                selected = write_log.restore_selection(reader, result, args.audience, args.note)
+                result['apply_actions'] = [{'source': row['source'], 'action': row['action']} for row in selected['entries']]
+                if selected['entries']:
+                    result['plan_id'] = write_log.restore_token(selected)
         elif args.command == "session-writes":
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log

@@ -662,6 +662,86 @@ class SessionUndoPlanTest(unittest.TestCase):
                           'the session created this note'])
         self.assertEqual((database.read_bytes(), (self.vault / 'notes/a.md').read_bytes()), before)
 
+    def test_stale_plan_and_second_write_failure_preserve_current_notes(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        for name in ('a', 'b'):
+            src = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': src, 'text': 'original'}, session='seed')
+            self.edit_as(src, 'original', 'changed', 'undo')
+        engine = SyncEngine(self.vault, self.state)
+        key = session_key('undo')
+        token = self.plan('--session', 'undo')['plan_id']
+        originals = {src: src.read_bytes() for src in (self.vault / 'notes').glob('*.md')}
+        rewrite = log._rewrite
+        count = 0
+        def fail_second(*args):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError('simulated disk error')
+            return rewrite(*args)
+        with patch.object(log, '_rewrite', side_effect=fail_second), self.assertRaisesRegex(OSError, 'simulated'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        self.assertTrue(all(src.read_bytes() == data for src, data in originals.items()))
+        src = self.vault / 'notes/a.md'
+        src.write_bytes(src.read_bytes() + b'hand edit')
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        self.assertTrue(src.read_bytes().endswith(b'hand edit'))
+
+    def test_interrupted_restore_recovers_on_retry_from_durable_backup(self):
+        for name in ('a', 'b'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'modified', 'crash-session')
+        before = {path: path.read_bytes() for path in (self.vault / 'notes').glob('*.md')}
+        token = self.plan('--session', 'crash-session')['plan_id']
+        script = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from beyin_v3_sync import SyncEngine
+import beyin_v3_writelog as log
+engine = SyncEngine(sys.argv[2], sys.argv[3])
+original = log._rewrite
+def crash(*args):
+    original(*args)
+    os._exit(71)
+log._rewrite = crash
+log.apply_restore(engine, log.session_key('crash-session'), 'claude', 'internal', None, sys.argv[4])
+"""
+        result = subprocess.run([sys.executable, '-c', script, str(ROOT / 'template/.claude/scripts'),
+                                 self.vault, self.state, token], cwd=self.vault, timeout=30)
+        self.assertEqual(result.returncode, 71)
+        self.assertEqual(sum(path.read_bytes() != data for path, data in before.items()), 1)
+        result = self.plan('--session', 'crash-session', '--apply', token)
+        self.assertEqual(result['status'], 'rolled_back')
+        self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
+    def test_reviewed_plan_restores_two_notes_and_archives_created_note(self):
+        before = {}
+        for name in ('a', 'b'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            before[source] = (self.vault / source).read_bytes()
+            self.edit_as(source, 'original', 'modified', 'apply-session')
+        self.run_cli('note-create', {'source': 'notes/new.md', 'text': 'session creation'}, session='apply-session')
+        created_bytes = (self.vault / 'notes/new.md').read_bytes()
+        plan = self.plan('--session', 'apply-session', '--plan')
+        result = self.plan('--session', 'apply-session', '--apply', plan['plan_id'])
+        self.assertTrue(result['applied'])
+        self.assertFalse((self.vault / 'notes/new.md').exists())
+        self.assertEqual((self.vault / result['archived'][0]['archive']).read_bytes(), created_bytes)
+        engine = SyncEngine(self.vault, self.state)
+        with engine.store._connect() as db:
+            for source, raw in before.items():
+                self.assertEqual((self.vault / source).read_bytes(), raw)
+                rid, = db.execute('SELECT id FROM markdown_sources WHERE source=?', (source,)).fetchone()
+                versions = engine.store.history(rid, 'internal')
+                self.assertGreaterEqual(len(versions), 3)
+                self.assertEqual(versions[-1]['record']['source_sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(self.plan('--session', 'apply-session', '--apply', plan['plan_id'])['status'], 'already_applied')
+
     def test_a_reused_path_does_not_reveal_a_former_private_session(self):
         source = 'notes/reused.md'
         self.run_cli('note-create', {'source': source, 'text': 'private body',
