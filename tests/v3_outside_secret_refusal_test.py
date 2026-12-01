@@ -35,6 +35,7 @@ SPEC.loader.exec_module(cli)
 # A new command must be added here or to OUTSIDE_SECRET_COMMANDS: that is the decision.
 NOT_COVERED = {
     'init', 'sync', 'recover-views', 'skill-sync', 'doctor', 'scheduled-check', 'hook-reconcile',
+    'journey',  # Read-only monthly counts; the command accepts no caller-supplied text.
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',
     'jev-audit', 'jev-answer', 'history', 'project-scope', 'selftest', 'ingest-server', 'bridge',
