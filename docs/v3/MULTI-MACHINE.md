@@ -551,7 +551,9 @@ Komutlar:
   `--replay` başka bir vault'a bağlı kaydı hiçbir şey yazmadan `failed` yapar. Bu alan
   eklenmeden önce kuyruğa girmiş kayıtlar eskisi gibi state'in kendi vault'una uygulanır.
 - `--list [--status pending|applied|conflict|failed|dismissed]`, `--replay`, `--clear-applied`
-  (uygulanan ve kapatılan kayıtları siler), `--retry <id>` (incelenmiş `conflict`/`failed`
+  (uygulanan ve kapatılan kayıtları siler; kimliklerini `<state>/mutation-tombstones.json`
+  dosyasında tutar, böylece silinen bir mutasyonun yeniden gönderilmesi de tek kayda iner ve
+  yeniden uygulanmaz; dosya en yeni 1024 kimliği tutar), `--retry <id>` (incelenmiş `conflict`/`failed`
   kaydı yeniden `pending` yapar), `--dismiss <id>`.
 
 Kuyruk `<state>/mutation-queue.jsonl`, kimlik `<state>/device.json` dosyasındadır. State her

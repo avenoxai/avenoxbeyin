@@ -36,6 +36,10 @@ import time
 import uuid
 
 MUTATION_QUEUE_FILE = "mutation-queue.jsonl"
+# The ids --clear-applied prunes, so a resend of a pruned mutation stays a no-op. Bounded: past
+# TOMBSTONE_MAX_RECORDS the oldest are forgotten, and a resend that late is queued again.
+TOMBSTONE_FILE = "mutation-tombstones.json"
+TOMBSTONE_MAX_RECORDS = 1024
 SETTINGS_FILE = "mutation-queue-settings.json"
 DEVICE_FILE = "device.json"
 PRESENCE_DEVICE_FILE = "parallel-presence-device.json"
@@ -222,6 +226,13 @@ def _enqueue_mutation(
                         (binding is not None and item.get("vault_binding", binding) != binding)):
                     raise ValueError("mutation_id already used for a different mutation")
                 return dict(item, duplicate=True)
+        for item in _read_tombstones(state_dir):
+            if item["mutation_id"] == client_id:
+                if ((item.get("action"), item.get("source"), item.get("payload_sha256")) !=
+                        (action, source, _payload_digest(payload)) or
+                        (binding is not None and item.get("vault_binding", binding) != binding)):
+                    raise ValueError("mutation_id already used for a different mutation")
+                return dict(item, duplicate=True)
     machine_id = get_machine_id(state_dir)
 
     now = time.time()
@@ -283,6 +294,31 @@ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
             if status is None or item.get('status') == status:
                 mutations.append(item)
     return mutations
+
+
+def _payload_digest(payload):
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _tombstone_path(state):
+    from beyin_v3_notes import _unlinked
+    path = Path(state) / TOMBSTONE_FILE
+    _unlinked(path)
+    return path
+
+
+def _read_tombstones(state):
+    path = _tombstone_path(state)
+    if not path.is_file():
+        return []
+    try:
+        items = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError("invalid " + TOMBSTONE_FILE + "; preserve and repair it") from exc
+    if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("mutation_id"), str)
+                                              for i in items):
+        raise ValueError("invalid " + TOMBSTONE_FILE + "; preserve and repair it")
+    return items
 
 
 def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
@@ -671,6 +707,12 @@ def _clear_applied(state: str | Path) -> dict:
     remaining = [m for m in all_mutations if m.get("status") not in ("applied", "dismissed")]
     pruned = len(all_mutations) - len(remaining)
     if pruned:
+        from beyin_v3_sync import atomic
+        tombstones = _read_tombstones(state_dir) + [
+            {key: m[key] for key in ("mutation_id", "action", "source", "status", "vault_binding") if key in m}
+            | {"payload_sha256": _payload_digest(m.get("payload"))}
+            for m in all_mutations if m.get("status") in ("applied", "dismissed")]
+        atomic(_tombstone_path(state_dir), json.dumps(tombstones[-TOMBSTONE_MAX_RECORDS:], ensure_ascii=False) + "\n")
         _save_all_mutations(state_dir, remaining)
     return {"status": "succeeded", "pruned": pruned, "remaining": len(remaining)}
 
