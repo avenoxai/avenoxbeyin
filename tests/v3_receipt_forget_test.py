@@ -1,6 +1,7 @@
 """Exercise explicit forgetting and durable cross-device identity with installed clients."""
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -69,16 +70,27 @@ class ReceiptForgetTest(unittest.TestCase):
         self.assertEqual((other / 'note.md').read_text(), 'Existing local note')
 
     def test_missing_source_and_git_local_history(self):
+        git = shutil.which('git')
+        self.assertIsNotNone(git, 'Git is required for the local history fixture')
+        self.env['PATH'] = os.pathsep.join((str(Path(git).parent), self.env['PATH']))
         for args in (['init', '-q'], ['add','--', self.source.relative_to(self.vault).as_posix()],
                      ['-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','-qm','one receipt']):
-            subprocess.run(['git', *args], cwd=self.vault, check=True, capture_output=True)
+            subprocess.run([git, *args], cwd=self.vault, env=self.env, check=True, capture_output=True)
         self.source.unlink()
-        git = self.command('receipt-forget', '--hash', self.digest)['git']
-        self.assertTrue(git['seen_in_local_refs'])
-        self.assertFalse(git['seen_in_remote_tracking_refs'])
+        history = self.command('receipt-forget', '--hash', self.digest)['git']
+        self.assertEqual(history['status'], 'checked_local_refs')
+        self.assertTrue(history['seen_in_local_refs'])
+        self.assertFalse(history['seen_in_remote_tracking_refs'])
         self.assertEqual(self.command('receipt-forget','--hash',self.digest,'--apply')['status'], 'forgotten')
         with closing(sqlite3.connect(self.state/'memory.sqlite3')) as db:
             self.assertIsNone(db.execute('SELECT id FROM receipts WHERE id=?',(self.key,)).fetchone())
+
+    def test_preview_with_git_unavailable_preserves_local_footprint(self):
+        self.env['PATH'] = str(self.root / 'missing-tools')
+        preview = self.command('receipt-forget', '--hash', self.digest)
+        self.assertEqual(preview['git'], {'status': 'unavailable'})
+        self.assertEqual(preview['indexed_rows'], 1)
+        self.assertEqual(preview['source_file_count'], 1)
 
     def test_outside_apply_keeps_raw_receipt_identity_out_of_outputs_and_marker(self):
         for flags in ([], ['--apply']):
