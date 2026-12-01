@@ -1017,6 +1017,23 @@ class MutationQueueTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'mutation_id'):
             mutation.enqueue_mutation(self.state, 'note_create', 'notes/once.md', payload, mutation_id='../x')
 
+    def test_client_mutation_id_stays_a_no_op_after_clear_applied(self):
+        payload = {'text': 'first version'}
+        mutation.enqueue_mutation(self.state, 'note_create', 'notes/a.md', payload, mutation_id='client-0001')
+        self.assertEqual(mutation.replay_mutations(self.vault, self.state, self.sync)['applied'], 1)
+        self.assertEqual(mutation.clear_applied(self.state)['pruned'], 1)
+        (self.vault / 'notes/a.md').unlink()  # The person deletes the note after the first replay.
+        self.sync.sync()
+        again = mutation.enqueue_mutation(self.state, 'note_create', 'notes/a.md', payload, mutation_id='client-0001')
+        self.assertTrue(again.get('duplicate'))
+        self.assertEqual(again['status'], 'applied')
+        self.assertEqual(mutation.list_mutations(self.state), [])
+        self.assertEqual(mutation.replay_mutations(self.vault, self.state, self.sync)['applied'], 0)
+        self.assertFalse((self.vault / 'notes/a.md').exists())
+        with self.assertRaisesRegex(ValueError, 'different mutation'):
+            mutation.enqueue_mutation(self.state, 'note_create', 'notes/a.md', {'text': 'other'},
+                                      mutation_id='client-0001')
+
     def test_enqueue_and_replay_keep_the_runtime_vault_binding(self):
         # An enqueue for another vault is refused like an ordinary write, so a replay from this
         # vault cannot write that vault's content here (review on #409).
