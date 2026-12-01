@@ -1611,13 +1611,15 @@ def parser(note_namespace=None, is_json=False):
     queue_action.add_argument("--dismiss", metavar="MUTATION_ID", help="Dismiss a reviewed conflict or failed mutation")
     mutation_queue.add_argument("--status", choices=["pending", "applied", "conflict", "failed", "dismissed"], help="Filter status for --list")
     mutation_queue.add_argument("--file", default="-", help="JSON {action, source, payload, mutation_id?} for --enqueue, or - for stdin")
-    devices = sub.add_parser("devices", help="Opt-in staged multi-device layout (off by default): detect, plan, apply")
+    devices = sub.add_parser("devices", help="Opt-in staged multi-device layout (off by default): detect, plan, apply, sync-once")
     devices_action = devices.add_mutually_exclusive_group()
     devices_action.add_argument("--detect", action="store_true", help="Describe this machine and the levels it is ready for; writes nothing")
     devices_action.add_argument("--plan", action="store_true", help="Show what --apply would store and the steps left to you; writes nothing")
     devices_action.add_argument("--apply", action="store_true", help="Store the chosen level in the runtime state; writes nothing in the vault")
-    devices.add_argument("--level", choices=["solo", "phone"], help="solo: one computer; phone: + phone or tablet via a file sync service")
+    devices_action.add_argument("--sync-once", action="store_true", help="Run one bounded Git fetch/rebase + local sync turn (computers level only)")
+    devices.add_argument("--level", choices=["solo", "phone", "computers"], help="solo: one computer; phone: + phone/tablet via file sync; computers: multiple computers via Git")
     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
+    devices.add_argument("--push", action="store_true", help="With --sync-once: push local commits after a clean rebase and local sync")
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
     context.add_argument("--near-name", action="store_true", help="Expand a missing word to a unique nearby title or alias in local context")
@@ -2993,12 +2995,25 @@ def main(argv=None, return_result=False, outside_check=True):
             given = [name for name, value in options.items() if value is not None]
             if given and not (args.plan or args.apply):
                 raise ValueError("--" + given[0].replace("_", "-") + " is only valid with --plan or --apply")
+            if args.push and not args.sync_once:
+                raise ValueError("--push is only valid with --sync-once")
             if args.detect:
                 result = devices_mod.detect(vault, state)
             elif args.plan:
                 result = devices_mod.public_plan(devices_mod.plan(vault, state, options))
             elif args.apply:
                 result = devices_mod.apply(vault, state, options)
+            elif args.sync_once:
+                def _run_local_sync():
+                    eng = load_sync()(vault, state)
+                    try:
+                        return eng.sync()
+                    finally:
+                        try:
+                            eng.store.conn.close()
+                        except Exception:
+                            pass
+                result = devices_mod.sync_once(vault, state, push=bool(args.push), sync_callback=_run_local_sync)
             else:
                 result = devices_mod.status(vault, state)
         elif args.command == "context":
@@ -3269,23 +3284,27 @@ def main(argv=None, return_result=False, outside_check=True):
                 and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
                      or os.environ.get("PI_SESSION_ID"))):
             mark_session_edit(state, vault, result.get("source"))
+        exit_code = 0
+        if (args.command == "devices" and args.sync_once and isinstance(result, dict)
+                and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "sync_degraded")):
+            exit_code = 2
         if return_result:
-            return result, 0
+            return result, exit_code
         if args.command == "recap" and args.human and not args.json and isinstance(result.get("daily_summary"), dict):
             _ensure_scripts_path()
             import beyin_v3_recap as recap_mod
             recap_mod.write_human_output(recap_mod.format_human(result), stream=sys.stdout)
-            return 0
+            return exit_code
         if args.command == "journey" and args.human and not args.json:
             _ensure_scripts_path()
             import beyin_v3_journey as journey_mod
             journey_mod.write_human_output(journey_mod.format_human(result), stream=sys.stdout)
-            return 0
+            return exit_code
         if args.command == "context" and args.list_mode:
             print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
         else:
             print(json.dumps(result, ensure_ascii=True, indent=2))
-        return 0
+        return exit_code
     except Exception as exc:
         # No traceback or raw input dump: callers retain their local source files.
         error = {"error": type(exc).__name__, "message": str(exc)}
