@@ -109,6 +109,8 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 **İsteğe bağlı paket:** [Video motoru](extras/video-motoru/README.md), boş başlayıp her videoda markanı ve düzeltmelerini not alarak gelişen bir video skill'i. Kurucu onu getirmez; istersen `skill-import` ile alırsın.
 
+Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
+
 </details>
 
 <a id="istemciler"></a>

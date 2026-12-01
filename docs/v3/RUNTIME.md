@@ -97,6 +97,9 @@ The explicit `context` command adds `unmatched_terms`: sorted, deduplicated quer
 
 For a manual lookup when you know two wordings, run `python3 beyin.py context "Kombi bakımı ne zaman" --also "boiler service"`. Supply one alternate alongside a positional query. Both wordings use the same source refresh, eligibility checks, audience, statuses and project. A single Workspace named in either wording scopes both. If the wordings name multiple Workspaces, select one with `--project`. An explicit project takes precedence. Use `--no-sync` to read the existing index. The alternate is local to this invocation, works with `--strip-fillers`, and is unavailable with `--file` and `--jev`.
 
+Açık yerel aramada `context "Xorblat" --near-name` en az beş harfli bilinmeyen bir sözcük için görünür başlık ve takma adlarda tek bir yakın ad arar. Birbirine yakın adaylar düzeltmeyi engeller. Dikte için kasada `knowledge/v3/query-aliases.json` dosyasına örneğin `{"zorbat":"zorblat"}` yazılabilir. Bu eşlemeler açık aramada, hedef ad görünür olduğunda uygulanır. Sonuca katkı yapan ve gösterilen düzeltme `query_corrections` alanında belirtilir. Otomatik kancanın eşiği korunur.
+
+
 Each wording ranks independently. Results alternate by rank, with the primary first at each rank. A repeated record ID keeps its first position. One final pack applies the requested limit and character budget. The wording that first contributes a record determines its excerpt. With `--share balanced`, the dominant-score comparison applies only to scores from the same wording. Compact `--list` retains its usual row limit and short snippets independently of the full-text budget. Its scores belong to the contributing wording. `unmatched_terms` describes the primary and `also_unmatched_terms` the alternate, both against the final delivered records. An empty delivery abstains. A partial lexical match can still be unrelated, so check the cited text. The extra wording adds up to one local ranking pass. There is no language detection, translation or automatic hook retry.
 
 Reported-by: @zPfizer ([#973](https://github.com/avenoxai/avenoxbeyin/issues/973)). @Srcanesen supplied the reverse-language examples in the same issue.
@@ -325,6 +328,17 @@ note filtering, and the existing skip behavior for invalid frontmatter are
 unchanged. The lower-level `scan_audit_candidates` helper keeps its best-effort
 default; the explicit audit uses its keyword-only `strict=True` option.
 
+`preferences --session-goal on` ile Claude Code, Codex ve Pi ilk kullanıcı mesajının en çok 240 karakterini sır süzgecinden geçirip makineye özel oturum durumunda tutar. İlk mesajda ve sıkıştırma sonrasında hedefi tekrar bağlama ekler. `goal --session ID --harness claude --set "Yeni hedef"` hedefi günceller. Aynı komut `--set` olmadan önceki hedefleri de gösterir.
+
+Checkpoint, yazım kayıtlarında adı geçen notları hedef cümlesiyle karşılaştırır. Bir not adı hedefte varsa diğer gözlenen adları ayrıca listeler. Anlamsal kapsam kararı kullanıcıya aittir. Hedefi taşınabilir Last-Session kartına da yazmak için checkpoint kartında açıkça `"include_goal": true` verilir. `preferences --session-goal off` yeni kaydı ve hedef aktarımını kapatır.
+
+`beyin.py preferences --receipt-notice on` Claude Code ve Codex Stop kancasında bu turda düzenlendiği gözlenen farklı kasa dosyalarının sayısını gösterir. Gerçekten gönderilen eksik kayıt hatırlatması da bildirilir. Varsayılan kapalıdır. Dosya adları, yollar ve metin kullanıcı iletisine girmez. Aynı yol birkaç kez düzenlense bile bir kez sayılır. Sayaç istemcinin bildirdiği editör olaylarını, oturuma atfedilebilen CLI yazımlarını ve Claude’un var olan sınırlı kabuk denetimini kullanır. Desteklenmeyen araçların yazımları sayıma girmeyebilir. Claude ertelenmiş kipte Stop sırasında ajana hatırlatma gönderilmediyse bildirim yalnızca gözlenen sayıyı söyler.
+
+Ekran kontrolü için geçici kasada ayarı açın. Claude Code ve Codex’te ayrı oturumlar başlatın. Bir turda iki test notu düzenleyip birincisini tekrar düzenleyin. İş kaydını yazdıktan sonra Stop bildirimindeki sayının 2 olduğunu, dosya adlarının bulunmadığını ve sonraki değişikliksiz turda bildirim çıkmadığını kontrol edin. Ayarı `--receipt-notice off` ile kapatıp yineleyin.
+
+Kasa dışında yapılan işler için iş kaydına `--evidence none --reason "Dış hizmette inceleme"` verilir. Bu biçim not kaynağı istemez. Eski sürümlerin kaydı okuyabilmesi için dosyada kayıt kendi yoluna işaret eder. Bu bağlantı değişen not kanıtı sayılmaz. Gerekçe özette saklanır. Açılış, haftalık denetim ve günlük özet bu kayıtları “kasa dışı iş” diye ayırır. Karşılaştırma işin doğruluğunu değil, kaynak yazımı gözlemini gösterir.
+
+Kurallar.md içindeki yeni bir liste maddesi aynı kapsamdaki mevcut bir maddeye benziyorsa `note-edit` çıktısında `similar_rule` görünür. Yazım engellenmez. Doctor hâlâ görünür kurallar için tekrar sayısını bildirir. Açılış bütçesi daraldığında açık kullanıcı sabitlemeleri önce gelir, kalan yer içinde tekrar edilen kurallar korunur.
 
 ### Onaylanan oturum geri alması
 
