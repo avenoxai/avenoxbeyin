@@ -247,6 +247,17 @@ class BackfillTest(unittest.TestCase):
         # A later summary is still possible for a skipped session.
         self.assertEqual(self.backfill.write(self.vault, self.state, self.s5, 'Sentetik ikinci özet.')['backfill'], 'written')
 
+    def test_a_session_traced_while_it_ran_is_not_offered_again(self):
+        # chat-trace write and a checkpoint's chat_trace are the live paths; once the session ends,
+        # a pending entry would make the agent write a second summary of the same session.
+        self.enable()
+        self.trace.write(self.vault, self.state, 'claude', self.s5, 'Kamera rayı planı canlı kaydedildi.')
+        self.trace.write(self.vault, self.state, 'claude', self.s1, 'Ray kararı checkpoint ile kaydedildi.',
+                         checkpoint_key=hashlib.sha256(b'checkpoint-step').hexdigest())
+        plan = self.plan()
+        self.assertEqual(plan['pending'], [])
+        self.assertEqual(plan['counts']['written'], 2)
+
     def test_writer_lock_taken_right_after_the_note_write_cannot_leave_the_session_pending(self):
         # #766: the note and the ledger entry used to be two separately locked steps. A prompt hook or
         # another writer taking the lock in between made the ledger step fail, the session stayed
