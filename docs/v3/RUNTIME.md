@@ -60,6 +60,12 @@ Yazım satırı eklenirken 30 günü geçen yazım satırlarından, receipt bağ
 
 `checkpoint` ayrıca `touched` ekler (#968 madde 4): oturumun ve istemcisinin şimdiye kadar satırı olan görünür notlar, satır türleriyle ve ilk satır sırasıyla, en çok 20 not ve kalanın sayısı (`more`). Liste karta yazılmaz; `--dry-run` liste vermez; anahtar türetilemezse ya da kayıt yoksa `unknown` döner. Terminal çıktısı notları `Bu oturumda değişen notlar (yazım kaydı):` satırında adlandırır.
 
+### Kaydedilmemiş düzeltme sinyali
+
+Claude Code ve Pi'de UserPromptSubmit, insan yazdığı bir istemde düzeltme veya tercih ipucu (`hayır`, `yanlış`, `öyle değil`, `bundan sonra`, `artık`, `her zaman`, `asla`, `tercih`, `istemiyorum`, `no` ile başlayan istem, `wrong`, `from now on`, `always`, `never`, `don't`, `I prefer`, `I told you`; `feedback_hint` gibi `sensitive_fold` ile katlanmış metinde) bulursa `correction-cues/<istemci>-<oturum>.json` dosyasına yalnız sayıyı, ilk ve son zamanı ve oturumun yazım kaydı anahtarlarını yazar. İstem metni tutulmaz. Sentetik tur, `no_memory` ve `[kaydetme]` ile kapatılan oturum sayılmaz; `[kaydetme]` oturumun dosyasını siler. Diğer istemcilerin CLI yazımı bir oturuma bağlanamadığından onlarda sayım yapılmaz.
+
+SessionStart, son 7 gündeki diğer oturumlardan yazım kaydında (`session-writes` okuyucusu) adı `Kurallar.md`, `Core.md` veya `Soul.md` olan bir dosyaya yazımı olmayanları sayar ve tek satır ekler: `Earlier sessions with a user correction or preference and no write to Kurallar.md, Core.md or Soul.md: N (latest YYYY-MM-DD, session XXXXXXXX). Read it and save what still holds.` Son oturum Claude Code'daysa ve sohbet izi açıksa satır `beyin.py chat-trace backfill --session OTURUM --show` komutunu verir. `chat-trace backfill` defterinde `written` veya `skipped` olan oturum sayılmaz. 7 günü geçen dosya okunurken silinir. Sınırlar: yazımın sırası bilinmez, oturumdaki herhangi bir kural dosyası yazımı yeter; insanın elle yaptığı düzenleme ve yazım kaydının gösteremediği satır (kitleye kapalı not, düşmüş sürüm) yazım sayılmaz; ipucu kelime eşleşmesidir, anlam denetimi değildir. Yeni bir tercih ayarı yoktur.
+
 ### Not kullanımı ve geri bildirim
 
 Otomatik bağlamda sunulan uygun notlar ve receipt'te kaynak gösterilen uygun notlar

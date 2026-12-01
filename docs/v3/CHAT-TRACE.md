@@ -80,6 +80,8 @@ python beyin.py chat-trace backfill --session OTURUM --file iz.txt    # açıkç
 python beyin.py chat-trace backfill --session OTURUM --skip           # kaydedilecek bir şey yok
 ```
 
+Defterde `written` veya `skipped` olan oturum, SessionStart'taki kaydedilmemiş düzeltme satırında da sayılmaz (RUNTIME.md, "Kaydedilmemiş düzeltme sinyali").
+
 - Varsayılan çağrı bir denemedir: vault'a ve state'e yazmaz. En eski oturum önce gelir;
   yalnız oturum hash'i, ilk gün, son etkinlik günü, insan turu sayısı ve boyut listelenir
   (`--limit`, varsayılan 20, en çok 200). Ham oturum kimliği, dosya yolu ve metin basılmaz.

@@ -1771,6 +1771,16 @@ def main(*, grant_origin=None):
                         reminder = result
             except Exception:
                 pass  # A failed optional tally must preserve the original decision and reminder.
+        if not args.metadata_only and not sync_note and event == 'UserPromptSubmit' and not is_synthetic_prompt(payload):
+            try:
+                # A count and times only, never the prompt; [kaydetme] is the receipt reminder's opt-out.
+                from beyin_v3_corrections import record_prompt
+                raw = payload.get('session_id')
+                opted_out = ('[kaydetme]' in prompt_text(payload).casefold() or (isinstance(raw, str) and (
+                    state / 'receipt-reminders' / (hashlib.sha256(raw.encode('utf-8')).hexdigest() + '.optout')).exists()))
+                record_prompt(vault, state, args.harness, payload, prompt_text(payload), opted_out)
+            except Exception:
+                pass  # A cue count can never cost the turn.
         if not args.metadata_only and event == 'UserPromptSubmit' and (state / 'chat-trace.json').is_file():
             try:
                 from beyin_v3_chat_trace import hint
@@ -1857,6 +1867,12 @@ def main(*, grant_origin=None):
                     if flagged:
                         review_notice += (f'Notes marked wrong or stale more often than ok: {flagged}. '
                                           'List them with beyin.py feedback --list.\n')
+                except Exception:
+                    pass  # Same contract as the review hint: informational only.
+                try:
+                    from beyin_v3_corrections import session_hash, session_notice
+                    raw = payload.get('session_id')
+                    review_notice += session_notice(vault, state, store, session_hash(raw) if isinstance(raw, str) else None)
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
             query = prompt_text(payload)
