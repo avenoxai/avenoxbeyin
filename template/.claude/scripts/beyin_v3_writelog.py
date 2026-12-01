@@ -388,6 +388,10 @@ def remember_receipt(store, event, session, cutoff):
         # Save only the aggregate at submission. Opening context must never rescan
         # the history of every ref, and older readers insert three context columns.
         status = receipt_evidence(store, store.vault_root, event)['status']
+        # Missing snapshots already read as unknown. External receipts carry
+        # their own declaration, so neither verdict needs local snapshot data.
+        if status not in ('verified', 'partial', 'claim_only'):
+            return
         with connect_log(store, write=True) as db:
             db.execute('CREATE TABLE IF NOT EXISTS receipt_evidence_snapshot '
                        '(fingerprint TEXT PRIMARY KEY, status TEXT NOT NULL, cutoff REAL NOT NULL)')

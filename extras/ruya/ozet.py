@@ -36,6 +36,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -147,6 +148,7 @@ def mesajlar(since, proje, kok=None, sayac=None):
         if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
             continue
         parca = []
+        kullanici_var = False
         with f.open(encoding="utf-8", errors="replace") as akis:
             for line in akis:
                 try:
@@ -154,17 +156,20 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 except ValueError:
                     continue
                 ts = d.get("timestamp")
-                if (not ts or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary")
-                        or _zaman(ts) <= since):
+                tur = d.get("type")
+                if not ts or tur not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
+                    continue
+                yeni = _zaman(ts) > since
+                if not yeni and (tur == "assistant" or kullanici_var):
                     continue
                 t = temiz(metin((d.get("message") or {}).get("content")))
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
-                if d.get("type") == "user":
-                    parca.append((ts, "KULLANICI", t))
-                elif d.get("type") == "assistant":
-                    parca.append((ts, "ASISTAN", t))
-        if any(r == "KULLANICI" for _, r, _ in parca):
+                if tur == "user":
+                    kullanici_var = True
+                if yeni:
+                    parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
+        if kullanici_var and parca:
             yield f, parca
 
 
@@ -378,16 +383,23 @@ def ozet_yaz(a):
     since, kaynak = baslangic(ruya, a.proje, a.since)
     kok = Path(a.projects_dir) if a.projects_dir else varsayilan_kok()
     sayac, satirlar, oturum_say, aday = {}, [], 0, None
+    jev_kayitlari = []
     for f, parca in mesajlar(since, a.proje, kok, sayac):
         out = []
+        onceki = ""
         for ts, rol, t in parca:
             if aday is None or _zaman(ts) > _zaman(aday["zaman"]):
                 aday = {"oturum": f.stem, "zaman": ts}
             if rol == "KULLANICI":
                 kesik = " [...]" if len(t) > a.mesaj_sinir else ""
-                out.append(f"[{ts[:16]}] KULLANICI: {t[:a.mesaj_sinir]}{kesik}")
+                gorunen = t[:a.mesaj_sinir]
+                out.append(f"[{ts[:16]}] KULLANICI: {gorunen}{kesik}")
+                jev_kayitlari.append({"oturum": f.stem[:8], "ts": ts[:16], "metin": gorunen[:1500],
+                                      "onceki": onceki})
             elif a.cevap_sinir > 0:
-                out.append(f"[{ts[:16]}] ASISTAN: {t[:a.cevap_sinir]}")
+                gorunen = t[:a.cevap_sinir]
+                out.append(f"[{ts[:16]}] ASISTAN: {gorunen}")
+                onceki = gorunen[-300:]
         oturum_say += 1
         satirlar.append(f"\n## Oturum {f.stem[:8]}\n" + "\n".join(out))
     not_yolu = not_ac(ruya, a.proje) if oturum_say else None  # yeni oturum yoksa not açılmaz
@@ -396,7 +408,7 @@ def ozet_yaz(a):
     isaret = {"proje": a.proje, "kok": str(kok.resolve()), "since": since.isoformat(), "ruya": str(ruya),
               "klasor_kimlik": kimlik(klasor),
               "not": not_yolu.name if not_yolu else None,
-              "aday": aday}
+              "aday": aday, "jev_kayitlari": jev_kayitlari, "atlanan_baglanti": sayac.get("atlanan", 0)}
     fd = os.open(klasor / ISARET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:
         json.dump(isaret, yaz, ensure_ascii=False)
@@ -410,6 +422,17 @@ def ozet_yaz(a):
             "yol": str(hedef), "not": str(not_yolu) if not_yolu else None,
             "kapatmak_icin": f"python3 -I ozet.py --kapat {hedef}",
             "vazgecmek_icin": f"python3 -I ozet.py --temizle {hedef}"}
+
+
+def komut_cikisi():
+    """Terminal kodlamasını koru; yönlendirilen JSON ve hata iletileri UTF-8 olsun."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        if stream.isatty():
+            stream.reconfigure(errors="backslashreplace")
+        else:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def main():
@@ -441,4 +464,5 @@ def main():
 
 
 if __name__ == "__main__":
+    komut_cikisi()
     main()

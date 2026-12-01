@@ -480,6 +480,12 @@ class HookInstallerTest(unittest.TestCase):
         first = self.lifecycle('UserPromptSubmit', 'local-goal', prompt='A notunu düzelt')
         self.assertIn('Session goal: A notunu düzelt', str(first))
         self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'local-goal', prompt='devam')))
+        private = 'SYNTHETIC_GOAL_PRIVATE_882'
+        self.lifecycle('UserPromptSubmit', 'optout-session', prompt='[kaydetme] ' + private)
+        self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'optout-session', prompt='new request')))
+        self.assertNotIn('Session goal:', str(self.lifecycle('SessionStart', 'optout-session', source='compact')))
+        for database in self.state.glob('session-goals*'):
+            self.assertNotIn(private.encode(), database.read_bytes())
         self.assertIn('Session goal: A notunu düzelt', str(self.lifecycle('SessionStart', 'local-goal', source='compact')))
         goal_setting(self.state, 'off')
         self.assertNotIn('Session goal:', str(self.lifecycle('SessionStart', 'local-goal', source='compact')))

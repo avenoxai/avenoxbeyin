@@ -184,8 +184,11 @@ class ClientTests(unittest.TestCase):
         return j.evaluate(self.vault,'',self.answer_items() if items is None else items,purpose='answer_check',transport=transport,**kw)
     def test_answer_check_keys_items_and_asks_one_backticked_choice_each(self):
         self.config()
-        result=self.answer_client()
-        self.assertFalse(result['degraded'])
+        # This fixture checks the request shape; test_deadline covers real elapsed time.
+        with patch.object(j, 'time', wraps=time) as clock:
+            clock.monotonic.return_value = 1.0
+            result=self.answer_client()
+        self.assertFalse(result['degraded'], result['diagnostics'])
         self.assertEqual(result['relations']['k1'],dict(choice='supports',confidence=.93,probabilities=self.choice()['probabilities']))
         body=self.calls[0]
         self.assertEqual(body['state'],dict(items=dict(

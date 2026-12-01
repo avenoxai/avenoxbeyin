@@ -18,7 +18,6 @@ from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict,
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
-from beyin_v3_sync import parse
 import beyin_v3_chat_trace
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
@@ -47,13 +46,12 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
     from beyin_v3_writelog import connect_bound_database
     if not key or not harness or not goal_setting(store.state_dir):
         return None
-    if text is not None:
-        if not isinstance(text, str) or len(text) > 12000:
-            return None
-        clean, _ = redact(text, store.state_dir)
-        text = ' '.join(clean.split())[:240].strip()
-        if not text:
-            return None
+    suppressed = isinstance(text, str) and '[kaydetme]' in text.casefold()
+    # The hook already caps its entire JSON payload at one million characters.
+    # Keep the explicit update limit; filter complete automatic input before cutting
+    # so clipping cannot turn a recognized secret into an unrecognized fragment.
+    if text is not None and not suppressed and (not isinstance(text, str) or len(text) > (12000 if replace else 1000000)):
+        return None
     if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
         return None
     path = store.state_dir / ('session-goals-' + store.index_id + '.sqlite3')
@@ -65,11 +63,27 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
             db.execute("DELETE FROM session_goals WHERE created_at < CAST(strftime('%s','now','-30 days') AS INTEGER)")
         elif db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_goals'").fetchone():
             return None
+        if suppressed:
+            # Only an empty marker survives the opted-out prompt. Never pass its
+            # text to redaction, SQLite, the opening context, or a checkpoint.
+            db.execute("INSERT OR REPLACE INTO session_goals VALUES (?,?,0,'',CAST(strftime('%s','now') AS INTEGER))",
+                       (harness, key))
+            return None
         rows = db.execute('SELECT revision, goal FROM session_goals WHERE client=? AND session=? '
                           'ORDER BY revision DESC', (harness, key)).fetchall()
+        if rows and rows[-1][0] == 0:
+            if replace:
+                raise ValueError('session goal suppressed by [kaydetme]')
+            return None
         if text is not None:
-            if rows and (not replace or rows[0][1] == text):
-                return rows[0][1] if replace else None
+            if rows and not replace:
+                return None
+            clean, _ = redact(text, store.state_dir)
+            text = ' '.join(clean.split())[:240].strip()
+            if not text:
+                return None
+            if rows and rows[0][1] == text:
+                return text
             revision = rows[0][0] + 1 if rows else 1
             db.execute("INSERT INTO session_goals VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER))",
                        (harness, key, revision, text))
@@ -228,6 +242,7 @@ def _update_card(sync, source, card, session, now):
 
 
 def _prepare_threads(content, threads, session):
+    from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
     applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$",
                              content, re.MULTILINE))
@@ -333,6 +348,7 @@ def _update_threads(sync, source, threads, session):
 
 
 def _learning_source(sync, source):
+    from beyin_v3_sync import parse
     path = sync._path(source, existing=True)
     relative = path.resolve().relative_to(sync.root).as_posix()
     sync._refuse_excluded(relative)

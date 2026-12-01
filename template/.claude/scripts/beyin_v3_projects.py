@@ -506,8 +506,10 @@ def resolve_active_project(vault, cwd):
 
 def _project_rule_triggers(store, query):
     """Read opted-in triggers only from current, agent-visible Markdown rule records."""
+    from beyin_v3 import _status_allowed
     from beyin_v3_recap import source_filter
     allowed = None
+    superseded = None
     with store._connect() as db:
         rows = db.execute("""
             SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id=m.id
@@ -519,7 +521,10 @@ def _project_rule_triggers(store, query):
         folder = _scope_key(path.parent.as_posix())
         if path.name != 'Kurallar.md':
             continue
-        triggers = json.loads(payload).get('tetikler')
+        record = json.loads(payload)
+        if not _status_allowed(record, None):
+            continue
+        triggers = record.get('tetikler')
         if not isinstance(triggers, list) or not any(
             isinstance(term, str) and _query_mentions(_scope_key(term.strip()), query) for term in triggers
         ):
@@ -527,6 +532,10 @@ def _project_rule_triggers(store, query):
         if allowed is None:
             allowed = source_filter(store.vault_root, store.state_dir)
         if allowed(source):
+            if superseded is None:
+                superseded = store._superseded_ids()
+            if record['id'] in superseded:
+                continue
             snapshot = store.source_snapshot([path.name], source_directory=path.parent.as_posix(),
                                              budget_chars=2048)
             if any(item['source'] == source for item in snapshot['records']):
