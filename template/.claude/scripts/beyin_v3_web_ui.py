@@ -306,6 +306,18 @@ APP_JS = r"""
   }
 
   // --- hafıza -----------------------------------------------------------
+  async function kullanim() {
+    const alan = bosalt($('kullanim-kurulum'));
+    const veri = await api('/api/kullanim');
+    if (!veri.kurulu) {
+      alan.append(el('p', { text: 'Kurmak için kaynak depodaki extras/kullanim-paneli klasörünün tamamını şu konuma kopyalayın, ardından bu sekmeyi yeniden açın.' }),
+        el('pre', { class: 'onizleme', text: veri.hedef }));
+      return;
+    }
+    alan.append(el('p', { text: 'Paneli açmak için şu komutu çalıştırın (' + veri.kabuk + ').' }),
+      el('pre', { class: 'onizleme', text: veri.komut }),
+      el('p', { text: 'Paneli çalıştırınca özet sayaçlar bu SQLite dosyasında birikir: ' + veri.ambar }));
+  }
   async function envanter() {
     const alan = bosalt($('envanter-kategoriler'));
     const veri = await api('/api/envanter');
@@ -462,7 +474,7 @@ APP_JS = r"""
   }
 
   // --- gezinme ------------------------------------------------------------
-  const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter };
+  const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter, kullanim: kullanim };
   function goster() {
     let ad = window.location.hash.replace('#', '');
     if (!(ad in YUKLE)) { ad = 'kokpit'; }
@@ -542,6 +554,7 @@ _INDEX = """<!DOCTYPE html>
       <a href="#gozden-gecir" data-gorunum="gozden-gecir">Gözden geçir</a>
       <a href="#arama" data-gorunum="arama">Arama</a>
       <a href="#makbuzlar" data-gorunum="makbuzlar">Receipt'ler</a>
+      <a href="#kullanim" data-gorunum="kullanim">Kullanım</a>
       <a href="#envanter" data-gorunum="envanter">Envanter</a>
       <a href="#hafiza" data-gorunum="hafiza">Hafıza</a>
     </nav>
@@ -608,6 +621,13 @@ _INDEX = """<!DOCTYPE html>
       <h1>Receipt'ler</h1>
       <p id="makbuz-notu" class="aciklama"></p>
       <ul id="makbuz-listesi" class="liste"></ul>
+    </section>
+    <section id="gorunum-kullanim" class="gorunum" hidden>
+      <h1>Kullanım</h1>
+      <p>İsteğe bağlı yerel panel, başlatıldığında Claude Code dökümlerindeki kullanım sayaçlarını okur.
+      API token sayıları ölçülür. Araç çıktısı, hook ve açılış yükü karakter sayısından tahmin edilir.
+      Ham mesaj metni ambara kaydedilmez.</p>
+      <div id="kullanim-kurulum"></div>
     </section>
     <section id="gorunum-envanter" class="gorunum" hidden>
       <h1>Envanter</h1>

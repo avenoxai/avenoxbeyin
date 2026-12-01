@@ -92,3 +92,14 @@ açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlik
 Token ve gecikme ölçümü için bağımsız `extras/kullanim-paneli` kullanılır.
 
 Envanter bölümünün kaynak ve kategori tasarımı @fahriburakaydin'in #1029 önerisinden gelir.
+
+
+### Kullanım
+
+**Kullanım** sekmesi bağımsız paneli başlatma komutunu gösterir. Paket yoksa
+kaynak depodaki `extras/kullanim-paneli/` dizininin tamamını sekmede gösterilen kasa
+yoluna kopyalayın. Sekmeyi tekrar açıp işletim sisteminize uygun komutu çalıştırın.
+Panel kendi yerel tarayıcı oturumunu açar. Web sekmesi yalnız paket dosyalarının
+varlığını kontrol eder. Dökümler kullanıcı paneli başlattığında okunur ve
+ölçülen sayaçlar ile karakterden tahmin edilen değerler ayrı etiketlenir.
+Kullanıcının başlattığı panelin SQLite ambarı kasa dışındaki state dizinindedir.

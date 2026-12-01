@@ -243,6 +243,25 @@ class WebGuardTest(WebFixture):
 
 
 class WebPrivacyTest(WebFixture):
+    def test_usage_tab_discovers_installed_extra_without_loading_it(self):
+        cookie, _ = self.login()
+        status, page = self.request('GET', '/', {'Cookie': cookie})
+        self.assertEqual(status.status, 200)
+        self.assertIn(b'data-gorunum="kullanim"', page)
+        self.assertIn(b'data-gorunum="envanter"', page)
+        self.assertEqual(self.request('GET', '/api/kullanim')[0].status, 401)
+        folder = self.vault / 'scripts/kullanim-paneli'
+        self.assertEqual(self.get_json('/api/kullanim', cookie), (200, {'kurulu': False, 'hedef': str(folder)}))
+        for name in ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js'):
+            self.write('scripts/kullanim-paneli/' + name, "raise RuntimeError('must never import')")
+        status, result = self.get_json('/api/kullanim', cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(result['kurulu'])
+        self.assertIn(str(folder / 'panel.py'), result['komut'])
+        self.assertIn('--state', result['komut'])
+        self.assertIn(str(self.state), result['komut'])
+        self.assertFalse(Path(result['ambar']).exists())
+
     def test_inventory_authentication_sources_and_withheld_previews(self):
         from urllib.parse import urlencode
         client = self.vault.parent / 'client'
