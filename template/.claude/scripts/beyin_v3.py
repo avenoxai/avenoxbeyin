@@ -437,7 +437,7 @@ def _allowed_statuses(statuses):
 
 
 CLOSED_TASK_STATUSES = frozenset((
-    "done", "cancelled", "canceled", "kapandi", "completed",
+    "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
 

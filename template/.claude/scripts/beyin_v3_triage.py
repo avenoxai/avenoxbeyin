@@ -406,6 +406,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     """
     from beyin_v3 import _is_closed_task
     from beyin_v3_index import dir_key
+    from beyin_v3_sync import parse
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
     open_tasks = []
@@ -487,15 +488,19 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 status = status_val.get('status') or status_val.get('durum') or 'open'
                 if not status:
                     status = 'open'
-                # Closed by the core rule (first status word), so triage and the core agree (#761).
-                raw_status = _front_values(text[:4096], ('status', 'durum'), fold_values=False)
-                closed = _is_closed_task({'kind': 'task', 'status': raw_status.get('status'),
-                                          'durum': raw_status.get('durum')})
+                # Closed by the core rule on the top-level metadata the sync parses (#761).
+                try:
+                    front, body = parse(text)
+                except (TypeError, ValueError, RecursionError):
+                    front, body = _front_values(text[:4096], ('status', 'durum'), fold_values=False), text
+                if not isinstance(front, dict):
+                    front = {}
+                closed = _is_closed_task({'kind': 'task', 'status': front.get('status'), 'durum': front.get('durum')})
 
                 live_lines = list(_unfenced_thread_lines(text.splitlines()))
-                # Check markdown content for status / checkboxes if not terminal from frontmatter
+                # A legacy `status:` line counts in the body only, never inside the frontmatter.
                 if not closed:
-                    for line in live_lines:
+                    for line in _unfenced_thread_lines(body.splitlines()):
                         m = re.match(r'(?i)^status:\s*(.+)', line.strip())
                         if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
                             closed = True

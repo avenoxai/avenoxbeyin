@@ -36,7 +36,7 @@ from beyin_v3_triage import _threads_source, _unfenced_thread_lines
 
 # The core closed words less the cancellations: a cancelled task is closed, not completed.
 COMPLETED_TASK_STATUSES = CLOSED_TASK_STATUSES - {'cancelled', 'canceled', 'iptal'}
-_THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapali', 'kapatildi'})
+_THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
 _THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
 _THREAD_CLOSING_KEYS = frozenset({
     'closed', 'closed_at', 'closed at', 'closed on', 'closed date', 'closed_date',
