@@ -15,7 +15,6 @@ try:
         sensitive_excluded,
         companion_names,
         INBOX_WORDS,
-        TERMINAL_STATUSES,
         _inbox_folder,
         CODE_DIRS,
         inbox_report,
@@ -36,10 +35,6 @@ except ImportError:
         return {'🔮 850-Companion', 'Companion', '850-Companion'}
 
     INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
-    TERMINAL_STATUSES = frozenset((
-        'done', 'cancelled', 'canceled', 'kapandi', 'completed',
-        'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved'
-    ))
     CODE_DIRS = {'node_modules', 'venv', '.venv', '__pycache__'}
 
     def _inbox_folder(name, configured=None):
@@ -51,11 +46,6 @@ except ImportError:
 
     def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None, *, include_note=None):
         return {'folders': [], 'attention': False, 'max_items': max_items, 'max_days': max_days}
-
-EXTENDED_TERMINAL_STATUSES = frozenset(TERMINAL_STATUSES | {
-    'done', 'cancelled', 'canceled', 'kapandi', 'completed',
-    'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved'
-})
 
 DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?')
 
@@ -414,6 +404,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     undated (age_days: None) rather than inventing an age from file mtime.
     Open tasks include active, waiting, and blocked tasks.
     """
+    from beyin_v3 import _is_closed_task
     from beyin_v3_index import dir_key
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
@@ -496,19 +487,21 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 status = status_val.get('status') or status_val.get('durum') or 'open'
                 if not status:
                     status = 'open'
+                # Closed by the core rule (first status word), so triage and the core agree (#761).
+                raw_status = _front_values(text[:4096], ('status', 'durum'), fold_values=False)
+                closed = _is_closed_task({'kind': 'task', 'status': raw_status.get('status'),
+                                          'durum': raw_status.get('durum')})
 
                 live_lines = list(_unfenced_thread_lines(text.splitlines()))
                 # Check markdown content for status / checkboxes if not terminal from frontmatter
-                if status not in EXTENDED_TERMINAL_STATUSES:
+                if not closed:
                     for line in live_lines:
-                        m = re.match(r'(?i)^status:\s*([a-zA-Z_-]+)', line.strip())
-                        if m:
-                            st = m.group(1).lower()
-                            if st in EXTENDED_TERMINAL_STATUSES:
-                                status = st
-                                break
+                        m = re.match(r'(?i)^status:\s*(.+)', line.strip())
+                        if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
+                            closed = True
+                            break
 
-                if status in EXTENDED_TERMINAL_STATUSES:
+                if closed:
                     continue
 
                 # Title
