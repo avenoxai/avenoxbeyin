@@ -259,7 +259,8 @@ def entry(vault, argv):
         if data['vault'] != str(vault):
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
-            return subprocess.call([sys.executable, '-I', str(vault / 'beyin.py'), *argv], cwd=vault)
+            # Project binding and external-write privacy are derived from the caller's cwd.
+            return subprocess.call([sys.executable, '-I', str(vault / 'beyin.py'), *argv])
         client = argv[0] if argv else data['default']
         if client not in CLIENTS:
             raise ValueError('Geçersiz istemci')

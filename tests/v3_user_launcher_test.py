@@ -16,9 +16,11 @@ class UserLauncherTest(unittest.TestCase):
             home = Path(tmp).resolve()
             vault = home / 'Beyin kasa'
             vault.mkdir()
-            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, SHELL='/bin/bash')
-            def run(*argv, ok=True):
-                result = subprocess.run(argv, env=env, cwd=home, capture_output=True, text=True, encoding='utf-8')
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, SHELL='/bin/bash',
+                       CODEX_HOME=str(home / 'codex-profile'), CLAUDE_CONFIG_DIR=str(home / 'claude-profile'),
+                       XDG_CONFIG_HOME=str(home / 'config'), PYTHONIOENCODING='utf-8')
+            def run(*argv, ok=True, cwd=home, payload=None):
+                result = subprocess.run(argv, env=env, cwd=cwd, input=payload, capture_output=True, text=True, encoding='utf-8')
                 if ok:
                     self.assertEqual(result.returncode, 0, result.stderr)
                 return result
@@ -26,6 +28,21 @@ class UserLauncherTest(unittest.TestCase):
                 '--launcher-default', 'codex')
             entry = [sys.executable, vault / 'beyin.py', 'launcher']
             command = Path(json.loads(run(*entry).stdout)['command'])
+            project = home / 'External project'
+            project.mkdir()
+            direct = run(sys.executable, vault / 'beyin.py', 'durum', '--json', cwd=project)
+            forwarded = run(command, 'durum', '--json', cwd=project)
+            self.assertEqual(json.loads(forwarded.stdout), json.loads(direct.stdout))
+            self.assertEqual(json.loads(forwarded.stdout)['here']['folder'], str(project))
+            self.assertEqual(json.loads(forwarded.stdout)['here']['state'], 'none')
+            secret = 'AKIA' + 'SYNTHETICKEY0042'
+            request = json.dumps({'source': 'notes/caller.md', 'text': 'Synthetic ' + secret})
+            for prefix in ([sys.executable, vault / 'beyin.py'], [command]):
+                refusal = run(*prefix, 'note-create', cwd=project, payload=request, ok=False)
+                self.assertEqual(refusal.returncode, 1)
+                self.assertEqual(json.loads(refusal.stdout or refusal.stderr)['error'], 'OutsideSecretRefused')
+                self.assertNotIn(secret, refusal.stdout + refusal.stderr)
+                self.assertFalse((vault / 'notes/caller.md').exists())
             if os.name != 'nt':
                 profile = home / '.bashrc'
                 profile.write_bytes(b'# existing\n')
