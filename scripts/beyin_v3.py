@@ -715,12 +715,14 @@ def _hook_arguments(command: str) -> list:
     return hook_arguments(command)
 
 
-def hook_paths(vault: Path) -> dict:
+def hook_paths(vault: Path, state: Path | None = None) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
     A vault moved to another account or machine together with its hook files keeps commands
     such as C:\\Users\\<old>\\...\\beyin_v3_hook.py; every lifecycle hook then fails with a
-    generic error. Reads only managed hook files; never writes and never walks the vault."""
+    generic error. With a state, a hook bound to another state folder is stale too: beyin.py and the
+    hooks would read and write two different states. Reads only managed hook files; never writes and
+    never walks the vault."""
     _ensure_scripts_path()  # The source installer also calls hook_reconcile directly.
     stale, checked = [], 0
     try:
@@ -770,6 +772,14 @@ def hook_paths(vault: Path) -> dict:
                     same = False
                 if not same:
                     reasons.append(("other_vault", bound))
+            if state is not None and "--state" in arguments[:-1]:
+                bound = arguments[arguments.index("--state") + 1]
+                try:
+                    same = Path(bound).resolve() == Path(state).resolve()
+                except OSError:
+                    same = False
+                if not same:
+                    reasons.append(("other_state", bound))
             if arguments and Path(arguments[0]).is_absolute() and not Path(arguments[0]).exists():
                 reasons.append(("python_missing", arguments[0]))
             for reason, value in reasons:
@@ -882,7 +892,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     for name in HOOK_FILES:
         _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
-    paths_report = hook_paths(vault)
+    paths_report = hook_paths(vault, state)
     if paths_report.get("status") == "not_installed":
         return {
             "status": "not_installed",
@@ -2225,7 +2235,7 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['scheduled_check'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # information only: a stale-path report must never hide the rest of doctor
-                result['hook_paths'] = hook_paths(vault)
+                result['hook_paths'] = hook_paths(vault, state)
             except Exception as exc:
                 result['hook_paths'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # optional global bridge belongs to the user, never reconcile it automatically
