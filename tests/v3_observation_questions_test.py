@@ -1,0 +1,457 @@
+"""One open question about the user per session, asked inside the work (Refs #94).
+
+`observation ask TEXT` keeps a question the agent needs answered as an open row of the
+machine-local ledger `state/observation-questions.jsonl` (same lock, append and torn-line rules
+as `state/observations.jsonl`). The session opening shows at most one line
+`Açık soru (1/N): <text>` inside the observations block: the open question shown longest ago
+(never shown first), not shown in the last 7 days. The hook records the show once per session,
+after its final render. `observation answer QID --observation OID` links the observation that
+holds the user's words and closes the question; `drop` closes it without an answer.
+Synthetic vaults only.
+"""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import clean_environ, inherited_env, install, isolated_env, run_python, snapshot
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3 as runtime
+import beyin_v3_companion as companion
+import beyin_v3_hook as hook
+import beyin_v3_observations as observations
+from beyin_v3_sync import SyncEngine
+
+COMPANION = '🔮 850-Companion'
+QUESTIONS = 'observation-questions.jsonl'
+SESSION = hashlib.sha256(b'synthetic-question-session').hexdigest()[:24]
+OTHER_SESSION = hashlib.sha256(b'synthetic-other-session').hexdigest()[:24]
+HOOK_ID = 'synthetic-question-hook'
+HOOK_SESSION = hashlib.sha256(HOOK_ID.encode()).hexdigest()[:24]  # the hook's Receipt session value
+COUNT = 'Onay bekleyen gözlem: {} (`beyin.py observation list`).\n'
+LABEL = 'Açık soru ('
+Q1 = 'Which day of the week do you plan the shipments?'
+Q2 = 'Do you prefer a call or a written note for urgent news?'
+Q3 = 'Which unit do you use for prices, per ton or per kilogram?'
+NOTES = {
+    'Core.md': '# Core\nKimlik notu.\n',
+    'Kurallar.md': '# Kurallar\n- Genel kural bir.\n',
+    'Last-Session.md': '## 2026-11-01 10:00 · etiket · abcd1234\nDevir kartı.\n',
+    'Threads.md': '## Active Threads\n### Thread: T1\n**Status:** active\n',
+    'Journal.md': '# Journal\n## 2026-11-01\nNot.\n',
+}
+RULES = [f'- RULE_{i:02d}: keep this synthetic working rule whole in the opening.' for i in range(60)]
+HEAVY = {
+    'Core.md': '# Core\n' + 'Identity detail line. ' * 80,
+    'Kurallar.md': '# Kurallar\n' + '\n'.join(RULES) + '\n',
+    'Last-Session.md': '## 2026-11-01 10:00 · etiket · abcd1234\n' + 'Handoff detail. ' * 90,
+    'Threads.md': '## Active Threads\n### Thread: T1\n**Status:** active\n' + 'Thread history. ' * 90,
+    'Journal.md': '# Journal\n## 2026-11-01\n' + 'Journal detail. ' * 90,
+}
+BASE = datetime(2026, 11, 20, 9, 0, tzinfo=timezone.utc)
+
+
+def qid(text):
+    return 'q-' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]
+
+
+def line(text, total):
+    return f'Açık soru (1/{total}): {text} (`{qid(text)}`)\n'
+
+
+class QuestionCase(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-observation-questions-')
+        self.addCleanup(self.tmp.cleanup)
+        environment = clean_environ()
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.build(NOTES)
+
+    def build(self, notes):
+        root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        self.vault, self.state = root / 'vault', root / 'state'
+        (self.vault / COMPANION).mkdir(parents=True)
+        for name, body in notes.items():
+            (self.vault / COMPANION / name).write_text(body, encoding='utf-8')
+        self.engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(lambda: getattr(self.engine.store, 'close', lambda: None)())
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.store = runtime.MemoryStore(self.state, self.vault)
+        self.addCleanup(self.store.close)
+
+    def ask(self, text):
+        return observations.ask(self.state, text)
+
+    def rows(self):
+        path = self.state / QUESTIONS
+        if not path.exists():
+            return []
+        return [json.loads(raw) for raw in path.read_text(encoding='utf-8').splitlines() if raw.strip()]
+
+    def shows(self, session):
+        """How many ledger rows add a show of this session (a repeat row would count twice)."""
+        seen, count = {}, 0
+        for row in self.rows():
+            before = seen.get(row['id'], [])
+            count += sum(show['session'] == session for show in row['shown'][len(before):])
+            seen[row['id']] = row['shown']
+        return count
+
+    def opening(self, budget=10000, session=SESSION, report=None, ask=True):
+        text = companion.context(self.store, budget, session, 'claude', report=report, ask=ask)
+        self.assertLessEqual(len(text), budget)
+        return text
+
+    def observe(self, text='Plans shipments on Tuesdays', quote='We plan every shipment on Tuesday'):
+        return observations.add(self.vault, self.state, SESSION, 'tendency', text, quote)['id']
+
+    def hook_start(self, session_id=HOOK_ID, event='SessionStart'):
+        payload = dict(hook_event_name=event, session_id=session_id)
+        output = io.StringIO()
+        argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude']
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
+                patch.object(sys, 'stdout', output), \
+                patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True):
+            hook.main()
+        return json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+
+
+class LedgerTest(QuestionCase):
+    def test_ask_keeps_one_open_row_and_the_same_text_is_unchanged(self):
+        first = self.ask(Q1)
+        self.assertEqual(first, {'status': 'added', 'id': qid(Q1), 'question': 'open'})
+        self.assertEqual(self.ask(Q1), {'status': 'unchanged', 'id': qid(Q1), 'question': 'open'})
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual({key: rows[0][key] for key in ('id', 'text', 'status', 'shown', 'answer')},
+                         {'id': qid(Q1), 'text': Q1, 'status': 'open', 'shown': [], 'answer': None})
+        self.assertEqual([item['id'] for item in observations.questions(self.state)], [qid(Q1)])
+        if os.name != 'nt':
+            self.assertEqual(os.stat(self.state / QUESTIONS).st_mode & 0o777, 0o600)
+
+    def test_invalid_or_secret_text_is_refused_and_nothing_is_written(self):
+        secret = 'ghp_' + 'Q9w8E7r6' * 4
+        for text in ('', '   ', 'x' * 201, 'Two\nlines', 'Two lines', 'Uses ' + secret, None):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError) as caught:
+                    self.ask(text)
+                self.assertNotIn(secret, str(caught.exception))
+        self.assertEqual(self.ask('x' * 200)['status'], 'added')
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_the_21st_open_question_is_refused_until_one_is_closed(self):
+        for i in range(20):
+            self.ask(f'Synthetic question {i:02d}?')
+        before = (self.state / QUESTIONS).read_bytes()
+        with self.assertRaises(ValueError) as caught:
+            self.ask('Synthetic question 20?')
+        self.assertEqual(str(caught.exception), 'at most 20 questions can be open')
+        self.assertEqual((self.state / QUESTIONS).read_bytes(), before)
+        self.assertEqual(self.ask('Synthetic question 00?')['status'], 'unchanged')
+        observations.drop(self.state, qid('Synthetic question 00?'))
+        self.assertEqual(self.ask('Synthetic question 20?')['status'], 'added')
+
+    def test_answer_links_the_observation_and_closes_the_question(self):
+        self.ask(Q1)
+        oid = self.observe()
+        result = observations.answer(self.vault, self.state, qid(Q1), oid)
+        self.assertEqual(result, {'status': 'recorded', 'id': qid(Q1), 'question': 'answered', 'answer': oid})
+        self.assertEqual((self.rows()[-1]['status'], self.rows()[-1]['answer']), ('answered', oid))
+        self.assertEqual(observations.questions(self.state), [])
+        self.assertNotIn(LABEL, self.opening())
+        # The observation still waits for the user's yes to its reading.
+        self.assertEqual([item['id'] for item in observations.list_items(self.vault, self.state)], [oid])
+
+    def test_unknown_ids_are_refused_and_nothing_is_written(self):
+        self.ask(Q1)
+        oid = self.observe()
+        before = (self.state / QUESTIONS).read_bytes()
+        for question, observation, message in ((qid(Q1), 'o-000000000000', 'unknown observation id'),
+                                               (qid(Q1), 'not-an-id', 'unknown observation id'),
+                                               ('q-00000000', oid, 'unknown question id'),
+                                               ('other', oid, 'unknown question id')):
+            with self.subTest(question=question, observation=observation):
+                with self.assertRaises(ValueError) as caught:
+                    observations.answer(self.vault, self.state, question, observation)
+                self.assertEqual(str(caught.exception), message)
+        with self.assertRaises(ValueError):
+            observations.drop(self.state, 'q-00000000')
+        self.assertEqual((self.state / QUESTIONS).read_bytes(), before)
+
+    def test_a_rerun_after_a_crash_between_the_two_steps_converges(self):
+        self.ask(Q1)
+        # Step 1 (the answer as an observation) landed, step 2 (answer) did not: the rerun repeats both.
+        oid = self.observe()
+        self.assertEqual(observations.add(self.vault, self.state, SESSION, 'tendency', 'Plans shipments on Tuesdays',
+                                          'We plan every shipment on Tuesday'),
+                         {'status': 'unchanged', 'id': oid, 'decision': 'pending'})
+        self.assertEqual(observations.answer(self.vault, self.state, qid(Q1), oid)['status'], 'recorded')
+        rows = len(self.rows())
+        self.assertEqual(observations.answer(self.vault, self.state, qid(Q1), oid),
+                         {'status': 'unchanged', 'id': qid(Q1), 'question': 'answered', 'answer': oid})
+        self.assertEqual(len(self.rows()), rows)
+        other = self.observe('Plans on Mondays', 'Monday is planning day')
+        with self.assertRaisesRegex(ValueError, 'question already answered'):
+            observations.answer(self.vault, self.state, qid(Q1), other)
+        with self.assertRaisesRegex(ValueError, 'question already answered'):
+            observations.drop(self.state, qid(Q1))
+
+    def test_drop_closes_the_question_without_an_answer(self):
+        self.ask(Q1)
+        self.assertEqual(observations.drop(self.state, qid(Q1)),
+                         {'status': 'recorded', 'id': qid(Q1), 'question': 'dropped'})
+        self.assertEqual(observations.drop(self.state, qid(Q1)),
+                         {'status': 'unchanged', 'id': qid(Q1), 'question': 'dropped'})
+        self.assertEqual(len(self.rows()), 2)
+        self.assertEqual(observations.questions(self.state), [])
+        self.assertNotIn(LABEL, self.opening())
+        with self.assertRaisesRegex(ValueError, 'question already dropped'):
+            observations.answer(self.vault, self.state, qid(Q1), self.observe())
+        self.assertEqual(self.ask(Q1), {'status': 'unchanged', 'id': qid(Q1), 'question': 'dropped'})
+
+    def test_a_torn_last_line_still_reads_and_the_next_row_starts_on_its_own_line(self):
+        self.ask(Q1)
+        ledger = self.state / QUESTIONS
+        with ledger.open('ab') as handle:
+            handle.write('{"id": "q-0123abcd", "text": "ş'.encode('utf-8')[:-1])
+        self.assertEqual([item['id'] for item in observations.questions(self.state)], [qid(Q1)])
+        self.assertIn(line(Q1, 1), self.opening())
+        self.ask(Q2)
+        self.assertEqual([item['id'] for item in observations.questions(self.state)], [qid(Q1), qid(Q2)])
+        lines = ledger.read_bytes().split(b'\n')
+        self.assertEqual(lines[-1], b'')
+        self.assertEqual(json.loads(lines[-2])['id'], qid(Q2))
+        # A foreign row, or a later row with other words, never changes the question.
+        with ledger.open('ab') as handle:
+            handle.write(json.dumps({'id': qid(Q1)}).encode() + b'\n')
+            handle.write(json.dumps(dict(self.rows()[0], text='Other words?')).encode() + b'\n')
+        self.assertEqual([item['text'] for item in observations.questions(self.state)], [Q1, Q2])
+
+    def test_the_observation_ledger_is_untouched(self):
+        oid = self.observe()
+        before = (self.state / 'observations.jsonl').read_bytes()
+        self.ask(Q1)
+        observations.answer(self.vault, self.state, qid(Q1), oid)
+        self.assertEqual((self.state / 'observations.jsonl').read_bytes(), before)
+
+
+class OpeningTest(QuestionCase):
+    def test_one_question_per_session_the_oldest_first(self):
+        for text in (Q1, Q2, Q3):
+            self.ask(text)
+        text = self.opening()
+        self.assertEqual(text.count(LABEL), 1)
+        self.assertIn('\n' + line(Q1, 3), text)  # the block alone: no observation yet
+        self.assertNotIn(Q2, text)
+        # The same session renders the same question; rendering records nothing.
+        self.assertIn(line(Q1, 3), self.opening(4000))
+        self.assertEqual(self.shows(SESSION), 0)
+        # Without ask (doctor, a later turn, the context command) there is no question.
+        self.assertNotIn(LABEL, self.opening(ask=False))
+        _, report = companion.opening_report(self.store, 8000)
+        self.assertNotIn('question', report)
+
+    def test_the_question_sits_in_the_observations_block_before_the_count(self):
+        self.ask(Q1)
+        self.observe()
+        text = self.opening()
+        self.assertIn('\n' + line(Q1, 1) + COUNT.format(1), text)
+
+    def test_a_session_keeps_its_question_and_the_next_session_gets_the_next(self):
+        for text in (Q1, Q2):
+            self.ask(text)
+        self.assertTrue(observations.record_show(self.state, qid(Q1), SESSION))
+        self.assertFalse(observations.record_show(self.state, qid(Q1), SESSION))  # once per session
+        self.assertEqual(self.shows(SESSION), 1)
+        self.assertIn(line(Q1, 2), self.opening(session=SESSION))
+        self.assertIn(line(Q2, 2), self.opening(session=OTHER_SESSION))
+        # A session whose question was answered gets no second one.
+        observations.answer(self.vault, self.state, qid(Q1), self.observe())
+        self.assertNotIn(LABEL, self.opening(session=SESSION))
+
+    def test_a_question_shown_in_the_last_7_days_waits(self):
+        for text in (Q1, Q2, Q3):
+            self.ask(text)
+        now = datetime.now(timezone.utc)
+        sessions = [hashlib.sha256(f'old-{i}'.encode()).hexdigest()[:24] for i in range(4)]
+        observations.record_show(self.state, qid(Q1), sessions[0], now=now - timedelta(days=8))
+        observations.record_show(self.state, qid(Q2), sessions[1], now=now - timedelta(days=3))
+        # Q3 was never shown: it comes first.
+        self.assertIn(line(Q3, 3), self.opening(session=OTHER_SESSION))
+        observations.record_show(self.state, qid(Q3), sessions[2], now=now - timedelta(days=9))
+        # Q3 (9 days) before Q1 (8 days); Q2 (3 days) waits.
+        self.assertIn(line(Q3, 3), self.opening(session=OTHER_SESSION))
+        observations.record_show(self.state, qid(Q3), sessions[3], now=now - timedelta(days=6, hours=23))
+        self.assertIn(line(Q1, 3), self.opening(session=OTHER_SESSION))
+        observations.record_show(self.state, qid(Q1), sessions[3], now=now - timedelta(days=1))
+        self.assertNotIn(LABEL, self.opening(session=OTHER_SESSION))
+        # The read-only selection takes the same clock.
+        self.assertEqual(observations.opening_question(self.state, OTHER_SESSION, now=now + timedelta(days=5))[0],
+                         qid(Q2))
+
+    def test_budget_pressure_drops_the_question_before_the_count_never_the_rules_first(self):
+        self.build(HEAVY)
+        self.ask(Q1)
+        self.observe()
+        self.observe('Writes short mails', 'Keep mails short')
+        whole = '\n' + line(Q1, 1) + COUNT.format(2)
+        seen = set()
+        for budget in range(1000, 24001, 1000):
+            with self.subTest(budget=budget):
+                report = {}
+                text = self.opening(budget, report=report)
+                if whole in text:
+                    state = 'whole'
+                elif LABEL in text or 'Onay bekleyen' in text and '\n' + COUNT.format(2) not in text:
+                    state = 'partial'
+                elif '\n' + COUNT.format(2) in text:
+                    state = 'count'
+                else:
+                    state = 'none'
+                self.assertNotEqual(state, 'partial', text)
+                if report['Kurallar.md']['clipped']:
+                    self.assertNotIn(LABEL, text)
+                self.assertIsNotNone(report.get('question'))
+                seen.add(state)
+        self.assertEqual(seen, {'whole', 'count', 'none'})
+
+    def test_a_question_alone_yields_before_the_rules(self):
+        self.build(HEAVY)
+        self.ask(Q1)
+        seen = set()
+        for budget in range(1000, 24001, 1000):
+            with self.subTest(budget=budget):
+                report = {}
+                text = self.opening(budget, report=report)
+                state = 'whole' if '\n' + line(Q1, 1) in text else ('partial' if LABEL in text else 'none')
+                self.assertNotEqual(state, 'partial', text)
+                if report['Kurallar.md']['clipped']:
+                    self.assertEqual(state, 'none')
+                seen.add(state)
+        self.assertEqual(seen, {'whole', 'none'})
+
+
+class HookTest(QuestionCase):
+    def test_session_start_shows_one_question_and_records_one_show(self):
+        for text in (Q1, Q2):
+            self.ask(text)
+        first = self.hook_start()
+        self.assertEqual(first.count(LABEL), 1)
+        self.assertIn(line(Q1, 2), first)
+        self.assertEqual(self.shows(HOOK_SESSION), 1)
+        # A second SessionStart of the same session (resume, compact): same question, no new row.
+        rows = len(self.rows())
+        second = self.hook_start()
+        self.assertIn(line(Q1, 2), second)
+        self.assertEqual(len(self.rows()), rows)
+        # Another session: Q1 was shown just now, so Q2.
+        third = self.hook_start('synthetic-question-hook-2')
+        self.assertIn(line(Q2, 2), third)
+        self.assertNotIn(Q1, third)
+        self.assertEqual(self.shows(hashlib.sha256(b'synthetic-question-hook-2').hexdigest()[:24]), 1)
+
+    def test_a_folder_question_in_the_opening_means_no_second_question(self):
+        self.ask(Q1)
+        (self.vault / 'Beden').mkdir()
+        then = time.time() - 60 * 86400
+        os.utime(self.vault / 'Beden', (then, then))
+        (self.state / 'hygiene.json').write_text(json.dumps({'schema': 1, 'folder_questions': True}), encoding='utf-8')
+        text = self.hook_start()
+        self.assertIn('Soru sirasi', text)
+        self.assertNotIn(LABEL, text)
+        self.assertEqual(self.shows(HOOK_SESSION), 0)
+
+    def test_a_failed_show_record_never_costs_the_opening(self):
+        self.ask(Q1)
+        with patch.object(observations, 'record_show', side_effect=OSError('synthetic lock failure')):
+            text = self.hook_start()
+        self.assertIn(line(Q1, 1), text)
+        self.assertIn('Kurallar', text)
+        self.assertEqual(self.shows(HOOK_SESSION), 0)
+        # A held lock: the opening comes without waiting for it.
+        from beyin_v3_learning import _ledger_lock
+        with _ledger_lock(self.state, lock_name='observations.lock'):
+            started = time.monotonic()
+            text = self.hook_start()
+            self.assertLess(time.monotonic() - started, 3.0)
+        self.assertIn(line(Q1, 1), text)
+
+
+class CliTest(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-observation-questions-cli-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.vault = self.root / 'Synthetic Vault'
+        self.vault.mkdir()
+        self.state = self.root / 'state'
+        self.env = isolated_env(self.root / 'home')
+        installed = install(self.vault, self.state, self.env)
+        self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8'))
+        self.vault = self.vault.resolve()
+
+    def cli(self, *args):
+        return run_python(self.vault / 'beyin.py', list(args), self.vault, self.env)
+
+    def json(self, *args):
+        done = self.cli(*args, '--json')
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8') + done.stdout.decode('utf-8'))
+        return json.loads(done.stdout.decode('utf-8'))
+
+    def test_ask_questions_answer_drop_through_the_entry_point(self):
+        self.assertEqual(self.json('observation', 'ask', Q1)['id'], qid(Q1))
+        self.assertEqual(self.json('observation', 'ask', Q2)['id'], qid(Q2))
+        listed = self.json('observation', 'questions')['questions']
+        self.assertEqual([(item['id'], item['text']) for item in listed], [(qid(Q1), Q1), (qid(Q2), Q2)])
+        oid = self.json('observation', 'add', '--session', SESSION, '--type', 'tendency', '--text',
+                        'Plans shipments on Tuesdays', '--quote', 'We plan every shipment on Tuesday')['id']
+        answered = self.json('observation', 'answer', qid(Q1), '--observation', oid)
+        self.assertEqual((answered['question'], answered['answer']), ('answered', oid))
+        self.assertEqual(self.json('observation', 'drop', qid(Q2))['question'], 'dropped')
+        self.assertEqual(self.json('observation', 'questions')['questions'], [])
+        before = snapshot(self.vault)
+        for args in (('observation', 'answer', qid(Q2), '--observation', 'o-000000000000'),
+                     ('observation', 'drop', 'q-00000000')):
+            with self.subTest(args=args):
+                self.assertEqual(self.cli(*args).returncode, 1)
+        for args in (('observation', 'ask'), ('observation', 'answer', qid(Q1)),
+                     ('observation', 'drop', qid(Q1), '--observation', oid), ('observation', 'questions', qid(Q1)),
+                     ('observation', 'approve', oid, '--observation', oid), ('observation', 'ask', Q1, '--text', Q1)):
+            with self.subTest(args=args):
+                self.assertEqual(self.cli(*args).returncode, 2)
+        self.assertEqual(snapshot(self.vault), before)
+
+    def test_usage_errors_and_secrets_never_echo_the_question(self):
+        marker = 'MARKERQUESTION5137'
+        for args in (('observation', 'ask', marker, '--quote', marker), ('observation', 'ask', marker, marker),
+                     ('observation', 'answer', marker), ('observation', 'drop', marker, '--observation', marker)):
+            for extra in ((), ('--json',)):
+                with self.subTest(args=args, extra=extra):
+                    done = self.cli(*args, *extra)
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertNotIn(marker.encode(), done.stdout + done.stderr)
+                    self.assertIn(b'observation usage:', done.stdout + done.stderr)
+        secret = 'ghp_' + 'Q9w8E7r6' * 4
+        done = self.cli('observation', 'ask', 'Is this your key ' + secret + '?')
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn(secret.encode(), done.stdout + done.stderr)
+        self.assertFalse((self.state / QUESTIONS).exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
