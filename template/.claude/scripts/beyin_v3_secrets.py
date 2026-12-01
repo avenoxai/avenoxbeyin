@@ -299,6 +299,13 @@ BUILTIN_PATTERNS = (
     _prefixed(r"AKCp", r"[A-Za-z0-9]{69}(?![A-Za-z0-9])"),
     _prefixed(r"dt0c01\.", r"[A-Za-z0-9]{24}\.[A-Za-z0-9]{64}(?![A-Za-z0-9])"),
     _prefixed(r"tk-us-", r"[A-Za-z0-9_-]{48}(?![A-Za-z0-9_-])"),
+    # Signing and client secrets with a fixed prefix: a Google OAuth client secret is
+    # GOCSPX- and 28 characters; a Stripe or Svix webhook signing secret is whsec_ and
+    # base64 (Stripe 32 letters or digits, Svix up to 44 with + / =); a Supabase secret
+    # key is sb_secret_. The prefix alone or a short run stays text.
+    _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
+    _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
+    _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
 )
 
 
