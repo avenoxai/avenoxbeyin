@@ -5,6 +5,8 @@ from pathlib import Path
 import stat
 import sys
 
+from beyin_v3_bridge import _global_json_stamp
+from beyin_v3_recap import _is_link_or_reparse
 import beyin_v3_companion as companion
 import beyin_v3_scheduled as scheduled
 
@@ -25,20 +27,40 @@ def safe_entry(root, path, directory=False):
         for name in ('', *path.relative_to(root).parts):
             current = current / name
             info = current.lstat()
-            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+            if _is_link_or_reparse(info):
                 return False
-        return (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode)
+        return stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
     except (ValueError, OSError):
         return False
 
 
-def configuration(root, path):
+def bounded_read(root, path, limit):
+    """Check the selected name, opened file, and final name before accepting the bytes."""
     if not safe_entry(root, path):
-        return {}
+        return None
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     try:
-        with path.open('rb') as stream:
-            content = stream.read(1024 * 1024 + 1)
-        data = json.loads(content) if len(content) <= 1024 * 1024 else {}
+        initial = path.lstat()
+        if initial.st_nlink != 1 or not stat.S_ISREG(initial.st_mode) or initial.st_size > limit:
+            return None
+        stamp = _global_json_stamp(initial)
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            if _global_json_stamp(os.fstat(stream.fileno())) != stamp:
+                return None
+            data = stream.read(limit + 1)
+            if len(data) != initial.st_size or _global_json_stamp(os.fstat(stream.fileno())) != stamp:
+                return None
+            if safe_entry(root, path) and _global_json_stamp(path.lstat()) == stamp:
+                return data
+    except OSError:
+        pass
+    return None
+
+
+def configuration(root, path):
+    try:
+        content = bounded_read(root, path, 1024 * 1024)
+        data = json.loads(content) if content else {}
     except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -48,14 +70,8 @@ def client_root():
     return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').absolute()
 
 
-def inventory(vault, state):
+def markdown_paths(vault, state):
     client = client_root()
-    categories = {name: [] for name in ('Hafıza', 'Kurallar', 'Skill’ler', 'Zamanlanmış işler',
-                                        'Hook’lar', 'MCP', 'Eklentiler', 'Alt ajanlar', 'Komutlar')}
-
-    def add(category, group, name, path, detail):
-        categories[category].append({'grup': group, 'ad': name, 'yol': str(path), 'bilgi': detail})
-
     comp = companion.directory(vault)
     limits, _ = companion.read_limits(state)
     if comp:
@@ -65,14 +81,14 @@ def inventory(vault, state):
                 limit = limits.get(name)
                 if limit is not None:
                     detail += f' · {limit} karakter' if limit else ' · sınır kapalı'
-                add('Hafıza', 'Companion', name, path, detail)
+                yield vault, 'Hafıza', 'Companion', name, path, detail
                 if name == 'Kurallar.md':
-                    add('Kurallar', 'Companion', name, path, detail)
+                    yield vault, 'Kurallar', 'Companion', name, path, detail
 
     for label, root, config in (('Kasa', vault, vault / '.claude'), ('Claude Code', client, client)):
         rule = root / 'CLAUDE.md'
         if safe_entry(root, rule):
-            add('Kurallar', label, rule.name, rule, 'Claude Code talimatları')
+            yield root, 'Kurallar', label, rule.name, rule, 'Claude Code talimatları'
         groups = [('Skill’ler', config / 'skills', True), ('Alt ajanlar', config / 'agents', False),
                   ('Komutlar', config / 'commands', False), ('Kurallar', config / 'rules', False)]
         if root == vault:
@@ -83,7 +99,51 @@ def inventory(vault, state):
             for item in sorted(folder.iterdir()):
                 path = item / 'SKILL.md' if skills else item
                 if path.suffix.lower() == '.md' and safe_entry(root, path):
-                    add(category, label, item.name, path, f'{path.stat().st_size} bayt')
+                    yield root, category, label, item.name, path, None
+
+
+def markdown_items(vault, state, selected=None):
+    from beyin_v3 import effective_visibility, sensitive_source
+    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_lint import _withheld_metadata
+    from beyin_v3_sync import parse
+
+    excluded, report = exclusions(state, vault)
+    if report and report.get('error'):
+        return
+    for root, category, label, name, path, detail in markdown_paths(vault, state):
+        if selected is not None and str(path) != selected:
+            continue
+        relative = path.relative_to(root)
+        if sensitive_source(relative.as_posix()) or any(dir_key(p) in excluded for p in relative.parts[:-1]):
+            continue
+        data = bounded_read(root, path, 65536)
+        if data is None:
+            continue
+        try:
+            text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+            metadata, body = parse(text)
+            if (_withheld_metadata(metadata) or effective_visibility(metadata) not in ('internal', 'public')
+                    or metadata.get('trust') == 'untrusted' or metadata.get('trusted') is False
+                    or 'untrusted' in (metadata.get('status'), metadata.get('kind'))):
+                continue
+        except (ValueError, TypeError, RecursionError):
+            continue
+        yield body, category, label, name, path, detail or f'{len(data)} bayt'
+
+
+def inventory(vault, state):
+    client = client_root()
+    categories = {name: [] for name in ('Hafıza', 'Kurallar', 'Skill’ler', 'Zamanlanmış işler',
+                                        'Hook’lar', 'MCP', 'Eklentiler', 'Alt ajanlar', 'Komutlar')}
+
+    def add(category, group, name, path, detail):
+        categories[category].append({'grup': group, 'ad': name, 'yol': str(path), 'bilgi': detail})
+
+    for _, category, label, name, path, detail in markdown_items(vault, state):
+        add(category, label, name, path, detail)
+
+    for label, root, config in (('Kasa', vault, vault / '.claude'), ('Claude Code', client, client)):
         for path in (config / 'settings.json', config / 'settings.local.json', root / '.mcp.json'):
             data = configuration(root, path)
             for key, category in (('hooks', 'Hook’lar'), ('mcpServers', 'MCP'), ('enabledPlugins', 'Eklentiler')):
@@ -129,40 +189,12 @@ def inventory(vault, state):
         status.get('finished_at', 'Henüz koşu kaydı yok') + ' · ' + status['status'])
     return {'kategoriler': categories}
 
-def preview(vault, state, selected):
-    """A refresh of the inventory is the allowlist. Only explicitly selected Markdown is read."""
-    from beyin_v3 import effective_visibility, sensitive_source
-    from beyin_v3_index import dir_key, exclusions
-    from beyin_v3_lint import _withheld_metadata
-    from beyin_v3_secrets import redact
-    from beyin_v3_sync import parse
 
-    path = Path(selected)
-    if path.suffix.lower() != '.md' or not path.is_absolute():
+def preview(vault, state, selected):
+    """Use the same admission and privacy checks for listings and individual previews."""
+    from beyin_v3_secrets import redact
+    if not selected:
         return None
-    roots = [root for root in (vault, client_root()) if path.is_relative_to(root)]
-    if not roots or not any(item['yol'] == selected for rows in inventory(vault, state)['kategoriler'].values()
-                            for item in rows):
-        return None
-    excluded, report = exclusions(state, vault)
-    if report and report.get('error'):
-        return None
-    for root in roots:
-        relative = path.relative_to(root)
-        if (not safe_entry(root, path) or sensitive_source(relative.as_posix())
-                or any(dir_key(part) in excluded for part in relative.parts[:-1])):
-            return None
-    try:
-        with path.open('rb') as stream:
-            data = stream.read(65537)
-        if len(data) > 65536:
-            return None
-        text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
-        metadata, body = parse(text)
-        if (_withheld_metadata(metadata) or effective_visibility(metadata) not in ('internal', 'public')
-                or metadata.get('trust') == 'untrusted' or metadata.get('trusted') is False
-                or 'untrusted' in (metadata.get('status'), metadata.get('kind'))):
-            return None
+    for body, *_ in markdown_items(vault, state, selected):
         return redact(body, state)[0][:2000]
-    except (OSError, ValueError, UnicodeError):
-        return None
+    return None

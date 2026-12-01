@@ -262,6 +262,24 @@ class WebPrivacyTest(WebFixture):
         self.assertIn(str(self.state), result['komut'])
         self.assertFalse(Path(result['ambar']).exists())
 
+    def test_inventory_omits_shared_files_from_names_configuration_and_previews(self):
+        from urllib.parse import urlencode
+        self.write('.agents/skills/shared/SKILL.md', 'Fixture text')
+        source = self.vault / '.agents/skills/shared/SKILL.md'
+        self.write('.claude/settings.json', '{"hooks":{"SharedFixture":[]}}')
+        try:
+            os.link(source, self.vault.parent / 'second-name.md')
+            os.link(self.vault / '.claude/settings.json', self.vault.parent / 'second-config.json')
+        except OSError as exc:
+            self.skipTest('Fixture needs a filesystem with hardlink support: ' + str(exc))
+        cookie, _ = self.login()
+        status, result = self.get_json('/api/envanter', cookie)
+        self.assertEqual(status, 200)
+        self.assertNotIn(str(source), str(result))
+        self.assertNotIn('SharedFixture', str(result))
+        query = urlencode({'yol': str(source)})
+        self.assertEqual(self.get_json('/api/envanter/onizle?' + query, cookie), (200, {'metin': None}))
+
     def test_inventory_authentication_sources_and_withheld_previews(self):
         from urllib.parse import urlencode
         client = self.vault.parent / 'client'
@@ -283,7 +301,7 @@ class WebPrivacyTest(WebFixture):
             text = json.dumps(result)
             for word in ('Stop', 'fixture-mcp', 'fixture-plugin', 'demo'):
                 self.assertIn(word, text)
-            for word in ('private-hook-argument', 'private-key-value', 'secret command'):
+            for word in ('private-hook-argument', 'private-key-value', 'secret command', 'private.md'):
                 self.assertNotIn(word, text)
             for name, expected in (('.agents/skills/demo/SKILL.md', '# Demo\nSkill preview.'),
                                    ('.claude/commands/private.md', None), ('notes/acik.md', None),
