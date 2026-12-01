@@ -128,6 +128,18 @@ class VaultRebindTest(unittest.TestCase):
         self.assertNotIn('rebound', second)
         self.assertFalse((self.state / 'memory-before-rebind.1.sqlite3').exists())
 
+    def test_rebind_keeps_the_session_goals(self):
+        self.ok(CLI, '--vault', self.old, '--state', self.state, 'preferences', '--session-goal', 'on')
+        goal = ('goal', '--session', 's1', '--harness', 'claude')
+        self.assertEqual(self.ok(CLI, '--vault', self.old, '--state', self.state, *goal, '--set', 'ilk hedef')['goals'],
+                         ['ilk hedef'])
+        self.move()
+        self.ok(INSTALLER, '--vault', self.new, '--state', self.state, '--rebind-state')
+        self.assertEqual(self.ok(CLI, '--vault', self.new, '--state', self.state, *goal)['goals'], ['ilk hedef'])
+        second = self.ok(CLI, '--vault', self.new, '--state', self.state,
+                         'goal', '--session', 's2', '--harness', 'claude', '--set', 'ikinci hedef')
+        self.assertEqual(second['goals'], ['ikinci hedef'])
+
     def test_a_copy_never_takes_the_state_its_original_still_uses(self):
         shutil.copytree(self.old, self.new, symlinks=True)
         before = self.snapshot(self.new, self.state)
