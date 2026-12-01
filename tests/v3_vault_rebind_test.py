@@ -140,6 +140,36 @@ class VaultRebindTest(unittest.TestCase):
                          'goal', '--session', 's2', '--harness', 'claude', '--set', 'ikinci hedef')
         self.assertEqual(second['goals'], ['ikinci hedef'])
 
+    def goals_database(self):
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            index_id = db.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()[0]
+        return self.state / ('session-goals-' + index_id + '.sqlite3'), index_id
+
+    def test_rebind_again_repairs_goals_an_earlier_rebind_left_behind(self):
+        self.ok(CLI, '--vault', self.old, '--state', self.state, 'preferences', '--session-goal', 'on')
+        goal = ('goal', '--session', 's1', '--harness', 'claude')
+        self.ok(CLI, '--vault', self.old, '--state', self.state, *goal, '--set', 'ilk hedef')
+        self.move()
+        self.ok(INSTALLER, '--vault', self.new, '--state', self.state, '--rebind-state')
+        # What a release without the goals move left: index and backup moved, goals still on the old path.
+        goals, _ = self.goals_database()
+        with closing(sqlite3.connect(goals)) as db, db:
+            db.execute("UPDATE log_binding SET value=? WHERE key='vault_root'", (str(self.old),))
+        stuck = self.run_python(CLI, '--vault', self.new, '--state', self.state, *goal)
+        self.assertEqual(stuck.returncode, 1, stuck.stdout)
+        self.ok(INSTALLER, '--vault', self.new, '--state', self.state, '--rebind-state')
+        self.assertEqual(self.ok(CLI, '--vault', self.new, '--state', self.state, *goal)['goals'], ['ilk hedef'])
+
+    def test_a_goals_file_without_the_binding_columns_does_not_block_the_move(self):
+        goals, _ = self.goals_database()
+        with closing(sqlite3.connect(goals)) as db, db:
+            db.execute('CREATE TABLE log_binding(key TEXT PRIMARY KEY)')
+        self.move()
+        result = self.ok(INSTALLER, '--vault', self.new, '--state', self.state, '--rebind-state')
+        self.assertEqual(result['rebound']['to'], str(self.new))
+        self.assertEqual(result['rebound']['unusable'], [goals.name])
+        self.assertEqual(binding(self.state), str(self.new))
+
     def test_a_copy_never_takes_the_state_its_original_still_uses(self):
         shutil.copytree(self.old, self.new, symlinks=True)
         before = self.snapshot(self.new, self.state)
