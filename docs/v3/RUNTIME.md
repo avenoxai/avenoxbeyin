@@ -324,3 +324,5 @@ Healthy report fields, excluded directories, private/untrusted/generated/retired
 note filtering, and the existing skip behavior for invalid frontmatter are
 unchanged. The lower-level `scan_audit_candidates` helper keeps its best-effort
 default; the explicit audit uses its keyword-only `strict=True` option.
+
+`beyin.py preferences --receipt-notice on` Claude Code ve Codex Stop kancasında, ajana eksik iş kaydı hatırlatması gönderildiğinde kullanıcıya da kısa bir ileti verir. Varsayılan kapalıdır. İleti dosya adı içermez. Claude ertelenmiş kipte Stop sırasında hatırlatma göndermediği için bu ileti de gösterilmez.

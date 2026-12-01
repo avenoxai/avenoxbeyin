@@ -1484,6 +1484,8 @@ def parser(note_namespace=None, is_json=False):
     settings.add_argument("--companion-context-chars", type=int,
                           help="Opening context budget (SessionStart, continuity questions), 1000..24000; 0 uses --context-chars")
     # Context-fill reminder (issue #685): machine-local, opt-in, never in preferences file.
+    settings.add_argument("--receipt-notice", choices=("on", "off"),
+                          help="Show users a short notice when Stop delivers a missing-receipt reminder")
     settings.add_argument("--context-fill", choices=("on", "off"),
                           help="Opt-in reminder at Stop when context tokens exceed threshold; never a preferences key")
     settings.add_argument("--context-fill-first", type=int,
@@ -2111,6 +2113,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['context_share'] = share_mode
                 if not share_valid:
                     result['context_share_notice'] = 'context-share.json gecersiz; baglam paylasimi varsayilan (top) olarak kullaniliyor.'
+            result['receipt_notice'] = 'on' if preferences.receipt_notice(state, args.receipt_notice) else 'off'
+            if args.receipt_notice is not None:
+                result['status'] = 'saved'
             # Machine-local Hermes platform settings (state/hermes-platforms.json, #350)
             try:
                 import beyin_v3_hermes as hermes_settings
