@@ -23,6 +23,7 @@ from beyin_v3 import (
 from beyin_v3_compact import DATE as _WRITTEN_DATE_RE, MONTHS as _MONTH_NAMES, _frontmatter_end
 from beyin_v3_hygiene import companion_names, fold
 from beyin_v3_projections import (
+    _hidden_ref_sources,
     _local_zone,
     _receipt_instant,
     _withheld_view_receipts,
@@ -547,24 +548,26 @@ def collect_journey(
         except OSError:
             present_names = set()
 
+        candidates = []
         for receipt_id, payload in db.execute('SELECT id, payload FROM receipts'):
+            if receipt_id in withheld:
+                continue
+            filename = hashlib.sha256(receipt_id.encode()).hexdigest() + '.md'
+            source = 'receipts/' + filename
             try:
                 event = json.loads(payload)
             except (TypeError, ValueError):
-                undated['receipts'] += 1
                 continue
-            if not isinstance(event, dict):
-                undated['receipts'] += 1
+            if not isinstance(event, dict) or event.get('event_id') != receipt_id:
                 continue
-            ident = event.get('event_id')
-            if not isinstance(ident, str) or not ident or ident != receipt_id or not isinstance(event.get('summary'), str):
-                undated['receipts'] += 1
+            refs = event.get('refs', [])
+            if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
                 continue
-            if ident in withheld:
+            candidates.append((filename, source, event, refs))
+        hidden = _hidden_ref_sources(db, [ref for _, source, _, refs in candidates for ref in [source, *refs]])
+        for filename, source, event, refs in candidates:
+            if source in hidden or any(ref in hidden or not allowed(ref, reference=True) for ref in refs):
                 continue
-
-            filename = hashlib.sha256(receipt_id.encode()).hexdigest() + '.md'
-            source = 'receipts/' + filename
             if filename not in present_names:
                 try:
                     if not (vault / source).is_symlink() and _receipt_instant(event.get('created_at')) is not None:
@@ -572,8 +575,7 @@ def collect_journey(
                 except OSError:
                     pass
                 continue
-
-            if not allowed(source):
+            if not allowed(source) or not isinstance(event.get('summary'), str):
                 continue
 
             stamp = _receipt_instant(event.get('created_at'))

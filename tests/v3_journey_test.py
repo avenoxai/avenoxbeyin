@@ -275,6 +275,13 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(data['months'][1]['receipts'], 1)
         self.assertEqual(data['omitted']['missing_receipt_sources'], 1)
 
+        # A receipt about a hidden or missing source contributes neither a row nor an omission signal.
+        _write_receipt(vault, 'about-private', 'Private ref', ['notes/private-nov.md'], '2027-01-01T12:00:00Z')
+        _write_receipt(vault, 'about-missing', 'Missing ref', ['notes/missing.md'], '2027-01-01T12:00:00Z')
+        added = self._run_entry(vault, ['journey', '--json'], env)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        self.assertEqual(json.loads(added.stdout), data)
+
         # Invalid --months fails cleanly
         bad = run_python(cli, ['--vault', vault, '--state', state, 'journey', '--months', '0'], vault, env)
         self.assertNotEqual(bad.returncode, 0)

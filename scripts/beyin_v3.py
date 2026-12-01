@@ -2756,13 +2756,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['view_conflicts'] = view_conflicts
             if refreshed.get('status') == 'degraded':
                 allowed = journey_mod.source_filter(vault, state)
-                warnings, withheld = engine.agent_sync_warnings(refreshed.get('warnings', []))
-                result['partial'] = True
+                warnings, _ = engine.agent_sync_warnings(refreshed.get('warnings', []))
                 warnings = [{'kind': w.get('kind')} for w in warnings if allowed(w.get('source') or '')]
-                result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
-                                         'warning_count': len(warnings), 'truncated': len(warnings) > 20}
-                if withheld:
-                    result['source_sync']['privacy_frontmatter_count'] = withheld
+                if warnings:
+                    result['partial'] = True
+                    result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
+                                             'warning_count': len(warnings), 'truncated': len(warnings) > 20}
         elif args.command == "triage":
             _ensure_scripts_path()
             import beyin_v3_triage as triage_module
