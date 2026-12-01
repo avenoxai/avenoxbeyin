@@ -8113,7 +8113,9 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
     # The link object loads what the file holds: start from an empty file, so a property this call
     # no longer sets (3.9.0 stored the key in the Start menu entry) cannot survive the rewrite.
     destination = path
-    fd, temporary = tempfile.mkstemp(prefix='.yakala-', suffix='.lnk', dir=path.parent)
+    # Build the .lnk inside the OS temp directory: Windows Shell.Application.NameSpace().ParseName()
+    # returns null for newly created 0-byte files inside virtualized folders like Start Menu\Programs.
+    fd, temporary = tempfile.mkstemp(prefix='.yakala-', suffix='.lnk')
     os.close(fd)
     path = Path(temporary)
     lines = ["$ErrorActionPreference = 'Stop'",
@@ -8130,7 +8132,10 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
                        check=True, capture_output=True, timeout=60, creationflags=NO_WINDOW)
         if not path.is_file() or not path.stat().st_size:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
-        os.replace(path, destination)
+        try:
+            os.replace(path, destination)
+        except OSError:
+            shutil.move(str(path), str(destination))
     finally:
         if path.exists():
             path.unlink()
