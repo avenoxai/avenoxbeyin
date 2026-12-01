@@ -302,6 +302,10 @@ def manage_locked(vault, opt, directory, config, report):
 
 
 def entry(vault, argv):
+    # Windows' isolated Python ignores PYTHONIOENCODING and pipes otherwise use the ANSI code page.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure') and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
     try:
         if argv[:1] == ['launcher']:
             return manage(vault, argv[1:])
@@ -311,7 +315,7 @@ def entry(vault, argv):
             raise ValueError('Komut başka kasaya bağlı')
         if argv and argv[0] not in CLIENTS:
             # Project binding and external-write privacy are derived from the caller's cwd.
-            return subprocess.call([sys.executable, '-I', str(vault / 'beyin.py'), *argv])
+            return subprocess.call([sys.executable, '-I', '-X', 'utf8', str(vault / 'beyin.py'), *argv])
         client = argv[0] if argv else data['default']
         if client not in CLIENTS:
             raise ValueError('Geçersiz istemci')

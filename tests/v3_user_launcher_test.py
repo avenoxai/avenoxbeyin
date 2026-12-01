@@ -180,8 +180,8 @@ class WindowsNpmLauncherTest(unittest.TestCase):
             args = ['two words', '', 'İstanbul', 'a"&echo X', '%PATH%', '^', 'x|y', '--json', '--human']
             self.assertEqual(json.loads(run(command, 'codex', *args)), args)
             # whoami rejects unrelated arguments; its output matches the native executable.
-            self.assertEqual(run(command, 'claude', '/user', '/fo', 'csv'),
-                             run(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', '/user', '/fo', 'csv'))
+            self.assertEqual(run(command, 'claude', '/user', '/fo', 'csv', '/nh'),
+                             run(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', '/user', '/fo', 'csv', '/nh'))
 
     @unittest.skipUnless(os.name == 'nt' and os.environ.get('BEYIN_TEST_NPM_PREFIX'),
                          'requires pinned published packages in a temporary prefix')
