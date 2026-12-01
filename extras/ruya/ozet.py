@@ -21,14 +21,15 @@ Dosyalar:
   bilinen dosyalarını siler; başka dosya varsa klasörü bırakır ve hata verir.
 - İnceleme notu: `<Ruya klasörü>/<YYYY-AA-GG>-<proje>.md`, yalnız yoksa oluşturulur; aynı gün
   ikinci koşu `-2`, `-3` ekiyle yeni not alır, önceki not korunur. Yeni oturum yoksa not açılmaz.
-  Vazgeçilen koşunun notu, ajan içine yazmadıysa silinir.
+  Vazgeçildiğinde inceleme notu korunur.
 
 Kullanım:
   python3 -I ozet.py --listele
   python3 -I ozet.py --proje=<ad> --ruya <Ruya klasörü> [--since 2026-11-01T00:00+01:00]
   python3 -I ozet.py --kapat <yazdırılan özet yolu>     # izi ilerletir, geçici dosyaları siler
-  python3 -I ozet.py --temizle <yazdırılan özet yolu>   # vazgeçme: izi ilerletmez, boş notu da siler
+  python3 -I ozet.py --temizle <yazdırılan özet yolu>   # vazgeçme: izi ilerletmez, notu korur
 """
+from contextlib import contextmanager
 import argparse
 import hashlib
 import json
@@ -299,37 +300,9 @@ def kosu_klasoru(ozet_yolu):
     return klasor, isaret
 
 
-def bos_notu_sil(isaret):
-    """Vazgeçilen koşunun notunu yalnız bu koşuda oluşturulduğu doğrulanırsa ve hâlâ boşsa siler.
-
-    Koşu klasörü `kosu_klasoru` içinde doğrulandı. Burada not için: ad yalın bir dosya adı, dosya
-    düz, kimliği (cihaz, inode) oluşturulduğu andaki ile aynı ve içerik ilk yer tutucu. Biri
-    tutmazsa ya da kimlik okunamazsa not olduğu yerde kalır.
-    """
-    ad, ruya = isaret.get("not"), isaret.get("ruya")
-    if not ad or not ruya:
-        return None
-    yol = Path(ruya) / ad
-    if ad != Path(ad).name or ad in (".", ".."):
-        return {"not": str(yol), "durum": "korundu, not adı doğrulanamadı"}
-    if not _duz_dosya(yol):
-        return {"not": str(yol), "durum": "korundu, düz dosya değil ya da yok"}
-    beklenen = isaret.get("not_kimlik")
-    if not beklenen or kimlik(yol) != beklenen:
-        return {"not": str(yol), "durum": "korundu, bu koşuda oluşturulduğu doğrulanamadı"}
-    if yol.read_text(encoding="utf-8") != isaret.get("yer_tutucu"):
-        return {"not": str(yol), "durum": "korundu, içinde yazı var"}
-    yol.unlink()
-    return {"not": str(yol), "durum": "silindi, boştu"}
-
-
 def temizle(ozet_yolu, vazgec=False):
-    """Yalnız bu koşunun bilinen dosyalarını siler. Başka dosya varsa klasörü bırakır, hata verir.
-
-    `vazgec` ile (komut satırında `--temizle`) bu koşunun dokunulmamış boş notu da silinir.
-    """
+    """Yalnız koşunun geçici dosyalarını siler. Kasadaki inceleme notu korunur."""
     klasor, isaret = kosu_klasoru(ozet_yolu)
-    not_sonucu = bos_notu_sil(isaret) if vazgec else None
     silinen, hatalar = [], []
     for ad in KOSU_DOSYALARI:
         yol = klasor / ad
@@ -351,11 +324,32 @@ def temizle(ozet_yolu, vazgec=False):
             hatalar.append(f"{klasor.name}: {e.strerror or e}")
     sonuc = {"klasor": str(klasor), "silinen": silinen, "kalan": kalan, "hatalar": hatalar,
              "klasor_silindi": not klasor.exists()}
-    if not_sonucu:
-        sonuc["inceleme_notu"] = not_sonucu
+    if vazgec and isaret.get("not"):
+        sonuc["inceleme_notu"] = {"not": str(Path(isaret["ruya"]) / isaret["not"]), "durum": "korundu"}
     if kalan or hatalar:
         sonuc["uyari"] = "Klasörde bu koşuya ait olmayan dosya ya da silme hatası var; klasör bırakıldı."
     return sonuc
+
+
+@contextmanager
+def iz_kilidi(ruya, proje):
+    """İz karşılaştırması ve yazımı boyunca işletim sisteminin dosya kilidini tutar."""
+    klasor = ruya_klasoru(ruya) / DURUM_KLASORU
+    klasor.mkdir(parents=True, exist_ok=True)
+    if not _klasor_mu(klasor):
+        raise Hata(f"{klasor} gerçek bir klasör değil.")
+    yol = iz_yolu(ruya, proje).with_suffix(".lock")
+    if yol.is_symlink() or (yol.exists() and not _duz_dosya(yol)):
+        raise Hata(f"{yol} düz bir kilit dosyası değil.")
+    with yol.open("a+b") as kilit:
+        if os.name == "nt":
+            import msvcrt
+            kilit.seek(0)
+            msvcrt.locking(kilit.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(kilit, fcntl.LOCK_EX)
+        yield  # Dosya kapandığında (süreç sonlansa da) işletim sistemi kilidi bırakır.
 
 
 def kapat(ozet_yolu):
@@ -367,12 +361,13 @@ def kapat(ozet_yolu):
     aday, ruya, proje = isaret.get("aday"), isaret.get("ruya"), isaret.get("proje")
     iz = None
     if aday and ruya and proje:
-        onceki = iz_oku(ruya, proje)
-        iz = onceki
-        if not onceki or _zaman(aday["zaman"]) > _zaman(onceki["zaman"]):
-            iz = {**aday, "not": isaret.get("not"),
-                  "kapanis": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-            iz_yaz(ruya, proje, iz)
+        with iz_kilidi(ruya, proje):
+            onceki = iz_oku(ruya, proje)
+            iz = onceki
+            if not onceki or _zaman(aday["zaman"]) > _zaman(onceki["zaman"]):
+                iz = {**aday, "not": isaret.get("not"),
+                      "kapanis": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                iz_yaz(ruya, proje, iz)
     return {"iz": iz, **temizle(ozet_yolu)}
 
 
@@ -399,9 +394,9 @@ def ozet_yaz(a):
     klasor = Path(tempfile.mkdtemp(prefix="ruya-"))  # 0700, yalnız sahibi
     hedef = klasor / OZET
     isaret = {"proje": a.proje, "kok": str(kok.resolve()), "since": since.isoformat(), "ruya": str(ruya),
-              "klasor_kimlik": kimlik(klasor), "not_kimlik": kimlik(not_yolu) if not_yolu else None,
+              "klasor_kimlik": kimlik(klasor),
               "not": not_yolu.name if not_yolu else None,
-              "yer_tutucu": not_yolu.read_text(encoding="utf-8") if not_yolu else None, "aday": aday}
+              "aday": aday}
     fd = os.open(klasor / ISARET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:
         json.dump(isaret, yaz, ensure_ascii=False)

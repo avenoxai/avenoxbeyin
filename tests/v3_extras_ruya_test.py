@@ -210,12 +210,12 @@ class RuyaPackTest(unittest.TestCase):
         self.assertTrue(second["not"].endswith("-2.md"))
         self.assertEqual(Path(first["not"]).read_text(encoding="utf-8"), "ILK INCELEME")
 
-    def test_giving_up_does_not_move_the_cursor_and_drops_only_an_untouched_note(self):
+    def test_giving_up_does_not_move_the_cursor_and_keeps_the_note(self):
         info = self.summary("-home-u-kasa", "--since", SINCE)
         report = json.loads(self.run_script("ozet.py", "--temizle", info["yol"]).stdout)
         self.assertEqual(cursors(self.ruya), {})
-        self.assertEqual(report["inceleme_notu"]["durum"], "silindi, boştu")
-        self.assertFalse(Path(info["not"]).exists())
+        self.assertEqual(report["inceleme_notu"]["durum"], "korundu")
+        self.assertTrue(Path(info["not"]).exists())
         written = self.summary("-home-u-kasa", "--since", SINCE)
         Path(written["not"]).write_text("AJAN YAZDI", encoding="utf-8")
         report = json.loads(self.run_script("ozet.py", "--temizle", written["yol"]).stdout)
@@ -246,6 +246,15 @@ class RuyaPackTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), data, path.name)
         self.assertEqual(cursors(self.ruya)["-home-u-kasa"], "aaaaaaaa1111")
 
+    def test_older_run_closing_last_preserves_newer_cursor(self):
+        project = "-home-u-kasa"
+        older = self.summary(project, "--since", SINCE)
+        write_session(self.projects / project, "new-session", "Yeni mesaj", hour=12)
+        newer = self.summary(project, "--since", SINCE)
+        for run in (newer, older):
+            self.run_script("ozet.py", "--kapat", run["yol"])
+        self.assertEqual(cursors(self.ruya), {project: "new-session"})
+
     def test_two_closes_at_the_same_time_keep_both_cursors(self):
         for _ in range(3):
             shutil.rmtree(self.ruya, ignore_errors=True)
@@ -273,7 +282,7 @@ class RuyaPackTest(unittest.TestCase):
         text = note.read_bytes()
         note.unlink(); note.write_bytes(text)  # same bytes, a different file
         report = json.loads(self.run_script("ozet.py", "--temizle", info["yol"]).stdout)
-        self.assertIn("doğrulanamadı", report["inceleme_notu"]["durum"])
+        self.assertIn("korundu", report["inceleme_notu"]["durum"])
         self.assertEqual(note.read_bytes(), text)
 
     def test_a_marker_copied_to_another_folder_removes_nothing(self):
@@ -346,7 +355,7 @@ class RuyaPackTest(unittest.TestCase):
         added = sorted(set(tree(vault)) - set(before))
         note = str(Path(info["not"]).relative_to(vault))
         cursor = [p for p in added if p.startswith("📥 000-Inbox/Ruya/durum/")]
-        self.assertEqual(len(cursor), 1, added)
+        self.assertEqual(sorted(Path(p).suffix for p in cursor), [".json", ".lock"], added)
         self.assertEqual(added, sorted(["📥 000-Inbox", "📥 000-Inbox/Ruya", note, "📥 000-Inbox/Ruya/durum"] + cursor))
         self.assertEqual(set(before) - set(tree(vault)), set())
         self.assertFalse(Path(info["yol"]).parent.exists())

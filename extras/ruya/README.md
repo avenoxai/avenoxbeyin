@@ -43,9 +43,8 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
   siler, sonra boş klasörü kaldırır. İşaret dosyası olmayan bir klasöre dokunmaz. Klasörde başka bir
   dosya varsa ona dokunmaz, klasörü bırakır, kalan dosyaları listeler ve hata koduyla döner.
   Klasör, işaret dosyasına yazılan kimliğiyle (cihaz ve inode) doğrulanır; işaret başka bir
-  klasöre kopyalanmışsa hiçbir şey silinmez. Vazgeçmede inceleme notu yalnız üç koşul tutarsa
-  silinir: not bu koşuda oluşturulan dosyanın kendisi (aynı kimlik), adı yalın bir dosya adı ve
-  içeriği hâlâ ilk yer tutucu. Biri tutmazsa ya da kimlik okunamazsa not olduğu yerde kalır.
+  klasöre kopyalanmışsa hiçbir şey silinmez. Vazgeçmede inceleme notu korunur.
+  Aynı proje için kapanışlar, iz dosyasının yanındaki kalıcı `.lock` dosyası üzerinde sıraya girer.
 - **Kasaya yazılan:** Ruya klasörü bir bağlantıysa reddedilir. Yalnız `📥 000-Inbox/Ruya/` altında inceleme notu (`<tarih>-<proje>.md`, yalnız
   yoksa açılır; aynı gün ikinci koşu `-2` ekli yeni not alır), `durum/` altındaki iz dosyaları ve skill'in tuttuğu
   `Durum.md` ile `Reddedilenler.md`. Kabul ettiğin öneriler ayrıca kendi notlarına işlenir. Betikler
