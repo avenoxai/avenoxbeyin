@@ -1231,6 +1231,54 @@ def _delivered_text(value):
     return str(value) if value is not None else ''
 
 
+def _within_edits(left, right, limit):
+    if abs(len(left) - len(right)) > limit:
+        return False
+    previous = list(range(len(right) + 1))
+    for row, a in enumerate(left, 1):
+        current = [row]
+        for col, b in enumerate(right, 1):
+            current.append(min(previous[col] + 1, current[-1] + 1, previous[col - 1] + (a != b)))
+        if min(current) > limit:
+            return False
+        previous = current
+    return previous[-1] <= limit
+
+
+def _name_expansion(word, names, dictation, near_name):
+    """Return (candidate stems, method), or None to keep ordinary typo tolerance."""
+    specified = dictation.get(word)
+    if specified:
+        return ({_stem(specified)} if specified in names else set()), 'dictation'
+    if not near_name or not 5 <= len(word) <= 64:
+        return None
+    distance = 2 if len(word) >= 9 else 1
+    neighbors = [name for name in names if _within_edits(name, word, distance + 1)]
+    # A runner-up one edit beyond the cutoff can be a different person's name.
+    if len(neighbors) > 1:
+        return set(), 'near_title'
+    if neighbors and _within_edits(neighbors[0], word, distance):
+        return {_stem(neighbors[0])}, 'near_title'
+    return None
+
+
+def _dictation_aliases(vault):
+    path = vault / 'knowledge/v3/query-aliases.json'
+    if not path.exists():
+        return {}
+    if any(_path_redirected(p) for p in (path.parent.parent, path.parent, path)) or not path.is_file():
+        raise ValueError('query-aliases.json must be a regular vault-local file')
+    with path.open('rb') as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError('query-aliases.json exceeds 64 KiB')
+    aliases = json.loads(raw)
+    if not isinstance(aliases, dict) or not all(isinstance(word, str) and
+            re.fullmatch(r'[a-z]{1,64}', _fold(word)) for pair in aliases.items() for word in pair):
+        raise ValueError('query-aliases.json requires single-word dictation aliases')
+    return {_fold(key): _fold(value) for key, value in aliases.items()}
+
+
 def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
     """Explain only unique expansions that scored a delivered record and are visible in it."""
     unique = {term: next(iter(words)) for term, words in typo_fixes.items()
@@ -1791,10 +1839,10 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None):
+    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
         return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also)
+                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name)
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
         """Bounded eligible candidates before any final context packing.
@@ -2212,7 +2260,7 @@ class MemoryStore:
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         return resolve_supersedes(self._records() if records is None else records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None):
+    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
         if (not isinstance(query, str) or type(limit) is not int or limit < 0
@@ -2257,12 +2305,13 @@ class MemoryStore:
         multi = also is not None and also != query
         if multi and today is None:
             today = date.today()
+        dictation = _dictation_aliases(self.vault_root) if explicit and not strict else {}
         primary_query = query
         ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
-                                                strict, snapshot, explicit, today, None, stable_sum=multi)
+                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation)
         if multi:
             alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
-                                                             strict, snapshot, explicit, today, cache, stable_sum=True)
+                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation)
             ranked, query, terms = _interleave_rankings((ranked, query, terms), (alternate, also, other_terms))
         if cache is not None and not self.read_only:
             cache.save()
@@ -2282,13 +2331,18 @@ class MemoryStore:
         for wording, evidence, key in diagnostics:
             if evidence:
                 delivered = [r for r in result["records"] if not multi or query[r["id"]] == wording]
-                corrections = _delivered_typo_corrections(wording, delivered, *evidence)
+                methods = evidence[3]
+                corrections = _delivered_typo_corrections(wording, delivered, *evidence[:3])
                 if corrections:
                     result[key] = corrections
+                    explained = [{"from": word, "to": target, "by": methods[_stem(word)]}
+                                 for word, target in corrections.items() if _stem(word) in methods]
+                    if explained:
+                        result["also_query_corrections" if key.startswith("also_") else "query_corrections"] = explained
         return result
 
     def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
-                    explicit, today, count_cache, *, stable_sum):
+                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None):
         query_tokens = _tokens(query)
         project_tokens = _tokens(project or "")
         terms = query_tokens - STOPWORDS - project_tokens
@@ -2303,6 +2357,7 @@ class MemoryStore:
         vocabularies = {}
         term_counts = {}
         name_scores = {}
+        names, methods = set(), {}
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
         for record in scanned:
@@ -2323,6 +2378,8 @@ class MemoryStore:
                 # The stock heading alone is not a lexical topic (#811).
                 # Preserve actual rule mentions, scoped names and aliases.
                 title_text = ""
+            if explicit and (near_name or dictation):
+                names.update(re.findall(r'[a-z]+', _fold(title_text + " " + alias_text)))
             search_body = record["text"]
             if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
                 # The stock Markdown section label is structure, not body evidence.
@@ -2356,6 +2413,13 @@ class MemoryStore:
                 letters = Counter(term)
                 typo_fixes[term] = {word for word in difflib.get_close_matches(term, known, n=3, cutoff=0.75)
                                     if sum(((letters - Counter(word)) + (Counter(word) - letters)).values()) <= 1}
+                if explicit and (near_name or dictation):
+                    raw_words = {word for word in re.findall(r'[a-z]+', _fold(query)) if _stem(word) == term}
+                    if len(raw_words) == 1:
+                        raw_word = next(iter(raw_words))
+                        expansion = _name_expansion(raw_word, names, dictation, near_name)
+                        if expansion is not None:
+                            typo_fixes[term], methods[term] = expansion
                 fixes.update(typo_fixes[term])
             fixes -= terms
             if fixes:
@@ -2378,7 +2442,7 @@ class MemoryStore:
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors)
-        evidence = (typo_fixes, fixes, vocabularies) if explicit and fixes else None
+        evidence = (typo_fixes, fixes, vocabularies, methods) if explicit and fixes else None
         return ranked, terms, count_cache, evidence
 
 

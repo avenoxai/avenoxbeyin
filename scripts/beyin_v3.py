@@ -1606,6 +1606,7 @@ def parser(note_namespace=None, is_json=False):
     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
+    context.add_argument("--near-name", action="store_true", help="Expand a missing word to a unique nearby title or alias in local context")
     context.add_argument("--also", action="append", metavar="QUERY",
                          help="Search one additional wording in the same local scope and alternate unique results")
     context.add_argument("--file", help="JSON retrieval arguments, or - for stdin")
@@ -2914,6 +2915,8 @@ def main(argv=None, return_result=False, outside_check=True):
                       "statuses": args.statuses,
                       "limit": default_limit if args.limit is None else args.limit,
                       "budget_chars": args.budget_chars}
+            if args.near_name and args.jev:
+                raise ValueError("--near-name requires local context")
             explicit_share = args.share
             if args.file:
                 supplied = read_json(args.file)
@@ -2924,6 +2927,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     if explicit_share is None:
                         explicit_share = file_share
                 params.update(supplied)
+            if args.near_name:
+                params["near_name"] = True
             if args.project is not None:
                 params["project"] = args.project
             if params["audience"] not in ("internal", "public"):

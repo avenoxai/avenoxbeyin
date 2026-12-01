@@ -65,6 +65,26 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertIn(b'The boiler is serviced in October.', human.stdout)
 
+    def test_explicit_near_name_and_user_dictation(self):
+        self.note('manual', 'Irrigation requirements.', title='Zorblat pump')
+        near = self.search('Tell me about the Xorblat pump', '--near-name')
+        self.assertEqual(near['query_corrections'], [{'from': 'xorblat', 'to': 'zorblat', 'by': 'near_title'}])
+        self.assertNotIn('query_corrections', self.search('Xorblat'))
+        self.note('hidden', 'Sensitive.', title='Yorblat', visibility='private')
+        self.assertEqual(self.search('Tell me about the Xorblat pump', '--near-name'), near)
+        self.assertEqual(self.search('Tell me about the Zorbat pump', '--near-name')['query_corrections'][0]['to'],
+                         'zorblat')
+        self.note('similar', 'Second pump.', title='Zorblet')
+        self.assertNotIn('query_corrections', self.search('Tell me about the Zorbat pump', '--near-name'))
+        self.note('other', 'Second.', title='Yorblat')
+        self.assertNotIn('query_corrections', self.search('Xorblat', '--near-name'))
+        path = self.vault / 'knowledge/v3/query-aliases.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"gardenword": "zorblat"}', encoding='utf-8')
+        found = self.search('gardenword')
+        self.assertEqual(found['query_corrections'], [{'from': 'gardenword', 'to': 'zorblat', 'by': 'dictation'}])
+        self.assertNotIn('query_corrections', self.search('gardenword', '--budget-chars', '0'))
+
     def test_alternate_correction_names_only_its_delivered_evidence(self):
         self.note('pump', 'Zorblat is the irrigation pump in the east field.')
         self.note('heating', 'Boiler service takes place in October.')
