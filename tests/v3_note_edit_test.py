@@ -73,6 +73,11 @@ class NoteEditTest(unittest.TestCase):
         res = self.engine.note_edit(self.request(first, first + '\n' + second, source))
         self.assertEqual(res['similar_rule']['existing'], first)
         self.assertEqual(res['similar_rule']['count'], 2)
+        from beyin_v3_companion import ends
+        rules = ''.join(f'- Background example {i} adds context.\n' for i in range(14))
+        body = rules + first + '\n' + rules
+        self.assertNotIn(first, ends(body, 240))
+        self.assertIn(first, ends(body, 240, repeated={hashlib.sha256(first.encode()).hexdigest(): 2}))
         self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': first, 'count': 2}])
         other = self.engine.note_edit(self.request(second, second + '\n- [scope: X] ' + second[2:], source))
         self.assertNotIn('similar_rule', other)
