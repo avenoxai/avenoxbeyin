@@ -11,7 +11,7 @@ import time
 import tempfile
 import math
 
-from beyin_v3 import _receipt_lf, effective_visibility
+from beyin_v3 import _receipt_lf, effective_visibility, inside_nested_checkout
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -95,11 +95,11 @@ def _hidden_ref_sources(db, refs, vault=None):
 
     hidden = {ref for ref in refs if sensitive_source(ref)}
     if vault is not None:
-        from beyin_v3_source_paths import inside_nested_checkout
         root = Path(vault).resolve()
         for ref in refs:
             try:
-                if inside_nested_checkout(root, (root / ref).resolve()):
+                target = (root / ref).resolve()
+                if not target.is_relative_to(root) or inside_nested_checkout(root, target):
                     hidden.add(ref)
             except (OSError, RuntimeError, ValueError):
                 hidden.add(ref)

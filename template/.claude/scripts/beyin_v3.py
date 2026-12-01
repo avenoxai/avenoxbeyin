@@ -40,8 +40,6 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3_source_paths import inside_nested_checkout
-
 # Frontmatter keys other tools write instead of updated_at, in precedence order.
 RECENCY_ALIASES = ("updated", "modified", "last_modified", "date_modified")
 
@@ -1460,6 +1458,18 @@ def _name_match_score(record, terms):
             if len(meaningful) > best_score:
                 best_score = len(meaningful)
     return best_score
+
+
+def inside_nested_checkout(root, target):
+    """Check a resolved target already proven inside root for an intervening checkout."""
+    if target == root:
+        return False
+    for folder in target.parents:
+        if folder == root:
+            break
+        if os.path.lexists(folder / '.git'):
+            return True
+    return False
 
 
 def _path_redirected(path):
