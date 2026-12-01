@@ -48,13 +48,11 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
     if not key or not harness or not goal_setting(store.state_dir):
         return None
     suppressed = isinstance(text, str) and '[kaydetme]' in text.casefold()
-    if text is not None and not suppressed:
-        if not isinstance(text, str) or len(text) > 12000:
-            return None
-        clean, _ = redact(text, store.state_dir)
-        text = ' '.join(clean.split())[:240].strip()
-        if not text:
-            return None
+    # The hook already caps its entire JSON payload at one million characters.
+    # Keep the explicit update limit; filter complete automatic input before cutting
+    # so clipping cannot turn a recognized secret into an unrecognized fragment.
+    if text is not None and not suppressed and (not isinstance(text, str) or len(text) > (12000 if replace else 1000000)):
+        return None
     if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
         return None
     path = store.state_dir / ('session-goals-' + store.index_id + '.sqlite3')
@@ -79,8 +77,14 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
                 raise ValueError('session goal suppressed by [kaydetme]')
             return None
         if text is not None:
-            if rows and (not replace or rows[0][1] == text):
-                return rows[0][1] if replace else None
+            if rows and not replace:
+                return None
+            clean, _ = redact(text, store.state_dir)
+            text = ' '.join(clean.split())[:240].strip()
+            if not text:
+                return None
+            if rows and rows[0][1] == text:
+                return text
             revision = rows[0][0] + 1 if rows else 1
             db.execute("INSERT INTO session_goals VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER))",
                        (harness, key, revision, text))
