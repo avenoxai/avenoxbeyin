@@ -662,6 +662,47 @@ class WebLifecycleTest(unittest.TestCase):
         self.assertEqual(web.stop(self.state), {'durum': 'calismiyor', 'eski_kayit_temizlendi': True})
         self.assertIsNone(web.read_running(self.state))
 
+    def test_a_busy_server_is_not_read_as_dead(self):
+        # One request at a time: a request line that never ends holds the server (each byte resets
+        # its 10 s read timeout), as a slow client or a long page action does.
+        output = io.StringIO()
+        with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
+            threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                             kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True).start()
+            deadline = time.monotonic() + 30
+            while web.read_running(self.state) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+        running = web.read_running(self.state)
+        self.assertTrue(web.alive(running))
+        held, done = socket.create_connection(('127.0.0.1', running['port'])), threading.Event()
+
+        def trickle():
+            while not done.wait(1):
+                held.sendall(b'G')
+        threading.Thread(target=trickle, daemon=True).start()
+        try:
+            time.sleep(0.2)
+            self.assertEqual(self.call('durum'), (0, [{'durum': 'mesgul', 'port': running['port']}]))
+            self.assertEqual(self.call('durdur'), (1, [{'durum': 'mesgul', 'port': running['port']}]))
+            self.assertEqual(web.read_running(self.state), running)
+            second = io.StringIO()
+            with patch.object(web.webbrowser, 'open'), patch('sys.stdout', second):
+                starting = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                                            kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI},
+                                            daemon=True)
+                starting.start()
+                starting.join(timeout=5)
+            self.assertFalse(starting.is_alive(), 'a second server was started')
+            self.assertEqual(json.loads(second.getvalue())['durum'], 'hata')
+            self.assertEqual(web.read_running(self.state), running)
+        finally:
+            done.set()
+            held.close()
+        deadline = time.monotonic() + 15
+        while not web.alive(running) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.assertEqual(web.stop(self.state), {'durum': 'durduruldu', 'port': running['port']})
+
     def test_rejects_bad_port_and_state_inside_vault(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             web.main(['ac', '--port', '80'], vault=self.vault, state=self.state, cli=CLI)
