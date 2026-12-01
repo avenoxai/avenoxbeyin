@@ -113,7 +113,18 @@ def save(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def manage(vault, argv):
+def uninstall_bound(vault):
+    _, config = directories()
+    if config.is_file() and not config.is_symlink():
+        try:
+            data = json.loads(config.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if isinstance(data, dict) and data.get('vault') == str(vault):
+            manage(vault, ['uninstall'])
+
+
+def manage(vault, argv, report=True):
     parser = argparse.ArgumentParser(prog='beyin launcher')
     parser.add_argument('action', choices=('install', 'status', 'configure', 'repair', 'uninstall'), nargs='?', default='status')
     parser.add_argument('--default', choices=CLIENTS)
@@ -123,10 +134,12 @@ def manage(vault, argv):
     opt = parser.parse_args(argv)
     directory, config = directories()
     command = directory / ('beyin.exe' if os.name == 'nt' else 'beyin')
+    if config.is_symlink():
+        raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
     exists = config.is_file()
     data = json.loads(config.read_text(encoding='utf-8')) if exists else {}
-    if data and data.get('vault') != str(vault):
-        raise ValueError('Başka bir kasa beyin komutunu kullanıyor: ' + str(data.get('vault')))
+    if exists and (not isinstance(data, dict) or data.get('vault') != str(vault)):
+        raise ValueError('Mevcut kullanıcı ayarı başka bir kasaya ait: ' + str(config))
     if opt.action == 'status':
         print(json.dumps({'installed': exists and command.is_file(), 'command': str(command), **data}, ensure_ascii=False))
         return 0
@@ -167,6 +180,8 @@ def manage(vault, argv):
     if opt.add_path:
         update_path(directory, data)
         save(config, data)
+    if not report:
+        return {'command': str(command), 'default': data['default'], 'path_setup': data.get('path_setup')}
     print(str(command))
     if data.get('path_setup'):
         print('Yeni oturumda beyin komutunu kullanabilirsiniz.')

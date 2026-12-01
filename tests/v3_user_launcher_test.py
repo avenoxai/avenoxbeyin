@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class UserLauncherTest(unittest.TestCase):
     def test_installed_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
+            home = Path(tmp).resolve()
             vault = home / 'Beyin kasa'
             vault.mkdir()
             env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, SHELL='/bin/bash')
@@ -22,13 +22,22 @@ class UserLauncherTest(unittest.TestCase):
                 if ok:
                     self.assertEqual(result.returncode, 0, result.stderr)
                 return result
-            run(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state')
+            run(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state',
+                '--launcher-default', 'codex')
             entry = [sys.executable, vault / 'beyin.py', 'launcher']
-            run(*entry, 'install', '--default', 'codex')
             command = Path(json.loads(run(*entry).stdout)['command'])
+            if os.name != 'nt':
+                profile = home / '.bashrc'
+                profile.write_bytes(b'# existing\n')
+                run(*entry, 'configure', '--add-path')
+                run(*entry, 'configure', '--add-path')
+                self.assertEqual(profile.read_bytes().count(b'# Beyin user launcher'), 1)
             clients = home / 'clients'
             clients.mkdir()
-            env['PATH'] = str(clients) + os.pathsep + env['PATH']
+            env['PATH'] = os.pathsep.join(('.', str(clients), env['PATH']))
+            shadow = home / ('codex.cmd' if os.name == 'nt' else 'codex')
+            shadow.write_text('@exit /b 59\n' if os.name == 'nt' else '#!/bin/sh\nexit 59\n')
+            shadow.chmod(0o700)
             for client in ('codex', 'claude'):
                 name = client + ('.cmd' if os.name == 'nt' else '')
                 path = clients / name
@@ -48,5 +57,8 @@ class UserLauncherTest(unittest.TestCase):
             self.assertNotEqual(run(*entry, 'uninstall', ok=False).returncode, 0)
             self.assertEqual(command.read_bytes(), b'local')
             command.write_bytes(original)
-            run(*entry, 'uninstall')
+            run(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state',
+                '--uninstall')
             self.assertFalse(command.exists())
+            if os.name != 'nt':
+                self.assertEqual(profile.read_bytes(), b'# existing\n')
