@@ -1554,6 +1554,22 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn('foreign-canary', text)
         self.assertNotIn('foreign-next', text)
 
+    def test_project_context_includes_due_task_without_kind_under_tasks(self):
+        self.write_manual_context_task('Legacy task', kind=None)
+        note = self.write_manual_context_task('Ordinary note', kind=None)
+        notes = self.vault / 'notes'
+        notes.mkdir(exist_ok=True)
+        note.rename(notes / note.name)
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        today = '2026-09-02'
+        due = engine.store.due_tasks_context(project=self.project.name, today=today)
+        self.assertEqual([r['title'] for r in due['records']], ['Legacy task'])
+        text = bridge.project_context(self.vault, self.state, 'local-project', self.project.name,
+                                      today_iso=today)
+        self.assertIn('Legacy task', text)
+        self.assertNotIn('Ordinary note', text)
+
     def test_project_context_status_words_match_vault_due_tasks(self):
         from beyin_v3 import is_due_task
         cases = [('active', True), ('waiting', True), ('inbox', True),
