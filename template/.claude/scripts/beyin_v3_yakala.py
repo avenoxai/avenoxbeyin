@@ -10397,7 +10397,8 @@ def agent_status(vault, state):
             'sinir': 1,
             'sirada': sum(job['state'] in ('preparing', 'queued') for job in jobs),
             'calisiyor': sum(job['state'] == 'running' for job in jobs),
-            'onay_bekliyor': sum(job['state'] == 'approval_required' for job in jobs),
+            # The card owns "waiting for the user": release, re-send and bitti change only the card.
+            'onay_bekliyor': len(listing(vault, 'onay-bekliyor', state)['kartlar']),
             'isler': [{key: job.get(key) for key in ('id', 'card_id', 'client', 'session_id', 'state', 'result_summary')}
                      for job in jobs[-50:]]}
 
