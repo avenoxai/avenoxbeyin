@@ -44,7 +44,7 @@ def goal_setting(state, setting=None):
 def session_goal(store, harness, key, text=None, *, replace=False, history=False):
     """Keep short filtered goals in the machine-local, vault-bound session log."""
     from beyin_v3_secrets import redact
-    from beyin_v3_writelog import connect_log
+    from beyin_v3_writelog import connect_bound_database
     if not key or not harness or not goal_setting(store.state_dir):
         return None
     if text is not None:
@@ -54,11 +54,15 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
         text = ' '.join(clean.split())[:240].strip()
         if not text:
             return None
-    with connect_log(store, write=text is not None) as db:
+    if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
+        return None
+    path = store.state_dir / ('session-goals-' + store.index_id + '.sqlite3')
+    with connect_bound_database(store, path, write=text is not None) as db:
         if text is not None:
             db.execute('CREATE TABLE IF NOT EXISTS session_goals '
-                       '(client TEXT, session TEXT, revision INTEGER, goal TEXT, '
+                       '(client TEXT, session TEXT, revision INTEGER, goal TEXT, created_at INTEGER, '
                        'PRIMARY KEY(client, session, revision))')
+            db.execute("DELETE FROM session_goals WHERE created_at < CAST(strftime('%s','now','-30 days') AS INTEGER)")
         elif db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_goals'").fetchone():
             return None
         rows = db.execute('SELECT revision, goal FROM session_goals WHERE client=? AND session=? '
@@ -67,7 +71,8 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
             if rows and (not replace or rows[0][1] == text):
                 return rows[0][1] if replace else None
             revision = rows[0][0] + 1 if rows else 1
-            db.execute('INSERT INTO session_goals VALUES (?,?,?,?)', (harness, key, revision, text))
+            db.execute("INSERT INTO session_goals VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER))",
+                       (harness, key, revision, text))
             return text
         return [row[1] for row in reversed(rows)] if history else rows[0][1] if rows else None
 

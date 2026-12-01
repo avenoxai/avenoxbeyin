@@ -54,6 +54,13 @@ def connect_log(store, *, write=False, timeout=LOG_BUSY_TIMEOUT):
     current vault root. Reinstalling at the same path or forking the index elsewhere cannot
     adopt another vault’s observations."""
     path = log_path(store.state_dir, store.write_log_generation)
+    with connect_bound_database(store, path, write, timeout) as db:
+        yield db
+
+
+@contextmanager
+def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
+    """Bind a dedicated local SQLite file to this index and vault."""
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('write log must be a regular file')
     if not path.exists():
