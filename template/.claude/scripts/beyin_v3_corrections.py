@@ -49,28 +49,22 @@ def has_cue(prompt):
 
 
 def rule_signature(vault):
-    """sha256 of the sorted [path, size, mtime_ns] of every rule file the opening can read; stat only.
+    """sha256 of the sorted [path, size, mtime_ns] of the companion and project-root rule files; stat only.
 
     A digest, so the state keeps no project name. None when a folder or file cannot be read:
     an incomplete scan must never compare equal to another incomplete scan.
     """
     from beyin_v3 import _path_redirected
-    from beyin_v3_companion import directory, project_rule_directory
+    from beyin_v3_companion import directory
     from beyin_v3_projects import candidate_project_folders
     root = Path(vault).resolve()
     paths = []
     companion = directory(root)
     if companion is not None and not _path_redirected(companion):
         paths += [companion / name for name in COMPANION_RULES]
+    # Folders mapped in .beyin-projects.json are not read here: their validation prints folder
+    # names and lists sibling folders once per mapping, too much for a prompt hook.
     folders = []
-    try:
-        from beyin_v3_projects import read_project_scopes
-        scopes = read_project_scopes(root)
-        # A configured project folder holds its rules directly (project_rule_record).
-        folders += [folder for folder in (project_rule_directory(root, key)
-                                          for key, _ in (scopes or {}).get('folders') or ()) if folder is not None]
-    except Exception:
-        pass  # the opening skips a bad scope file the same way
     seen = set()
     for name in candidate_project_folders(root):
         parent = root / name
@@ -118,12 +112,12 @@ def record_prompt(vault, state, harness, payload):
     from beyin_v3_chat_trace import _human_content
     from beyin_v3_hook import atomic, prompt_text
     from beyin_v3_notes import _unlinked
-    if not _human_content(payload) or _automated(harness, payload):
-        return  # delegated, synthetic, unattended or no-memory turns are not the person's words
+    if not _human_content(payload):
+        return  # delegated, synthetic or no-memory turns are not the person's words
     prompt = prompt_text(payload)
     opt_out = '[kaydetme]' in prompt.casefold()
-    if not opt_out and not has_cue(prompt):
-        return
+    if not opt_out and (_automated(harness, payload) or not has_cue(prompt)):
+        return  # an unattended turn is no correction, but its opt-out still holds
     folder = Path(state) / FOLDER
     name = f'{harness}-{session_hash(raw)}'
     cue, marker = folder / (name + '.json'), folder / (name + '.optout')
