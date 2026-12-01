@@ -168,6 +168,29 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         (sub_dir / 'agent-sub1.meta.json').write_text(
             json.dumps({'agentType': 'Explore', 'description': self.secret_agent_desc}), encoding='utf-8')
 
+    def test_refresh_and_v1_migration_keep_forked_tool_and_hook_ownership(self):
+        fork = self.projects / 'other-project' / 'copied-session.jsonl'
+        fork.parent.mkdir()
+        shutil.copyfile(self.main_jsonl, fork)
+        usage.ingest(self.state, projects_dir=self.projects)
+        with sqlite3.connect(usage.db_path(self.state)) as db:
+            # A v1 warehouse contains live measurements even after a transcript expires.
+            db.execute("UPDATE meta SET value='1' WHERE key='schema'")
+            for table in ('tools', 'hooks'):
+                db.execute(f'DROP VIEW u{table}')
+                db.execute(f'CREATE VIEW u{table} AS SELECT * FROM {table} WHERE rowid IN '
+                           f'(SELECT MIN(rowid) FROM {table} GROUP BY id)')
+        fork.unlink()
+        with self.main_jsonl.open('a', encoding='utf-8') as stream:
+            stream.write('\n')
+        usage.ingest(self.state, projects_dir=self.projects)
+        with sqlite3.connect(usage.db_path(self.state)) as db:
+            for table in ('tools', 'hooks'):
+                self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 2)
+                self.assertEqual(db.execute(f'SELECT session FROM u{table}').fetchall(), [('sess-001',)])
+        stats = usage.summary(self.state, days=0, project='other-project', projects_dir=self.projects, now=self.now)
+        self.assertEqual((stats['araclar'], stats['hooklar']), ([], []))
+
     def test_ingest_stores_no_raw_message_text_and_counts_accurately(self):
         # Eski şemadan kalma prompts tablosu varsa bile silindiğini doğrula
         self.state.mkdir(parents=True, exist_ok=True)
@@ -335,6 +358,17 @@ class PanelServerAndCliTest(unittest.TestCase):
             return resp, resp.read()
         finally:
             conn.close()
+
+    def test_cli_common_options_survive_both_positions(self):
+        cmd = [sys.executable, '-I', str(PACK / 'panel.py')]
+        common = ['--state', str(self.state), '--projects-dir', str(self.projects), '--vault', str(self.vault), '--json']
+        for options in ([*common, 'ozet', '--days', '0'], ['ozet', *common, '--days', '0']):
+            result = subprocess.run([*cmd, *options], capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['usage']['toplam']['inp'], 42)
+            self.assertTrue(usage.db_path(self.state).is_file())
+        rejected = subprocess.run([*cmd, '--vault', str(self.vault / 'missing'), 'durum'], capture_output=True, timeout=30)
+        self.assertNotEqual(rejected.returncode, 0)
 
     def test_explicit_state_never_loads_an_ambient_vault_cli(self):
         (self.vault / 'beyin.py').touch()
