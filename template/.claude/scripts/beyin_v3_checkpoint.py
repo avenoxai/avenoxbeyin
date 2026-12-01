@@ -47,7 +47,8 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
     from beyin_v3_writelog import connect_bound_database
     if not key or not harness or not goal_setting(store.state_dir):
         return None
-    if text is not None:
+    suppressed = isinstance(text, str) and '[kaydetme]' in text.casefold()
+    if text is not None and not suppressed:
         if not isinstance(text, str) or len(text) > 12000:
             return None
         clean, _ = redact(text, store.state_dir)
@@ -65,8 +66,18 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
             db.execute("DELETE FROM session_goals WHERE created_at < CAST(strftime('%s','now','-30 days') AS INTEGER)")
         elif db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_goals'").fetchone():
             return None
+        if suppressed:
+            # Only an empty marker survives the opted-out prompt. Never pass its
+            # text to redaction, SQLite, the opening context, or a checkpoint.
+            db.execute("INSERT OR REPLACE INTO session_goals VALUES (?,?,0,'',CAST(strftime('%s','now') AS INTEGER))",
+                       (harness, key))
+            return None
         rows = db.execute('SELECT revision, goal FROM session_goals WHERE client=? AND session=? '
                           'ORDER BY revision DESC', (harness, key)).fetchall()
+        if rows and rows[-1][0] == 0:
+            if replace:
+                raise ValueError('session goal suppressed by [kaydetme]')
+            return None
         if text is not None:
             if rows and (not replace or rows[0][1] == text):
                 return rows[0][1] if replace else None
