@@ -253,6 +253,33 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         for name in CREATED:
             self.assertFalse(self.path(name).exists(), name)
 
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
+    def test_uninstall_stopped_part_way_finishes_on_rerun(self):
+        self.install()
+        files = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+        # The last file uninstall deletes, so the files before it are already gone when it fails.
+        blocked = self.path([name for name, item in files.items() if item.get('original') is None][-1])
+        if os.name == 'nt':
+            holder = open(blocked, 'rb')  # an editor or antivirus scan holding the file: no delete
+            release = holder.close
+        else:
+            mode = blocked.parent.stat().st_mode
+            blocked.parent.chmod(0o500)
+            release = lambda: blocked.parent.chmod(mode)
+        try:
+            failed = self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state, '--uninstall')
+        finally:
+            release()
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        self.assertTrue(blocked.exists())
+        result = self.uninstall()
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertFalse((self.state / 'v3-install.json').exists())
+        for name, item in files.items():
+            if item.get('original') is None:
+                self.assertFalse(self.path(name).exists(), name)
+        self.assertEqual(self.install()['status'], 'installed')
+
     def test_changed_managed_part_still_conflicts_without_writing(self):
         self.install()
         self.append('AGENTS.md', NOTE)
