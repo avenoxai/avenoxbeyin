@@ -1154,6 +1154,11 @@ def human_result(result, command, installed_version=None):
                          'eski bir sürüme dönülürse not açığa çıkabilir ya da indeksten düşebilir. Not adlarını ve '
                          'doğru yazımı görmek için: ' + py_cmd + ' beyin.py sync')
         lines += unreadable_notes_lines(result)
+        weekly = result.get('weekly_write_evidence')
+        if weekly:
+            lines.append('Son 7 gün. ' + weekly['message'])
+            if weekly.get('truncated'):
+                lines.append('Sayım en güncel 100 kaydı kapsar.')
         repeated = result.get('repeated_rules') or []
         if repeated:
             top = repeated[0]
