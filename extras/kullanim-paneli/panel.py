@@ -262,6 +262,11 @@ class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
         super().__init__((HOST, port), PanelHandler)
         self.port = self.server_address[1]
 
+    def server_bind(self):
+        # Match core web: a numeric loopback listener needs no reverse DNS to start.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def touch(self):
         with self._lock:
             self.last_activity = time.monotonic()

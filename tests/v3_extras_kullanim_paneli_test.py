@@ -462,9 +462,18 @@ class PanelServerAndCliTest(unittest.TestCase):
                             body={})
         self.assertEqual(resp.status, 200)
 
+    def test_loopback_start_never_requires_reverse_dns(self):
+        core = panel.PanelCore(self.state, projects_dir=self.projects)
+        with mock.patch('socket.getfqdn', side_effect=AssertionError('unnecessary reverse DNS')):
+            with panel.PanelServer(0, core) as server:
+                self.assertEqual(server.server_name, '127.0.0.1')
+                self.assertEqual(server.server_port, server.socket.getsockname()[1])
+
     def test_cli_lifecycle_and_cp1252_pipe_safety(self):
         env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONIOENCODING': 'cp1252'}
-        cmd = [sys.executable, str(PACK / 'panel.py')]
+        installed = self.vault / 'scripts/kullanim-paneli'
+        shutil.copytree(PACK, installed, ignore=shutil.ignore_patterns('__pycache__'))
+        cmd = [sys.executable, str(installed / 'panel.py')]
         common = ['--state', str(self.state), '--projects-dir', str(self.projects)]
 
         # ozet --json (vault hiç dokunulmadan)
@@ -473,7 +482,8 @@ class PanelServerAndCliTest(unittest.TestCase):
         payload = json.loads(r.stdout.decode('utf-8'))
         self.assertEqual(payload['usage']['toplam']['inp'], 42)
         self.assertEqual(payload['jev']['cagri'], 1)
-        self.assertEqual(list(self.vault.iterdir()), [])
+        self.assertEqual(list(self.vault.iterdir()), [self.vault / 'scripts'])
+        self.assertFalse((installed / '__pycache__').exists())
 
         # durum çalışmıyor iken
         r = subprocess.run(cmd + ['durum', '--json'] + common, capture_output=True, env=env, timeout=30)
@@ -485,11 +495,19 @@ class PanelServerAndCliTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.monotonic() + 20
-        while not (panel.read_running(self.state) and panel.alive(panel.read_running(self.state))):
+        while True:
             if proc.poll() is not None:
                 self.fail(proc.communicate()[1].decode('cp1252', 'replace'))
-            self.assertLess(time.monotonic(), deadline)
+            running = panel.read_running(self.state)
+            if running and panel.alive(running):
+                break
+            self.assertLess(time.monotonic(), deadline,
+                            'listener did not answer' if running else 'running.json was never published')
             time.sleep(0.1)
+        self.assertEqual(running['pid'], proc.pid)
+        status, body = panel._request(running, 'GET', '/api/durum')
+        self.assertEqual(status, 200)
+        self.assertEqual(Path(json.loads(body)['state']), self.state.resolve())
 
         r = subprocess.run(cmd + ['durum', '--json'] + common, capture_output=True, env=env, timeout=30)
         self.assertEqual(r.returncode, 0)
