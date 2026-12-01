@@ -253,6 +253,14 @@ def list_candidates(state: Path, session: str | None = None, status: str = "cand
     return results
 
 
+def open_candidates_summary(state: Path) -> tuple[int, str | None]:
+    """Count and oldest UTC date of the candidates that `learn --list --all` lists."""
+    items = list_candidates(state, session=None, scope=None, strict=True, include_cli_fallback=False)
+    created = [stamp for stamp in (_created_at(item) for item in items) if stamp is not None]
+    oldest = datetime.fromtimestamp(min(created), timezone.utc).date().isoformat() if created else None
+    return len(items), oldest
+
+
 def has_candidates(state: Path, session: str | None = None, scope: str | None = None,
                    since: float | None = None, status: str | None = "candidate") -> bool:
     """True if active candidates exist for this session (or overall), staged at or after `since`."""

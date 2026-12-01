@@ -1842,6 +1842,15 @@ def main(*, grant_origin=None):
                         review_notice = f'Due reviews: {review["due_count"]}; oldest {oldest}.\n'
                 except Exception:
                     pass  # An informational review hint must never block or alter opening context.
+                try:
+                    from beyin_v3_learning import open_candidates_summary
+                    count, oldest = open_candidates_summary(state)
+                    if count:
+                        review_notice += (f'Open learning candidates: {count}'
+                                          + (f'; oldest {oldest}' if oldest else '')
+                                          + '. List them with beyin.py learn --list --all.\n')
+                except Exception:
+                    pass  # Same contract as the review hint: informational only.
             query = prompt_text(payload)
             project = payload.get('project')
             project = project if isinstance(project, str) and project.strip() else None
