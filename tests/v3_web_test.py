@@ -250,7 +250,7 @@ class WebPrivacyTest(WebFixture):
         self.assertIn(b'data-gorunum="kullanim"', page)
         self.assertIn(b'data-gorunum="envanter"', page)
         self.assertEqual(self.request('GET', '/api/kullanim')[0].status, 401)
-        folder = self.vault / 'scripts/kullanim-paneli'
+        folder = self.vault.resolve() / 'scripts/kullanim-paneli'
         self.assertEqual(self.get_json('/api/kullanim', cookie), (200, {'kurulu': False, 'hedef': str(folder)}))
         for name in ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js'):
             self.write('scripts/kullanim-paneli/' + name, "raise RuntimeError('must never import')")
@@ -259,13 +259,14 @@ class WebPrivacyTest(WebFixture):
         self.assertTrue(result['kurulu'])
         self.assertIn(str(folder / 'panel.py'), result['komut'])
         self.assertIn('--state', result['komut'])
-        self.assertIn(str(self.state), result['komut'])
+        self.assertIn(str(self.state.resolve()), result['komut'])
+        self.assertEqual(Path(result['ambar']), self.state.resolve() / 'kullanim-paneli.sqlite3')
         self.assertFalse(Path(result['ambar']).exists())
 
     def test_inventory_omits_shared_files_from_names_configuration_and_previews(self):
         from urllib.parse import urlencode
         self.write('.agents/skills/shared/SKILL.md', 'Fixture text')
-        source = self.vault / '.agents/skills/shared/SKILL.md'
+        source = self.vault.resolve() / '.agents/skills/shared/SKILL.md'
         self.write('.claude/settings.json', '{"hooks":{"SharedFixture":[]}}')
         try:
             os.link(source, self.vault.parent / 'second-name.md')
@@ -303,10 +304,13 @@ class WebPrivacyTest(WebFixture):
                 self.assertIn(word, text)
             for word in ('private-hook-argument', 'private-key-value', 'secret command', 'private.md'):
                 self.assertNotIn(word, text)
-            for name, expected in (('.agents/skills/demo/SKILL.md', '# Demo\nSkill preview.'),
-                                   ('.claude/commands/private.md', None), ('notes/acik.md', None),
-                                   ('../client/settings.json', None)):
-                query = urlencode({'yol': str(self.vault / name)})
+            demo, = [row for row in result['kategoriler']['Skill’ler'] if row['ad'] == 'demo']
+            vault = self.vault.resolve()
+            for path, expected in ((demo['yol'], '# Demo\nSkill preview.'),
+                                   (vault / '.agents/skills/demo/../demo/SKILL.md', None),
+                                   (vault / '.claude/commands/private.md', None), (vault / 'notes/acik.md', None),
+                                   (vault / '../client/settings.json', None)):
+                query = urlencode({'yol': str(path)})
                 status, response = self.get_json('/api/envanter/onizle?' + query, cookie)
                 self.assertEqual(status, 200)
                 self.assertEqual(response['metin'], expected)
