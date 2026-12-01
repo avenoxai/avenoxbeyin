@@ -341,6 +341,21 @@ def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
             info.st_size <= max_bytes)
 
 
+EXTERNAL_REASON_PREFIX = 'Kasa dışı iş gerekçesi: '
+
+
+def external_work_reason(event):
+    """Portable external declaration: the sole legacy ref is this receipt itself."""
+    ident, summary = event.get('event_id'), event.get('summary')
+    if (not isinstance(ident, str) or not isinstance(summary, str)
+            or event.get('refs') != ['receipts/' + _hash(ident) + '.md']):
+        return None
+    first, separator, _ = summary.partition('\n\n')
+    if separator and first.startswith(EXTERNAL_REASON_PREFIX):
+        return first[len(EXTERNAL_REASON_PREFIX):].strip() or None
+    return None
+
+
 def render_receipt(event):
     """A receipt source as receipt() writes it; SessionStart compares an indexed event with it."""
     metadata = {'kind': 'receipt', 'event_id': event['event_id'], **_receipt_harness(event),
@@ -1927,15 +1942,27 @@ class SyncEngine:
                 kept.append(link)
         return kept
 
-    def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=...):
+    def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
             raise ValueError('event id and summary required')
-        if harness not in HARNESSES + ('manual',) or not isinstance(refs, list) or not refs:
+        source = 'receipts/' + _hash(event_id) + '.md'
+        if evidence == 'none':
+            if refs or not isinstance(reason, str) or not reason.strip() or len(reason) > 500 or len(reason.splitlines()) != 1:
+                raise ValueError('outside-vault work requires one short reason and no note refs')
+            # Earlier releases require a nonempty list of existing paths when adopting receipts.
+            # The self-link points to the declaration itself. It never attests to a changed note.
+            refs = [source]
+            summary = EXTERNAL_REASON_PREFIX + reason.strip() + '\n\n' + summary
+        elif evidence is not None or reason is not None:
+            raise ValueError('use evidence none and a reason together')
+        else:
+            if not isinstance(refs, list) or not refs:
+                raise ValueError('harness and refs required')
+            refs = [self.store._source(ref) for ref in refs]
+        if harness not in HARNESSES + ('manual',):
             raise ValueError('harness and refs required')
         summary, redacted = self._protect(_receipt_lf(summary))
-        refs = [self.store._source(ref) for ref in refs]
         links = self._links(links)
-        source = 'receipts/' + _hash(event_id) + '.md'
         created = datetime.now(timezone.utc)
         event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': created.isoformat()}
         if links:
