@@ -11,7 +11,7 @@ import time
 import tempfile
 import math
 
-from beyin_v3 import _receipt_lf, effective_visibility
+from beyin_v3 import _receipt_lf, _untrusted, effective_visibility
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -133,8 +133,7 @@ def _hidden_ref_sources(db, refs):
                 rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
         for source, payload in rows:
             record = json.loads(payload)
-            if (effective_visibility(record) not in ('public', 'internal') or record.get('trust') == 'untrusted' or
-                    record.get('trusted') is False or record.get('status') == 'untrusted' or record.get('kind') == 'untrusted'):
+            if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
                 hidden.add(source)
     return hidden
 

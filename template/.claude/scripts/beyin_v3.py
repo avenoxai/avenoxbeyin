@@ -396,7 +396,7 @@ def _rejected_inference(record):
     Old sources may use status=rejected; status is still the task lifecycle field.
     """
     return (record.get("kind") in ("inference", "preference") and
-            (record.get("validity") == "rejected" or record.get("status") == "rejected"))
+            (record.get("validity") == "rejected" or _status_word({"status": record.get("status")}) == "rejected"))
 
 
 # A note whose own status says it was replaced is history, like a note another trusted note
@@ -426,6 +426,12 @@ def _status_allowed(record, allowed):
     """allowed: None for the default read gate, else a set of folded status words."""
     word = _status_word(record)
     return word not in RETIRED_STATUSES if allowed is None else word in allowed
+
+
+def _untrusted(record):
+    """Untrusted marker in trust, status or kind; the words fold like the retirement gate."""
+    return record.get("trusted") is False or any(
+        _status_word({"status": record.get(key)}) == "untrusted" for key in ("trust", "status", "kind"))
 
 
 def _allowed_statuses(statuses):
@@ -478,9 +484,7 @@ def _supersedes_key(value):
 
 
 def _trusted_record(record):
-    return (record.get("trust") != "untrusted" and record.get("trusted") is not False
-            and record.get("status") != "untrusted" and record.get("kind") != "untrusted"
-            and not _rejected_inference(record))
+    return not _untrusted(record) and not _rejected_inference(record)
 
 
 def _cyclic_supersedes(edges):
@@ -1787,9 +1791,7 @@ class MemoryStore:
         # trail. Later clean notes at a retired path have sequences past the cutoff.
         if rows[-1][0] <= quarantined.get(boundary.get("source"), 0):
             return []
-        if (effective_visibility(boundary) not in allowed or boundary.get("trust") == "untrusted" or
-                boundary.get("trusted") is False or boundary.get("status") == "untrusted" or
-                boundary.get("kind") == "untrusted"):
+        if effective_visibility(boundary) not in allowed or _untrusted(boundary):
             return []
         if current:
             try:
@@ -1802,9 +1804,7 @@ class MemoryStore:
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
                  "record": dict(record, remote_allowed=False) if boundary.get('remote_allowed') is False else record}
                 for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
-                row[0] > quarantined.get(record.get("source"), 0) and
-                record.get("trust") != "untrusted" and record.get("trusted") is not False and
-                record.get("status") != "untrusted" and record.get("kind") != "untrusted"]
+                row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()
@@ -1915,9 +1915,7 @@ class MemoryStore:
         for record in records:
             if sensitive_source(record.get("source")):
                 continue
-            if (effective_visibility(record) not in allowed or record.get("trust") == "untrusted" or
-                    record.get("trusted") is False or record.get("status") == "untrusted" or
-                    record.get("kind") == "untrusted" or _rejected_inference(record)):
+            if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record):
                 continue
             source = record.get("source", "")
             if source_directory is not None and Path(source).parent.as_posix() != source_directory:
@@ -2230,7 +2228,7 @@ class MemoryStore:
             # Old indexes can still hold these notes until the next sync. Never deliver them.
             if sensitive_source(record.get("source")):
                 continue
-            if effective_visibility(record) not in allowed or record.get("trust") == "untrusted" or record.get("trusted") is False or record.get("status") == "untrusted" or record.get("kind") == "untrusted" or _rejected_inference(record) != rejected_only:
+            if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record) != rejected_only:
                 continue
             if project is not None:
                 if scopes is None:

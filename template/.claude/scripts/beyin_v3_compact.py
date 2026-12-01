@@ -577,15 +577,13 @@ def decisions(text, moved_lines):
 def _decision_source_allowed(text):
     """A copied line must never broaden the source's local visibility or trust policy."""
     from beyin_v3_sync import parse
-    from beyin_v3 import _rejected_inference
+    from beyin_v3 import _rejected_inference, _untrusted
     try:
         metadata, _ = parse(text)
     except (ValueError, TypeError):
         return False
     return (metadata.get('visibility', 'internal') in ('internal', 'public')
-            and metadata.get('trust') != 'untrusted' and metadata.get('trusted') is not False
-            and metadata.get('status') != 'untrusted' and metadata.get('kind') != 'untrusted'
-            and not _rejected_inference(metadata))
+            and not _untrusted(metadata) and not _rejected_inference(metadata))
 
 
 def _decision_ledger_check(target, vault):
