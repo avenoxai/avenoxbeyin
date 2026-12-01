@@ -187,7 +187,7 @@ def write_log_session(vault, harness, explicit, state=None):
 
 def writes_source(args):
     """A command that writes a vault source: write-log rows and the Stop edit window follow it."""
-    return args.command in SOURCE_WRITE_COMMANDS or (args.command == "observation" and args.action in ("approve", "reject"))
+    return args.command in SOURCE_WRITE_COMMANDS or (args.command == "observation" and args.action == "approve")
 
 
 def write_log_client():
@@ -1916,7 +1916,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or writes_source(args) else None
+        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
         if sync is not None and policy:
             sync.secret_policy = policy
         if writes_source(args) and write_log_client() is not None:

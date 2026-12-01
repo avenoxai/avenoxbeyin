@@ -146,11 +146,12 @@ is used. A text or quote with a known secret pattern is refused, never redacted;
 input again returns the same id; at most 50 observations wait at a time. Pending rows are
 local state like learning candidates: no receipt, note, context or other device sees them.
 `observation list [--all]` shows the pending ones (id, day, type, text, quote).
-`observation approve ID` or `observation reject ID --reason TEXT` records the user's
-decision as one `kind: inference` note under `notes/gozlemler/` (`validity: current` with
-`approved_at`, or the rejected fields), text and quote copied from the ledger. The same
-decision again returns that note; the other decision is refused (change it with
-`note-edit`; the next `list` follows the note).
+`observation approve ID` writes the user's yes as one `kind: inference` note,
+`notes/gozlemler/ID.md` (`validity: current`, `approved_at`, text and quote copied from the
+ledger after a fresh secret check). `observation reject ID --reason TEXT` only records the no
+in the local ledger: the words of a refused reading never enter the vault. The same decision
+again changes nothing; the other decision is refused. To withdraw an approval later, set
+`validity: rejected` with `note-edit` (the #91 fields); the note then leaves retrieval.
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments

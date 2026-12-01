@@ -178,14 +178,38 @@ class AddTest(EngineCase):
         self.assertTrue(lines[1].endswith(b'"tend'))
 
 
+    def test_a_torn_multibyte_line_and_foreign_rows_never_hide_a_valid_row(self):
+        kept = self.add(text='Prefers Turkish words: şimdi')['id']
+        ledger = self.state / LEDGER
+        with ledger.open('ab') as handle:
+            handle.write('{"id": "o-0123456789ab", "text": "ş'.encode('utf-8')[:-1])
+        self.assertEqual([item['id'] for item in self.listed()], [kept])
+        with ledger.open('ab') as handle:
+            handle.write(b'\n' + json.dumps({'id': kept}).encode() + b'\n')
+            row = dict(self.observations._rows(self.state)[kept], text='Other words', status='approved')
+            handle.write(json.dumps(row).encode() + b'\n')
+        listed = self.listed()
+        self.assertEqual([(item['id'], item['text'], item['decision']) for item in listed],
+                         [(kept, 'Prefers Turkish words: şimdi', 'pending')])
+        self.assertEqual(self.decide(kept, 'approve')['status'], 'written')
+
+    def test_an_id_collision_is_refused_not_reported_as_a_repeat(self):
+        first = self.add()['id']
+        with mock.patch.object(self.observations, '_identity', return_value=first):
+            with self.assertRaisesRegex(ValueError, 'collision'):
+                self.add(text=OTHER_TEXT, quote=OTHER_QUOTE)
+        self.assertEqual([(row['text'], row['quote']) for row in self.rows()], [(TEXT, QUOTE)])
+
+
 class DecisionTest(EngineCase):
     def test_approve_writes_the_decision_note_then_the_ledger_row(self):
         ident = self.add()['id']
         other = self.add(kind='correction', text=OTHER_TEXT, quote=OTHER_QUOTE)['id']
         result = self.decide(ident, 'approve')
-        source = FOLDER + '/prefers-the-weekly-digest-after-monday-noon.md'
+        source = f'{FOLDER}/{ident}.md'
         self.assertEqual((result['status'], result['decision'], result['id'], result['source']),
                          ('written', 'approved', ident, source))
+        self.assertEqual(result['source_sync']['status'], 'succeeded')
         self.assertEqual(self.decision_notes(), [source])
         raw = (self.vault / source).read_bytes()
         self.assertEqual(result['sha256'], hashlib.sha256(raw).hexdigest())
@@ -208,25 +232,20 @@ class DecisionTest(EngineCase):
         self.assertIn(TEXT, json.dumps(self.engine.store.retrieve('weekly digest Monday noon', explicit=True),
                                        ensure_ascii=False))
 
-    def test_reject_writes_the_91_fields_and_stays_out_of_retrieval(self):
+    def test_reject_keeps_the_users_words_out_of_the_vault(self):
         self.add()
-        ident = self.add(kind='correction', text=OTHER_TEXT, quote=OTHER_QUOTE)['id']
+        marker_text, marker_quote = 'Markerreading 5521 likes it', 'Markerquote 7730 said once'
+        ident = self.add(kind='correction', text=marker_text, quote=marker_quote)['id']
         result = self.decide(ident, 'reject', reason='Only said once, as a joke')
-        self.assertEqual((result['status'], result['decision']), ('written', 'rejected'))
-        source = result['source']
-        self.assertEqual(source, FOLDER + '/wants-plain-words-no-jargon.md')
-        metadata, body = self.sync_module.parse((self.vault / source).read_text(encoding='utf-8'))
-        self.assertEqual(list(metadata), ['kind', 'validity', 'rejected_reason', 'rejected_at', 'observation_type',
-                                          'observation_of', 'evidence', 'visibility'])
-        self.assertEqual((metadata['validity'], metadata['rejected_reason']), ('rejected', 'Only said once, as a joke'))
-        self.assertRegex(metadata['rejected_at'], self.sync_module.REJECTED_AT)
-        self.assertEqual(metadata['observation_of'], ident)
-        self.assertIn(f'Kanıt: "{OTHER_QUOTE}"', body)
-        report = self.engine.sync()
-        self.assertEqual(report['warnings'], [])
-        self.assertEqual(self.record(source)['validity'], 'rejected')  # the #91 validator accepted it
-        self.assertNotIn('plain words', json.dumps(self.engine.store.retrieve('plain words jargon', explicit=True)))
-        self.assertEqual((self.rows()[-1]['status'], self.rows()[-1]['note']), ('rejected', source))
+        self.assertEqual(result, {'status': 'recorded', 'decision': 'rejected', 'id': ident})
+        self.assertFalse((self.vault / FOLDER).exists())
+        for path in self.vault.rglob('*'):  # only the shared note-writer lock folder may appear
+            if path.is_file():
+                self.assertNotIn(b'Marker', path.read_bytes(), path)
+        last = self.rows()[-1]
+        self.assertEqual((last['id'], last['status'], last['note'], last['reason']),
+                         (ident, 'rejected', None, 'Only said once, as a joke'))
+        self.assertNotIn('Markerquote', json.dumps(self.engine.store.retrieve('Markerquote said once', explicit=True)))
         pending = self.listed()[0]['id']
         for reason in (None, '', '   '):
             with self.subTest(reason=reason), self.assertRaises(ValueError):
@@ -234,7 +253,6 @@ class DecisionTest(EngineCase):
         with self.assertRaises(ValueError) as caught:
             self.decide(pending, 'reject', reason='token ghp_' + 'A1b2C3d4' * 4)
         self.assertEqual(str(caught.exception), 'reason contains a secret')
-        self.assertEqual(self.decision_notes(), [source])
 
     def test_repeat_is_idempotent_and_the_other_decision_is_refused(self):
         first_id = self.add()['id']
@@ -244,34 +262,28 @@ class DecisionTest(EngineCase):
         again = self.decide(first_id, 'approve')
         self.assertEqual((again['status'], again['decision'], again['source'], again['sha256']),
                          ('unchanged', 'approved', first['source'], first['sha256']))
-        with self.assertRaisesRegex(ValueError, 'already approved'):
+        with self.assertRaisesRegex(ValueError, 'already approved; withdraw it with note-edit'):
             self.decide(first_id, 'reject', reason='Changed my mind')
         self.assertEqual((snapshot(self.vault), (self.state / LEDGER).read_bytes()), before)
-        rejected = self.decide(second_id, 'reject', reason='Not me')
+        self.decide(second_id, 'reject', reason='Not me')
         before = (snapshot(self.vault), (self.state / LEDGER).read_bytes())
         with self.assertRaisesRegex(ValueError, 'already rejected'):
             self.decide(second_id, 'approve')
-        self.assertEqual(self.decide(second_id, 'reject', reason='Other words')['source'], rejected['source'])
+        self.assertEqual(self.decide(second_id, 'reject', reason='Other words')['status'], 'unchanged')
         self.assertEqual((snapshot(self.vault), (self.state / LEDGER).read_bytes()), before)
-        # A change of mind through note-edit is the decision the item now has; list records it.
-        path = self.vault / rejected['source']
-        text = path.read_text(encoding='utf-8')
-        edited = text.replace('"validity": "rejected"', '"validity": "current"')
-        self.assertNotEqual(edited, text)
-        edited = edited.replace('"rejected_reason": "Not me",', '"approved_at": "2026-12-02",')
-        path.write_text(edited, encoding='utf-8')
-        every = {item['id']: item['decision'] for item in self.listed(include_decided=True)}
-        self.assertEqual(every[second_id], 'approved')
-        self.assertEqual(self.rows()[-1]['status'], 'approved')
-        self.assertEqual(self.decide(second_id, 'approve')['status'], 'unchanged')
+        # The ledger keeps the decision: a removed or unreadable approval note never makes it pending again.
+        (self.vault / first['source']).write_text('---\n{"kind": \n---\n', encoding='utf-8')
+        self.assertEqual({i['id']: i['decision'] for i in self.listed(include_decided=True)}[first_id], 'approved')
+        (self.vault / first['source']).unlink()
+        self.assertEqual({i['id']: i['decision'] for i in self.listed(include_decided=True)}[first_id], 'approved')
+        self.assertEqual(self.listed(), [])
 
-    def test_same_text_gets_a_numbered_name(self):
-        first_id = self.add()['id']
-        second_id = self.add(session=hashlib.sha256(b'second').hexdigest()[:24])['id']
-        first = self.decide(first_id, 'approve')['source']
-        second = self.decide(second_id, 'approve')['source']
-        self.assertEqual((first, second), (FOLDER + '/prefers-the-weekly-digest-after-monday-noon.md',
-                                           FOLDER + '/prefers-the-weekly-digest-after-monday-noon-2.md'))
+    def test_the_note_name_comes_from_the_id_so_every_reading_has_a_valid_name(self):
+        for number, text in enumerate(('CON', 'Config', 'Setup Monday', TEXT, TEXT)):
+            session = hashlib.sha256(f'session {number}'.encode()).hexdigest()[:24]
+            ident = self.add(text=text, session=session)['id']
+            self.assertEqual(self.decide(ident, 'approve')['source'], f'{FOLDER}/{ident}.md')
+        self.assertEqual(len(self.decision_notes()), 5)
 
     def test_unknown_and_malformed_ids_are_refused_alike(self):
         known = self.add()['id']
@@ -291,10 +303,10 @@ class DecisionTest(EngineCase):
         with mock.patch.object(self.observations, '_append', side_effect=OSError('simulated crash')):
             with self.assertRaises(OSError):
                 self.decide(ident, 'approve')
-        note = FOLDER + '/prefers-the-weekly-digest-after-monday-noon.md'
+        note = f'{FOLDER}/{ident}.md'
         self.assertEqual(self.decision_notes(), [note])
         self.assertEqual(self.rows()[-1]['status'], 'pending')  # the ledger missed the decision
-        # The next list reads the note's decision and records it.
+        # The next list reads the approval note and records it.
         self.assertEqual([item['id'] for item in self.listed()], [other])
         last = self.rows()[-1]
         self.assertEqual((last['id'], last['status'], last['note']), (ident, 'approved', note))
@@ -304,14 +316,41 @@ class DecisionTest(EngineCase):
         self.assertEqual(self.decide(ident, 'approve')['status'], 'unchanged')
         with self.assertRaisesRegex(ValueError, 'already approved'):
             self.decide(ident, 'reject', reason='No')
-        # The same crash on reject: the next approve or reject finds the note first.
-        with mock.patch.object(self.observations, '_append', side_effect=OSError('simulated crash')):
-            with self.assertRaises(OSError):
-                self.decide(other, 'reject', reason='Not me')
-        with self.assertRaisesRegex(ValueError, 'already rejected'):
-            self.decide(other, 'approve')
-        self.assertEqual(self.rows()[-1]['status'], 'rejected')
-        self.assertEqual(len(self.decision_notes()), 2)
+
+    def test_only_the_notes_own_file_can_decide_a_row(self):
+        ident = self.add()['id']
+        folder = self.vault / FOLDER
+        folder.mkdir(parents=True)
+        # A foreign note that claims the id in another file decides nothing.
+        (folder / 'foreign.md').write_text(self.sync_module.render(
+            {'kind': 'inference', 'observation_of': ident}, '# Foreign\n'), encoding='utf-8')
+        self.assertEqual([item['id'] for item in self.listed()], [ident])
+        # An unreadable file at the id's own path decides nothing either, and blocks the approval loudly.
+        (folder / f'{ident}.md').write_text('---\n{"kind": \n---\n', encoding='utf-8')
+        self.assertEqual([item['id'] for item in self.listed()], [ident])
+        with self.assertRaisesRegex(ValueError, 'source exists'):
+            self.decide(ident, 'approve')
+        self.assertEqual(self.rows()[-1]['status'], 'pending')
+
+    def test_a_list_during_an_approval_records_the_decision_once(self):
+        ident = self.add()['id']
+        create = self.engine.note_create
+        def create_then_list(*args, **kwargs):
+            written = create(*args, **kwargs)
+            self.listed()  # another process lists after the note lands, before the writer's row
+            return written
+        with mock.patch.object(self.engine, 'note_create', side_effect=create_then_list):
+            self.decide(ident, 'approve')
+        self.assertEqual([row['status'] for row in self.rows()], ['pending', 'approved'])
+
+    def test_a_secret_rule_added_after_add_stops_the_approval(self):
+        ident = self.add(quote='the codeword violet harbor opens it')['id']
+        (self.state / 'secret-patterns.txt').write_text('violet harbor\n', encoding='utf-8')
+        with self.assertRaises(ValueError) as caught:
+            self.decide(ident, 'approve')
+        self.assertEqual(str(caught.exception), 'observation contains a secret')
+        self.assertFalse((self.vault / FOLDER).exists())
+        self.assertEqual(self.rows()[-1]['status'], 'pending')
 
 
 class CliCase(unittest.TestCase):
@@ -362,7 +401,7 @@ class ObservationCliTest(CliCase):
         self.assertEqual(self.json('observation', 'list')['observations'], [])
         every = self.json('observation', 'list', '--all')['observations']
         self.assertEqual([(i['id'], i['decision'], i['note']) for i in every],
-                         [(first['id'], 'approved', approved['source']), (second['id'], 'rejected', rejected['source'])])
+                         [(first['id'], 'approved', approved['source']), (second['id'], 'rejected', None)])
         self.assertEqual(self.add()['status'], 'unchanged')
         before = snapshot(self.vault)
         for args in (('observation', 'reject', first['id'], '--reason', 'No'), ('observation', 'approve', 'o-000000000000'),
@@ -459,9 +498,9 @@ class ObservationCliTest(CliCase):
         outcomes = [process.communicate(timeout=120) + (process.returncode,) for process in processes]
         codes = sorted(code for *_, code in outcomes)
         self.assertEqual(codes, [0, 1], outcomes)
-        notes = sorted((self.vault / FOLDER).glob('*.md'))
-        self.assertEqual(len(notes), 1, outcomes)
         winner = next(json.loads(out.decode('utf-8')) for out, _, code in outcomes if code == 0)
+        notes = sorted((self.vault / FOLDER).glob('*.md')) if (self.vault / FOLDER).is_dir() else []
+        self.assertEqual(len(notes), 1 if winner['decision'] == 'approved' else 0, outcomes)
         loser = next(err.decode('utf-8') for _, err, code in outcomes if code == 1)
         self.assertIn('already ' + winner['decision'], loser)
         every = self.json('observation', 'list', '--all')['observations']
