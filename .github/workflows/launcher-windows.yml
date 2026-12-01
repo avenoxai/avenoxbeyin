@@ -1,0 +1,34 @@
+name: Windows npm client launcher
+
+on:
+  pull_request:
+    paths:
+      - 'template/.claude/scripts/beyin_v3_user_launcher.py'
+      - 'tests/v3_user_launcher_test.py'
+      - '.github/workflows/launcher-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-launcher-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  npm-clients:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Exercise installed commands and native argument forwarding
+        shell: pwsh
+        run: |
+          $env:BEYIN_TEST_NPM_PREFIX = Join-Path $env:RUNNER_TEMP 'published npm clients'
+          npm.cmd install --global --prefix "$env:BEYIN_TEST_NPM_PREFIX" --no-audit --no-fund '@openai/codex@0.172.0' '@anthropic-ai/claude-code@2.1.333'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest tests.v3_user_launcher_test

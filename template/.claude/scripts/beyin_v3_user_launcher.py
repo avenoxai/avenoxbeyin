@@ -6,7 +6,7 @@ import io
 import json
 import ntpath
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import re
 import shlex
@@ -85,17 +85,68 @@ def update_path(directory, data, config, remove=False):
             stream.write(block)
 
 
-def native(client):
+def native(client, suffixes=None):
     # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
     for item in os.get_exec_path():
         folder = Path(item)
         if not folder.is_absolute() or folder == Path.cwd():
             continue
-        for suffix in (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
+        for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
             path = folder / (client + suffix)
             if path.is_file() and os.access(path, os.X_OK):
                 return path
     raise ValueError(f'{client} PATH üzerinde bulunamadı')
+
+
+# npm's cmd-shim emits these fixed commands for unmodified global Windows shims.
+# Match the entire program so a hand-edited shim keeps its own behavior.
+_NPM_HEADER = ['@echo off', 'goto start', ':find_dp0', 'set dp0=%~dp0', 'exit /b',
+               ':start', 'setlocal', 'call :find_dp0']
+_NPM_NODE = [r'if exist "%dp0%\node.exe" (', r'set "_prog=%dp0%\node.exe"', ') else (',
+             'set "_prog=node"', 'set pathext=%pathext:;.js;=;%', ')']
+_NPM_NODE_EXEC = 'endlocal & goto #_undefined_# 2>nul || title %comspec% & "%_prog%"'
+
+
+def npm_program(shim):
+    """Return the executable argv prefix for a recognized npm shim and matching package bin."""
+    if shim.suffix.lower() != '.cmd' or shim.stat().st_size > 8192:
+        return None
+    try:
+        body = shim.read_bytes().decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return None
+    lines = [line.strip().lower() for line in body.splitlines() if line.strip()]
+    if lines[:-1] not in (_NPM_HEADER, _NPM_HEADER + _NPM_NODE):
+        return None
+    uses_node = lines[:-1] != _NPM_HEADER
+    last = [line.strip() for line in body.splitlines() if line.strip()][-1]
+    prefix = re.escape(_NPM_NODE_EXEC) + r'\s+' if uses_node else ''
+    target = re.fullmatch(prefix + r'"%dp0%\\(node_modules\\[^"]+)"\s+%\*', last, re.I)
+    if not target:
+        return None
+    parts = PureWindowsPath(target[1]).parts
+    if len(parts) < 3:
+        return None
+    package_end = 3 if parts[1].startswith('@') else 2
+    if len(parts) <= package_end or '..' in parts:
+        return None
+    package = shim.parent.joinpath(*parts[:package_end])
+    script = shim.parent.joinpath(*parts)
+    try:
+        manifest = json.loads((package / 'package.json').read_text(encoding='utf-8-sig'))
+        bins = manifest['bin']
+        # npm accepts a string for a package's single command, named after the package.
+        if isinstance(bins, str):
+            bins = {manifest['name'].split('/')[-1]: bins}
+        relative = PureWindowsPath(bins[shim.stem])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if relative != PureWindowsPath(*parts[package_end:]) or not script.is_file():
+        return None
+    if not uses_node:
+        return [str(script)] if script.suffix.lower() == '.exe' else None
+    node = shim.parent / 'node.exe'
+    return [str(node if node.is_file() else native('node', ('.exe',))), str(script)]
 
 
 def wrapper(vault):
@@ -268,11 +319,16 @@ def entry(vault, argv):
         flags = [] if mode == 'inherit' else MODES[client][mode]
         executable = native(client)
         args = [*flags, *argv[1:]]
-        if executable.suffix.lower() in ('.bat', '.cmd') and (
-                any(ch in str(executable) for ch in '%!&|<>^()') or
-                any(not re.fullmatch(r'[A-Za-z0-9_./:=+-]+', x) for x in args)):
-            raise ValueError('Windows .cmd istemcisi için bu argüman desteklenmiyor')
-        return subprocess.call([str(executable), *args], cwd=vault)
+        program = [str(executable)]
+        if executable.suffix.lower() in ('.bat', '.cmd'):
+            prefix = npm_program(executable)
+            if prefix:
+                program = prefix
+            elif (any(ch in str(executable) for ch in '%!&|<>^()') or
+                  any(not re.fullmatch(r'[\w ./\\:=+@,\-]*', x) for x in args)):
+                raise ValueError('Özel .cmd istemcisi için bu argüman desteklenmiyor. '
+                                 'İstemcinin .exe veya standart npm kurulumunu kullanın.')
+        return subprocess.call([*program, *args], cwd=vault)
     except (OSError, KeyError, ValueError, StopIteration) as exc:
         print(f'Beyin launcher: {exc}', file=sys.stderr)
         return 1

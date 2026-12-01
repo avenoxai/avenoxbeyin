@@ -133,3 +133,74 @@ class LauncherRecoveryTest(unittest.TestCase):
             registry.QueryValueEx.return_value = (directory, 2)
             self.launcher.register_windows_path(registry, directory, data, config, remove=True)
             registry.DeleteValue.assert_called_once_with(key, 'Path')
+
+
+class WindowsNpmLauncherTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'real Windows npm wrappers')
+    def test_global_npm_node_and_native_bins(self):
+        import shutil
+        import tarfile
+        npm = shutil.which('npm.cmd')
+        if not npm:
+            self.skipTest('npm is not installed')
+        with tempfile.TemporaryDirectory(prefix='Beyin npm ') as tmp:
+            home = Path(tmp).resolve()
+            prefix = home / 'npm prefix'
+            vault = home / 'vault'
+            vault.mkdir()
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PYTHONIOENCODING='utf-8',
+                       NPM_CONFIG_CACHE=str(home / 'cache'), NPM_CONFIG_USERCONFIG=str(home / 'npmrc'),
+                       PATH=str(prefix) + os.pathsep + os.environ['PATH'])
+            def run(*argv):
+                result = subprocess.run(argv, cwd=home, env=env, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+                return result.stdout
+            # Exercise npm's own cmd-shim generator offline with the published package bin shapes.
+            # Codex uses a Node program. Recent Claude Code uses an executable package bin.
+            for client, package, bin_name in (('codex', '@openai/codex', 'bin/codex.js'),
+                                              ('claude', '@anthropic-ai/claude-code', 'bin/claude.exe')):
+                source = home / (client + '-source')
+                (source / 'bin').mkdir(parents=True)
+                manifest = {'name': package, 'version': '1.0.0', 'bin': {client: bin_name}}
+                (source / 'package.json').write_text(json.dumps(manifest))
+                if client == 'codex':
+                    (source / bin_name).write_text('#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\n')
+                else:
+                    shutil.copyfile(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', source / bin_name)
+                archive = home / (client + '.tgz')
+                with tarfile.open(archive, 'w:gz') as tar:
+                    tar.add(source, arcname='package')
+                run(npm, 'install', '--global', '--offline', '--ignore-scripts', '--no-audit', '--no-fund',
+                    '--prefix', str(prefix), str(archive))
+                self.assertTrue((prefix / (client + '.cmd')).is_file())
+            run(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state',
+                '--launcher-default', 'codex')
+            command = json.loads(run(sys.executable, vault / 'beyin.py', 'launcher'))['command']
+            self.assertEqual(json.loads(run(command)), [])
+            args = ['two words', '', 'İstanbul', 'a"&echo X', '%PATH%', '^', 'x|y', '--json', '--human']
+            self.assertEqual(json.loads(run(command, 'codex', *args)), args)
+            # whoami rejects unrelated arguments; its output matches the native executable.
+            self.assertEqual(run(command, 'claude', '/user', '/fo', 'csv'),
+                             run(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', '/user', '/fo', 'csv'))
+
+    @unittest.skipUnless(os.name == 'nt' and os.environ.get('BEYIN_TEST_NPM_PREFIX'),
+                         'requires pinned published packages in a temporary prefix')
+    def test_published_codex_and_claude(self):
+        prefix = Path(os.environ['BEYIN_TEST_NPM_PREFIX'])
+        with tempfile.TemporaryDirectory(prefix='Beyin clients ') as tmp:
+            home = Path(tmp)
+            vault = home / 'vault'
+            vault.mkdir()
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, CODEX_HOME=str(home / 'codex'),
+                       CLAUDE_CONFIG_DIR=str(home / 'claude'), PATH=str(prefix) + os.pathsep + os.environ['PATH'])
+            (home / 'codex').mkdir()
+            def run(*argv):
+                return subprocess.check_output(argv, cwd=home, env=env, timeout=60).decode('utf-8').strip()
+            run(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', vault, '--state', home / 'state',
+                '--launcher-default', 'codex')
+            command = json.loads(run(sys.executable, vault / 'beyin.py', 'launcher'))['command']
+            for client, release in [('codex', '0.172.0'), ('claude', '2.1.333')]:
+                shim = prefix / (client + '.cmd')
+                native = run(shim, '--version')
+                self.assertIn(release, native)
+                self.assertEqual(run(command, client, '--version'), native)
