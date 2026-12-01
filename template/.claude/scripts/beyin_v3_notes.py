@@ -751,7 +751,7 @@ def _similar_rule(engine, source, original, updated):
     from collections import Counter
     from beyin_v3 import _tokens
     from beyin_v3_companion import rule_scopes, SCOPE_TAG
-    from beyin_v3_writelog import connect_log
+    from beyin_v3_writelog import connect_log, source_key
     old = Counter(_rule_lines(original))
     new = Counter(_rule_lines(updated))
     # Bound diagnostics for huge rewrites without delaying the actual edit.
@@ -773,6 +773,7 @@ def _similar_rule(engine, source, original, updated):
         return
     score, existing = best
     key = hashlib.sha256(existing.encode()).hexdigest()
+    source = source_key(source)
     with connect_log(engine.store, write=True) as db:
         db.execute('CREATE TABLE IF NOT EXISTS repeated_rules '
                    '(source TEXT, rule TEXT, count INTEGER, last_at REAL, PRIMARY KEY(source, rule))')
@@ -785,21 +786,24 @@ def _similar_rule(engine, source, original, updated):
 
 def repeated_rules(store, vault, state):
     from beyin_v3_recap import source_filter
-    from beyin_v3_writelog import authorized, connect_log, source_key
+    from beyin_v3_writelog import authorized, connect_log
     with connect_log(store) as db:
         if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
             return []
         rows = db.execute('SELECT source, rule, count FROM repeated_rules ORDER BY count DESC, source, rule').fetchall()
     allowed = source_filter(vault, state)
-    keys = {source_key(source) for source, _, _ in rows}
+    keys = {source for source, _, _ in rows}
     visible = authorized(store, vault, keys, 'internal')
     by_source = {}
     matched = []
-    for source, key, count in rows:
+    for source_hash, key, count in rows:
+        record = visible.get(source_hash)
+        if not record:
+            continue
+        source = record[0]
         if source not in by_source:
             lines = {}
-            record = visible.get(source_key(source))
-            if record and Path(source).name == 'Kurallar.md' and allowed(source):
+            if Path(source).name == 'Kurallar.md' and allowed(source):
                 raw = (Path(vault) / source).read_bytes()
                 if hashlib.sha256(raw).hexdigest() == record[2]:
                     for line in _rule_lines(decode_utf8(raw)):
