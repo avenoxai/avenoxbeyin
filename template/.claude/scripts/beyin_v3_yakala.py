@@ -37,6 +37,7 @@ LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
 WIN_HOTKEY = 'CTRL+ALT+B'
 STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor')
+DONE_STATUSES = ('cikarildi', 'islendi', 'hata')  # a new capture of the same source queues the card again
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
 
@@ -1010,8 +1011,11 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                 if capture_id:
                     identifiers = _capture_ids(card['meta'])
                     card['meta']['yakalama_idleri'] = identifiers + [capture_id]
+                if card['meta'].get('durum') in DONE_STATUSES:
+                    card['meta']['durum'] = 'bekliyor'
                 _write_capture_card(card['path'], card['meta'], body + addition, vault, copied)
-                return {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault))}
+                return {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault)),
+                        'durum': card['meta'].get('durum')}
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
     if not title:
