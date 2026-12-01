@@ -64,6 +64,19 @@ class NoteEditTest(unittest.TestCase):
                               text=True, encoding='utf-8', capture_output=True, timeout=30,
                               env=os.environ.copy(), cwd=cwd)
 
+    def test_similar_rules_count_only_in_the_same_scope(self):
+        from beyin_v3_notes import repeated_rules
+        source = 'companion/Kurallar.md'
+        first = '- Dosya adlarını İngilizce yaz'
+        second = '- Dosya isimleri İngilizce olsun'
+        self.write(source, (first + '\n').encode())
+        res = self.engine.note_edit(self.request(first, first + '\n' + second, source))
+        self.assertEqual(res['similar_rule']['existing'], first)
+        self.assertEqual(res['similar_rule']['count'], 2)
+        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': first, 'count': 2}])
+        other = self.engine.note_edit(self.request(second, second + '\n- [scope: X] ' + second[2:], source))
+        self.assertNotIn('similar_rule', other)
+
     def test_missing_read_and_create_do_not_overwrite(self):
         missing = {'source': 'project/Journal.md', 'exists': False, 'sha256': None, 'content': None}
         self.assertEqual(self.engine.note_read(missing['source']), missing)

@@ -11,6 +11,7 @@ import json
 import os
 import re
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -2204,6 +2205,12 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['antigravity_pointer'] = pointer
             except Exception as exc:
                 result['antigravity_pointer'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            if store is not None:
+                from beyin_v3_notes import repeated_rules
+                try:
+                    result['repeated_rules'] = repeated_rules(store, vault, state)
+                except (ValueError, OSError, sqlite3.Error):
+                    result['repeated_rules'] = []
             result['tracked_machine_files'] = tracked_machine_files(vault)
             # Information only; a split or container-bound state root never raises the status.
             try:
