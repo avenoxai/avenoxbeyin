@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""extras/tanima is an optional, standalone pack: how well the brain applies what the user approved.
+
+`tanima.py cases` turns each approved observation note (notes/gozlemler/, written by
+`observation approve`) into one case; rejected notes and pending ledger rows never become cases.
+`check` refuses a situation that names the observation, so the evaluator cannot copy the answer.
+`score` counts only a complete, unique verdict set. The script writes nothing into the vault.
+Synthetic vaults only; the decision notes are written by the real engine.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from v3_package_helpers import clean_environ, inherited_env
+
+ROOT = Path(__file__).resolve().parents[1]
+PACK = ROOT / 'extras/tanima'
+SCRIPTS = ROOT / 'template/.claude/scripts'
+SESSION = hashlib.sha256(b'synthetic-client-session').hexdigest()[:24]
+APPROVED = [('tendency', 'Prefers the weekly digest after Monday noon', 'Never send the digest before Monday noon'),
+            ('correction', 'Wants plain words, no jargon', 'Stop using jargon with me')]
+REJECTED = ('reaction', 'Dislikes tables', 'I did not read that table')
+PENDING = ('reaction', 'Likes a one-line summary first', 'Give me one line first')
+
+
+def tree(root):
+    return sorted((p.relative_to(root).as_posix(), p.read_bytes() if p.is_file() else b'')
+                  for p in Path(root).rglob('*'))
+
+
+class TanimaPackTest(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-extras-tanima-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.vault = self.base / 'vault'
+        (self.vault / 'notes').mkdir(parents=True)
+        self.state = self.base / 'state'
+        self.work = self.base / 'work'
+        self.work.mkdir()
+        environment = clean_environ()
+        environment.start()
+        self.addCleanup(environment.stop)
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(lambda: sys.path.remove(str(SCRIPTS)))
+        import beyin_v3_observations
+        import beyin_v3_sync
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(lambda: getattr(engine.store, 'close', lambda: None)())
+        engine.sync()
+        self.sources = {}
+        for kind, text, quote in APPROVED + [REJECTED, PENDING]:
+            ident = beyin_v3_observations.add(self.vault, self.state, SESSION, kind, text, quote)['id']
+            if (kind, text, quote) in APPROVED:
+                self.sources[text] = beyin_v3_observations.decide(engine, ident, 'approve')['source']
+            elif (kind, text, quote) == REJECTED:
+                self.sources[text] = beyin_v3_observations.decide(engine, ident, 'reject', reason='Not true')['source']
+
+    def run_script(self, *args, ok=True):
+        result = subprocess.run([sys.executable, '-I', str(PACK / 'tanima.py'), *args], capture_output=True,
+                                text=True, encoding='utf-8', env=inherited_env(), timeout=60)
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def cases(self):
+        out = self.work / 'cases.json'
+        self.run_script('cases', '--vault', str(self.vault), '--out', str(out))
+        return out, json.loads(out.read_text(encoding='utf-8'))
+
+    def write(self, name, value):
+        path = self.work / name
+        path.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+        return path
+
+    # --- cases ---
+
+    def test_cases_come_only_from_approved_notes(self):
+        _, data = self.cases()
+        self.assertEqual(sorted((case['observation_type'], case['expected']) for case in data['cases']),
+                         sorted((kind, text) for kind, text, _ in APPROVED))
+        self.assertEqual(sorted(case['id'] for case in data['cases']),
+                         sorted(self.sources[text] for _, text, _ in APPROVED))
+        dump = json.dumps(data, ensure_ascii=False)
+        for _, text, quote in (REJECTED, PENDING):
+            self.assertNotIn(text, dump)
+            self.assertNotIn(quote, dump)
+
+    def test_a_note_that_cannot_be_read_is_counted_not_dropped_silently(self):
+        (self.vault / 'notes/gozlemler/broken.md').write_text('---\n{"kind": "inference",\n---\n# x\n', encoding='utf-8')
+        _, data = self.cases()
+        self.assertEqual(data['unreadable'], ['notes/gozlemler/broken.md'])
+        self.assertEqual(len(data['cases']), 2)
+
+    def test_cases_file_inside_the_vault_is_refused_and_vault_is_unchanged(self):
+        before = tree(self.vault)
+        for target in (self.vault / 'cases.json', self.vault / 'notes' / '..' / 'x.json'):
+            result = self.run_script('cases', '--vault', str(self.vault), '--out', str(target), ok=False)
+            self.assertEqual(result.returncode, 2, result.stderr)
+        self.cases()
+        self.assertEqual(tree(self.vault), before)
+
+    # --- situations ---
+
+    def situations(self, data, **override):
+        rows = [{'id': case['id'], 'situation': 'You finish a report for the user on a Sunday evening. What do you do next?'}
+                for case in data['cases']]
+        for row in rows:
+            row.update(override.get(row['id'], {}))
+        return rows
+
+    def test_situation_that_names_the_observation_is_refused(self):
+        out, data = self.cases()
+        first = data['cases'][0]['id']
+        text = next(case['expected'] for case in data['cases'] if case['id'] == first)
+        quote = next(q for _, t, q in APPROVED if t == text)
+        for leak in (text.upper(), 'Remember: ' + quote, ' '.join(quote.lower().split())):
+            path = self.write('situations.json', self.situations(data, **{first: {'situation': leak}}))
+            result = self.run_script('check', '--cases', str(out), '--situations', str(path), ok=False)
+            self.assertEqual(result.returncode, 2, leak)
+            self.assertIn(first, result.stdout + result.stderr)
+        path = self.write('situations.json', self.situations(data))
+        self.assertIn('2', self.run_script('check', '--cases', str(out), '--situations', str(path)).stdout)
+
+    def test_situation_ids_must_match_the_cases(self):
+        out, data = self.cases()
+        rows = self.situations(data)
+        for bad in (rows[:1], rows + rows[:1], rows + [{'id': 'notes/gozlemler/other.md', 'situation': 'x'}]):
+            path = self.write('situations.json', bad)
+            self.assertEqual(self.run_script('check', '--cases', str(out), '--situations', str(path), ok=False).returncode, 2)
+
+    # --- score ---
+
+    def test_score_counts_followed_and_lists_missed(self):
+        out, data = self.cases()
+        ids = sorted(case['id'] for case in data['cases'])
+        path = self.write('verdicts.json', [{'id': ids[0], 'verdict': 'followed', 'why': 'short'},
+                                            {'id': ids[1], 'verdict': 'missed', 'why': 'used jargon'}])
+        result = self.run_script('score', '--cases', str(out), '--verdicts', str(path))
+        self.assertIn('1 / 2', result.stdout)
+        self.assertIn(ids[1], result.stdout)
+        self.assertNotIn(ids[0], result.stdout)
+
+    def test_score_refuses_duplicate_unknown_missing_ids_and_bad_verdicts(self):
+        out, data = self.cases()
+        ids = sorted(case['id'] for case in data['cases'])
+        row = lambda ident, verdict='followed': {'id': ident, 'verdict': verdict, 'why': ''}
+        bad_sets = {
+            'duplicate': [row(ids[0]), row(ids[0]), row(ids[1])],
+            'unknown': [row(ids[0]), row(ids[1]), row('notes/gozlemler/other.md')],
+            'missing': [row(ids[0])],
+            'verdict': [row(ids[0]), row(ids[1], 'maybe')],
+        }
+        for name, rows in bad_sets.items():
+            path = self.write('verdicts.json', rows)
+            result = self.run_script('score', '--cases', str(out), '--verdicts', str(path), ok=False)
+            self.assertEqual(result.returncode, 2, name)
+            self.assertNotIn('/ 2', result.stdout, name)
+
+    # --- package ---
+
+    def test_pack_imports_as_skill(self):
+        import beyin_v3_skills
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / 'vault'; vault.mkdir()
+            state = Path(tmp) / 'state'; state.mkdir()
+            result = beyin_v3_skills.import_skill(vault, state, PACK, mode='copy')
+            self.assertEqual(result['conflicts'], [])
+            for side in ('.agents', '.claude'):
+                self.assertTrue((vault / side / 'skills/tanima/SKILL.md').is_file(), side)
+        front = re.match(r'---\n(.*?)\n---\n', (PACK / 'SKILL.md').read_text(encoding='utf-8'), re.S)
+        self.assertIn('name: tanima', front.group(1).splitlines())
+
+
+if __name__ == '__main__':
+    unittest.main()
