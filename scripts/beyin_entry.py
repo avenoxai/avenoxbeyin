@@ -1,9 +1,24 @@
 #!/usr/bin/env python3
 """Vault-local entry point; configuration contains no credentials."""
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 11):
+    import os
+    import shlex
+    import shutil
+    import subprocess
+
+    # Match a versioned interpreter even when an older python3 occurs first on PATH.
+    executable = next(filter(None, (shutil.which("python3.%d" % minor) for minor in range(11, 21))), None)
+    command = ([executable] if executable else
+               (["py", "-3.11"] if os.name == "nt" else ["python3.11"]))
+    command.extend(sys.argv)
+    example = subprocess.list2cmdline(command) if os.name == "nt" else " ".join(map(shlex.quote, command))
+    sys.exit("Beyin için Python 3.11+ gerekir. Desteklenen Python ile yeniden deneyin:\n" + example)
+
 import importlib.util
 import json
 from pathlib import Path
-import sys
 import unicodedata
 sys.dont_write_bytecode = True
 
