@@ -53,6 +53,57 @@ def _doctor_jev_mode(mode, provider):
     return _DOCTOR_JEV_MODES.get(mode, 'bilinmiyor')
 
 
+EMBEDDING_REASONS = {
+    'jev_not_configured': 'Jev ayarli degil',
+    'jev_config_invalid': 'jev.json bozuk',
+    'jev_off': 'Jev kapali',
+    'jev_kill_switch': 'Jev acil kapatmasi acik',
+    'jev_shadow': 'Jev golge modda',
+    'auto_context_disabled': 'Jev auto_context kapali',
+    'jev_thresholds_unverified': 'Jev saglayicisinin esikleri olculmedi',
+    'jev_key_missing': 'Jev anahtari yok',
+    'context_mode_not_turn': "context_mode 'turn' degil",
+    'embedding_key_missing': 'OPENROUTER_API_KEY yok',
+}
+
+
+def embedding_lines(result):
+    """`embedding` command; reads only reported fields, never a key. ASCII Turkish like jev."""
+    lines = ['Embedding: ' + JEV_MODES.get(result.get('mode'), 'bilinmiyor') +
+             (' (kayitli: ' + JEV_MODES.get(result.get('saved_mode'), 'bilinmiyor') + ')' if result.get('kill_switch') else '')]
+    if not result.get('config_valid', True):
+        if 'provider_unknown' in (result.get('diagnostics') or []):
+            lines.append('embedding.json bu surumun tanimadigi bir saglayici adliyor; embedding kapali sayilir.')
+        else:
+            lines.append('Ayar dosyasi bozuk; embedding.json elle duzeltilmeli. Embedding kapali sayilir.')
+        return lines
+    lines.append('Saglayici: ' + ascii_text(result.get('provider')) + ' (model ' + ascii_text(result.get('model')) + ')')
+    lines.append('Anahtar (' + ascii_text(result.get('key_variable')) + '): ' + ('var' if result.get('key_present') else 'yok'))
+    index = result.get('index') or {}
+    if index.get('present'):
+        lines.append('Indeks: ' + str(index.get('notes', 0)) + ' not, ' + str(index.get('vectors', 0)) + ' vektor' +
+                     ('' if index.get('matches_config', True) else ' (baska model; sonraki sync yeniden kurar)'))
+    else:
+        lines.append('Indeks: henuz yok (beyin.py sync kurar)')
+    recent = result.get('last_24h') or {}
+    lines.append('Son 24 saat: ' + str(recent.get('query_calls', 0)) + ' sorgu, ' + str(recent.get('index_calls', 0)) +
+                 ' indeks istegi, ' + str(recent.get('degraded', 0)) + ' hata')
+    lines.append('Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali'))
+    effect = result.get('hook_effect')
+    if isinstance(effect, dict):
+        if effect.get('active'):
+            lines.append('Hook: notlar Jev auto_context havuzuna aday olarak girer; yalniz Jev kurtarma esigini gecen not eklenir.')
+        else:
+            lines.append('Hook uzerinde etkisi yok (' + EMBEDDING_REASONS.get(effect.get('reason'), ascii_text(effect.get('reason'))) +
+                         '); hook embedding cagrisi yapmaz. Duzeltmek icin: ' + ascii_text(effect.get('fix')))
+    if result.get('mode', 'off') != 'off':
+        lines.append('Gonderilen: uygun not metni (indeks kurulurken) ve uygun istemler OpenRouter\'a gider; ozel, yerel-only, '
+                     'hassas, daily/ ve sir iceren metin gonderilmez.')
+    if result.get('mode', 'off') != 'off' and not result.get('key_present'):
+        lines.append('OPENROUTER_API_KEY yok: embedding cagrisi yapilmaz, sonuclar yerel kalir.')
+    return lines
+
+
 def update_lines(result):
     status = result.get('status', 'unknown')
     command = 'py -3' if sys.platform == 'win32' else 'python3'
@@ -963,6 +1014,8 @@ def human_result(result, command, installed_version=None):
         if not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
         return '\n'.join(lines + jev_lines(result))
+    if command == 'embedding':
+        return '\n'.join(embedding_lines(result))
     if command == 'jev-audit':
         audit = result.get('audit', {})
         lines = ['Jev auto_context denetimi: ' + ('acik' if audit.get('enabled') else 'kapali'),
@@ -1249,6 +1302,20 @@ def human_result(result, command, installed_version=None):
                              cm + "' modunda. Etkinleştirmek için: " + py_cmd + ' beyin.py preferences --context-mode turn')
         if jev.get('config_valid') is False:
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
+        embedding = result.get('embedding')
+        if isinstance(embedding, dict):
+            if embedding.get('config_valid') is False:
+                lines.append('Embedding ayarı (embedding.json) geçersiz; embedding kapalı sayılır. Ayrıntı: beyin.py embedding status')
+            elif embedding.get('mode', 'off') == 'off':
+                lines.append('Embedding aday kaynağı: kapalı' + (' (acil kapatma açık)' if embedding.get('kill_switch') else '') + '.')
+            else:
+                effect = embedding.get('hook_effect') or {}
+                lines.append('Embedding aday kaynağı: ' + _DOCTOR_JEV_MODES.get(embedding['mode'], 'bilinmiyor') +
+                             ', indeks ' + str((embedding.get('index') or {}).get('notes', 0)) + ' not, son 24 saat ' +
+                             str((embedding.get('last_24h') or {}).get('query_calls', 0)) + ' sorgu')
+                if effect and not effect.get('active'):
+                    lines.append('Embedding açık ama her turdaki hook üzerinde etkisi yok (' +
+                                 plain_text(effect.get('reason')) + '). Düzeltmek için: ' + plain_text(effect.get('fix')))
         # Context-fill reminder (issue #685)
         ctx_fill = result.get('context_fill') or {}
         if ctx_fill.get('enabled'):

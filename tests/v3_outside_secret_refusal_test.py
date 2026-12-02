@@ -38,6 +38,7 @@ NOT_COVERED = {
     'journey',  # Read-only monthly counts; the command accepts no caller-supplied text.
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'goal', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',
+    'embedding',  # Settings writer for state/embedding.json, like jev; takes no caller-supplied text.
     'jev-audit', 'jev-answer', 'history', 'project-scope', 'selftest', 'ingest-server', 'bridge',
     'learn', 'workspace', 'lint', 'moc', 'session-writes', 'session-undo', 'receipt-forget-preview',
 }

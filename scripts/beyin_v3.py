@@ -536,6 +536,8 @@ LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_ur
 ERROR_HINTS = {
     "laya_shadow_only": ("Laya yalniz golge modda calisir: puanlari olcum icin kaydedilir, gordugun sonucu degistirmez. "
                          "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
+    "embedding_model_invalid": "Embedding modeli saglayici/model biciminde olmali (ornek: baai/bge-m3).",
+    "provider_unknown": "Bu surum yalniz openrouter embedding saglayicisini taniyor; embedding.json elle duzeltilmeli.",
     "openrouter_model_invalid": ("OpenRouter modeli ~typesafe/jev-latest ya da sabit bir Jev surumu olmali "
                                  "(ornek: typesafe/jev-1.14 veya typesafe/jev-1.14-20261014)."),
     # #593: the index names the folder it was built for. A moved vault reaches it through the pin.
@@ -630,6 +632,30 @@ def jev_advice(result):
     if result.get("provider_choice", {}).get("reason") == "no_key_found":
         result["provider_hint"] = NO_KEY_NOTICE
     return result
+
+
+# Mirror beyin_v3_embedding.PROVIDERS; argument parsing never imports the optional module.
+EMBEDDING_PROVIDERS = ("openrouter",)
+EMBEDDING_PATHS = ("embedding.json", "embedding.disabled")
+
+
+def embedding_configured(state: Path):
+    """True when the optional embedding source has a settings file or a kill switch here."""
+    return (any((state / name).exists() for name in EMBEDDING_PATHS)
+            or os.environ.get("BEYIN_EMBEDDING_DISABLE") is not None)
+
+
+def embedding_module():
+    _ensure_scripts_path()
+    import beyin_v3_embedding as embedding
+    return embedding
+
+
+def embedding_status(state: Path, vault):
+    """Doctor path: with no settings and no kill switch the optional module is not imported."""
+    if not embedding_configured(state):
+        return None
+    return embedding_module().status(state, jev_context_mode(vault))
 
 
 def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_scores: bool,
@@ -1651,6 +1677,9 @@ def parser(note_namespace=None, is_json=False):
                          help="Budget sharing across matched records in local context: top (default) or balanced")
     context.add_argument("--list", action="store_true", dest="list_mode", help="Return a compact candidate list with short matching snippets instead of full note bodies")
     context.add_argument("--jev", action="store_true", help="Explicit optional remote advisor; requires state/jev.json and --project")
+    context.add_argument("--embedding", action="store_true",
+                         help="Also return ungated semantic results from the optional embedding index (state/embedding.json, mode on); "
+                              "sends the query to OpenRouter")
     review = sub.add_parser("jev-review", help="Advisory source review; never saves or approves a candidate")
     review.add_argument("--file", required=True, help="JSON proposal (maximum 24,000 characters)")
     review.add_argument("--project", required=True)
@@ -1667,6 +1696,10 @@ def parser(note_namespace=None, is_json=False):
     jev.add_argument("--model", help="laya: multilingual (default) or english; openrouter: ~typesafe/jev-latest (default) "
                      "or a pinned Jev such as typesafe/jev-1.14")
     jev.add_argument("--check", action="store_true", help="with status: one GET /health to the local Laya server")
+    embedding = sub.add_parser("embedding", help="Read or set the optional embedding candidate source; never accepts a key")
+    embedding.add_argument("mode", choices=("status", "off", "shadow", "on"))
+    embedding.add_argument("--provider", choices=EMBEDDING_PROVIDERS, help="openrouter (the only provider; key OPENROUTER_API_KEY)")
+    embedding.add_argument("--model", help="embedding model on OpenRouter, default baai/bge-m3 (the only measured one)")
     jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
     jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
     jev_audit.add_argument("--include-scores", action="store_true", help="Include per-note scores in audit log")
@@ -1896,6 +1929,9 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:
             raise ValueError("--list is only available for local context")
+        if args.command == "context" and args.embedding and (args.jev or args.list_mode or args.no_sync or args.also):
+            raise ValueError("--embedding works with local context only, without --jev, --list, --no-sync or --also "
+                             "(context --jev already uses embedding candidates when embedding is on)")
         if args.command == "context" and args.also:
             if args.jev or args.file:
                 raise ValueError("--also requires local context with a positional query")
@@ -1914,7 +1950,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
+            engine = load_engine() if not context_selftest and args.command not in ("jev", "embedding", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -2203,6 +2239,16 @@ def main(argv=None, return_result=False, outside_check=True):
                 result["context_mode"] = jev_context_mode(vault)
                 result = jev_advice(result)
                 result["changed"] = True
+        elif args.command == "embedding":
+            module = embedding_module()
+            if args.mode == "status":
+                if args.provider or args.model:
+                    raise ValueError("embedding status reads only; use embedding off/shadow/on with --provider/--model")
+            else:
+                module.set_mode(state, args.mode, provider=args.provider, model=args.model)
+            result = module.status(state, jev_context_mode(vault))
+            if args.mode != "status":
+                result["changed"] = True
         elif args.command == "jev-audit":
             result = jev_audit_config(state, args.mode, args.include_scores, args.no_include_scores,
                                       args.include_topical, args.no_include_topical)
@@ -2380,6 +2426,9 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # information only; never hides the rest of doctor
                 result['instruction_references'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['jev'] = jev_status(state)
+            embedding_state = embedding_status(state, vault)
+            if embedding_state is not None:
+                result['embedding'] = embedding_state
             if result['jev'].get('automatic_model_calls') and result['preferences'].get('context_mode') != 'turn':
                 result['jev']['context_mode'] = result['preferences'].get('context_mode')
                 result['jev'] = jev_advice(result['jev'])
@@ -2727,6 +2776,13 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command in ("sync", "recover-views"):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
+            if (state / "embedding.json").exists():
+                # Optional embedding index: bounded requests, never fails the sync (docs/v3/EMBEDDING.md).
+                try:
+                    from beyin_v3_embedding_index import update_index
+                    result['embedding_index'] = update_index(sync.store, reason='sync')
+                except Exception as exc:
+                    result['embedding_index'] = {'status': 'degraded', 'code': type(exc).__name__}
         elif args.command == "recap":
             human = args.human and not args.json
             is_daily_human = human and args.since is None and args.until is None
@@ -3107,9 +3163,19 @@ def main(argv=None, return_result=False, outside_check=True):
                 if source_conflicts:
                     raise RuntimeError('Context blocked: source sync '+str(refreshed.get('status', 'failed'))+'. Run sync with the same vault/state to inspect and reconcile source issues, then retry context.')
                 # Harness selection deliberately does not change retrieval semantics.
+                embedding_index = None
+                if args.jev and (state / "embedding.json").exists():
+                    # Bring the optional embedding index up to date first; bounded, never fails context.
+                    try:
+                        from beyin_v3_embedding_index import update_index
+                        embedding_index = update_index(sync.store, reason='context')
+                    except Exception as exc:
+                        embedding_index = {'status': 'degraded', 'code': type(exc).__name__}
                 if args.jev:
                     from beyin_v3_jev import advise_context
                     result = advise_context(sync.store, **params)
+                    if embedding_index is not None:
+                        result['embedding_index'] = embedding_index
                 else:
                     result = sync.store.context_for(args.harness, explicit=True, share=share, **params)
                 view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
@@ -3155,6 +3221,17 @@ def main(argv=None, return_result=False, outside_check=True):
                 if language:
                     result['hint'] = (f'The configured note language is {language}. If your query uses another '
                                       'language, retry with --also and subject words in the note language. Keep names as given.')
+            if args.embedding:
+                # Explicit, ungated semantic results, kept apart from the local records.
+                if (state / "embedding.json").exists():
+                    from beyin_v3_embedding_index import explicit_search
+                    result['embedding'] = explicit_search(sync.store, params['query'], project=params['project'],
+                                                          audience=params['audience'], statuses=params['statuses'],
+                                                          limit=params['limit'])
+                else:
+                    result['embedding'] = {'mode': 'off', 'configured': False, 'gated': False, 'results': [],
+                                           'diagnostics': ['embedding_not_configured'],
+                                           'hint': 'beyin.py embedding on (needs OPENROUTER_API_KEY)'}
             result['unmatched_terms'] = unmatched(params['query'])
             if also is not None:
                 result['also_unmatched_terms'] = unmatched(also)
