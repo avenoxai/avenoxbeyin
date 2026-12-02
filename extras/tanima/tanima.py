@@ -2,9 +2,10 @@
 
 Onaylı gözlem notları (`notes/gozlemler/`, `observation approve` yazar: `kind: inference`,
 `validity: current`, `approved_at`, `observation_of`) her biri bir vaka olur. Reddedilen notlar ve
-bekleyen gözlemler (yerel `state/observations.jsonl`) vaka olmaz. Onaylı bir not da yalnız kasanın kendi
-gizlilik kuralları izin verirse vaka olur (görünürlük, `remote_allowed`, hassasiyet, güven); kalanlar
-yalnız sayı olarak bildirilir. Model çağırmaz, ağa çıkmaz, kasaya yazmaz. Vaka dosyası kasanın dışında
+bekleyen gözlemler (yerel `state/observations.jsonl`) vaka olmaz. Onaylı bir not yalnız kullanıcı onu
+açıkça dışa açtıysa (`remote_allowed: true`) ve kasanın kendi gizlilik kuralları izin verirse vaka
+olur (görünürlük, hassasiyet, güven, gizli anahtar); çıkan sözler onaylanan sözlerin kendisidir (not
+kimliği onlardan türer). Kalanlar ve okunamayan notlar yalnız sayı olarak bildirilir. Model çağırmaz, ağa çıkmaz, kasaya yazmaz. Vaka dosyası kasanın dışında
 yeni bir dosyadır: var olan dosyanın üzerine yazılmaz, platform yalnız sahibine açık olduğunu
 kanıtlayamazsa hiç yazılmaz. Kuralları ve yazıcıyı kasanın kurulu beyin çalışma dosyalarından alır.
 
@@ -34,79 +35,101 @@ class Refused(Exception):
     pass
 
 
-def _note(text):
-    """(metadata, body) of a note with JSON frontmatter, the form note_create writes."""
-    lines = text.lstrip('﻿').replace('\r\n', '\n').split('\n')
-    if not lines or lines[0].strip() != '---':
-        raise ValueError('no frontmatter')
-    end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
-    if end is None:
-        raise ValueError('unterminated frontmatter')
-    metadata = json.loads('\n'.join(lines[1:end]))
-    if not isinstance(metadata, dict):
-        raise ValueError('frontmatter must be an object')
-    return metadata, lines[end + 1:]
+# The runtime modules the pack takes its rules and writer from, all from the vault's own scripts.
+RUNTIME = ('beyin_v3', 'beyin_v3_jev', 'beyin_v3_observations', 'beyin_v3_projections', 'beyin_v3_secrets',
+           'beyin_v3_sync')
 
 
-def _approved(metadata):
+def _runtime(vault):
+    """The vault's own runtime (`.claude/scripts`): its parser, privacy gates, secret screen and its
+    owner-only file writer. A module loaded from anywhere else is refused."""
+    import importlib
+    from types import SimpleNamespace
+    root = Path(os.path.abspath(vault))
+    scripts = root / '.claude' / 'scripts'
+    sys.dont_write_bytecode = True  # the pack writes nothing into the vault, also no __pycache__
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    old = Refused('kasanın beyin çalışma dosyaları bulunamadı, eski ya da başka bir kasanın: ' + str(scripts)
+                  + ' (beyin.py update)')
+    try:
+        modules = {name: importlib.import_module(name) for name in RUNTIME}
+        home = scripts.resolve()
+        if any(Path(module.__file__).resolve().parent != home for module in modules.values()):
+            raise old
+        core, observations = modules['beyin_v3'], modules['beyin_v3_observations']
+        return SimpleNamespace(
+            parse=modules['beyin_v3_sync'].parse, instant=modules['beyin_v3_projections']._receipt_instant,
+            identity=observations._identity, open_private_new=observations.open_private_new,
+            remote_allowed=modules['beyin_v3_jev'].remote_allowed, sensitive_source=core.sensitive_source,
+            redact=modules['beyin_v3_secrets'].redact, state=core.default_state(root))
+    except (ImportError, AttributeError, TypeError):
+        raise old from None
+
+
+def _approved(metadata, runtime):
+    approved_at = metadata.get('approved_at')
     return (metadata.get('kind') == 'inference' and metadata.get('validity') == 'current'
-            and metadata.get('status') != 'rejected' and isinstance(metadata.get('approved_at'), str)
+            and metadata.get('status') in (None, 'current')
+            and isinstance(approved_at, str) and runtime.instant(approved_at) is not None
             and isinstance(metadata.get('observation_of'), str) and bool(_ID.fullmatch(metadata['observation_of']))
             and metadata.get('observation_type') in TYPES)
 
 
-def _runtime(vault):
-    """The vault's own runtime (`.claude/scripts`): its privacy gates and its owner-only file writer."""
-    scripts = Path(os.path.abspath(vault)) / '.claude' / 'scripts'
-    sys.dont_write_bytecode = True  # the pack writes nothing into the vault, also no __pycache__
-    if str(scripts) not in sys.path:
-        sys.path.insert(0, str(scripts))
+def _approved_words(metadata, body, runtime):
+    """(reading, quote) exactly as the user approved them, or None: the note's id is made from its
+    session, type, reading and quote, so an edited heading or another quote no longer matches."""
+    evidence = metadata.get('evidence')
+    title = next((line[2:] for line in body.splitlines() if line.startswith('# ')), None)
+    if (title is None or not isinstance(evidence, list) or len(evidence) != 1 or not isinstance(evidence[0], dict)
+            or not isinstance(evidence[0].get('session'), str) or not isinstance(evidence[0].get('quote'), str)):
+        return None
+    session, quote = evidence[0]['session'], evidence[0]['quote']
+    if runtime.identity(session, metadata['observation_type'], title, quote) != metadata['observation_of']:
+        return None
+    return title, quote
+
+
+def _exportable(source, metadata, words, runtime):
+    """The user's explicit permission (`remote_allowed: true`), then the rules every outgoing record
+    passes: visibility with private aliases and tags, sensitivity (Jev's remote_allowed), the trust
+    gates of retrieval, the sensitive folder rule, and the secret screen on the words that leave."""
+    record = dict(metadata, source=source)
+    if (metadata.get('remote_allowed') is not True or runtime.sensitive_source(source)
+            or not runtime.remote_allowed(record) or record.get('trust') == 'untrusted'
+            or record.get('trusted') is False or record.get('status') == 'untrusted'
+            or record.get('kind') == 'untrusted'):
+        return False
     try:
-        from beyin_v3 import sensitive_source
-        from beyin_v3_jev import remote_allowed
-        from beyin_v3_observations import open_private_new
-    except ImportError:
-        raise Refused('kasanın beyin çalışma dosyaları bulunamadı ya da bu paket için eski: ' + str(scripts)
-                      + ' (beyin.py update)') from None
-
-    def exportable(source, metadata):
-        """The rules every outgoing record passes: visibility (with private aliases and tags),
-        remote_allowed, sensitivity (remote_allowed of Jev), and the trust gates of retrieval."""
-        record = dict(metadata, source=source)
-        return (not sensitive_source(source) and remote_allowed(record)
-                and record.get('trust') != 'untrusted' and record.get('trusted') is not False
-                and record.get('status') != 'untrusted' and record.get('kind') != 'untrusted')
-
-    return exportable, open_private_new
+        return not any(runtime.redact(value, runtime.state)[1] for value in words)
+    except ValueError:
+        return False  # a secret rule file that cannot be read: nothing is proven clean
 
 
-def cases(vault, exportable):
-    vault = Path(vault)
-    folder = vault / FOLDER
-    found, unreadable, withheld = [], [], 0
-    if folder.is_dir() and not folder.is_symlink():
+def cases(vault, runtime):
+    root = Path(os.path.abspath(vault))
+    folder = root / FOLDER
+    real_root = root.resolve()
+    found, unreadable, withheld = [], 0, 0
+    if folder.is_dir():
         for path in sorted(folder.glob('*.md')):
-            source = path.relative_to(vault).as_posix()
+            source = path.relative_to(root).as_posix()
             try:
-                if path.is_symlink():
-                    raise ValueError('link')
-                metadata, body = _note(path.read_text(encoding='utf-8'))
+                # The file and every folder above it inside the vault are themselves, not links.
+                if path.is_symlink() or path.resolve().relative_to(real_root).as_posix() != source:
+                    raise ValueError('redirected')
+                metadata, body = runtime.parse(path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
-                unreadable.append(source)
+                unreadable += 1  # a count only: a file name can say what the note is about
                 continue
-            if not _approved(metadata) or path.stem != metadata['observation_of']:
+            if not _approved(metadata, runtime) or path.stem != metadata['observation_of']:
                 continue  # `observation approve` names the note by its id: notes/gozlemler/<id>.md
-            if not exportable(source, metadata):
+            words = _approved_words(metadata, body, runtime)
+            if words is None or not _exportable(source, metadata, words, runtime):
                 withheld += 1  # a number only: neither its words nor its name leave the vault
                 continue
-            title = next((line[2:].strip() for line in body if line.startswith('# ')), '')
-            if not title:
-                unreadable.append(source)
-                continue
-            quotes = [item['quote'] for item in metadata.get('evidence') or []
-                      if isinstance(item, dict) and isinstance(item.get('quote'), str)]
             found.append({'id': source, 'observation_type': metadata['observation_type'],
-                          'expected': title, 'quotes': quotes})
+                          'expected': words[0], 'quotes': [words[1]]})
     return {'cases': found, 'unreadable': unreadable, 'withheld': withheld}
 
 
@@ -211,10 +234,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'cases':
-            exportable, open_private_new = _runtime(args.vault)
-            data = cases(args.vault, exportable)
+            runtime = _runtime(args.vault)
+            data = cases(args.vault, runtime)
             withheld = data.pop('withheld')
-            _write_outside(args.vault, args.out, data, open_private_new)
+            _write_outside(args.vault, args.out, data, runtime.open_private_new)
             print(json.dumps({'vaka': len(data['cases']), 'okunamayan': data['unreadable'],
                               'disa_aktarilmayan': withheld, 'yol': os.path.abspath(args.out)}, ensure_ascii=False))
         elif args.command == 'check':

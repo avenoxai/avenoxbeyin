@@ -11,9 +11,10 @@ düştüğünü gösterdi; beyin içindeki hiçbir sinyal bunu yakalamadı.
 ## Nasıl çalışır
 
 1. `tanima.py cases` yalnız onaylı gözlem notlarını okur ve her biri için bir vaka yazar. Reddedilen
-   notlar ve onay bekleyen gözlemler vaka olmaz. Kasanın gizlilik kurallarının dışarı bırakmadığı onaylı
-   not da (gizli, yalnız yerel `remote_allowed: false`, hassas ya da güvenilmeyen) vaka olmaz; yalnız
-   sayısı söylenir.
+   notlar ve onay bekleyen gözlemler vaka olmaz. Onaylı bir not yalnız sen onu açıkça dışa açtıysan
+   vaka olur: notun başlığına `remote_allowed: true` eklenmiş olmalı (`beyin.py note-edit`). Gizli,
+   hassas ya da güvenilmeyen not, onaydan sonra sözü değişmiş not ya da gizli anahtar içeren söz yine
+   vaka olmaz. Dışarıda kalan ve okunamayan notların yalnız sayısı söylenir, adları söylenmez.
 2. Ana ajan her vaka için gözlemi söylemeyen bir iş durumu yazar. `tanima.py check`, gözlemin metnini
    ya da senin alıntını içeren durumu reddeder.
 3. Taze bir alt ajan her durumu gerçek bir oturumdaki gibi, kasanın kendi arama bağlamıyla cevaplar.
