@@ -117,6 +117,53 @@ class PreferencesTest(unittest.TestCase):
                 prefs.save(self.vault, changes)
         self.assertEqual(before, (self.vault / '.beyin-preferences.json').read_bytes())
 
+    def test_refused_preferences_command_saves_no_component_exclusion(self):
+        exclusions = self.vault / '.beyin-exclusions.json'
+        settings = self.vault / '.beyin-preferences.json'
+        for broken in (None, '{broken'):
+            if broken is not None:
+                settings.write_text(broken, encoding='utf-8')
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
+                                     '--vault', str(self.vault), '--state', str(self.state), '--json',
+                                     'preferences', '--exclude-component', 'skills/beyin-doktor',
+                                     '--context-chars', '50' if broken is None else '4000'],
+                                    capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertFalse(exclusions.exists(), exclusions.read_text(encoding='utf-8') if exclusions.exists() else '')
+            if broken is not None:
+                self.assertEqual(settings.read_text(encoding='utf-8'), broken)
+
+    def test_damaged_receipt_marker_refuses_before_saving_an_exclusion(self):
+        self.state.mkdir()
+        (self.state / 'receipt-notice.enabled').write_text('not empty', encoding='utf-8')
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
+                                 '--vault', str(self.vault), '--state', str(self.state),
+                                 'preferences', '--exclude-component', 'skills/beyin-doktor', '--receipt-notice', 'on'],
+                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('receipt-notice.enabled', result.stderr)
+        self.assertFalse((self.vault / '.beyin-exclusions.json').exists())
+
+    def test_invalid_release_preferences_refuse_before_any_installed_cli_write(self):
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
+                            '--state', str(self.state)], capture_output=True, env=inherited_env(), timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        release = self.state / 'release-preferences.json'
+        release.write_bytes(b'{"schema":1,"notifications":"yes"}')
+        watched = [self.vault / '.beyin-preferences.json', self.vault / '.beyin-exclusions.json', release]
+        before = [path.read_bytes() if path.exists() else None for path in watched]
+        for extra in ((), ('--update-notifications', 'on')):
+            with self.subTest(extra=extra):
+                result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences', '--json',
+                                         '--exclude-component', 'skills/beyin-doktor', '--context-chars', '4600', *extra],
+                                        capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('invalid_update_preferences', result.stdout + result.stderr)
+                after = [path.read_bytes() if path.exists() else None for path in watched]
+                for path, data in zip(watched, before):  # each case starts from the same files
+                    path.unlink(missing_ok=True) if data is None else path.write_bytes(data)
+                self.assertEqual(after, before)
+
     def test_larger_opening_budget_is_machine_local_and_rollback_safe(self):
         # #140: the opening may use up to 24000 characters, but the vault preference range
         # stays 1000..12000. An older release validates .beyin-preferences.json and would
