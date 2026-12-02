@@ -358,29 +358,27 @@ def active_session_keys(state, vault=None, now=None):
 
 
 def _prompted_session_keys(state, now):
-    """Short keys of sessions whose last prompt the hook recorded within ACTIVE_SECONDS. Read-only."""
+    """Short keys of sessions whose last prompt the hook recorded within ACTIVE_SECONDS. Read-only.
+    A read error raises, so compaction can keep every card instead of guessing."""
     import sqlite3
     database = Path(state) / 'memory.sqlite3'
     if database.is_symlink() or not database.is_file():
         return set()
+    db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
     try:
-        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
-        try:
-            db.execute('PRAGMA query_only=ON')
-            columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
-            if 'session' not in columns:
-                return set()
-            # An older index may lack a column until a writer migrates it (receipt_coverage).
-            last = 'MAX(%s)' % ','.join('COALESCE(%s,0)' % field if field in columns else '0'
-                                        for field in ('turn_at', 'prompt_at'))
-            rows = db.execute(f'SELECT session FROM receipt_checkpoints WHERE {last} BETWEEN ? AND ?',
-                              (now - ACTIVE_SECONDS, now + 60))
-            return {session[:8] for (session,) in rows
-                    if isinstance(session, str) and re.fullmatch(r'[0-9a-f]{24}', session)}
-        finally:
-            db.close()
-    except sqlite3.Error:
-        return set()
+        db.execute('PRAGMA query_only=ON')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
+        if 'session' not in columns:
+            return set()
+        # An older index may lack a column until a writer migrates it (receipt_coverage).
+        last = 'MAX(%s)' % ','.join('COALESCE(%s,0)' % field if field in columns else '0'
+                                    for field in ('turn_at', 'prompt_at'))
+        rows = db.execute(f'SELECT session FROM receipt_checkpoints WHERE {last} BETWEEN ? AND ?',
+                          (now - ACTIVE_SECONDS, now + 60))
+        return {session[:8] for (session,) in rows
+                if isinstance(session, str) and re.fullmatch(r'[0-9a-f]{24}', session)}
+    finally:
+        db.close()
 
 
 def _sessions(state, vault, now):

@@ -775,13 +775,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     files = {}
-    active_keys = None
+    active_keys, sessions_unknown = None, False
     if state is not None:
         try:
             from beyin_v3_parallel import active_session_keys
             active_keys = active_session_keys(state, vault=vault, now=now.timestamp())
         except Exception:
-            active_keys = None
+            active_keys, sessions_unknown = None, True
     for name in LIMITS:
         path = target / name
         limit = configured[name]
@@ -804,6 +804,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         report = {'chars': chars, 'limit': limit}
         if not limit or chars <= limit:
             files[name] = dict(report, status='within_limit' if limit else 'limit_off')
+            continue
+        if sessions_unknown and name == 'Last-Session.md':
+            # A running session's card must not move on a guess (#759).
+            files[name] = dict(report, status='needs_attention',
+                               reason='running sessions could not be read; nothing moved')
             continue
         archive_name = f'{Path(name).stem}-{month}.md'
         archive_relative = f'{relative}/{ARCHIVE_DIRECTORY}/{archive_name}'
