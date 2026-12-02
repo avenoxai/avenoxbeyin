@@ -464,12 +464,35 @@ class YakalaUnitTest(unittest.TestCase):
             with self.subTest(system=system):
                 with patch.object(yakala, 'os', types.SimpleNamespace(**{**vars(os), 'name': system})):
                     command = 'yakala isle ' + yakala._shell_arg(name)
+                    alone = yakala._shell_arg("O'Brien")  # no space: Windows argv quoting left it bare
                 if system == 'posix':
                     self.assertEqual(shlex.split(command), ['yakala', 'isle', name])
+                    self.assertEqual(shlex.split('yakala isle ' + alone), ['yakala', 'isle', "O'Brien"])
                 else:
                     self.assertEqual(command, "yakala isle 'O''Brien Notlari'")
                     word = command[len('yakala isle '):]
                     self.assertEqual(word[1:-1].replace("''", "'"), name)  # PowerShell single-quote rule
+                    self.assertEqual(alone, "'O''Brien'")
+
+    def test_reprocess_hint_for_an_id_that_looks_like_an_option_selects_only_that_card(self):
+        state = Path(self.tmp.name) / 'state'
+        url = 'https://ornek.com/secenek-gibi'
+        first = yakala.capture(self.vault, url=url, why='ilk', state=state)
+        yakala.finish(self.vault, first['id'], state=state)
+        card = yakala.find_card(self.vault, first['id'], state)
+        card['path'].rename(card['path'].with_name('--tekrar.md'))
+        other = yakala.capture(self.vault, text='Bekleyen baska kart', state=state)
+        hint = yakala.capture(self.vault, url=url, why='yeni', state=state)['ipucu']
+        argv = shlex.split(hint.split('Yeniden islemek icin: ', 1)[1])  # a bare word in both shells
+        self.assertEqual(argv[:2], ['yakala', 'isle'])
+        out = io.StringIO()
+        with patch.object(yakala, 'tools', return_value={}), \
+                patch.object(yakala, 'extract', return_value=('Metin.', 'metin', None)), \
+                patch('sys.stdout', out):
+            self.assertEqual(yakala.main(['--json', *argv[1:]], vault=self.vault, state=state), 0)
+        # Only the named card runs; `--tekrar` is not read as the retry flag of a bulk run.
+        self.assertEqual([row['id'] for row in json.loads(out.getvalue())['kartlar']], ['--tekrar'])
+        self.assertEqual(yakala.find_card(self.vault, other['id'], state)['meta']['durum'], 'bekliyor')
 
     def test_recapture_then_bulk_isle_keeps_the_first_raw_output(self):
         state = Path(self.tmp.name) / 'state'
