@@ -960,6 +960,16 @@ And another link on line 8: [[Components/Auth]].
         report = self._lint_cli()
         self.assertEqual([link['target'] for link in report['broken_links']], ['Toplantı (yeni).md'])
 
+    def test_unfinished_angle_bracket_link_does_not_crash_lint(self):
+        # An unclosed <draft.md is no destination in CommonMark; lint must not raise on it.
+        self._write_notes(self.vault, {
+            'notes/a.md': '# A\n[r](<draft.md) [k]( <b.md> "B") [m](<missing.md)\n',
+            'notes/b.md': '[[a]]\n',
+        })
+        links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
+        self.assertEqual([link['file_target'] for link in links], ['b.md'])
+        self.assertEqual(self._lint_cli()['broken_links'], [])
+
     def test_markdown_link_scan_stays_linear_on_adversarial_lines(self):
         import time
         for line in ('[a](' + '(' * 200000, '[a](x' * 70000, '[a](<' + '(' * 200000, '[a]((' * 70000):
