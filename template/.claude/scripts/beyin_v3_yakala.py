@@ -1018,7 +1018,9 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                           'durum': card['meta'].get('durum')}
                 if result['durum'] in DONE_STATUSES:
                     result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
-                                       'Yeniden islemek icin: yakala isle ' + _shell_arg(card['id']))
+                                       'Yeniden islemek icin: yakala isle ' +
+                                       # `--`: an id like `--tekrar` must not be read as an option.
+                                       ('-- ' if card['id'].startswith('-') else '') + _shell_arg(card['id']))
                 return result
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
