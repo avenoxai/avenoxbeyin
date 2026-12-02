@@ -459,7 +459,8 @@ def opening_counts(store):
     every companion source passes (sensitive folder, visibility, trust, withdrawal), so another
     device that shares the vault (and not this ledger) sees it too. The caller reads only the
     newest ones from disk, through source_snapshot's freshness check. Pending: what list shows,
-    with a row whose approval note is indexed counted as decided; no lock, no ledger row."""
+    with a row whose approval note (with the row's own evidence) is indexed counted as decided; no
+    lock, no ledger row."""
     import sqlite3
     from beyin_v3 import _rejected_inference, effective_visibility, sensitive_source
     from beyin_v3_projections import _receipt_instant
@@ -469,7 +470,7 @@ def opening_counts(store):
                               'WHERE m.source LIKE ?', (FOLDER + '/o-%.md',)).fetchall()
     except sqlite3.OperationalError:
         rows = []  # a store that never synced Markdown has no ownership table
-    decided, approved = set(), []
+    decided, approved = {}, []
     for source, payload in rows:
         ident = Path(source).stem
         if source != note_source(ident) or not _ID.fullmatch(ident):
@@ -480,7 +481,9 @@ def opening_counts(store):
             continue
         if not isinstance(record, dict) or record.get('kind') != 'inference' or record.get('observation_of') != ident:
             continue
-        decided.add(ident)  # as _approved_note: the note of this id decides the row, whatever it says now
+        # As _approved_note: the note of this id with the row's own evidence decides the row, whatever it says now.
+        evidence = record.get('evidence')
+        decided[ident] = evidence if isinstance(evidence, list) else []
         # The gates of MemoryStore.source_snapshot and _eligible, before any file is read.
         if (sensitive_source(source) or effective_visibility(record) not in ('public', 'internal')
                 or record.get('trust') == 'untrusted' or record.get('trusted') is False
@@ -490,5 +493,7 @@ def opening_counts(store):
         if record.get('validity') == 'current' and instant is not None:
             approved.append((instant, source))
     approved.sort(reverse=True)
-    pending = sum(row['status'] == 'pending' and ident not in decided for ident, row in _rows(store.state_dir).items())
+    pending = sum(row['status'] == 'pending'
+                  and {'session': row['session'], 'quote': row['quote']} not in decided.get(ident, [])
+                  for ident, row in _rows(store.state_dir).items())
     return [source for _, source in approved], pending
