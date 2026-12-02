@@ -297,6 +297,27 @@ class SourceSyncTest(unittest.TestCase):
                         'no numbered file is dropped from the index')
         self.assertEqual(before, self.snapshot())
 
+    def test_writing_a_note_with_a_numbered_name_beside_its_name_succeeds(self):
+        # The numbered-copy hint keeps the sync succeeded, so it must not fail the write that made the note.
+        self.note('notes/Sezon.md', 'Nebula sezon bir ozeti.\n')
+        self.engine.sync()
+        created = self.engine.note_create('notes/Sezon 2.md', 'Nebula sezon iki ozeti.')
+        self.assertEqual(created['status'], 'succeeded')
+        self.assertEqual(created['source_sync']['status'], 'succeeded')
+        self.assertIn('possible file sync copy', created['source_sync']['warnings'][0]['reason'])
+        snapshot = self.engine.note_read('notes/Sezon 2.md')
+        edited = self.engine.note_edit({'source': 'notes/Sezon 2.md', 'expected_sha256': snapshot['sha256'],
+                                        'edits': [{'old': 'iki', 'new': 'IKI'}]})
+        self.assertEqual(edited['status'], 'written')
+        keyed = [self.engine.note_create('notes/Sezon 3.md', 'Nebula sezon uc.', idempotency_key='sezon-3')
+                 for _ in range(2)]
+        self.assertEqual([r['status'] for r in keyed], ['succeeded', 'succeeded'])
+        self.assertTrue(keyed[1].get('idempotent'))
+        self.note('tasks/Plan.md', 'Nebula plan.\n')
+        task = self.engine.task_create('tasks/Plan 2.md', 'Nebula plan iki.',
+                                       {'id': 'plan-2', 'owner': 'Synthetic Reviewer', 'status': 'active'})
+        self.assertEqual(task['source'], 'tasks/Plan 2.md')
+
     def test_a_numbered_copy_that_kept_the_note_id_is_quarantined_and_listed(self):
         # The copy carries the original frontmatter id: the duplicate rule already holds both back.
         self.write(name='notes/task.md')
