@@ -8,7 +8,9 @@ Kullanım:
 
 Çıkış kodu: zorunlu bir araç eksikse 1, hepsi hazırsa 0. Uyarılar çıkış kodunu değiştirmez.
 
-Yalnız standart kütüphane kullanır; ağa çıkmaz, hiçbir şey kurmaz, hiçbir dosyayı değiştirmez.
+Yalnız standart kütüphane kullanır. Kurulum yapmaz ve paket indirmez (`npx --no-install`
+yalnız yerel kurulumu çalıştırır). `--vault` verildiğinde kasa kökünde tek bir geçici dosya
+oluşturup siler; klasör oluşturmaz, başka dosyaya dokunmaz.
 """
 import argparse
 import json
@@ -73,9 +75,16 @@ def check_node(report):
 
 def check_npx(report):
     binary = shutil.which("npx")
-    report.append({"name": "npx", "status": "ok" if binary else "missing", "required": True,
-                   "detail": (first_line(run([binary, "--version"])[1]) if binary else "bulunamadı"),
-                   "fix": "" if binary else "npm ile birlikte gelir; Node.js kurulumunu tamamla."})
+    if not binary:
+        report.append({"name": "npx", "status": "missing", "required": True, "detail": "bulunamadı",
+                       "fix": "npm ile birlikte gelir; Node.js kurulumunu tamamla."})
+        return
+    code, output = run([binary, "--version"])
+    version = first_line(output)
+    ok = code == 0 and bool(version)
+    report.append({"name": "npx", "status": "ok" if ok else "error", "required": True,
+                   "detail": version if ok else f"komut çalışmadı (çıkış {code})",
+                   "fix": "" if ok else "npx var ama yanıt vermiyor; Node.js/npm kurulumunu onar."})
 
 
 def check_ffmpeg(report):
@@ -110,19 +119,24 @@ def check_hyperframes(report):
 
 
 def check_vault_write(report, vault):
+    """Probe the given vault ROOT; never create it and never create Video-Motoru."""
     if not vault:
         return
-    path = os.path.join(os.path.abspath(vault), "Video-Motoru")
+    root = os.path.abspath(vault)
+    if not os.path.isdir(root):
+        report.append({"name": "kasa yazma", "status": "error", "required": True,
+                       "detail": f"kasa kökü yok: {root}",
+                       "fix": "Var olan kasa kökünü ver; betik klasör oluşturmaz."})
+        return
     try:
-        os.makedirs(path, exist_ok=True)
-        handle, probe = tempfile.mkstemp(prefix=".on-kontrol-", dir=path)
+        handle, probe = tempfile.mkstemp(prefix=".on-kontrol-", dir=root)
         os.close(handle)
         os.unlink(probe)
-        report.append({"name": "defter yazma", "status": "ok", "required": True,
-                       "detail": path, "fix": ""})
+        report.append({"name": "kasa yazma", "status": "ok", "required": True,
+                       "detail": root, "fix": ""})
     except OSError as error:
-        report.append({"name": "defter yazma", "status": "error", "required": True,
-                       "detail": f"{path}: {error}", "fix": "Klasör iznini düzelt ya da --vault yolunu değiştir."})
+        report.append({"name": "kasa yazma", "status": "error", "required": True,
+                       "detail": f"{root}: {error}", "fix": "Klasör iznini düzelt ya da --vault yolunu değiştir."})
 
 
 def summarize(report):

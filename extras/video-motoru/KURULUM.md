@@ -15,9 +15,10 @@ python3 on-kontrol.py        # Windows'ta: py -3 on-kontrol.py
 python3 on-kontrol.py --json # ajan/otomasyon için
 ```
 
-Betik yalnız okur, hiçbir şey kurmaz; eksik aracı, bulunan sürümü ve tek satırlık kurulum
-komutunu yazar. Zorunlu bir araç eksikse çıkış kodu 1'dir. Kasa yolunu `--vault "<kasa>"`
-ile verirsen `Video-Motoru` klasörüne yazma iznini de dener.
+Betik kurulum yapmaz, paket indirmez; eksik aracı, bulunan sürümü ve tek satırlık kurulum
+komutunu yazar. Zorunlu bir araç eksikse çıkış kodu 1'dir. Kasa kökünü `--vault "<kasa>"`
+ile verirsen o klasöre yazma iznini de dener: kök var olmalı, betik klasör oluşturmaz,
+yalnız tek bir geçici dosya oluşturup siler.
 
 Elle bakmak istersen:
 
