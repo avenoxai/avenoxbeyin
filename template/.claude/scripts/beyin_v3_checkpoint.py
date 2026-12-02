@@ -44,9 +44,10 @@ def session_goal(store, harness, key, text=None, *, replace=False, history=False
     """Keep short filtered goals in the machine-local, vault-bound session log."""
     from beyin_v3_secrets import redact
     from beyin_v3_writelog import connect_bound_database
+    from beyin_v3_hook import has_opt_out
     if not key or not harness or not goal_setting(store.state_dir):
         return None
-    suppressed = isinstance(text, str) and '[kaydetme]' in text.casefold()
+    suppressed = has_opt_out(text)
     # The hook already caps its entire JSON payload at one million characters.
     # Keep the explicit update limit; filter complete automatic input before cutting
     # so clipping cannot turn a recognized secret into an unrecognized fragment.

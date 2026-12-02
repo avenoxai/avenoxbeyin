@@ -956,6 +956,11 @@ class HookInstallerTest(unittest.TestCase):
         del self.env['BEYIN_V3_NO_RECEIPT_REMINDER']
         self.assertEqual(self.lifecycle('Stop', 'env-opt-out', 'claude'), {})
 
+    def test_stop_receipt_reminder_honours_english_opt_out_alias(self):
+        self.lifecycle('UserPromptSubmit', 'alias-opt-out', 'claude', prompt='skip this one [NoSave]')
+        self.lifecycle('PostToolUse', 'alias-opt-out', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'alias-opt-out', 'claude'), {})
+
     def test_stop_receipt_reminder_honours_casefold_opt_out(self):
         """[KAYDETME] uppercase or mixed case should opt out of receipt reminders (#754)."""
         self.lifecycle('UserPromptSubmit', 'case-opt-out', 'claude', prompt='Bunu lütfen [KAYDETME]')

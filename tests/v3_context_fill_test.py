@@ -223,6 +223,16 @@ class ContextFillTest(unittest.TestCase):
             send(hook, cwd, 'SessionEnd')
         self.assertEqual(list((state / 'context-fill').glob('*.json')), [])
 
+    def test_transcript_opt_out_ignores_case(self):
+        # Every other opt-out check folds case; the transcript tail read at Stop must too.
+        transcript = self.state / 'case.jsonl'
+        rows = [dict(sessionId='s', type='user', message={'role': 'user', 'content': '[Kaydetme] not'}),
+                dict(sessionId='s', type='assistant',
+                     message={'role': 'assistant', 'usage': {'input_tokens': 400000}})]
+        transcript.write_text(''.join(json.dumps(row) + chr(10) for row in rows), encoding='utf-8')
+        payload = dict(session_id='s', transcript_path=str(transcript))
+        self.assertEqual(cf._extract_context_tokens(payload), 0)
+
     def test_concurrent_stops_claim_a_threshold_once(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
