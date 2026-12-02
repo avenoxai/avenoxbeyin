@@ -2189,6 +2189,24 @@ class YakalaInstalledTest(unittest.TestCase):
         listed = self.entry('liste')
         self.assertEqual(listed['bekleyen'], 1)
 
+    def test_reprocess_hint_for_an_id_like_a_global_flag_runs_only_that_card(self):
+        # The installed entry reads `--json` and `--human` as its own flags anywhere on the line, also after `--`.
+        for flag in ('--json', '--human'):
+            with self.subTest(flag=flag):
+                url = 'https://ornek.invalid/' + flag.strip('-')  # no network: `.invalid` never resolves (RFC 2606)
+                first = self.entry('ekle', url, '--neden', 'ilk')
+                self.entry('bitti', first['id'])
+                card = self.vault / first['path']
+                card.rename(card.with_name(flag + '.md'))
+                other = self.entry('ekle', '--metin', 'Bekleyen baska kart ' + flag.strip('-'))
+                hint = self.entry('ekle', url, '--neden', 'yeni')['ipucu']
+                argv = shlex.split(hint.split('Yeniden islemek icin: ', 1)[1])  # a bare word in both shells
+                self.assertEqual(argv[:2], ['yakala', 'isle'])
+                ran = self.entry(*argv[1:])
+                self.assertEqual([row['id'] for row in ran['kartlar']], [flag])
+                listed = {row['id']: row['durum'] for row in self.entry('liste')['kartlar']}
+                self.assertEqual(listed[other['id']], 'bekliyor')
+
     @unittest.skipUnless(os.name == 'posix', 'the stand-in tools are shell wrappers on PATH')
     def test_isle_stores_the_spoken_language_of_a_dubbed_video(self):
         tools = Path(self.tmp.name) / 'bin'
