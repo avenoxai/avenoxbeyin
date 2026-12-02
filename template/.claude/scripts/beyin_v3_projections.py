@@ -1263,7 +1263,8 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
 _FRONTMATTER_GENERATED = re.compile(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
 _FRONTMATTER_UPDATED = re.compile(_FRONTMATTER_KEY % '(?:updated|modified)' +
-                                  r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?)', re.M)
+                                  r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
+                                  r'(?:Z|[+-][0-9]{2}:[0-9]{2})?)?)', re.M)
 
 
 # Agent concepts live in knowledge/; the official template keeps human-curated notes in 500-Knowledge/.
@@ -1315,7 +1316,8 @@ def knowledge_freshness(vault, db, now=None):
             # A bare date keeps the same-day mtime, so receipts earlier that day do not count as later.
             if m and not (len(m.group(1)) == 10 and datetime.fromtimestamp(mtime).date().isoformat() == m.group(1)):
                 try:
-                    mtime = datetime.fromisoformat(m.group(1).replace(' ', 'T')).timestamp()
+                    # Z or an offset fixes the instant; a bare time stays local wall time, as before.
+                    mtime = datetime.fromisoformat(m.group(1).replace(' ', 'T').replace('Z', '+00:00')).timestamp()
                 except (ValueError, OverflowError, OSError):
                     pass
             if latest_mtime is None or mtime > latest_mtime:

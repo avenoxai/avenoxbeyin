@@ -128,6 +128,23 @@ class KnowledgeDistillationTest(unittest.TestCase):
         self.assertEqual(freshness['latest_source'], 'knowledge/concepts/json.md')
         self.assertGreaterEqual(freshness['days_ago'], 106)
 
+    def test_knowledge_freshness_keeps_the_frontmatter_utc_offset(self):
+        """updated: ...Z or ...+05:45 is one instant; dropping the suffix read it as local wall time."""
+        engine = SyncEngine(self.vault, self.state)
+        instant = datetime(2026, 9, 25, 10, tzinfo=timezone.utc).timestamp()
+        note = self.vault / 'knowledge/concepts/wal.md'
+        note.parent.mkdir(parents=True)
+        with engine.store._connect() as db:
+            for event_id, hour in (('before', 9), ('after', 11)):
+                created = datetime(2026, 9, 25, hour, tzinfo=timezone.utc).isoformat()
+                db.execute('INSERT INTO receipts VALUES (?,?)',
+                           (event_id, json.dumps({'event_id': event_id, 'created_at': created})))
+            for value in ('2026-09-25T10:00:00Z', '2026-09-25T15:45:00+05:45', '"2026-09-25T10:00:00.250Z"'):
+                note.write_text(f'---\nupdated: {value}\n---\nx\n', encoding='utf-8')
+                freshness = knowledge_freshness(self.vault, db, now=instant + 86400)
+                self.assertEqual((value, freshness['last_distilled_at'] // 1, freshness['receipts_since']),
+                                 (value, instant, 1))
+
     def test_knowledge_freshness_counts_template_knowledge_root(self):
         """The official template keeps notes in 🧠 500-Knowledge/; the Stop hook already counts them (#197)."""
         engine = SyncEngine(self.vault, self.state)
