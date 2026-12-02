@@ -11,8 +11,9 @@ takes from the vault is a pending row whose approval note exists (a crash betwee
 Withdrawing an approval later is the note's own #91 lifecycle (`validity: rejected` by note-edit).
 
 The ledger holds the user's raw words, so each append first proves on the open file that only this
-user can open it (POSIX: owner, mode and no extended ACL; Windows: a protected DACL that grants only
-the user's SID), narrows an older file once, and refuses to write where that proof fails. An
+user can open it (POSIX: owner, mode, one link, no extended ACL; Windows: owner and a protected DACL
+of the user's SID alone, one link, no reparse point), moves an older wider file to a fresh private
+one, and refuses to write where that proof fails. An
 approval names the id and the 8-digit `confirm` code that `list` shows beside the reading and quote.
 """
 from datetime import datetime, timezone
@@ -82,33 +83,40 @@ def _rows(state):
     return rows
 
 
-def _posix_private(fd):
-    """Owner-only on this open file: our uid, no group or other bits, no extended ACL."""
+PRIVATE, WIDE, LINKED = 'private', 'wide', 'linked'
+
+
+def _posix_state(fd):
+    """PRIVATE: only this user can open the file; WIDE: a regular single-link file of ours that others
+    may open; LINKED: anything else (another owner, a second name, not a regular file)."""
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+        return LINKED
     if stat.S_IMODE(info.st_mode) & 0o077:
-        os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o700)  # an older file, made before this check
-        if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
-            return False
+        return WIDE
     if sys.platform == 'darwin':
         from beyin_v3_note_metadata import _DarwinAttributes
-        _DarwinAttributes().check_acl(fd)  # raises on an extended ACL
+        try:
+            _DarwinAttributes().check_acl(fd)  # raises on an extended ACL or a failed inspection
+        except OSError:
+            return WIDE
     elif hasattr(os, 'listxattr'):
+        import errno
         try:
             names = os.listxattr(fd)
-        except OSError:
+        except OSError as error:
+            if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                raise  # an ACL that cannot be read is no proof
             names = []  # no extended attributes on this file system, so no POSIX ACL either
         if 'system.posix_acl_access' in names:  # the name the note writer also refuses
-            return False
-    return True
+            return WIDE
+    return PRIVATE
 
 
-def _windows_private(path):
-    """fd of the ledger opened for append whose DACL grants only this user's SID, or OSError.
-
-    A new file is created with that DACL in the same call, so it is never readable by others; an
-    older file gets it once. The proof reads the DACL back from the open handle."""
+def _windows_open(path, new):
+    """(fd, state) of the file opened for append. A new file is created with an owner and a protected
+    DACL that name only this user's SID; the proof reads both back from the open handle. The final
+    path is opened as itself (a link is not followed) and must be a single-link regular file."""
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -128,12 +136,8 @@ def _windows_private(path):
         wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
     advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR), ctypes.c_void_p]
-    advapi.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
-                                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
     advapi.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
                                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-    advapi.SetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
-                                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 
     def check(ok):
         if not ok:
@@ -153,72 +157,115 @@ def _windows_private(path):
         sid = sid_text.value
     finally:
         kernel.LocalFree(ctypes.cast(sid_text, ctypes.c_void_p))
-    wanted = ctypes.c_void_p()
-    check(advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(f'D:P(A;;FA;;;{sid})', 1, ctypes.byref(wanted), None))
 
-    def aces(descriptor):
+    def sddl(descriptor):
+        """(owner, DACL flags, ACE set) of a descriptor, in Windows' own SDDL text."""
         text = wintypes.LPWSTR()
-        check(advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 4, ctypes.byref(text), None))
+        check(advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 5, ctypes.byref(text), None))
         try:
-            flags, _, rest = text.value.partition('(')
+            owner, _, dacl = text.value.partition('D:')
         finally:
             kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
-        return flags, set(('(' + rest).strip('()').split(')(')) if rest else set()
+        flags, _, rest = dacl.partition('(')
+        return owner, flags, set(('(' + rest).strip('()').split(')(')) if rest else set()
 
-    def private(handle):
-        descriptor = ctypes.c_void_p()
-        error = advapi.GetSecurityInfo(handle, 1, 4, None, None, None, None, ctypes.byref(descriptor))
-        if error:
-            raise ctypes.WinError(error)
-        try:
-            flags, found = aces(descriptor)
-        finally:
-            kernel.LocalFree(descriptor)
-        return flags.startswith('D:') and 'P' in flags[2:] and bool(found) and found <= own
+    wanted = ctypes.c_void_p()
+    check(advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        f'O:{sid}D:P(A;;FA;;;{sid})', 1, ctypes.byref(wanted), None))
 
     class Attributes(ctypes.Structure):
         _fields_ = [('length', wintypes.DWORD), ('descriptor', ctypes.c_void_p), ('inherit', wintypes.BOOL)]
 
     try:
-        own = aces(wanted)[1]
+        own_owner, _, own = sddl(wanted)
         attributes = Attributes(ctypes.sizeof(Attributes), wanted, False)
-        # GENERIC_READ | GENERIC_WRITE | WRITE_DAC; share read and write like os.open; OPEN_ALWAYS.
-        handle = kernel.CreateFileW(str(path), 0x80000000 | 0x40000000 | 0x00040000, 0x1 | 0x2,
-                                    ctypes.byref(attributes), 4, 0x80, None)
+        # GENERIC_READ | GENERIC_WRITE; share read and write like os.open; CREATE_NEW or OPEN_EXISTING;
+        # FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT.
+        handle = kernel.CreateFileW(str(path), 0x80000000 | 0x40000000, 0x1 | 0x2,
+                                    ctypes.byref(attributes) if new else None, 1 if new else 3,
+                                    0x80 | 0x00200000, None)
         if handle in (None, wintypes.HANDLE(-1).value):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            if not private(handle):
-                present, dacl, defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
-                check(advapi.GetSecurityDescriptorDacl(wanted, ctypes.byref(present), ctypes.byref(dacl),
-                                                       ctypes.byref(defaulted)))
-                # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
-                error = advapi.SetSecurityInfo(handle, 1, 0x80000004, None, None, dacl, None)
-                if error:
-                    raise ctypes.WinError(error)
-                if not private(handle):
-                    raise OSError(NOT_PRIVATE)
+            descriptor = ctypes.c_void_p()
+            error = advapi.GetSecurityInfo(handle, 1, 5, None, None, None, None, ctypes.byref(descriptor))
+            if error:
+                raise ctypes.WinError(error)
+            try:
+                owner, flags, found = sddl(descriptor)
+            finally:
+                kernel.LocalFree(descriptor)
             fd = msvcrt.open_osfhandle(handle, os.O_APPEND)
         except BaseException:
             kernel.CloseHandle(handle)
             raise
     finally:
         kernel.LocalFree(wanted)
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return fd, LINKED
+    return fd, PRIVATE if owner == own_owner and 'P' in flags and found and found <= own else WIDE
+
+
+def _open_state(path, new):
+    """(fd, state) of the file opened for append; new: create it, and fail if anything is there."""
+    if os.name == 'nt':
+        return _windows_open(path, new)
+    flags = os.O_RDWR | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0) | (os.O_CREAT | os.O_EXCL if new else 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        return fd, _posix_state(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def open_private_new(path):
+    """fd of a new file that only this user can open; FileExistsError when the path exists; ValueError
+    (and no file left) where the platform cannot prove it."""
+    fd, state = _open_state(path, new=True)
+    if state != PRIVATE:
+        os.close(fd)
+        os.unlink(path)
+        raise ValueError(NOT_PRIVATE)
     return fd
 
 
-def _open_private(path):
-    """The ledger opened for append, proven readable only by this user; ValueError where it is not."""
+def _moved_to_private(path):
+    """Copy a wide ledger into a fresh private file and rename it over the old name: a reader that
+    opened the old file keeps the old file, never a later row. Call with the ledger lock held."""
+    temporary = path.with_name(f'.{path.name}.{os.getpid()}.private')
+    fd = open_private_new(temporary)
     try:
-        if os.name == 'nt':
-            return _windows_private(path)
-        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        with os.fdopen(fd, 'r+b') as fresh:
+            fresh.write(path.read_bytes())
+            fresh.flush()
+            os.fsync(fresh.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _open_private(path):
+    """The ledger opened for append, proven readable only by this user; ValueError where it is not.
+
+    A new ledger is created private. An older one that others may open (a wider mode or an inherited
+    access list) is moved to a fresh private file first. A ledger with another owner, a second name
+    or a link is refused, as is any file the platform cannot prove."""
+    try:
         try:
-            if _posix_private(fd):
-                return fd
-        except BaseException:
+            return open_private_new(path)
+        except FileExistsError:
+            pass
+        fd, state = _open_state(path, new=False)
+        if state == WIDE:
             os.close(fd)
-            raise
+            _moved_to_private(path)
+            fd, state = _open_state(path, new=False)
+        if state == PRIVATE:
+            return fd
         os.close(fd)
     except OSError:
         pass
@@ -259,9 +306,11 @@ def note_source(ident):
     return f'{FOLDER}/{ident}.md'
 
 
-def _approved_note(vault, ident):
-    """True when the approval note of this id is on disk (written, its ledger row maybe not)."""
+def _approved_note(vault, row):
+    """True when the approval note of this row is on disk (written, its ledger row maybe not): the
+    note of the id that carries the row's own session and quote as its evidence."""
     from beyin_v3_sync import parse
+    ident = row['id']
     root = Path(vault)
     path = root / note_source(ident)
     try:
@@ -270,14 +319,17 @@ def _approved_note(vault, ident):
         metadata, _ = parse(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return False
-    return metadata.get('kind') == 'inference' and metadata.get('observation_of') == ident
+    evidence = metadata.get('evidence')
+    return (metadata.get('kind') == 'inference' and metadata.get('observation_of') == ident
+            and isinstance(evidence, list)
+            and {'session': row['session'], 'quote': row['quote']} in evidence)
 
 
 def _reconciled(vault, state):
     """The ledger rows after a missed approval row is recorded; call with the ledger lock held."""
     rows = _rows(state)
     for ident, row in rows.items():
-        if row['status'] == 'pending' and _approved_note(vault, ident):
+        if row['status'] == 'pending' and _approved_note(vault, row):
             rows[ident] = dict(row, status='approved', note=note_source(ident))
             _record(state, rows[ident])
     return rows
@@ -386,6 +438,9 @@ def decide(engine, ident, decision, reason=None, confirm=None):
                     'evidence': [{'session': row['session'], 'quote': row['quote']}], 'visibility': 'internal'}
         body = f"# {row['text']}\n\n{row['text']}\n\nKanıt: \"{row['quote']}\""
         source = note_source(ident)
+        with _lock(engine.state):
+            # The decision row must be able to land before the quote leaves the ledger.
+            os.close(_open_private(Path(engine.state) / LEDGER))
         written = engine.note_create(source, body, metadata)
         with _lock(engine.state):
             _record(engine.state, dict(row, status='approved', note=source))

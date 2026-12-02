@@ -8,6 +8,7 @@ decision row. No receipt changes. Synthetic vaults only: the engine tests run in
 CLI tests go through the installed public entry point.
 """
 from contextlib import closing
+import errno
 import hashlib
 import json
 import os
@@ -521,19 +522,19 @@ class ObservationCliTest(CliCase):
 
 
 def windows_sddl(path):
-    """The DACL of a file as Windows itself reports it (SDDL), read independently of the runtime."""
+    """The owner and DACL of a file as Windows itself reports them (SDDL), read apart from the runtime."""
     import ctypes
     from ctypes import wintypes
     advapi = ctypes.WinDLL('advapi32', use_last_error=True)
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
     descriptor, text = ctypes.c_void_p(), wintypes.LPWSTR()
-    error = advapi.GetNamedSecurityInfoW(ctypes.c_wchar_p(str(path)), 1, 4, None, None, None, None,
+    error = advapi.GetNamedSecurityInfoW(ctypes.c_wchar_p(str(path)), 1, 5, None, None, None, None,
                                          ctypes.byref(descriptor))
     if error:
         raise ctypes.WinError(error)
     try:
-        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 4, ctypes.byref(text), None):
+        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 5, ctypes.byref(text), None):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
             return text.value
@@ -563,21 +564,28 @@ def windows_user_sid():
 
 def owner_only(path):
     """True when the platform reports that only the current user can open the file."""
+    if os.stat(path).st_nlink != 1:
+        return False  # a second name can sit anywhere, also in the vault
     if os.name == 'nt':
-        sddl = windows_sddl(path)
-        flags, _, aces = sddl.partition('(')
+        owner, _, dacl = windows_sddl(path).partition('D:')
+        flags, _, aces = dacl.partition('(')
         entries = ('(' + aces).strip('()').split(')(') if aces else []
         sid = windows_user_sid()
-        return (flags.startswith('D:') and 'P' in flags[2:] and bool(entries)
+        return (owner == 'O:' + sid and 'P' in flags and bool(entries)
                 and all(entry.split(';')[0] == 'A' and entry.split(';')[-1] == sid for entry in entries))
     info = os.stat(path)
     if info.st_uid != os.geteuid() or info.st_mode & 0o077:
         return False
+    if sys.platform == 'darwin':
+        done = subprocess.run(['ls', '-le', str(path)], capture_output=True, text=True, check=True)
+        return len(done.stdout.strip().splitlines()) == 1  # `ls -le` lists each extended ACL entry below
     if hasattr(os, 'listxattr'):
         try:
             return 'system.posix_acl_access' not in os.listxattr(path)
-        except OSError:
-            return True  # no extended attributes on this file system, so no extended ACL
+        except OSError as error:
+            if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                return True  # no extended attributes on this file system, so no extended ACL
+            raise
     return True
 
 
@@ -599,28 +607,68 @@ class OwnerOnlyLedgerTest(EngineCase):
         self.assertTrue(owner_only(path))
         self.assertEqual([row['quote'] for row in self.rows()], [QUOTE])
 
-    def test_no_row_is_written_where_owner_only_cannot_be_proven(self):
+    def test_a_reader_of_the_older_ledger_never_sees_a_new_row(self):
         path = self.state / LEDGER
         self.state.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'')
-        if os.name == 'nt':
-            # Everyone may read; even the owner may not change the access list.
-            set_windows_sddl(path, 'D:P(D;;WD;;;OW)(A;;FA;;;WD)')
-            self.assertIn('(A;;FA;;;WD)', windows_sddl(path))
-            narrowing = mock.patch.object(os, 'getpid', os.getpid)  # nothing to patch: the refusal is real
-        else:
+        if os.name != 'nt':
             os.chmod(path, 0o644)
-            # A file system that ignores chmod (a FAT or SMB mount) leaves the file readable by others.
-            narrowing = mock.patch.object(os, 'fchmod', lambda fd, mode: None)
-        with narrowing, self.assertRaises(ValueError) as caught:
+        self.assertFalse(owner_only(path))
+        with open(path, 'rb') as reader:  # another reader opened it while it was still wide
+            try:
+                self.add()
+                added = True
+            except ValueError as error:
+                self.assertEqual(str(error), 'observation ledger cannot be made private to this user')
+                added = False
+            self.assertNotIn(QUOTE.encode(), reader.read())
+        if os.name != 'nt':
+            self.assertTrue(added)  # the rows moved to a fresh private file; the reader keeps the old one
+        if added:
+            self.assertTrue(owner_only(path))
+            self.assertEqual([row['quote'] for row in self.rows()], [QUOTE])
+
+    def test_a_ledger_with_a_second_name_takes_no_row(self):
+        self.add()
+        copy = self.vault / 'notes/ledger-copy.jsonl'
+        os.link(self.state / LEDGER, copy)  # a hard link into the vault
+        with self.assertRaises(ValueError) as caught:
+            self.add(text=OTHER_TEXT, quote=OTHER_QUOTE)
+        self.assertEqual(str(caught.exception), 'observation ledger cannot be made private to this user')
+        self.assertNotIn(OTHER_QUOTE.encode(), copy.read_bytes())
+        self.assertNotIn(OTHER_QUOTE.encode(), (self.state / LEDGER).read_bytes())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the POSIX ACL attribute is read with listxattr on Linux')
+    def test_no_row_is_written_when_the_acl_cannot_be_read(self):
+        with mock.patch.object(os, 'listxattr', side_effect=OSError(errno.EIO, 'simulated read error')), \
+                self.assertRaises(ValueError) as caught:
             self.add()
         self.assertEqual(str(caught.exception), 'observation ledger cannot be made private to this user')
-        self.assertNotIn(QUOTE.encode(), path.read_bytes())
-        self.assertNotIn(TEXT.encode(), path.read_bytes())
+        path = self.state / LEDGER
+        self.assertFalse(path.exists() and QUOTE.encode() in path.read_bytes())
 
 
 class ApprovalBoundaryTest(EngineCase):
     """An approval names one observation and the code list shows beside its reading and quote."""
+
+    def test_a_note_with_other_evidence_never_decides_the_row(self):
+        ident = self.add()['id']
+        # A note at the id's own path, of the id, but with words the user never confirmed.
+        self.engine.note_create(f'{FOLDER}/{ident}.md', '# Some reading', {
+            'kind': 'inference', 'validity': 'current', 'approved_at': '2026-12-01T00:00:00+00:00',
+            'observation_type': 'tendency', 'observation_of': ident,
+            'evidence': [{'session': SESSION, 'quote': 'Words nobody confirmed'}], 'visibility': 'internal'})
+        self.assertEqual([(item['id'], item['decision']) for item in self.listed()], [(ident, 'pending')])
+        self.assertEqual([row['status'] for row in self.rows()], ['pending'])
+
+    def test_an_approval_never_publishes_the_quote_when_the_ledger_cannot_take_the_decision(self):
+        ident = self.add()['id']
+        os.link(self.state / LEDGER, self.root / 'outside-copy.jsonl')  # the ledger now fails the check
+        with self.assertRaises(ValueError) as caught:
+            self.decide(ident, 'approve')
+        self.assertEqual(str(caught.exception), 'observation ledger cannot be made private to this user')
+        self.assertFalse((self.vault / FOLDER).exists())
+        self.assertEqual([row['status'] for row in self.rows()], ['pending'])
 
     def test_approve_without_the_shown_code_writes_nothing(self):
         ident = self.add()['id']
@@ -648,9 +696,9 @@ class ApprovalBoundaryTest(EngineCase):
             self.observations.decide(self.engine, other, 'reject', reason='No', confirm=shown[other])
 
 
-PENDING_MARK = ('Pendingreading 6614 likes tea', 'Pendingquote 6615 I like tea')
-REJECTED_MARK = ('Rejectedreading 7724 likes coffee', 'Rejectedquote 7725 I like coffee')
-APPROVED_MARK = ('Approvedreading 8834 likes water', 'Approvedquote 8835 I like water')
+PENDING_MARK = ('Pendingreading Kvatea Kvbtea', 'Pendingquote Kvctea Kvdtea')
+REJECTED_MARK = ('Rejectedreading Kvecoffee Kvfcoffee', 'Rejectedquote Kvgcoffee Kvhcoffee')
+APPROVED_MARK = ('Approvedreading Kviwater Kvjwater', 'Approvedquote Kvkwater Kvlwater')
 
 
 class FlowBoundaryCase(CliCase):
@@ -664,12 +712,12 @@ class FlowBoundaryCase(CliCase):
         self.approved = self.add(*APPROVED_MARK, kind='reaction')['id']
 
     def vault_bytes(self):
-        return b'\n'.join(path.read_bytes() for path in sorted(self.vault.rglob('*'))
-                          if path.is_file() and '.claude' not in path.relative_to(self.vault).parts)
+        return b'\n'.join(path.read_bytes() for path in sorted(self.vault.rglob('*')) if path.is_file())
 
     def assert_withheld(self, output, label):
         for marker in (*PENDING_MARK, *REJECTED_MARK):
-            self.assertNotIn(marker.split()[0].encode(), output, label)
+            for word in marker.split():
+                self.assertNotIn(word.encode(), output, label)
 
     def approve_with_code(self):
         approved = self.json('observation', 'approve', self.approved, '--confirm', self.confirm(self.approved))
@@ -678,6 +726,13 @@ class FlowBoundaryCase(CliCase):
 
 
 class TerminalFlowBoundaryTest(FlowBoundaryCase):
+    def test_list_on_a_terminal_shows_the_reading_quote_and_code_together(self):
+        done = self.cli('observation', 'list', '--human')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        listed = {item['id']: item for item in json.loads(done.stdout.decode('utf-8'))['observations']}
+        self.assertEqual({key: listed[self.approved][key] for key in ('text', 'quote', 'confirm')},
+                         {'text': APPROVED_MARK[0], 'quote': APPROVED_MARK[1], 'confirm': self.confirm(self.approved)})
+
     def test_terminal_commands_never_carry_pending_or_rejected_words_and_approve_needs_the_code(self):
         ledger = (self.state / LEDGER).read_bytes()
         before = snapshot(self.vault)
@@ -691,7 +746,7 @@ class TerminalFlowBoundaryTest(FlowBoundaryCase):
         self.assertEqual((snapshot(self.vault), (self.state / LEDGER).read_bytes()), (before, ledger))
         approved = self.approve_with_code()
         # Context, sync, recap and doctor in the terminal: no pending or rejected word, in output or vault.
-        for args in (('context', 'tea coffee likes'), ('context', 'likes tea'),
+        for args in (('context', 'tea coffee water'), ('context', 'Kvatea Kvgcoffee'),
                      ('sync',), ('recap', '--days', '7'), ('doctor',)):
             with self.subTest(args=args):
                 done = self.cli(*args)
@@ -704,22 +759,28 @@ class TerminalFlowBoundaryTest(FlowBoundaryCase):
 
 
 class HookFlowBoundaryTest(FlowBoundaryCase):
-    def hook(self, event, **extra):
+    def hook(self, event, *options, **extra):
         payload = dict(hook_event_name=event, session_id='synthetic-observation-hook', **extra)
         done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *options],
                           self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', 'replace'))
         return done.stdout + done.stderr
 
     def test_the_automatic_hooks_never_carry_pending_or_rejected_words_and_never_approve(self):
         ledger = (self.state / LEDGER).read_bytes()
+        opening = self.hook('SessionStart')
+        self.assertIn(b'V3 source-backed context', opening)  # a real opening, not an empty answer
+        self.assert_withheld(opening, 'first SessionStart')
         for _ in range(2):
             for event, extra in (('SessionStart', {}),
                                  ('UserPromptSubmit', {'prompt': 'Do I like tea or coffee?'}),
+                                 ('PostToolUse', {'tool_name': 'Read', 'tool_input': {'file_path': str(self.vault / 'notes/task.md')}}),
                                  ('Stop', {}), ('PreCompact', {}), ('SessionEnd', {})):
                 with self.subTest(event=event):
                     self.assert_withheld(self.hook(event, **extra), event)
+            # The background worker (sync and queued work) runs in the foreground here.
+            self.assert_withheld(self.hook('Stop', '--drain-queue'), 'worker')
         # No hook decides: every row keeps its state and no decision note appears.
         self.assertEqual((self.state / LEDGER).read_bytes(), ledger)
         self.assertFalse((self.vault / FOLDER).exists())
