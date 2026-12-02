@@ -152,6 +152,19 @@ def changed_files(vault, files, excluded):
         if is_component_excluded(name, excluded):
             continue
         try:
+            # The installer plans writes at the resolved canonical skill, so the
+            # old per-mirror baseline can lag after a physical mirror becomes a
+            # symlink. Only a direct mirror of the same managed skill is an alias.
+            # Compare it with the canonical baseline; leave copies and retargeted
+            # links on their own baseline and never follow an external target.
+            parts = Path(name).parts
+            if (len(parts) == 4 and parts[0] in (".claude", ".kiro")
+                    and parts[1] == "skills" and parts[3] == "SKILL.md"):
+                canonical = "/".join((".agents", *parts[1:]))
+                mirror = vault / name
+                if (canonical in files and mirror.parent.is_symlink()
+                        and mirror.resolve() == vault / canonical):
+                    item = files[canonical]
             row = _file_change(vault, name, item, excluded)
         except (OSError, RuntimeError, ValueError, KeyError, TypeError):
             row = {"reason": "unreadable"}
