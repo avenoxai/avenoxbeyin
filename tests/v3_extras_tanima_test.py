@@ -57,15 +57,20 @@ class TanimaPackTest(unittest.TestCase):
         self.addCleanup(lambda: getattr(engine.store, 'close', lambda: None)())
         engine.sync()
         self.sources = {}
+
+        def approve(ident):  # the user's yes names the code observation list shows for that row
+            shown = {item['id']: item['confirm'] for item in beyin_v3_observations.list_items(self.vault, self.state)}
+            return beyin_v3_observations.decide(engine, ident, 'approve', confirm=shown[ident])['source']
+
         for kind, text, quote in APPROVED + [REJECTED, PENDING]:
             ident = beyin_v3_observations.add(self.vault, self.state, SESSION, kind, text, quote)['id']
             if (kind, text, quote) in APPROVED:
-                self.sources[text] = beyin_v3_observations.decide(engine, ident, 'approve')['source']
+                self.sources[text] = approve(ident)
             elif (kind, text, quote) == REJECTED:
                 beyin_v3_observations.decide(engine, ident, 'reject', reason='Not true')
         # An approval the user withdrew later (#91 fields by note-edit) is no case either.
         ident = beyin_v3_observations.add(self.vault, self.state, SESSION, *WITHDRAWN)['id']
-        source = beyin_v3_observations.decide(engine, ident, 'approve')['source']
+        source = approve(ident)
         path = self.vault / source
         text = path.read_text(encoding='utf-8').replace('"validity": "current"', '"validity": "rejected", '
                                                          '"rejected_reason": "No longer true", "rejected_at": "2026-12-02"')
