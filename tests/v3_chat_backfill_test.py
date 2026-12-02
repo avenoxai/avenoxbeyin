@@ -362,6 +362,24 @@ class BackfillTest(unittest.TestCase):
         self.assertFalse((self.vault / 'knowledge').exists())
         self.assertFalse((self.state / self.backfill.LEDGER).exists())
 
+    def test_english_opt_out_alias_excludes_the_session(self):
+        plain = Transcript('b1b1b1b1-aaaa-4aaa-8aaa-0000000000b1', self.vault, '2026-09-03')
+        plain.user('Keep this one out [NoSave]').assistant('Understood.')
+        # The alias also counts inside an unread long line, split across two reads.
+        split = Transcript('b2b2b2b2-aaaa-4aaa-8aaa-0000000000b2', self.vault, '2026-09-04')
+        split.user('Kısa ve normal bir soru.')
+        prefix = b'{"type":"user","message":{"role":"user","content":"'
+        padding = 4096 + 1 - 4 - len(prefix)
+        split.raw((prefix + b'x' * padding).decode() + '[nosave] private' + 'y' * 5000 + '"}}')
+        sessions = [h(plain.save(self.folder, self.base + 20).stem), h(split.save(self.folder, self.base + 30).stem)]
+        self.enable()
+        with patch.object(self.backfill, 'MAX_LINE', 4096):
+            plan = self.plan()
+            self.assertEqual([item['session'] for item in plan['pending']], [self.s1, self.s5])
+            for session in sessions:
+                with self.subTest(session=session):
+                    self.assert_refused(session, 'kaydetme')
+
     def test_session_past_the_scan_limit_is_never_offered(self):
         big = Transcript('b1b1b1b1-aaaa-4aaa-8aaa-0000000000b1', self.vault, '2026-09-06')
         big.user('Büyük oturumun ilk sorusu.').assistant('Yanıt.')
