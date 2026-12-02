@@ -507,6 +507,26 @@ class BackfillTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not a link'):
             self.plan(projects_dir=link)
 
+    def test_a_bridged_session_traced_while_it_ran_is_not_offered_by_project_backfill(self):
+        # In an external project the bridge prints a receipt session scoped to that project, while
+        # the transcript is named by the raw Claude Code session id.
+        from beyin_v3_writelog import session_key
+        repo = self.root / 'code repo'
+        repo.mkdir()
+        folder = self.config / 'projects' / '-synthetic-code-repo'
+        raw = '77777777-aaaa-4aaa-8aaa-000000000007'
+        Transcript(raw, repo, '2026-08-30').user('Depo için test komutu belirlendi.').save(folder, self.base)
+        self.enable()
+        previous = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, previous)
+        os.environ['CLAUDE_CODE_SESSION_ID'] = raw
+        scoped = session_key(raw, self.vault, repo, state=self.state, harness='claude')
+        self.assertNotEqual(scoped, h(raw))
+        self.trace.write(self.vault, self.state, 'claude', scoped, 'Depo izi canlı kaydedildi.')
+        del os.environ['CLAUDE_CODE_SESSION_ID']
+        self.assertEqual(self.plan(projects_dir=folder)['pending'], [])
+
     def test_summary_with_secret_email_or_phone_is_rejected_before_any_write(self):
         self.enable()
         for text in ('Token ghp_' + 'a' * 36 + ' kullanıldı.', 'ada@example.com ile konuşuldu.',
