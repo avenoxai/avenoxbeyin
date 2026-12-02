@@ -9206,7 +9206,7 @@ def _agent_renamed_cards(vault, state, job_ids):
             if not checked.is_file():
                 continue
             meta, _ = read_card(checked)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # RecursionError: frontmatter JSON nested too deep
             continue
         owner = meta.get('ajan_isi')
         if not isinstance(owner, str) or owner not in wanted:  # a hand-edited list or number owns no job
@@ -10418,7 +10418,7 @@ def _agent_waiting_cards(vault, state, jobs):
     for job, path in owned:
         try:
             meta, _ = read_card(path)
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, RecursionError):
             continue
         if meta.get('ajan_isi') == job['id'] and (
                 meta.get('durum') == 'onay-bekliyor' or (meta.get('durum') == 'ajanda' and job.get('card_reconcile'))):
