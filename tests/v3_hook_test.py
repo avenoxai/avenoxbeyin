@@ -2918,6 +2918,30 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.assertNotIn('private-review.md', context)
         self.assertNotIn(str(self.vault), context)
 
+    def test_session_start_reports_open_learning_candidates_without_their_text(self):
+        # A candidate staged in one session must reach the next one, or it never gets distilled (#757).
+        from beyin_v3_learning import stage_candidate, resolve_candidates
+        stage_candidate(self.state, 'earlier-session-a', 'CANDIDATE_TEXT_CANARY_A')
+        stage_candidate(self.state, 'earlier-session-b', 'CANDIDATE_TEXT_CANARY_B')
+        stage_candidate(self.state, 'earlier-session-c', 'CANDIDATE_TEXT_CANARY_C')
+        resolve_candidates(self.state, session='earlier-session-c', target_status='discarded')
+        ledger = self.state / 'learning-state.jsonl'
+        rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines()]
+        rows[0]['created_at'] = '2020-03-04T23:30:00+00:00'
+        ledger.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        self.seed()
+        response = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
+        context = response['hookSpecificOutput']['additionalContext']
+        self.assertIn('Open learning candidates: 2; oldest 2020-03-04. '
+                      'List them with beyin.py learn --list --all.', context)
+        self.assertNotIn('CANDIDATE_TEXT_CANARY', context)
+        turn = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', prompt='nebula calibration'))
+        self.assertNotIn('Open learning candidates', json.dumps(turn))
+        with ledger.open('ab') as stream:
+            stream.write(b'\n' * (512 * 1024))
+        oversized = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
+        self.assertNotIn('Open learning candidates', oversized['hookSpecificOutput']['additionalContext'])
+
 
 class HookFailOpenTest(unittest.TestCase):
     """#417: the foreground hook answers the client even when its own diagnostics cannot be written."""
