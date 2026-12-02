@@ -316,10 +316,33 @@ def _front_values(text, keys):
         return {key: fold(data[key]).strip() for key in keys if isinstance(data, dict) and isinstance(data.get(key), str)}
     found = {}
     for line in lines:
-        match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(["\']?)([^"\'#]*?)\2[ \t]*(?:#.*)?', line.rstrip())
+        match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line.rstrip())
         if match and match[1] in keys and match[1] not in found:
-            found[match[1]] = fold(match[3]).strip()
+            value = flat_front_value(match[2])
+            if value is not None:
+                found[match[1]] = fold(value).strip()
     return found
+
+
+def flat_front_value(value):
+    """A one-line YAML value as text, read as sync reads it; None when sync would reject it.
+
+    `title: C# notes` keeps its `#` (a comment needs whitespace before it) and a quoted value
+    may hold the other quote, so triage and hygiene see the value the index stores.
+    """
+    from beyin_v3_sync import _parse_yaml_value
+    if not value.strip():
+        return ''
+    try:
+        parsed = _parse_yaml_value(value)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(parsed, str):
+        return parsed
+    if parsed is None or isinstance(parsed, (list, dict)):
+        return None
+    # Numbers and booleans keep their written text: `trusted: false` stays 'false'.
+    return re.split(r'(?:^|\s)#', value, maxsplit=1)[0].strip()
 
 
 def _front_status(text):

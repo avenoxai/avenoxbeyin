@@ -90,11 +90,14 @@ def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) ->
                         for k in keys if k in data and data[k] is not None}
         except Exception:
             return {}
+    from beyin_v3_hygiene import flat_front_value
     found = {}
     for line in lines[1:end]:
-        m = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(["\']?)([^"\'#]*?)\2[ \t]*(?:#.*)?', line.rstrip())
+        m = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line.rstrip())
         if m and m[1] in keys and m[1] not in found:
-            found[m[1]] = fold(m[3]).strip() if fold_values else m[3].strip()
+            value = flat_front_value(m[2])
+            if value is not None:
+                found[m[1]] = fold(value).strip() if fold_values else value.strip()
     return found
 
 
