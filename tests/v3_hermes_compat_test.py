@@ -139,7 +139,8 @@ class CompatTest(unittest.TestCase):
             self.run_action("check")
         message = str(caught.exception)
         self.assertIn("Supported builds", message)
-        self.assertIn("Telegram", message)
+        self.assertIn("enabled in the active Hermes profile", message)
+        self.assertIn("docs/v3/HERMES.md", message)
         self.assertIn("CLI and TUI", message)
         self.assertEqual(self.source.read_text(), "stock\n")
 

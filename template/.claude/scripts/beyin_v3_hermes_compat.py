@@ -26,11 +26,13 @@ def unsupported_build(head):
     return (f"Unsupported Hermes commit {head}. "
             f"Supported builds: {', '.join(RELEASES.values())}. "
             "The packaged patch is hash-verified against these exact revisions, so it is not applied to any other build. "
-            "What still works on an unsupported build: the gateway plugin keeps injecting per-turn context on "
-            "messaging platforms such as Telegram and WhatsApp. What does not work: the CLI and TUI get no per-message directory "
-            "context, because they need the patched frontend. "
-            "To enable CLI and TUI context, check out one of the supported builds in the Hermes checkout "
-            "(for example `git checkout v0.23.5`) and rerun this command.")
+            "What can still work on an unsupported build: if the Beyin plugin is enabled in the active Hermes profile "
+            "and its plugin API is compatible, messaging channels such as Telegram and WhatsApp keep receiving per-turn "
+            "context. This command checks neither condition, so confirm the plugin setup first. "
+            "What does not work: the CLI and TUI get no per-message directory context, because they need the patched "
+            "frontend. "
+            "See docs/v3/HERMES.md for plugin setup and the restart steps, or check out one of the supported builds in the "
+            "Hermes checkout (for example `git checkout v0.23.5`) and rerun this command.")
 
 
 def git(root, *args, stdin=None):
