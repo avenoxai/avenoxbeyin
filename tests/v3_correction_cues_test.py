@@ -181,6 +181,16 @@ class CorrectionCueTest(unittest.TestCase):
             self.hook('UserPromptSubmit', f'session-q{index}', prompt)
             self.assertTrue(self.cue_file(f'session-q{index}').exists(), prompt)
 
+    def test_the_english_opt_out_alias_ends_the_sessions_cues_like_kaydetme(self):
+        # [nosave] is the same opt-out as [kaydetme] in every hook (beyin_v3_hook.has_opt_out), in any case.
+        self.hook('UserPromptSubmit', 'session-n', CORRECTION)
+        self.assertTrue(self.cue_file('session-n').exists())
+        self.hook('UserPromptSubmit', 'session-n', '[NoSave] continue')
+        self.assertFalse(self.cue_file('session-n').exists())
+        self.hook('UserPromptSubmit', 'session-n', CORRECTION)
+        self.assertFalse(self.cue_file('session-n').exists())
+        self.assertNotIn('Earlier sessions', self.opening('session-z'))
+
     def test_worker_retention_removes_expired_cues_and_leftover_temp_files(self):
         import beyin_v3_retention
         self.hook('UserPromptSubmit', 'session-old', CORRECTION)
