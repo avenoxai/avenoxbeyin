@@ -407,8 +407,8 @@ def _collect_journal_entries(vault: Path, state: Path | None, threads_source: Pa
             continue
         dates = _extract_inline_dates(heading_text)
         if dates:
-            latest = max(dates)
-            months.append(f'{latest.year:04d}-{latest.month:02d}')
+            entry_date = dates[0]
+            months.append(f'{entry_date.year:04d}-{entry_date.month:02d}')
         else:
             undated += 1
     return months, undated
