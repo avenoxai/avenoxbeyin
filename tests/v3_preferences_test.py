@@ -117,6 +117,33 @@ class PreferencesTest(unittest.TestCase):
                 prefs.save(self.vault, changes)
         self.assertEqual(before, (self.vault / '.beyin-preferences.json').read_bytes())
 
+    def test_refused_preferences_command_saves_no_component_exclusion(self):
+        exclusions = self.vault / '.beyin-exclusions.json'
+        settings = self.vault / '.beyin-preferences.json'
+        for broken in (None, '{broken'):
+            if broken is not None:
+                settings.write_text(broken, encoding='utf-8')
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
+                                     '--vault', str(self.vault), '--state', str(self.state), '--json',
+                                     'preferences', '--exclude-component', 'skills/beyin-doktor',
+                                     '--context-chars', '50' if broken is None else '4000'],
+                                    capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertFalse(exclusions.exists(), exclusions.read_text(encoding='utf-8') if exclusions.exists() else '')
+            if broken is not None:
+                self.assertEqual(settings.read_text(encoding='utf-8'), broken)
+
+    def test_damaged_receipt_marker_refuses_before_saving_an_exclusion(self):
+        self.state.mkdir()
+        (self.state / 'receipt-notice.enabled').write_text('not empty', encoding='utf-8')
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
+                                 '--vault', str(self.vault), '--state', str(self.state),
+                                 'preferences', '--exclude-component', 'skills/beyin-doktor', '--receipt-notice', 'on'],
+                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('receipt-notice.enabled', result.stderr)
+        self.assertFalse((self.vault / '.beyin-exclusions.json').exists())
+
     def test_larger_opening_budget_is_machine_local_and_rollback_safe(self):
         # #140: the opening may use up to 24000 characters, but the vault preference range
         # stays 1000..12000. An older release validates .beyin-preferences.json and would
