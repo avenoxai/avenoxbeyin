@@ -9,6 +9,7 @@ on stderr, when the session cannot register a hotkey at all (no interactive desk
 """
 import base64
 import ctypes
+import errno
 import io
 import json
 import os
@@ -1026,8 +1027,51 @@ class ShortcutWriterTest(unittest.TestCase):
         return base64.b64decode(encoded).decode('utf-16le')
 
     def shell_save(self, command, **_options):
-        for temporary in self.link.parent.glob('.yakala-*.lnk'):
-            temporary.write_bytes(b'shell-link')
+        text = base64.b64decode(command[-1]).decode('utf-16le')
+        match = re.search(r"NameSpace\('([^']+)'\)\.ParseName\('([^']+)'\)", text)
+        self.assertIsNotNone(match, text)
+        (Path(match.group(1).replace("''", "'")) / match.group(2).replace("''", "'")).write_bytes(b'shell-link')
+
+    def test_uses_os_temp_directory_instead_of_destination_parent(self):
+        # Shell.Application.NameSpace().ParseName() returns null for new 0-byte files inside
+        # Windows' real Start Menu\Programs shell folder; staging must happen in OS temp.
+        with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save) as run:
+            yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
+        text = self.script(run)
+        match = re.search(r"NameSpace\('([^']+)'\)", text)
+        self.assertIsNotNone(match, text)
+        self.assertEqual(Path(match.group(1).replace("''", "'")).resolve(), Path(tempfile.gettempdir()).resolve())
+        self.assertEqual(self.link.read_bytes(), b'shell-link')
+        self.assertEqual(list(self.link.parent.glob('.yakala-*.lnk')), [])
+
+    def test_cross_device_replace_stages_before_atomic_publish(self):
+        self.link.parent.mkdir()
+        self.link.write_bytes(b'old-link')
+        original_replace = os.replace
+
+        def replace(source, destination):
+            self.assertEqual(Path(destination).read_bytes(), b'old-link')
+            if Path(source).parent != self.link.parent:
+                raise OSError(errno.EXDEV, 'different volume')
+            self.assertEqual(Path(source).read_bytes(), b'shell-link')
+            return original_replace(source, destination)
+
+        with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save), \
+                patch.object(yakala.os, 'replace', side_effect=replace) as replaced:
+            yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
+        self.assertEqual(replaced.call_count, 2)
+        self.assertEqual(self.link.read_bytes(), b'shell-link')
+        self.assertEqual(list(self.link.parent.glob('.yakala-*')), [])
+
+    def test_access_denial_preserves_a_previous_shortcut(self):
+        self.link.parent.mkdir()
+        self.link.write_bytes(b'old-link')
+        with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save), \
+                patch.object(yakala.os, 'replace', side_effect=PermissionError(errno.EACCES, 'denied')):
+            with self.assertRaises(PermissionError):
+                yakala._windows_shortcut(self.link, 'pythonw.exe', 'pencere')
+        self.assertEqual(self.link.read_bytes(), b'old-link')
+        self.assertEqual(list(self.link.parent.glob('.yakala-*')), [])
 
     def test_the_link_object_that_keeps_unicode_writes_the_file(self):
         with patch.object(yakala.subprocess, 'run', side_effect=self.shell_save) as run:
