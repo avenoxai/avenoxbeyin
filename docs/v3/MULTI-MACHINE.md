@@ -459,6 +459,52 @@ içlerindeki eski Beyin girdileri, Windows'un PowerShell `-EncodedCommand` biçi
 kurulumda Beyin'in kendi girdisi olarak tanınır ve yenileriyle değiştirilir; yanlarında
 çalışmayan bir kopya kalmaz.
 
+### Eski state'e erişim yoksa
+
+Vault başka bir makinede ya da geçici bir ortamda (kapanınca state'i kaybolan bir sandbox gibi)
+kurulduysa ve bu makinede kurulum kaydı hiç olmadıysa `--state` ile verilecek eski klasör de
+yoktur ([#1148](https://github.com/avenoxai/avenoxbeyin/issues/1148)). Kurucu varsayılan olarak
+yine durur ve hiçbir dosyayı değiştirmez. Hata iletisi, kayıtsız dosyalardan hangilerinin bu
+sürümün kendi çıktısı olup yalnız içine yazılmış yol değerinde ayrıştığını ayrıca sayar.
+
+Bu dosyaları yenilemek açık bir seçimdir. Önce değişecekleri gör, sonra uygula:
+
+```text
+python3 scripts/install_v3.py --vault "/yol/Beynim" --state "<bu makinenin state klasörü>" --plan --adopt-foreign-machine-files
+python3 scripts/install_v3.py --vault "/yol/Beynim" --state "<bu makinenin state klasörü>" --adopt-foreign-machine-files
+```
+
+`--plan` çıktısındaki `adopt` listesi değişecek dosyaları verir; kurulum sonucunda aynı liste
+`adopted_machine_files` alanındadır. Bayrak yalnız şu üretilmiş dosyalara ve yalnız sayılan
+alanlara bakar:
+
+| Dosya | Farklı olabilen alan |
+| --- | --- |
+| `.beyin-runtime.json` | `state` |
+| `.claude/hermes-plugin/__init__.py` | `VAULT` |
+| `.opencode/plugins/beyin-v3.js` | `PYTHON` |
+| `.omp/hooks/pre/beyin-v3.ts`, `.pi/extensions/beyin-v3.ts` | `PYTHON`, `VAULT` |
+| `.kiro/hooks/beyin-v3.json` | her komuttaki Python, vault ve state yolu |
+| `Beyni Güncelle.command` / `.sh` / `.desktop`, `Beyni Guncelle.cmd` | Python ve `beyin.py` yolu |
+
+Dosyanın geri kalan her baytı bu sürümün yazacağıyla aynı olmalıdır (satır sonu farkı sayılmaz).
+Şu durumlarda bayrak verilse de kurucu `Unmanaged file conflict` ile durur ve hiçbir şeyi
+değiştirmez:
+
+- Dosyada kullanıcının eklediği ya da değiştirdiği tek bir satır bile varsa.
+- Dosya başka bir sürümün düzenindeyse ya da biçimi tanınmıyorsa. Windows ile macOS/Linux
+  arasında zaman aşımı değerleri farklı olduğu için başka işletim sisteminde üretilmiş eklenti
+  ve Kiro dosyaları da bu gruptadır.
+- Dosyanın kendisi ya da vault ile arasındaki bir klasör sembolik bağlantı ya da junction ise.
+- Listede olmayan kayıtsız bir kurulum dosyası planlanandan farklıysa (örneğin başka sürümün
+  `beyin_v3*.py` betikleri). Vault'taki sürüm bu paketten eskiyse önce `.beyin-version`
+  dosyasındaki sürümün paketiyle kayıt oluşturulur, sonra `beyin.py update` çalıştırılır.
+
+Değiştirilen dosyaların önceki baytları kurulum kaydında saklanır: `--uninstall` onları geri
+yazar, kurulumdan hemen sonraki `beyin.py rollback` de aynı baytlara döner. Yarıda kesilen bir
+kurulum diğer kurulumlar gibi günlüğünden tamamlanır ya da `rollback` ile geri alınır.
+`beyin.py update` bu bayrağı kullanmaz; kayıt bir kez oluştuktan sonra gerek de kalmaz.
+
 ## Nasıl doğrulandı
 
 Windows 11, Git 2.55 (`core.autocrlf=true`), Python 3.13, `main` @ db1f23d. Yerel bir çıplak
