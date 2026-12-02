@@ -757,39 +757,52 @@ def _similar_rule(engine, source, original, updated):
     # Bound diagnostics for huge rewrites without delaying the actual edit.
     if len(old) > 1000 or sum((new - old).values()) > 20:
         return
-    retained = [(line, rule_scopes(line), _tokens(SCOPE_TAG.sub('', line))) for line in old if new[line]]
-    best = None
+    # A line still in the file is only similar: word overlap cannot tell a repeat, a reversal and an
+    # independent rule apart, so no count moves to the new wording. Only a line this edit removed was replaced.
+    candidates = [(line, not new[line], rule_scopes(line), _tokens(SCOPE_TAG.sub('', line))) for line in old]
+    best = {False: None, True: None}
     for line in new - old:
         terms = _tokens(SCOPE_TAG.sub('', line))
         scope = rule_scopes(line)
-        for existing, old_scope, old_terms in retained:
+        for existing, removed, old_scope, old_terms in candidates:
             common = terms & old_terms
             if scope != old_scope or len(common) < 2:
                 continue
             score = len(common) / len(terms | old_terms)
-            if score >= 1 / 3 and (best is None or score > best[0]):
-                best = (score, existing, line)
-    if best is None:
+            if score >= 1 / 3 and (best[removed] is None or score > best[removed][0]):
+                best[removed] = (score, existing, line)
+    retained, replaced = best[False], best[True]
+    if retained is None and replaced is None:
         return
-    score, existing, line = best
-    # Term overlap cannot tell a repeat from a reversal, so the count moves to the newest
-    # wording: in both cases it is what the user means now. Only the best match gives it
-    # up; overlap cannot prove that any other similar line is superseded.
-    old_key = hashlib.sha256(existing.encode()).hexdigest()
-    key = hashlib.sha256(line.encode()).hexdigest()
     source = source_key(source)
     with connect_log(engine.store, write=True) as db:
         db.execute('CREATE TABLE IF NOT EXISTS repeated_rules '
                    '(source TEXT, rule TEXT, count INTEGER, last_at REAL, PRIMARY KEY(source, rule))')
-        row = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?', (source, old_key)).fetchone()
-        db.execute('DELETE FROM repeated_rules WHERE source=? AND rule=?', (source, old_key))
-        db.execute('INSERT INTO repeated_rules VALUES (?,?,?,?) ON CONFLICT(source,rule) '
-                   'DO UPDATE SET count=max(count,excluded.count),last_at=excluded.last_at',
-                   (source, key, (row[0] if row else 1) + 1, time.time()))
+        if replaced is not None and (retained is None or replaced[0] >= retained[0]):
+            score, existing, line = replaced
+            old_key = hashlib.sha256(existing.encode()).hexdigest()
+            row = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?',
+                             (source, old_key)).fetchone()
+            if row is not None:
+                key = hashlib.sha256(line.encode()).hexdigest()
+                db.execute('DELETE FROM repeated_rules WHERE source=? AND rule=?', (source, old_key))
+                db.execute('INSERT INTO repeated_rules VALUES (?,?,?,?) ON CONFLICT(source,rule) '
+                           'DO UPDATE SET count=max(count,excluded.count),last_at=excluded.last_at',
+                           (source, key, row[0], time.time()))
+                count, = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?',
+                                    (source, key)).fetchone()
+                return {'existing': existing, 'similarity': round(score, 3), 'count': count,
+                        'suggestion': 'Eski satır bu düzenlemede değiştirildi; tekrar sayısı yeni yazıma taşındı.'}
+        if retained is None:
+            return
+        score, existing, _ = retained
+        key = hashlib.sha256(existing.encode()).hexdigest()
+        db.execute('INSERT INTO repeated_rules VALUES (?,?,2,?) ON CONFLICT(source,rule) '
+                   'DO UPDATE SET count=count+1,last_at=excluded.last_at', (source, key, time.time()))
         count, = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?', (source, key)).fetchone()
     return {'existing': existing, 'similarity': round(score, 3), 'count': count,
-            'suggestion': 'Yeni kural eskisini tersine çeviriyorsa eskisini silin; aynı kuralın tekrarıysa '
-                          'ikisini birleştirin. Kırpmada yeni yazım önce tutulur.'}
+            'suggestion': 'Yeni kural eskisini tersine çeviriyorsa eskisini silin ya da aynı düzenlemede yeni '
+                          'yazımla değiştirin; aynı kuralın tekrarıysa ikisini birleştirin.'}
 
 
 def repeated_rules(store, vault, state):
