@@ -1898,7 +1898,8 @@ def observations_block(store, ask=False):
     With ask, the one open question waiting longest sits before the count line, so a tight
     opening drops it first. Showing it records nothing: the agent records when it asks."""
     from beyin_v3_observations import FOLDER, opening_counts, opening_question
-    sources, pending = opening_counts(store)  # from the index: no note file is read to count
+    approvals, pending = opening_counts(store)  # from the index: no note file is read to count
+    sources, owned = [source for source, _ in approvals], dict(approvals)
     asked = ''
     if ask:
         try:
@@ -1913,7 +1914,9 @@ def observations_block(store, ask=False):
     if batch:
         snapshot = store.source_snapshot([Path(source).name for source in batch], source_directory=FOLDER,
                                          budget_chars=200000, text_transform=lambda name, text: _observation_line(text))
-        shown = {record['source']: record['text'] for record in snapshot['records']}
+        # Only the counted note's own record: another record of the same path supplies no line.
+        shown = {record['source']: record['text'] for record in snapshot['records']
+                 if record.get('id') == owned.get(record['source'])}
         texts = [shown[source] for source in batch if shown.get(source)]
     # Only the newest batch is read: an older approval is counted, never shown, so a long
     # history neither slows the opening nor empties the block.
@@ -2336,16 +2339,22 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # At SessionStart without a query, an unqueried snapshot must never starve clipped companion
     # sources: an ambient note yields its budget so active threads and rules stay whole.
     retrieval_share = max(0, budget - int(budget * .83) - len(extra))
+    # The approved observations open the session only as the block above: their notes (with the
+    # user's quotes) stay out of the related sources, before any of their files is read (#94).
+    from beyin_v3_observations import FOLDER as observation_folder
     if query:
         retrieval_budget = min(remaining, retrieval_share) if companion_clipped else remaining
-        ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100))
+        ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100),
+                                   exclude_folder=observation_folder)
     elif remaining > 200:
         if not companion_clipped:
-            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+                                            exclude_folder=observation_folder)
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
             if due_fn is not None:
-                ranked = due_fn(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+                ranked = due_fn(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+                                exclude_folder=observation_folder)
             else:
                 ranked = {'records': []}
     else:
