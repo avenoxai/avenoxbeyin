@@ -274,36 +274,31 @@ class ObservationOpeningTest(unittest.TestCase):
         self.pending(5)
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         newest.write_bytes(newest.read_bytes() + b'\nlater\n')
-        # The reads of the observation block itself. The opening's ambient related-source search
-        # hash-checks every indexed note of the vault as on main; that scan is not this block's.
-        reads, active = [], []
-        read_bytes, read_text, block_of = Path.read_bytes, Path.read_text, companion.observations_block
+        # Every read of an observation note during one whole opening, with and without a first prompt.
+        read_bytes, read_text = Path.read_bytes, Path.read_text
 
-        def counted(function):
+        def counted(function, reads):
             def read(path, *args, **kwargs):
-                if active and 'gozlemler' in str(path):
+                if 'gozlemler' in str(path):
                     reads.append(Path(path).name)
                 return function(path, *args, **kwargs)
             return read
 
-        def measured(*args, **kwargs):
-            active.append(True)
-            try:
-                return block_of(*args, **kwargs)
-            finally:
-                active.clear()
-
-        report = {}
-        with patch.object(Path, 'read_bytes', counted(read_bytes)), patch.object(Path, 'read_text', counted(read_text)), \
-                patch.object(companion, 'observations_block', measured):
-            text = self.opening(report=report)
-        self.assertEqual(report['observations'], {'approved': eligible, 'pending': 5})
-        self.assertIn(block([f'Reading {i:03d}' for i in range(eligible - 1, eligible - 9, -1)], 5, total=eligible), text)
-        for canary in ('EDITED_MANY', 'PRIVATE_MANY', 'UNTRUSTED_MANY', 'Withdrawn'):
-            self.assertNotIn(canary, text)
-        self.assertLessEqual(len(reads), companion.OBSERVATION_BATCH, sorted(reads)[:10])
-        self.assertEqual(len(reads), len(set(reads)))  # each note at most once
-        self.assertIn(newest.name, reads)  # the freshness check still reads the shown batch
+        for query in ('', 'Reading MANY_QUOTE weekly'):
+            with self.subTest(query=query):
+                reads, report = [], {}
+                with patch.object(Path, 'read_bytes', counted(read_bytes, reads)), \
+                        patch.object(Path, 'read_text', counted(read_text, reads)):
+                    text = companion.context(self.store, 10000, SESSION, 'claude', query=query, report=report)
+                self.assertEqual(report['observations'], {'approved': eligible, 'pending': 5})
+                self.assertIn(block([f'Reading {i:03d}' for i in range(eligible - 1, eligible - 9, -1)], 5,
+                                    total=eligible), text)
+                for canary in ('EDITED_MANY', 'PRIVATE_MANY', 'UNTRUSTED_MANY', 'Withdrawn', 'MANY_QUOTE_'):
+                    self.assertNotIn(canary, text)
+                self.assertNotIn('[Related source: notes/gozlemler/', text)  # no reading or quote beside the block
+                self.assertLessEqual(len(reads), 64, sorted(reads)[:10])  # the batch, pinned apart from the constant
+                self.assertEqual(len(reads), len(set(reads)))  # each note at most once
+                self.assertIn(newest.name, reads)  # the freshness check still reads the shown batch
 
     def test_a_note_with_other_evidence_leaves_the_row_pending_in_the_count(self):
         ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Own reading', 'Own quote')['id']
@@ -312,10 +307,54 @@ class ObservationOpeningTest(unittest.TestCase):
             'observation_of': ident, 'evidence': [{'session': SESSION, 'quote': 'Words nobody confirmed'}],
             'visibility': 'internal'})
         report = {}
-        self.opening(report=report)
-        # As observation list sees it: the row is still pending (#1102 recovery needs its own evidence).
-        self.assertEqual(report['observations']['pending'], 1)
+        text = self.opening(report=report)
+        # As observation list sees it: the row is still pending (#1102 recovery needs its own evidence),
+        # and a note that disagrees with this device's ledger is no approval either.
+        self.assertEqual(report['observations'], {'approved': 0, 'pending': 1})
+        self.assertNotIn('Other reading', text)
         self.assertEqual([item['id'] for item in observations.list_items(self.vault, self.state)], [ident])
+
+    def test_a_note_of_a_rejected_row_is_no_approval(self):
+        ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Said no', 'No quote')['id']
+        observations.decide(self.engine, ident, 'reject', reason='Not true.')
+        self.engine.note_create(f'notes/gozlemler/{ident}.md', '# Said no', {
+            'kind': 'inference', 'validity': 'current', 'approved_at': BASE.isoformat(), 'observation_type': 'tendency',
+            'observation_of': ident, 'evidence': [{'session': SESSION, 'quote': 'No quote'}], 'visibility': 'internal'})
+        report = {}
+        text = self.opening(report=report)
+        self.assertEqual(report['observations'], {'approved': 0, 'pending': 0})
+        self.assertNotIn('Said no', text)
+
+    def test_a_foreign_record_of_the_same_source_never_supplies_a_line(self):
+        import sqlite3
+        from contextlib import closing
+        source = self.note('Owned reading', BASE)
+        raw = (self.vault / source).read_bytes()
+        foreign = {'id': '!foreign', 'kind': 'note', 'source': source, 'text': '# FOREIGN_CANARY reading',
+                   'title': 'FOREIGN_CANARY', 'source_sha256': hashlib.sha256(raw).hexdigest(),
+                   'updated_at': BASE.isoformat(), 'visibility': 'internal'}
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            db.execute('INSERT INTO records (id, payload) VALUES (?, ?)', ('!foreign', json.dumps(foreign)))
+            db.commit()
+        text = self.opening()
+        self.assertNotIn('FOREIGN_CANARY', text)  # the line is left out, never taken from the other record
+        self.assertNotIn(HEADER, text)
+
+    def test_an_index_that_cannot_be_read_is_reported_unavailable_not_zero(self):
+        import sqlite3
+        self.note('Approved reading', BASE)
+        report = {}
+
+        def locked(*args, **kwargs):
+            raise sqlite3.OperationalError('database is locked')
+
+        with patch.object(self.store, '_connect', locked):
+            try:
+                companion.observations_block(self.store)
+            except sqlite3.OperationalError:
+                pass
+            else:
+                self.fail('a locked index must not count as zero observations')
 
     def test_doctor_reports_zero_counts_too(self):
         ro_store = runtime.MemoryStore(self.state, self.vault, read_only=True)
