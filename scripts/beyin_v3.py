@@ -2005,6 +2005,15 @@ def main(argv=None, return_result=False, outside_check=True):
                 _, share_valid = preferences.read_context_share(state)
                 if not share_valid:
                     raise ValueError(preferences.CONTEXT_SHARE_FILE + ' in the runtime state is invalid; fix or remove it first')
+            if args.receipt_notice == 'on':  # validated before anything is saved, as receipt_notice() checks it
+                try:
+                    marker = (Path(state) / 'receipt-notice.enabled').lstat()
+                except FileNotFoundError:
+                    marker = None
+                if marker is not None and (preferences._is_redirected_or_nonregular(marker) or marker.st_size != 0):
+                    raise ValueError('receipt-notice.enabled must be an empty regular file')
+            import beyin_v3_releases as releases
+            releases.preferences(state)  # read-only here: an invalid file refuses before anything is saved
             # Context-fill config (issue #685): machine-local in state/context-fill.json
             import beyin_v3_context_fill as context_fill
             fill_changes = {}
@@ -2032,7 +2041,6 @@ def main(argv=None, return_result=False, outside_check=True):
                 current_excluded = set(exclusions.read_exclusions(vault))
                 current_excluded.update(exclude_args)
                 current_excluded.difference_update(include_args)
-                result_excluded = exclusions.save_exclusions(vault, current_excluded)
                 exclusion_notice = 'Haric tutma tercihleri kaydedildi; bir sonraki kurulum ya da guncellemede uygulanir.'
             else:
                 # A hand-edited typo must not block unrelated preference changes.
@@ -2041,6 +2049,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 except (ValueError, OSError) as exc:
                     result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
             settings = preferences.save(vault, changes, args.profile) if changes or args.profile else preferences.read(vault)
+            if args.exclude_component or args.include_component:  # saved only after every value above is valid
+                result_excluded = exclusions.save_exclusions(vault, current_excluded)
             result = {'status': 'saved' if changes or args.profile or (args.exclude_component or args.include_component) else 'current',
                       'preferences': settings, 'excluded_components': result_excluded,
                       'model_calls': False, 'timer_installed': False}
