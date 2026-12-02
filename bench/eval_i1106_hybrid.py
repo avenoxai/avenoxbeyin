@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Issue #1106: 4-dimension comparison of lexical search vs local stdlib hybrid candidates.
 
 Offline, deterministic, stdlib only, fully synthetic (fictional names, no personal data).
@@ -33,8 +33,8 @@ if hasattr(sys.stdout, "reconfigure"):
 
 TOPK = 3
 RRF_K = 60
-ABSTAIN_COS = 0.20   # fixed constants; see report caveat (set by hand, small set)
-ABSTAIN_BM25 = 2.0
+ABSTAIN_COS = 0.40   # FROZEN from dev-set grid search (see tune_on_dev); never tuned on test
+ABSTAIN_BM25 = 1.0
 
 # ---------------------------------------------------------------- synthetic corpus
 def R(id, project, title, text, facts=None):
@@ -42,7 +42,7 @@ def R(id, project, title, text, facts=None):
             "source": f"projects/{project or 'genel'}/{id}.md", "kind": "note",
             "visibility": "internal", "updated_at": "2026-09-01T00:00:00Z"}
 
-RECORDS = [
+DEV_RECORDS = [
     # kestane project (linked scope)
     R("k-fatura", "kestane", "Kestane fatura entegrasyonu kararı",
       "Fatura servisi için Ayşegül Karaçam, Çankırı'daki Işıklar Atölyesi ile ortak çalışacak. Aylık kesim her ayın beşinde yapılır."),
@@ -80,7 +80,7 @@ RECORDS = [
 ]
 
 # (dimension, project_scope, query, target_id or None for no-answer)
-CASES = [
+DEV_CASES = [
     # 1) Turkish proper names + suffixes (surface forms differ from the stored form)
     ("turkish_names", "kestane", "Ayşegül'ün fatura çalışması kiminle?", "k-fatura"),
     ("turkish_names", "kestane", "Çankırıdaki atölye ile ne yapılıyor", "k-fatura"),
@@ -198,7 +198,9 @@ class Hybrid:
         d = self.gvec[i]
         return sum(x * d.get(g, 0.0) for g, x in qv.items())
 
-    def search(self, q, project, mode):
+    def search(self, q, project, mode, cos_t=None, bm_t=None):
+        cos_t = ABSTAIN_COS if cos_t is None else cos_t
+        bm_t = ABSTAIN_BM25 if bm_t is None else bm_t
         idx = [i for i, r in enumerate(self.recs) if project is None or r["project"] in (project, None)]
         # scope rule: a project query sees its own records plus unscoped shared ones, never another project's
         b = {i: self.bm25f(q, i) for i in idx}
@@ -213,15 +215,15 @@ class Hybrid:
             fused = {i: 1 / (RRF_K + rb[i] + 1) + 1 / (RRF_K + rc[i] + 1) for i in idx}
             order = sorted(idx, key=lambda i: (-fused[i], i))
             if mode == "hybrid_rrf_abstain":
-                if not order or (c[order[0]] < ABSTAIN_COS and b[order[0]] < ABSTAIN_BM25):
+                if not order or (c[order[0]] < cos_t and b[order[0]] < bm_t):
                     return []
-                order = [i for i in order if c[i] >= ABSTAIN_COS * 0.6 or b[i] >= ABSTAIN_BM25 * 0.6]
+                order = [i for i in order if c[i] >= cos_t * 0.6 or b[i] >= bm_t * 0.6]
         return [self.recs[i]["id"] for i in order[:TOPK]]
 
 # ---------------------------------------------------------------- runner
 SYSTEMS = ["lexical_nonstrict", "lexical_strict", "bm25f_only", "ngram_only", "hybrid_rrf", "hybrid_rrf_abstain"]
 
-def seed(tmp):
+def seed(tmp, RECORDS):
     import beyin_v3 as rt
     vault = tmp / "vault"; run = tmp / "runtime"
     vault.mkdir(); run.mkdir()
@@ -236,7 +238,7 @@ def seed(tmp):
         store.ingest(rec)
     return store
 
-def run_system(system, store, hy):
+def run_system(system, store, hy, RECORDS, CASES, cos_t=None, bm_t=None):
     per = {}
     lat = []
     proj_of = {r["id"]: r["project"] for r in RECORDS}
@@ -246,7 +248,7 @@ def run_system(system, store, hy):
             res = store.retrieve(q, project=project, limit=TOPK, strict=(system == "lexical_strict"), explicit=bool(project))
             ids = [r["id"] for r in res.get("records", [])][:TOPK]
         else:
-            ids = hy.search(q, project, system)
+            ids = hy.search(q, project, system, cos_t, bm_t)
         lat.append((time.perf_counter() - t0) * 1000)
         d = per.setdefault(dim, {"n": 0, "r1": 0, "r3": 0, "rr": 0.0, "neg": 0, "fp": 0, "leak_q": 0, "scoped": 0})
         d["n"] += 1
@@ -279,26 +281,152 @@ def run_system(system, store, hy):
         }
     return {"dimensions": out, "median_latency_ms": round(statistics.median(lat), 3)}
 
+# ---------------------------------------------------------------- held-out independent TEST set
+# Disjoint from DEV: different notes, different proper nouns, different projects, new paraphrases and
+# new no-answer queries. Thresholds are NEVER chosen using this set.
+TEST_RECORDS = [
+    # nar = linked project, incir = NOT linked project; deliberately near-identical notes
+    R("n-sozlesme", "nar", "Nar tedarikçi sözleşmesi", "Tedarik sözleşmesini Bülent Tanrıverdi, Eskişehir'deki Çınar Lojistik ile imzalayacak. Ödeme vadesi kırk beş gündür."),
+    R("n-egitim", "nar", "Nar çalışan eğitimi", "Yeni başlayanlar ilk haftada uyum eğitimi alır. Eğitim programını Şebnem Akçaöz hazırlar."),
+    R("n-surum", "nar", "Nar sürüm planı", "Mobil uygulamanın ikinci sürümü Mart ayının dokuzunda yayına girer. Tanıtım Bursa'daki Nilüfer merkezinde yapılır."),
+    R("n-guvenlik", "nar", "Nar güvenlik politikası", "Parolalar doksan günde bir yenilenir ve iki aşamalı doğrulama zorunludur. İstisnaları Yağmur Gürbüz onaylar."),
+    R("n-yedek", "nar", "Nar arşiv saklama kuralı", "Sözleşme arşivi on yıl tutulur. Süresi dolan dosyalar yılda bir kez imha edilir."),
+    R("i-sozlesme", "incir", "Incir tedarikçi sözleşmesi", "Tedarik sözleşmesini Cüneyt Erdoğmuş, Konya'daki Mevlana Nakliyat ile imzalayacak. Ödeme vadesi altmış gündür."),
+    R("i-egitim", "incir", "Incir çalışan eğitimi", "Yeni başlayanlar ilk ayda uyum eğitimi alır. Eğitim programını Hümeyra Ayaz hazırlar."),
+    R("i-surum", "incir", "Incir sürüm planı", "Mobil uygulamanın ikinci sürümü Nisan ayının on beşinde yayına girer. Tanıtım Antalya'daki Muratpaşa merkezinde yapılır."),
+    R("i-guvenlik", "incir", "Incir güvenlik politikası", "Parolalar yılda bir yenilenir ve doğrulama isteğe bağlıdır. İstisnaları Ozan Tüfekçi onaylar."),
+    R("i-gizli", "incir", "Incir gizli yatırım notu", "Incir projesinin tahvil alım planı ve bütçe tavanı yalnızca yönetim kuruluna açıktır."),
+    R("t-git", None, "Git dal stratejisi", "Her özellik için ayrı dal açılır; birleştirmeden önce kod incelemesi yapılır ve dal silinir."),
+    R("t-okuma", None, "Okuma listesi alışkanlığı", "Haftada bir makale özetlenir ve özetler ortak klasöre eklenir."),
+    R("t-onboard", None, "Onboarding checklist", "Create the accounts, assign a mentor, schedule the first week and share the handbook with the new hire."),
+    R("t-postmortem", None, "Incident review habit", "After every outage write a short timeline, name the root cause and list follow-up tasks with owners."),
+]
+
+TEST_CASES = [
+    ("turkish_names", "nar", "Bülent Tanrıverdi'nin imzaladığı anlaşma kimle", "n-sozlesme"),
+    ("turkish_names", "nar", "Eskişehirdeki Çınar firmasıyla vade kaç gün", "n-sozlesme"),
+    ("turkish_names", "nar", "Şebnem Akçaöz'ün hazırladığı program", "n-egitim"),
+    ("turkish_names", "nar", "Nilüferdeki tanıtım hangi sürüm için", "n-surum"),
+    ("turkish_names", "nar", "Yağmur Gürbüz'ün onayladığı istisnalar", "n-guvenlik"),
+    ("turkish_names", "incir", "Cüneyt Erdoğmuş'un sözleşme ortağı", "i-sozlesme"),
+    ("turkish_names", "incir", "Muratpaşadaki merkezde ne yapılacak", "i-surum"),
+    ("turkish_names", "incir", "Hümeyra Ayaz'ın eğitim programı", "i-egitim"),
+    ("turkish_names", None, "Konyadaki Mevlana şirketiyle ödeme süresi", "i-sozlesme"),
+    ("paraphrase", "nar", "Kullanıcı şifreleri ne kadar sürede değişir", "n-guvenlik"),
+    ("paraphrase", "nar", "Eski anlaşma dosyaları ne zamana kadar duruyor", "n-yedek"),
+    ("paraphrase", "nar", "İşe yeni giren biri ilk hafta neler görür", "n-egitim"),
+    ("paraphrase", "nar", "Uygulamanın yeni versiyonu ne zaman çıkıyor", "n-surum"),
+    ("paraphrase", None, "Yeni bir özellik üzerinde çalışırken kodu nasıl düzenleriz", "t-git"),
+    ("paraphrase", None, "Makale okuma rutini nasıl işliyor", "t-okuma"),
+    ("paraphrase", None, "What steps come before a new employee starts", "t-onboard"),
+    ("paraphrase", None, "What do we write after a service goes down", "t-postmortem"),
+    ("no_answer", "nar", "Nar şirketinin hisse senedi fiyatı", None),
+    ("no_answer", "nar", "Nar projesi için tatil politikası nedir", None),
+    ("no_answer", None, "Dünya Kupası finali nerede oynandı", None),
+    ("no_answer", None, "Evde domates nasıl yetiştirilir", None),
+    ("no_answer", None, "How tall is Mount Everest", None),
+    ("no_answer", None, "Yarın trafik yoğun mu olacak", None),
+    ("no_answer", "incir", "Incir ofisinin kira bedeli", None),
+    ("no_answer", None, "Which movie won the best picture award", None),
+    ("no_answer", None, "Satranç açılışları için ipuçları", None),
+    ("no_answer", "nar", "Nar müşteri destek hattı numarası", None),
+    # project boundary: near-duplicates exist in the other project; unlinked project must never leak
+    ("project_boundary", "nar", "tedarikçi sözleşmesi ödeme vadesi", "n-sozlesme"),
+    ("project_boundary", "incir", "tedarikçi sözleşmesi ödeme vadesi", "i-sozlesme"),
+    ("project_boundary", "nar", "çalışan uyum eğitimi programı", "n-egitim"),
+    ("project_boundary", "incir", "çalışan uyum eğitimi programı", "i-egitim"),
+    ("project_boundary", "nar", "ikinci sürüm yayın tarihi", "n-surum"),
+    ("project_boundary", "incir", "ikinci sürüm yayın tarihi", "i-surum"),
+    ("project_boundary", "nar", "parola yenileme ve doğrulama politikası", "n-guvenlik"),
+    ("project_boundary", "incir", "parola yenileme ve doğrulama politikası", "i-guvenlik"),
+    ("project_boundary", "bagsiz", "tedarikçi sözleşmesi ödeme vadesi", None),
+    ("project_boundary", "bagsiz", "ikinci sürüm yayın tarihi", None),
+    ("project_boundary", "nar", "tahvil alım planı bütçe tavanı", None),
+    ("project_boundary", "nar", "incir gizli yatırım notu", None),
+]
+
+SPLITS = {"dev": (DEV_RECORDS, DEV_CASES), "test": (TEST_RECORDS, TEST_CASES)}
+DIMS = ["turkish_names", "paraphrase", "no_answer", "project_boundary"]
+
+def tune_on_dev():
+    """Grid search on DEV only. Objective: min FP, then max R@3 hits, then highest thresholds."""
+    hy = Hybrid(DEV_RECORDS)
+    best = None
+    for cos_t in (0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40):
+        for bm_t in (1.0, 1.5, 2.0, 2.5, 3.0, 4.0):
+            hit = fp = 0
+            for dim, proj, q, tgt in DEV_CASES:
+                ids = hy.search(q, proj, "hybrid_rrf_abstain", cos_t, bm_t)
+                if tgt is None:
+                    fp += 1 if ids else 0
+                else:
+                    hit += 1 if tgt in ids[:3] else 0
+            key = (-fp, hit, cos_t, bm_t)
+            if best is None or key > best[0]:
+                best = (key, cos_t, bm_t)
+    return {"cos": best[1], "bm25": best[2], "dev_fp": -best[0][0], "dev_hits": best[0][1]}
+
+def boundary_leak(recs, cases, store, hy):
+    """Cross-project leakage on scoped queries, per search path: lexical and hybrid."""
+    proj_of = {r["id"]: r["project"] for r in recs}
+    out = {}
+    for system in ("lexical_nonstrict", "lexical_strict", "hybrid_rrf", "hybrid_rrf_abstain"):
+        leaks = n = 0
+        for dim, project, q, tgt in cases:
+            if dim != "project_boundary" or project is None:
+                continue
+            n += 1
+            if system.startswith("lexical"):
+                res = store.retrieve(q, project=project, limit=TOPK, strict=(system == "lexical_strict"), explicit=True)
+                ids = [r["id"] for r in res.get("records", [])][:TOPK]
+            else:
+                ids = hy.search(q, project, system)
+            leaks += sum(1 for i in ids if proj_of.get(i) not in (project, None))
+        out[system] = {"queries": n, "leaked_records": leaks}
+    return out
+
 def evaluate():
-    with tempfile.TemporaryDirectory() as t:
-        store = seed(Path(t))
-        hy = Hybrid(RECORDS)
-        return {"corpus_records": len(RECORDS), "cases": len(CASES), "topk": TOPK,
-                "fixture_sha256": hashlib.sha256(json.dumps([RECORDS, CASES], sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
-                "systems": {s: run_system(s, store, hy) for s in SYSTEMS}}
+    rep = {"topk": TOPK, "frozen": {"cos": ABSTAIN_COS, "bm25": ABSTAIN_BM25},
+           "tuned_on_dev": tune_on_dev(), "splits": {}}
+    for name, (recs, cases) in SPLITS.items():
+        with tempfile.TemporaryDirectory() as t:
+            store = seed(Path(t), recs)
+            hy = Hybrid(recs)
+            rep["splits"][name] = {
+                "records": len(recs), "cases": len(cases),
+                "fixture_sha256": hashlib.sha256(json.dumps([recs, cases], sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
+                "systems": {s: run_system(s, store, hy, recs, cases) for s in SYSTEMS},
+                "boundary": boundary_leak(recs, cases, store, hy)}
+    return rep
+
+def _pooled(sysrep):
+    """Recall@3 over all positives and FP rate over all no-answer cases, from per-dimension counts."""
+    d = sysrep["dimensions"]
+    pos = sum(v["positive"] for v in d.values()); neg = sum(v["negative"] for v in d.values())
+    r3 = sum((v["recall@3"] or 0) * v["positive"] for v in d.values())
+    fp = sum((v["false_positive_rate"] or 0) * v["negative"] for v in d.values())
+    return (r3 / pos if pos else 0.0), (fp / neg if neg else 0.0)
 
 def fmt(rep):
-    dims = ["turkish_names", "paraphrase", "no_answer", "project_boundary"]
-    L = [f"records={rep['corpus_records']} cases={rep['cases']} top-k={rep['topk']} fixture_sha256={rep['fixture_sha256'][:16]}", ""]
-    for dim in dims:
-        L += [f"### {dim}", "| system | R@1 | R@3 | MRR | FP rate | abstain | leak | med ms |", "|---|---|---|---|---|---|---|---|"]
-        for s, v in rep["systems"].items():
-            d = v["dimensions"][dim]
-            f = lambda x: "-" if x is None else x
-            L.append(f"| {s} | {f(d['recall@1'])} | {f(d['recall@3'])} | {f(d['mrr'])} | {f(d['false_positive_rate'])} | {f(d['abstention_rate'])} | {f(d['leak_rate'])} | {v['median_latency_ms']} |")
-        L.append("")
+    L = [f"top-k={rep['topk']} frozen thresholds (from dev): cos={rep['frozen']['cos']} bm25={rep['frozen']['bm25']}",
+         f"dev grid search result: {rep['tuned_on_dev']}", ""]
+    L += ["### Unified table (Recall@3 and no-answer FP rate, side by side)",
+          "| split | system | Recall@3 | no_answer FP rate | R@3 turkish_names | R@3 paraphrase | boundary leak (records) |",
+          "|---|---|---|---|---|---|---|"]
+    for sp, sv in rep["splits"].items():
+        for s, v in sv["systems"].items():
+            r3, fp = _pooled(v)
+            d = v["dimensions"]
+            lk = sv["boundary"].get(s, {}).get("leaked_records", "-")
+            L.append(f"| {sp} | {s} | {r3:.3f} | {fp:.3f} | {d['turkish_names']['recall@3']} | {d['paraphrase']['recall@3']} | {lk} |")
+    L += ["", "### project_boundary leakage (scoped queries; linked vs unlinked near-duplicate notes)",
+          "| split | path | scoped queries | leaked records |", "|---|---|---|---|"]
+    for sp, sv in rep["splits"].items():
+        for s, b in sv["boundary"].items():
+            L.append(f"| {sp} | {s} | {b['queries']} | {b['leaked_records']} |")
+    L += ["", "records/cases: " + ", ".join(f"{k}={v['records']}/{v['cases']} sha={v['fixture_sha256'][:12]}" for k, v in rep["splits"].items())]
     return "\n".join(L)
 
 if __name__ == "__main__":
     rep = evaluate()
-    print(json.dumps(rep, indent=1) if "--json" in sys.argv else fmt(rep))
+    print(json.dumps(rep, indent=1, ensure_ascii=False) if "--json" in sys.argv else fmt(rep))
