@@ -425,7 +425,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
             dirs.remove(d)
 
         for f in files:
-            if not f.endswith('.md'):
+            if not f.lower().endswith('.md'):
                 continue
             if fold(f) in SYSTEM_EXCLUDED_FILES:
                 continue

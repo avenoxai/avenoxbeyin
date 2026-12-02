@@ -363,7 +363,7 @@ def _excluded(relative, companions=frozenset()):
     return (any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
                 SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') for part in parts[:-1]) or
             sensitive_excluded(parts[0]) and len(parts) > 1 or
-            parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].endswith('.md'))
+            parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].lower().endswith('.md'))
 
 
 def _shallow_newest(folder, cutoff=None):
@@ -435,7 +435,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     Symlinks are refused: a vault link has no body of its own to cap.
     """
     path = Path(path)
-    if path.is_symlink() or path.suffix != '.md':
+    if path.is_symlink() or path.suffix.lower() != '.md':
         return None
     relative = _vault_relative(vault, path)
     if relative is None or _excluded(relative, companion_names(vault, state)):
@@ -472,7 +472,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
                       and not (top and sensitive_excluded(name)) and not skipped(name)]
         for name in files:
-            if SKILL_OR_INDEX.search(name) or not name.endswith('.md') or name.startswith('.'):
+            if SKILL_OR_INDEX.search(name) or not name.lower().endswith('.md') or name.startswith('.'):
                 continue
             path = Path(directory) / name
             if path.is_symlink():
@@ -774,7 +774,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
         folders[:] = sorted(name for name in folders if not name.startswith('.'))
         for name in sorted(files):
             path = Path(directory) / name
-            if not name.endswith('.md') or name.startswith('.') or path.is_symlink():
+            if not name.lower().endswith('.md') or name.startswith('.') or path.is_symlink():
                 continue
             try:
                 modified = path.stat().st_mtime

@@ -153,6 +153,14 @@ class ClosedTasksTest(unittest.TestCase):
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/alt/bitti.md', 'tasks/alt/iptal.md'])
         self.assertEqual(before, {path: path.stat().st_mtime_ns for path in self.vault.rglob('*')}, 'report only, never a move')
 
+    def test_upper_case_md_task_is_listed_like_sync_reads_it(self):
+        path = self.vault / 'tasks/Eski.MD'
+        path.write_text('---\nid: e\nstatus: done\n---\n# eski\n', encoding='utf-8')
+        now = time.time()
+        os.utime(path, (now - 40 * 86400, now - 40 * 86400))
+        report = hygiene.closed_tasks(self.vault, days=30, now=now)
+        self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/Eski.MD'])
+
     def test_body_line_is_not_a_status(self):
         path = self.vault / 'tasks/not.md'
         path.write_text('---\nid: n\nstatus: active\n---\nstatus: done\n', encoding='utf-8')
@@ -395,6 +403,15 @@ class RealLayoutTest(unittest.TestCase):
         self.assertTrue(questions[0].startswith('Makaleler/ klasoru 60 gundur bos.'), questions[0])
         cold = [entry['folder'] for entry in hygiene.promotion(self.vault, self.state)['cold']]
         self.assertEqual(cold, ['Makaleler'])
+
+    def test_cap_check_reads_an_upper_case_md_note_like_sync(self):
+        # Sync indexes Rapor.MD as a note (source_paths.scan_skips_file folds the name); the cap
+        # scan and the post-edit check skipped it, so a long .MD note never got a warning.
+        for name in ('Makaleler/uzun.md', 'Makaleler/Rapor.MD'):
+            (self.vault / name).write_text('kelime ' * 900, encoding='utf-8')
+        self.assertEqual(sorted(entry['file'] for entry in hygiene.cap_scan(self.vault)['over']),
+                         ['Makaleler/Rapor.MD', 'Makaleler/uzun.md'])
+        self.assertEqual(hygiene.file_over_cap(self.vault, self.vault / 'Makaleler/Rapor.MD'), (900, True))
 
     def test_cap_scan_skips_code_trees_kasa_and_nested_repositories(self):
         for relative in ('node_modules/pkg/README.md', '🔐 Kasa/hesap.md', 'clone/.git/x.md', 'clone/big.md'):

@@ -48,6 +48,13 @@ class MemoryAuditorTest(unittest.TestCase):
         self.knowledge = self.vault / 'knowledge'
         self.knowledge.mkdir()
 
+    def test_upper_case_md_note_is_an_audit_candidate_like_sync_reads_it(self):
+        for name in ('kurulum.md', 'Kurulum-Eski.MD'):
+            (self.knowledge / name).write_text('---\ntitle: Kurulum\n---\nDocker kurulumu tamamlandi.\n',
+                                               encoding='utf-8')
+        paths = sorted(entry['path'] for entry in audit_module.scan_audit_candidates(self.vault, self.state))
+        self.assertEqual(paths, ['knowledge/Kurulum-Eski.MD', 'knowledge/kurulum.md'])
+
     def test_near_duplicate_detection(self):
         """Two notes on the same topic sharing > 85% vocabulary are flagged as near-duplicate."""
         note1 = self.knowledge / 'docker-setup.md'
