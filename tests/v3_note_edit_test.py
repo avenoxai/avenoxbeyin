@@ -148,6 +148,40 @@ class NoteEditTest(unittest.TestCase):
             actual = os.getxattr(path, key)
         self.assertEqual(actual, value)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux host for modeled Darwin xattr names')
+    def test_decmpfs_refusal_names_attribute_and_preserves_original(self):
+        path = self.write()
+        path.chmod(0o640)
+        original = path.stat()
+        def names(fd):
+            if os.fstat(fd).st_ino == original.st_ino:
+                return {b'com.apple.provenance', b'com.apple.decmpfs'}
+            return set()
+        with patch('beyin_v3_note_metadata._LinuxAttributes.names', side_effect=names):
+            with self.assertRaisesRegex(OSError, r'com[.]apple[.]decmpfs'):
+                self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual((path.stat().st_ino, stat.S_IMODE(path.stat().st_mode)), (original.st_ino, 0o640))
+        self.assertEqual(set(self.vault.glob('.beyin-note-*')), {self.vault / LOCAL_DIRECTORY})
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_note_edit_names_darwin_compression_attribute_on_refusal(self):
+        path = self.write()
+        key, value = 'com.apple.decmpfs', 'beyin-synthetic-only'
+        result = subprocess.run(['/usr/bin/xattr', '-w', key, value, path], capture_output=True)
+        if result.returncode:
+            self.skipTest('fixture filesystem refused synthetic Darwin compression attribute')
+        original = path.stat()
+        if original.st_flags:
+            self.skipTest('fixture has file flags; this test requires an attribute-only note')
+        completed = self.run_cli('note-edit', self.request(), '--file', '-')
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn(key, completed.stdout + completed.stderr)
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(path.stat().st_ino, original.st_ino)
+        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', key, path]).strip(), value.encode())
+        self.assertTrue(set(self.vault.glob('.beyin-note-*')) <= {self.vault / LOCAL_DIRECTORY})
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin extended ACL')
     def test_note_edit_refuses_extended_acl(self):
         path = self.write()
