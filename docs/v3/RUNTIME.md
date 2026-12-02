@@ -93,7 +93,8 @@ kapısından (`internal` hedef kitle) ve kullanım sayaçlarının kendi filtres
 yapılan, silinen veya sayaçların reddettiği bir ada (ör. `private-plan.md`) taşınan not sayılmaz.
 İndeksten yalnız işaretli kimliklerin kaydı okunur.
 Açılıştaki kontrolün bütçesi vardır (öğrenme adayı taramasındaki gibi): en çok 64 işaretli not ve
-indeks kaydı ile canlı dosya için ayrı ayrı en çok 512 KiB. Bütçe aşılırsa, ya da işaretli notlardan biri
+indeks kaydı ile canlı dosya için ayrı ayrı en çok 512 KiB. Dosya okuması da bu bütçeyle sınırlıdır; kontrolden sonra
+büyüyen bir dosya bütçeden fazla okunmaz. Bütçe aşılırsa, ya da işaretli notlardan biri
 bütün indeksi okuyan bir çalışma alanı ana sayfasıysa, satır hiç gösterilmez; eksik bir sayı verilmez.
 Elle çağrılan `feedback --list` bütçesizdir ve tam listeyi verir.
 Sayaçlar geri bildirimin zamanını ve notun o anki sürümünü tutmaz: sonraki bir düzeltme veya

@@ -417,6 +417,53 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
                                                            max_bytes=1024 * 1024))
             self.assertEqual([name for name in reads if name.startswith("Flagged")], [])
 
+    def test_a_note_that_grows_after_the_size_check_is_read_only_up_to_the_budget(self):
+        # The size check is a stat; the freshness gate opens the file later. A file that grows in
+        # between must not be read past the budget, and the result is still no count.
+        import beyin_v3
+        from beyin_v3 import MemoryStore
+        source, = self.flag(1)
+        store = MemoryStore(self.state_path, self.vault_path, read_only=True)
+        self.addCleanup(store.close)
+        budget = 64 * 1024
+        read = []
+        real_read_bytes, real_open, real_policy = Path.read_bytes, open, MemoryStore._homepage_policy
+
+        def grow_then_policy(self_store, records, available=None):
+            (self.vault_path / source).write_bytes(b"x" * (4 * budget))  # after the size check
+            return real_policy(self_store, records, available)
+
+        def counting_read_bytes(path):
+            data = real_read_bytes(path)
+            read.append((path.name, len(data)))
+            return data
+
+        class Counting:
+            def __init__(self, handle, name):
+                self.handle, self.name = handle, name
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.handle.close()
+
+            def read(self, size=-1):
+                data = self.handle.read(size)
+                read.append((self.name, len(data)))
+                return data
+
+        def counting_open(path, mode="r", *args, **kwargs):
+            handle = real_open(path, mode, *args, **kwargs)
+            return Counting(handle, Path(path).name) if "b" in mode else handle
+
+        with patch.object(MemoryStore, "_homepage_policy", grow_then_policy), \
+                patch.object(Path, "read_bytes", counting_read_bytes), \
+                patch.object(beyin_v3, "open", counting_open, create=True):
+            result = beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=8, max_bytes=budget)
+        self.assertLessEqual(sum(size for name, size in read if name == Path(source).name), budget + 1)
+        self.assertIsNone(result)
+
     def test_the_opening_flagged_check_skips_a_homepage_dependency_that_reads_the_whole_index(self):
         # A real homepage made by homepage-create (the boundaries fixture) is resolved against the
         # whole index (_homepage_policy -> self._records()); the opening must not start that read.

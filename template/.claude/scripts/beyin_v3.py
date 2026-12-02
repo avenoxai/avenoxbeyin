@@ -1515,6 +1515,10 @@ def _path_redirected(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
 
 
+class ReadBudgetExceeded(Exception):
+    """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2211,13 +2215,15 @@ class MemoryStore:
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None):
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
         rejected_only inverts the rejection gate alone, for rejected_matches: the same
         scope applies to history that is looked up but never delivered. records lets a
         caller narrow the returned set. Homepage dependencies are resolved against
         the full index, never just that subset. Ordinary subsets need no table scan.
+        max_read bounds the bytes the freshness gate reads in total; past it the gate
+        raises ReadBudgetExceeded instead of returning a partial answer.
         """
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -2231,6 +2237,7 @@ class MemoryStore:
         scopes = read_project_scopes(self.vault_root) if project is not None else None
         eligible = []
         stale_count = 0
+        remaining = max_read
         for record in records:
             # Old indexes can still hold these notes until the next sync. Never deliver them.
             if sensitive_source(record.get("source")):
@@ -2248,7 +2255,16 @@ class MemoryStore:
                         continue
             try:
                 self._source(record["source"])
-                actual = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
+                path = self.vault_root / record["source"]
+                if remaining is None:
+                    raw = path.read_bytes()
+                else:
+                    with open(path, "rb") as handle:
+                        raw = handle.read(remaining + 1)
+                    remaining -= len(raw)
+                    if remaining < 0:
+                        raise ReadBudgetExceeded
+                actual = hashlib.sha256(raw).hexdigest()
                 if actual != record.get("source_sha256"):
                     stale_count += 1
                     continue
