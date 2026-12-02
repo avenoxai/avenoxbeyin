@@ -220,10 +220,10 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                     continue
                 if isinstance(record, dict) and _visible(record):
                     records.append(record)
-            from beyin_v3 import _status_word, resolve_supersedes  # ids, paths and [[links]] alike (#201)
+            from beyin_v3 import _is_task, _status_word, resolve_supersedes  # ids, paths and [[links]] alike (#201)
             superseded = resolve_supersedes(records)[0]
             for record in records:
-                if record.get('kind') != 'task' or _status_word(record) not in ('active', 'waiting', 'inbox') or record.get('id') in superseded:
+                if not _is_task(record) or _status_word(record) not in ('active', 'waiting', 'inbox') or record.get('id') in superseded:
                     continue
                 try:
                     due = date.fromisoformat(str(record.get('due_at') or '')[:10]).isoformat()
