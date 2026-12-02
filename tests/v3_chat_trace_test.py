@@ -154,6 +154,14 @@ class TraceTest(unittest.TestCase):
         self.trace.hint(self.state, 'claude', other)
         self.assertIn(NOTICE, self.trace.hint(self.state, 'claude', dict(other, event_id='2')))
 
+    def test_english_opt_out_alias_suppresses_this_session(self):
+        self.enable()
+        self.hint(1, prompt='Keep this chat out [NOSAVE]')
+        for n in range(2, 25):
+            self.assertEqual(self.hint(n), '')
+        with self.assertRaisesRegex(ValueError, 'suppressed'):
+            self.write()
+
     def test_written_checkpoint_resets_gap_but_not_lifetime_notice_limit(self):
         self.enable()
         self.hint(1)

@@ -394,6 +394,34 @@ def _runtime(vault):
     return state
 
 
+LOCAL_CONTEXT_FILE = "hermes-local-context.json"
+
+
+def record_local_context(state, enabled):
+    """Remember whether this Hermes revision lets the plugin serve the local CLI/TUI (#1085).
+
+    Only a Hermes that passes ``is_viewer_submission`` and ``submission_cwd`` (the packaged
+    compatibility patch) gets local context; ``doctor`` reads this file. Best effort: a
+    state that cannot be written never affects Hermes or the hooks.
+    """
+    import tempfile
+    try:
+        state = Path(state)
+        fd, temporary = tempfile.mkstemp(prefix=".hermes-local-context-", dir=state)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"enabled": bool(enabled), "at": time.time()}, handle)
+            os.replace(temporary, state / LOCAL_CONTEXT_FILE)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
 def hook_command(vault, state, python=None):
     hook = Path(vault) / ".claude/scripts/beyin_v3_hook.py"
     return [python or sys.executable, str(hook), "--vault", str(vault), "--state", str(state), "--harness", "hermes"]
@@ -549,6 +577,8 @@ def register(ctx, vault=None, state=None):
         return
     for name, hook in hooks.items():
         ctx.register_hook(name, hook)
+    record_local_context(state or _runtime(vault), callable(getattr(ctx, "is_viewer_submission", None))
+                         and callable(getattr(ctx, "submission_cwd", None)))
 
 
 def plan_plugin(vault, state):

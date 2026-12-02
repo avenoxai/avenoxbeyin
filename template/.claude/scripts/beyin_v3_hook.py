@@ -251,6 +251,15 @@ def quiet(harness, event):
     return '{"decision":"stop"}' if harness == "antigravity" and event == "Stop" else "{}"
 
 
+# The opt-out tag and its English alias; every hook matches them case-insensitively.
+OPT_OUT_TAGS = ('[kaydetme]', '[nosave]')
+
+
+def has_opt_out(text):
+    folded = text.casefold() if isinstance(text, str) else ''
+    return any(tag in folded for tag in OPT_OUT_TAGS)
+
+
 def prompt_text(payload):
     """The user's prompt as text; retrieval and the opt-out check need a string. Claude Code (checked on 2.1.285,
     where task notifications arrive as <task-notification> text), Codex and the bundled OpenCode, Hermes and OMP
@@ -634,7 +643,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             # Quoted worker output is data, not the user's instruction to opt out.
             if is_synthetic_prompt(payload):
                 return None
-            if "[kaydetme]" in prompt_text(payload).casefold():
+            if has_opt_out(prompt_text(payload)):
                 folder.mkdir(parents=True, exist_ok=True)
                 optout.touch()
                 done.touch()
@@ -1844,8 +1853,9 @@ def main(*, grant_origin=None):
                     pass  # An informational review hint must never block or alter opening context.
                 try:
                     from beyin_v3_learning import open_candidates_summary
-                    count, oldest = open_candidates_summary(state)
-                    if count:
+                    summary = open_candidates_summary(state)
+                    if summary is not None and summary[0]:
+                        count, oldest = summary
                         review_notice += (f'Open learning candidates: {count}'
                                           + (f'; oldest {oldest}' if oldest else '')
                                           + '. List them with beyin.py learn --list --all.\n')

@@ -229,9 +229,9 @@ def hint(state, harness, payload):
     """Only called on UserPromptSubmit. Fail open; never return a Stop decision."""
     if not settings(state)['enabled']:
         return ''
-    from beyin_v3_hook import _get_session_receipt, prompt_text
+    from beyin_v3_hook import _get_session_receipt, has_opt_out, prompt_text
     from beyin_v3_sync import atomic
-    suppress = '[kaydetme]' in prompt_text(payload).casefold()
+    suppress = has_opt_out(prompt_text(payload))
     # Human refusal survives silent clients, but agent quotations cannot opt out.
     if not _human_content(payload) or (not suppress and not human_turn(harness, payload)):
         return ''

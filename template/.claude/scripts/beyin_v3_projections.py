@@ -885,6 +885,9 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
     _hash, _, render = engine.projection_helpers()
     from beyin_v3_preferences import read_daily_layout
     layout = read_daily_layout(engine.root)
+    if layout == 'off' and not include_human_daily:
+        return {}
+    # Comparison can still reproduce a prior view; it never grants write authority.
     tracked = {row[0] for row in receipt_view_rows(db)}
     migration = engine.state/'v2-migration.json'
     previous = json.loads(migration.read_text(encoding='utf-8')) if migration.exists() else {}
@@ -1082,6 +1085,8 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
                 discovered[relative] = _hash(raw)
         except (ValueError, OSError, UnicodeError):
             continue  # the scan already reported unsafe paths; no new ownership
+    from beyin_v3_preferences import read_daily_layout
+    layout_off = read_daily_layout(engine.root) == 'off' if discovered else False
     comparison_views = None
     for relative, observed_hash in discovered.items():
         if relative in desired:
@@ -1092,7 +1097,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
         alternate = ('daily/' + relative[len('daily/v3/'):] if relative.startswith('daily/v3/')
                      else 'daily/v3/' + relative[len('daily/'):] if relative.startswith('daily/') else None)
         expected = desired.get(alternate)
-        if expected is None and alternate is not None:
+        if expected is None and alternate is not None and not layout_off:
             # A human-owned target is absent from the write plan, but its
             # deterministic receipt bytes can still prove the old view unchanged.
             if comparison_views is None:

@@ -58,6 +58,18 @@ class MigrationTest(unittest.TestCase):
         self.assertTrue(all(p.read_bytes() == value for p, value in before.items()))
         self.assertTrue((self.state / 'v2-migration.json').exists())
 
+    def test_appledouble_shadow_of_a_lock_is_not_a_writer_lock(self):
+        # macOS keeps a ._<name> AppleDouble shadow beside every file on exFAT; it is metadata,
+        # not a writer lock, and the cutover must neither lock nor examine it (#1084).
+        self.source('.claude/scripts/.state/flush-example.lock', '')
+        shadow = self.source('.claude/scripts/.state/._flush-example.lock', '\x00\x05\x16\x07')
+        shadow.unlink()
+        shadow.mkdir()  # a shadow the lock pass would refuse ("not an empty V2 prompt-counter lock") if it looked at it
+        (shadow / 'inside').write_text('x')
+        result = self.m.migrate_v2(self.root, self.state)
+        self.assertFalse(result.get('orphaned_legacy_state'))
+        self.assertTrue((self.state / 'v2-migration.json').exists())
+
     def test_inflight_writer_blocks_without_success_receipt(self):
         self.source('.claude/scripts/.state/flush-example.json', '{"status":"inflight"}')
         with self.assertRaisesRegex(RuntimeError, r'flush-example\.json.*reconcile'):

@@ -1080,6 +1080,22 @@ class BridgeKapiTest(Base):
         self.assertEqual(kapi.unlink(self.state, nfc)['status'], 'unlinked')
 
 
+class KurHumanErrorTest(unittest.TestCase):
+    def lines(self, error):
+        result = {'clients': [{'harness': 'claude', 'hooks': 'error', 'error': error}]}
+        return '\n'.join(kapi._lines('kur', result))
+
+    def test_windows_owner_mismatch_names_the_cause_and_the_fix(self):
+        text = self.lines('Windows replacement has a different owner than the source; source preserved.')
+        self.assertIn('kancalar yazılamadı', text)
+        self.assertIn('icacls "<dosya>" /setowner <kullanıcı>', text)
+
+    def test_other_errors_are_not_given_the_owner_hint(self):
+        text = self.lines('Windows replacement has different access metadata; source preserved')
+        self.assertIn('kancalar yazılamadı', text)
+        self.assertNotIn('icacls', text)
+
+
 class WindowProviderTest(unittest.TestCase):
     def test_linux_uses_only_the_system_dialog_helpers(self):
         # KR1 #4: a zenity found through the caller's PATH (a project's bin folder) could answer

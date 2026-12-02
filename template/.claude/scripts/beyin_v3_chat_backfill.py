@@ -20,14 +20,15 @@ import re
 import stat
 import unicodedata
 
+from beyin_v3_hook import OPT_OUT_TAGS, has_opt_out
+
 LEDGER = 'chat-trace-backfill.json'
 MAX_LEDGER = 20_000
 MAX_LEDGER_BYTES = 2_000_000
 MAX_FILES = 2_000              # transcript files considered per call, oldest first
 MAX_LINE = 1 << 20             # longer records (images, tool output) are skipped, never loaded
 MAX_SCAN_BYTES = 256 << 20     # per transcript; a larger one is never offered (an opt-out could lie past it)
-OPT_OUT = '[kaydetme]'
-OPT_OUT_BYTES = OPT_OUT.encode()
+OPT_OUT_BYTES = tuple(tag.encode() for tag in OPT_OUT_TAGS)
 USER_CHARS, ASSISTANT_CHARS = 1_500, 700
 # Secrets are looked for this far past the cut: more than any bounded built-in pattern or the
 # 1,000-character custom literals. Private key blocks are handled whole, see _without_private_keys.
@@ -191,9 +192,9 @@ def _records(path, counts, wanted):
                 tail = b''
                 while True:
                     chunk = tail + line.lower()  # ASCII-only lowering; the marker is ASCII
-                    if OPT_OUT_BYTES in chunk:
+                    if any(tag in chunk for tag in OPT_OUT_BYTES):
                         counts['opt_out_unread'] += 1
-                    tail = chunk[-(len(OPT_OUT_BYTES) - 1):]  # a marker split across two reads
+                    tail = chunk[-(max(map(len, OPT_OUT_BYTES)) - 1):]  # a marker split across two reads
                     if line.endswith(b'\n') or scanned >= MAX_SCAN_BYTES:
                         break
                     line = handle.readline(MAX_LINE)
@@ -273,7 +274,7 @@ def _human(record, counts):
     if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES + CLIENT_NOTES):
         return None, False
     # The hook sees "/command [kaydetme] ..." as typed; the transcript keeps it in <command-args>.
-    opt_out = any(OPT_OUT in part.casefold() for part in (text, *_typed(content)))
+    opt_out = any(has_opt_out(part) for part in (text, *_typed(content)))
     if images:
         text = (text + '\n' if text else '') + '[görsel: %d]' % images
     return text or None, opt_out

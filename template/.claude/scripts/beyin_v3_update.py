@@ -317,7 +317,8 @@ def locked(vault, state):
                     continue
                 connection = sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=5)
             else:
-                connection = sqlite3.connect(path, timeout=5)
+                # Another updater may still be journaling and replacing the release files.
+                connection = sqlite3.connect(path, timeout=30)
             connections.append(connection)
             connection.execute('BEGIN IMMEDIATE')
         yield

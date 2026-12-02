@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -220,7 +221,25 @@ class _LedgerReadError(OSError):
     pass
 
 
-def _iter_candidates(state, session, status, scope, since, *, strict, include_cli_fallback):
+class _StartupBudgetExceeded(Exception):
+    pass
+
+
+@contextmanager
+def _ledger_lines(ledger, max_bytes):
+    if max_bytes is None:
+        with open(ledger, "r", encoding="utf-8") as handle:
+            yield handle
+        return
+    with open(ledger, "rb") as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise _StartupBudgetExceeded
+    with io.StringIO(data.decode("utf-8"), newline=None) as handle:
+        yield handle
+
+
+def _iter_candidates(state, session, status, scope, since, *, strict, include_cli_fallback, max_bytes=None):
     """Yield the rows list_candidates returns, one at a time; a failed read raises _LedgerReadError."""
     ledger = Path(state) / LEARNING_STATE_FILE
     if strict:
@@ -241,7 +260,7 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
     if include_cli_fallback and target_sess == "":
         target_sess = None
     try:
-        with open(ledger, "r", encoding="utf-8") as f:
+        with _ledger_lines(ledger, max_bytes) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -265,17 +284,18 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
         raise _LedgerReadError('learning candidate listing failed') from exc
 
 
-def open_candidates_summary(state: Path) -> tuple[int, str | None]:
-    """Count and oldest UTC date of the candidates that `learn --list --all` lists.
-
-    One pass over the same reader; no candidate row is kept.
-    """
+def open_candidates_summary(state: Path, *, max_bytes: int = 512 * 1024) -> tuple[int, str | None] | None:
+    """Return the count and oldest candidate date, or None if startup cannot read the full ledger within budget."""
     count, oldest = 0, None
-    for item in _iter_candidates(state, None, "candidate", None, None, strict=True, include_cli_fallback=False):
-        count += 1
-        created = _created_at(item)
-        if created is not None and (oldest is None or created < oldest):
-            oldest = created
+    try:
+        for item in _iter_candidates(state, None, "candidate", None, None, strict=True,
+                                     include_cli_fallback=False, max_bytes=max_bytes):
+            count += 1
+            created = _created_at(item)
+            if created is not None and (oldest is None or created < oldest):
+                oldest = created
+    except _StartupBudgetExceeded:
+        return None
     return count, datetime.fromtimestamp(oldest, timezone.utc).date().isoformat() if oldest is not None else None
 
 

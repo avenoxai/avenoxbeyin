@@ -1500,8 +1500,8 @@ def parser(note_namespace=None, is_json=False):
     settings.add_argument("--context-fill-repeat", type=int,
                           help="Repeat threshold in tokens for context-fill reminder (default 75000)")
     settings.add_argument("--secret-filter", choices=("on", "off"))
-    settings.add_argument("--daily-layout", choices=("flat", "v3"),
-                          help="Vault-wide daily receipt view layout (default v3); applied by the next sync")
+    settings.add_argument("--daily-layout", choices=("flat", "v3", "off"),
+                          help="Vault-wide receipt views (default v3, off disables them); applied by the next sync")
     settings.add_argument("--update-notifications", choices=("on", "off"))
     settings.add_argument("--last-session-chars", type=int, help="Hygiene limit for Last-Session.md; 0 turns it off")
     settings.add_argument("--threads-chars", type=int, help="Hygiene limit for Threads.md; 0 turns it off")
@@ -2212,6 +2212,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 if withheld:
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
+            try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
+                local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8'))
+                result['hermes_local_context'] = ({'enabled': local_context['enabled']}
+                                                  if isinstance(local_context, dict)
+                                                  and isinstance(local_context.get('enabled'), bool) else None)
+            except (OSError, ValueError):
+                result['hermes_local_context'] = None
             result['legacy_external_schedules'] = 'not_inspected; review custom OS/compiler schedules before migration'
             try:  # information only: the last scheduled-check run, if the user set one up (#267)
                 _ensure_scripts_path()
