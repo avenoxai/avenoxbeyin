@@ -218,7 +218,11 @@ def vendored_hint(sources, limit=5):
 
 def archive_hint(sources, records=None, limit=5):
     """Indexed notes under an archive-looking directory that lack a retired status.
-    Information for doctor; None when there is none."""
+    Information for doctor; None when there is none.
+
+    A record that is not public or internal is left out, as lint withholds it: it never reaches
+    automatic context, so retiring or excluding it fixes nothing. companion-compact writes its
+    monthly `Arşiv/` files this way."""
     try:
         from beyin_v3 import RETIRED_STATUSES, _status_word
     except ImportError:
@@ -238,7 +242,8 @@ def archive_hint(sources, records=None, limit=5):
     for item in pool:
         if isinstance(item, dict):
             source = item.get("source") or ""
-            is_retired = _status_word(item) in RETIRED_STATUSES
+            is_retired = (_status_word(item) in RETIRED_STATUSES
+                          or item.get("visibility", "internal") not in ("public", "internal"))
         elif isinstance(item, (list, tuple)):
             source = item[0] if item else ""
             is_retired = bool(item[1]) if len(item) > 1 else False

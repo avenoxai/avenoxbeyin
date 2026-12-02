@@ -415,6 +415,26 @@ class ArchiveHintTest(unittest.TestCase):
         self.assertIsNone(index_settings.archive_hint(records))
         self.assertIsNone(index_settings.archive_hint([]))
 
+    def test_private_notes_under_archive_directories_are_not_pointed_at(self):
+        # Private notes never reach automatic context, so the advice to retire or exclude them
+        # has nothing to fix. companion-compact writes its monthly archives with exactly this
+        # metadata under the companion folder's `Arşiv/` directory.
+        records = [
+            {'source': '🔮 850-Companion/Arşiv/Last-Session-2026-12.md', 'kind': 'note', 'visibility': 'private',
+             'title': 'Last-Session.md arşivi 2026-12'},
+            {'source': '🔮 850-Companion/Arşiv/Threads-2026-11.md', 'kind': 'note', 'visibility': 'private',
+             'title': 'Threads.md arşivi 2026-11'},
+            {'source': '📦 900-Archive/gizli.md', 'visibility': 'private', 'status': 'active'},
+        ]
+        self.assertIsNone(index_settings.archive_hint(records))
+        records.append({'source': '📦 900-Archive/acik.md', 'visibility': 'internal'})
+        records.append({'source': 'archive/kamu.md', 'visibility': 'public'})
+        hint = index_settings.archive_hint(records)
+        self.assertEqual(hint['notes'], 2)
+        self.assertEqual(hint['dirs'], [{'dir': 'archive', 'notes': 1}, {'dir': '📦 900-Archive', 'notes': 1}])
+        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-private-') as tmp:
+            self.assertNotIn('archive_hint', index_settings.doctor(Path(tmp), None, records=records[:3]))
+
     def test_doctor_leaves_out_what_the_list_already_covers(self):
         with tempfile.TemporaryDirectory(prefix='beyin-index-archive-hint-') as tmp:
             state = Path(tmp)
