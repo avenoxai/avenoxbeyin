@@ -1645,10 +1645,12 @@ class HookInstallerTest(unittest.TestCase):
         start = self.invoke(dict(base, hookEventName='SessionStart', lastUserInput=first), 'antigravity',
                             extra=['--event', 'SessionStart'])
         opening = start['injectSteps'][0]['ephemeralMessage']
-        self.assertIn('Synthetic Reviewer', opening)
+        self.assertNotIn('Synthetic Reviewer', opening)
         turn = dict(base, hookEventName='PreInvocation', invocationNum=0, initialNumSteps=1, lastUserInput=first)
-        # The first message's PreInvocation is already answered by the start.
-        self.assertEqual(self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation']), {})
+        # The first message is searched by its own PreInvocation, not by the native start (#1082).
+        first_turn = self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation'])
+        self.assertIn('"records"', first_turn['injectSteps'][0]['ephemeralMessage'])
+        self.assertIn('Synthetic Reviewer', first_turn['injectSteps'][0]['ephemeralMessage'])
         self.assertEqual(self.invoke(dict(turn, invocationNum=1, initialNumSteps=4), 'antigravity',
                                      extra=['--event', 'PreInvocation']), {})
         queued = len(list(queue.glob('*.json')))
@@ -1662,13 +1664,34 @@ class HookInstallerTest(unittest.TestCase):
         self.assertNotIn('companion protocol', text)
         self.assertEqual(len(list(queue.glob('*.json'))), queued + 1)
         events = [json.loads(path.read_text(encoding='utf-8'))['event'] for path in queue.glob('*.json')]
-        self.assertEqual(sorted(events), ['SessionStart', 'UserPromptSubmit'])
+        self.assertEqual(sorted(events), ['SessionStart', 'UserPromptSubmit', 'UserPromptSubmit'])
         # An unrelated message injects nothing at all.
         self.assertEqual(self.invoke(dict(second, lastUserInput='zzqx'), 'antigravity',
                                      extra=['--event', 'PreInvocation']), {})
 
+    def test_antigravity_start_does_not_search_the_first_message(self):
+        # #1082: the native SessionStart has a 5 s limit; searching the vault for lastUserInput there
+        # was killed on large vaults. The opening is companion context only; the first message is
+        # searched by its own PreInvocation, like every later message.
+        self.seed()
+        base = {'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+        first = 'Nebula calibration status?'
+        with_prompt = self.invoke(dict(base, hookEventName='SessionStart', conversationId='agy-1082-a',
+                                       lastUserInput=first, prompt=first), 'antigravity',
+                                       extra=['--event', 'SessionStart'])
+        opening = with_prompt['injectSteps'][0]['ephemeralMessage']
+        self.assertIn('companion protocol', opening)
+        self.assertNotIn('Synthetic Reviewer', opening)
+        turn = dict(base, hookEventName='PreInvocation', conversationId='agy-1082-a', invocationNum=0,
+                    initialNumSteps=1, lastUserInput=first)
+        result = self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation'])
+        text = result['injectSteps'][0]['ephemeralMessage']
+        self.assertIn('"records"', text)
+        self.assertIn('Synthetic Reviewer', text)
+        self.assertNotIn('companion protocol', text)
+
     def test_antigravity_opt_out_in_the_first_message_still_counts(self):
-        # The opening answers the first message, so its PreInvocation is quiet; [kaydetme] still applies.
+        # The first actual user turn still applies [kaydetme].
         self.seed()
         conversation = 'agy-optout'
         first = 'Bunu [kaydetme], sadece bak'
@@ -1740,29 +1763,8 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(bad.returncode, 0, bad.stderr.decode(errors='replace'))
         self.assertEqual(json.loads(bad.stdout), {'decision': 'stop'})
 
-    def test_antigravity_marker_keeps_a_keyed_digest_never_the_plain_prompt_hash(self):
-        self.seed()
-        prompt = 'evet'
-        markers = self.state / 'antigravity-sessions'
-        self.invoke({'hookEventName': 'SessionStart', 'conversationId': 'agy-hmac', 'lastUserInput': prompt},
-                    'antigravity', extra=['--event', 'SessionStart'])
-        marker = markers / (hashlib.sha256(b'agy-hmac').hexdigest() + '.json')
-        pending = json.loads(marker.read_text(encoding='utf-8'))['pending']
-        self.assertNotEqual(pending, hashlib.sha256(prompt.encode()).hexdigest())
-        key = bytes.fromhex(json.loads((markers / 'key.json').read_text(encoding='utf-8'))['key'])
-        self.assertEqual(len(key), 32)
-        import hmac
-        self.assertEqual(pending, hmac.new(key, prompt.encode(), hashlib.sha256).hexdigest())
-        if os.name == 'posix':
-            self.assertEqual((markers / 'key.json').stat().st_mode & 0o077, 0)
-        # The keyed digest still recognises the prompt the start answered.
-        turn = {'hookEventName': 'PreInvocation', 'conversationId': 'agy-hmac', 'invocationNum': 0,
-                'initialNumSteps': 1, 'lastUserInput': prompt}
-        self.assertEqual(self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation']), {})
-        self.assertNotIn('pending', json.loads(marker.read_text(encoding='utf-8')))
-
     def test_antigravity_unreadable_marker_key_fails_open_to_retrieval(self):
-        # Without a usable key no digest is kept; the first message then gets retrieval, never silence.
+        # The native start keeps no prompt digest (#1082); the first message always gets retrieval.
         self.seed()
         markers = self.state / 'antigravity-sessions'
         markers.mkdir(parents=True)
@@ -2180,10 +2182,11 @@ class HookInstallerTest(unittest.TestCase):
         self.assertIn('injectSteps', self.invoke(
             dict(edited_base, hookEventName='SessionStart', lastUserInput='Update notes/task.md'),
             'antigravity', extra=['--event', 'SessionStart']))
-        self.assertEqual(self.invoke(
+        # The first message is searched here, not by the native SessionStart (#1082).
+        self.assertIn('injectSteps', self.invoke(
             dict(edited_base, hookEventName='PreInvocation', invocationNum=0, initialNumSteps=1,
                  lastUserInput='Update notes/task.md'),
-            'antigravity', extra=['--event', 'PreInvocation']), {})
+            'antigravity', extra=['--event', 'PreInvocation']))
         self.assertEqual(self.agy_tool(edited, 'write_file', {'Path': note, 'Content': 'x'}), {})
         time.sleep(0.02)
         edited_hash = hashlib.sha256(edited.encode()).hexdigest()[:24]

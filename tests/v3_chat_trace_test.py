@@ -619,21 +619,21 @@ class InstalledTraceTest(unittest.TestCase):
                                 cwd=self.vault, timeout=30)
         self.assertEqual(on_res.returncode, 0, on_res.stderr + on_res.stdout)
 
-        # SessionStart answers the first prompt; its matching PreInvocation is quiet.
-        ag_hook('SessionStart', lastUserInput='ilk soru')
-        self.assertEqual(ag_hook('PreInvocation', invocationNum=0, initialNumSteps=1, lastUserInput='ilk soru'), {})
+        # The native opening supplies companion context; actual user turns start at PreInvocation.
+        opening = ag_hook('SessionStart', lastUserInput='ilk soru')
+        self.assertNotIn(NOTICE, json.dumps(opening))
+        t1 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=1, lastUserInput='ilk soru')
+        self.assertNotIn(NOTICE, json.dumps(t1))
 
-        # Turn 2 (1st UserPromptSubmit): counted once, duplicate step does not double-count.
+        # The second actual user turn emits exactly one hint, even if the hook repeats the step.
         t2 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=3, lastUserInput='ikinci soru')
-        self.assertNotIn(NOTICE, json.dumps(t2))
-        t2_dup = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=3, lastUserInput='ikinci soru')
-        self.assertNotIn(NOTICE, json.dumps(t2_dup))
-
-        # Turn 3 (2nd UserPromptSubmit): emits [Sohbet izi] hint with --harness antigravity.
-        t3 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=5, lastUserInput='ucuncu soru')
-        ephemeral = t3.get('injectSteps', [{}])[0].get('ephemeralMessage', '')
+        ephemeral = t2.get('injectSteps', [{}])[0].get('ephemeralMessage', '')
         self.assertIn(NOTICE, ephemeral)
         self.assertIn('--harness antigravity --session ' + session, ephemeral)
+        t2_dup = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=3, lastUserInput='ikinci soru')
+        self.assertNotIn(NOTICE, json.dumps(t2_dup))
+        t3 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=5, lastUserInput='ucuncu soru')
+        self.assertNotIn(NOTICE, json.dumps(t3))
 
         # Wakeup turn after PLANNER_RESPONSE stays quiet.
         self.assertEqual(ag_hook('PreInvocation', invocationNum=0, initialNumSteps=6, lastUserInput='ucuncu soru'), {})
