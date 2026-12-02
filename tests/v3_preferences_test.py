@@ -101,7 +101,8 @@ class PreferencesTest(unittest.TestCase):
     def test_human_preferences_shows_active_daily_layout(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
-        for layout, expected in (('flat', 'daily/YYYY-MM-DD.md'), ('v3', 'daily/v3/YYYY-MM-DD.md')):
+        for layout, expected in (('flat', 'daily/YYYY-MM-DD.md'), ('v3', 'daily/v3/YYYY-MM-DD.md'),
+                                 ('off', 'receipt gorunumleri kapali')):
             result = self.cli('preferences', '--daily-layout', layout)
             self.assertIn('Daily duzeni: ' + layout + ' (' + expected + ')',
                           beyin_entry.human_result(result, 'preferences'))

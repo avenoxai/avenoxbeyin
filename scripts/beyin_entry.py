@@ -970,7 +970,9 @@ def human_result(result, command, installed_version=None):
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
-        if result.get('daily_layout') in ('flat', 'v3'):
+        if result.get('daily_layout') == 'off':
+            lines.append('Daily duzeni: off (receipt gorunumleri kapali)')
+        elif result.get('daily_layout') in ('flat', 'v3'):
             layout = result['daily_layout']
             lines.append('Daily duzeni: ' + layout + ' (' +
                          ('daily/YYYY-MM-DD.md' if layout == 'flat' else 'daily/v3/YYYY-MM-DD.md') + ')')

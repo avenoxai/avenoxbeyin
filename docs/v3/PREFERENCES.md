@@ -15,6 +15,13 @@ Ekonomik profil: auto_sync=true, interval_minutes=15, context_mode=session, cont
 düzenini korur; geri dönmek için `--daily-layout v3` kullan. Tercih sonraki `sync` ile
 uygulanır. Ayar vault kökündeki `.beyin-daily-layout.json` dosyasındadır; vault'u Git ile
 eşitliyorsan bu dosyayı da eşitle. Makineye özel değildir, profil değişimleri etkilemez.
+
+`python3 beyin.py preferences --daily-layout off` sonraki eşitlemede günlük receipt
+görünümlerini ve `knowledge/v3/outcomes.md` üretimini durdurur. Takip edilen
+değişmemiş görünümler kaldırılır; düzenlediğin veya sahipliği doğrulanamayan
+dosyalar korunur. İnsan günlükleri, receipt dosyaları ve `recap` etkilenmez.
+Geri dönmek için `--daily-layout v3` veya `flat` seç. Kasa birden fazla
+makineye eşitleniyorsa `off` seçmeden önce yazan tüm makineleri güncelle.
 Ayrı dosya eski sürümlerin sıkı `.beyin-preferences.json` şemasıyla uyumluluğu korur;
 eski motorlar bu tercihi uygulamaz, aynı vault'a yazan tüm makineleri güncelle.
 Düz görünüm sahipliği ayrı `receipt_flat_views` tablosunda tutulur; 3.11.0'a
