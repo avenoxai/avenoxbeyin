@@ -395,30 +395,45 @@ def decide(engine, ident, decision, reason=None, confirm=None):
     return result
 
 
-def opening_counts(vault, state):
+def opening_counts(store):
     """Read-only, for the session opening and doctor: (approved note sources, newest approval first;
-    pending count). Approved: an approval note `notes/gozlemler/<id>.md` of this id with validity
-    current and a readable approved_at, read from the folder, so another device that shares the
-    vault (and not this ledger) sees it too. Pending: what list shows, corrected in memory only:
-    no lock, no ledger row."""
+    pending count), from the index alone: no note file is read here.
+
+    Approved: an indexed approval note `notes/gozlemler/<id>.md` of this id (kind inference,
+    observation_of the id) with validity current and a readable approved_at that passes the gates
+    every companion source passes (sensitive folder, visibility, trust, withdrawal), so another
+    device that shares the vault (and not this ledger) sees it too. The caller reads only the
+    newest ones from disk, through source_snapshot's freshness check. Pending: what list shows,
+    with a row whose approval note is indexed counted as decided; no lock, no ledger row."""
+    import sqlite3
+    from beyin_v3 import _rejected_inference, effective_visibility, sensitive_source
     from beyin_v3_projections import _receipt_instant
-    from beyin_v3_sync import parse
-    root = Path(vault)
-    folder = root / FOLDER
-    approved = []
-    if folder.is_dir() and not folder.is_symlink():
-        for path in sorted(folder.glob('o-*.md')):
-            ident = path.stem
-            if not _ID.fullmatch(ident) or not _approved_note(vault, ident):
-                continue
-            try:
-                metadata, _ = parse(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                continue
-            instant = _receipt_instant(metadata.get('approved_at'))
-            if metadata.get('validity') == 'current' and instant is not None:
-                approved.append((instant, note_source(ident)))
+    try:
+        with store._connect() as db:
+            rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
+                              'WHERE m.source LIKE ?', (FOLDER + '/o-%.md',)).fetchall()
+    except sqlite3.OperationalError:
+        rows = []  # a store that never synced Markdown has no ownership table
+    decided, approved = set(), []
+    for source, payload in rows:
+        ident = Path(source).stem
+        if source != note_source(ident) or not _ID.fullmatch(ident):
+            continue
+        try:
+            record = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get('kind') != 'inference' or record.get('observation_of') != ident:
+            continue
+        decided.add(ident)  # as _approved_note: the note of this id decides the row, whatever it says now
+        # The gates of MemoryStore.source_snapshot and _eligible, before any file is read.
+        if (sensitive_source(source) or effective_visibility(record) not in ('public', 'internal')
+                or record.get('trust') == 'untrusted' or record.get('trusted') is False
+                or record.get('status') == 'untrusted' or _rejected_inference(record)):
+            continue
+        instant = _receipt_instant(record.get('approved_at'))
+        if record.get('validity') == 'current' and instant is not None:
+            approved.append((instant, source))
     approved.sort(reverse=True)
-    pending = sum(row['status'] == 'pending' and not _approved_note(vault, ident)
-                  for ident, row in _rows(state).items())
+    pending = sum(row['status'] == 'pending' and ident not in decided for ident, row in _rows(store.state_dir).items())
     return [source for _, source in approved], pending

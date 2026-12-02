@@ -160,7 +160,9 @@ Each session opening shows the approved notes' readings (newest approval first, 
 lines and 800 characters, the rest as a count) and the number of pending observations, never
 their words; a withdrawn approval never appears. The block only uses the room the companion
 files leave, so it never costs `Kurallar.md` a line: when that room is short it keeps only the
-count line, then nothing. `doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`
+count line, then nothing. Both counts come from the index; only the newest 64 approval notes are
+read from disk, for the freshness check of the lines shown.
+`doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments

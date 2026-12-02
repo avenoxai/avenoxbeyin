@@ -1896,7 +1896,7 @@ def observations_block(store):
     The approved notes pass the same gates as every companion source (index, privacy, trust,
     freshness); a pending observation is only a number, its words never reach the opening."""
     from beyin_v3_observations import FOLDER, opening_counts
-    sources, pending = opening_counts(store.vault_root, store.state_dir)
+    sources, pending = opening_counts(store)  # from the index: no note file is read to count
     texts = []
     batch = sources[:OBSERVATION_BATCH]
     if batch:
