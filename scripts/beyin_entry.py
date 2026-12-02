@@ -633,7 +633,8 @@ def _client_doctor_issues(result):
         add('hermes', 'kapanış sinyali eksik')
 
     local_context = result.get('hermes_local_context')
-    if isinstance(local_context, dict) and local_context.get('enabled') is False:
+    if (isinstance(local_context, dict) and local_context.get('enabled') is False
+            and result.get('hermes_session_cwd') != 'on'):
         add('hermes', 'yerel CLI/TUI otomatik bağlamı kapalı: bu Hermes revizyonu desteklenmiyor olabilir, '
             'mesaj kanalları etkilenmiyor; kontrol için beyin_v3_hermes_compat.py check')
 

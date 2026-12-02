@@ -60,6 +60,9 @@ GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS | MESSAGING_PLATFORMS
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot", "local"})
 SETTINGS_FILE = "hermes-platforms.json"
 VAULT_SETTINGS_FILE = ".beyin-hermes.json"
+# Opt-in, machine-local: on a Hermes without the per-submission directory API, accept a local
+# session's own recorded directory (``ctx.session_cwd()``) as its vault membership. Off by default.
+SESSION_CWD_FILE = "hermes-session-cwd.json"
 # Same cadence as the V2 nudge: remind a long interactive session to write a receipt.
 REMINDER_EVERY = 15
 REMINDER = "[Hafıza] {n}. mesaj. Anlamlı iş bittiyse `beyin.py receipt --harness hermes` ile kaynak bağlantılı makbuz yaz."
@@ -179,6 +182,53 @@ def save_platforms(state, attended=None, unattended=None, reset=False):
         "unattended": sorted(new_unattended),
         "effective_unattended": sorted(effective),
     }
+
+
+def read_session_cwd(state):
+    """(enabled, valid) for the opt-in local session directory fallback.
+
+    Missing file is (False, True). A damaged, symlinked or malformed file is (False, False):
+    the fallback fails closed, so only an explicit, readable ``on`` enables it.
+    """
+    if not state:
+        return False, True
+    path = Path(state) / SESSION_CWD_FILE
+    if path.is_symlink():
+        return False, False
+    if not path.exists():
+        return False, True
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return False, False
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        return False, False
+    return data["enabled"], True
+
+
+def save_session_cwd(state, enabled):
+    """Atomically store the opt-in in state; never touches the vault or HERMES_HOME."""
+    state = Path(state)
+    state.mkdir(parents=True, exist_ok=True)
+    path = state / SESSION_CWD_FILE
+    if path.is_symlink():
+        raise OSError("session cwd setting must not be a symlink")
+    import tempfile
+    fd, temporary = tempfile.mkstemp(prefix=".hermes-session-cwd-", dir=state)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump({"schema": 1, "enabled": bool(enabled)}, out)
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+    return bool(enabled)
 
 
 def _session_key(session_id):
@@ -489,6 +539,32 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
         payload = {"hook_event_name": event, "session_id": kw["session_id"], "prompt": prompt, **selected_cwd}
         return run_hook(vault, state, payload, python)
 
+    def local_session_directory(kw):
+        """Opt-in fallback for a Hermes without the per-submission directory API.
+
+        A host that exposes ``submission_cwd``/``is_viewer_submission`` keeps its stricter
+        per-message rule. Otherwise, only when ``hermes-session-cwd.json`` is on, a local
+        surface's recorded session directory admits the turn if it lies inside the vault.
+        The directory is never cached or logged.
+        """
+        if is_viewer_submission is not None or submission_cwd is not None:
+            return None
+        if kw.get("platform") not in LOCAL_PLATFORMS or not callable(session_cwd):
+            return None
+        enabled, _ = read_session_cwd(state)
+        if not enabled:
+            return None
+        try:
+            raw = session_cwd()
+            if not isinstance(raw, str) or not raw.strip() or not Path(raw).is_absolute():
+                return None
+            directory = Path(raw).resolve(strict=True)
+            if not directory.is_dir() or not directory.is_relative_to(vault):
+                return None
+        except Exception:
+            return None
+        return directory
+
     def before(**kw):
         nonlocal session_cwds
         session_id = kw.get("session_id")
@@ -518,7 +594,11 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
                 text = run_prompt(kw, {"cwd": str(directory)})
                 return {"context": text} if text else None
         if not gateway(kw.get("platform")):
-            return None
+            directory = local_session_directory(kw)
+            if directory is None:
+                return None
+            text = run_prompt(kw, {"cwd": str(directory)})
+            return {"context": text} if text else None
         with sessions_lock:
             info = _update_turns(state, sessions, session_id, kw.get("platform"), first)
             turns = info["turns"]

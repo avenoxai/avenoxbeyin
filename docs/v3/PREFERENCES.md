@@ -522,6 +522,11 @@ python3 beyin.py preferences --hermes-reset-platforms
 
 Ayar runtime klasöründeki `hermes-platforms.json` dosyasında tutulur (`{"schema": 1, "attended": ["slack"], "unattended": []}`); `.beyin-preferences.json` şemasına girmez ve rollback güvenlidir.
 
+Yerel Hermes oturumları (Desktop, uyarlamasız CLI/TUI) için isteğe bağlı oturum dizini ayarı
+`python3 beyin.py preferences --hermes-session-cwd on|off` ile açılıp kapanır. Varsayılanı kapalıdır,
+runtime klasöründeki `hermes-session-cwd.json` dosyasında tutulur. Ayrıntılar ve güven sınırları
+[HERMES.md](HERMES.md#isteğe-bağlı-oturum-dizini-ile-yerel-bağlam) içinde.
+
 ### Claude Code ve Antigravity bağlam doluluğu
 
 `python3 beyin.py preferences --context-fill on` ile kasa içindeki ve global köprüdeki Claude Code ve Antigravity oturumlarında devir kartı hatırlatmasını açabilirsin. Antigravity'de sayı, kayıt dosyasının (`transcriptPath`) son kısmındaki en yeni `PLANNER_RESPONSE` adımının giriş ve önbellek tokenlerinden okunur; hatırlatma `{"decision":"continue"}` olarak bir kez gelir, devam eden `Stop` yeniden sorulmaz. Varsayılan olarak kapalıdır. İlk uyarı 150.000 giriş ve önbellek tokeninde gelir. Son uyarıdan itibaren 75.000 token daha birikince tekrarlanır. Uyarı ulaşılan token sayısını ve aşılan eşiği yazar; pencerenin dolduğu anlamına gelmez, çünkü otomatik sıkıştırma pencere dolmadan da gelebilir. Eşikleri değiştirmek için `--context-fill-first` ve `--context-fill-repeat` kullan. Sıkıştırma (Antigravity'de yeni bir `CHECKPOINT` adımı) ve oturum sonu sayacı sıfırlar. Stop kaydının son kısmı okunabilirse yalnız sayaç ve zaman makineye özel durumda saklanır.
