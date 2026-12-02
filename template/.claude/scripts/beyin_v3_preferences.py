@@ -18,6 +18,7 @@ PROFILES = {
 CONTEXT_SHARE_FILE = 'context-share.json'
 CONTEXT_SHARE_MODES = ('top', 'balanced')
 _CONTEXT_SHARE_MAX_BYTES = 4096
+_PERSON_TEMPLATE_MAX_BYTES = 1024
 
 
 def validate(value):
@@ -126,17 +127,26 @@ def _person_template_path(vault):
     # Vault-owned and separate from .beyin-exclusions.json and the strict preferences schema:
     # releases up to 3.20.0 reject an unknown component name or key in those files, but never
     # read this one, so a rollback ignores it (and seeds the template again) without an error.
-    path = Path(vault) / '.beyin-person-template.json'
-    if path.is_symlink():
-        raise ValueError('Person template setting must be a regular vault-local file')
-    return path
+    return Path(vault) / '.beyin-person-template.json'
 
 
 def read_person_template(vault):
+    """Missing file -> 'seed'. Present but redirected, non-regular, oversized or invalid -> ValueError."""
     path = _person_template_path(vault)
-    if not path.exists():
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
         return 'seed'
-    value = _load(path)
+    if _is_redirected_or_nonregular(info) or info.st_size > _PERSON_TEMPLATE_MAX_BYTES:
+        raise ValueError('Person template setting must be a small regular vault-local file')
+    with path.open('rb') as handle:
+        raw = handle.read(_PERSON_TEMPLATE_MAX_BYTES + 1)
+    if len(raw) > _PERSON_TEMPLATE_MAX_BYTES:
+        raise ValueError('Person template setting must be a small regular vault-local file')
+    try:
+        value = json.loads(raw.decode('utf-8'))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError(path.name + ' is not valid UTF-8 JSON') from None
     if (not isinstance(value, dict) or set(value) != {'schema', 'person_template'} or
             type(value['schema']) is not int or value['schema'] != 1 or
             value['person_template'] not in ('seed', 'off')):

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 from v3_package_helpers import inherited_env
 
@@ -82,6 +83,55 @@ class PersonTemplateOptOutTest(unittest.TestCase):
             preferences.save_person_template(self.vault, 'off')
         with self.assertRaises(ValueError):
             self.installer.install(self.vault, self.state, plan_only=True)
+
+    def assert_rejected_untouched(self, payload=None):
+        path = self.vault / SETTING
+        before = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        with self.assertRaises(ValueError):
+            preferences.read_person_template(self.vault)
+        with self.assertRaises(ValueError):
+            preferences.save_person_template(self.vault, 'off')
+        with self.assertRaises(ValueError):
+            self.installer.install(self.vault, self.state, plan_only=True)
+        if before is not None:
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_reparse_tag_is_rejected_not_seeded(self):
+        (self.vault / SETTING).write_text('{"schema": 1, "person_template": "off"}', encoding='utf-8')
+        real = Path.lstat
+
+        def fake(path, *a, **k):
+            info = real(path, *a, **k)
+            if path.name == SETTING:
+                class Info:
+                    st_mode = info.st_mode
+                    st_size = info.st_size
+                    st_reparse_tag = 0xA000000C
+                return Info()
+            return info
+        with unittest.mock.patch.object(Path, 'lstat', fake):
+            self.assert_rejected_untouched()
+
+    def test_oversized_setting_is_rejected(self):
+        (self.vault / SETTING).write_text('{"schema": 1, "person_template": "off"}' + ' ' * 4096, encoding='utf-8')
+        self.assert_rejected_untouched()
+
+    def test_non_regular_setting_is_rejected(self):
+        (self.vault / SETTING).mkdir()
+        self.assert_rejected_untouched()
+
+    def test_symlink_setting_is_rejected(self):
+        target = self.base / 'elsewhere.json'
+        target.write_text('{"schema": 1, "person_template": "off"}', encoding='utf-8')
+        try:
+            (self.vault / SETTING).symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        self.assert_rejected_untouched()
+
+    def test_non_utf8_setting_is_rejected_untouched(self):
+        (self.vault / SETTING).write_bytes(b'\xff\xfe{')
+        self.assert_rejected_untouched()
 
     def test_rollback_readers_ignore_setting_and_exclusions_unchanged(self):
         # Releases up to 3.20.0 validate only .beyin-exclusions.json, .beyin-preferences.json and
