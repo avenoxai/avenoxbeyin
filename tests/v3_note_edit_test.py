@@ -80,97 +80,118 @@ class NoteEditTest(unittest.TestCase):
         self.assertFalse(allowed('linked.md'))
         self.assertFalse(allowed('../vault/notes/visible.md'))
 
-    def test_similar_rules_count_only_in_the_same_scope(self):
+    def rule_counts(self):
         from beyin_v3_notes import repeated_rules
+        return {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
+
+    def note_edit_cli(self, source, *edits):
+        """The real note-edit command; each edit is an (old, new) pair of one request."""
+        request = {'source': source, 'expected_sha256': self.engine.note_read(source)['sha256'],
+                   'edits': [{'old': old, 'new': new} for old, new in edits]}
+        done = self.run_cli('note-edit', request, '--file', '-')
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        return json.loads(done.stdout)
+
+    def counted_once(self, source, line):
+        """line repeated once (count 2), then the duplicate removed: one line in the file, count 2."""
+        self.note_edit_cli(source, (line, line + '\n' + line))
+        self.note_edit_cli(source, (line + '\n' + line, line))
+        self.assertEqual(self.rule_counts().get(line), 2)
+
+    def test_similar_rules_count_only_in_the_same_scope(self):
+        # Similarity is a hint only: a similar new line changes no count, also not the older line's.
         source = 'companion/Kurallar.md'
         first = '- Dosya adlarını İngilizce yaz'
         second = '- Dosya isimleri İngilizce olsun'
         self.write(source, (first + '\n').encode())
         res = self.engine.note_edit(self.request(first, first + '\n' + second, source))
         self.assertEqual(res['similar_rule']['existing'], first)
-        self.assertEqual(res['similar_rule']['count'], 2)
+        self.assertEqual(res['similar_rule']['count'], 1)
         from beyin_v3_companion import ends
         rules = ''.join(f'- Background example {i} adds context.\n' for i in range(14))
         body = rules + first + '\n' + rules
         self.assertNotIn(first, ends(body, 240))
         self.assertIn(first, ends(body, 240, repeated={hashlib.sha256(first.encode()).hexdigest(): 2}))
-        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': first, 'count': 2}])
+        self.assertEqual(self.rule_counts(), {})
         other = self.engine.note_edit(self.request(second, second + '\n- [scope: X] ' + second[2:], source))
         self.assertNotIn('similar_rule', other)
 
     def test_an_independent_similar_rule_added_through_note_edit_takes_no_priority(self):
         # The maintainer's case: two rules that hold together share most words (similarity 0.5).
-        # Adding the second one is no evidence that it replaces the first.
-        from beyin_v3_notes import repeated_rules
+        # Adding the second one changes no count at all.
         source = 'companion/Kurallar.md'
         encrypt = '- Encrypt payroll exports'
         archive = '- Archive payroll exports'
         self.write(source, (encrypt + '\n').encode())
-
-        def note_edit(old, new):
-            done = self.run_cli('note-edit', self.request(old, new, source), '--file', '-')
-            self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
-            return json.loads(done.stdout)
-
-        note_edit(encrypt, encrypt + '\n' + encrypt)
-        before = {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
+        self.note_edit_cli(source, (encrypt, encrypt + '\n' + encrypt))
+        before = self.rule_counts()
         self.assertEqual(before, {encrypt: 2})
-        res = note_edit(encrypt + '\n' + encrypt, encrypt + '\n' + encrypt + '\n' + archive)
+        res = self.note_edit_cli(source, (encrypt + '\n' + encrypt, encrypt + '\n' + encrypt + '\n' + archive))
         self.assertEqual(res['similar_rule']['existing'], encrypt)
         self.assertEqual(res['similar_rule']['similarity'], 0.5)
-        stored = {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
-        self.assertNotIn(archive, stored)
-        self.assertGreaterEqual(stored.get(encrypt, 0), before[encrypt])
-        self.assertEqual(res['similar_rule']['count'], stored[encrypt])
+        self.assertEqual(res['similar_rule']['count'], 2)
+        self.assertEqual(self.rule_counts(), before)
+
+    def test_a_deletion_and_an_unrelated_append_in_one_request_move_no_count(self):
+        source = 'companion/Kurallar.md'
+        encrypt = '- Encrypt payroll exports'
+        archive = '- Archive payroll exports'
+        badges = '- Verify staff badges'
+        self.write(source, (encrypt + '\n\n## HR\n' + badges + '\n').encode())
+        self.counted_once(source, encrypt)
+        self.note_edit_cli(source, (encrypt + '\n', ''), (badges, badges + '\n' + archive))
+        self.assertNotIn(archive, self.rule_counts())
 
     def test_a_rule_replaced_in_the_same_edit_hands_its_count_to_the_new_wording(self):
-        # Removing the old line in the same edit is the explicit evidence that the new wording
-        # replaces it; the count moves and does not grow.
-        from beyin_v3_notes import repeated_rules
+        # The old line replaced by the new one inside one edit is the explicit evidence; the
+        # count moves and does not grow.
         from beyin_v3_companion import ends
         source = 'companion/Kurallar.md'
         old = '- Cevaplar en fazla üç satır olsun; uzun yazma.'
-        same = '- Cevaplar en fazla üç satır olsun.'
         new = '- Cevaplar en az on satır olsun; uzun yaz.'
         self.write(source, (old + '\n').encode())
-        self.engine.note_edit(self.request(old, old + '\n' + same, source))
-        self.engine.note_edit(self.request(same + '\n', '', source))
-        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': old, 'count': 2}])
-        res = self.engine.note_edit(self.request(old, new, source))
+        self.counted_once(source, old)
+        res = self.note_edit_cli(source, (old, new))
         self.assertEqual(res['similar_rule']['existing'], old)
         self.assertEqual(res['similar_rule']['count'], 2)
-        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': new, 'count': 2}])
-        counts = {hashlib.sha256(row['line'].encode()).hexdigest(): row['count']
-                  for row in repeated_rules(self.engine.store, self.vault, self.state)}
+        self.assertEqual(self.rule_counts(), {new: 2})
+        counts = {hashlib.sha256(new.encode()).hexdigest(): 2}
         filler = ''.join(f'- Background example {i} adds context.\n' for i in range(14))
         self.assertIn(new, ends(filler + new + '\n' + filler, 240, repeated=counts))
         # The old wording returns: the count moves back, no larger.
-        res = self.engine.note_edit(self.request(new, old, source))
-        self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': old, 'count': 2}])
+        res = self.note_edit_cli(source, (new, old))
+        self.assertEqual(self.rule_counts(), {old: 2})
         self.assertEqual(res['similar_rule']['count'], 2)
 
     def test_an_appended_reversal_moves_no_priority_and_says_how_to_replace(self):
-        from beyin_v3_notes import repeated_rules
         source = 'companion/Kurallar.md'
         old = '- Cevaplar en fazla üç satır olsun; uzun yazma.'
         new = '- Cevaplar en az on satır olsun; uzun yaz.'
         self.write(source, (old + '\n').encode())
-        res = self.engine.note_edit(self.request(old, old + '\n' + new, source))
+        self.counted_once(source, old)
+        res = self.note_edit_cli(source, (old, old + '\n' + new))
         self.assertEqual(res['similar_rule']['existing'], old)
-        self.assertIn('silin', res['similar_rule']['suggestion'])
-        stored = {row['line'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
-        self.assertNotIn(new, stored)
+        self.assertIn('değiştirin', res['similar_rule']['suggestion'])
+        self.assertEqual(self.rule_counts(), {old: 2})
+
+    def test_each_exact_repeat_in_one_request_counts(self):
+        source = 'companion/Kurallar.md'
+        encrypt = '- Encrypt payroll exports'
+        badges = '- Verify staff badges'
+        stop = '- Stop'
+        self.write(source, (encrypt + '\n\n## HR\n' + badges + '\n\n## Short\n' + stop + '\n').encode())
+        self.note_edit_cli(source, (encrypt, encrypt + '\n' + encrypt), (badges, badges + '\n' + badges),
+                           (stop, stop + '\n' + stop))
+        self.assertEqual(self.rule_counts(), {encrypt: 2, badges: 2, stop: 2})
 
     def test_repeating_one_rule_keeps_the_count_of_an_independent_similar_rule(self):
-        from beyin_v3_notes import repeated_rules
         source = 'companion/Kurallar.md'
         encrypt = '- Encrypt payroll exports'
         archive = '- Archive payroll exports'
         self.write(source, (encrypt + '\n' + archive + '\n').encode())
         self.engine.note_edit(self.request(archive, archive + '\n' + archive, source))
         self.engine.note_edit(self.request(encrypt, encrypt + '\n' + encrypt, source))
-        stored = {row['line']: row['count'] for row in repeated_rules(self.engine.store, self.vault, self.state)}
-        self.assertEqual(stored, {archive: 2, encrypt: 2})
+        self.assertEqual(self.rule_counts(), {archive: 2, encrypt: 2})
 
     def test_missing_read_and_create_do_not_overwrite(self):
         missing = {'source': 'project/Journal.md', 'exists': False, 'sha256': None, 'content': None}
