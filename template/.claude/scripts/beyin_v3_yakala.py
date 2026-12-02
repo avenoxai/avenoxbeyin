@@ -37,7 +37,9 @@ LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
 WIN_HOTKEY = 'CTRL+ALT+B'
 STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor')
-DONE_STATUSES = ('cikarildi', 'islendi', 'hata')  # a new capture of the same source queues the card again
+# A new capture of the same source keeps these states: a bulk `isle` would replace `.ham/<id>.md`.
+# The user reprocesses the card by name (`yakala isle <id>`).
+DONE_STATUSES = ('cikarildi', 'islendi', 'hata')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
 
@@ -1011,11 +1013,13 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                 if capture_id:
                     identifiers = _capture_ids(card['meta'])
                     card['meta']['yakalama_idleri'] = identifiers + [capture_id]
-                if card['meta'].get('durum') in DONE_STATUSES:
-                    card['meta']['durum'] = 'bekliyor'
                 _write_capture_card(card['path'], card['meta'], body + addition, vault, copied)
-                return {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault)),
-                        'durum': card['meta'].get('durum')}
+                result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault)),
+                          'durum': card['meta'].get('durum')}
+                if result['durum'] in DONE_STATUSES:
+                    result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
+                                       'Yeniden islemek icin: yakala isle ' + card['id'])
+                return result
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
     if not title:
@@ -13411,7 +13415,8 @@ def human(result, command):
     if result.get('status') == 'yakalandi':
         return 'Beyne atildi: ' + result['path']
     if result.get('status') == 'mevcut_karta_eklendi':
-        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path']
+        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path'] + \
+            ('\n' + result['ipucu'] if result.get('ipucu') else '')
     if command == 'isle':
         lines = []
         for entry in result['kartlar']:
