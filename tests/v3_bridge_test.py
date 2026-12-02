@@ -1554,6 +1554,22 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn('foreign-canary', text)
         self.assertNotIn('foreign-next', text)
 
+    def test_project_context_includes_due_task_without_kind_under_tasks(self):
+        self.write_manual_context_task('Legacy task', kind=None)
+        note = self.write_manual_context_task('Ordinary note', kind=None)
+        notes = self.vault / 'notes'
+        notes.mkdir(exist_ok=True)
+        note.rename(notes / note.name)
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        today = '2026-09-02'
+        due = engine.store.due_tasks_context(project=self.project.name, today=today)
+        self.assertEqual([r['title'] for r in due['records']], ['Legacy task'])
+        text = bridge.project_context(self.vault, self.state, 'local-project', self.project.name,
+                                      today_iso=today)
+        self.assertIn('Legacy task', text)
+        self.assertNotIn('Ordinary note', text)
+
     def test_project_context_status_words_match_vault_due_tasks(self):
         from beyin_v3 import is_due_task
         cases = [('active', True), ('waiting', True), ('inbox', True),
@@ -2294,6 +2310,49 @@ assert bridge['hook_arguments'](command) == paths
         self.assertTrue(target.is_symlink())
         uninstalled_data = json.loads(dotfiles_target.read_text(encoding='utf-8'))
         self.assertEqual(uninstalled_data, {})
+
+class WindowsOwnerMetadataTest(unittest.TestCase):
+    """An elevated process may own settings.json; the staged copy is owned by this user (#1092)."""
+
+    def check(self, descriptors):
+        """Run the real check against a fake GetFileSecurityW: descriptors[path] = (owner, group_and_dacl) bytes."""
+        import ctypes
+
+        def get_file_security(name, parts, buffer, length, needed):
+            owner, rest = descriptors[name.value]
+            data = (owner if parts & 0x01 else b'') + (rest if parts & 0x06 else b'')
+            needed._obj.value = len(data)
+            if buffer is None:
+                return 0
+            ctypes.memmove(buffer, data, len(data))
+            return 1
+
+        fake = type('Advapi', (), {'GetFileSecurityW': staticmethod(get_file_security)})
+        with patch.object(ctypes, 'WinDLL', create=True, return_value=fake):
+            bridge._check_windows_replacement_metadata('source', 'staged')
+
+    def test_owner_only_difference_names_the_cause_and_the_fix(self):
+        with self.assertRaisesRegex(OSError, r'different owner.*icacls .*/setowner'):
+            self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
+
+    def test_combined_descriptor_is_the_authoritative_replacement_gate(self):
+        # Partial reads are for labelling a refusal, not authorizing replacement.
+        import ctypes
+
+        def descriptor(path, parts):
+            if parts == 0x07:
+                return path.encode()
+            return b'equal-for-diagnostic-read'
+
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(ctypes, 'WinDLL', create=True,
+                           side_effect=AssertionError('stream inspection must not follow a descriptor refusal'))):
+            with self.assertRaisesRegex(OSError, 'different access metadata'):
+                bridge._check_windows_replacement_metadata('source', 'staged')
+
+    def test_dacl_or_group_difference_keeps_the_access_metadata_refusal(self):
+        with self.assertRaisesRegex(OSError, 'different access metadata'):
+            self.check({'source': (b'admins', b'a'), 'staged': (b'user', b'b')})
 
 if __name__ == '__main__':
     unittest.main()
