@@ -1780,11 +1780,12 @@ def main(*, grant_origin=None):
                         reminder = result
             except Exception:
                 pass  # A failed optional tally must preserve the original decision and reminder.
-        if not args.metadata_only and not sync_note and event == 'UserPromptSubmit' and not is_synthetic_prompt(payload):
+        if (not args.metadata_only and not sync_note and event in ('UserPromptSubmit', 'SessionStart')
+                and not is_synthetic_prompt(payload)):
             try:
                 # A time and a rule-file stat signature only, never the prompt.
                 from beyin_v3_corrections import record_prompt
-                record_prompt(vault, state, args.harness, payload)
+                record_prompt(vault, state, args.harness, payload, opt_out_only=event == 'SessionStart')
             except Exception:
                 pass  # A cue count can never cost the turn.
         if not args.metadata_only and event == 'UserPromptSubmit' and (state / 'chat-trace.json').is_file():

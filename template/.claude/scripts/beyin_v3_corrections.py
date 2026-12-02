@@ -104,8 +104,18 @@ def _automated(harness, payload):
     return False
 
 
-def record_prompt(vault, state, harness, payload):
-    """Note one human prompt with a cue; an opt-out (`[kaydetme]` or `[nosave]`) keeps a marker that ends it for the session."""
+def _receipt_opt_out(state, raw):
+    """The receipt reminder's own session marker (beyin_v3_hook.receipt_reminder), which also holds
+    for a session that opted out before correction cues existed."""
+    digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()
+    return (Path(state) / 'receipt-reminders' / (digest + '.optout')).exists()
+
+
+def record_prompt(vault, state, harness, payload, opt_out_only=False):
+    """Note one human prompt with a cue; an opt-out (`[kaydetme]` or `[nosave]`) keeps a marker that ends it for the session.
+
+    opt_out_only: a first prompt that a client sends with SessionStart (OpenCode, Hermes) can only opt out.
+    """
     raw = payload.get('session_id')
     if not isinstance(raw, str) or raw in ('', 'unknown') or not re.fullmatch(r'[a-z]+', harness):
         return
@@ -116,7 +126,7 @@ def record_prompt(vault, state, harness, payload):
         return  # delegated, synthetic or no-memory turns are not the person's words
     prompt = prompt_text(payload)
     opt_out = has_opt_out(prompt)
-    if not opt_out and (_automated(harness, payload) or not has_cue(prompt)):
+    if not opt_out and (opt_out_only or _automated(harness, payload) or not has_cue(prompt)):
         return  # an unattended turn is no correction, but its opt-out still holds
     folder = Path(state) / FOLDER
     name = f'{harness}-{session_hash(raw)}'
@@ -126,7 +136,7 @@ def record_prompt(vault, state, harness, payload):
     if opt_out:
         atomic(marker, {})
         cue.unlink(missing_ok=True)
-    elif not marker.exists():
+    elif not marker.exists() and not _receipt_opt_out(state, raw):
         rules = rule_signature(vault)
         if rules is not None:
             atomic(cue, {'last': time.time(), 'rules': rules})
