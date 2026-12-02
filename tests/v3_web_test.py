@@ -281,6 +281,25 @@ class WebPrivacyTest(WebFixture):
         query = urlencode({'yol': str(source)})
         self.assertEqual(self.get_json('/api/envanter/onizle?' + query, cookie), (200, {'metin': None}))
 
+    def test_inventory_lists_vault_scoped_mcp_servers_from_claude_json(self):
+        """Claude Code keys ~/.claude.json projects by a forward-slash path on Windows too
+        (D:/notes/vault). The lookup used str(vault), so a Windows vault lost its MCP servers."""
+        from beyin_v3_web_inventory import inventory
+        home = self.vault.parent / 'home'
+        home.mkdir()
+        vault = self.vault.resolve()
+        (home / '.claude.json').write_text(json.dumps({
+            'mcpServers': {'user-mcp': {}},
+            'projects': {vault.as_posix(): {'mcpServers': {'vault-mcp': {}}},
+                         (vault.parent / 'other').as_posix(): {'mcpServers': {'other-mcp': {}}}}}),
+            encoding='utf-8')
+        environment = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
+        environment.update(HOME=str(home), USERPROFILE=str(home))
+        with patch.dict(os.environ, environment, clear=True):
+            rows = inventory(vault, self.state)['kategoriler']['MCP']
+        self.assertEqual(sorted((row['grup'], row['ad']) for row in rows),
+                         [('Claude Code', 'user-mcp'), ('Kasa', 'vault-mcp')])
+
     def test_inventory_authentication_sources_and_withheld_previews(self):
         from urllib.parse import urlencode
         client = self.vault.parent / 'client'
