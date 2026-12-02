@@ -316,6 +316,47 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_cloud_and_commerce_token_formats_are_redacted(self):
+        """Further gitleaks default rules: Azure AD client secrets, Twilio, Atlassian, Brevo,
+        RubyGems, Alibaba, Fly.io, Clojars, Hugging Face org, OpenShift, EasyPost, Duffel,
+        Shippo, Frame.io, Square and Adobe. Each one passed through untouched when it stood
+        alone, outside a NAME=value assignment."""
+        values = [
+            'abc8Q~' + 'Ab1_~.-x'*4,
+            'SK' + '0123456789abcdef'*2,
+            'ATATT3' + 'xA9_-='*31,
+            'xkeysib-' + 'a1'*32 + '-' + 'Zx9'*5 + 'q',
+            'rubygems_' + 'ab12'*12,
+            'LTAI' + 'aB3'*6 + 'xy',
+            'fo1_' + 'aB3_-'*8 + 'aBc',
+            'fm2_' + 'aB3+/'*21,
+            'fm1r_' + 'aB3+/'*21,
+            'CLOJARS_' + 'ab12'*15,
+            'api_org_' + 'abcdefghij'*3 + 'abcd',
+            'sha256~' + 'aB3_-'*8 + 'aBc',
+            'EZAK' + 'ab3'*18,
+            'duffel_test_' + 'aB3_-'*8 + 'aBc',
+            'shippo_live_' + 'ab12'*10,
+            'fio-u-' + 'aB3_'*16,
+            'EAAA' + 'aB3_-'*12,
+            'sq0atp-' + 'aB3_-'*5,
+            'p8e-' + 'aB3d'*8,
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+                    self.assertNotIn(value[8:], filtered)
+        for text in ('SK' + 'g'*32, 'SK' + 'a'*31, 'xSK' + 'a'*32, 'LTAI' + 'a'*19,
+                     'rubygems_' + 'g'*48, 'sha256~' + 'a'*20, 'shippo_live_' + 'g'*40,
+                     'EAAA' + 'a'*21, 'abcdQ~' + 'a'*32, 'ATATT3' + 'a'*20,
+                     'sha256~ özeti dosya adında', 'api_org_ önekli kuruluş anahtarı',
+                     'EAAA ile başlayan Square anahtarı', 'fo1_ ve fm2_ Fly.io önekleri'):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
