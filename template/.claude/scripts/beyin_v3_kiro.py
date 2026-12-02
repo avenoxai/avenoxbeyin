@@ -14,7 +14,8 @@ def context(vault, state, event, payload):
     """Return only context text; Kiro inserts successful stdout verbatim."""
     payload = dict(payload) if isinstance(payload, dict) else {}
     payload["hook_event_name"] = event
-    if event == "UserPromptSubmit" and not payload.get("prompt"):
+    prompt = payload.get("prompt")
+    if event == "UserPromptSubmit" and (not prompt or isinstance(prompt, str) and not prompt.strip()):
         payload["prompt"] = os.environ.get("USER_PROMPT", "")
     hook = Path(__file__).with_name("beyin_v3_hook.py")
     command = [sys.executable, str(hook), "--vault", str(vault), "--state", str(state),
