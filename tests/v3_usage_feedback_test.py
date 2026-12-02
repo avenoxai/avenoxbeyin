@@ -366,6 +366,86 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertEqual(json.loads(listed.stdout)["notes"],
                          [{"id": "artemis", "source": artemis, "ok": 0, "wrong": 1, "stale": 1}])
 
+    def flag(self, count, body=""):
+        """count synthetic notes, indexed and marked wrong once; returns their sources."""
+        sources = [f"knowledge/Flagged{index:03}.md" for index in range(count)]
+        for index, source in enumerate(sources):
+            self.note(source, f"flagged{index:03}", f"Flagged synthetic note {index}{body}")
+        SyncEngine(self.vault_path, self.state_path).sync()
+        records = [{"id": f"flagged{index:03}", "source": source, "visibility": "public"}
+                   for index, source in enumerate(sources)]
+        beyin_v3_usage.record_injected(self.state_path, records, session="session", turn="one")
+        with closing(sqlite3.connect(self.state_path / beyin_v3_usage.DATABASE)) as db, db:
+            db.execute("UPDATE notes SET wrong = 1")
+        return sources
+
+    def test_session_start_bounds_the_flagged_note_check_and_never_shows_a_partial_count(self):
+        # The opening hashes each flagged note's live file (_eligible); it needs a note-count and
+        # a byte budget like the learning candidate scan (#1126). Over budget: no count at all.
+        from beyin_v3 import MemoryStore
+        limit = getattr(beyin_v3_usage, "OPENING_MAX_FLAGGED_NOTES", 64)  # the line must hold on main too
+        sources = self.flag(limit + 1)
+        opening = self.hook("session-o", "o-1", "", event="SessionStart")
+        self.assertNotIn("Notes marked wrong or stale", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(len(json.loads(listed.stdout)["notes"]), limit + 1)  # the manual list stays exact
+
+        reads = []
+        original = Path.read_bytes
+
+        def counting(path):
+            reads.append(path.name)
+            return original(path)
+
+        store = MemoryStore(self.state_path, self.vault_path, read_only=True)
+        self.addCleanup(store.close)
+        with patch.object(Path, "read_bytes", counting):
+            self.assertIsNone(beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit,
+                                                           max_bytes=10 ** 9))
+            self.assertEqual([name for name in reads if name.startswith("Flagged")], [])
+            exact = beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit + 1, max_bytes=10 ** 9)
+            self.assertEqual(len(exact), limit + 1)
+            reads.clear()
+            total = sum((self.vault_path / source).stat().st_size for source in sources)
+            self.assertIsNone(beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit + 1,
+                                                           max_bytes=total - 1))
+            self.assertEqual([name for name in reads if name.startswith("Flagged")], [])
+            # A file that grew after the last sync: its index payload is small, the live file is not.
+            (self.vault_path / sources[0]).write_bytes(b"x" * (2 * 1024 * 1024))
+            self.assertIsNone(beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit + 1,
+                                                           max_bytes=1024 * 1024))
+            self.assertEqual([name for name in reads if name.startswith("Flagged")], [])
+
+    def test_the_opening_flagged_check_skips_a_homepage_dependency_that_reads_the_whole_index(self):
+        # A real homepage made by homepage-create (the boundaries fixture) is resolved against the
+        # whole index (_homepage_policy -> self._records()); the opening must not start that read.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import v3_homepage_boundaries_test as fixtures
+        from beyin_v3 import MemoryStore
+        fixture = fixtures.HomepageBoundariesTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.create()
+        fixture.cli("sync")
+        store = MemoryStore(fixture.state, fixture.vault, read_only=True)
+        self.addCleanup(store.close)
+        page, = [record for record in store._records() if record.get("source") == fixture.page]
+        self.assertIsNot(page.get("trusted"), False)  # a valid homepage, not a withheld copy
+        beyin_v3_usage.record_injected(fixture.state, [page], session="session", turn="one")
+        with closing(sqlite3.connect(fixture.state / beyin_v3_usage.DATABASE)) as db, db:
+            db.execute("UPDATE notes SET wrong = 1")
+        self.assertEqual([item["id"] for item in beyin_v3_usage.flagged_notes(fixture.state, store)], [page["id"]])
+        with patch.object(MemoryStore, "_records", side_effect=AssertionError("whole index read")):
+            self.assertIsNone(beyin_v3_usage.flagged_notes(fixture.state, store, max_notes=8, max_bytes=10 ** 6))
+
+    def test_session_start_omits_the_flagged_count_when_the_notes_exceed_the_byte_budget(self):
+        self.flag(1, body=" " + "x" * getattr(beyin_v3_usage, "OPENING_MAX_FLAGGED_BYTES", 512 * 1024))
+        opening = self.hook("session-p", "p-1", "", event="SessionStart")
+        self.assertNotIn("Notes marked wrong or stale", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual([item["id"] for item in json.loads(listed.stdout)["notes"]], ["flagged000"])
+
     def test_flagged_note_renamed_to_a_name_usage_never_tracks_is_not_listed(self):
         # The id survives a rename; the new name is one the usage counters reject.
         ordinary, renamed = "knowledge/Ordinary.md", "knowledge/private-plan.md"

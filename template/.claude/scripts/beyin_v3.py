@@ -2196,10 +2196,15 @@ class MemoryStore:
         with self._connect() as db:
             return [json.loads(row[0]) for row in db.execute("SELECT payload FROM records ORDER BY id")]
 
+    @staticmethod
+    def _homepage_dependent(records):
+        """True when _homepage_policy resolves these records against the full index."""
+        return any(r.get('workspace_homepage') is True or '<!-- beyin-field:' in r.get('text', '')
+                   or '<!-- beyin-homepage-create:' in r.get('text', '') for r in records)
+
     def _homepage_policy(self, records, available=None):
         # Import only for this opt-in format; ordinary vault retrieval stays unchanged.
-        if not any(r.get('workspace_homepage') is True or '<!-- beyin-field:' in r.get('text', '')
-                   or '<!-- beyin-homepage-create:' in r.get('text', '') for r in records):
+        if not self._homepage_dependent(records):
             return records
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
