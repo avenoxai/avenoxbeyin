@@ -454,11 +454,11 @@ class YakalaUnitTest(unittest.TestCase):
         again = yakala.capture(self.vault, url=url, why='yeni', state=state)
         self.assertEqual(again['id'], name)
         command = again['ipucu'].split('Yeniden islemek icin: ', 1)[1]
-        # The hint on this machine: PowerShell on Windows, POSIX sh elsewhere.
+        # The hint on this machine: PowerShell on Windows, POSIX sh elsewhere; it names the card's file.
         if os.name == 'nt':
-            self.assertEqual(command, "yakala isle 'O''Brien Notlari'")
+            self.assertEqual(command, "yakala isle 'O''Brien Notlari.md'")
         else:
-            self.assertEqual(shlex.split(command), ['yakala', 'isle', name])
+            self.assertEqual(shlex.split(command), ['yakala', 'isle', name + '.md'])
         # Both renderings on this machine: only the platform switch changes.
         for system in ('posix', 'nt'):
             with self.subTest(system=system):

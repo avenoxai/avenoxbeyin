@@ -365,7 +365,7 @@ birlikte kaydedilebilir.
 
 Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Kart `cikarildi`,
 `islendi` veya `hata` durumundaysa durum değişmez ve toplu `isle` kartı almaz; ilk ham çıktı
-(`.ham/<id>.md`) korunur. Çıktı durumu ve yeniden işleme komutunu (`yakala isle <id>`) bildirir.
+(`.ham/<id>.md`) korunur. Çıktı durumu ve yeniden işleme komutunu kartın dosya adıyla (`yakala isle <id>.md`) bildirir.
 Sayfa kimliği her
 sistemde aynı kuralla hesaplanır (senkronlanan bir vault'u Mac ve Windows birlikte okuyabilir):
 aynı YouTube videosu (`youtu.be`, `watch?v=`, `shorts/`, `live/`, `embed/`, `music.youtube.com`)
