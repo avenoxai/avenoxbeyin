@@ -562,6 +562,27 @@ def windows_user_sid():
     return done.stdout.strip().rsplit(',', 1)[1].strip('"')
 
 
+def windows_sddl_name(sid):
+    """The SID as Windows writes it in SDDL: some accounts get a short alias (`LA` for RID 500)."""
+    import ctypes
+    from ctypes import wintypes
+    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    descriptor, text = ctypes.c_void_p(), wintypes.LPWSTR()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(f'O:{sid}', 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 1, ctypes.byref(text), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return text.value.removeprefix('O:')
+        finally:
+            kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        kernel.LocalFree(descriptor)
+
+
 def owner_only(path):
     """True when the platform reports that only the current user can open the file."""
     if os.stat(path).st_nlink != 1:
@@ -570,7 +591,7 @@ def owner_only(path):
         owner, _, dacl = windows_sddl(path).partition('D:')
         flags, _, aces = dacl.partition('(')
         entries = ('(' + aces).strip('()').split(')(') if aces else []
-        sid = windows_user_sid()
+        sid = windows_sddl_name(windows_user_sid())
         return (owner == 'O:' + sid and 'P' in flags and bool(entries)
                 and all(entry.split(';')[0] == 'A' and entry.split(';')[-1] == sid for entry in entries))
     info = os.stat(path)
