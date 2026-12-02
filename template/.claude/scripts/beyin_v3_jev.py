@@ -172,7 +172,7 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
     with ThreadPoolExecutor(max_workers=1 if mode.get('provider') == 'laya' else len(parts)) as pool:
         advices = list(pool.map(ask, parts))
     # Counters cover every package that was sent, including a failed one.
-    usage = {k: sum(a['usage'][k] for a in advices) for k in ('input_tokens', 'output_tokens')
+    usage = {k: sum(a['usage'][k] for a in advices) for k in ('input_tokens', 'output_tokens', 'cost')
              if all(k in a.get('usage', {}) for a in advices)}
     counters = dict(packages=len(parts), usage=usage,
                     network_requests=sum(a['network_requests'] for a in advices),
