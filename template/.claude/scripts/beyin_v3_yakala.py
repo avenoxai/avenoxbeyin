@@ -8531,6 +8531,10 @@ AGENT_VIEWS = ('gizli', 'pencere')  # hidden headless run, or a visible interact
 AGENT_NETWORK = ('kisitli', 'acik')
 AGENT_ACTIVE = ('preparing', 'queued', 'running')
 AGENT_CARD_BUSY = ('ajanda', 'onay-bekliyor')
+# Card state of each finished job. A job owns its card only while the card is `ajanda`: once the result
+# is applied or the user releases, retries or finishes it, a late reconcile only clears its flag.
+AGENT_CARD_RESULT = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor',
+                     'cancelled': 'bekliyor'}
 AGENT_MAX_REQUEST = 16000
 AGENT_OUTPUT_LIMIT = 16 * 1024 * 1024
 
@@ -9222,11 +9226,16 @@ def _agent_find_renamed_card(vault, state, job):
     return found.get(job['id'])
 
 
+def _agent_owns_card(meta, job):
+    return meta.get('ajan_isi') == job['id'] and meta.get('durum') == 'ajanda'
+
+
 def _agent_update_card(vault, job, status, reason='', **fields):
     with _WindowsCommitLock(vault):
         path = _agent_card_path(vault, job)
         meta, body = read_card(path)
-        if meta.get('ajan_isi') != job['id']:
+        # A result needs the job's ajanda card; a claim or run stage (ajanda) keeps the base owner check.
+        if not (_agent_owns_card(meta, job) if status != 'ajanda' else meta.get('ajan_isi') == job['id']):
             raise ValueError('Kart baska bir is tarafindan degistirilmis; uzerine yazilmadi.')
         meta.update(durum=status, ajan_guncellendi=now().isoformat(timespec='seconds'), **fields)
         if reason:
@@ -10061,7 +10070,7 @@ def _atomic_bytes(path, data):
 def _agent_end(vault, state, job, status, reason):
     if status == 'cancelled':
         return _agent_end_cancelled(vault, state, job, reason)
-    mapped = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor'}[status]
+    mapped = AGENT_CARD_RESULT[status]
     job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=reason, card_reconcile=True)
     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
     try:
@@ -10299,10 +10308,10 @@ def _agent_worker(vault, state):
                             if target_path is not None:
                                 try:
                                     current, _body = read_card(target_path)
-                                    if current.get('ajan_isi') == job['id']:
+                                    if _agent_owns_card(current, job):
                                         _agent_end(vault, state, job, job['state'], job['result_summary'])
                                     else:
-                                        # A later owner or a pre-commit crash: keep the current card intact.
+                                        # A later owner, a user step or a pre-commit crash: keep the current card intact.
                                         job['card_reconcile'] = False
                                         _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
                                 except (OSError, ValueError):
@@ -13329,6 +13338,14 @@ def _agent_end_cancelled(vault, state, job, reason):
             _agent_batch_execution_evidence(vault, state, job)):
         raise ValueError('Baslamis veya calisma izi bulunan is geri alinamaz.')
     current, _body = read_card(_agent_card_path(vault, job))
+    named = current.get('ajan_isi')
+    if job['state'] == 'cancelled' and isinstance(named, str) and named and not _agent_owns_card(current, job):
+        # The cancel is already recorded: the restore was applied, or the user or a later job took the card.
+        # Clear only this job's flag; the card is not written. A card that names no job (an unreadable
+        # header) keeps the flag, as before.
+        job['card_reconcile'] = False
+        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+        return
     if current.get('ajan_isi') != job['id']:
         raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
     job.update(state='cancelled', result_summary=reason, card_reconcile=True)
