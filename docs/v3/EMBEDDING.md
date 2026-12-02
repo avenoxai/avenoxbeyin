@@ -71,8 +71,8 @@ Yararlanmazsınız veya açmamalısınız, eğer:
 
 Bedeli açıkça:
 
-- **Para.** Ölçümde tur başına bir embedding isteği yaklaşık 0,00000015 USD, aynı turdaki Jev isteği yaklaşık 0,0001 USD tuttu. 102 notluk kasanın ilk indeksi toplam yaklaşık 0,0004 USD. Embedding'in maliyeti Jev'in yanında ihmal edilebilir; ödeme ve harcama sınırı OpenRouter hesabınızdadır.
-- **Süre.** Her uygun turda Jev isteğinden önce bir embedding isteği beklenir (en çok 2 s). Ölçümde hook süresi, yalnız Jev açıkken ölçülen süreye göre ortanca yaklaşık 0,4-0,7 s, p95'te 1,1-1,6 s uzadı ([Ölçülen sonuçlar](#ölçülen-sonuçlar)). Embedding uç noktası dönemsel olarak yavaşlıyor; o dönemlerde bazı turlar zaman aşımına uğrar ve yalnız sözcük adaylarıyla devam eder.
+- **Para.** Ölçümlerde tur başına bir embedding isteği yaklaşık 0,00000015-0,00000016 USD, aynı turdaki Jev isteği yaklaşık 0,0001 USD (0,000095-0,000096) tuttu. 102 notluk kasanın ilk indeksi toplam yaklaşık 0,0004 USD. Embedding'in maliyeti Jev'in yanında ihmal edilebilir; ödeme ve harcama sınırı OpenRouter hesabınızdadır.
+- **Süre.** Her uygun turda Jev isteğinden önce bir embedding isteği beklenir (en çok 2 s). Üç ölçümde (iki holdout, bir geliştirme koşusu) hook süresi, yalnız Jev açıkken ölçülen süreye göre ortanca yaklaşık 0,4-0,7 s, p95'te 1,1-1,6 s uzadı; son koşuda hook ortanca 1,35 s, p95 2,07 s sürdü ([Ölçülen sonuçlar](#ölçülen-sonuçlar)). Embedding uç noktası dönemsel olarak yavaşlıyor; o dönemlerde bazı turlar zaman aşımına uğrar ve yalnız sözcük adaylarıyla devam eder.
 - **Veri.** Uygun notlarınızın başlığı ve metni (indeks kurulurken ve not değiştikçe) ve uygun mesajlarınız OpenRouter'a gider; OpenRouter isteği modeli barındıran bir alt sağlayıcıya iletir. İki şirketin veri politikası birlikte geçerlidir. Jev açıkken mesajınız zaten Jev'e gidiyordu; embedding onu ikinci bir uç noktaya taşır.
 
 Ön koşul: Jev `on` modunda, `auto_context` açık ve bağlam modu `turn` olmalıdır. `embedding status` bu koşullardan biri eksikse "Hook uzerinde etkisi yok" der ve düzeltme komutunu verir.
@@ -141,7 +141,7 @@ python3 beyin.py sync
  "texts": 17, "http_requests": 1, "failed_requests": 0, "capped": 0, "rebuilt": false, "ms": 8.9}
 ```
 
-Yaklaşık 100 notluk bir kasada ilk kurulum ölçümde 13 istek ve 11 saniye sürdü. Bir `sync` en çok 32 istek ve 30 saniye harcar; büyük bir kasada ilk kurulum birkaç `sync` sürer (`pending` kalan notları gösterir). Arka plandaki bakım işçisi de indeksi zamanla tamamlar.
+Yaklaşık 100 notluk bir kasada ilk kurulum ölçümlerde 13-14 istek ve 7-11 saniye sürdü. Bir `sync` en çok 32 istek ve 30 saniye harcar; büyük bir kasada ilk kurulum birkaç `sync` sürer (`pending` kalan notları gösterir). Arka plandaki bakım işçisi de indeksi zamanla tamamlar.
 
 **5. Durumu doğrulayın.**
 
@@ -241,7 +241,7 @@ Embedding isteği şu durumlarda **hiç gönderilmez**: Jev `on` değil veya `au
 | Mod | İndeks | Her turdaki hook | `context --jev` | `context --embedding` |
 | --- | --- | --- | --- | --- |
 | `off` | güncellenmez; varsa yalnız ağsız temizlenir | bugünkü gibi, istek yok | bugünkü gibi | sonuç yok (`embedding_off`), istek yok |
-| `shadow` | kurulur ve güncellenir | mesaj embed edilir, kaç notun havuza gireceği sayılır; Jev isteği, Jev'in süresi ve sonuç değişmez | mesaj embed edilir, havuz değişmez, sayaç yazılır | mesaj embed edilir ama sonuç gösterilmez (`embedding_shadow`) |
+| `shadow` | kurulur ve güncellenir | mesaj embed edilir, kaç notun havuza gireceği sayılır; Jev isteği, Jev'in süresi ve sonuç değişmez, hook Jev'den sonra sayaç için biraz bekler | mesaj embed edilir, havuz değişmez, sayaç yazılır | mesaj embed edilir ama sonuç gösterilmez (`embedding_shadow`) |
 | `on` | kurulur ve güncellenir | anlamla bulunan notlar Jev'e aday olur | anlamla bulunan notlar havuza katılır | kapısız anlamsal sonuçlar |
 
 Gölge mod, kendi kasanızda embedding'in kaç turda yeni aday getireceğini görmek içindir: `embedding-calls.jsonl` içindeki `auto_context_shadow` satırlarında `new_to_pool` sayısı. Gölge modda da mesajlar ve not metni OpenRouter'a gider.
@@ -325,33 +325,33 @@ Birkaç yüz nota kadar bu süre önemsizdir. ~20.000 vektörde 0,3 s doğrudan 
 
 ## Ölçülen sonuçlar
 
-Sınırlar (bir kez, hepsi için): tek bir sentetik Türkçe kasa (95 bilgi notu + 10 günlük not, tek yazar), tek model (`baai/bge-m3`), tek koşu, canlı OpenRouter. Gerçek bir kasada (binlerce not, kod, tablo, karışık dil) isabet daha düşük, benzer notların karışması daha sık olabilir. Jev ve embedding uç noktası aynı isteğe her seferinde biraz farklı cevap ve gecikme verir. Windows'ta ve Python 3.11'de ölçülmedi.
+Sınırlar (bir kez, hepsi için): tek bir sentetik Türkçe kasa (95 bilgi notu + 10 günlük not, tek yazar), tek model (`baai/bge-m3`), canlı OpenRouter, yapılandırma başına tek koşu. Gerçek bir kasada (binlerce not, kod, tablo, karışık dil) isabet daha düşük, benzer notların karışması daha sık olabilir. Tek canlı koşular birbirinden birkaç soru farklı çıkar: Jev'in puanı eşiğe yakın notlarda koşudan koşuya eşiğin iki yanına düşebilir ve embedding zaman aşımları her koşuda başka turlara denk gelir. Bu yüzden birkaç soruluk farkları iyileşme veya gerileme olarak okumayın. Windows'ta ve Python 3.11'de ölçülmedi.
 
-Aşağıdaki tablo kurulu üründe, kurulumun yazdığı gerçek hook komutuyla ölçüldü. Sorular hiçbir uygulayıcının görmediği **holdout** setinden geldi. "Doğru not ilk sırada" teslim edilebilir 145 sorudan kaçında doğru notun ilk sırada geldiği; "yalnız yanlış not" doğru not gelmeden başka not gelen soru sayısı; "ilgisiz istemde not" 31 ilgisiz istemden kaçına not eklendiğidir.
+Aşağıdaki tablo kurulu üründe, kurulumun yazdığı gerçek hook komutuyla ölçüldü (2026-12-02, commit `2871529d`, inceleme düzeltmelerinden sonra). Sorular hiçbir uygulayıcının görmediği **holdout** setinden geldi. "Doğru not ilk sırada" teslim edilebilir 145 sorudan kaçında doğru notun ilk sırada geldiği; "yalnız yanlış not" doğru not gelmeden başka not gelen soru sayısı; "ilgisiz istemde not" 31 ilgisiz istemden kaçına not eklendiğidir.
 
-<!-- HOLDOUT-TABLE: kurulu ürün, holdout seti. Yeniden ölçümden sonra yalnız bu blok ve "Açmalı mıyım?" bölümündeki süre farkı (0,4-0,7 s / 1,1-1,6 s) güncellenir. -->
-> Bu sayılar inceleme düzeltmelerinden önceki kodla ölçüldü; düzeltilmiş kodla yeniden ölçüm sürüyor.
-
+<!-- HOLDOUT-TABLE: kurulu ürün, holdout seti, son koşu (engine_runs/embedding-e2e-holdout-final.json). Sayılar değişirse bu blokla birlikte "Açmalı mıyım?" ve aşağıdaki okuma notlarındaki aralıkları da güncelleyin. -->
 | Yapılandırma | Doğru not ilk sırada (145) | Yalnız yanlış not | İlgisiz istemde not (31) | Hook süresi ortanca / p95 |
 | --- | --- | --- | --- | --- |
-| Her şey kapalı | 60 (%41) | – | 11 | 0,30 / 0,38 s |
-| Jev açık (`auto_context`), embedding kapalı | 81 (%56) | 2 | 3 | 1,01 / 1,49 s |
-| **Jev açık + embedding açık** | **122 (%84)** | **0** | **1** | **1,42 / 2,60 s** |
-| Embedding açık, Jev kapalı | her şey kapalıyla aynı | | | embedding isteği: 0 |
-| `context --jev`, embedding açık | 140 | | | |
-| `context --embedding` (kapısız) | 125 | | 31 | |
+| Her şey kapalı | 60 (%41) | 23 | 11 | 0,29 / 0,29 s |
+| Jev açık (`auto_context`), embedding kapalı | 81 (%56) | 1 | 2 | 0,76 / 0,86 s |
+| Jev açık, embedding `shadow` | 82 (%57) | 1 | 1 | 0,93 / 1,76 s |
+| **Jev açık + embedding açık** | **119 (%82)** | **0** | **2** | **1,35 / 2,07 s** |
+| Embedding açık, Jev kapalı | her soru ve istemde "her şey kapalı" ile aynı; embedding isteği 0 | | | |
+| `context --jev`, embedding kapalı → açık | 88 → 139 | 6 → 0 | 2 → 4 | |
+| `context --embedding` (kapısız) | 124 | 6 | 31 | |
 
-Notla hiç ortak sözcüğü olmayan sorulardan embedding olmadan hiçbiri çözülmedi.
+Aynı holdout seti düzeltmelerden önceki kodla da bir kez ölçüldü: Jev + embedding 122 (%84), ilgisiz istemde not 1, hook 1,42 / 2,60 s; Jev tek başına 81, 3 ve 1,01 / 1,49 s. 122 ile 119 arasındaki fark tek koşular arasındaki olağan oynamadır (gölge mod teslimi hiç değiştirmediği hâlde son koşuda Jev tek başına satırından bir soru ve bir istem farklı çıktı).
 <!-- /HOLDOUT-TABLE -->
 
 Okuma notları:
 
-- **Asıl kazanç farklı sözcüklerle sorulan sorulardadır.** Geliştirme setinde notla hiç ortak sözcüğü olmayan 58 sorunun Jev tek başına 0'ını, Jev + embedding 44'ünü çözdü.
-- **Gürültü artmadı.** Jev açıkken ilgisiz istemlerden not alanların sayısı embedding eklenince artmadı (holdout tablosu; geliştirme setinde 32'de 2 → 2).
+- **Asıl kazanç farklı sözcüklerle sorulan sorulardadır.** Notla hiç ortak sözcüğü olmayan 58 soruda Jev tek başına holdout'ta 2'sini, geliştirme setinde 0'ını; Jev + embedding holdout'ta 36'sını, geliştirme setinde 44'ünü çözdü.
+- **Gürültü artmadı.** Jev açıkken ilgisiz istemlerden not alanların sayısı embedding eklenince artmadı (holdout son koşu 31'de 2 → 2, önceki koşu 3 → 1; geliştirme setinde 32'de 2 → 2). Holdout son koşuda ve geliştirme setinde bu istemlerin hepsi konu kapısını geçen ajan komutlarıydı.
 - **`context --embedding` bir arama aracıdır, kapı değildir.** Çok soruyu doğru bulur ama ilgisiz her isteme de sonuç döndürür; tasarım gereği.
 - **Jev kapalıyken embedding açık olmak hiçbir şeyi değiştirmez** ve hiç istek göndermez.
-- **Zaman aşımı:** geliştirme koşusunda hook'taki 180 embedding isteğinin 8'i 2 s sınırında zaman aşımına uğradı; o turlar sözcük adaylarıyla devam etti.
-- **İndeks:** 102 uygun not 401 vektör, 1,9 MB; ilk `sync` 13 istek ve yaklaşık 11 s; değişiklik yokken sonraki `sync` 37 ms ve 0 istek.
+- **Gölge mod teslimi değiştirmez ama hook'u biraz uzatır:** Jev cevap verdikten sonra hook, sayacı yazmak için embedding cevabını kendi sınırı kadar bekler (son koşuda Jev tek başına göre ortanca +0,17 s, p95 +0,9 s).
+- **Zaman aşımı:** hook'taki embedding isteklerinden 2 s sınırında zaman aşımına uğrayanlar: geliştirme koşusunda 180'de 8, holdout son koşuda 181'de 1 (gölge modda 181'de 3). O turlar sözcük adaylarıyla devam etti.
+- **İndeks:** 102 uygun not 401 vektör, 1,9 MB; ilk `sync` 13-14 istek ve 7-11 s (iki koşu); değişiklik yokken sonraki `sync` 37 ms ve 0 istek.
 
 Geliştirme setinin ayrıntılı tablosu, ıskaların teşhisi ve parametrelerin nasıl seçildiği bu belgenin sonundaki [Ek](#ek-geliştirme-seti-ölçümü) bölümlerindedir.
 
@@ -522,12 +522,12 @@ Bu bölüm ve sonraki "Parametreler" bölümü tasarımın kaydıdır; özelliğ
 | (d) `context --embedding` | 29 | 29 | 22 | 24 | 22 |
 
 - **(e) = (a).** Hook (a) ile soru ve kontrol başına birebir aynı kayıtları verdi ve hiç embedding isteği yapmadı.
-- **(c) eski gölge mod davranışıdır.** Ölçülen kod gölge modda embedding beklemesini Jev'den önce ekliyor ve Jev'in zaman sınırını kısaltıyordu (süreler (b)'nin neredeyse iki katı). İnceleme bunu düzeltti: gölge modda Jev beklemez ve zaman sınırı kısalmaz (test: `test_shadow_logs_and_changes_neither_the_request_nor_the_result`). Gölge mod 172 turda anlamla bulunan 406 notun havuza gireceğini kaydetti.
+- **(c) eski gölge mod davranışıdır.** Ölçülen kod gölge modda embedding beklemesini Jev'den önce ekliyor ve Jev'in zaman sınırını kısaltıyordu (süreler (b)'nin neredeyse iki katı). İnceleme bunu düzeltti: gölge modda Jev beklemez ve zaman sınırı kısalmaz (test: `test_shadow_logs_and_changes_neither_the_request_nor_the_result`). Düzeltilmiş kodla holdout son koşuda gölge mod Jev tek başına göre ortanca 0,17 s, p95 0,9 s ekledi (sayaç için Jev'den sonraki bekleme). Gölge mod 172 turda anlamla bulunan 406 notun havuza gireceğini kaydetti.
 - **(d) hook:** başka sözcüklerle sorulan 58 sorunun 44'ü çözüldü ((b)'de 0). Yalnız yanlış not 6'dan 2'ye indi; kontrol istemlerindeki 2 kayıt (b) ile aynı iki ajan komutudur. 180 turda Jev 71 notu kurtardı ((b): 18), bunların 42'si yalnız anlamla bulunan notlardı.
 - **Günlük hedefli 5 soru:** hiçbir yolda hook doğru notu getirmez (tasarım). (d)'de 4'ünde kullanıcının diş tedavisi notu geldi; soru kedinin diş temizliği hakkındaydı.
 - **Çağrılar ve süre:** (d)'de hook turu başına 1 embedding + 1 Jev isteği. Hook'ta 180 embedding isteğinin 8'i 2 s sınırında zaman aşımına uğradı. Başarılı embedding isteklerinin gecikmesi ortanca 740 ms, p95 1,78 s (bütün yollar); Jev `auto_context` ortanca 444 ms, p95 679 ms.
 - **Harcama (bu koşu):** Jev 0,163 USD (hook ve `context --jev`), embedding 0,0005 USD; embedding'in yaklaşık 0,0004 USD'si ilk indeksti. Tur başına embedding 1,5e-7 USD, Jev 9,5e-5 USD. Çalışma dizinindeki 2.271 dosyanın hiçbirinde anahtar yoktu; gerçek ev dizini değişmedi.
-- **Düzeltmelerden sonra** (d) hook yolu yalnız tune yarısında yeniden ölçüldü: 57/70 doğru, not gelen kontrol 0/17 ([karar notu](decisions/embedding-candidates.md), "Deney").
+- **Düzeltmelerden sonra** (d) hook yolu yalnız tune yarısında yeniden ölçüldü: 57/70 doğru, not gelen kontrol 0/17 ([karar notu](decisions/embedding-candidates.md), "Deney"). Düzeltilmiş kodun bütün yapılandırmaları holdout setinde ölçüldü ([Ölçülen sonuçlar](#ölçülen-sonuçlar)).
 
 **Benchmark'la karşılaştırma ve teşhis.** Benchmark'ın bağımsız düzeneği (embedding ilk 5 → tek Jev isteği) motorun eşikleriyle %92 doğru, %0 gürültü ölçmüştü (tune %93, validate %92). Ürün yolu (d) hook'ta %86 (validate %92, tune %80), gürültü 2/32. (d) hook'taki 20 ıska (neden teşhisi tune kurulumunda `jev-audit on` ile ayrı bir koşuda yapıldı):
 

@@ -58,6 +58,27 @@ Bağımsız bir inceleme dokuz bulgu bildirdi; her biri bir regresyon testiyle (
 
 **Karar.** Tune iyileşmedi; kural gereği deney kodu tamamen geri alındı (istemci, `auto_context` ve testlerde hiçbir parça kalmadı) ve validate yarısı hiç koşulmadı. Bu ıskalar için soru değiştirmek sözcükle bulunan kartları da kapsamalıydı; bu, embedding açmayan Jev kullanıcılarının davranışını da değiştirir ve ayrı bir karar ister. Harcama: Jev 0,0165 USD, embedding 0,0004 USD. Aynı koşuda düzeltilmiş kodun bugünkü davranışı (base) tune'da 57/70 ve 0/17 kontrol verdi (düzeltmelerden önceki tek koşu: 56/70, 1 kontrol; tek koşular arası oynama bu boyuttadır).
 
+## Ölçümler ve hangi koda ait oldukları
+
+Hepsi kurulu ürün, gerçek hook komutu, canlı OpenRouter, `baai/bge-m3`, Jev `~typesafe/jev-latest`, tek koşu. Tek canlı koşular birbirinden birkaç soru farklı çıkar (eşiğe yakın Jev puanları, embedding zaman aşımları); birkaç soruluk fark iyileşme veya gerileme sayılmaz.
+
+- **Geliştirme seti, inceleme düzeltmelerinden önce (2026-12-02).** EMBEDDING.md "Ek: geliştirme seti ölçümü", `HOOK_ORDER` ve `query_timeout` seçimleri ("Parametreler") bu koddandır. Ham veri: `beyin-retrieval-eval/engine_runs/embedding-e2e-dev.json`, `embedding-e2e-tune-order.json`.
+- **Holdout, inceleme düzeltmelerinden önce (2026-12-02).** Jev tek başına 81/145, ilgisiz istemde not 3/31, hook 1,01 / 1,49 s; Jev + embedding 122/145, 1/31, 1,42 / 2,60 s; `context --jev` 140; `context --embedding` 125, 31/31.
+- **Tune yarısı, düzeltmelerden sonra (2026-12-02).** Yukarıdaki "Deney"in `base` varyantı: 57/70, kontrol 0/17.
+- **Holdout, düzeltilmiş kod (2026-12-02, commit `2871529d`, aynı betik ve dondurulmuş ayarlar).** 145 teslim edilebilir soru, 31 ilgisiz istem:
+
+  | Yapılandırma | Doğru ilk sırada | Yalnız yanlış | İlgisiz istemde not | Hook ortanca / p95 |
+  | --- | --- | --- | --- | --- |
+  | her şey kapalı | 60 | 23 | 11 | 0,29 / 0,29 s |
+  | Jev `auto_context`, embedding yok | 81 | 1 | 2 | 0,76 / 0,86 s |
+  | Jev, embedding `shadow` | 82 | 1 | 1 | 0,93 / 1,76 s |
+  | Jev + embedding `on` | 119 | 0 | 2 | 1,35 / 2,07 s |
+  | embedding `on`, Jev kapalı | her şey kapalıyla birebir aynı, embedding isteği 0 | | | |
+  | `context --jev`, embedding yok → `on` | 88 → 139 | 6 → 0 | 2 → 4 | |
+  | `context --embedding` | 124 | 6 | 31 | |
+
+  Tur başına Jev ≈ 0,000096 USD, embedding ≈ 0,00000016 USD; bütün koşu 0,161 USD. Hook'taki 181 embedding isteğinin 1'i zaman aşımına uğradı (gölge modda 3). Ham veri: `beyin-retrieval-eval/engine_runs/embedding-e2e-holdout-final.json`. Kullanıcı belgesindeki tablo bu koşudur.
+
 ## Kullanıcı kararıyla yapılan kapsam değişikliği
 
 İlk tasarımda ikinci bir `local` sağlayıcı (loopback `/v1/embeddings`, anahtarsız) vardı. Kullanıcı OpenRouter'ı tek sağlayıcı olarak seçti: `local` sağlayıcı, `--base-url`, loopback adres işleme ve sahte loopback sunucu testleri yazılmadı. Yerel sağlayıcı için gizlilik sorusu (yalnız `remote_allowed: false` notlar yerelde embed edilebilir mi) bu yüzden geçersiz; tek kural seti Jev'in uzak kurallarıdır.
