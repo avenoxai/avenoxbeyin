@@ -384,6 +384,11 @@ class HookReconcileTest(unittest.TestCase):
         repaired = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile', '--force'],
                                   env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        # The rollback left the old hooks and record in step, so uninstall alone cannot tell a repair.
+        self.assertEqual(self.doctor_report()['hook_paths']['status'], 'ok')
+        settings = self.vault / '.claude/settings.local.json'
+        self.assertEqual(json.loads(record.read_text(encoding='utf-8'))['files']['.claude/settings.local.json']['installed_hash'],
+                         hashlib.sha256(settings.read_bytes()).hexdigest())
         uninstall = self.uninstall_result()
         self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
 
