@@ -105,17 +105,17 @@ def _automated(harness, payload):
 
 
 def record_prompt(vault, state, harness, payload):
-    """Note one human prompt with a cue; `[kaydetme]` keeps a marker that ends it for the session."""
+    """Note one human prompt with a cue; an opt-out (`[kaydetme]` or `[nosave]`) keeps a marker that ends it for the session."""
     raw = payload.get('session_id')
     if not isinstance(raw, str) or raw in ('', 'unknown') or not re.fullmatch(r'[a-z]+', harness):
         return
     from beyin_v3_chat_trace import _human_content
-    from beyin_v3_hook import atomic, prompt_text
+    from beyin_v3_hook import atomic, has_opt_out, prompt_text
     from beyin_v3_notes import _unlinked
     if not _human_content(payload):
         return  # delegated, synthetic or no-memory turns are not the person's words
     prompt = prompt_text(payload)
-    opt_out = '[kaydetme]' in prompt.casefold()
+    opt_out = has_opt_out(prompt)
     if not opt_out and (_automated(harness, payload) or not has_cue(prompt)):
         return  # an unattended turn is no correction, but its opt-out still holds
     folder = Path(state) / FOLDER
