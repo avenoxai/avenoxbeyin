@@ -697,6 +697,25 @@ class BatchCancelTest(BatchFiles):
         self.assertEqual(card['path'].read_bytes(), before)  # the new owner's card is not written
         self.assertFalse(yakala._agent_load_job(self.vault, self.state, old['id']).get('card_reconcile'))
 
+    def test_repeated_cancel_keeps_the_flag_while_the_card_header_is_unreadable(self):
+        result, originals = self.prepared(1)
+        old = self.members(result)[0]
+        with patch.object(yakala, '_agent_update_card', side_effect=OSError('simulated file lock')):
+            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+        card = yakala.find_card(self.vault, originals[0]['id'], self.state)
+        self.assertEqual(card['meta']['durum'], 'ajanda')
+        whole = card['path'].read_bytes()
+        # An editor is saving the frontmatter: no closing line yet, so the card reads as {}.
+        card['path'].write_bytes(whole.split(b'\n---', 1)[0] + b'\n')
+        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(again['kart_uzlastirma_bekleyen'], 1)
+        self.assertTrue(yakala._agent_load_job(self.vault, self.state, old['id'])['card_reconcile'])
+        card['path'].write_bytes(whole)
+        last = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(last['kart_uzlastirma_bekleyen'], 0)
+        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'bekliyor')
+
     def test_cancel_of_a_queued_job_still_refuses_a_card_of_another_job(self):
         result, originals = self.prepared(1)
         self.mutate_card(originals[0], ajan_isi='baska-is')
