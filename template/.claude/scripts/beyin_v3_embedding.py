@@ -1,8 +1,9 @@
 """Optional embedding candidate source: settings, OpenRouter client, call log and status.
 
-Default off. Nothing imports this module unless the state directory holds `embedding.json`
-(or the doctor/status paths find the kill switch), so a vault that never enabled it behaves
-byte for byte as before. `beyin.py embedding status|off|shadow|on` is the only writer of the
+Default off. Nothing imports this module unless the state directory holds `embedding.json` or
+the derived index file, or doctor finds a kill switch (`embedding.disabled`, or
+BEYIN_EMBEDDING_DISABLE=1: like BEYIN_JEV_DISABLE, only the value `1` counts as set), so a vault
+that never enabled it behaves byte for byte as before. `beyin.py embedding status|off|shadow|on` is the only writer of the
 file. The index and the ranking live in beyin_v3_embedding_index.py.
 
 What an embedding is used for (docs/v3/EMBEDDING.md):
@@ -18,6 +19,7 @@ import hashlib
 import json
 import math
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import queue
 import re
@@ -34,7 +36,15 @@ CONFIG_NAME = 'embedding.json'
 DISABLE_FILE = 'embedding.disabled'
 DISABLE_ENV = 'BEYIN_EMBEDDING_DISABLE'
 LOG_NAME = 'embedding-calls.jsonl'
+# Past LOG_LIMIT the log is renamed to LOG_NAME + '.1' (replacing the older one) under the budget
+# lock, so the counters keep at most two files. The daily budget is not counted from this log.
 LOG_LIMIT = 512000
+# The daily request budget: {"day": "YYYY-MM-DD" (local), "calls": n}, rewritten atomically under
+# BUDGET_LOCK before every request, so concurrent requests cannot overshoot it.
+BUDGET_NAME = 'embedding-budget.json'
+BUDGET_LOCK = 'embedding-budget.lock'
+# env_file is a small dotenv file; anything larger is refused unread.
+ENV_FILE_LIMIT = 65536
 # One provider. The decision against a local/loopback provider is recorded in
 # docs/v3/decisions/embedding-candidates.md; the explicit `provider` field lets a later
 # release add one and lets this release reject a value it does not know (fail safe: off).
@@ -52,12 +62,14 @@ DEFAULTS = dict(mode='off', provider='openrouter', model=DEFAULT_MODEL,
                 # One indexing request (32 texts, ~3 s measured). A slow API ends the index step,
                 # never the sync; INDEX_CONCURRENCY requests run at once.
                 index_timeout=20.0,
-                # Wall-clock seconds one index update may start new requests for (sync, context,
-                # background worker); the rest waits for the next update.
+                # Wall-clock bound of one index update (sync, context, background worker): a round of
+                # requests starts only with at least MIN_INDEX_REQUEST seconds left and its requests
+                # time out at the bound; the rest waits for the next update.
                 index_seconds=30,
                 # HTTP requests one index update may make (32 texts each).
                 max_calls_per_sync=32,
-                # All requests (index + queries) in the last 24 hours; past it nothing is sent.
+                # All requests (index + queries) per local calendar day (BUDGET_NAME); past it
+                # nothing is sent. Every request is counted before it is sent, failed ones too.
                 max_calls_per_day=2000)
 LIMITS = dict(query_timeout=(0.1, 2.0), index_timeout=(1.0, 60.0), index_seconds=(1, 600), max_calls_per_sync=(1, 1000),
               max_calls_per_day=(1, 100000))
@@ -77,16 +89,18 @@ NOTICE = ('embedding is {mode}: eligible internal/public note text (title, whole
 
 
 class EmbeddingError(RuntimeError):
-    """A fixed diagnostic code; never response text or a key."""
+    """A fixed diagnostic code; never response text or a key. `sent`: the request left this machine."""
 
-    def __init__(self, code):
+    def __init__(self, code, sent=False):
         super().__init__(code)
         self.code = code
+        self.sent = sent
 
 
 # ------------------------------------------------------------------ settings
 
 def killed(state):
+    """Same rule as beyin_v3_jev_client.killed: only the value '1' switches it on."""
     return os.environ.get(DISABLE_ENV) == '1' or (Path(state) / DISABLE_FILE).exists()
 
 
@@ -156,10 +170,18 @@ def inspect(state):
 
 
 def _environment(config):
+    """KEY_VARIABLE from env_file, then the environment (which wins).
+
+    The line syntax is beyin_v3_jev_client._environment's (export prefix, optional matching
+    quotes); importing the Jev client here would load it for users who never enabled Jev, so
+    tests/v3_embedding_test.py pins the two parsers together instead.
+    """
     values = {}
     if config.get('env_file'):
         path = Path(config['env_file'])
         if not path.is_absolute() or not path.is_file():
+            raise ValueError('env_file_invalid')
+        if path.stat().st_size > ENV_FILE_LIMIT:
             raise ValueError('env_file_invalid')
         for line in path.read_text(encoding='utf-8').splitlines():
             match = re.fullmatch(r'\s*(?:export\s+)?(' + KEY_VARIABLE + r')\s*=\s*(.*?)\s*', line)
@@ -307,8 +329,9 @@ def _usage(raw):
 def embed(state, config, texts, *, purpose, timeout, transport=None, path=None):
     """Unit vectors for `texts` (at most BATCH) in one request, logged as counters.
 
-    Raises EmbeddingError with a fixed code. The daily request budget is checked before the
-    key is read, so an exhausted budget sends nothing.
+    Raises EmbeddingError with a fixed code. The request is counted in the daily budget
+    (reserve) after the key is found and before anything is sent, so an exhausted budget sends
+    nothing and concurrent callers cannot overshoot it.
     """
     started = time.monotonic()
     row = dict(purpose=purpose, mode=config['mode'], provider=config['provider'], texts=len(texts),
@@ -321,6 +344,9 @@ def embed(state, config, texts, *, purpose, timeout, transport=None, path=None):
         key = key_of(config)
         if not key:
             raise EmbeddingError('credentials_missing')
+        reserved = reserve(state, config['max_calls_per_day'], wait=min(0.5, timeout))
+        if reserved is not None:
+            raise EmbeddingError(reserved)
         body = dict(model=config['model'], input=list(texts))
         row['http_requests'] = 1
         raw = _bounded(transport or _transport, config['endpoint'], body, key, timeout)
@@ -334,18 +360,129 @@ def embed(state, config, texts, *, purpose, timeout, transport=None, path=None):
                 exc.close()
             except Exception:
                 pass
-        raise EmbeddingError(row['code']) from None
+        raise EmbeddingError(row['code'], sent=bool(row['http_requests'])) from None
     finally:
         row['latency_ms'] = round((time.monotonic() - started) * 1000, 3)
         if row['http_requests'] or row['degraded']:
             log_call(state, row)
 
 
+# ------------------------------------------------------------------ locks and the daily budget
+
+def _lock(handle):
+    handle.seek(0)
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(handle):
+    handle.seek(0)
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def file_lock(path, wait=0.0):
+    """An exclusive lock on `path` (0600), retried for `wait` seconds.
+
+    Contention raises BlockingIOError on every platform: fcntl raises it, but msvcrt.locking
+    raises a plain OSError (EACCES/EDEADLOCK), which is read the same way here.
+    """
+    path = Path(path)
+    if path.is_symlink():
+        raise BlockingIOError('lock_unsafe')
+    end = time.monotonic() + max(0.0, wait)
+    with path.open('a+b') as handle:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        while True:
+            try:
+                _lock(handle)
+                break
+            except OSError:
+                if time.monotonic() >= end:
+                    raise BlockingIOError('busy') from None
+                time.sleep(0.01)
+        try:
+            yield
+        finally:
+            try:
+                _unlock(handle)
+            except OSError:
+                pass
+
+
+def _today():
+    return time.strftime('%Y-%m-%d', time.localtime())
+
+
+def _budget_calls(state):
+    """Requests counted today; a missing, stale (another day) or unreadable file counts 0."""
+    path = Path(state) / BUDGET_NAME
+    try:
+        if path.is_symlink():
+            return None
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, UnicodeDecodeError):
+        return 0
+    if isinstance(data, dict) and data.get('day') == _today() and type(data.get('calls')) is int and data['calls'] >= 0:
+        return data['calls']
+    return 0
+
+
+def _write_json(path, value):
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as handle:
+        os.chmod(handle.name, 0o600)
+        json.dump(value, handle)
+        temporary = handle.name
+    os.replace(temporary, path)
+
+
+def reserve(state, limit, wait=0.5):
+    """Count one request against today's budget before it is sent. None, or the refusal code.
+
+    The read, the check and the atomic rewrite happen under BUDGET_LOCK, so concurrent hook
+    turns, index threads and commands cannot overshoot the cap (bound: 0 requests). When the
+    lock cannot be taken within `wait`, or the file cannot be written, nothing is sent.
+    """
+    folder = Path(state)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with file_lock(folder / BUDGET_LOCK, wait):
+            calls = _budget_calls(folder)
+            if calls is None:
+                return 'budget_unavailable'
+            if calls >= limit:
+                return 'daily_budget_exhausted'
+            _write_json(folder / BUDGET_NAME, dict(day=_today(), calls=calls + 1))
+    except OSError:
+        return 'budget_unavailable'
+    return None
+
+
+def calls_today(state):
+    """Requests sent (or attempted) today, local calendar day; an unsafe file reads as exhausted."""
+    calls = _budget_calls(state)
+    return float('inf') if calls is None else calls
+
+
 # ------------------------------------------------------------------ call log
 
 _LOG_KEYS = {'purpose', 'mode', 'provider', 'texts', 'http_requests', 'degraded', 'code', 'latency_ms',
              'input_tokens', 'cost', 'event', 'path', 'outcome', 'candidates', 'new_to_pool', 'sent', 'rescued',
-             'kept', 'notes', 'pending', 'purged'}
+             'kept', 'notes', 'pending', 'purged', 'capped', 'failed_requests'}
 
 
 def log_call(state, row):
@@ -358,8 +495,14 @@ def log_call(state, row):
         if path.is_symlink():
             return
         if path.exists() and path.stat().st_size > LOG_LIMIT:
-            lines = path.read_text(encoding='utf-8').splitlines()
-            path.write_text('\n'.join(lines[len(lines) // 2:]) + '\n', encoding='utf-8')
+            # Rotation by rename under the budget lock: an append racing with it lands in one of
+            # the two files, never in a truncated rewrite. A busy lock skips rotation this time.
+            try:
+                with file_lock(Path(state) / BUDGET_LOCK, 0.0):
+                    if path.stat().st_size > LOG_LIMIT and not (Path(state) / (LOG_NAME + '.1')).is_symlink():
+                        os.replace(path, Path(state) / (LOG_NAME + '.1'))
+            except OSError:
+                pass
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
         with os.fdopen(os.open(path, flags, 0o600), 'a', encoding='utf-8') as handle:
             handle.write(json.dumps(dict(row, at=round(time.time(), 3))) + '\n')
@@ -369,23 +512,24 @@ def log_call(state, row):
 
 
 def _rows(state, seconds=86400):
-    try:
-        lines = (Path(state) / LOG_NAME).read_text(encoding='utf-8').splitlines()
-    except (OSError, UnicodeDecodeError):
-        return []
+    lines = []
+    for name in (LOG_NAME + '.1', LOG_NAME):
+        path = Path(state) / name
+        try:
+            if not path.is_symlink():
+                lines += path.read_text(encoding='utf-8').splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
     now, rows = time.time(), []
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and type(row.get('at')) in (int, float) and 0 <= now - row['at'] <= seconds:
+        # `at` is rounded to the millisecond, so a row written this instant may lie up to 0.5 ms ahead.
+        if isinstance(row, dict) and type(row.get('at')) in (int, float) and -1 <= now - row['at'] <= seconds:
             rows.append(row)
     return rows
-
-
-def calls_today(state):
-    return sum(int(row.get('http_requests') or 0) for row in _rows(state) if row.get('purpose') in ('index', 'query'))
 
 
 def recent(state):
@@ -409,6 +553,10 @@ def recent(state):
         elif row.get('event') == 'auto_context':
             summary['hook_turns'] += 1
             summary['hook_rescued'] += int(row.get('rescued') or 0)
+        elif row.get('event') == 'index_update':
+            # The newest update: why notes are still pending (budget, deadline, an error).
+            summary['last_index_update'] = {k: row.get(k) for k in ('at', 'outcome', 'code', 'notes', 'pending', 'purged', 'capped')
+                                            if row.get(k) is not None}
     summary['codes'] = sorted(set(summary['codes']))
     summary['cost'] = round(summary['cost'], 8)
     if latencies:
@@ -533,7 +681,10 @@ def status(state, context_mode=None):
     except Exception:
         result['index'] = dict(present=False, error='index_unreadable')
     result['last_24h'] = recent(state)
-    result['last_24h']['budget_exhausted'] = calls_today(state) >= config['max_calls_per_day']
+    used = calls_today(state)
+    result['last_24h']['budget_exhausted'] = used >= config['max_calls_per_day']
+    result['budget_today'] = dict(day=_today(), calls=used if used != float('inf') else None,
+                                  limit=config['max_calls_per_day'], exhausted=used >= config['max_calls_per_day'])
     if config['mode'] != 'off':
         result['notice'] = NOTICE.format(mode=config['mode'], endpoint=config['endpoint'], model=config['model'])
         try:

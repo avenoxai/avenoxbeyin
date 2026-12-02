@@ -53,6 +53,7 @@ def _doctor_jev_mode(mode, provider):
     return _DOCTOR_JEV_MODES.get(mode, 'bilinmiyor')
 
 
+EMBEDDING_PASSAGE_CAP = 31  # beyin_v3_embedding_index.MAX_PASSAGES (tests pin it)
 EMBEDDING_REASONS = {
     'jev_not_configured': 'Jev ayarli degil',
     'jev_config_invalid': 'jev.json bozuk',
@@ -101,6 +102,63 @@ def embedding_lines(result):
                      'hassas, daily/ ve sir iceren metin gonderilmez.')
     if result.get('mode', 'off') != 'off' and not result.get('key_present'):
         lines.append('OPENROUTER_API_KEY yok: embedding cagrisi yapilmaz, sonuclar yerel kalir.')
+    if index.get('capped_notes'):
+        lines.append('Uzun notlar: ' + str(index['capped_notes']) + ' notun yalniz ilk ' +
+                     str(EMBEDDING_PASSAGE_CAP) + ' pasaji vektorlendi; kalan kisimlari sozcukle bulunur.')
+    last = recent.get('last_index_update') or {}
+    if last.get('pending'):
+        lines.append('Son indeks guncellemesi: ' + str(last['pending']) + ' not bekliyor (' +
+                     ascii_text(last.get('code') or last.get('outcome')) + '); sonraki sync devam eder.')
+    budget = result.get('budget_today') or {}
+    if budget:
+        lines.append('Bugunku istek butcesi: ' + str(budget.get('calls')) + ' / ' + str(budget.get('limit')) +
+                     (' (doldu)' if budget.get('exhausted') else ''))
+    index_file = result.get('index_file')
+    if isinstance(index_file, dict):
+        if index_file.get('deleted'):
+            lines.append('Indeks dosyasi silindi (embedding-index.sqlite3).')
+        elif index_file.get('kept'):
+            lines.append('Indeks dosyasi korundu (embedding-index.sqlite3): artik guncellenmez, uygunlugunu yitiren notlarin '
+                         'vektorleri yine silinir. Silmek icin: beyin.py embedding off --purge')
+    return lines
+
+
+EMBEDDING_CONTEXT_CODES = {
+    'embedding_not_configured': 'embedding ayarli degil (beyin.py embedding on; OPENROUTER_API_KEY gerekir)',
+    'embedding_off': 'embedding kapali (beyin.py embedding on)',
+    'embedding_shadow': 'embedding golge modda: istem gonderildi, sonuc gosterilmez (beyin.py embedding on)',
+    'credentials_missing': 'OPENROUTER_API_KEY yok; istem gonderilmedi',
+    'query_too_short': 'soru cok kisa (en az 12 karakter); istem gonderilmedi',
+    'query_acknowledgement': 'soru yalniz onay sozcukleri tasiyor; istem gonderilmedi',
+    'query_sensitive': 'soru sir taramasina takildi; istem gonderilmedi',
+    'daily_budget_exhausted': 'gunluk istek butcesi doldu',
+    'deadline_exceeded': 'embedding istegi zaman asimina ugradi',
+    'index_unreadable': 'embedding indeksi okunamadi (beyin.py sync yeniden kurar)',
+    'config_invalid': 'embedding.json gecersiz',
+    'provider_unknown': 'embedding.json bu surumun tanimadigi bir saglayici adliyor',
+}
+
+
+def embedding_context_lines(semantic):
+    """`context --embedding`: the ungated semantic block after the local records. Shows each
+    result, the notice that they are not judged, and why there are none (diagnostics, hint)."""
+    results = semantic.get('results') or []
+    lines = ['Anlamsal sonuclar (embedding, kapisiz): ' + str(len(results)) + ' sonuc']
+    if semantic.get('notice') and (results or semantic.get('mode') == 'on'):
+        lines.append('Not: yalniz embedding benzerligiyle siralandi; Jev veya sozcuk eslesmesi bu sonuclari degerlendirmedi, '
+                     'en yakin notlar cevap icermese de listelenir.')
+    for number, item in enumerate(results, 1):
+        heading = (' > ' + plain_text(item.get('heading'))) if item.get('heading') else ''
+        lines.append(str(number) + '. ' + plain_text(item.get('title') or item.get('id')) + ' [' +
+                     plain_text(item.get('source')) + ']' + heading + ' (puan ' + str(item.get('score')) + ')')
+        excerpt = str(item.get('excerpt') or '')
+        lines += ['   ' + plain_text(line) for line in excerpt.splitlines() if line.strip()]
+        if item.get('excerpt_truncated'):
+            lines.append('   ...')
+    for code in semantic.get('diagnostics') or []:
+        lines.append('Embedding: ' + EMBEDDING_CONTEXT_CODES.get(code, plain_text(code)))
+    if semantic.get('hint'):
+        lines.append('Ipucu: ' + plain_text(semantic['hint']))
     return lines
 
 
@@ -152,6 +210,10 @@ def jev_lines(result):
                          ' --provider typesafe.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off' and not result.get('auto_context_applied'):
         lines.append('OpenRouter esikleri olculmedi: otomatik baglam puanlari yalniz kaydedilir, baglami degistirmez.')
+    if (result.get('provider_choice') or {}).get('reason') == 'openrouter_key_found':
+        lines.append('Saglayici kendiliginden secildi: openrouter, cunku OPENROUTER_API_KEY var, TYPESAFE_API_KEY yok ve daha once '
+                     'kayitli saglayici yoktu. Baska saglayici icin: beyin.py jev ' + ascii_text(result.get('mode')) +
+                     ' --provider typesafe')
     if (result.get('provider_choice') or {}).get('reason') == 'no_key_found':
         lines.append('TYPESAFE_API_KEY da OPENROUTER_API_KEY de bulunamadi; saglayici kaydedilmedi.'
                      ' Anahtari ekleyip komutu tekrarla ya da --provider typesafe|openrouter ile sec.')
@@ -1745,9 +1807,13 @@ def human_result(result, command, installed_version=None):
         message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
     elif command == 'context':
         records = result.get('records', [])
-        message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
+        semantic = result.get('embedding') if isinstance(result.get('embedding'), dict) else None
+        message = ('\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or
+                   ('Sozcukle eslesen kaynak bulunamadi.' if semantic is not None else 'Eslesen kaynak bulunamadi.'))
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
+        if semantic is not None:
+            message += '\n\n' + '\n'.join(embedding_context_lines(semantic))
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':

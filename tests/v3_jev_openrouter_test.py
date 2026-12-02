@@ -589,6 +589,28 @@ class CommandTest(unittest.TestCase):
         self.assertIn('jev on --provider typesafe', missing['warning'])
         self.assertIn('jev on --provider typesafe', entry.human_result(missing, 'jev'))
 
+    def test_an_automatic_openrouter_choice_is_explained_with_the_way_out(self):
+        result = self.ok('shadow', OPENROUTER_API_KEY=OR_KEY)
+        self.assertEqual(result['provider_choice']['reason'], 'openrouter_key_found')
+        notice = result['provider_choice_notice']
+        for expected in ('chosen automatically', 'OPENROUTER_API_KEY', 'no provider was saved before',
+                         'beyin.py jev shadow --provider typesafe'):
+            self.assertIn(expected, notice)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('v3_jev_openrouter_entry_choice', ENTRY)
+        entry = importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+        human = entry.human_result(result, 'jev')
+        self.assertIn('Saglayici kendiliginden secildi: openrouter', human)
+        self.assertIn('beyin.py jev shadow --provider typesafe', human)
+        self.assertTrue(human.isascii())
+        # A saved or explicit provider is not an automatic choice and says nothing of the kind.
+        for arguments in (('on',), ('on', '--provider', 'openrouter')):
+            again = self.ok(*arguments, OPENROUTER_API_KEY=OR_KEY)
+            self.assertNotIn('provider_choice_notice', again)
+            self.assertNotIn('kendiliginden', entry.human_result(again, 'jev'))
+        typesafe = self.ok('on', '--provider', 'typesafe', TYPESAFE_API_KEY=TS_KEY)
+        self.assertNotIn('provider_choice_notice', typesafe)
+
     def test_no_key_keeps_todays_typesafe_default_without_saving_it(self):
         result = self.ok('shadow')
         self.assertEqual((result['provider'], result['provider_choice']['reason']), ('typesafe', 'no_key_found'))

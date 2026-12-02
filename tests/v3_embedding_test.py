@@ -81,10 +81,11 @@ class FakeJev:
     """Decisions API answers; `values` maps a note title to its noul score (default low)."""
 
     def __init__(self, values=None, default=0.05):
-        self.values, self.default, self.calls = dict(values or {}), default, []
+        self.values, self.default, self.calls, self.called_at = dict(values or {}), default, [], []
 
     def __call__(self, endpoint, body, key, timeout):
         self.calls.append(dict(endpoint=endpoint, body=body, timeout=timeout))
+        self.called_at.append(time.monotonic())
         state = body['state']
         answers = {}
         for name, question in body['questions'].items():
@@ -462,14 +463,24 @@ class HookTest(EngineCase):
     def test_shadow_logs_and_changes_neither_the_request_nor_the_result(self):
         self.jev_on()
         plain_jev = FakeJev(dict(rollback=0.9))
-        plain = self.auto(jev=plain_jev)
+        plain = self.auto(jev=plain_jev, deadline=time.monotonic() + 3.5)
         self.embedding_on('shadow')
         self.clear_jev_cache()
         shadow_jev = FakeJev(dict(rollback=0.9))
-        shadow = self.auto(jev=shadow_jev)
+        # A slow embedding API: shadow must not make Jev wait for it or shorten Jev's timeout.
+        slow = FakeEmbeddings()
+        slow_call = slow.__call__
+        with patch.object(self, 'fake', lambda endpoint, body, key, timeout: (time.sleep(0.6), slow_call(endpoint, body, key, timeout))[1]):
+            started = time.monotonic()
+            shadow = self.auto(jev=shadow_jev, deadline=time.monotonic() + 3.5)
         self.assertEqual(shadow, plain)
         self.assertEqual(shadow_jev.calls[0]['body'], plain_jev.calls[0]['body'])
-        self.assertEqual(len(self.fake.calls), 1)
+        # Same timeout as without embedding (both are the 2.0 s cap minus the client's own few ms),
+        # and Jev was called before the embedding answered.
+        self.assertAlmostEqual(shadow_jev.calls[0]['timeout'], plain_jev.calls[0]['timeout'], delta=0.05)
+        self.assertGreater(shadow_jev.calls[0]['timeout'], 1.9)
+        self.assertLess(shadow_jev.called_at[0] - started, 0.5)
+        self.assertEqual(len(slow.calls), 1)
         row = [r for r in self.log() if r.get('event') == 'auto_context_shadow'][-1]
         self.assertEqual(row['mode'], 'shadow')
         self.assertGreaterEqual(row['new_to_pool'], 1)
@@ -541,8 +552,18 @@ class HookTest(EngineCase):
         self.jev_on()
         self.embedding_on()
         jev = FakeJev(dict(rollback=0.9))
-        self.auto(jev=jev, deadline=time.monotonic() + 1.8)
-        self.assertLessEqual(jev.calls[0]['timeout'], 1.8)
+        slow = FakeEmbeddings()
+        slow_call = slow.__call__
+        deadline = time.monotonic() + 1.8
+        # The embedding may take min(query_timeout 2.0, room - 1.0) = 0.8 s of a 1.8 s turn; it answers
+        # after 0.3 s, so Jev gets everything left until the deadline: about 1.5 s, never the 2.0 s cap.
+        with patch.object(self, 'fake', lambda endpoint, body, key, timeout: (time.sleep(0.3), slow_call(endpoint, body, key, timeout))[1]):
+            self.auto(jev=jev, deadline=deadline)
+        self.assertAlmostEqual(slow.calls[0]['timeout'], 0.8, delta=0.02)
+        left_at_call = deadline - jev.called_at[0]
+        self.assertAlmostEqual(jev.calls[0]['timeout'], left_at_call, delta=0.05)
+        self.assertLess(jev.calls[0]['timeout'], 1.55)
+        self.assertGreater(jev.calls[0]['timeout'], 1.2)
 
     def test_daily_budget_stops_queries(self):
         self.jev_on()
@@ -657,7 +678,7 @@ class ExplicitSearchTest(EngineCase):
 
 # ---------------------------------------------------------------------------------- CLI
 
-class CommandTest(unittest.TestCase):
+class CommandHelpers:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -685,6 +706,8 @@ class CommandTest(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+
+class CommandTest(CommandHelpers, unittest.TestCase):
     def test_command_matrix_and_human_output(self):
         status = self.ok('embedding', 'status')
         self.assertEqual((status['mode'], status['configured'], status['config_valid']), ('off', False, True))
@@ -777,6 +800,657 @@ class KeyLeakTest(EngineCase):
         log = (self.state / embedding.LOG_NAME).read_text(encoding='utf-8')
         for text in (self.QUERY, 'revert', 'rollback'):
             self.assertNotIn(text, log)
+
+
+
+# ---------------------------------------------------------------------------------- review fixes
+
+def config_file(state, **values):
+    state.mkdir(parents=True, exist_ok=True)
+    (state / embedding.CONFIG_NAME).write_text(json.dumps(dict(dict(mode='on', provider='openrouter'), **values)),
+                                               encoding='utf-8')
+
+
+def glossary(terms):
+    return ''.join('## Term %d\n\nDefinition of term %d with a few words.\n\n' % (i, i) for i in range(terms))
+
+
+class ProgressTest(Case):
+    """Review finding 1: one oversized note never blocks the others or burns the budget."""
+
+    def test_an_oversized_note_is_capped_and_never_blocks_the_notes_after_it(self):
+        # Sorted first by id, with 1,100 blocks: before the fix every update sent 1,024 of its
+        # texts, wrote nothing and left every other note pending forever.
+        self.record('a-glossary', glossary(1100))
+        for number in range(5):
+            self.record('b%d' % number, 'note %d about pricing plan' % number)
+        config_file(self.state, max_calls_per_sync=1)
+        first = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((first['embedded'], first['pending'], first['http_requests'], first['code']),
+                         (5, 1, 1, 'sync_budget_reached'))  # the small notes first, in one request
+        second = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((second['embedded'], second['pending'], second['http_requests'], second['capped']), (1, 0, 1, 1))
+        self.assertEqual(len(self.fake.calls[-1]['body']['input']), embedding.BATCH)  # 1 note + MAX_PASSAGES passages
+        third = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((third['http_requests'], third['pending']), (0, 0))
+        self.assertEqual(len(self.fake.calls), 2)
+        stats = embedding.status(self.state)['index']
+        self.assertEqual(stats['capped_notes'], 1)
+        self.assertIn('passage_cap', stats['capped_reason'])
+        last = embedding.status(self.state)['last_24h']['last_index_update']
+        self.assertEqual((last['pending'], last['capped']), (0, 1))
+        # The capped note still ranks by its whole-note vector and first passages.
+        record = next(r for r in self.store._records() if r['id'] == 'a-glossary')
+        self.assertEqual(len(index.texts_for(record)), index.MAX_PASSAGES + 1)
+
+    def test_every_note_fits_one_request_and_batches_never_split_a_note(self):
+        self.assertLessEqual(index.MAX_PASSAGES + 1, embedding.BATCH)
+        for number, size in enumerate((40, 3, 1, 25, 1, 60)):
+            self.record('n%d' % number, glossary(size) if size > 1 else 'short note %d' % number)
+        embedding.set_mode(self.state, 'on')
+        stats = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((stats['embedded'], stats['pending']), (6, 0))
+        sizes = [len(c['body']['input']) for c in self.fake.calls]
+        self.assertTrue(all(size <= embedding.BATCH for size in sizes), sizes)
+        # Whole notes per request: the text count of every request is a sum of whole plans.
+        plans = sorted(len(index.texts_for(r)) for r in self.store._records())
+        self.assertEqual(sum(sizes), sum(plans))
+
+
+class BudgetTest(Case):
+    """Review finding 2: the daily cap is a counter of its own, updated atomically."""
+
+    def query(self):
+        try:
+            embedding.embed(self.state, embedding.load_config(self.state), ['a prompt to embed'], purpose='query',
+                            timeout=2.0, transport=self.fake, path='hook')
+            return None
+        except embedding.EmbeddingError as exc:
+            return exc.code
+
+    def test_the_cap_holds_while_the_call_log_rotates(self):
+        config_file(self.state, max_calls_per_day=30)
+        with patch.object(embedding, 'LOG_LIMIT', 1500):  # rotates every few rows
+            codes = [self.query() for _ in range(45)]
+        self.assertEqual(len(self.fake.calls), 30)
+        self.assertEqual(codes[30:], ['daily_budget_exhausted'] * 15)
+        self.assertEqual(embedding.calls_today(self.state), 30)
+        self.assertTrue((self.state / (embedding.LOG_NAME + '.1')).exists())
+        self.assertLessEqual((self.state / embedding.LOG_NAME).stat().st_size, 1500 + 400)
+        self.assertTrue(embedding.status(self.state)['budget_today']['exhausted'])
+
+    def test_concurrent_requests_cannot_overshoot(self):
+        from concurrent.futures import ThreadPoolExecutor
+        config_file(self.state, max_calls_per_day=25)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            codes = list(pool.map(lambda _n: self.query(), range(60)))
+        self.assertEqual(len(self.fake.calls), 25)
+        self.assertEqual(codes.count(None), 25)
+        self.assertEqual(embedding.calls_today(self.state), 25)
+
+    def test_failed_requests_count_and_the_day_rolls_over(self):
+        config_file(self.state, max_calls_per_day=3)
+        self.fake.fail = urllib.error.HTTPError('u', 500, 'x', {}, None)
+        self.assertEqual([self.query() for _ in range(4)], ['http_server_error'] * 3 + ['daily_budget_exhausted'])
+        self.assertEqual(len(self.fake.calls), 3)
+        (self.state / embedding.BUDGET_NAME).write_text(json.dumps(dict(day='2000-01-01', calls=3)), encoding='utf-8')
+        self.assertEqual(embedding.calls_today(self.state), 0)
+        self.fake.fail = None
+        self.assertIsNone(self.query())
+        if os.name == 'posix':
+            self.assertEqual((self.state / embedding.BUDGET_NAME).stat().st_mode & 0o777, 0o600)
+
+    def test_rotation_keeps_both_files_readable(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        with patch.object(embedding, 'LOG_LIMIT', 600):
+            for _ in range(20):
+                embedding.log_call(self.state, dict(purpose='query', mode='on', texts=1, http_requests=1, latency_ms=5.0))
+        self.assertEqual(embedding.recent(self.state)['query_calls'], len(self.log()) + len(
+            (self.state / (embedding.LOG_NAME + '.1')).read_text(encoding='utf-8').splitlines()))
+
+
+class PurgeTest(Case):
+    """Review finding 6: ineligible vectors go without network, whatever the mode or key."""
+
+    def build(self):
+        self.note('a.md', 'Undo a release: revert the previous commit.')
+        self.note('b.md', 'Quartz pricing plan.')
+        self.note('c.md', 'Deploy steps for the site.')
+        self.sync()
+        embedding.set_mode(self.state, 'on')
+        self.assertEqual(index.update_index(self.store, transport=self.fake)['embedded'], 3)
+        return self.ids()
+
+    def test_off_or_missing_key_still_purges_deleted_and_ineligible_notes(self):
+        ids = self.build()
+        calls = len(self.fake.calls)
+        (self.vault / 'a.md').unlink()
+        self.note('b.md', 'Quartz pricing plan.', remote_allowed=False)
+        self.sync()
+        embedding.set_mode(self.state, 'off')
+        off = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((off['status'], off['purged']), ('off', 2))
+        self.assertEqual(set(self.rows()), {ids['c.md']})
+        embedding.set_mode(self.state, 'on')
+        os.environ.pop('OPENROUTER_API_KEY')
+        self.note('c.md', 'Deploy steps for the site.', sensitivity='sensitive')
+        self.sync()
+        nokey = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((nokey['code'], nokey['purged']), ('credentials_missing', 1))
+        self.assertEqual(self.rows(), {})
+        self.assertEqual(len(self.fake.calls), calls)
+        # Kill switch and a model change while off purge too, and never rebuild.
+        self.assertEqual([r['event'] for r in self.log() if r.get('event') == 'index_update'][-2:], ['index_update'] * 2)
+
+    def test_moved_under_an_excluded_path_or_superseded_is_purged_offline(self):
+        ids = self.build()
+        (self.vault / 'a.md').unlink()
+        self.note('sifre/a.md', 'Undo a release: revert the previous commit.')
+        self.note('d.md', 'Newer pricing.', supersedes=['b.md'])
+        self.sync()
+        stats = index.update_index(self.store, transport=self.fake, network=False)
+        self.assertEqual((stats['status'], stats['code'], stats['purged']), ('skipped', 'network_not_requested', 2))
+        self.assertEqual(set(self.rows()), {ids['c.md']})
+
+    def test_without_an_index_file_nothing_is_created(self):
+        self.record('a', 'Undo a release.')
+        for mode in ('off', 'on'):
+            embedding.set_mode(self.state, mode)
+            index.update_index(self.store, transport=self.fake, network=False)
+        self.assertFalse((self.state / index.INDEX_NAME).exists())
+        self.assertEqual(self.fake.calls, [])
+
+    def test_delete_index(self):
+        self.build()
+        self.assertTrue(index.delete_index(self.state))
+        self.assertFalse((self.state / index.INDEX_NAME).exists())
+        self.assertFalse(index.delete_index(self.state))
+
+
+class LookupFailureTest(EngineCase):
+    """Review finding 7: an embedding failure costs only the embedding candidates."""
+
+    def plain(self):
+        self.jev_on()
+        jev = FakeJev(dict(rollback=0.9))
+        plain = self.auto(jev=jev)
+        self.clear_jev_cache()
+        return plain, jev
+
+    def test_an_unreadable_index_leaves_jev_judging_the_lexical_pool(self):
+        plain, plain_jev = self.plain()
+        self.embedding_on()
+        for name, failure in (('connect', sqlite3.OperationalError('unable to open database file')),
+                              ('blob', ValueError('bytes length not a multiple of item size')),
+                              ('bug', RuntimeError('unexpected'))):
+            with self.subTest(name):
+                self.clear_jev_cache()
+                jev = FakeJev(dict(rollback=0.9))
+                with patch.object(index, 'load', side_effect=failure):
+                    result = self.auto(jev=jev)
+                self.assertEqual(len(jev.calls), 1)
+                self.assertEqual(jev.calls[0]['body'], plain_jev.calls[0]['body'])
+                self.assertEqual(result, plain)
+                row = [r for r in self.log() if r.get('event') == 'auto_context_degraded'][-1]
+                self.assertEqual(row['path'], 'hook')
+        failing = FakeJev(dict(rollback=0.9))
+        self.clear_jev_cache()
+        with patch.object(advisor, '_semantic_candidates', side_effect=KeyError('bug')):
+            self.assertEqual(self.auto(jev=failing), plain)
+        self.assertEqual(len(failing.calls), 1)
+
+    def set_vector(self, ident, ordinal, data, dim=None):
+        with closing(sqlite3.connect(self.state / index.INDEX_NAME)) as db, db:
+            db.execute('UPDATE vectors SET data=? WHERE record_id=? AND ordinal=?', (data, ident, ordinal))
+            if dim is not None:
+                db.execute('UPDATE notes SET dim=? WHERE record_id=?', (dim, ident))
+
+    def test_damaged_or_mismatched_vectors_are_skipped_then_re_embedded(self):
+        text = '## Kurulum\n\n' + 'Kurulum adimlari burada. ' * 60 + '\n\n## Geri alma\n\n' + 'Undo: revert the previous commit. ' * 40
+        self.record('runbook', text)
+        embedding.set_mode(self.state, 'on')
+        index.update_index(self.store, transport=self.fake)
+        config = embedding.load_config(self.state)
+        ranked = lambda: [i[0] for i in index.Lookup(self.state, config, self.QUERY, 2.0, self.fake).ranked()]
+        self.assertIn('runbook', ranked())
+        # A passage vector of another dimension: never a truncated dot product, the note is left out.
+        self.set_vector('runbook', 1, index.pack([1.0] + [0.0] * 15))
+        self.assertNotIn('runbook', ranked())
+        self.assertIn('rollback', ranked())
+        repaired = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((repaired['embedded'], repaired.get('dimension_mismatch')), (1, 1))
+        self.assertIn('runbook', ranked())
+        # A blob that is not float32 at all, and a whole note of another dimension.
+        self.set_vector('rollback', 0, b'\x00\x01\x02')
+        self.assertNotIn('rollback', ranked())
+        self.set_vector('rollback', 0, index.pack([0.5] * 16), dim=16)
+        self.assertNotIn('rollback', ranked())
+        self.assertEqual(index.update_index(self.store, transport=self.fake)['embedded'], 1)
+        self.assertIn('rollback', ranked())
+
+
+class IndexBoundsTest(Case):
+    """Review finding 8: wall clock, stats, lock contention, env_file, doctor and parser drift."""
+
+    def test_an_update_never_outlives_its_deadline(self):
+        for number in range(70):
+            self.record('n%02d' % number, 'note %d about pricing plan' % number)
+        config_file(self.state, index_timeout=20.0)
+        slow = lambda endpoint, body, key, timeout: time.sleep(3.0)
+        started = time.monotonic()
+        stats = index.update_index(self.store, transport=slow, deadline=time.monotonic() + 1.5)
+        self.assertLess(time.monotonic() - started, 2.2)
+        self.assertEqual((stats['status'], stats['code'], stats['embedded']), ('degraded', 'deadline_exceeded', 0))
+        # Less than a request's minimum left: no round starts at all.
+        stats = index.update_index(self.store, transport=self.fake, deadline=time.monotonic() + 0.5)
+        self.assertEqual((stats['code'], stats['http_requests']), ('deadline_reached', 0))
+        self.assertEqual(self.fake.calls, [])
+
+    def test_failed_and_unsent_batches_are_not_successes(self):
+        for number in range(40):
+            self.record('n%02d' % number, 'note %d about pricing plan' % number)
+        embedding.set_mode(self.state, 'on')
+        self.fake.fail = urllib.error.HTTPError('u', 500, 'x', {}, None)
+        stats = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((stats['http_requests'], stats['failed_requests'], stats['texts'], stats['embedded']), (2, 2, 0, 0))
+        os.environ.pop('OPENROUTER_API_KEY')
+        with patch.object(embedding, 'key_of', side_effect=[KEY, None, None]):
+            unsent = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((unsent['http_requests'], unsent['failed_requests'], unsent['code']), (0, 0, 'credentials_missing'))
+
+    def test_lock_contention_reads_as_index_busy_on_every_platform(self):
+        self.record('a', 'Undo a release.')
+        embedding.set_mode(self.state, 'on')
+        # msvcrt.locking raises a plain OSError (EACCES), not BlockingIOError.
+        if os.name == 'nt':
+            import msvcrt
+            target = patch.object(msvcrt, 'locking', side_effect=PermissionError(13, 'Permission denied'))
+        else:
+            import fcntl
+            target = patch.object(fcntl, 'flock', side_effect=PermissionError(13, 'Permission denied'))
+        with target:
+            stats = index.update_index(self.store, transport=self.fake)
+        self.assertEqual((stats['status'], stats['code']), ('skipped', 'index_busy'))
+        self.assertEqual(self.fake.calls, [])
+
+    def test_env_file_is_size_capped(self):
+        os.environ.pop('OPENROUTER_API_KEY')
+        env_file = self.root / 'keys.env'
+        env_file.write_text('OPENROUTER_API_KEY=%s\n' % KEY + '# padding\n' * 8000, encoding='utf-8')
+        config = dict(embedding.DEFAULTS, env_file=str(env_file))
+        self.assertGreater(env_file.stat().st_size, embedding.ENV_FILE_LIMIT)
+        self.assertIsNone(embedding.key_of(config))
+        env_file.write_text('OPENROUTER_API_KEY=%s\n' % KEY, encoding='utf-8')
+        self.assertEqual(embedding.key_of(config), KEY)
+
+    def test_env_file_parsing_is_the_jev_clients(self):
+        env_file = self.root / 'keys.env'
+        os.environ.pop('OPENROUTER_API_KEY')
+        lines = ['OPENROUTER_API_KEY=%s' % KEY, 'export OPENROUTER_API_KEY="%s"' % KEY, "  OPENROUTER_API_KEY = '%s'  " % KEY,
+                 'OPENROUTER_API_KEY="%s' % KEY, 'OPENROUTER_API_KEY=', '#OPENROUTER_API_KEY=%s' % KEY,
+                 'export  OPENROUTER_API_KEY=%s' % KEY, 'OPENROUTER_API_KEY=a=b', 'OPENROUTER_API_KEYX=%s' % KEY,
+                 'TYPESAFE_API_KEY=x\nOPENROUTER_API_KEY=first\nOPENROUTER_API_KEY=second']
+        for line in lines:
+            with self.subTest(line=line):
+                env_file.write_text(line + '\n', encoding='utf-8')
+                config = dict(env_file=str(env_file))
+                self.assertEqual(embedding._environment(config).get('OPENROUTER_API_KEY'),
+                                 client._environment(config).get('OPENROUTER_API_KEY'))
+        os.environ['OPENROUTER_API_KEY'] = 'from-environment'
+        self.assertEqual(embedding._environment(dict(env_file=str(env_file)))['OPENROUTER_API_KEY'],
+                         client._environment(dict(env_file=str(env_file)))['OPENROUTER_API_KEY'])
+
+    def test_kill_switch_values_match_jevs(self):
+        embedding.set_mode(self.state, 'on')
+        for value in ('1', '0', '', 'true', 'yes', 'no'):
+            with self.subTest(value=value), patch.dict(os.environ, {embedding.DISABLE_ENV: value, 'BEYIN_JEV_DISABLE': value}):
+                self.assertEqual(embedding.killed(self.state), client.killed(self.state))
+                self.assertEqual(embedding.killed(self.state), value == '1')
+
+
+class ManualGateTest(EngineCase):
+    """Review finding 5: `context --jev` embeds nothing when Jev itself cannot be called."""
+    PROJECT = 'quartz'
+
+    def test_no_prompt_embedding_without_a_callable_advisor(self):
+        self.embedding_on()
+        query = 'eski surume nasil donerim deploy sonrasi'
+        cases = [('jev key missing', lambda: client.set_mode(self.state, 'on', provider='typesafe')),
+                 ('kill switch', lambda: (client.set_mode(self.state, 'on', provider='openrouter'),
+                                          (self.state / 'jev.disabled').write_text('', encoding='utf-8'))),
+                 ('mode off', lambda: ((self.state / 'jev.disabled').unlink(),
+                                       client.set_mode(self.state, 'off', provider='openrouter'))),
+                 ('context feature disabled', lambda: client.set_mode(self.state, 'on', provider='openrouter',
+                                                                      disable=['context']))]
+        for name, arrange in cases:
+            with self.subTest(name):
+                arrange()
+                jev = FakeJev()
+                advisor.advise_context(self.store, query, project='quartz', transport=jev, embedding_transport=self.fake)
+                self.assertEqual(self.fake.calls, [])
+                self.assertFalse(advisor.context_can_call(self.state))
+        client.set_mode(self.state, 'on', provider='openrouter', enable=['context'])
+        self.assertTrue(advisor.context_can_call(self.state))
+        advisor.advise_context(self.store, query, project='quartz', transport=FakeJev(), embedding_transport=self.fake)
+        self.assertEqual(len(self.fake.calls), 1)
+
+
+class ExplicitCommandTest(CommandHelpers, unittest.TestCase):
+    """Findings 3, 5, 6, 8 at the command line. Any request that would leave the machine goes to a
+    closed local proxy port, so a regression fails fast instead of reaching OpenRouter."""
+
+    def setUp(self):
+        super().setUp()
+        import socket
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        proxy = 'http://127.0.0.1:%d' % port
+        self.env = dict(self.env, HTTPS_PROXY=proxy, https_proxy=proxy, OPENROUTER_API_KEY=KEY, NO_PROXY='', no_proxy='')
+
+    def build_index(self):
+        """An index made in process with the fake API, as `sync` would have made it."""
+        from beyin_v3_sync import SyncEngine
+        with patch.dict(os.environ, {'OPENROUTER_API_KEY': KEY}):
+            engine = SyncEngine(self.vault, self.state)
+            engine.sync()
+            embedding.set_mode(self.state, 'on')
+            self.assertEqual(index.update_index(engine.store, transport=FakeEmbeddings())['embedded'], 1)
+
+    def test_context_jev_without_a_jev_key_neither_indexes_nor_embeds(self):
+        self.build_index()
+        self.ok('jev', 'on', '--provider', 'typesafe')
+        (self.vault / 'notes/new.md').write_text('# New\n\nA new note about deploy steps.\n', encoding='utf-8')
+        result = self.ok('context', 'eski surume nasil donerim deploy', '--project', 'p', '--jev')
+        self.assertEqual((result['embedding_index']['status'], result['embedding_index']['code']),
+                         ('skipped', 'network_not_requested'))
+        rows = [json.loads(l) for l in (self.state / embedding.LOG_NAME).read_text(encoding='utf-8').splitlines()]
+        self.assertFalse([r for r in rows if r.get('purpose') == 'query'])
+        self.assertEqual(sum(r.get('http_requests', 0) for r in rows if r.get('purpose') == 'index'), 1)  # the build
+
+    def test_recover_views_purges_but_never_indexes(self):
+        self.build_index()
+        (self.vault / 'notes/rollback.md').unlink()
+        result = self.ok('recover-views')
+        self.assertEqual((result['embedding_index']['code'], result['embedding_index']['purged']), ('network_not_requested', 1))
+
+    def test_off_says_whether_the_index_is_kept_and_purge_deletes_it(self):
+        self.build_index()
+        off = self.ok('embedding', 'off')
+        self.assertEqual(off['index_file'], dict(name=index.INDEX_NAME, kept=True, deleted=False,
+                                                 next='beyin.py embedding off --purge'))
+        human = self.entry().human_result(off, 'embedding')
+        self.assertIn('Indeks dosyasi korundu', human)
+        self.assertIn('embedding off --purge', human)
+        self.assertNotEqual(self.cli('embedding', 'on', '--purge').returncode, 0)
+        purged = self.ok('embedding', 'off', '--purge')
+        self.assertEqual((purged['index_file']['kept'], purged['index_file']['deleted']), (False, True))
+        self.assertFalse((self.state / index.INDEX_NAME).exists())
+        self.assertIn('Indeks dosyasi silindi', self.entry().human_result(purged, 'embedding'))
+
+    def test_doctor_ignores_a_false_kill_switch_value(self):
+        for value in ('0', '', 'false'):
+            with self.subTest(value=value):
+                doctor = self.ok('doctor', BEYIN_EMBEDDING_DISABLE=value)
+                self.assertNotIn('embedding', doctor)
+                self.assertNotIn('Embedding', self.entry().human_result(doctor, 'doctor'))
+        self.assertTrue(self.ok('doctor', BEYIN_EMBEDDING_DISABLE='1')['embedding']['kill_switch'])
+        self.assertFalse(any(self.state.glob('embedding*')))
+
+    def test_human_context_output_shows_the_semantic_results(self):
+        entry = self.entry()
+        result = dict(records=[], embedding=dict(mode='on', gated=False, notice='Ungated semantic results ...', results=[
+            dict(id='x', title='Rollback', source='notes/rollback.md', score=0.81, heading='Geri alma',
+                 excerpt='Undo a release:\nrevert the previous commit.', excerpt_truncated=True)]))
+        human = entry.human_result(result, 'context')
+        self.assertNotIn('Eslesen kaynak bulunamadi.', human)
+        for expected in ('Anlamsal sonuclar (embedding, kapisiz): 1 sonuc', '1. Rollback [notes/rollback.md] > Geri alma (puan 0.81)',
+                         '   revert the previous commit.', 'Jev veya sozcuk eslesmesi bu sonuclari degerlendirmedi'):
+            self.assertIn(expected, human)
+        empty = entry.human_result(dict(records=[], embedding=dict(mode='off', results=[], diagnostics=['embedding_not_configured'],
+                                                                   hint='beyin.py embedding on (needs OPENROUTER_API_KEY)')), 'context')
+        self.assertIn('Embedding: embedding ayarli degil', empty)
+        self.assertIn('Ipucu: beyin.py embedding on', empty)
+        # Without --embedding the output is unchanged.
+        self.assertEqual(entry.human_result(dict(records=[]), 'context'), 'Eslesen kaynak bulunamadi.')
+        # End to end without a configured source: the command's own result renders its diagnostic.
+        raw = self.ok('context', 'revert previous commit', '--embedding')
+        rendered = entry.human_result(raw, 'context')
+        self.assertIn('notes/rollback.md', rendered)
+        self.assertIn('Embedding: embedding ayarli degil', rendered)
+
+    def test_passage_cap_mirror(self):
+        self.assertEqual(self.entry().EMBEDDING_PASSAGE_CAP, index.MAX_PASSAGES)
+
+
+# ---------------------------------------------------------------------------------- the real hook
+
+HOOK_WRAPPER = r"""import contextlib, importlib.util, io, json, sys, time
+scripts, tests, hook, vault, state, spec_json = sys.argv[1:7]
+spec = json.loads(spec_json)
+sys.path.insert(0, scripts)
+sys.path.insert(0, tests)
+import beyin_v3_embedding as embedding, beyin_v3_jev_client as client
+from v3_embedding_test import FakeEmbeddings, FakeJev
+fake, jev = FakeEmbeddings(), FakeJev(spec.get('jev', {}))
+def embedding_transport(endpoint, body, key, timeout):
+    time.sleep(spec.get('embedding_delay', 0))
+    return fake(endpoint, body, key, timeout)
+def jev_transport(endpoint, body, key, timeout):
+    answer = jev(endpoint, body, key, timeout)
+    time.sleep(spec.get('jev_delay', 0))
+    return answer
+# The same seams the in-process tests use: the modules' default transports.
+embedding._transport, client._transport = embedding_transport, jev_transport
+module_spec = importlib.util.spec_from_file_location('hook_under_test', hook)
+module = importlib.util.module_from_spec(module_spec)
+sys.modules[module_spec.name] = module
+module_spec.loader.exec_module(module)
+sys.argv = ['hook', '--vault', vault, '--state', state, '--harness', 'claude']
+payload = dict(hook_event_name='UserPromptSubmit', prompt=spec['prompt'], session_id='sentetik')
+if spec.get('project'):
+    payload['project'] = spec['project']
+sys.stdin = io.StringIO(json.dumps(payload))
+buffer = io.StringIO()
+started = time.monotonic()
+with contextlib.redirect_stdout(buffer):
+    module.main()
+elapsed = time.monotonic() - started
+sys.stdout.write('REPORT:' + json.dumps(dict(
+    output=buffer.getvalue(), elapsed=elapsed, budget=module.HOOK_BUDGET,
+    embedding_calls=[c['body']['input'] for c in fake.calls],
+    jev=[dict(titles=sorted(n['title'] for n in c['body']['state'].get('notes', {}).values()), timeout=c['timeout'],
+              at=at - started, body=c['body']) for c, at in zip(jev.calls, jev.called_at)])))
+"""
+
+
+class HookProcessTest(unittest.TestCase):
+    """The installed per-turn hook entry point (beyin_v3_hook.py main) in its own process, with
+    embedding.json and jev.json present and both APIs faked at their transports."""
+
+    QUERY = 'deploy sonrasi eski surume nasil donerim acaba'
+    ROLL = 'Undo a release: revert the previous commit then redeploy MARKERROLL.'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.wrapper = self.root / 'wrapper.py'
+        self.wrapper.write_text(HOOK_WRAPPER, encoding='utf-8')
+        patcher = patch.dict(os.environ, {**windows_runtime_env(), 'OPENROUTER_API_KEY': KEY}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        from v3_package_helpers import inherited_env
+        self.env = inherited_env(**dict(isolated_env(self.root / 'home'), OPENROUTER_API_KEY=KEY, BEYIN_V3_NO_SPAWN='1'))
+        self.vault, self.state = self.make('main')
+
+    def make(self, name):
+        vault, state = self.root / name / 'vault', self.root / name / 'state'
+        vault.mkdir(parents=True)
+        return vault, state
+
+    def note(self, vault, name, text, **meta):
+        path = vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('---\n' + json.dumps(dict(meta, title=meta.get('title', Path(name).stem))) + '\n---\n' + text + '\n',
+                        encoding='utf-8')
+
+    def sync(self, vault, state):
+        from beyin_v3_sync import SyncEngine
+        engine = SyncEngine(vault, state)
+        engine.sync()
+        return engine.store
+
+    def notes(self, vault, **meta):
+        self.note(vault, 'deploy.md', 'Deploy steps: push to main, the site server pulls. Deploy notes sonrasi kontrol.', **meta)
+        self.note(vault, 'rollback.md', self.ROLL, **meta)
+
+    def arrange(self, vault, state, *, jev='on', embedding_mode='on'):
+        store = self.sync(vault, state)
+        if jev is not None:
+            client.set_mode(state, jev, provider='openrouter', enable=['auto_context'])
+        if embedding_mode is not None:
+            embedding.set_mode(state, embedding_mode)
+            self.assertEqual(index.update_index(store, transport=FakeEmbeddings())['status'], 'ok')
+        return store
+
+    def hook(self, vault=None, state=None, **spec):
+        import shutil
+        vault, state = vault or self.vault, state or self.state
+        shutil.rmtree(state / '.cache' / 'jev', ignore_errors=True)
+        spec.setdefault('prompt', self.QUERY)
+        spec.setdefault('jev', dict(rollback=0.9))
+        result = subprocess.run([sys.executable, str(self.wrapper), str(SCRIPTS), str(ROOT / 'tests'),
+                                 str(SCRIPTS / 'beyin_v3_hook.py'), str(vault), str(state), json.dumps(spec)],
+                                capture_output=True, timeout=120, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace')[-3000:])
+        report = json.loads(result.stdout.decode('utf-8').split('REPORT:', 1)[1])
+        self.assertNotIn(KEY, json.dumps(report))
+        return report
+
+    @staticmethod
+    def context(report):
+        import re
+        output = report['output'].strip()
+        if output in ('', '{}'):
+            return ''
+        text = json.loads(output)['hookSpecificOutput']['additionalContext']
+        return re.sub(r'now=[^;]*;', 'now=;', text)
+
+    def test_a_note_found_by_meaning_reaches_jev_and_is_delivered(self):
+        self.notes(self.vault)
+        self.arrange(self.vault, self.state)
+        report = self.hook()
+        self.assertEqual(report['embedding_calls'], [[self.QUERY]])
+        self.assertEqual(len(report['jev']), 1)
+        self.assertIn('rollback', report['jev'][0]['titles'])
+        self.assertIn('MARKERROLL', self.context(report))
+        self.assertLess(report['elapsed'], report['budget'])
+
+    def test_jev_off_or_absent_is_identical_to_no_embedding_and_sends_nothing(self):
+        self.notes(self.vault)
+        self.arrange(self.vault, self.state, jev='off', embedding_mode=None)
+        baseline = self.hook()
+        embedding.set_mode(self.state, 'on')
+        self.assertEqual(index.update_index(self.sync(self.vault, self.state), transport=FakeEmbeddings())['embedded'], 2)
+        with_embedding = self.hook()
+        self.assertEqual(with_embedding['embedding_calls'], [])
+        self.assertEqual(with_embedding['jev'], [])
+        self.assertEqual(self.context(with_embedding), self.context(baseline))
+        (self.state / 'jev.json').unlink()
+        absent = self.hook()
+        self.assertEqual((absent['embedding_calls'], absent['jev']), ([], []))
+        self.assertEqual(self.context(absent), self.context(baseline))
+
+    def test_an_embedding_timeout_leaves_jev_running_on_lexical_candidates(self):
+        self.notes(self.vault)
+        self.arrange(self.vault, self.state, embedding_mode=None)
+        lexical = self.hook()
+        self.assertEqual(lexical['embedding_calls'], [])
+        embedding.set_mode(self.state, 'on')
+        self.assertEqual(index.update_index(self.sync(self.vault, self.state), transport=FakeEmbeddings())['embedded'], 2)
+        late = self.hook(embedding_delay=5.0)
+        self.assertEqual(len(late['jev']), 1)
+        self.assertEqual(late['jev'][0]['body'], lexical['jev'][0]['body'])
+        self.assertEqual(self.context(late), self.context(lexical))
+        self.assertNotIn('MARKERROLL', self.context(late))
+        self.assertLess(late['elapsed'], late['budget'])
+
+    def test_the_hook_deadline_bounds_embedding_plus_jev(self):
+        self.notes(self.vault)
+        self.arrange(self.vault, self.state)
+        report = self.hook(embedding_delay=10.0, jev_delay=10.0)
+        budget = report['budget']
+        self.assertLess(report['elapsed'], budget)
+        call = report['jev'][0]
+        # auto_context gets deadline = started + HOOK_BUDGET - 0.3: Jev may run only until then.
+        self.assertLessEqual(call['at'] + call['timeout'], budget - 0.3 + 0.05)
+        # The embedding waited min(query_timeout, room - 1.0) and Jev kept the rest (>= ~1 s).
+        self.assertGreater(call['timeout'], 0.9)
+
+    def test_a_stale_index_never_offers_a_note_that_became_ineligible(self):
+        for change in ('remote_allowed_false', 'private', 'sensitive', 'superseded', 'moved_to_sifre'):
+            with self.subTest(change):
+                vault, state = self.make(change)
+                self.notes(vault)
+                self.arrange(vault, state)
+                if change == 'remote_allowed_false':
+                    self.note(vault, 'rollback.md', self.ROLL, remote_allowed=False)
+                elif change == 'private':
+                    self.note(vault, 'rollback.md', self.ROLL, visibility='private')
+                elif change == 'sensitive':
+                    self.note(vault, 'rollback.md', self.ROLL, sensitivity='sensitive')
+                elif change == 'superseded':
+                    self.note(vault, 'newer.md', 'unrelated replacement', supersedes=['rollback.md'])
+                else:
+                    (vault / 'rollback.md').unlink()
+                    self.note(vault, 'sifre/rollback.md', self.ROLL)
+                self.sync(vault, state)  # the sources change; the embedding index is NOT updated
+                report = self.hook(vault, state)
+                self.assertEqual(len(report['embedding_calls']), 1)  # the stale index was consulted
+                self.assertNotIn('MARKERROLL', json.dumps([c['body'] for c in report['jev']]))
+                self.assertNotIn('MARKERROLL', report['output'])
+
+    def test_a_note_of_another_project_is_never_offered(self):
+        self.note(self.vault, 'deploy.md', 'Deploy steps: push to main, the site server pulls. Deploy notes sonrasi kontrol.',
+                  project='alpha')
+        self.note(self.vault, 'rollback.md', self.ROLL, project='beta')
+        self.arrange(self.vault, self.state)
+        alpha = self.hook(project='alpha')
+        self.assertEqual(len(alpha['embedding_calls']), 1)
+        self.assertNotIn('rollback', [t for call in alpha['jev'] for t in call['titles']])
+        self.assertNotIn('MARKERROLL', alpha['output'])
+        beta = self.hook(project='beta')
+        self.assertIn('rollback', beta['jev'][0]['titles'])
+
+
+class MaintenanceWorkerTest(Case):
+    """The background maintenance worker (drain_queue maintenance=True) updates and purges the index;
+    the worker a prompt hook waits for (maintenance=False) never does."""
+
+    def test_worker_index_path(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('hook_for_worker_test', SCRIPTS / 'beyin_v3_hook.py')
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        vault, state = self.vault.resolve(), self.state.resolve()
+        self.note('a.md', 'Undo a release: revert the previous commit.')
+        self.note('b.md', 'Quartz pricing plan.')
+        embedding.set_mode(state, 'on')
+        with patch.object(embedding, '_transport', self.fake):
+            hook.drain_queue(vault, state, maintenance=False)
+            self.assertEqual(self.fake.calls, [])
+            self.assertFalse((state / index.INDEX_NAME).exists())
+            hook.drain_queue(vault, state, maintenance=True)
+            self.assertEqual(len(self.fake.calls), 1)
+            self.assertEqual(len(self.rows()), 2)
+            # Embedding switched off by deleting its settings: the index is still purged offline.
+            (state / embedding.CONFIG_NAME).unlink()
+            self.note('b.md', 'Quartz pricing plan.', visibility='private')
+            hook.drain_queue(vault, state, maintenance=True)
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual([r['reason'] if 'reason' in r else r.get('event') for r in self.log()][-1], 'index_update')
 
 
 if __name__ == '__main__':

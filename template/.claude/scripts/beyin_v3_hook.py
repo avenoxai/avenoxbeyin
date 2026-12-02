@@ -973,9 +973,10 @@ def drain_queue(vault, state, maintenance=False):
             except Exception:
                 pass
             # The optional embedding index (docs/v3/EMBEDDING.md) is brought up to date only here,
-            # in a worker no hook waits for, and only when embedding.json exists. Bounded requests;
-            # a slow or failing API ends the update, never the worker.
-            if (state / 'embedding.json').exists():
+            # in a worker no hook waits for, and only when embedding.json or the index exists.
+            # Bounded requests; a slow or failing API ends the update, never the worker. Vectors of
+            # deleted or no longer eligible notes are purged even with embedding off or no key.
+            if (state / 'embedding.json').exists() or (state / 'embedding-index.sqlite3').exists():
                 try:
                     from beyin_v3_embedding_index import update_index
                     update_index(engine.store, reason='worker')

@@ -4,21 +4,29 @@ Storage: `embedding-index.sqlite3` in the state directory (0600), derived data t
 deleted at any time. It holds vectors, record ids, content hashes and passage offsets; no
 note text, no titles, no paths, no prompts and no prompt vectors.
 
-    meta(key, value)                       schema, fingerprint (provider + model + endpoint)
-    notes(record_id, content_hash, blocks, dim, indexed_at)
+    meta(key, value)                       schema, fingerprint (provider + model + endpoint), dim
+    notes(record_id, content_hash, blocks, dim, indexed_at, capped)
     vectors(record_id, ordinal, start, end, data)
         ordinal 0 = the whole-note vector ("title\\ntext", at most NOTE_CHARS characters);
         ordinal 1.. = one vector per passage of beyin_v3_passage.split_blocks (the engine's own
         heading-aware blocks, so a best passage maps straight onto the evidence spans the
-        Jev card and the delivery already use). A note with a single block has no separate
-        passage vector: its passage score is its note score.
-        data = float32 little-endian, unit length.
+        Jev card and the delivery already use), at most MAX_PASSAGES per note; `capped` counts
+        the blocks past that bound. A note with a single block has no separate passage vector:
+        its passage score is its note score.
+        data = float32 little-endian, unit length; every vector of the index has meta `dim`.
 
 Incremental: a note whose content hash (title, text, source, block parameters) is unchanged
 costs nothing. A changed note loses its rows at once (it stays reachable lexically) and is
-embedded again; a note that is deleted, superseded or no longer eligible is purged. A change
-of provider, model or endpoint empties the index. Requests per update and per day are bounded
-(beyin_v3_embedding.DEFAULTS); a failing or slow API ends the update, never the caller.
+embedded again; a note that is deleted, superseded or no longer eligible is purged, also when
+embedding is off or no key is set (purging is local). A note whose rows do not match the index
+dimension is treated as changed. A change of provider, model or endpoint empties the index.
+Requests per update and per day are bounded (beyin_v3_embedding.DEFAULTS); a failing or slow
+API ends the update, never the caller.
+
+Progress is guaranteed: a note never needs more than one request (1 + MAX_PASSAGES <= BATCH
+texts), notes are packed whole into batches smallest first, and every finished batch is
+written at once. One long note can therefore neither block the notes after it nor make every
+update re-send the same texts.
 """
 from array import array
 from concurrent.futures import ThreadPoolExecutor
@@ -38,9 +46,22 @@ import beyin_v3_embedding as settings
 
 INDEX_NAME = 'embedding-index.sqlite3'
 LOCK_NAME = 'embedding-index.lock'
-SCHEMA = 1
+# 2: notes.capped, meta dim, at most MAX_PASSAGES passage vectors per note. A schema-1 file is
+# dropped and rebuilt by the next update (derived data).
+SCHEMA = 2
 CHUNKER_VERSION = 1
 NOTE_CHARS = 6000
+# Passage vectors per note. With the whole-note vector a note is at most settings.BATCH texts,
+# i.e. one request, so every update that can send one request finishes at least one note. A
+# note with more blocks keeps vectors for its first MAX_PASSAGES blocks; the rest of it is
+# reachable by words only (lexical search) and `embedding status` counts it as capped. 31
+# passages cover ~28,000 characters of text (900-character blocks).
+MAX_PASSAGES = settings.BATCH - 1
+CAPPED_REASON = ('passage_cap: notes with more than %d passages get vectors for the whole note and their first %d '
+                 'passages; later passages are found by words only' % (MAX_PASSAGES, MAX_PASSAGES))
+# A round of index requests starts only with at least this many seconds left before the update's
+# deadline (index_seconds); its requests time out at the deadline.
+MIN_INDEX_REQUEST = 1.0
 # Ranking: score(note) = NOTE_WEIGHT * cos(prompt, whole-note vector)
 #                      + (1 - NOTE_WEIGHT) * max cos(prompt, passage vector).
 # beyin-retrieval-eval docs/RETRIEVAL-SYSTEM.md "Tur 2" (R4-R7): on the 95-note Turkish dev
@@ -84,30 +105,41 @@ def unpack(blob):
 
 def content_hash(record):
     from beyin_v3_passage import BLOCK_TARGET, BLOCK_OVERLAP
-    blob = json.dumps([CHUNKER_VERSION, BLOCK_TARGET, BLOCK_OVERLAP, NOTE_CHARS, str(record.get('title') or ''),
+    blob = json.dumps([CHUNKER_VERSION, BLOCK_TARGET, BLOCK_OVERLAP, NOTE_CHARS, MAX_PASSAGES, str(record.get('title') or ''),
                        record.get('text', ''), str(record.get('source', ''))], ensure_ascii=False)
     return hashlib.sha256(blob.encode('utf-8', 'surrogatepass')).hexdigest()
 
 
 def remote_allowed(record):
-    """beyin_v3_jev.remote_allowed, the Jev remote rule (tests pin the two together)."""
+    """beyin_v3_jev.remote_allowed, the Jev remote rule. Not imported from there: that module loads
+    the Jev client, which a user of `context --embedding` alone never needs. PrivacyTest pins the
+    two over every combination of the three fields."""
     from beyin_v3 import effective_visibility
     return (effective_visibility(record) in ('public', 'internal') and record.get('remote_allowed', True) is True
             and record.get('sensitivity', 'internal') in ('public', 'internal', 'normal'))
 
 
-def texts_for(record):
-    """[(ordinal, start, end, embedded text)]: the whole-note vector first, then passages."""
+def _blocks(record):
     from beyin_v3_passage import split_blocks
+    return split_blocks(record['text'])
+
+
+def texts_for(record, blocks=None):
+    """[(ordinal, start, end, embedded text)]: the whole-note vector first, then at most
+    MAX_PASSAGES passages."""
     title = str(record.get('title') or '')
     text = record['text']
     out = [(0, 0, len(text), (title + '\n' + text)[:NOTE_CHARS])]
-    blocks = split_blocks(text)
+    blocks = _blocks(record) if blocks is None else blocks
     if len(blocks) > 1:
-        for number, (head, start, end) in enumerate(blocks, 1):
+        for number, (head, start, end) in enumerate(blocks[:MAX_PASSAGES], 1):
             lead = title + ('\n' + head if head else '')
             out.append((number, start, end, ((lead + '\n\n') if lead else '') + text[start:end]))
     return out
+
+
+def capped_blocks(blocks):
+    return max(0, len(blocks) - MAX_PASSAGES) if len(blocks) > 1 else 0
 
 
 def indexable(store):
@@ -138,6 +170,16 @@ def indexable(store):
     return out
 
 
+_TABLES = """
+    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS notes(record_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL,
+                                     blocks INTEGER NOT NULL, dim INTEGER NOT NULL, indexed_at REAL NOT NULL,
+                                     capped INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS vectors(record_id TEXT NOT NULL, ordinal INTEGER NOT NULL, start INTEGER NOT NULL,
+                                       end INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(record_id, ordinal));
+"""
+
+
 def _connect(state, write):
     path = index_path(state)
     if write:
@@ -147,13 +189,12 @@ def _connect(state, write):
         db = sqlite3.connect(str(path), timeout=1.0)
         if fresh:
             os.chmod(path, 0o600)
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS notes(record_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL,
-                                             blocks INTEGER NOT NULL, dim INTEGER NOT NULL, indexed_at REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS vectors(record_id TEXT NOT NULL, ordinal INTEGER NOT NULL, start INTEGER NOT NULL,
-                                               end INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(record_id, ordinal));
-        """)
+        schema = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone() and \
+            dict(db.execute('SELECT key, value FROM meta')).get('schema')
+        if schema is not None and schema != str(SCHEMA):
+            # Another layout (an older build of this feature): derived data, dropped and rebuilt.
+            db.executescript('DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS meta;')
+        db.executescript(_TABLES)
         return db
     if not path.is_file() or path.is_symlink():
         return None
@@ -162,118 +203,157 @@ def _connect(state, write):
 
 @contextmanager
 def _writer_lock(state):
-    """Non-blocking: a second index update skips instead of paying for the same vectors."""
-    lock = Path(state) / LOCK_NAME
-    if lock.is_symlink():
-        raise BlockingIOError('index_busy')
-    with lock.open('a+b') as handle:
-        os.chmod(lock, 0o600)
-        handle.seek(0)
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == 'nt':
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    """Non-blocking: a second index update skips (index_busy) instead of paying for the same vectors.
+    Contention reads the same on Windows (msvcrt raises OSError) as on POSIX (BlockingIOError)."""
+    with settings.file_lock(Path(state) / LOCK_NAME, 0.0):
+        yield
 
 
-def update_index(store, *, transport=None, reason='sync', max_calls=None, deadline=None):
+def _purge(store, db, stats):
+    """Local, no network: drop the vectors of every note that is gone, changed, no longer
+    eligible (private, local-only, sensitive, superseded, excluded path, secret) or whose rows
+    do not match the index dimension. Returns (eligible records, their content hashes)."""
+    wanted = indexable(store)
+    stats['notes'] = len(wanted)
+    hashes = {ident: content_hash(record) for ident, record in wanted.items()}
+    known = dict(db.execute('SELECT record_id, content_hash FROM notes'))
+    meta = dict(db.execute('SELECT key, value FROM meta'))
+    index_dim = int(meta['dim']) if str(meta.get('dim', '')).isdigit() else None
+    broken = {row[0] for row in db.execute(
+        'SELECT n.record_id FROM notes n LEFT JOIN vectors v ON v.record_id = n.record_id GROUP BY n.record_id '
+        'HAVING COUNT(v.record_id) != n.blocks + 1 OR SUM(length(v.data) != 4 * n.dim) > 0 OR (? IS NOT NULL AND n.dim != ?)',
+        (index_dim, index_dim))}
+    stale = [ident for ident, digest in known.items() if hashes.get(ident) != digest or ident in broken]
+    if stale:
+        with db:
+            db.executemany('DELETE FROM vectors WHERE record_id=?', [(i,) for i in stale])
+            db.executemany('DELETE FROM notes WHERE record_id=?', [(i,) for i in stale])
+        stats['purged'] = sum(1 for i in stale if i not in wanted)
+        if broken:
+            stats['dimension_mismatch'] = len(broken & set(stale))
+    # Orphan vectors (a crash between two statements) never outlive their note row.
+    with db:
+        db.execute('DELETE FROM vectors WHERE record_id NOT IN (SELECT record_id FROM notes)')
+    return wanted, hashes
+
+
+def update_index(store, *, transport=None, reason='sync', max_calls=None, deadline=None, network=True):
     """Bring the index in line with the indexable records. Never raises; returns counters.
 
-    Mode off (or the kill switch) touches nothing. One failing request ends this update; what
-    was embedded before it is kept, the rest stays pending for the next update.
+    Purging is local and always runs on an existing index file, whatever the mode, key or
+    `network`. Embedding new or changed notes needs mode shadow/on, a key and network=True.
+    One failing request ends this update; what was embedded before it is kept, the rest stays
+    pending for the next update.
     """
     started = time.monotonic()
     state = store.state_dir
     stats = dict(reason=reason, status='ok', notes=0, unchanged=0, embedded=0, pending=0, purged=0,
-                 texts=0, http_requests=0)
+                 texts=0, http_requests=0, failed_requests=0, capped=0)
+    config = None
     try:
         config = settings.load_config(state)
     except (ValueError, OSError) as exc:
-        return dict(stats, status='config_invalid', code=str(exc) if str(exc) == 'provider_unknown' else 'config_invalid')
-    if config['mode'] == 'off':
-        return dict(stats, status='off')
-    if not settings.key_of(config):
-        return dict(stats, status='skipped', code='credentials_missing')
-    budget = config['max_calls_per_sync'] if max_calls is None else max_calls
-    if deadline is None:
+        stats.update(status='config_invalid', code=str(exc) if str(exc) == 'provider_unknown' else 'config_invalid')
+    if config is not None:
+        if config['mode'] == 'off':
+            stats['status'] = 'off'
+        elif not network:
+            stats.update(status='skipped', code='network_not_requested')
+        elif not settings.key_of(config):
+            stats.update(status='skipped', code='credentials_missing')
+    local_only = stats['status'] != 'ok'
+    if local_only and not index_path(state).exists():
+        return stats
+    budget = (config['max_calls_per_sync'] if max_calls is None else max_calls) if config else 0
+    if deadline is None and config:
         deadline = started + config['index_seconds']
     try:
         with _writer_lock(state):
             db = _connect(state, True)
             try:
-                _update(store, db, config, stats, budget, transport, deadline)
+                if local_only:
+                    _purge(store, db, stats)
+                else:
+                    _update(store, db, config, stats, budget, transport, deadline)
             finally:
                 db.close()
     except BlockingIOError:
-        stats.update(status='skipped', code='index_busy')
+        if not local_only:
+            stats.update(status='skipped', code='index_busy')
     except (OSError, sqlite3.Error):
-        stats.update(status='degraded', code='index_unavailable')
+        if not local_only:
+            stats.update(status='degraded', code='index_unavailable')
     except Exception:  # an index update never fails its caller (sync, worker, context)
-        stats.update(status='degraded', code='index_failed')
+        if not local_only:
+            stats.update(status='degraded', code='index_failed')
     stats['ms'] = round((time.monotonic() - started) * 1000, 1)
-    if stats['http_requests'] or stats['purged'] or stats['status'] != 'ok':
-        settings.log_call(state, dict(event='index_update', mode=config['mode'], outcome=stats['status'],
+    if stats['http_requests'] or stats['purged'] or (stats['status'] != 'ok' and not local_only):
+        settings.log_call(state, dict(event='index_update', mode=config['mode'] if config else 'off', outcome=stats['status'],
                                       notes=stats['embedded'], pending=stats['pending'], purged=stats['purged'],
+                                      capped=stats['capped'], failed_requests=stats['failed_requests'],
                                       code=stats.get('code'), latency_ms=stats['ms']))
     return stats
+
+
+def _reset(db, fingerprint, config):
+    with db:
+        db.execute('DELETE FROM vectors')
+        db.execute('DELETE FROM notes')
+        db.execute('DELETE FROM meta')
+        db.executemany('INSERT INTO meta VALUES (?,?)', [('schema', str(SCHEMA)), ('fingerprint', fingerprint),
+                                                          ('model', config['model'])])
+
+
+def _batches(todo, plans):
+    """Whole notes packed into requests of at most settings.BATCH texts, in `todo` order."""
+    out, current = [], []
+    for ident in todo:
+        items = [(ident,) + item for item in plans[ident]]
+        if current and len(current) + len(items) > settings.BATCH:
+            out.append(current)
+            current = []
+        current.extend(items)
+    if current:
+        out.append(current)
+    return out
 
 
 def _update(store, db, config, stats, budget, transport, deadline):
     fingerprint = settings.fingerprint(config)
     meta = dict(db.execute('SELECT key, value FROM meta'))
     if meta.get('fingerprint') != fingerprint or meta.get('schema') != str(SCHEMA):
-        with db:
-            db.execute('DELETE FROM vectors')
-            db.execute('DELETE FROM notes')
-            db.execute('DELETE FROM meta')
-            db.executemany('INSERT INTO meta VALUES (?,?)', [('schema', str(SCHEMA)), ('fingerprint', fingerprint),
-                                                              ('model', config['model'])])
+        _reset(db, fingerprint, config)
         stats['rebuilt'] = bool(meta)
-    wanted = indexable(store)
-    stats['notes'] = len(wanted)
+    wanted, hashes = _purge(store, db, stats)
     known = dict(db.execute('SELECT record_id, content_hash FROM notes'))
-    hashes = {ident: content_hash(record) for ident, record in wanted.items()}
-    stale = [ident for ident, digest in known.items() if hashes.get(ident) != digest]
-    if stale:
-        with db:
-            db.executemany('DELETE FROM vectors WHERE record_id=?', [(i,) for i in stale])
-            db.executemany('DELETE FROM notes WHERE record_id=?', [(i,) for i in stale])
-        stats['purged'] = sum(1 for i in stale if i not in wanted)
     stats['unchanged'] = sum(1 for ident in wanted if known.get(ident) == hashes[ident])
-    # Orphan vectors (a crash between two statements) never outlive their note row.
-    with db:
-        db.execute('DELETE FROM vectors WHERE record_id NOT IN (SELECT record_id FROM notes)')
-    todo = sorted(ident for ident in wanted if known.get(ident) != hashes[ident])
-    plans = {ident: texts_for(wanted[ident]) for ident in todo}
-    queue_ = [(ident,) + item for ident in todo for item in plans[ident]]  # (ident, ordinal, start, end, text)
-    done = {}
-    vectors = {}
-    batches = [queue_[i:i + settings.BATCH] for i in range(0, len(queue_), settings.BATCH)]
+    todo = [ident for ident in wanted if known.get(ident) != hashes[ident]]
+    blocks = {ident: _blocks(wanted[ident]) for ident in todo}
+    plans = {ident: texts_for(wanted[ident], blocks[ident]) for ident in todo}
+    # Smallest notes first: a first build of a large vault makes most notes findable early,
+    # and a long note waits behind the short ones instead of in front of them.
+    todo.sort(key=lambda ident: (len(plans[ident]), ident))
+    batches = _batches(todo, plans)
+    meta = dict(db.execute('SELECT key, value FROM meta'))
+    index_dim = int(meta['dim']) if str(meta.get('dim', '')).isdigit() else None
+    done = set()
     position = 0
     while position < len(batches):
         if stats['http_requests'] >= budget:
             stats['code'] = 'sync_budget_reached'
             break
-        if deadline is not None and time.monotonic() >= deadline:
+        remaining = (deadline - time.monotonic()) if deadline is not None else config['index_timeout']
+        if remaining < MIN_INDEX_REQUEST:
             stats['code'] = 'deadline_reached'
             break
-        # Up to INDEX_CONCURRENCY requests at once, within the request budget.
+        # A round can always finish before the deadline: its requests time out at it.
+        timeout = min(config['index_timeout'], remaining)
         round_ = batches[position:position + min(INDEX_CONCURRENCY, budget - stats['http_requests'])]
-        stats['http_requests'] += len(round_)
 
         def send(batch):
             try:
                 return settings.embed(store.state_dir, config, [item[4] for item in batch], purpose='index',
-                                      timeout=config['index_timeout'], transport=transport, path='index')
+                                      timeout=timeout, transport=transport, path='index')
             except settings.EmbeddingError as exc:
                 return exc
         if len(round_) == 1:
@@ -281,33 +361,44 @@ def _update(store, db, config, stats, budget, transport, deadline):
         else:
             with ThreadPoolExecutor(max_workers=len(round_)) as pool:
                 results = list(pool.map(send, round_))
+        position += len(round_)
         failed = None
         for batch, result in zip(round_, results):
             if isinstance(result, settings.EmbeddingError):
                 failed = failed or result
-                if result.code in ('daily_budget_exhausted', 'credentials_missing'):
-                    stats['http_requests'] -= 1
+                if result.sent:  # sent and failed: counted, never as a success
+                    stats['http_requests'] += 1
+                    stats['failed_requests'] += 1
                 continue
+            stats['http_requests'] += 1
+            dim = len(result[0])
+            if index_dim is None or dim != index_dim:
+                if index_dim is not None:
+                    # The provider changed the model's dimension: what is stored cannot be compared
+                    # with new prompts any more. Start over with this batch.
+                    with db:
+                        db.execute('DELETE FROM vectors')
+                        db.execute('DELETE FROM notes')
+                    done.clear()
+                    stats['rebuilt'] = True
+                    stats['code'] = 'dimension_changed'
+                index_dim = dim
+                with db:
+                    db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)', ('dim', str(dim)))
             stats['texts'] += len(batch)
+            vectors = {}
             for item, vector in zip(batch, result):
-                vectors[(item[0], item[1])] = (item[2], item[3], vector)
-        position += len(round_)
-        # Write every note whose vectors are all here; a failure keeps what was finished.
-        complete = []
-        for ident in todo:
-            if ident in done:
-                continue
-            ordinals = [o for o, _s, _e, _t in plans[ident]]
-            if all((ident, o) in vectors for o in ordinals):
-                complete.append((ident, ordinals))
-        if complete:
+                vectors.setdefault(item[0], []).append((item[1], item[2], item[3], vector))
             with db:
-                for ident, ordinals in complete:
-                    rows = [(ident, o) + vectors[(ident, o)][:2] + (pack(vectors[(ident, o)][2]),) for o in ordinals]
-                    db.executemany('INSERT OR REPLACE INTO vectors VALUES (?,?,?,?,?)', rows)
-                    db.execute('INSERT OR REPLACE INTO notes VALUES (?,?,?,?,?)',
-                               (ident, hashes[ident], len(ordinals) - 1, len(vectors[(ident, 0)][2]), time.time()))
-                    done[ident] = True
+                for ident, rows in vectors.items():
+                    db.executemany('INSERT OR REPLACE INTO vectors VALUES (?,?,?,?,?)',
+                                   [(ident, o, s, e, pack(v)) for o, s, e, v in rows])
+                    capped = capped_blocks(blocks[ident])
+                    db.execute('INSERT OR REPLACE INTO notes VALUES (?,?,?,?,?,?)',
+                               (ident, hashes[ident], len(rows) - 1, dim, time.time(), capped))
+                    done.add(ident)
+                    if capped:
+                        stats['capped'] += 1
         if failed is not None:
             stats.update(status='degraded', code=failed.code)
             break
@@ -321,7 +412,11 @@ def index_stats(state, config):
         return dict(present=False)
     try:
         meta = dict(db.execute('SELECT key, value FROM meta'))
-        notes, blocks = db.execute('SELECT COUNT(*), COALESCE(SUM(blocks), 0) FROM notes').fetchone()
+        if meta.get('schema') != str(SCHEMA):
+            return dict(present=True, notes=0, passages=0, vectors=0, bytes=index_path(state).stat().st_size,
+                        model=meta.get('model'), matches_config=False, last_indexed_at=None, capped_notes=0)
+        notes, blocks, capped = db.execute('SELECT COUNT(*), COALESCE(SUM(blocks), 0), '
+                                           'COALESCE(SUM(capped > 0), 0) FROM notes').fetchone()
         vectors = db.execute('SELECT COUNT(*) FROM vectors').fetchone()[0]
         last = db.execute('SELECT MAX(indexed_at) FROM notes').fetchone()[0]
     except sqlite3.Error:
@@ -329,54 +424,85 @@ def index_stats(state, config):
     finally:
         db.close()
     size = index_path(state).stat().st_size
-    return dict(present=True, notes=notes, passages=blocks, vectors=vectors, bytes=size,
-                model=meta.get('model'), matches_config=meta.get('fingerprint') == settings.fingerprint(config),
-                last_indexed_at=round(last, 3) if last else None)
+    out = dict(present=True, notes=notes, passages=blocks, vectors=vectors, bytes=size,
+               model=meta.get('model'), dim=int(meta['dim']) if str(meta.get('dim', '')).isdigit() else None,
+               matches_config=meta.get('fingerprint') == settings.fingerprint(config),
+               last_indexed_at=round(last, 3) if last else None, capped_notes=capped)
+    if capped:
+        out['capped_reason'] = CAPPED_REASON
+    return out
+
+
+def delete_index(state):
+    """`embedding off --purge`: delete the derived index (and SQLite side files). True if one existed.
+    Refused (index_busy) while an update holds the writer lock."""
+    path = index_path(state)
+    existed = path.exists() or path.is_symlink()
+    try:
+        with _writer_lock(state):
+            for name in (INDEX_NAME, INDEX_NAME + '-journal', INDEX_NAME + '-wal', INDEX_NAME + '-shm'):
+                (Path(state) / name).unlink(missing_ok=True)
+    except BlockingIOError:
+        raise ValueError('index_busy') from None
+    return existed
 
 
 # ------------------------------------------------------------------ ranking
 
 def load(state, fingerprint, allowed=None, hashes=None):
-    """{record_id: (note vector, [(start, end, vector)])} for the current fingerprint.
+    """{record_id: (note vector, [(start, end, vector)])} for the current fingerprint and schema.
 
-    `hashes`, when given, receives {record_id: content hash the vectors were made from}.
+    `hashes`, when given, receives {record_id: content hash the vectors were made from}. A note
+    whose rows do not all have the index dimension (a damaged blob, a partial write) is left out
+    here and re-embedded by the next update; it is never compared on a truncated dot product.
+    Raises sqlite3.Error when the file cannot be read; Lookup turns that into a diagnostic.
     """
     db = _connect(state, False)
     if db is None:
         return {}
     try:
         meta = dict(db.execute('SELECT key, value FROM meta'))
-        if meta.get('fingerprint') != fingerprint:
+        if meta.get('fingerprint') != fingerprint or meta.get('schema') != str(SCHEMA):
             return {}
-        out = {}
-        if hashes is not None:
-            hashes.update(db.execute('SELECT record_id, content_hash FROM notes'))
+        index_dim = int(meta['dim']) if str(meta.get('dim', '')).isdigit() else None
+        notes = {ident: (digest, dim) for ident, digest, dim in db.execute('SELECT record_id, content_hash, dim FROM notes')}
+        out, bad = {}, set()
         for ident, ordinal, start, end, data in db.execute(
                 'SELECT v.record_id, v.ordinal, v.start, v.end, v.data FROM vectors v JOIN notes n '
                 'ON n.record_id = v.record_id ORDER BY v.record_id, v.ordinal'):
-            if allowed is not None and ident not in allowed:
+            if (allowed is not None and ident not in allowed) or ident in bad:
+                continue
+            dim = notes[ident][1]
+            if index_dim is None or dim != index_dim or not isinstance(data, bytes) or len(data) != 4 * dim:
+                bad.add(ident)
+                out.pop(ident, None)
                 continue
             entry = out.setdefault(ident, [None, []])
             if ordinal == 0:
                 entry[0] = unpack(data)
             else:
                 entry[1].append((start, end, unpack(data)))
-        return {k: v for k, v in out.items() if v[0] is not None}
-    except sqlite3.Error:
-        return {}
+        found = {k: v for k, v in out.items() if v[0] is not None}
+        if hashes is not None:
+            hashes.update({k: notes[k][0] for k in found})
+        return found
     finally:
         db.close()
 
 
 def rank(vectors, query_vector):
-    """[(record_id, score, note_cos, passage_cos, (start, end) or None)] best first."""
+    """[(record_id, score, note_cos, passage_cos, (start, end) or None)] best first.
+    Only vectors of the prompt's dimension are compared."""
     out = []
+    size = len(query_vector)
     for ident, (note, passages) in vectors.items():
-        if len(note) != len(query_vector):
+        if len(note) != size:
             continue
         note_cos = sum(map(mul, query_vector, note))
         best, span = note_cos, None
         for start, end, vector in passages:
+            if len(vector) != size:
+                continue
             cosine = sum(map(mul, query_vector, vector))
             if span is None or cosine > best:
                 best, span = cosine, (start, end)
@@ -390,6 +516,7 @@ class Lookup:
 
     def __init__(self, state, config, query, timeout, transport=None, path='hook'):
         self.state, self.config, self.timeout = state, config, timeout
+        self.mode = config['mode']
         self.query = settings.query_text(query)
         self.vector = None
         self.code = None
@@ -410,16 +537,29 @@ class Lookup:
         except Exception:
             self.code = 'request_failed'
 
-    def ranked(self, allowed=None):
-        """Ranked candidates among `allowed` ids, or [] after a failure or timeout."""
+    def ranked(self, allowed=None, until=None):
+        """Ranked candidates among `allowed` ids, or [] after a failure or timeout.
+
+        Waits for the request at most until its own timeout, and never past `until` (a
+        time.monotonic() value). Any error reading or ranking the index is a diagnostic
+        (`index_unreadable`), never an exception: the caller's turn goes on without it.
+        """
         if self.elapsed is None:
-            self._thread.join(max(0.0, self.timeout - (time.monotonic() - self.started)) + 0.05)
+            wait = max(0.0, self.timeout - (time.monotonic() - self.started)) + 0.05
+            if until is not None:
+                wait = max(0.0, min(wait, until - time.monotonic()))
+            self._thread.join(wait)
             self.elapsed = time.monotonic() - self.started
-            if self.vector is None:
+            vector = self.vector
+            if vector is None:
                 self.code = self.code or 'deadline_exceeded'
             else:
-                self._all = rank(load(self.state, settings.fingerprint(self.config), hashes=self._hashes), self.vector)
-        if self.vector is None:
+                try:
+                    self._all = rank(load(self.state, settings.fingerprint(self.config), hashes=self._hashes), vector)
+                except Exception:
+                    self._all, self._hashes = [], {}
+                    self.code = 'index_unreadable'
+        if self.code:
             return []
         return [item for item in self._all if allowed is None or item[0] in allowed]
 
@@ -434,6 +574,8 @@ def start_hook_lookup(store, query, *, strict_slots, timeout_cap, deadline=None,
     Only when Jev can apply loose candidates (mode on, auto_context, measured thresholds,
     key present), a loose slot is free, the prompt passes the gate, a key is set, the index
     has vectors for this model and the daily budget allows. Otherwise no call is made.
+    The caller treats a `shadow` lookup as a side measurement: Jev neither waits for it nor
+    loses any of its timeout (beyin_v3_jev.auto_context).
     """
     from beyin_v3_jev import AUTO_POOL
     state = store.state_dir
@@ -455,9 +597,7 @@ def start_hook_lookup(store, query, *, strict_slots, timeout_cap, deadline=None,
     timeout = min(config['query_timeout'], room - 1.0)
     if timeout < 0.3:
         return None
-    lookup = Lookup(state, config, query, timeout, transport, 'hook')
-    lookup.mode = config['mode']
-    return lookup
+    return Lookup(state, config, query, timeout, transport, 'hook')
 
 
 def manual_lookup(store, query, *, timeout=5.0, transport=None, path='jev_context'):
