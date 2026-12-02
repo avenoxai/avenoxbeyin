@@ -9188,14 +9188,16 @@ def _agent_card_path(vault, job):
     return path
 
 
-def _agent_find_renamed_card(vault, state, job):
+def _agent_renamed_cards(vault, state, job_ids):
+    """One inbox pass: job id -> its only card, or None when two or more cards claim the job."""
     root = Path(vault).resolve()
     inbox_dir = _agent_no_links(inbox(vault, state))
     if not inbox_dir.is_relative_to(root):
         raise ValueError('Yakala gelen kutusu vault disinda.')
+    found = {}
     if not inbox_dir.is_dir():
-        return None
-    match = None
+        return found
+    wanted = set(job_ids)
     for entry in inbox_dir.iterdir():
         if entry.suffix.lower() != '.md':
             continue
@@ -9206,12 +9208,18 @@ def _agent_find_renamed_card(vault, state, job):
             meta, _ = read_card(checked)
         except (OSError, ValueError):
             continue
-        if meta.get('ajan_isi') != job['id']:
+        owner = meta.get('ajan_isi')
+        if not isinstance(owner, str) or owner not in wanted:  # a hand-edited list or number owns no job
             continue
-        if match is not None:
-            raise ValueError('Ayni ajan isi birden fazla karta ait.')
-        match = checked
-    return match
+        found[owner] = None if owner in found else checked
+    return found
+
+
+def _agent_find_renamed_card(vault, state, job):
+    found = _agent_renamed_cards(vault, state, (job['id'],))
+    if job['id'] in found and found[job['id']] is None:
+        raise ValueError('Ayni ajan isi birden fazla karta ait.')
+    return found.get(job['id'])
 
 
 def _agent_update_card(vault, job, status, reason='', **fields):
@@ -10392,20 +10400,22 @@ def _agent_ask_view(client, as_json):
 
 def _agent_waiting_cards(vault, state, jobs):
     """Cards an approval_required job still owns: its onay-bekliyor card, or ajanda while the card write is pending."""
-    waiting = set()
+    waiting, owned, unresolved = set(), [], []
     for job in jobs:
         if job['state'] != 'approval_required':
             continue
         try:
-            path = _agent_card_path(vault, job)  # also a card left in a previous inbox
+            owned.append((job, _agent_card_path(vault, job)))  # also a card left in a previous inbox
         except (OSError, ValueError, KeyError, TypeError):
-            try:
-                # Same path and uniqueness rule as the worker: two cards for one job are not counted.
-                path = _agent_find_renamed_card(vault, state, job)
-            except (OSError, ValueError):
-                continue
-            if path is None:
-                continue
+            unresolved.append(job)
+    if unresolved:
+        try:
+            # One inbox pass with the worker's path and uniqueness rule: two cards for one job are not counted.
+            renamed = _agent_renamed_cards(vault, state, [job['id'] for job in unresolved])
+        except (OSError, ValueError):
+            renamed = {}
+        owned += [(job, renamed[job['id']]) for job in unresolved if renamed.get(job['id']) is not None]
+    for job, path in owned:
         try:
             meta, _ = read_card(path)
         except (OSError, UnicodeDecodeError):
