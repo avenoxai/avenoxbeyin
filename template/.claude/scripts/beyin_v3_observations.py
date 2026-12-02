@@ -100,16 +100,19 @@ def _posix_state(fd):
             _DarwinAttributes().check_acl(fd)  # raises on an extended ACL or a failed inspection
         except OSError:
             return WIDE
-    elif hasattr(os, 'listxattr'):
-        import errno
-        try:
-            names = os.listxattr(fd)
-        except OSError as error:
-            if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
-                raise  # an ACL that cannot be read is no proof
-            names = []  # no extended attributes on this file system, so no POSIX ACL either
-        if 'system.posix_acl_access' in names:  # the name the note writer also refuses
-            return WIDE
+        return PRIVATE
+    if not sys.platform.startswith('linux') or not hasattr(os, 'listxattr'):
+        return LINKED  # an ACL model this check cannot read is no proof
+    import errno
+    try:
+        names = os.listxattr(fd)
+    except OSError as error:
+        if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise  # an ACL that cannot be read is no proof
+        names = []  # no extended attributes on this file system, so no ACL either
+    # POSIX ACL (the name the note writer also refuses), NFSv4 ACL, rich ACL.
+    if {'system.posix_acl_access', 'system.nfs4_acl', 'system.richacl'} & set(names):
+        return WIDE
     return PRIVATE
 
 
@@ -201,7 +204,11 @@ def _windows_open(path, new):
             raise
     finally:
         kernel.LocalFree(wanted)
-    info = os.fstat(fd)
+    try:
+        info = os.fstat(fd)
+    except BaseException:
+        os.close(fd)
+        raise
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         return fd, LINKED
@@ -224,7 +231,13 @@ def _open_state(path, new):
 def open_private_new(path):
     """fd of a new file that only this user can open; FileExistsError when the path exists; ValueError
     (and no file left) where the platform cannot prove it."""
-    fd, state = _open_state(path, new=True)
+    try:
+        fd, state = _open_state(path, new=True)
+    except FileExistsError:
+        raise
+    except BaseException:
+        Path(path).unlink(missing_ok=True)  # created by this call, then its check failed
+        raise
     if state != PRIVATE:
         os.close(fd)
         os.unlink(path)
