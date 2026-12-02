@@ -504,12 +504,20 @@ def _check_windows_replacement_metadata(source, staged):
     import ctypes
     from ctypes import wintypes
 
-    if _windows_security_descriptor(source, 0x06) != _windows_security_descriptor(staged, 0x06):
+    # Preserve the combined owner/group/DACL decision; partial reads only explain a refusal.
+    if _windows_security_descriptor(source, 0x07) != _windows_security_descriptor(staged, 0x07):
+        try:
+            owner_only = (_windows_security_descriptor(source, 0x06) ==
+                          _windows_security_descriptor(staged, 0x06) and
+                          _windows_security_descriptor(source, 0x01) !=
+                          _windows_security_descriptor(staged, 0x01))
+        except OSError:
+            owner_only = False
+        if owner_only:
+            raise OSError('Windows replacement has a different owner than the source; source preserved. '
+                          'Set the owner to the current user, then rerun: icacls "<file>" /setowner <user>')
         raise OSError('Windows replacement has different access metadata; source preserved')
-    if _windows_security_descriptor(source, 0x01) != _windows_security_descriptor(staged, 0x01):
-        # An elevated process often leaves BUILTIN\Administrators as the owner; the new file is owned by this user.
-        raise OSError('Windows replacement has a different owner than the source; source preserved. '
-                      'Set the owner to the current user, then rerun: icacls "<file>" /setowner <user>')
+
     class StreamData(ctypes.Structure):
         _fields_ = [('size', ctypes.c_longlong), ('name', wintypes.WCHAR * 296)]
 

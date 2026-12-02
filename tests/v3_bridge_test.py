@@ -2319,6 +2319,21 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
         with self.assertRaisesRegex(OSError, r'different owner.*icacls .*/setowner'):
             self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
 
+    def test_combined_descriptor_is_the_authoritative_replacement_gate(self):
+        # Partial reads are for labelling a refusal, not authorizing replacement.
+        import ctypes
+
+        def descriptor(path, parts):
+            if parts == 0x07:
+                return path.encode()
+            return b'equal-for-diagnostic-read'
+
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(ctypes, 'WinDLL', create=True,
+                           side_effect=AssertionError('stream inspection must not follow a descriptor refusal'))):
+            with self.assertRaisesRegex(OSError, 'different access metadata'):
+                bridge._check_windows_replacement_metadata('source', 'staged')
+
     def test_dacl_or_group_difference_keeps_the_access_metadata_refusal(self):
         with self.assertRaisesRegex(OSError, 'different access metadata'):
             self.check({'source': (b'admins', b'a'), 'staged': (b'user', b'b')})
