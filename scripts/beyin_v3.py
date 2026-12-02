@@ -2012,6 +2012,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     marker = None
                 if marker is not None and (preferences._is_redirected_or_nonregular(marker) or marker.st_size != 0):
                     raise ValueError('receipt-notice.enabled must be an empty regular file')
+            import beyin_v3_releases as releases
+            releases.preferences(state)  # read-only here: an invalid file refuses before anything is saved
             # Context-fill config (issue #685): machine-local in state/context-fill.json
             import beyin_v3_context_fill as context_fill
             fill_changes = {}
