@@ -165,7 +165,10 @@ def extract_wikilinks(text):
     return results
 
 
-MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\(([^)\r\n]{1,500})\)")
+# A destination is <angle bracketed> (may hold parentheses, a title may follow) or holds only
+# balanced parentheses, as CommonMark reads it: [a](Toplantı%20(eski).md).
+MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\("
+                                   r"(<[^<>\r\n]{1,500}>[^()\r\n]{0,500}|(?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500})\)")
 
 
 def extract_markdown_links(text):
@@ -186,14 +189,14 @@ def extract_markdown_links(text):
             if not raw_target:
                 continue
 
-            # Strip <...> wrapper if present
-            if raw_target.startswith("<") and raw_target.endswith(">") and len(raw_target) >= 2:
-                raw_target = raw_target[1:-1].strip()
-
-            # Trim title attribute if present (e.g. target.md "title")
-            parts = raw_target.split(None, 1)
-            if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
-                raw_target = parts[0]
+            if raw_target.startswith("<"):
+                # <...> may hold spaces and parentheses; a title may follow the closing >.
+                raw_target = raw_target[1:raw_target.index(">")].strip()
+            else:
+                # Trim title attribute if present (e.g. target.md "title")
+                parts = raw_target.split(None, 1)
+                if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
+                    raw_target = parts[0]
 
             # Ignore pure anchor-only links (#section)
             if raw_target.startswith("#"):
