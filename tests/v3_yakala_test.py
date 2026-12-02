@@ -426,8 +426,10 @@ class YakalaUnitTest(unittest.TestCase):
                 again = cli('ekle', url, '--neden', 'yeni neden')
                 self.assertEqual((again['status'], again['id'], again['durum']), ('mevcut_karta_eklendi', first['id'], before))
                 self.assertEqual({row['id']: row['durum'] for row in cli('liste')['kartlar']}[first['id']], before)
-                self.assertIn('yeni neden', yakala.find_card(self.vault, first['id'], state)['body'])
-                if before in yakala.DONE_STATUSES:
+                body = yakala.find_card(self.vault, first['id'], state)['body']
+                self.assertEqual(yakala._section(body, 'Neden').strip(), 'ilk neden')  # the first reason is not replaced
+                self.assertIn('yeni neden', body.split('## Yeniden yakalandi', 1)[1])
+                if before in ('islendi', 'cikarildi', 'hata'):
                     self.assertIn('yakala isle ' + first['id'], again['ipucu'])
                     self.assertIn('yakala isle ' + first['id'], yakala.human(again, 'ekle'))
                 else:
@@ -438,6 +440,18 @@ class YakalaUnitTest(unittest.TestCase):
         yakala.finish(self.vault, first['id'], state=state)
         replay = yakala.capture(self.vault, url=url, why='ilk', state=state, capture_id='a' * 32)
         self.assertEqual(replay['status'], 'ayni_yakalama')
+        self.assertEqual(yakala.find_card(self.vault, first['id'], state)['meta']['durum'], 'islendi')
+
+    def test_reprocess_hint_quotes_a_card_name_with_spaces(self):
+        state = Path(self.tmp.name) / 'state'
+        url = 'https://ornek.com/takim-notlari'
+        first = yakala.capture(self.vault, url=url, why='ilk', state=state)
+        yakala.finish(self.vault, first['id'], state=state)
+        card = yakala.find_card(self.vault, first['id'], state)
+        card['path'].rename(card['path'].with_name('Takim Notlari.md'))
+        again = yakala.capture(self.vault, url=url, why='yeni', state=state)
+        self.assertEqual(again['id'], 'Takim Notlari')
+        self.assertIn('yakala isle "Takim Notlari"', again['ipucu'])
 
     def test_recapture_then_bulk_isle_keeps_the_first_raw_output(self):
         state = Path(self.tmp.name) / 'state'
