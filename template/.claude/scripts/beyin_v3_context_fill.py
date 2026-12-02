@@ -206,7 +206,7 @@ def _extract_context_tokens(payload, transcript_session=None):
                 content = row["message"].get("content")
                 texts = ([content] if isinstance(content, str) else
                          [part.get("text", "") for part in content if isinstance(part, dict)])
-                if any(isinstance(text, str) and "[kaydetme]" in text for text in texts):
+                if any(_has_optout_text(text) for text in texts):
                     return 0
                 break
             if not tokens and row.get("type") == "assistant" and not row.get("isApiErrorMessage"):
