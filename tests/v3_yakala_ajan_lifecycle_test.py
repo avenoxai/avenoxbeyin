@@ -354,6 +354,26 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
         card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
         self.assertEqual(self.waiting(), (1, 1))
 
+    def test_unrelated_card_with_list_job_id_does_not_hide_a_renamed_approval(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
+        # Another card carries a list-typed ajan_isi (hand edit); it must not stop the status command.
+        (card['path'].parent / 'ilgisiz.md').write_bytes(
+            b'---\ntur: "yakala"\ndurum: "ajanda"\najan_isi: ["baska-is"]\n---\n\nIlgisiz kart.\n')
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+
+    def test_two_cards_for_one_renamed_job_are_not_counted(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        renamed = card['path'].with_name('yeni-ad-' + card['path'].name)
+        card['path'].rename(renamed)
+        copy = renamed.with_name('kopya-' + card['path'].name)
+        copy.write_bytes(renamed.read_bytes())
+        self.assertEqual(self.waiting(), (0, 2))
+
 
 
 class AgentBridgeLeaseTest(unittest.TestCase):
