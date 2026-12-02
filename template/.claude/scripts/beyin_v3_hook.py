@@ -1862,8 +1862,10 @@ def main(*, grant_origin=None):
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
                 try:
-                    from beyin_v3_usage import flagged_notes
-                    flagged = len(flagged_notes(state, store))
+                    from beyin_v3_usage import OPENING_MAX_FLAGGED_BYTES, OPENING_MAX_FLAGGED_NOTES, flagged_notes
+                    flagged = flagged_notes(state, store, max_notes=OPENING_MAX_FLAGGED_NOTES,
+                                            max_bytes=OPENING_MAX_FLAGGED_BYTES)
+                    flagged = len(flagged) if flagged else 0  # None: over budget, so no count at all
                     if flagged:
                         review_notice += (f'Notes marked wrong or stale more often than ok: {flagged}. '
                                           'List them with beyin.py feedback --list.\n')
