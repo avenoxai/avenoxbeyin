@@ -451,27 +451,31 @@ def decide(engine, ident, decision, reason=None, confirm=None):
 
 
 def opening_counts(store):
-    """Read-only, for the session opening and doctor: (approved note sources, newest approval first;
-    pending count), from the index alone: no note file is read here.
+    """Read-only, for the session opening and doctor: ((source, record id) of each approved note,
+    newest approval first; pending count), from the index alone: no note file is read here.
 
     Approved: an indexed approval note `notes/gozlemler/<id>.md` of this id (kind inference,
     observation_of the id) with validity current and a readable approved_at that passes the gates
     every companion source passes (sensitive folder, visibility, trust, withdrawal), so another
-    device that shares the vault (and not this ledger) sees it too. The caller reads only the
+    device that shares the vault (and not this ledger) sees it too, unless this device's ledger
+    holds the id with a no or with other evidence. The caller reads only the
     newest ones from disk, through source_snapshot's freshness check. Pending: what list shows,
     with a row whose approval note (with the row's own evidence) is indexed counted as decided; no
     lock, no ledger row."""
     import sqlite3
     from beyin_v3 import _rejected_inference, effective_visibility, sensitive_source
     from beyin_v3_projections import _receipt_instant
-    try:
-        with store._connect() as db:
-            rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
+    with store._connect() as db:
+        try:
+            rows = db.execute('SELECT m.source, m.id, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
                               'WHERE m.source LIKE ?', (FOLDER + '/o-%.md',)).fetchall()
-    except sqlite3.OperationalError:
-        rows = []  # a store that never synced Markdown has no ownership table
+        except sqlite3.OperationalError as error:
+            if 'no such table' not in str(error):
+                raise  # a locked or broken index is no count of zero
+            rows = []  # a store that never synced Markdown has no ownership table
+    local = _rows(store.state_dir)
     decided, approved = {}, []
-    for source, payload in rows:
+    for source, record_id, payload in rows:
         ident = Path(source).stem
         if source != note_source(ident) or not _ID.fullmatch(ident):
             continue
@@ -489,11 +493,15 @@ def opening_counts(store):
                 or record.get('trust') == 'untrusted' or record.get('trusted') is False
                 or record.get('status') == 'untrusted' or _rejected_inference(record)):
             continue
+        row = local.get(ident)
+        if row is not None and (row['status'] == 'rejected'
+                                or {'session': row['session'], 'quote': row['quote']} not in decided[ident]):
+            continue  # this device's ledger says no, or the note carries other words than the user's
         instant = _receipt_instant(record.get('approved_at'))
         if record.get('validity') == 'current' and instant is not None:
-            approved.append((instant, source))
+            approved.append((instant, source, record_id))
     approved.sort(reverse=True)
     pending = sum(row['status'] == 'pending'
                   and {'session': row['session'], 'quote': row['quote']} not in decided.get(ident, [])
-                  for ident, row in _rows(store.state_dir).items())
-    return [source for _, source in approved], pending
+                  for ident, row in local.items())
+    return [(source, record_id) for _, source, record_id in approved], pending
