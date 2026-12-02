@@ -10392,16 +10392,18 @@ def _agent_ask_view(client, as_json):
 
 def _agent_waiting_cards(vault, state, jobs):
     """Cards an approval_required job still owns: its onay-bekliyor card, or ajanda while the card write is pending."""
-    waiting, renamed = set(), None
+    waiting = set()
     for job in jobs:
         if job['state'] != 'approval_required':
             continue
         try:
             path = _agent_card_path(vault, job)  # also a card left in a previous inbox
         except (OSError, ValueError, KeyError, TypeError):
-            if renamed is None:
-                renamed = {card['meta'].get('ajan_isi'): card['path'] for card in cards(vault, state)}
-            path = renamed.get(job['id'])
+            try:
+                # Same path and uniqueness rule as the worker: two cards for one job are not counted.
+                path = _agent_find_renamed_card(vault, state, job)
+            except (OSError, ValueError):
+                continue
             if path is None:
                 continue
         try:
