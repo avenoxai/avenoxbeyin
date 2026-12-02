@@ -515,14 +515,14 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
     """Read-and-consume one native turn's union of observed path hashes. Persist no paths or prompt text."""
     import time
     from beyin_v3 import MemoryStore
-    from beyin_v3_hook import prompt_text
+    from beyin_v3_hook import has_opt_out, prompt_text
     raw = payload.get('session_id')
     if not isinstance(raw, str) or raw in ('', 'unknown') or payload.get('stop_hook_active') is True:
         return 0
     digest = hashlib.sha256(raw.encode()).hexdigest()
     if (Path(state) / 'receipt-reminders' / (digest + '.optout')).exists():
         return 0
-    if event == 'UserPromptSubmit' and '[kaydetme]' in prompt_text(payload).casefold():
+    if event == 'UserPromptSubmit' and has_opt_out(prompt_text(payload)):
         return 0
     key = session_key(raw, vault, payload.get('cwd') or vault, state=state, harness=client)
     shell_keys = set()

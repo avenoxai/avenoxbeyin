@@ -22,10 +22,10 @@ import stat
 
 from beyin_v3_chat_backfill import (
     ASSISTANT_CHARS, LIST_DEFAULT, LIST_MAX, MAX_FILES, MAX_LINE, MAX_SCAN_BYTES,
-    OPT_OUT, OPT_OUT_BYTES, PAGE_CHARS, PAGE_ITEM, SESSION, USER_CHARS,
+    OPT_OUT_BYTES, PAGE_CHARS, PAGE_ITEM, SESSION, USER_CHARS,
     _day, _filtered, _key, _vault_keys, session_hash,
 )
-from beyin_v3_hook import HARNESS_SYNTHETIC_PROMPT_PREFIXES
+from beyin_v3_hook import HARNESS_SYNTHETIC_PROMPT_PREFIXES, has_opt_out
 
 CONTEXT = re.compile(
     r'<(environment_context|user_instructions|permissions instructions|INSTRUCTIONS|'
@@ -91,7 +91,7 @@ def _without_context(text):
         nonlocal hidden
         tag = match.group(1)
         if tag and not match.group().endswith('</' + tag + '>'):
-            hidden = hidden or OPT_OUT in match.group().casefold()
+            hidden = hidden or has_opt_out(match.group())
         return ''
 
     return CONTEXT.sub(drop, text).strip(), hidden
@@ -114,7 +114,7 @@ class _Session:
             text, hidden_opt_out = _without_context(text)
             if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES):
                 return
-            if hidden_opt_out or OPT_OUT in text.casefold():
+            if hidden_opt_out or has_opt_out(text):
                 self.status = 'opted_out'
                 self.messages.clear()
                 return
@@ -201,7 +201,7 @@ def _rollout(path, info, keys, selected, state):
                 text = _text_parts(payload.get('content'), ('input_text', 'output_text', 'text')).strip()
             except (ValueError, RecursionError):
                 malformed = True
-                if OPT_OUT_BYTES in line.lower():
+                if any(tag in line.lower() for tag in OPT_OUT_BYTES):
                     session.status = 'opted_out'
                     break
                 continue
