@@ -191,6 +191,24 @@ class CorrectionCueTest(unittest.TestCase):
         self.assertFalse(self.cue_file('session-n').exists())
         self.assertNotIn('Earlier sessions', self.opening('session-z'))
 
+    def test_an_opt_out_in_a_first_prompt_sent_with_session_start_holds(self):
+        # OpenCode sends the first human prompt of a session as SessionStart (beyin_v3_opencode.py).
+        self.hook('SessionStart', 'session-s', '[NoSave] merhaba', harness='opencode')
+        self.hook('UserPromptSubmit', 'session-s', CORRECTION, harness='opencode')
+        self.assertFalse(self.cue_file('session-s', 'opencode').exists())
+        self.hook('SessionStart', 'session-s2', 'merhaba', harness='opencode')
+        self.hook('UserPromptSubmit', 'session-s2', CORRECTION, harness='opencode')
+        self.assertTrue(self.cue_file('session-s2', 'opencode').exists())  # the setup can write a cue
+
+    def test_an_opt_out_that_the_receipt_reminder_kept_before_this_version_holds(self):
+        # A session opted out before the cue files existed has only the receipt reminder's marker.
+        folder = self.state / 'receipt-reminders'
+        folder.mkdir(parents=True)
+        (folder / (hashlib.sha256(b'session-r').hexdigest() + '.optout')).write_bytes(b'')
+        self.hook('UserPromptSubmit', 'session-r', CORRECTION)
+        self.assertFalse(self.cue_file('session-r').exists())
+        self.assertNotIn('Earlier sessions', self.opening('session-z'))
+
     def test_worker_retention_removes_expired_cues_and_leftover_temp_files(self):
         import beyin_v3_retention
         self.hook('UserPromptSubmit', 'session-old', CORRECTION)
