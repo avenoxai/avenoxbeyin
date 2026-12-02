@@ -13300,12 +13300,14 @@ def _agent_end_cancelled(vault, state, job, reason):
             _agent_batch_execution_evidence(vault, state, job)):
         raise ValueError('Baslamis veya calisma izi bulunan is geri alinamaz.')
     current, _body = read_card(_agent_card_path(vault, job))
-    if current.get('ajan_isi') != job['id']:
-        raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
     if job['state'] == 'cancelled' and not _agent_owns_card(current, job):
-        job['card_reconcile'] = False  # restore already applied or the user took the card over
+        # The cancel is already recorded: the restore was applied, or the user or a later job took the card.
+        # Clear only this job's flag; the card is not written.
+        job['card_reconcile'] = False
         _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
         return
+    if current.get('ajan_isi') != job['id']:
+        raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
     job.update(state='cancelled', result_summary=reason, card_reconcile=True)
     job.setdefault('ended', now().isoformat(timespec='seconds'))
     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
