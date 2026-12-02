@@ -1018,7 +1018,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                           'durum': card['meta'].get('durum')}
                 if result['durum'] in DONE_STATUSES:
                     result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
-                                       'Yeniden islemek icin: ' + _argline(['yakala', 'isle', card['id']]))
+                                       'Yeniden islemek icin: yakala isle ' + _shell_arg(card['id']))
                 return result
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
@@ -8094,6 +8094,15 @@ def _windows_stop_listener(vault=None, timeout=5.0):
 def _ps_quote(value):
     # PowerShell also ends a single-quoted string at the typographic quotes (U+2018..U+201B).
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r'\1\1', str(value)) + "'"
+
+
+def _shell_arg(value):
+    """One argument of a copyable command for the native shell: PowerShell on Windows, POSIX sh elsewhere."""
+    value = str(value)
+    if os.name != 'nt':
+        import shlex
+        return shlex.quote(value)
+    return value if re.fullmatch(r'[\w.-]+', value) else _ps_quote(value)
 
 
 def _windows_link_hotkey(spec):
