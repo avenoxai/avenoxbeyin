@@ -11,7 +11,9 @@ düştüğünü gösterdi; beyin içindeki hiçbir sinyal bunu yakalamadı.
 ## Nasıl çalışır
 
 1. `tanima.py cases` yalnız onaylı gözlem notlarını okur ve her biri için bir vaka yazar. Reddedilen
-   notlar ve onay bekleyen gözlemler vaka olmaz.
+   notlar ve onay bekleyen gözlemler vaka olmaz. Kasanın gizlilik kurallarının dışarı bırakmadığı onaylı
+   not da (gizli, yalnız yerel `remote_allowed: false`, hassas ya da güvenilmeyen) vaka olmaz; yalnız
+   sayısı söylenir.
 2. Ana ajan her vaka için gözlemi söylemeyen bir iş durumu yazar. `tanima.py check`, gözlemin metnini
    ya da senin alıntını içeren durumu reddeder.
 3. Taze bir alt ajan her durumu gerçek bir oturumdaki gibi, kasanın kendi arama bağlamıyla cevaplar.
@@ -22,8 +24,12 @@ düştüğünü gösterdi; beyin içindeki hiçbir sinyal bunu yakalamadı.
 ## Ne okunur, nereye yazılır
 
 - **Okunan:** yalnız `notes/gozlemler/` altındaki notlar. Bağlantı olan klasör ve not okunmaz.
-- **Yazılan:** kasanın dışında, bu koşu için açılan geçici klasörde vaka, durum ve karar dosyaları
-  (yalnız sana açık). Kasanın içine yazmayı reddeder. Koşu sonunda klasör silinir.
+- **Yazılan:** kasanın dışında, bu koşu için açılan geçici klasörde vaka, durum ve karar dosyaları.
+  Vaka dosyası her zaman yeni bir dosyadır: var olan bir dosyanın üzerine yazmaz. İşletim sistemi
+  dosyanın yalnız sana açık olduğunu gösteremezse (ör. erişim listesi olmayan bir USB bellek) hiç
+  yazmaz. Kasanın içine yazmayı reddeder. Koşu sonunda klasör silinir.
+- Gizlilik kurallarını ve dosya yazıcısını kasanın kurulu beyin dosyalarından alır; bu dosyalar
+  eskiyse çalışmaz ve `beyin.py update` der.
 - Model çağrısı betikte yoktur, ağa çıkmaz. Ölçümü ajanın kendisi ve bir alt ajan yapar.
 
 ## Kurulum

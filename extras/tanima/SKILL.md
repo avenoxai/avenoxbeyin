@@ -25,7 +25,8 @@ için açılan yeni bir klasördür (yalnız sahibine açık).
 ## Akış
 
 1. **Vakalar:** `python3 -I <paket>/tanima.py cases --vault <kasa> --out <geçici>/vakalar.json`.
-   Çıktıdaki vaka sayısını ve `okunamayan` notları söyle. Vaka yoksa: "Henüz onaylı gözlem yok" de ve dur.
+   Çıktıdaki vaka sayısını, gizlilik nedeniyle dışarıda kalan not sayısını (`disa_aktarilmayan`) ve
+   `okunamayan` notları söyle. Dosya zaten varsa yeni bir geçici klasör aç; üzerine yazdırma. Vaka yoksa: "Henüz onaylı gözlem yok" de ve dur.
 2. **Durumlar:** Her vaka için bir durum yaz: gözlemin işte görüneceği gerçekçi, kısa bir iş isteği
    (ör. bir sonucu bildirmek, bir taslak yazmak, bir plan önermek). Durum gözlemi söylemez, ima eden
    bir ipucu da vermez; yalnız işi ister. `<geçici>/durumlar.json` dosyasına

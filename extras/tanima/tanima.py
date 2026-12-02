@@ -2,8 +2,11 @@
 
 Onaylı gözlem notları (`notes/gozlemler/`, `observation approve` yazar: `kind: inference`,
 `validity: current`, `approved_at`, `observation_of`) her biri bir vaka olur. Reddedilen notlar ve
-bekleyen gözlemler (yerel `state/observations.jsonl`) vaka olmaz. Model çağırmaz, ağa çıkmaz,
-kasaya yazmaz. Vaka dosyası kasanın dışına, yalnız sahibine açık (0600) yazılır.
+bekleyen gözlemler (yerel `state/observations.jsonl`) vaka olmaz. Onaylı bir not da yalnız kasanın kendi
+gizlilik kuralları izin verirse vaka olur (görünürlük, `remote_allowed`, hassasiyet, güven); kalanlar
+yalnız sayı olarak bildirilir. Model çağırmaz, ağa çıkmaz, kasaya yazmaz. Vaka dosyası kasanın dışında
+yeni bir dosyadır: var olan dosyanın üzerine yazılmaz, platform yalnız sahibine açık olduğunu
+kanıtlayamazsa hiç yazılmaz. Kuralları ve yazıcıyı kasanın kurulu beyin çalışma dosyalarından alır.
 
 Kullanım:
   python3 -I tanima.py cases --vault <kasa> --out <kasa dışında dosya>
@@ -52,10 +55,35 @@ def _approved(metadata):
             and metadata.get('observation_type') in TYPES)
 
 
-def cases(vault):
+def _runtime(vault):
+    """The vault's own runtime (`.claude/scripts`): its privacy gates and its owner-only file writer."""
+    scripts = Path(os.path.abspath(vault)) / '.claude' / 'scripts'
+    sys.dont_write_bytecode = True  # the pack writes nothing into the vault, also no __pycache__
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    try:
+        from beyin_v3 import sensitive_source
+        from beyin_v3_jev import remote_allowed
+        from beyin_v3_observations import open_private_new
+    except ImportError:
+        raise Refused('kasanın beyin çalışma dosyaları bulunamadı ya da bu paket için eski: ' + str(scripts)
+                      + ' (beyin.py update)') from None
+
+    def exportable(source, metadata):
+        """The rules every outgoing record passes: visibility (with private aliases and tags),
+        remote_allowed, sensitivity (remote_allowed of Jev), and the trust gates of retrieval."""
+        record = dict(metadata, source=source)
+        return (not sensitive_source(source) and remote_allowed(record)
+                and record.get('trust') != 'untrusted' and record.get('trusted') is not False
+                and record.get('status') != 'untrusted' and record.get('kind') != 'untrusted')
+
+    return exportable, open_private_new
+
+
+def cases(vault, exportable):
     vault = Path(vault)
     folder = vault / FOLDER
-    found, unreadable = [], []
+    found, unreadable, withheld = [], [], 0
     if folder.is_dir() and not folder.is_symlink():
         for path in sorted(folder.glob('*.md')):
             source = path.relative_to(vault).as_posix()
@@ -68,6 +96,9 @@ def cases(vault):
                 continue
             if not _approved(metadata) or path.stem != metadata['observation_of']:
                 continue  # `observation approve` names the note by its id: notes/gozlemler/<id>.md
+            if not exportable(source, metadata):
+                withheld += 1  # a number only: neither its words nor its name leave the vault
+                continue
             title = next((line[2:].strip() for line in body if line.startswith('# ')), '')
             if not title:
                 unreadable.append(source)
@@ -76,18 +107,30 @@ def cases(vault):
                       if isinstance(item, dict) and isinstance(item.get('quote'), str)]
             found.append({'id': source, 'observation_type': metadata['observation_type'],
                           'expected': title, 'quotes': quotes})
-    return {'cases': found, 'unreadable': unreadable}
+    return {'cases': found, 'unreadable': unreadable, 'withheld': withheld}
 
 
-def _write_outside(vault, out, data):
+def _write_outside(vault, out, data, open_private_new):
+    """Write a new file outside the vault that only this user can open, or refuse and leave none."""
     target = Path(os.path.abspath(out))
     root = Path(os.path.abspath(vault))
     for candidate in (target, target.resolve()):
         if candidate == root or root in candidate.parents or root.resolve() in candidate.parents:
             raise Refused('vaka dosyası kasanın içine yazılamaz: ' + str(target))
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
+    try:
+        fd = open_private_new(target)
+    except FileExistsError:
+        raise Refused('vaka dosyası zaten var, üzerine yazılmaz: ' + str(target)) from None
+    except ValueError:
+        raise Refused('vaka dosyası yalnız sana açık yazılamıyor; yazılmadı: ' + str(target)) from None
+    except OSError as error:
+        raise Refused(f'vaka dosyası yazılamadı: {target}: {error.strerror or error}') from None
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+    except BaseException:
+        target.unlink(missing_ok=True)  # never a half case file
+        raise
 
 
 def _load(path):
@@ -168,10 +211,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'cases':
-            data = cases(args.vault)
-            _write_outside(args.vault, args.out, data)
+            exportable, open_private_new = _runtime(args.vault)
+            data = cases(args.vault, exportable)
+            withheld = data.pop('withheld')
+            _write_outside(args.vault, args.out, data, open_private_new)
             print(json.dumps({'vaka': len(data['cases']), 'okunamayan': data['unreadable'],
-                              'yol': os.path.abspath(args.out)}, ensure_ascii=False))
+                              'disa_aktarilmayan': withheld, 'yol': os.path.abspath(args.out)}, ensure_ascii=False))
         elif args.command == 'check':
             print(check(args.cases, args.situations))
         else:
