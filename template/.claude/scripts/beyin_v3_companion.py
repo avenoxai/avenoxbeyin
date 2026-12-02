@@ -736,7 +736,7 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
     """
     vault = Path(vault).resolve()
     target = directory(vault) if target is None else target
-    configured, valid = read_limits(state) if state is not None else (dict(DEFAULT_LIMITS), True)
+    configured, valid = read_limits(state) if state is not None else (dict(LIMITS), True)
 
     def scan_dir(dir_path, dir_name):
         """Scan a single directory for companion files and limits."""
