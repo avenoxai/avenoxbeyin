@@ -510,6 +510,7 @@ Ne yapar, ne yapmaz:
   sonra biraz daha sürebilir.
 - Kopyala bir dışarı verme işlemidir. Önce kaydın şimdi de aynı içerikle verilebilir olduğu
   denetlenir; not bulunduktan sonra değiştiyse ya da artık verilemiyorsa kopyalanmaz, yeniden ara.
+  Başka bir pencere kopyalama kaydını yazıyorsa Hatırla kilidin açılmasını en fazla 30 saniye bekler.
   Sonra bu makinede bir kayıt satırı açılır ve diske yazdırılır
   (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır yazılamazsa hiçbir şey kopyalanmaz. Satır
   açıldıktan hemen sonra, metin çıkmadan önce kayıt bir kez daha denetlenir. Kopya

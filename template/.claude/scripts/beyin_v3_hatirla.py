@@ -52,7 +52,7 @@ LOG_FOLDER = 'hatirla'
 LOG_NAME = 'kopyalar.jsonl'
 LOG_KEEP = 200  # lines
 LOG_DAYS = 90
-LOCK_SECONDS = 5
+LOCK_SECONDS = 30  # Allow concurrent windows to finish durable log replacements on slow disks.
 RESERVED, COPIED, FAILED = 'kopyalaniyor', 'panoya_kopyalandi', 'kopyalanamadi'
 CLIP_TIMEOUT = 5
 NO_TK = ('Hatirla penceresi icin bu Python\'da tkinter gerekli; burada pencere acilamiyor. '
@@ -240,7 +240,7 @@ def _locked(path):
                     import fcntl
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except (BlockingIOError, PermissionError):
                 if time.monotonic() > deadline:
                     raise TimeoutError('Hatirla kaydi baska bir pencerede kilitli.')
                 time.sleep(0.05)

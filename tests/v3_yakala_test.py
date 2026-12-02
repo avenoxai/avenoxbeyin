@@ -2038,7 +2038,7 @@ class YakalaVideoLanguageTest(unittest.TestCase):
 class YakalaInstalledTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-')
-        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(_cleanup_windows_fixture, self.tmp)
         root = Path(self.tmp.name)
         self.vault, self.state = root / 'Örnek Beyin', root / 'state'
         self.vault.mkdir()
@@ -2271,8 +2271,8 @@ class YakalaWindowsCommandUnitTest(unittest.TestCase):
 
 
 def _cleanup_windows_fixture(directory, timeout=5.0):
-    # The child has exited before cleanup. Another Windows handle can briefly keep
-    # its copied image shared; retain a hard failure for a persistent lock.
+    # Windows can briefly retain a handle to the runner image or its working
+    # directory during shutdown. A persistent sharing violation must still fail.
     deadline = time.monotonic() + timeout
     while True:
         try:
