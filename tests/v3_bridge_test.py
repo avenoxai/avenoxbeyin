@@ -197,8 +197,13 @@ class BridgeTest(unittest.TestCase):
         self.state = self.root / 'state'
         self.project = self.root / 'Projects' / 'Örnek Space'; self.project.mkdir(parents=True)
         self.home = self.root / 'home'; self.home.mkdir()
+        # A CLI child finds its client settings the way bridge.*_path(home=self.home) does: GitHub's
+        # Ubuntu runner sets XDG_CONFIG_HOME, which would send an OpenCode install to the real ~/.config.
         self.env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
+                        XDG_CONFIG_HOME=str(self.home / '.config'),
                         BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        for key in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
+            self.env.pop(key, None)
         self.payload = dict(hook_event_name='SessionStart', session_id='one-session', event_id='start',
                             cwd=str(self.project), prompt='TRANSCRIPT_CANARY')
 
