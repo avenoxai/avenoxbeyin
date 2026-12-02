@@ -120,6 +120,10 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertLessEqual(len(text), budget)
         return text
 
+    def confirm(self, ident):
+        """The code observation list shows beside a row; an approval names it."""
+        return {item['id']: item['confirm'] for item in observations.list_items(self.vault, self.state)}[ident]
+
     def ledger_state(self):
         return {path.name: path.read_bytes() for path in sorted(self.state.glob('observations*'))}
 
@@ -240,6 +244,67 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertIn(block(['Reading 4', 'Reading 3'], 0, total=5), text)
         self.assertNotIn('Reading 2', text.split(HEADER)[1].split('\n[')[0])
 
+    def test_a_vault_with_many_observations_is_counted_from_the_index_and_reads_one_batch(self):
+        """Counting reads the index; only the newest batch is read from disk, once per note."""
+        from beyin_v3_sync import render
+        folder = self.vault / 'notes/gozlemler'
+        folder.mkdir(parents=True)
+
+        def write(number, text, approved_at, **extra):
+            ident = 'o-' + hashlib.sha256(f'many-{number}'.encode()).hexdigest()[:12]
+            metadata = {'kind': 'inference', 'validity': 'current', 'approved_at': approved_at.isoformat(),
+                        'observation_type': 'tendency', 'observation_of': ident,
+                        'evidence': [{'session': SESSION, 'quote': f'MANY_QUOTE_{number}'}], 'visibility': 'internal'}
+            metadata.update(extra)
+            path = folder / f'{ident}.md'
+            path.write_bytes(render(metadata, f'# {text}\n\n{text}\n\nKanıt: "MANY_QUOTE_{number}"\n').encode('utf-8'))
+            return path
+
+        eligible = 300
+        for i in range(eligible):
+            write(i, f'Reading {i:03d}', BASE + timedelta(minutes=i))
+        # Older than the shown batch, so only the count can see them: never counted.
+        for i in range(20):
+            write(1000 + i, f'Withdrawn {i}', BASE - timedelta(days=1), validity='rejected',
+                  rejected_reason='No.', rejected_at=BASE.isoformat())
+            write(2000 + i, f'PRIVATE_MANY {i}', BASE - timedelta(days=1), visibility='private')
+            write(3000 + i, f'UNTRUSTED_MANY {i}', BASE - timedelta(days=1), trust='untrusted')
+        # The newest approval changes on disk after the last sync: neither shown nor counted.
+        newest = write(9999, 'EDITED_MANY reading', BASE + timedelta(days=30))
+        self.pending(5)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        newest.write_bytes(newest.read_bytes() + b'\nlater\n')
+        # The reads of the observation block itself. The opening's ambient related-source search
+        # hash-checks every indexed note of the vault as on main; that scan is not this block's.
+        reads, active = [], []
+        read_bytes, read_text, block_of = Path.read_bytes, Path.read_text, companion.observations_block
+
+        def counted(function):
+            def read(path, *args, **kwargs):
+                if active and 'gozlemler' in str(path):
+                    reads.append(Path(path).name)
+                return function(path, *args, **kwargs)
+            return read
+
+        def measured(*args, **kwargs):
+            active.append(True)
+            try:
+                return block_of(*args, **kwargs)
+            finally:
+                active.clear()
+
+        report = {}
+        with patch.object(Path, 'read_bytes', counted(read_bytes)), patch.object(Path, 'read_text', counted(read_text)), \
+                patch.object(companion, 'observations_block', measured):
+            text = self.opening(report=report)
+        self.assertEqual(report['observations'], {'approved': eligible, 'pending': 5})
+        self.assertIn(block([f'Reading {i:03d}' for i in range(eligible - 1, eligible - 9, -1)], 5, total=eligible), text)
+        for canary in ('EDITED_MANY', 'PRIVATE_MANY', 'UNTRUSTED_MANY', 'Withdrawn'):
+            self.assertNotIn(canary, text)
+        self.assertLessEqual(len(reads), companion.OBSERVATION_BATCH, sorted(reads)[:10])
+        self.assertEqual(len(reads), len(set(reads)))  # each note at most once
+        self.assertIn(newest.name, reads)  # the freshness check still reads the shown batch
+
     def test_doctor_reports_zero_counts_too(self):
         ro_store = runtime.MemoryStore(self.state, self.vault, read_only=True)
         self.addCleanup(ro_store.close)
@@ -255,7 +320,7 @@ class ObservationOpeningTest(unittest.TestCase):
         # A decision note whose ledger row never landed (a crash between the two writes):
         # list counts it as decided, and so does the opening, without correcting the ledger.
         ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Crash reading', 'Crash quote')['id']
-        observations.decide(self.engine, ident, 'approve')
+        observations.decide(self.engine, ident, 'approve', confirm=self.confirm(ident))
         rows = (self.state / 'observations.jsonl').read_text(encoding='utf-8').splitlines()
         (self.state / 'observations.jsonl').write_text('\n'.join(rows[:-1]) + '\n', encoding='utf-8')
         (self.state / 'observations.lock').unlink(missing_ok=True)
@@ -276,7 +341,7 @@ class ObservationOpeningTest(unittest.TestCase):
         # The real path: observation add, approve and reject, then SessionStart through the hook.
         approved = observations.add(self.vault, self.state, SESSION, 'tendency', 'Reads mail at 7', 'I read mail at 7')
         rejected = observations.add(self.vault, self.state, SESSION, 'tendency', REJECTED_TEXT, REJECTED_QUOTE)
-        observations.decide(self.engine, approved['id'], 'approve')
+        observations.decide(self.engine, approved['id'], 'approve', confirm=self.confirm(approved['id']))
         observations.decide(self.engine, rejected['id'], 'reject', reason='Not true.')
         self.pending(1)
         before = self.ledger_state()

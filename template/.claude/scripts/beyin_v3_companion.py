@@ -1898,7 +1898,7 @@ def observations_block(store, ask=False):
     With ask, the one open question waiting longest sits before the count line, so a tight
     opening drops it first. Showing it records nothing: the agent records when it asks."""
     from beyin_v3_observations import FOLDER, opening_counts, opening_question
-    sources, pending = opening_counts(store.vault_root, store.state_dir)
+    sources, pending = opening_counts(store)  # from the index: no note file is read to count
     asked = ''
     if ask:
         try:
