@@ -2210,6 +2210,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 if withheld:
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
+            try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
+                local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8'))
+                result['hermes_local_context'] = ({'enabled': local_context['enabled']}
+                                                  if isinstance(local_context, dict)
+                                                  and isinstance(local_context.get('enabled'), bool) else None)
+            except (OSError, ValueError):
+                result['hermes_local_context'] = None
             result['legacy_external_schedules'] = 'not_inspected; review custom OS/compiler schedules before migration'
             try:  # information only: the last scheduled-check run, if the user set one up (#267)
                 _ensure_scripts_path()
