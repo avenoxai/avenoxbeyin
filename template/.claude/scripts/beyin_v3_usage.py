@@ -231,13 +231,22 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     # so a note renamed to a name the counters refuse is not listed under that name.
     ids = json.dumps(sorted(counts))
     with store._connect() as db:
-        if max_bytes is not None:
-            size, = db.execute("SELECT coalesce(sum(length(CAST(payload AS BLOB))), 0) FROM records "
-                               "WHERE id IN (SELECT value FROM json_each(?))", (ids,)).fetchone()
-            if size > max_bytes:
+        if max_bytes is None:
+            rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?))",
+                              (ids,)).fetchall()
+        else:
+            # One statement, so the measured rows are the fetched rows. octet_length (SQLite 3.43)
+            # takes the byte size from the record header; older SQLite measures through a cast.
+            size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
+            rows = db.execute(
+                f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records "
+                "WHERE id IN (SELECT value FROM json_each(?1))) "
+                "SELECT n, NULL FROM total UNION ALL SELECT NULL, payload FROM records, total "
+                "WHERE n <= ?2 AND id IN (SELECT value FROM json_each(?1))", (ids, max_bytes)).fetchall()
+            if next(n for n, _ in rows if n is not None) > max_bytes:
                 return None
-        records = [json.loads(row[0]) for row in db.execute(
-            "SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?))", (ids,))]
+            rows = [(payload,) for n, payload in rows if n is None]
+        records = [json.loads(row[0]) for row in rows]
     records = [record for record in records if record.get("id") in counts
                and isinstance(record.get("source"), str) and not _is_private_or_sensitive(record)]
     if max_bytes is not None:
@@ -248,10 +257,16 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
             try:
                 size += (store.vault_root / record["source"]).stat().st_size
             except (OSError, ValueError):
-                continue  # the freshness gate reads nothing for it either
+                continue  # the bounded read below still covers it
         if size > max_bytes:
-            return None
-    eligible, _ = store._eligible("internal", records=records)
+            return None  # cheap early exit; the read itself is bounded too
+        from beyin_v3 import ReadBudgetExceeded
+        try:
+            eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
+        except ReadBudgetExceeded:
+            return None  # a note grew after the size check
+    else:
+        eligible, _ = store._eligible("internal", records=records)
     return [dict(id=record["id"], source=record["source"], **dict(zip(VERDICTS, counts[record["id"]])))
             for record in sorted(eligible, key=lambda record: record["source"])]
 
