@@ -596,6 +596,19 @@ class OwnerOnlyLedgerTest(EngineCase):
         self.add()
         self.assertTrue(owner_only(self.state / LEDGER), windows_sddl(self.state / LEDGER) if os.name == 'nt' else '')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows SDDL')
+    def test_the_owner_check_reads_the_users_sid_as_windows_writes_it(self):
+        # The GitHub Windows runner runs as the machine's built-in administrator (RID 500); Windows writes that SID as `LA`.
+        self.state.mkdir(parents=True, exist_ok=True)
+        path = self.state / 'probe'
+        path.write_bytes(b'')
+        admin = windows_user_sid().rsplit('-', 1)[0] + '-500'
+        module = sys.modules[owner_only.__module__]
+        with mock.patch.object(module, 'windows_sddl', return_value='O:LAD:P(A;;FA;;;LA)'):
+            with mock.patch.object(module, 'windows_user_sid', return_value=admin):
+                self.assertTrue(owner_only(path))
+            self.assertFalse(owner_only(path))  # this user is not that account
+
     def test_an_older_ledger_with_wider_access_is_narrowed_before_the_next_row(self):
         path = self.state / LEDGER
         self.state.mkdir(parents=True, exist_ok=True)
