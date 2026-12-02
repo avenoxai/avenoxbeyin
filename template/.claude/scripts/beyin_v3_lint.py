@@ -140,7 +140,7 @@ def extract_wikilinks(text):
             if "|" in raw_inside:
                 target_part, display_part = raw_inside.split("|", 1)
                 # A table row escapes the alias pipe as \| ([[note#heading\|alias]]), as Obsidian writes it.
-                target_part = target_part.rstrip("\\").strip()
+                target_part = target_part.removesuffix("\\").strip()
                 display_part = display_part.strip()
             else:
                 target_part = raw_inside
