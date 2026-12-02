@@ -1275,7 +1275,8 @@ NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
-    return (relative.startswith(DISTILLATION_ROOTS) and relative.endswith('.md') and
+    # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too.
+    return (relative.startswith(DISTILLATION_ROOTS) and relative.casefold().endswith('.md') and
             not any(relative == item or relative.startswith(item) for item in NOT_DISTILLATION))
 
 
@@ -1291,7 +1292,7 @@ def knowledge_freshness(vault, db, now=None):
         knowledge_dir = vault / root
         if not knowledge_dir.is_dir():
             continue
-        for path in sorted(knowledge_dir.rglob('*.md')):
+        for path in sorted(knowledge_dir.rglob('*')):  # '*.md' is case-sensitive on Linux; is_distilled_note filters
             if path.is_symlink() or not path.is_file():
                 continue
             try:
