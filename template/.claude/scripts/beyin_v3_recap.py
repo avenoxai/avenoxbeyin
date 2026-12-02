@@ -315,7 +315,7 @@ def _parse_iso_day(raw) -> date | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record
+        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
         from beyin_v3_triage import _unfenced_thread_lines
     except Exception:
@@ -350,8 +350,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
             continue
         if not _trusted_record(record):
             continue
-        visibility = record.get('visibility')
-        if visibility not in (None, 'public', 'internal'):
+        if effective_visibility(record) not in ('public', 'internal'):
             continue
 
         source = str(record.get('source') or '')
@@ -461,9 +460,11 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     """Turn sync warnings into deduplicated, privacy-safe unreadable note entries."""
     if not isinstance(sync_result, dict):
         return []
+    from beyin_v3 import agent_sync_warnings
+    visible, _held = agent_sync_warnings(sync_result.get('warnings'))
     items = []
     seen = set()
-    for warning in sync_result.get('warnings') or []:
+    for warning in visible:
         if not isinstance(warning, dict):
             continue
         source = warning.get('source')
