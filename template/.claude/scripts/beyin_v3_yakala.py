@@ -9226,7 +9226,8 @@ def _agent_update_card(vault, job, status, reason='', **fields):
     with _WindowsCommitLock(vault):
         path = _agent_card_path(vault, job)
         meta, body = read_card(path)
-        if not _agent_owns_card(meta, job):
+        # A result needs the job's ajanda card; a claim or run stage (ajanda) keeps the base owner check.
+        if not (_agent_owns_card(meta, job) if status != 'ajanda' else meta.get('ajan_isi') == job['id']):
             raise ValueError('Kart baska bir is tarafindan degistirilmis; uzerine yazilmadi.')
         meta.update(durum=status, ajan_guncellendi=now().isoformat(timespec='seconds'), **fields)
         if reason:
@@ -13300,9 +13301,11 @@ def _agent_end_cancelled(vault, state, job, reason):
             _agent_batch_execution_evidence(vault, state, job)):
         raise ValueError('Baslamis veya calisma izi bulunan is geri alinamaz.')
     current, _body = read_card(_agent_card_path(vault, job))
-    if job['state'] == 'cancelled' and not _agent_owns_card(current, job):
+    named = current.get('ajan_isi')
+    if job['state'] == 'cancelled' and isinstance(named, str) and named and not _agent_owns_card(current, job):
         # The cancel is already recorded: the restore was applied, or the user or a later job took the card.
-        # Clear only this job's flag; the card is not written.
+        # Clear only this job's flag; the card is not written. A card that names no job (an unreadable
+        # header) keeps the flag, as before.
         job['card_reconcile'] = False
         _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
         return
