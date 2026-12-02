@@ -8,6 +8,7 @@
 Synthetic vaults only; the decision notes are written by the real engine.
 """
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -15,8 +16,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from v3_package_helpers import clean_environ, inherited_env
+from v3_package_helpers import clean_environ, inherited_env, install, isolated_env
+from v3_observation_ledger_test import owner_only
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'extras/tanima'
@@ -42,8 +45,13 @@ class TanimaPackTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.vault = self.base / 'vault'
-        (self.vault / 'notes').mkdir(parents=True)
+        self.vault.mkdir()
         self.state = self.base / 'state'
+        # An installed vault: the pack uses the vault's own privacy gates and owner-only writer.
+        installed = install(self.vault, self.state, isolated_env(self.base / 'home'))
+        self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', 'replace'))
+        self.vault = self.vault.resolve()
+        (self.vault / 'notes').mkdir(exist_ok=True)
         self.work = self.base / 'work'
         self.work.mkdir()
         environment = clean_environ()
@@ -121,6 +129,60 @@ class TanimaPackTest(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stderr)
         self.cases()
         self.assertEqual(tree(self.vault), before)
+
+    def test_an_existing_output_is_never_overwritten(self):
+        out = self.work / 'cases.json'
+        out.write_bytes(b'KEEP')
+        result = self.run_script('cases', '--vault', str(self.vault), '--out', str(out), ok=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(out.read_bytes(), b'KEEP')
+        self.assertIn('zaten var', result.stderr)
+
+    def test_the_output_is_owner_only_on_the_platforms_own_check(self):
+        out, data = self.cases()
+        self.assertTrue(owner_only(out))
+        self.assertEqual(len(data['cases']), 2)
+
+    def test_no_output_where_owner_only_cannot_be_proven(self):
+        import beyin_v3_observations as observations
+        spec = importlib.util.spec_from_file_location('tanima_under_test', PACK / 'tanima.py')
+        tanima = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tanima)
+        real = observations._open_state
+
+        def unproven(path, new):  # a file system that cannot show an owner-only file (FAT, a share)
+            fd, _ = real(path, new)
+            return fd, observations.WIDE
+
+        out = self.work / 'cases.json'
+        with mock.patch.object(observations, '_open_state', unproven):
+            self.assertEqual(tanima.main(['cases', '--vault', str(self.vault), '--out', str(out)]), 2)
+        self.assertFalse(out.exists())
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_only_approved_notes_that_the_privacy_rules_let_out_become_cases(self):
+        from beyin_v3_sync import render
+        withheld = {
+            'visibility': {'visibility': 'private'}, 'alias': {'gizli': True}, 'tag': {'tags': ['private/health']},
+            'local': {'remote_allowed': False}, 'sensitivity': {'sensitivity': 'secret'},
+            'untrusted': {'trust': 'untrusted'}, 'case': {'Visibility': 'private'},
+        }
+        for name, extra in withheld.items():
+            ident = 'o-' + hashlib.sha256(name.encode()).hexdigest()[:12]
+            metadata = dict({'kind': 'inference', 'validity': 'current', 'approved_at': '2026-12-01T00:00:00+00:00',
+                             'observation_type': 'tendency', 'observation_of': ident, 'visibility': 'internal',
+                             'evidence': [{'session': SESSION, 'quote': f'WITHHELD_QUOTE_{name}'}]}, **extra)
+            (self.vault / f'notes/gozlemler/{ident}.md').write_bytes(
+                render(metadata, f'# WITHHELD_TEXT_{name}\n').encode('utf-8'))
+        out = self.work / 'cases.json'
+        result = self.run_script('cases', '--vault', str(self.vault), '--out', str(out))
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary['vaka'], 2)
+        self.assertEqual(summary['disa_aktarilmayan'], len(withheld))
+        dump = out.read_text(encoding='utf-8')
+        self.assertNotIn('WITHHELD_', dump)
+        self.assertEqual(sorted(case['expected'] for case in json.loads(dump)['cases']),
+                         sorted(text for _, text, _ in APPROVED))
 
     # --- situations ---
 
