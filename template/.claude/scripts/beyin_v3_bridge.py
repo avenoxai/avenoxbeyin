@@ -483,25 +483,39 @@ def _backup_file(path, *, source=None):
             index += 1
 
 
+def _windows_security_descriptor(path, parts):
+    """Self-relative security descriptor of path restricted to parts (owner 0x1, group 0x2, DACL 0x4)."""
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL('advapi32', use_last_error=True).GetFileSecurityW
+    name = ctypes.c_wchar_p(str(path))
+    size = wintypes.DWORD()
+    if not security(name, parts, None, 0, ctypes.byref(size)) and not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    buffer = ctypes.create_string_buffer(size.value)
+    if not security(name, parts, buffer, len(buffer), ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return buffer.raw
+
+
 def _check_windows_replacement_metadata(source, staged):
     """Refuse a rename if it would discard Windows access metadata or named streams."""
     import ctypes
     from ctypes import wintypes
 
-    security = ctypes.WinDLL('advapi32', use_last_error=True).GetFileSecurityW
-    owner_group_dacl = 0x07
-
-    def descriptor(path):
-        name = ctypes.c_wchar_p(str(path))
-        size = wintypes.DWORD()
-        if not security(name, owner_group_dacl, None, 0, ctypes.byref(size)) and not size.value:
-            raise ctypes.WinError(ctypes.get_last_error())
-        buffer = ctypes.create_string_buffer(size.value)
-        if not security(name, owner_group_dacl, buffer, len(buffer), ctypes.byref(size)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return buffer.raw
-
-    if descriptor(source) != descriptor(staged):
+    # Preserve the combined owner/group/DACL decision; partial reads only explain a refusal.
+    if _windows_security_descriptor(source, 0x07) != _windows_security_descriptor(staged, 0x07):
+        try:
+            owner_only = (_windows_security_descriptor(source, 0x06) ==
+                          _windows_security_descriptor(staged, 0x06) and
+                          _windows_security_descriptor(source, 0x01) !=
+                          _windows_security_descriptor(staged, 0x01))
+        except OSError:
+            owner_only = False
+        if owner_only:
+            raise OSError('Windows replacement has a different owner than the source; source preserved. '
+                          'Set the owner to the current user, then rerun: icacls "<file>" /setowner <user>')
         raise OSError('Windows replacement has different access metadata; source preserved')
 
     class StreamData(ctypes.Structure):
