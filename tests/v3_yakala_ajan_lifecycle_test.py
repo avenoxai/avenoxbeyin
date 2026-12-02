@@ -403,12 +403,35 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
             reads[key] = reads.get(key, 0) + 1
             return real(path)
 
-        with patch.object(yakala, 'read_card', side_effect=counted):
+        listings = []
+        real_iterdir = Path.iterdir
+
+        def listed(folder):
+            listings.append(folder)
+            return real_iterdir(folder)
+
+        with patch.object(yakala, 'read_card', side_effect=counted), patch.object(Path, 'iterdir', listed):
             self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
-        # Five unresolved jobs, one pass: an unrelated card is read once, the matched card at most twice.
+        # Six unresolved jobs, one pass: one inbox listing, an unrelated card is read once,
+        # the matched card at most twice.
+        self.assertEqual(sum(folder == inbox_dir for folder in listings), 1)
         self.assertEqual(reads.get('ilgisiz.md'), 1)
         self.assertLessEqual(max(reads.values()), 2)
         self.assertLessEqual(sum(reads.values()), len(list(inbox_dir.glob('*.md'))) + 1)
+
+    def test_deeply_nested_card_does_not_hide_a_renamed_approval(self):
+        self.configure()
+        _, _, own = self.queued(text='Kendi karti')
+        self.stop_without_client()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
+        # A frontmatter value nested past the JSON decoder's recursion limit (hand edit or a broken sync):
+        # in an unrelated card, and in a job's own card at its recorded path (that one is not counted).
+        nested = b'baska: ' + b'[' * 100000 + b']' * 100000 + b'\n'
+        (card['path'].parent / 'derin.md').write_bytes(b'---\ntur: "yakala"\n' + nested + b'---\n\nBozuk kart.\n')
+        own['path'].write_bytes(own['path'].read_bytes().replace(b'\n---\n', b'\n' + nested + b'---\n', 1))
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
 
 
 
