@@ -390,9 +390,18 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
             value.pop('backfill_month', None)
         elif harness == 'claude' and re.fullmatch(r'[0-9a-f]{24}', session):
             # A live trace answers for the session too: backfill must not offer it again once it ends.
-            from beyin_v3_chat_backfill import _record_locked
+            from beyin_v3_chat_backfill import _record_locked, session_hash
             try:
-                _record_locked(state, session, 'written')
+                keys = [session]
+                raw = os.environ.get('CLAUDE_CODE_SESSION_ID')
+                if raw:
+                    # A bridged session's receipt key is scoped to its project; its transcript is named by
+                    # the raw id. Record that name too, only when this process's session gives this key.
+                    from beyin_v3_writelog import session_key
+                    if session_key(raw, vault, state=state, harness='claude') == session:
+                        keys.append(session_hash(raw))
+                for key in dict.fromkeys(keys):
+                    _record_locked(state, key, 'written')
             except (OSError, ValueError):
                 pass  # a full or damaged ledger is backfill's own loud error; the trace stays written
         # A committed, verified trace closes this checkpoint. Replaying after a crash
