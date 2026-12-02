@@ -37,6 +37,9 @@ LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
 WIN_HOTKEY = 'CTRL+ALT+B'
 STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor')
+# A new capture of the same source keeps these states: a bulk `isle` would replace `.ham/<id>.md`.
+# The user reprocesses the card by name (`yakala isle <id>`).
+DONE_STATUSES = ('cikarildi', 'islendi', 'hata')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
 
@@ -1011,7 +1014,16 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                     identifiers = _capture_ids(card['meta'])
                     card['meta']['yakalama_idleri'] = identifiers + [capture_id]
                 _write_capture_card(card['path'], card['meta'], body + addition, vault, copied)
-                return {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault))}
+                result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault)),
+                          'durum': card['meta'].get('durum')}
+                if result['durum'] in DONE_STATUSES:
+                    result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
+                                       'Yeniden islemek icin: yakala isle ' +
+                                       # The file name: no flag of the entry or of `isle` ends in `.md`, so an id
+                                       # like `--json` keeps its card. `--`: `--tekrar.md` is not an option either.
+                                       ('-- ' if card['path'].name.startswith('-') else '') +
+                                       _shell_arg(card['path'].name))
+                return result
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
     if not title:
@@ -6045,6 +6057,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
                 result['ajan'] = sent
                 if sent['status'] in ('ajanda', 'ayni_ajan_isi'):
                     message = '✓  Kaydedildi · Ajan sırasında'
+                    # The agent now holds the card: the capture-time state and reprocess hint are stale.
+                    result.pop('durum', None)
+                    result.pop('ipucu', None)
                 else:
                     message, delay = 'Kaydedildi · Ajan başlayamadı; karta bak', 2000
             except Exception as exc:
@@ -8083,6 +8098,15 @@ def _windows_stop_listener(vault=None, timeout=5.0):
 def _ps_quote(value):
     # PowerShell also ends a single-quoted string at the typographic quotes (U+2018..U+201B).
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r'\1\1', str(value)) + "'"
+
+
+def _shell_arg(value):
+    """One argument of a copyable command for the native shell: PowerShell on Windows, POSIX sh elsewhere."""
+    value = str(value)
+    if os.name != 'nt':
+        import shlex
+        return shlex.quote(value)
+    return value if re.fullmatch(r'[\w.-]+', value) else _ps_quote(value)
 
 
 def _windows_link_hotkey(spec):
@@ -13461,7 +13485,8 @@ def human(result, command):
     if result.get('status') == 'yakalandi':
         return 'Beyne atildi: ' + result['path']
     if result.get('status') == 'mevcut_karta_eklendi':
-        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path']
+        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path'] + \
+            ('\n' + result['ipucu'] if result.get('ipucu') else '')
     if command == 'isle':
         lines = []
         for entry in result['kartlar']:

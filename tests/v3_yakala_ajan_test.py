@@ -1968,7 +1968,7 @@ def _host_lock_for_simulated_linux():
 
 
 class AgentPopupTest(AgentFiles):
-    def popup(self, script):
+    def popup(self, script, context=None):
         root = _PopupRoot(script)
         fake = types.ModuleType('tkinter')
         fake.Tk = lambda: root
@@ -1985,7 +1985,7 @@ class AgentPopupTest(AgentFiles):
                 patch.object(yakala, 'clipboard_image', return_value=None), \
                 patch.object(yakala, '_window_chrome'), \
                 patch.object(yakala, '_font', side_effect=lambda size, weight='normal': ('Segoe UI', size, weight)):
-            result = yakala.popup(self.vault, {}, state=self.state)
+            result = yakala.popup(self.vault, context or {}, state=self.state)
         return result, root
 
     def test_ctrl_enter_preserves_a_request_without_any_selected_source(self):
@@ -1999,6 +1999,19 @@ class AgentPopupTest(AgentFiles):
         self.assertEqual(card['meta']['durum'], 'ajanda')
         self.assertEqual(root.key_results['<Control-Return>'], 'break')
         self.spawned.assert_called_once()
+
+    def test_ctrl_enter_on_a_recaptured_finished_card_drops_the_reprocess_hint(self):
+        self.configure()
+        url = 'https://ornek.com/bitmis-yazi'
+        first = yakala.capture(self.vault, url=url, why='ilk neden', state=self.state)
+        yakala.finish(self.vault, first['id'], state=self.state)
+        result, _root = self.popup([('type', 'Bunu yeniden incele.'), ('key', '<Control-Return>')], {'url': url})
+        self.assertEqual((result['status'], result['id']), ('mevcut_karta_eklendi', first['id']))
+        self.assertEqual(yakala.find_card(self.vault, first['id'], self.state)['meta']['durum'], 'ajanda')
+        # The agent took the card: no stale state, no hint to run `isle` on an ajanda card.
+        self.assertNotIn('ipucu', result)
+        self.assertNotEqual(result.get('durum'), 'islendi')
+        self.assertNotIn('yakala isle', yakala.human(result, 'pencere'))
 
     def test_disabled_ctrl_enter_does_not_fall_through_to_plain_save(self):
         result, root = self.popup([('type', 'Bu yalnızca yazılan metin.'),

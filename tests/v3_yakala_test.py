@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -407,6 +408,122 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('limit gözlemi', body)
         self.assertIn('ikinci bakış', body)
         self.assertEqual(yakala.pending(self.vault), 1)
+
+    def test_recapture_keeps_each_card_state_and_says_how_to_reprocess(self):
+        state = Path(self.tmp.name) / 'state'
+
+        def cli(*argv):
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=state), 0)
+            return json.loads(out.getvalue())
+
+        for index, before in enumerate(('islendi', 'cikarildi', 'hata', 'bekliyor', 'ajanda', 'onay-bekliyor')):
+            with self.subTest(before=before):
+                url = 'https://ornek.com/yazi-' + str(index)
+                first = cli('ekle', url, '--neden', 'ilk neden')
+                card = yakala.find_card(self.vault, first['id'], state)
+                card['meta']['durum'] = before
+                yakala.write_card(card['path'], card['meta'], card['body'])
+                again = cli('ekle', url, '--neden', 'yeni neden')
+                self.assertEqual((again['status'], again['id'], again['durum']), ('mevcut_karta_eklendi', first['id'], before))
+                self.assertEqual({row['id']: row['durum'] for row in cli('liste')['kartlar']}[first['id']], before)
+                body = yakala.find_card(self.vault, first['id'], state)['body']
+                self.assertEqual(yakala._section(body, 'Neden').strip(), 'ilk neden')  # the first reason is not replaced
+                self.assertIn('yeni neden', body.split('## Yeniden yakalandi', 1)[1])
+                if before in ('islendi', 'cikarildi', 'hata'):
+                    self.assertIn('yakala isle ' + first['id'], again['ipucu'])
+                    self.assertIn('yakala isle ' + first['id'], yakala.human(again, 'ekle'))
+                else:
+                    self.assertNotIn('ipucu', again)
+        # A replay of one delivery is not a new capture either.
+        url = 'https://ornek.com/tekrar-gonderim'
+        first = yakala.capture(self.vault, url=url, why='ilk', state=state, capture_id='a' * 32)
+        yakala.finish(self.vault, first['id'], state=state)
+        replay = yakala.capture(self.vault, url=url, why='ilk', state=state, capture_id='a' * 32)
+        self.assertEqual(replay['status'], 'ayni_yakalama')
+        self.assertEqual(yakala.find_card(self.vault, first['id'], state)['meta']['durum'], 'islendi')
+
+    def test_reprocess_hint_renders_an_apostrophe_and_a_space_for_each_shell(self):
+        state = Path(self.tmp.name) / 'state'
+        url = 'https://ornek.com/obrien-notlari'
+        name = "O'Brien Notlari"
+        first = yakala.capture(self.vault, url=url, why='ilk', state=state)
+        yakala.finish(self.vault, first['id'], state=state)
+        card = yakala.find_card(self.vault, first['id'], state)
+        card['path'].rename(card['path'].with_name(name + '.md'))
+        again = yakala.capture(self.vault, url=url, why='yeni', state=state)
+        self.assertEqual(again['id'], name)
+        command = again['ipucu'].split('Yeniden islemek icin: ', 1)[1]
+        # The hint on this machine: PowerShell on Windows, POSIX sh elsewhere; it names the card's file.
+        if os.name == 'nt':
+            self.assertEqual(command, "yakala isle 'O''Brien Notlari.md'")
+        else:
+            self.assertEqual(shlex.split(command), ['yakala', 'isle', name + '.md'])
+        # Both renderings on this machine: only the platform switch changes.
+        for system in ('posix', 'nt'):
+            with self.subTest(system=system):
+                with patch.object(yakala, 'os', types.SimpleNamespace(**{**vars(os), 'name': system})):
+                    command = 'yakala isle ' + yakala._shell_arg(name)
+                    alone = yakala._shell_arg("O'Brien")  # no space: Windows argv quoting left it bare
+                if system == 'posix':
+                    self.assertEqual(shlex.split(command), ['yakala', 'isle', name])
+                    self.assertEqual(shlex.split('yakala isle ' + alone), ['yakala', 'isle', "O'Brien"])
+                else:
+                    self.assertEqual(command, "yakala isle 'O''Brien Notlari'")
+                    word = command[len('yakala isle '):]
+                    self.assertEqual(word[1:-1].replace("''", "'"), name)  # PowerShell single-quote rule
+                    self.assertEqual(alone, "'O''Brien'")
+
+    def test_reprocess_hint_for_an_id_that_looks_like_an_option_selects_only_that_card(self):
+        state = Path(self.tmp.name) / 'state'
+        url = 'https://ornek.com/secenek-gibi'
+        first = yakala.capture(self.vault, url=url, why='ilk', state=state)
+        yakala.finish(self.vault, first['id'], state=state)
+        card = yakala.find_card(self.vault, first['id'], state)
+        card['path'].rename(card['path'].with_name('--tekrar.md'))
+        other = yakala.capture(self.vault, text='Bekleyen baska kart', state=state)
+        hint = yakala.capture(self.vault, url=url, why='yeni', state=state)['ipucu']
+        argv = shlex.split(hint.split('Yeniden islemek icin: ', 1)[1])  # a bare word in both shells
+        self.assertEqual(argv[:2], ['yakala', 'isle'])
+        out = io.StringIO()
+        with patch.object(yakala, 'tools', return_value={}), \
+                patch.object(yakala, 'extract', return_value=('Metin.', 'metin', None)), \
+                patch('sys.stdout', out):
+            self.assertEqual(yakala.main(['--json', *argv[1:]], vault=self.vault, state=state), 0)
+        # Only the named card runs; `--tekrar` is not read as the retry flag of a bulk run.
+        self.assertEqual([row['id'] for row in json.loads(out.getvalue())['kartlar']], ['--tekrar'])
+        self.assertEqual(yakala.find_card(self.vault, other['id'], state)['meta']['durum'], 'bekliyor')
+
+    def test_recapture_then_bulk_isle_keeps_the_first_raw_output(self):
+        state = Path(self.tmp.name) / 'state'
+
+        def cli(*argv):
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=state), 0)
+            return json.loads(out.getvalue())
+
+        def isle(*ids, text):
+            with patch.object(yakala, 'tools', return_value={}),                     patch.object(yakala, 'extract', return_value=(text, 'metin', None)):
+                return cli('isle', *ids)
+
+        url = 'https://ornek.com/surumlu-yazi'
+        first = cli('ekle', url, '--neden', 'ilk neden')
+        done = isle(text='Ilk surumun metni.')
+        self.assertEqual([row['id'] for row in done['kartlar']], [first['id']])
+        raw = self.vault / done['kartlar'][0]['ham']
+        before = raw.read_bytes()
+        self.assertIn(b'Ilk surumun metni.', before)
+        cli('bitti', first['id'])
+        again = cli('ekle', url, '--neden', 'yeni neden')
+        # The next bulk run does not take the finished card: the first raw output stays.
+        bulk = isle(text='Degismis sayfa metni.')
+        self.assertEqual(raw.read_bytes(), before)
+        self.assertEqual((bulk['kartlar'], again['durum']), ([], 'islendi'))
+        self.assertEqual(yakala.find_card(self.vault, first['id'], state)['meta']['durum'], 'islendi')
+        # The user can still choose to reprocess this one card by name.
+        chosen = isle(first['id'], text='Degismis sayfa metni.')
+        self.assertEqual([row['durum'] for row in chosen['kartlar']], ['cikarildi'])
+        self.assertIn(b'Degismis sayfa metni.', raw.read_bytes())
 
     def test_capture_requires_something(self):
         with self.assertRaises(ValueError):
@@ -2071,6 +2188,24 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertEqual(added['kaynak_turu'], 'x')
         listed = self.entry('liste')
         self.assertEqual(listed['bekleyen'], 1)
+
+    def test_reprocess_hint_for_an_id_like_a_global_flag_runs_only_that_card(self):
+        # The installed entry reads `--json` and `--human` as its own flags anywhere on the line, also after `--`.
+        for flag in ('--json', '--human'):
+            with self.subTest(flag=flag):
+                url = 'https://ornek.invalid/' + flag.strip('-')  # no network: `.invalid` never resolves (RFC 2606)
+                first = self.entry('ekle', url, '--neden', 'ilk')
+                self.entry('bitti', first['id'])
+                card = self.vault / first['path']
+                card.rename(card.with_name(flag + '.md'))
+                other = self.entry('ekle', '--metin', 'Bekleyen baska kart ' + flag.strip('-'))
+                hint = self.entry('ekle', url, '--neden', 'yeni')['ipucu']
+                argv = shlex.split(hint.split('Yeniden islemek icin: ', 1)[1])  # a bare word in both shells
+                self.assertEqual(argv[:2], ['yakala', 'isle'])
+                ran = self.entry(*argv[1:])
+                self.assertEqual([row['id'] for row in ran['kartlar']], [flag])
+                listed = {row['id']: row['durum'] for row in self.entry('liste')['kartlar']}
+                self.assertEqual(listed[other['id']], 'bekliyor')
 
     @unittest.skipUnless(os.name == 'posix', 'the stand-in tools are shell wrappers on PATH')
     def test_isle_stores_the_spoken_language_of_a_dubbed_video(self):
