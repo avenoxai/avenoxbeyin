@@ -8,6 +8,19 @@ esastır, bu sayfa değil. Farkı görünce `Araclar.md` içine not düş.
 
 HyperFrames'in istediği iki şey var: Node.js 22 ya da üstü ve FFmpeg.
 
+Hepsini tek turda görmek için bu klasördeki betiği çalıştır:
+
+```text
+python3 on-kontrol.py        # Windows'ta: py -3 on-kontrol.py
+python3 on-kontrol.py --json # ajan/otomasyon için
+```
+
+Betik yalnız okur, hiçbir şey kurmaz; eksik aracı, bulunan sürümü ve tek satırlık kurulum
+komutunu yazar. Zorunlu bir araç eksikse çıkış kodu 1'dir. Kasa yolunu `--vault "<kasa>"`
+ile verirsen `Video-Motoru` klasörüne yazma iznini de dener.
+
+Elle bakmak istersen:
+
 ```text
 node --version
 ffmpeg -version
