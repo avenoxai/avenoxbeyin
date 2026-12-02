@@ -34,7 +34,7 @@ Durum: uygulandı, dal `feat/embedding-candidates-jev-openrouter`, 2026-12-02. K
 
 ## Kapsam dışı
 
-Gömme (embedding) aday kaynağı (faz 2); OpenRouter'daki başka karar modelleri (Gemini, Liquid vb.; eşikleri anlamsız olurdu); `box` soru tipi ve görsel durum; OpenRouter sağlayıcı yönlendirme veya veri politikası parametreleri; TypeSafe API ile yan yana kalibrasyon; kullanıcı rehberi (ayrı iş).
+Gömme (embedding) aday kaynağı (faz 2); OpenRouter'daki başka karar modelleri (Gemini, Liquid vb.; eşikleri anlamsız olurdu); `box` soru tipi ve görsel durum; OpenRouter sağlayıcı yönlendirme veya veri politikası parametreleri; TypeSafe API ile yan yana kalibrasyon; kullanıcı rehberi (ayrı iş; sonradan JEV.md'nin OpenRouter bölümü olarak yazıldı).
 
 ## Geri alma planı
 
