@@ -100,6 +100,9 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
         raise OSError('cannot safely replace a note with an extended ACL')
     if inherited - names:
         raise OSError('staged note inherited different extended attributes')
+    if b'com.apple.decmpfs' in names - inherited:
+        # Compression metadata can describe the old contents; never transplant it.
+        raise OSError('cannot safely transfer a non-user note extended attribute: com.apple.decmpfs')
     for name in names:
         if name.startswith(b'user.'):
             api.set(staged, name, api.get(source, name))
