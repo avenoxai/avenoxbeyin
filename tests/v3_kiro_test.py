@@ -73,6 +73,9 @@ class KiroIntegrationTest(unittest.TestCase):
                                  payload={"session_id": "kiro-test-session", "cwd": str(self.vault)}, env=env)
         self.assertIn("violet compass 🧭", output)
         self.assertNotIn("hookSpecificOutput", output)
+        blank_prompt = self.run_python(adapter, *args, "--event", "UserPromptSubmit",
+                                     payload={"session_id": "kiro-blank", "prompt": " \t\n"}, env=env)
+        self.assertIn("violet compass", blank_prompt)
         if os.name != "nt":
             definitions = json.loads((self.vault / ".kiro/hooks/beyin-v3.json").read_text(encoding="utf-8"))
             command = next(h["action"]["command"] for h in definitions["hooks"]

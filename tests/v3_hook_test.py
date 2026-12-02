@@ -956,6 +956,11 @@ class HookInstallerTest(unittest.TestCase):
         del self.env['BEYIN_V3_NO_RECEIPT_REMINDER']
         self.assertEqual(self.lifecycle('Stop', 'env-opt-out', 'claude'), {})
 
+    def test_stop_receipt_reminder_honours_english_opt_out_alias(self):
+        self.lifecycle('UserPromptSubmit', 'alias-opt-out', 'claude', prompt='skip this one [NoSave]')
+        self.lifecycle('PostToolUse', 'alias-opt-out', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'alias-opt-out', 'claude'), {})
+
     def test_stop_receipt_reminder_honours_casefold_opt_out(self):
         """[KAYDETME] uppercase or mixed case should opt out of receipt reminders (#754)."""
         self.lifecycle('UserPromptSubmit', 'case-opt-out', 'claude', prompt='Bunu lütfen [KAYDETME]')
@@ -2932,6 +2937,10 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.assertNotIn('CANDIDATE_TEXT_CANARY', context)
         turn = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', prompt='nebula calibration'))
         self.assertNotIn('Open learning candidates', json.dumps(turn))
+        with ledger.open('ab') as stream:
+            stream.write(b'\n' * (512 * 1024))
+        oversized = self.invoke(dict(self.payload, hook_event_name='SessionStart'))
+        self.assertNotIn('Open learning candidates', oversized['hookSpecificOutput']['additionalContext'])
 
 
 class HookFailOpenTest(unittest.TestCase):

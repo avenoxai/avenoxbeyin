@@ -632,6 +632,11 @@ def _client_doctor_issues(result):
     if type(hermes_missing) is int and hermes_missing > 0:
         add('hermes', 'kapanış sinyali eksik')
 
+    local_context = result.get('hermes_local_context')
+    if isinstance(local_context, dict) and local_context.get('enabled') is False:
+        add('hermes', 'yerel CLI/TUI otomatik bağlamı kapalı: bu Hermes revizyonu desteklenmiyor olabilir, '
+            'mesaj kanalları etkilenmiyor; kontrol için beyin_v3_hermes_compat.py check')
+
     return issues
 
 
@@ -965,7 +970,9 @@ def human_result(result, command, installed_version=None):
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
-        if result.get('daily_layout') in ('flat', 'v3'):
+        if result.get('daily_layout') == 'off':
+            lines.append('Daily duzeni: off (receipt gorunumleri kapali)')
+        elif result.get('daily_layout') in ('flat', 'v3'):
             layout = result['daily_layout']
             lines.append('Daily duzeni: ' + layout + ' (' +
                          ('daily/YYYY-MM-DD.md' if layout == 'flat' else 'daily/v3/YYYY-MM-DD.md') + ')')

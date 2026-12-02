@@ -82,6 +82,56 @@ class DailyLayoutTest(unittest.TestCase):
         self.engine.sync()
         self.assertEqual(self.daily('v3').read_bytes(), before)
 
+    def test_off_retires_owned_views_but_keeps_receipts_and_human_daily(self):
+        source = self.receipt()
+        original = (self.vault / source).read_bytes()
+        human = self.daily('flat')
+        human.parent.mkdir()
+        human.write_bytes(b'My journal.\r\n')
+        outcomes = self.vault / 'knowledge/v3/outcomes.md'
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertTrue(self.daily('v3').is_file())
+        self.assertTrue(outcomes.is_file())
+
+        self.assertEqual(self.cli('preferences', '--daily-layout', 'off')['daily_layout'], 'off')
+        for _ in range(2):
+            self.assertEqual(self.engine.sync()['status'], 'succeeded')
+            self.assertFalse(self.daily('v3').exists())
+            self.assertFalse(outcomes.exists())
+            self.assertEqual(self.tracked(), {})
+            self.assertEqual(human.read_bytes(), b'My journal.\r\n')
+            self.assertEqual((self.vault / source).read_bytes(), original)
+            self.assertEqual(self.visible(), ['seed'])
+
+        self.assertEqual(self.cli('preferences', '--daily-layout', 'v3')['daily_layout'], 'v3')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertTrue(self.daily('v3').is_file())
+        self.assertTrue(outcomes.is_file())
+
+    def test_off_preserves_manually_edited_generated_view(self):
+        self.receipt()
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        daily = self.daily('v3')
+        changed = daily.read_bytes() + b'\nMy edit.\n'
+        daily.write_bytes(changed)
+        preferences.save_daily_layout(self.vault, 'off')
+        self.engine.sync()
+        self.assertEqual(daily.read_bytes(), changed)
+        self.assertFalse((self.vault / 'knowledge/v3/outcomes.md').exists())
+        self.assertIn(daily.relative_to(self.vault).as_posix(), self.tracked())
+
+    def test_off_with_fresh_state_does_not_claim_an_untracked_flat_view(self):
+        self.receipt()
+        preferences.save_daily_layout(self.vault, 'flat')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        daily = self.daily('flat')
+        original = daily.read_bytes()
+        preferences.save_daily_layout(self.vault, 'off')
+        self.engine = SyncEngine(self.vault, self.root / 'new-state')
+        self.engine.sync()
+        self.assertEqual(daily.read_bytes(), original)
+        self.assertFalse(self.daily('v3').exists())
+
     def test_recent_outcomes_keep_full_receipts_with_a_human_flat_daily(self):
         preferences.save_daily_layout(self.vault, 'flat')
         daily = self.daily('flat')

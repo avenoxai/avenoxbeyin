@@ -108,7 +108,7 @@ Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki ka
   `knowledge/conversations/YYYY-MM.md`, kopya engeli, kilit ve SHA doğrulaması aynıdır. Tarih ve
   ay, özetin yazıldığı gün değil oturumun ilk günüdür. Gizli değer, özel anahtar başlığı,
   e-posta veya telefon numarası içeren özet reddedilir.
-- `[kaydetme]` (büyük/küçük harf duyarsız) şu yerlerden birindeyse oturum listelenmez,
+- `[kaydetme]` ya da İngilizce takma adı `[nosave]` (büyük/küçük harf duyarsız; ikisi bütün kancalarda aynı işi görür) şu yerlerden birindeyse oturum listelenmez,
   gösterilmez ve yazılmaz: kullanıcının yazdığı bir mesaj (komut argümanları dahil), okunmadan
   atlanan 1 MiB'den uzun bir satırın herhangi bir yeri (örneğin ekran görüntüsüyle aynı mesaj;
   burada kimin yazdığı ayırt edilmez, fazla dışlamak güvenli taraftır), kancanın oturum sayacı

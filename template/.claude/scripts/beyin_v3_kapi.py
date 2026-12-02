@@ -1116,6 +1116,9 @@ def _lines(command, result):
         for row in result['clients']:
             lines.append('- ' + LABELS[row['harness']] + ': ' + words.get(row['hooks'], row['hooks']) +
                          ('; ' + skills[row['skill']] if row.get('skill') else ''))
+            if row['hooks'] == 'error' and 'different owner' in str(row.get('error', '')):
+                lines.append('  Neden: ayar dosyasının sahibi bu kullanıcıdan farklı (örneğin yönetici yetkisiyle oluşturulmuş). '
+                             'Sahibi değiştirip yeniden dene: icacls "<dosya>" /setowner <kullanıcı>')
         if any(row['harness'] == 'codex' and row['hooks'] == 'installed' for row in result['clients']):
             lines.append('Codex: kanca özelliği açık olmalı; yeni kancaları /hooks ile onayla.')
         if any(row.get('skill') in ('written', 'kept') for row in result['clients']):

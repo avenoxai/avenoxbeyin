@@ -140,7 +140,8 @@ def migration_guard(vault_root, state_dir):
                     raise RuntimeError('legacy writer state directory ' + legacy.relative_to(vault).as_posix() +
                                        ' cannot be read; make it readable for this user, then rerun')
             held = set()
-            locks = sorted(legacy.glob('*.lock'))
+            # macOS keeps ._<name> AppleDouble shadows on exFAT/FAT volumes; they are metadata, not writer locks (#1084).
+            locks = sorted(p for p in legacy.glob('*.lock') if not p.name.startswith('._'))
             _make_room_for_locks(stack, len(locks))
             for path in locks:
                 relative = path.relative_to(vault).as_posix()

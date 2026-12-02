@@ -8108,12 +8108,15 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
     whose own path had such a letter could not be saved at all (measured on the Windows runners).
     """
     import base64
+    import errno
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # The link object loads what the file holds: start from an empty file, so a property this call
     # no longer sets (3.9.0 stored the key in the Start menu entry) cannot survive the rewrite.
     destination = path
-    fd, temporary = tempfile.mkstemp(prefix='.yakala-', suffix='.lnk', dir=path.parent)
+    # Build the .lnk inside the OS temp directory: Windows Shell.Application.NameSpace().ParseName()
+    # returns null for newly created 0-byte files inside virtualized folders like Start Menu\Programs.
+    fd, temporary = tempfile.mkstemp(prefix='.yakala-', suffix='.lnk')
     os.close(fd)
     path = Path(temporary)
     lines = ["$ErrorActionPreference = 'Stop'",
@@ -8130,7 +8133,14 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
                        check=True, capture_output=True, timeout=60, creationflags=NO_WINDOW)
         if not path.is_file() or not path.stat().st_size:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
-        os.replace(path, destination)
+        try:
+            os.replace(path, destination)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV and getattr(exc, 'winerror', None) != 17:
+                raise
+            # The shell created the link in OS temp, which may be on another drive.
+            # Stage its complete bytes in the destination directory, then rename there.
+            _atomic_bytes(destination, path.read_bytes())
     finally:
         if path.exists():
             path.unlink()
