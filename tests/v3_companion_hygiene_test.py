@@ -614,6 +614,19 @@ class HygieneCliTest(unittest.TestCase):
         self.assertIn('NEWEST_CARD', live)
         self.assertNotIn('ENDED_CARD', live)
 
+    def test_compaction_moves_no_card_when_running_sessions_cannot_be_read(self):
+        text = ('# Son oturum\n\n## 2026-09-21 12:00 · newest · a1111111\nNEWEST_CARD\n\n'
+                '## 2026-09-20 10:00 · older · c3333333\nOLDER_CARD ' + 'older detail ' * 90 + '\n')
+        last = self.write('Last-Session.md', text)
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000})
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'memory.sqlite3').write_bytes(b'not a database ' * 512)
+        # companion-compact refuses a damaged index first; checkpoint's own compaction does not (beyin_v3_checkpoint).
+        report = compact_module.compact(self.vault, self.state, now=NOW)['files']['Last-Session.md']
+        self.assertEqual(last.read_text(encoding='utf-8'), text, 'an unreadable session record moves no card')
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertFalse((self.directory / 'Arşiv').exists())
+
     def test_private_source_decisions_are_not_promoted_to_internal_ledger(self):
         cards = ['---\n{"visibility":"private"}\n---\n# Son oturum\n\n']
         cards += [f'## 2026-09-{day:02d}: PRIVATE_CARD_{day}\n**Karar:** PRIVATE_ONLY_{day}\n' + FILLER * 5 + '\n'
