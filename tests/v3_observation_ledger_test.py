@@ -623,12 +623,14 @@ class OwnerOnlyLedgerTest(EngineCase):
         self.state.mkdir(parents=True, exist_ok=True)
         path = self.state / 'probe'
         path.write_bytes(b'')
-        admin = windows_user_sid().rsplit('-', 1)[0] + '-500'
+        machine = windows_user_sid().rsplit('-', 1)[0]
         module = sys.modules[owner_only.__module__]
         with mock.patch.object(module, 'windows_sddl', return_value='O:LAD:P(A;;FA;;;LA)'):
-            with mock.patch.object(module, 'windows_user_sid', return_value=admin):
+            with mock.patch.object(module, 'windows_user_sid', return_value=machine + '-500'):
                 self.assertTrue(owner_only(path))
-            self.assertFalse(owner_only(path))  # this user is not that account
+            # An ordinary account of the same machine; the user that runs the test can be RID 500 itself.
+            with mock.patch.object(module, 'windows_user_sid', return_value=machine + '-1000'):
+                self.assertFalse(owner_only(path))
 
     def test_an_older_ledger_with_wider_access_is_narrowed_before_the_next_row(self):
         path = self.state / LEDGER
