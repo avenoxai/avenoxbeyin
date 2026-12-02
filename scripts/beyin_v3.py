@@ -1500,8 +1500,8 @@ def parser(note_namespace=None, is_json=False):
     settings.add_argument("--context-fill-repeat", type=int,
                           help="Repeat threshold in tokens for context-fill reminder (default 75000)")
     settings.add_argument("--secret-filter", choices=("on", "off"))
-    settings.add_argument("--daily-layout", choices=("flat", "v3"),
-                          help="Vault-wide daily receipt view layout (default v3); applied by the next sync")
+    settings.add_argument("--daily-layout", choices=("flat", "v3", "off"),
+                          help="Vault-wide receipt views (default v3, off disables them); applied by the next sync")
     settings.add_argument("--update-notifications", choices=("on", "off"))
     settings.add_argument("--last-session-chars", type=int, help="Hygiene limit for Last-Session.md; 0 turns it off")
     settings.add_argument("--threads-chars", type=int, help="Hygiene limit for Threads.md; 0 turns it off")

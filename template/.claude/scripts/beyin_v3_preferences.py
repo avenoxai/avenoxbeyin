@@ -100,15 +100,15 @@ def read_daily_layout(vault):
     value = _load(path)
     if (not isinstance(value, dict) or set(value) != {'schema', 'daily_layout'} or
             type(value['schema']) is not int or value['schema'] != 1 or
-            value['daily_layout'] not in ('flat', 'v3')):
-        raise ValueError('Invalid daily layout; expected schema 1 and daily_layout flat or v3')
+            value['daily_layout'] not in ('flat', 'v3', 'off')):
+        raise ValueError('Invalid daily layout; expected schema 1 and daily_layout flat, v3 or off')
     return value['daily_layout']
 
 
 def save_daily_layout(vault, layout):
     read_daily_layout(vault)  # never overwrite malformed user settings
-    if layout not in ('flat', 'v3'):
-        raise ValueError('daily_layout must be flat or v3')
+    if layout not in ('flat', 'v3', 'off'):
+        raise ValueError('daily_layout must be flat, v3 or off')
     path = _daily_layout_path(vault)
     fd, temporary = tempfile.mkstemp(prefix='.beyin-daily-layout-', dir=path.parent)
     try:
