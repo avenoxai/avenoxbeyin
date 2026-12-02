@@ -374,6 +374,42 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
         copy.write_bytes(renamed.read_bytes())
         self.assertEqual(self.waiting(), (0, 2))
 
+    def test_many_unresolved_jobs_scan_the_inbox_once(self):
+        self.configure()
+        cards = []
+        for index in range(6):
+            _, _, card = self.queued(text='Kart ' + str(index))
+            self.stop_without_client()
+            cards.append(card['path'])
+        for path in cards[:3]:
+            path.unlink()  # removed by the user: an unresolved old approval job
+        renamed = cards[3].with_name('yeni-ad-' + cards[3].name)
+        cards[3].rename(renamed)  # one real approval, renamed
+        twin = cards[4].with_name('yeni-ad-' + cards[4].name)
+        cards[4].rename(twin)
+        twin.with_name('kopya-' + cards[4].name).write_bytes(twin.read_bytes())  # two owners: not counted
+        cards[5].rename(cards[5].with_name('yeni-ad-' + cards[5].name))
+        cards[5].with_name('yeni-ad-' + cards[5].name).unlink()  # renamed, then removed
+        inbox_dir = renamed.parent
+        (inbox_dir / 'ilgisiz.md').write_bytes(
+            b'---\ntur: "yakala"\ndurum: "ajanda"\najan_isi: ["baska-is"]\n---\n\nIlgisiz kart.\n')
+        for index in range(5):
+            self.card(text='Ilgisiz kaynak ' + str(index))
+        reads = {}
+        real = yakala.read_card
+
+        def counted(path):
+            key = Path(path).name
+            reads[key] = reads.get(key, 0) + 1
+            return real(path)
+
+        with patch.object(yakala, 'read_card', side_effect=counted):
+            self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+        # Five unresolved jobs, one pass: an unrelated card is read once, the matched card at most twice.
+        self.assertEqual(reads.get('ilgisiz.md'), 1)
+        self.assertLessEqual(max(reads.values()), 2)
+        self.assertLessEqual(sum(reads.values()), len(list(inbox_dir.glob('*.md'))) + 1)
+
 
 
 class AgentBridgeLeaseTest(unittest.TestCase):
