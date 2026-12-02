@@ -1004,7 +1004,7 @@ class YakalaUnitTest(unittest.TestCase):
         for part in ('services', 'beyne-at.desktop', '_launch', 'Ctrl+Alt+B'):
             self.assertIn(part, write)
         keys = next(c for c in calls if 'org.kde.KGlobalAccel.setShortcutKeys' in c)
-        self.assertEqual(keys[-2:], ['[([201326658],)]', '6'])
+        self.assertEqual(keys[-2:], ['[([201326658, 0, 0, 0],)]', '6'])
         self.assertTrue(yakala.status(self.vault, state)['dinleyici_calisiyor'])
         removed = yakala.uninstall(self.vault, state)['kaldirilan']
         self.assertIn('beyne-at.desktop', removed)
