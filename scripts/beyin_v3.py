@@ -1425,7 +1425,7 @@ class ArgumentParsingError(Exception):
 
 
 OBSERVATION_USAGE = ("observation usage: add --type tendency|reaction|correction --text TEXT --quote QUOTE "
-                     "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID | reject ID --reason TEXT")
+                     "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID --confirm CODE | reject ID --reason TEXT")
 
 
 def parser(note_namespace=None, is_json=False):
@@ -1749,6 +1749,7 @@ def parser(note_namespace=None, is_json=False):
     observation.add_argument("--text", help="add: your one-line reading of what the user showed (1-300 characters)")
     observation.add_argument("--quote", help="add: the user's exact words of this session (1-500 characters)")
     observation.add_argument("--reason", help="reject: why the user said no")
+    observation.add_argument("--confirm", help="approve: the code that list shows beside the reading and quote the user said yes to")
     observation.add_argument("--all", action="store_true", help="list: also observations that have a decision")
     learn = sub.add_parser("learn", help="Stage or inspect learning candidates before distillation (RFC #368)")
     learn.add_argument("--candidate", help="Candidate learning content text")
@@ -1858,6 +1859,7 @@ def main(argv=None, return_result=False, outside_check=True):
             adding = args.action == "add"
             if ((args.id is None) != (args.action in ("add", "list"))
                     or (args.reason is not None) != (args.action == "reject")
+                    or (args.confirm is not None) != (args.action == "approve")
                     or (args.all and args.action != "list")
                     or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
                     or (not adding and (args.session is not None or args.harness is not None))):
@@ -3251,7 +3253,7 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.action == "list":
                 result = {"observations": observations.list_items(vault, state, include_decided=args.all)}
             else:
-                result = observations.decide(sync, args.id, args.action, reason=args.reason)
+                result = observations.decide(sync, args.id, args.action, reason=args.reason, confirm=args.confirm)
         elif args.command == "learn":
             _ensure_scripts_path()
             from beyin_v3_learning import stage_candidate, list_candidates, resolve_candidates

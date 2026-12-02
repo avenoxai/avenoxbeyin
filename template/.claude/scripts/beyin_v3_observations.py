@@ -9,6 +9,11 @@ nothing pending reaches context or another device. `approve` writes one ordinary
 of a refused reading never enter the vault. The ledger is the decision record; the one repair it
 takes from the vault is a pending row whose approval note exists (a crash between the two writes).
 Withdrawing an approval later is the note's own #91 lifecycle (`validity: rejected` by note-edit).
+
+The ledger holds the user's raw words, so each append first proves on the open file that only this
+user can open it (POSIX: owner, mode and no extended ACL; Windows: a protected DACL that grants only
+the user's SID), narrows an older file once, and refuses to write where that proof fails. An
+approval names the id and the 8-digit `confirm` code that `list` shows beside the reading and quote.
 """
 from datetime import datetime, timezone
 import hashlib
@@ -16,6 +21,8 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import sys
 
 LEDGER = 'observations.jsonl'
 LOCK = 'observations.lock'
@@ -25,6 +32,8 @@ STATUSES = ('pending', 'approved', 'rejected')
 IDENTITY = ('session', 'type', 'text', 'quote')
 MAX_PENDING = 50
 UNKNOWN = 'unknown observation id'
+NOT_PRIVATE = 'observation ledger cannot be made private to this user'
+NO_CONFIRM = 'approve needs --confirm with the code that observation list shows for this reading and quote'
 # Every line boundary of str.splitlines; a run of them becomes one space.
 _BREAKS = re.compile(r'[\n\r\v\f\x1c-\x1e\x85  ]+')
 _ID = re.compile(r'o-[0-9a-f]{12}', re.ASCII)
@@ -73,13 +82,156 @@ def _rows(state):
     return rows
 
 
+def _posix_private(fd):
+    """Owner-only on this open file: our uid, no group or other bits, no extended ACL."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        return False
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        os.fchmod(fd, stat.S_IMODE(info.st_mode) & 0o700)  # an older file, made before this check
+        if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
+            return False
+    if sys.platform == 'darwin':
+        from beyin_v3_note_metadata import _DarwinAttributes
+        _DarwinAttributes().check_acl(fd)  # raises on an extended ACL
+    elif hasattr(os, 'listxattr'):
+        try:
+            names = os.listxattr(fd)
+        except OSError:
+            names = []  # no extended attributes on this file system, so no POSIX ACL either
+        if 'system.posix_acl_access' in names:  # the name the note writer also refuses
+            return False
+    return True
+
+
+def _windows_private(path):
+    """fd of the ledger opened for append whose DACL grants only this user's SID, or OSError.
+
+    A new file is created with that DACL in the same call, so it is never readable by others; an
+    older file gets it once. The proof reads the DACL back from the open handle."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                           ctypes.POINTER(wintypes.DWORD)]
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR), ctypes.c_void_p]
+    advapi.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+                                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    advapi.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
+                                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    advapi.SetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
+                                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+
+    def check(ok):
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    token, size = wintypes.HANDLE(), wintypes.DWORD()
+    check(advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)))  # TOKEN_QUERY
+    try:
+        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser
+        user = ctypes.create_string_buffer(size.value)
+        check(advapi.GetTokenInformation(token, 1, user, size, ctypes.byref(size)))
+    finally:
+        kernel.CloseHandle(token)
+    sid_text = wintypes.LPWSTR()
+    check(advapi.ConvertSidToStringSidW(ctypes.cast(user, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.byref(sid_text)))
+    try:
+        sid = sid_text.value
+    finally:
+        kernel.LocalFree(ctypes.cast(sid_text, ctypes.c_void_p))
+    wanted = ctypes.c_void_p()
+    check(advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(f'D:P(A;;FA;;;{sid})', 1, ctypes.byref(wanted), None))
+
+    def aces(descriptor):
+        text = wintypes.LPWSTR()
+        check(advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 4, ctypes.byref(text), None))
+        try:
+            flags, _, rest = text.value.partition('(')
+        finally:
+            kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+        return flags, set(('(' + rest).strip('()').split(')(')) if rest else set()
+
+    def private(handle):
+        descriptor = ctypes.c_void_p()
+        error = advapi.GetSecurityInfo(handle, 1, 4, None, None, None, None, ctypes.byref(descriptor))
+        if error:
+            raise ctypes.WinError(error)
+        try:
+            flags, found = aces(descriptor)
+        finally:
+            kernel.LocalFree(descriptor)
+        return flags.startswith('D:') and 'P' in flags[2:] and bool(found) and found <= own
+
+    class Attributes(ctypes.Structure):
+        _fields_ = [('length', wintypes.DWORD), ('descriptor', ctypes.c_void_p), ('inherit', wintypes.BOOL)]
+
+    try:
+        own = aces(wanted)[1]
+        attributes = Attributes(ctypes.sizeof(Attributes), wanted, False)
+        # GENERIC_READ | GENERIC_WRITE | WRITE_DAC; share read and write like os.open; OPEN_ALWAYS.
+        handle = kernel.CreateFileW(str(path), 0x80000000 | 0x40000000 | 0x00040000, 0x1 | 0x2,
+                                    ctypes.byref(attributes), 4, 0x80, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not private(handle):
+                present, dacl, defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+                check(advapi.GetSecurityDescriptorDacl(wanted, ctypes.byref(present), ctypes.byref(dacl),
+                                                       ctypes.byref(defaulted)))
+                # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+                error = advapi.SetSecurityInfo(handle, 1, 0x80000004, None, None, dacl, None)
+                if error:
+                    raise ctypes.WinError(error)
+                if not private(handle):
+                    raise OSError(NOT_PRIVATE)
+            fd = msvcrt.open_osfhandle(handle, os.O_APPEND)
+        except BaseException:
+            kernel.CloseHandle(handle)
+            raise
+    finally:
+        kernel.LocalFree(wanted)
+    return fd
+
+
+def _open_private(path):
+    """The ledger opened for append, proven readable only by this user; ValueError where it is not."""
+    try:
+        if os.name == 'nt':
+            return _windows_private(path)
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            if _posix_private(fd):
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+    except OSError:
+        pass
+    raise ValueError(NOT_PRIVATE)
+
+
 def _append(state, row):
     """Append one row under the ledger lock's protection; a torn last line is ended first."""
     path = Path(state) / LEDGER
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
-    # The user's own words: owner-only from the first append, like the mutation queue.
-    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
+    # The user's own words: nothing is written before only this user can open the file.
+    fd = _open_private(path)
     with os.fdopen(fd, 'r+b') as ledger:
         size = ledger.seek(0, os.SEEK_END)
         if size:
@@ -96,6 +248,11 @@ def _record(state, row):
     current = _rows(state).get(row['id'])
     if current is None or any(current.get(key) != row.get(key) for key in ('status', 'note')):
         _append(state, row)
+
+
+def confirmation(row):
+    """The code `list` shows beside one reading and quote; `approve` must name it."""
+    return hashlib.sha256('\u0000'.join(('confirm', row['id'], row['text'], row['quote'])).encode('utf-8')).hexdigest()[:8]
 
 
 def note_source(ident):
@@ -174,13 +331,17 @@ def list_items(vault, state, include_decided=False):
     with _lock(state):
         rows = _reconciled(vault, state)
     items = [{'id': row['id'], 'date': receipt_day(row['created_at'], _local_zone()), 'type': row['type'],
-              'text': row['text'], 'quote': row['quote'], 'decision': row['status'], 'note': row['note']}
+              'text': row['text'], 'quote': row['quote'], 'confirm': confirmation(row),
+              'decision': row['status'], 'note': row['note']}
              for row in sorted(rows.values(), key=lambda row: (row['created_at'], row['id']))]
     return [item for item in items if include_decided or item['decision'] == 'pending']
 
 
-def decide(engine, ident, decision, reason=None):
-    """Approve (note, then row) or reject (row only); the same decision again changes nothing."""
+def decide(engine, ident, decision, reason=None, confirm=None):
+    """Approve (note, then row) or reject (row only); the same decision again changes nothing.
+
+    An approval is the user's yes to one reading and its quote: `confirm` must be the code that
+    `list` showed beside them. A reject keeps the words out of the vault and takes no code."""
     from beyin_v3_notes import locked
     from beyin_v3_sync import _hash
     if decision not in ('approve', 'reject'):
@@ -189,6 +350,8 @@ def decide(engine, ident, decision, reason=None):
         raise ValueError('reject requires a reason')
     if decision == 'approve' and reason is not None:
         raise ValueError('approve takes no reason')
+    if decision == 'reject' and confirm is not None:
+        raise ValueError('reject takes no confirm code')
     if reason is not None:
         try:
             _refuse_secret(engine.state, reason)
@@ -196,6 +359,8 @@ def decide(engine, ident, decision, reason=None):
             raise ValueError('reason contains a secret') from None
     if not isinstance(ident, str) or not _ID.fullmatch(ident) or ident not in _rows(engine.state):
         raise ValueError(UNKNOWN)  # Before the writer lock leaves its folder in the vault.
+    if decision == 'approve' and confirm != confirmation(_rows(engine.state)[ident]):
+        raise ValueError(NO_CONFIRM)  # The code binds the id, reading and quote, which a row never changes.
     wanted = 'approved' if decision == 'approve' else 'rejected'
     # One writer at a time decides and writes: a parallel approve and reject leave one decision.
     with locked(engine):
