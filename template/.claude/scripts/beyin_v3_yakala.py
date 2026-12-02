@@ -1018,7 +1018,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                           'durum': card['meta'].get('durum')}
                 if result['durum'] in DONE_STATUSES:
                     result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
-                                       'Yeniden islemek icin: yakala isle ' + card['id'])
+                                       'Yeniden islemek icin: ' + _argline(['yakala', 'isle', card['id']]))
                 return result
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
@@ -6053,6 +6053,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
                 result['ajan'] = sent
                 if sent['status'] in ('ajanda', 'ayni_ajan_isi'):
                     message = '✓  Kaydedildi · Ajan sırasında'
+                    # The agent now holds the card: the capture-time state and reprocess hint are stale.
+                    result.pop('durum', None)
+                    result.pop('ipucu', None)
                 else:
                     message, delay = 'Kaydedildi · Ajan başlayamadı; karta bak', 2000
             except Exception as exc:
