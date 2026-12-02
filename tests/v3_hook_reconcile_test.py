@@ -348,28 +348,39 @@ class HookReconcileTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state),
                                '--uninstall'], env=self.env, capture_output=True, text=True, timeout=30)
 
-    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores directory permissions')
     def test_failed_record_write_is_reported_and_force_repairs_it(self):
-        import stat
+        import importlib.util
+        from unittest import mock
         self.install()
         self.moved_vault()
         record = self.state / 'v3-install.json'
         before = record.read_bytes()
-        if os.name == 'nt':
-            record.chmod(stat.S_IREAD)  # Windows refuses to replace a read-only file
-            release = lambda: record.chmod(stat.S_IREAD | stat.S_IWRITE)
-        else:
-            mode = self.state.stat().st_mode
-            self.state.chmod(0o500)
-            release = lambda: self.state.chmod(mode)
-        try:
-            failed = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile'],
-                                    env=self.env, capture_output=True, text=True, timeout=30)
-        finally:
-            release()
-        self.assertNotEqual(failed.returncode, 0, failed.stdout)
-        self.assertIn('v3-install.json', failed.stderr)
+        vault_before = {path: path.read_bytes() for path in self.vault.rglob('*') if path.is_file()
+                        and not path.name.endswith('.bak')}
+        # A file-system fault cannot hold on POSIX: the CLI opens its store first, which sets the
+        # state folder back to 0o700 (MemoryStore), so only the record write itself is made to fail.
+        spec = importlib.util.spec_from_file_location('v3_cli_record_fault', CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        write = cli._write_hook_json
+        refused = []
+
+        def refuse_record(path, data):
+            if Path(path) == record.resolve():
+                refused.append(path)
+                raise PermissionError(13, 'Permission denied', str(path))
+            return write(path, data)
+
+        with clean_environ(**self.env), mock.patch.object(cli, '_write_hook_json', refuse_record):
+            error, code = cli.main(['--vault', str(self.vault), '--state', str(self.state), 'hook-reconcile'],
+                                   return_result=True)
+        self.assertEqual(len(refused), 1, error)  # the setup must reach the record write
+        self.assertNotEqual(code, 0, error)
+        self.assertIn('v3-install.json', error['message'])
         self.assertEqual(record.read_bytes(), before)
+        after = {path: path.read_bytes() for path in self.vault.rglob('*') if path.is_file()
+                 and not path.name.endswith('.bak')}
+        self.assertEqual(after, vault_before)
         repaired = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile', '--force'],
                                   env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(repaired.returncode, 0, repaired.stderr)
