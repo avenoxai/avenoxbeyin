@@ -305,6 +305,18 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertEqual(len(reads), len(set(reads)))  # each note at most once
         self.assertIn(newest.name, reads)  # the freshness check still reads the shown batch
 
+    def test_a_note_with_other_evidence_leaves_the_row_pending_in_the_count(self):
+        ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Own reading', 'Own quote')['id']
+        self.engine.note_create(f'notes/gozlemler/{ident}.md', '# Other reading', {
+            'kind': 'inference', 'validity': 'current', 'approved_at': BASE.isoformat(), 'observation_type': 'tendency',
+            'observation_of': ident, 'evidence': [{'session': SESSION, 'quote': 'Words nobody confirmed'}],
+            'visibility': 'internal'})
+        report = {}
+        self.opening(report=report)
+        # As observation list sees it: the row is still pending (#1102 recovery needs its own evidence).
+        self.assertEqual(report['observations']['pending'], 1)
+        self.assertEqual([item['id'] for item in observations.list_items(self.vault, self.state)], [ident])
+
     def test_doctor_reports_zero_counts_too(self):
         ro_store = runtime.MemoryStore(self.state, self.vault, read_only=True)
         self.addCleanup(ro_store.close)
