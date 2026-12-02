@@ -638,6 +638,28 @@ class OwnerOnlyLedgerTest(EngineCase):
         self.assertNotIn(OTHER_QUOTE.encode(), copy.read_bytes())
         self.assertNotIn(OTHER_QUOTE.encode(), (self.state / LEDGER).read_bytes())
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the ACL attributes are read with listxattr on Linux')
+    def test_an_nfs4_or_rich_acl_and_a_platform_without_acl_reading_are_no_proof(self):
+        path = self.state / LEDGER
+        for case, patcher in (('nfs4', mock.patch.object(os, 'listxattr', return_value=['system.nfs4_acl'])),
+                              ('richacl', mock.patch.object(os, 'listxattr', return_value=['system.richacl'])),
+                              ('no listxattr', mock.patch.object(os, 'listxattr', create=False, new=None))):
+            with self.subTest(case=case):
+                with patcher:
+                    if case == 'no listxattr':
+                        del os.listxattr
+                    with self.assertRaises(ValueError):
+                        self.add()
+                self.assertTrue(hasattr(os, 'listxattr'))
+                self.assertFalse(path.exists() and QUOTE.encode() in path.read_bytes())
+
+    def test_a_new_private_file_whose_check_fails_is_not_left_behind(self):
+        target = self.root / 'new-output.json'
+        with mock.patch.object(os, 'fstat', side_effect=OSError(errno.EIO, 'simulated inspection error')):
+            with self.assertRaises((OSError, ValueError)):
+                self.observations.open_private_new(target)
+        self.assertFalse(target.exists())
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'the POSIX ACL attribute is read with listxattr on Linux')
     def test_no_row_is_written_when_the_acl_cannot_be_read(self):
         with mock.patch.object(os, 'listxattr', side_effect=OSError(errno.EIO, 'simulated read error')), \
