@@ -1010,7 +1010,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 add(root + "/skills/" + skill_name + "/SKILL.md", skill_bytes)
     # Seed once; a customized template is never a managed upgrade target.
     person_template = vault / PERSON_TEMPLATE_PATH
-    if not person_template.exists() and not person_template.is_symlink():
+    prefs_spec = importlib.util.spec_from_file_location('beyin_install_preferences', ROOT / 'template/.claude/scripts/beyin_v3_preferences.py')
+    prefs_module = importlib.util.module_from_spec(prefs_spec); prefs_spec.loader.exec_module(prefs_module)
+    if (prefs_module.read_person_template(vault) == 'seed'
+            and not person_template.exists() and not person_template.is_symlink()):
         add(PERSON_TEMPLATE_PATH, PERSON_TEMPLATE.encode("utf-8"))
     launcher = ROOT / "template/.claude/scripts/beyin_v3_launchers.py"
     if launcher.exists():

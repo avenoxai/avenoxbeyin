@@ -122,6 +122,45 @@ def save_daily_layout(vault, layout):
     return layout
 
 
+def _person_template_path(vault):
+    # Vault-owned and separate from .beyin-exclusions.json and the strict preferences schema:
+    # releases up to 3.20.0 reject an unknown component name or key in those files, but never
+    # read this one, so a rollback ignores it (and seeds the template again) without an error.
+    path = Path(vault) / '.beyin-person-template.json'
+    if path.is_symlink():
+        raise ValueError('Person template setting must be a regular vault-local file')
+    return path
+
+
+def read_person_template(vault):
+    path = _person_template_path(vault)
+    if not path.exists():
+        return 'seed'
+    value = _load(path)
+    if (not isinstance(value, dict) or set(value) != {'schema', 'person_template'} or
+            type(value['schema']) is not int or value['schema'] != 1 or
+            value['person_template'] not in ('seed', 'off')):
+        raise ValueError('Invalid person template setting; expected schema 1 and person_template seed or off')
+    return value['person_template']
+
+
+def save_person_template(vault, mode):
+    read_person_template(vault)  # never overwrite malformed user settings
+    if mode not in ('seed', 'off'):
+        raise ValueError('person_template must be seed or off')
+    path = _person_template_path(vault)
+    fd, temporary = tempfile.mkstemp(prefix='.beyin-person-template-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            json.dump({'schema': 1, 'person_template': mode}, out, indent=2)
+            out.write('\n'); out.flush(); os.fsync(out.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return mode
+
+
 def _is_redirected_or_nonregular(info):
     return (stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
             or not stat.S_ISREG(info.st_mode))
