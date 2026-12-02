@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -442,16 +443,33 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(replay['status'], 'ayni_yakalama')
         self.assertEqual(yakala.find_card(self.vault, first['id'], state)['meta']['durum'], 'islendi')
 
-    def test_reprocess_hint_quotes_a_card_name_with_spaces(self):
+    def test_reprocess_hint_renders_an_apostrophe_and_a_space_for_each_shell(self):
         state = Path(self.tmp.name) / 'state'
-        url = 'https://ornek.com/takim-notlari'
+        url = 'https://ornek.com/obrien-notlari'
+        name = "O'Brien Notlari"
         first = yakala.capture(self.vault, url=url, why='ilk', state=state)
         yakala.finish(self.vault, first['id'], state=state)
         card = yakala.find_card(self.vault, first['id'], state)
-        card['path'].rename(card['path'].with_name('Takim Notlari.md'))
+        card['path'].rename(card['path'].with_name(name + '.md'))
         again = yakala.capture(self.vault, url=url, why='yeni', state=state)
-        self.assertEqual(again['id'], 'Takim Notlari')
-        self.assertIn('yakala isle "Takim Notlari"', again['ipucu'])
+        self.assertEqual(again['id'], name)
+        command = again['ipucu'].split('Yeniden islemek icin: ', 1)[1]
+        # The hint on this machine: PowerShell on Windows, POSIX sh elsewhere.
+        if os.name == 'nt':
+            self.assertEqual(command, "yakala isle 'O''Brien Notlari'")
+        else:
+            self.assertEqual(shlex.split(command), ['yakala', 'isle', name])
+        # Both renderings on this machine: only the platform switch changes.
+        for system in ('posix', 'nt'):
+            with self.subTest(system=system):
+                with patch.object(yakala, 'os', types.SimpleNamespace(**{**vars(os), 'name': system})):
+                    command = 'yakala isle ' + yakala._shell_arg(name)
+                if system == 'posix':
+                    self.assertEqual(shlex.split(command), ['yakala', 'isle', name])
+                else:
+                    self.assertEqual(command, "yakala isle 'O''Brien Notlari'")
+                    word = command[len('yakala isle '):]
+                    self.assertEqual(word[1:-1].replace("''", "'"), name)  # PowerShell single-quote rule
 
     def test_recapture_then_bulk_isle_keeps_the_first_raw_output(self):
         state = Path(self.tmp.name) / 'state'
