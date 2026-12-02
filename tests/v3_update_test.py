@@ -5,6 +5,7 @@ import json
 import os
 import stat
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -592,6 +593,47 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(skills.sync_skills(self.vault, self.state, mode='copy')['conflicts'], [])
         self.assertEqual(canonical.read_bytes(), original)
         self.assertEqual(mirror.read_bytes(), original)
+
+    @unittest.skipIf(os.name == 'nt', 'needs POSIX directory symlinks')
+    def test_symlinked_bundled_skill_does_not_report_false_install_drift(self):
+        canonical = self.vault / '.agents/skills/beyin/SKILL.md'
+        original = canonical.read_bytes()
+        mirrors = [self.vault / root / 'skills/beyin' for root in ('.claude', '.kiro')]
+        for mirror in mirrors:
+            shutil.rmtree(mirror)
+            mirror.symlink_to(os.path.relpath(canonical.parent, mirror.parent), target_is_directory=True)
+        def change(files):
+            name = 'template/.agents/skills/beyin/SKILL.md'
+            files[name] += b'\nSynthetic next release content.\n'
+            manifest = json.loads(files['manifest.json'])
+            manifest['files'][name] = hashlib.sha256(files[name]).hexdigest()
+            files['manifest.json'] = json.dumps(manifest).encode()
+        package = rewrite_zip(self.package, self.base / 'skill.zip', change)
+        self.assertEqual(self.module.update(self.vault, self.state, package)['status'], 'updated')
+        self.assertNotEqual(original, canonical.read_bytes())
+        for mirror in mirrors:
+            self.assertTrue(mirror.is_symlink())
+            self.assertEqual((mirror / 'SKILL.md').read_bytes(), canonical.read_bytes())
+        def drift():
+            res = run_python(self.vault / 'beyin.py', ['doctor', '--json'], self.vault, self.env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return [row['path'] for row in json.loads(res.stdout)['katman']['degisen_yonetilen']]
+        self.assertEqual(drift(), [])
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual(canonical.read_bytes(), original)
+        self.assertEqual(drift(), [])
+        for mirror in mirrors:
+            self.assertTrue(mirror.is_symlink())
+        canonical.write_bytes(original + b'\nSynthetic local change.\n')
+        self.assertIn('.agents/skills/beyin/SKILL.md', drift())
+        self.assertIn('.kiro/skills/beyin/SKILL.md', drift())
+        canonical.write_bytes(original)
+        physical = mirrors[0]
+        physical.unlink()
+        physical.mkdir()
+        (physical / 'SKILL.md').write_bytes(original + b'\nPhysical mirror edit.\n')
+        self.assertEqual(drift(), ['.claude/skills/beyin/SKILL.md'])
+
 
     def test_update_refreshes_release_cache_and_avoids_stale_ahead_status(self):
         # status() honours BEYIN_UPDATES_OFF; a suite run from a configured shell must not inherit it.
