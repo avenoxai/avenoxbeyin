@@ -145,8 +145,12 @@ SESSION is the hook's `Receipt session` value; without it the client session of 
 is used. A text or quote with a known secret pattern is refused, never redacted; the same
 input again returns the same id; at most 50 observations wait at a time. Pending rows are
 local state like learning candidates: no receipt, note, context or other device sees them.
-`observation list [--all]` shows the pending ones (id, day, type, text, quote).
-`observation approve ID` writes the user's yes as one `kind: inference` note,
+The ledger holds the user's words, so each write first proves that only this user can open
+it (POSIX: owner, no group or other bits, no extended ACL; Windows: a protected access list
+that grants only the user's account) and refuses to write where it cannot.
+`observation list [--all]` shows the pending ones (id, day, type, text, quote, confirm).
+`observation approve ID --confirm CODE` (CODE: the `confirm` value that list shows beside that
+reading and quote) writes the user's yes as one `kind: inference` note,
 `notes/gozlemler/ID.md` (`validity: current`, `approved_at`, text and quote copied from the
 ledger after a fresh secret check). `observation reject ID --reason TEXT` only records the no
 in the local ledger: the words of a refused reading never enter the vault. The same decision

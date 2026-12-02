@@ -120,6 +120,10 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertLessEqual(len(text), budget)
         return text
 
+    def confirm(self, ident):
+        """The code observation list shows beside a row; an approval names it."""
+        return {item['id']: item['confirm'] for item in observations.list_items(self.vault, self.state)}[ident]
+
     def ledger_state(self):
         return {path.name: path.read_bytes() for path in sorted(self.state.glob('observations*'))}
 
@@ -255,7 +259,7 @@ class ObservationOpeningTest(unittest.TestCase):
         # A decision note whose ledger row never landed (a crash between the two writes):
         # list counts it as decided, and so does the opening, without correcting the ledger.
         ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Crash reading', 'Crash quote')['id']
-        observations.decide(self.engine, ident, 'approve')
+        observations.decide(self.engine, ident, 'approve', confirm=self.confirm(ident))
         rows = (self.state / 'observations.jsonl').read_text(encoding='utf-8').splitlines()
         (self.state / 'observations.jsonl').write_text('\n'.join(rows[:-1]) + '\n', encoding='utf-8')
         (self.state / 'observations.lock').unlink(missing_ok=True)
@@ -276,7 +280,7 @@ class ObservationOpeningTest(unittest.TestCase):
         # The real path: observation add, approve and reject, then SessionStart through the hook.
         approved = observations.add(self.vault, self.state, SESSION, 'tendency', 'Reads mail at 7', 'I read mail at 7')
         rejected = observations.add(self.vault, self.state, SESSION, 'tendency', REJECTED_TEXT, REJECTED_QUOTE)
-        observations.decide(self.engine, approved['id'], 'approve')
+        observations.decide(self.engine, approved['id'], 'approve', confirm=self.confirm(approved['id']))
         observations.decide(self.engine, rejected['id'], 'reject', reason='Not true.')
         self.pending(1)
         before = self.ledger_state()
