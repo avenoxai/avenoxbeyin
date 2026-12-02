@@ -286,10 +286,10 @@ class ObservationOpeningTest(unittest.TestCase):
                 return function(path, *args, **kwargs)
             return read
 
-        def measured(store):
+        def measured(*args, **kwargs):
             active.append(True)
             try:
-                return block_of(store)
+                return block_of(*args, **kwargs)
             finally:
                 active.clear()
 
