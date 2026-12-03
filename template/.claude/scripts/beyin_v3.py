@@ -591,9 +591,13 @@ def resolve_supersedes(records):
 
 _WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 # A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
-# balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow.
-_MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
+# balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
+_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
                             r"(?:\s+\"[^\"]*\")?\s*\)")
+
+# Fenced blocks (``` or ~~~, any fence length) and inline code spans quote links, they do not make them.
+# A closing fence may end in \r: notes written on Windows keep CRLF line endings.
+_CODE_SPAN = re.compile(r'(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[`~]*[ \t\r]*$|(`+)[^\n]*?\2')
 
 
 def _link_fold(value):
@@ -606,9 +610,11 @@ def _link_fold(value):
 def _link_keys(record):
     """Vault-relative link targets in a record's text: [[wikilinks]] by name, Markdown links by path.
 
-    A Markdown link is resolved against the note's folder; URLs and in-page anchors are skipped.
+    A Markdown link is resolved against the note's folder; URLs, in-page anchors and links quoted
+    in code are skipped.
     """
     text = record.get("text") if isinstance(record.get("text"), str) else ""
+    text = _CODE_SPAN.sub(" ", text)
     keys = []
     for match in _WIKI_LINK.finditer(text):
         keys.append((match.group(0), _supersedes_key(match.group(0))))

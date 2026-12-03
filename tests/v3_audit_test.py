@@ -264,6 +264,11 @@ class MemoryAuditorTest(unittest.TestCase):
                          ((False, 'knowledge/toplantı (eski)'), (False, 'arsiv/plan (v2)'),
                           (False, 'knowledge/not (taslak)')))
 
+    def test_escaped_bracket_is_text_not_a_markdown_link(self):
+        body = 'Duz metin \\[a](eski%20(v1).md) ve gercek [b](plan%20(v2).md) `[c](kod.md)`'
+        self.assertEqual(audit_module._link_keys_from_body(body, 'knowledge/ornek.md'),
+                         ((False, 'knowledge/plan (v2)'),))
+
     def test_markdown_link_scan_stays_linear_on_adversarial_lines(self):
         import time
         for line in ('[a](' + '(' * 100000, '[a](' + 'x(' * 50000, '[a](' + '(x)' * 50000 + '('):

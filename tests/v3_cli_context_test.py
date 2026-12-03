@@ -400,6 +400,25 @@ class ContextRefreshTest(unittest.TestCase):
                          ['notes/angle.md', 'notes/typed.md'])
         self.assertEqual(validity['ambiguous_rejected_links'], [])
 
+    def test_rejected_dependents_skip_links_quoted_in_code_or_escaped(self):
+        def write(relative, metadata, body):
+            path = self.vault / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('---\n' + json.dumps(metadata) + '\n---\n' + body + '\n', encoding='utf-8')
+        rejected = {'kind': 'inference', 'validity': 'rejected', 'rejected_reason': 'User corrected this.',
+                    'rejected_at': '2026-09-24'}
+        write('profile/Toplanti (eski).md', dict(rejected, id='eski'), 'Synthetic claim.')
+        link = '[a](../profile/Toplanti%20(eski).md)'
+        write('notes/prose.md', {'id': 'prose'}, 'Rests on ' + link + '.')
+        write('notes/fenced.md', {'id': 'fenced'}, 'Example:\n\n```md\n' + link + '\n```')
+        write('notes/inline.md', {'id': 'inline'}, 'Write `' + link + '` like this.')
+        write('notes/escaped.md', {'id': 'escaped'}, 'Plain text \\' + link + '.')
+        synced = self.run_cli('sync')
+        self.assertEqual(json.loads(synced.stdout)['status'], 'succeeded', synced.stdout)
+        validity = json.loads(self.run_cli('doctor').stdout)['validity']
+        self.assertEqual([(row['source'], row['link']) for row in validity['rejected_dependents']],
+                         [('notes/prose.md', link)])
+
     def test_doctor_lists_notes_whose_review_date_has_come(self):
         def write(name, metadata):
             (self.vault / 'notes' / (name + '.md')).write_text(
