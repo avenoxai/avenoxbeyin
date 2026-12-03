@@ -137,10 +137,10 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         if vault is not None and source:
             # Knowledge evidence is optional: a source that cannot be classified still opens the window.
             try:
-                from beyin_v3_projections import is_distilled_note
+                from beyin_v3_projections import is_distillation
                 lexical = Path(vault) / source
                 canonical = lexical.resolve().relative_to(Path(vault).resolve()).as_posix()
-                if not lexical.is_symlink() and lexical.is_file() and is_distilled_note(canonical):
+                if not lexical.is_symlink() and lexical.is_file() and is_distillation(vault, canonical):
                     marker['knowledge'] = True
             except Exception:
                 pass
