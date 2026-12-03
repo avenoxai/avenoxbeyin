@@ -1169,17 +1169,18 @@ class SyncEngine:
             event['session'] = session
         return event
 
-    def _scan_receipts(self, db):
+    def _scan_receipts(self, db, *, full=False):
         """Re-index receipt sources missing from local state, e.g. after a state reset or on a new device."""
         try:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
                 return [], []
             # Every new source, local or synced from another device, is a new directory entry and
-            # changes this signature; a fresh state has none stored. Warm syncs stop at one stat.
+            # changes this signature; a fresh state has none stored. Warm syncs stop at one stat,
+            # while --full rescans every file even when an in-place change left the directory mtime intact.
             stat = receipts_dir.stat()
             signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
-            if db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
+            if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
                 return [], []
             names = sorted(os.listdir(receipts_dir))
         except (ValueError, OSError) as exc:
@@ -1269,7 +1270,7 @@ class SyncEngine:
             if index_only and any(self.journal.glob('*.json')):
                 raise ValueError('pending source operation; run sync first')
             completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks)
-            receipt_warnings, receipt_conflicts = self._scan_receipts(db)
+            receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full)
             # The layout file is shared through git and can arrive malformed (for
             # example with merge markers). Indexing, receipts and hooks keep working;
             # receipt views stay exactly as they are until the file is valid again.
