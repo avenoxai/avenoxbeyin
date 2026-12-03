@@ -336,9 +336,20 @@ def sensitive_fold(name):
     return unicodedata.normalize('NFC', text.replace('̇', '')).translate(_SENSITIVE_FOLD)
 
 
+# "Yazar kasa" is a cash register, not a vault (#1207); the joined "yazarkasa" already passed.
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')
+
+
+def sensitive_words(words):
+    """Folded name words that count for privacy: a kasa word right after "yazar" names a device."""
+    return [word for i, word in enumerate(words)
+            if not (i and words[i - 1] == 'yazar' and _KASA_WORD.fullmatch(word))]
+
+
 def sensitive_excluded(name):
     """True when a directory name carries a kasa-class word (any position, any case/normal form)."""
-    return any(SENSITIVE_WORDS.fullmatch(word) for word in re.findall(r'[^\W\d_]+', sensitive_fold(name)))
+    words = sensitive_words(re.findall(r'[^\W\d_]+', sensitive_fold(name)))
+    return any(SENSITIVE_WORDS.fullmatch(word) for word in words)
 
 
 def sensitive_source(source):

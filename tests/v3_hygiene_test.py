@@ -111,6 +111,16 @@ class BoundaryTest(unittest.TestCase):
         for name in ('📦 900-Archive', 'Arşiv', '🏰 300-Projects', '🔮 850-Companion', 'Kasaba', 'Özellikler'):
             self.assertFalse(hygiene.sensitive_excluded(name), name)
 
+    def test_cash_register_compound_is_not_kasa(self):
+        # #1207: "Yazar Kasa" is a cash register, not a vault; the joined form already passed.
+        for name in ('Yazar Kasa', 'yazar-kasa', 'YAZAR KASA', '🏰 Yazar Kasalar', 'yazarkasa'):
+            self.assertFalse(hygiene.sensitive_excluded(name), name)
+        # Another kasa-class word in the same name, or kasa not right after "yazar", still excludes.
+        for name in ('Yazar Kasa Şifreleri', 'Kasa Yazar', '🔐 Kasa', 'Yazar Notları Kasa', 'Müşteri Yazar Kasa'):
+            self.assertTrue(hygiene.sensitive_excluded(name), name)
+        self.assertFalse(hygiene.sensitive_source('Projects/yazar-kasa/yazar-kasa.md'))
+        self.assertTrue(hygiene.sensitive_source('Kasa/yazar-kasa/yazar-kasa.md'))
+
     def test_walk_stops_at_code_trees_and_nested_repositories(self):
         (self.vault / '.obsidian').mkdir()
         (self.vault / 'app/node_modules/pkg/.git').mkdir(parents=True)

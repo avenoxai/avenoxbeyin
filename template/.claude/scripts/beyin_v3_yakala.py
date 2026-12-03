@@ -549,6 +549,7 @@ SENSITIVE_WORDS = re.compile(
     r'(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?'
     r'|(?:private|secret|password|credential)s?')
 ARCHIVE_WORDS = re.compile(r'(?:arsiv|archive)\w*')  # any suffix: "Inbox Arşivi", "Archived"
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')  # beyin_v3: yazar kasa (#1207)
 _TR_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
 
 
@@ -561,7 +562,9 @@ def _name_words(name):
 def _inbox_name(name):
     """An inbox by word ('000-Inbox', '00_INBOX', 'Gelen Kutusu'); never an archive or a kasa-class folder."""
     words = _name_words(name)
-    if any(SENSITIVE_WORDS.fullmatch(word) or ARCHIVE_WORDS.fullmatch(word) for word in words):
+    kept = [word for i, word in enumerate(words)
+            if not (i and words[i - 1] == 'yazar' and _KASA_WORD.fullmatch(word))]
+    if any(SENSITIVE_WORDS.fullmatch(word) for word in kept) or any(ARCHIVE_WORDS.fullmatch(word) for word in words):
         return False
     return any(INBOX_WORDS.fullmatch(word) for word in words) or any(
         pair in (('gelen', 'kutusu'), ('gelen', 'kutum')) for pair in zip(words, words[1:]))

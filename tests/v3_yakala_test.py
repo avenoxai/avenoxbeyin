@@ -1731,10 +1731,12 @@ class YakalaInboxTest(unittest.TestCase):
         import beyin_v3_hygiene as hygiene
         self.assertEqual(yakala.INBOX_WORDS.pattern, hygiene.INBOX_WORDS.pattern)
         self.assertEqual(yakala.SENSITIVE_WORDS.pattern, hygiene.SENSITIVE_WORDS.pattern)
+        import beyin_v3
+        self.assertEqual(yakala._KASA_WORD.pattern, beyin_v3._KASA_WORD.pattern)
         for name in ('📥 000-Inbox', '00_INBOX', 'GELEN KUTUSU', 'İNBOX', 'ınbox', 'MÜŞTERİLER',
                      unicodedata.normalize('NFD', 'Inbox Arşivi')):
             self.assertEqual(yakala._name_words(name), hygiene._name_words(name), name)
-        for name in ('📥 000-Inbox', '00_INBOX', 'Gelen Kutusu', 'GelenKutum', 'Gelen Belgeler', '🔐 Kasa Inbox', 'Notlar'):
+        for name in ('📥 000-Inbox', '00_INBOX', 'Gelen Kutusu', 'GelenKutum', 'Gelen Belgeler', '🔐 Kasa Inbox', 'Yazar Kasa Inbox', 'Yazar Kasa Şifre Inbox', 'Notlar'):
             doctor = hygiene._inbox_folder(name, None) and not hygiene.sensitive_excluded(name)
             self.assertEqual(yakala._inbox_name(name), doctor, name)
         # The doctor reports an archive that carries the word; yakala never writes into one by a guess.
