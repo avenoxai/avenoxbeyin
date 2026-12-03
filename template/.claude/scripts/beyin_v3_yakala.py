@@ -8309,7 +8309,8 @@ def _linux_hotkey_install(kde, qt, gnome, command):
         _try([_which('kbuildsycoca6', 'kbuildsycoca5') or 'kbuildsycoca6'], timeout=30)
         _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.doRegister', KDE_ACTION])
         # Flags 6 = SetPresent|NoAutoloading; with 4 alone the key is stored but never grabbed.
-        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setShortcutKeys', KDE_ACTION, '[([%d],)]' % qt, '6'])
+        # KDE marshals a QKeySequence as four integer slots, zero-filled for a single chord.
+        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setShortcutKeys', KDE_ACTION, '[([%d, 0, 0, 0],)]' % qt, '6'])
         code, out = _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.getGlobalShortcutsByKey', str(qt)])
         return code == 0 and DESKTOP_NAME in out
     if desktop == 'gnome':
