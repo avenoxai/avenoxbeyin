@@ -154,6 +154,41 @@ class ArchiveReuseTest(unittest.TestCase):
         after = {p.relative_to(self.vault): p.read_bytes() for p in self.vault.rglob('*') if p.is_file()}
         self.assertEqual(after, before)
 
+    def test_records_verify_move_full_and_delta_after_crlf_checkout(self):
+        source = '850-Companion/Threads.md'
+        move_payload = '## 2026-12-01 09:00 · synthetic\n- Line one\n- Line two\n'
+        full_payload = '# Threads\n' + ('Synthetic detail line.\n' * 120)
+        edited_payload = full_payload + 'Added trailing detail.\n'
+        move_rec = compact_module._record('move', source, 'move-1', move_payload, '\n')
+        full_rec = compact_module._record('full', source, compact_module._hash(full_payload), full_payload, '\n')
+        kind, delta_rec = compact_module._backup_record(edited_payload, source, full_rec, '\n')
+        self.assertEqual(kind, 'delta')
+        lf_archive = move_rec + '\n' + full_rec + '\n' + delta_rec
+        crlf_archive = lf_archive.replace('\n', '\r\n')
+
+        moves, versions, latest_full, _ = compact_module._records(crlf_archive, source)
+        self.assertEqual(moves.get('move-1'), move_payload)
+        self.assertEqual(versions.get(compact_module._hash(full_payload)), full_payload)
+        self.assertEqual(versions.get(compact_module._hash(edited_payload)), edited_payload)
+        self.assertEqual(latest_full, compact_module._hash(full_payload))
+
+    def test_records_verify_crlf_record_after_lf_normalization(self):
+        source = '850-Companion/Last-Session.md'
+        crlf_payload = '## 2026-12-01 10:00 · win\r\n- Windows note\r\n'
+        crlf_rec = compact_module._record('move', source, 'win-1', crlf_payload, '\r\n')
+        lf_archive = crlf_rec.replace('\r\n', '\n')
+        moves, _, _, _ = compact_module._records(lf_archive, source)
+        self.assertEqual(moves.get('win-1'), crlf_payload)
+
+    def test_records_reject_tampered_payload_or_missing_end_marker_under_crlf(self):
+        source = '850-Companion/Last-Session.md'
+        payload = '## 2026-12-01 11:00 · guard\n- Original text\n'
+        rec = compact_module._record('move', source, 'guard-1', payload, '\n').replace('\n', '\r\n')
+        tampered = rec.replace('Original text', 'Modified text')
+        self.assertEqual(compact_module._records(tampered, source)[0], {})
+        missing_end = rec.replace(compact_module.RECORD_END, '')
+        self.assertEqual(compact_module._records(missing_end, source)[0], {})
+
 
 if __name__ == '__main__':
     unittest.main()
