@@ -41,7 +41,7 @@ Kapalı bir özelliğin amacı çağrılırsa istemci anahtar okumadan ve ağa �
 
 ### Çağrı kaydı
 
-Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`) ve zaman; OpenRouter sağlayıcısında ayrıca cevabı veren model (`reported_model`, ör. `typesafe/jev-1.14-20261014`) ve ücret (`cost`, OpenRouter'ın `usage.cost` değeri). Diğer sağlayıcıların satırları değişmedi. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
+Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`) ve zaman; OpenRouter sağlayıcısında ayrıca cevabı veren model (`reported_model`, ör. `typesafe/jev-1.14-20261014`), OpenRouter'ın bildirdiği sağlayıcı adı (`reported_provider`, ör. `TypeSafe`) ve ücret (`cost`, OpenRouter'ın `usage.cost` değeri). Diğer sağlayıcıların satırları değişmedi. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
 
 ### Elle düzenleme
 
@@ -333,7 +333,7 @@ OpenRouter seçiliyken anahtar yoksa ya da sonradan kaybolursa çağrı, diğer 
 
 Adres sabittir: `POST https://openrouter.ai/api/alpha/decisions`. `base_url` ve `TYPESAFE_BASE_URL` bu sağlayıcıda kullanılmaz; yönlendirme (redirect) reddedilir; tanımlı HTTPS proxy, uzak TypeSafe çağrılarında olduğu gibi kullanılır. `TYPESAFE_API_KEY` OpenRouter'a hiç gönderilmez, `OPENROUTER_API_KEY` de TypeSafe'e.
 
-OpenRouter'a TypeSafe'e gidenle aynı metin gider; gövde birebir aynıdır, yalnız `model` alanı OpenRouter model adıdır. Amaca göre:
+OpenRouter'a TypeSafe'e gidenle aynı metin gider; gövde aynıdır, yalnız `model` alanı OpenRouter model adıdır ve gövdeye uç nokta sabitlemesi (`provider` alanı, [aşağıda](#uç-nokta-sabitleme-sıfır-veri-saklama)) eklenir. Amaca göre:
 
 - `auto_context` (her tur, `--enable auto_context` ile): istem (en çok 2.000 karakter) ve en çok 8 `internal`/`public` notun başlığı ile en çok 600 karakterlik pasaj görünümü, proje/durum/tarih bilgisi.
 - `context --jev`: sorgu ve en çok 16 adayın başlığı (160 karakter), metin kesiti (800 karakter), proje/durum/tarih bilgisi.
@@ -341,13 +341,51 @@ OpenRouter'a TypeSafe'e gidenle aynı metin gider; gövde birebir aynıdır, yal
 
 Gizlilik kuralları değişmez: `private`, `remote_allowed: false`, `sensitivity: sensitive`, `daily/` kayıtları ve sır taramasına takılan metin gönderilmez; acil kapatma, özellik anahtarları, zaman aşımı ve hook'un 2 saniyelik sınırı aynen uygulanır. Fark, verinin önce OpenRouter'a, oradan TypeSafe'e gitmesidir: iki şirketin veri politikası birlikte geçerlidir. OpenRouter bu model için AB içi yönlendirme sunmuyor (2026-12-02).
 
+### Uç nokta sabitleme (sıfır veri saklama)
+
+OpenRouter Jev'i TypeSafe'in iki uç noktasından sunuyor: `typesafe` ve `typesafe/zdr` (`GET /api/v1/models/typesafe/jev-1.14/endpoints`, 2026-12-03; iki satırın `provider_name` değeri de `TypeSafe`, listede veri politikası alanı yok). OpenRouter'ın sıfır veri saklama listesinde (`GET /api/v1/endpoints/zdr`) bu modelden yalnız `typesafe/zdr` var; OpenRouter arayüzü bu uç noktayı, sağlayıcının istemlerle eğitim yapmadığı ve istem verisini saklamadığı bir uç nokta olarak tanımlıyor. Her OpenRouter isteği bu uç noktaya sabitlenir; gövdeye şu alan eklenir ve ayarla kapatılamaz:
+
+```json
+"provider": {"only": ["typesafe/zdr"], "zdr": true, "allow_fallbacks": false}
+```
+
+- `only` yalnız bu uç noktaya izin verir, `zdr: true` OpenRouter'ın ZDR listesinde olmayan uç noktaları eler, `allow_fallbacks: false` başka sağlayıcıya geçişi kapatır. İki süzgeç birbirinden bağımsız olarak canlı denendi (aşağıda). Koşul karşılanamazsa OpenRouter isteği başka bir uç noktaya göndermez, 404 döndürür; danışman yerel sonuca düşer (`http_error`, `http_status: 404`) ve ikinci istek göndermez.
+- Cevaptaki `provider` alanı `TypeSafe` olmalıdır. Eksikse ya da başka bir ad taşıyorsa cevap atılır ve yerel sonuç kullanılır (`answers_invalid`, `answer_issue: provider_mismatch`). Bu alan şirketi adlandırır, uç noktayı değil: `typesafe` uç noktasına yönlendirilen istek de `TypeSafe` döndü. Cevap tarafındaki denetim bu yüzden ZDR uç noktasını kanıtlamaz, yalnız cevabın TypeSafe'ten geldiğini gösterir; uç noktayı belirleyen istekteki sabitlemedir ve onu OpenRouter uygular.
+- Bildirilen ad sonuçta ve kayıtta `reported_provider` olarak durur ve önbelleğe yazılır. Sabitleme önbellek anahtarına girer, bu yüzden sabitlemeden önce yazılmış cevaplar bulunmaz. Sağlayıcı adı olmayan ya da `TypeSafe` olmayan bir önbellek kaydı kullanılmaz, istek yeniden gönderilir (`cache_provider_unverified`).
+- TypeSafe, Vercel ve Laya istekleri değişmedi; `provider` alanı yalnız OpenRouter'a gider.
+
+Canlı gözlem (2026-12-03, sentetik metin, model `typesafe/jev-1.14-20261014`, 20 Decisions isteği; ham gözlemler bu depoya alınmadı):
+
+| İstekteki `provider` | HTTP | Gözlem |
+| --- | --- | --- |
+| yok | 200 | cevapta `provider: "TypeSafe"` |
+| `only: ["typesafe/zdr"]`, `allow_fallbacks: false` | 200 | `TypeSafe` |
+| `zdr: true` | 200 | `TypeSafe` |
+| motorun gönderdiği biçim (yukarıda), motorun kendi istemcisiyle | 200 | `TypeSafe`, `typesafe/jev-1.14-20261014`; ikinci çağrı önbellekten |
+| `only: ["parasail"]` (modeli sunmayan sağlayıcı) | 404 | "No allowed providers are available for the selected model" |
+| `only: ["typesafe/no-such-variant"]` | 404 | aynı ileti: uç nokta kısmı da denetleniyor |
+| `only` ve `ignore` ikisi de `typesafe/zdr` | 404 | OpenRouter'ın yönlendirme dökümü `only` adımında 2 uç noktayı 1'e indirdi |
+| `zdr: true`, `ignore: ["typesafe/zdr"]` | 404 | "No endpoints found matching your data policy (Zero data retention)" |
+| `data_collection: "deny"`, `ignore: ["typesafe/zdr"]` | 200 | `deny` ZDR olmayan `typesafe` uç noktasını elemiyor; bu yüzden kullanılmadı |
+| `only: ["typesafe"]`, `ignore: ["typesafe/zdr"]` | 200 | yine `provider: "TypeSafe"`: cevap iki uç noktayı ayırt etmiyor |
+| `{"no_such_field": true}` | 200 | bilinmeyen yönlendirme alanı hata vermeden yok sayılıyor |
+| `"typesafe/zdr"` (nesne yerine dize) | 400 | şema hatası |
+| `only: ["parasail"]`, motorun istemcisiyle | 404 | yerel sonuç, `http_error`, tek istek |
+
+Ne söylenebilir, ne söylenemez:
+
+- "Eğitim yapmaz, saklamaz" ifadesi OpenRouter'ın bu uç nokta için verdiği tanımdır. Motor bunu denetleyemez; yalnız isteğin bu uç noktayı istediğini ve cevabın TypeSafe adıyla döndüğünü bilir. OpenRouter'ın kendi tuttuğu kayıtlar (istek meta verisi, ücret, üretim kaydı) bu tanımın dışındadır; iki şirketin politikası geçerli olmaya devam eder.
+- Decisions API (`alpha`) `provider` alanını belgelemiyor; OpenRouter belgesi bu alanı sohbet ve yanıt API'leri için anlatıyor. Davranış 2026-12-03'teki canlı gözlemdir. Bilinmeyen yönlendirme alanları sessizce yok sayıldığından, OpenRouter bu API'de `provider` desteğini kaldırırsa sabitlemenin de hata vermeden etkisiz kalabileceği varsayılmalıdır (çıkarım; denenmedi). Cevap tarafındaki denetim bunu yakalamaz. Sabitlemenin hâlâ uygulandığını görmenin yolu, modeli sunmayan bir sağlayıcıya sabitlenmiş tek bir isteğin 404 döndüğünü yeniden denemektir.
+- OpenRouter'ın üretim kaydı sorgusu (`GET /api/v1/generation?id=...`) iki uç nokta için farklı `endpoint_id` gösterdi; bu kimlikler herkese açık uç nokta listesinde yok ve her çağrıya ikinci bir istek eklerdi. Motor bunu kullanmaz.
+
 Decisions API Jev'in `{model, state, questions}` biçimini ve `noul`/`choice`/`score` soru tiplerini aynen kabul ediyor; anahtarlı öğeler ve backtick içindeki yollar (`notes.k3`, `items.k1`), faset ve paketleme sınırları değişmez. Cevaplar da aynı tiplerle döner ve aynı doğrulamadan geçer. Farklar yalnız OpenRouter sağlayıcısında geçerlidir:
 
 - Olasılıklar iki ondalığa yuvarlanmış gelir (canlı: `{"0":0.07,"1":0.04,"2":0.89}`). Vercel köprüsü için kullanılan dar tolerans OpenRouter'a da uygulanır: yalnız bağımsız yuvarlamanın üretebileceği dağılımlar kabul edilir, toplamı tutmayan veya puanla çelişen dağılım reddedilir. Doğrudan TypeSafe doğrulaması gevşetilmez.
-- Sağlayıcı soruyu reddedebilir (`type: "refusal"`); o istek atılır ve yerel sonuç kullanılır (`answer_issue: answer_refusal`). Cevaptaki `legend`, `id`, `provider` ve `cost_details` alanları saklanmaz.
+- Sağlayıcı soruyu reddedebilir (`type: "refusal"`); o istek atılır ve yerel sonuç kullanılır (`answer_issue: answer_refusal`). Cevaptaki `legend`, `id` ve `cost_details` alanları saklanmaz.
 - Cevaptaki `model` alanı denetlenir: Jev ailesinden gelmeyen ya da sabitlenen sürümle uyuşmayan cevap atılır (`answers_invalid`, `answer_issue: model_mismatch`).
+- Cevaptaki `provider` alanı denetlenir: `TypeSafe` değilse ya da yoksa cevap atılır (`answers_invalid`, `answer_issue: provider_mismatch`). Ad, sınırlı bir tanımlayıcıysa `reported_provider` olarak sonuçta, kayıtta ve önbellekte durur. Bu denetimin neyi kanıtlamadığı [Uç nokta sabitleme](#uç-nokta-sabitleme-sıfır-veri-saklama) bölümündedir.
 
-**Alpha API.** Yol `alpha`'dır: biçim veya hata davranışı haber vermeden değişebilir. Böyle bir değişiklik yanlış puan değil, doğrulama hatası ve yerel sonuç üretir. HTTP hataları mevcut kodlara eşlenir: 401 `http_unauthorized`, 402 `http_error`, 403 `http_forbidden`, 429 `http_rate_limited`, 5xx `http_server_error`.
+**Alpha API.** Yol `alpha`'dır: biçim veya hata davranışı haber vermeden değişebilir. Böyle bir değişiklik yanlış puan değil, doğrulama hatası ve yerel sonuç üretir. HTTP hataları mevcut kodlara eşlenir: 401 `http_unauthorized`, 402 `http_error`, 403 `http_forbidden`, 404 `http_error` (ör. sabitlenen uç nokta kullanılamıyor), 429 `http_rate_limited`, 5xx `http_server_error`.
 
 ### Model ve modele göre kalibrasyon
 
@@ -362,7 +400,7 @@ Hangi satırın geçerli olduğuna ayardaki ad değil, **cevabı veren model** k
 | `jev-answer` | etiket ve güven uygulanır | her iddia `uncertain` (`semantic_shadow`); `calibration: "unverified_for_model"` |
 | `jev-memory` | yol (`route`) hesaplanır | `shadow_not_applied`; `calibration: "unverified_for_model"` |
 
-Danışman sonucunda (`evaluate`) bu durum `mode: "shadow"`, `calibration: "unverified_for_model"`, `diagnostics` içinde `model_unverified` olarak görünür; ölçülen modelin cevabı `calibration: "measured"` taşır. Kayıttaki `reported_model` takma adın ne zaman başka sürüme geçtiğini gösterir. Paketlere bölünen bir `context --jev` havuzunda tek bir paket bile başka modelden geldiyse havuzun tamamı uygulanmaz. Önbellek, cevabı veren modeli de saklar: önbellekten okunan cevap aynı kurala tabidir.
+Danışman sonucunda (`evaluate`) bu durum `mode: "shadow"`, `calibration: "unverified_for_model"`, `diagnostics` içinde `model_unverified` olarak görünür; ölçülen modelin cevabı `calibration: "measured"` taşır. Kayıttaki `reported_model` takma adın ne zaman başka sürüme geçtiğini gösterir. Paketlere bölünen bir `context --jev` havuzunda tek bir paket bile başka modelden geldiyse havuzun tamamı uygulanmaz. Önbellek, cevabı veren modeli ve sağlayıcı adını da saklar: önbellekten okunan cevap aynı kurallara tabidir.
 
 Varsayılan model sabit `typesafe/jev-1.14-20261014`'tür (OpenRouter bu adı istek modeli olarak kabul etti ve aynı adla cevap verdi, 2026-12-03). Takma ad ya da başka sürüm `--model` ile seçilebilir:
 

@@ -32,6 +32,9 @@ QUERY = 'MARKERQUERY how do we deploy the quartz site'
 MEASURED = 'typesafe/jev-1.14-20261014'
 # What the alias would report after TypeSafe ships a newer Jev: never measured here.
 MOVED = 'typesafe/jev-1.15-20270115'
+# The routing object every OpenRouter request carries: OpenRouter's zero-data-retention TypeSafe
+# endpoint, enforced live on 2026-12-03 (docs/v3/decisions/jev-openrouter.md).
+PIN = {'only': ['typesafe/zdr'], 'zdr': True, 'allow_fallbacks': False}
 SECRET = 'sk-' + 'a' * 40
 # The keys `jev status` reported for a TypeSafe or Vercel setting before OpenRouter existed.
 MAIN_STATUS_KEYS = {'mode', 'saved_mode', 'config_valid', 'configured', 'kill_switch', 'features', 'key_present',
@@ -146,7 +149,11 @@ class TranslationTest(Case):
                 # The default is the measured pin, accepted by OpenRouter as a request model.
                 self.assertEqual(sent['body']['model'], MEASURED)
                 self.assertEqual(native.calls[0]['body']['model'], 'jev-1.13.0')
-                self.assertEqual(dict(sent['body'], model=None), dict(native.calls[0]['body'], model=None))
+                # Only the model differs, plus OpenRouter's endpoint pin; TypeSafe never gets one.
+                self.assertEqual(sent['body']['provider'], PIN)
+                self.assertNotIn('provider', native.calls[0]['body'])
+                self.assertEqual(dict({k: v for k, v in sent['body'].items() if k != 'provider'}, model=None),
+                                 dict(native.calls[0]['body'], model=None))
                 # Translated back into exactly the structures the TypeSafe path produced.
                 for field in ('scores', 'facet_scores', 'relations'):
                     self.assertEqual(after[field], before[field], field)
@@ -168,7 +175,7 @@ class TranslationTest(Case):
 
     def test_two_decimal_probabilities_pass_only_when_a_rounding_could_produce_them(self):
         def rounded(body):
-            return dict(model=MEASURED, answers={n: dict(type='score', score=0.63, probabilities={'0': 0.4, '1': 0.56, '2': 0.03})
+            return dict(model=MEASURED, provider='TypeSafe', answers={n: dict(type='score', score=0.63, probabilities={'0': 0.4, '1': 0.56, '2': 0.03})
                                                  for n in body['questions']})
         client.set_mode(self.state, 'on', provider='openrouter')
         fake = Fake(); fake.reply = rounded
@@ -189,7 +196,7 @@ class TranslationTest(Case):
     def test_a_cached_rounded_choice_is_reused_without_a_second_call(self):
         client.set_mode(self.state, 'on', provider='openrouter')
         def rounded(body):
-            return dict(model=MEASURED, answers={n: dict(type='choice', choice='supports', confidence=0.9,
+            return dict(model=MEASURED, provider='TypeSafe', answers={n: dict(type='choice', choice='supports', confidence=0.9,
                                                          probabilities=dict(supports=0.8, contradicts=0.13, says_nothing=0.06))
                                                  for n in body['questions']})
         fake = Fake(); fake.reply = rounded
@@ -477,12 +484,13 @@ class CacheAndLogTest(Case):
         self.evaluate(transport=Fake())
         self.evaluate(transport=Fake())  # cache hit: no cost
         rows = self.log()
-        self.assertEqual([(r['provider'], r['cache_hit'], r['cost'], r['reported_model']) for r in rows],
-                         [('openrouter', False, 1.932e-05, MEASURED), ('openrouter', True, None, MEASURED)])
+        self.assertEqual([(r['provider'], r['cache_hit'], r['cost'], r['reported_model'], r['reported_provider']) for r in rows],
+                         [('openrouter', False, 1.932e-05, MEASURED, 'TypeSafe'), ('openrouter', True, None, MEASURED, 'TypeSafe')])
         raw = (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8')
-        for marker in (OR_KEY, 'MARKERQUERY', 'MARKERCARD', 'gen-dec-MARKERID', 'TypeSafe'):
+        for marker in (OR_KEY, 'MARKERQUERY', 'MARKERCARD', 'gen-dec-MARKERID', 'typesafe/zdr'):
             self.assertNotIn(marker, raw)
-        client.log_event(self.state, dict(purpose='retrieval', reported_model='bad model; text', provider='Not Valid'))
+        client.log_event(self.state, dict(purpose='retrieval', reported_model='bad model; text', provider='Not Valid',
+                                          reported_provider='TypeSafe; ' + 'x' * 80))
         self.assertEqual(set(self.log()[-1]), {'purpose', 'at'})
 
     def test_kill_switch_stops_openrouter_calls(self):
@@ -495,6 +503,88 @@ class CacheAndLogTest(Case):
         self.assertEqual(self.evaluate(transport=fake)['mode'], 'off')
         self.assertEqual((client.status(self.state)['mode'], client.status(self.state)['saved_mode']), ('off', 'on'))
         self.assertFalse(fake.calls)
+
+
+class ProviderPinTest(Case):
+    """Every OpenRouter request names the zero-data-retention TypeSafe endpoint; answers must come from TypeSafe."""
+
+    def cache_entries(self):
+        return sorted((self.state / '.cache/jev').glob('*.json'))
+
+    def test_every_request_carries_the_pin_and_it_cannot_be_configured(self):
+        self.assertEqual(client.openrouter_routing(), PIN)
+        client.openrouter_routing()['only'].append('deepinfra')  # a copy: the next request is unchanged
+        client.set_mode(self.state, 'on', provider='openrouter', enable=['auto_context'], laya=dict(model='~typesafe/jev-latest'))
+        fake = Fake()
+        for purpose, query, candidates, facets in self.requests():
+            self.evaluate(purpose, query, candidates, facets, transport=fake)
+        self.assertEqual([call['body']['provider'] for call in fake.calls], [PIN] * len(self.requests()))
+        for block in (dict(model=MEASURED, provider={}), dict(model=MEASURED, zdr=False), dict(model=MEASURED, only=['typesafe'])):
+            with self.subTest(block=block):
+                self.write(dict(mode='on', provider='openrouter', openrouter=block))
+                self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['config_invalid'])
+
+    def test_an_answer_from_another_or_no_provider_is_discarded(self):
+        client.set_mode(self.state, 'on', provider='openrouter')
+        for index, (provider, logged) in enumerate((('DeepInfra', 'DeepInfra'), ('typesafe', 'typesafe'), (None, None),
+                                                    (7, None), ('TypeSafe; ' + 'x' * 80, None))):
+            with self.subTest(provider=provider):
+                fake = Fake()
+                fake.reply = lambda body: {k: v for k, v in dict(Fake()(None, body, None, None), provider=provider).items()
+                                           if v is not None}
+                result = self.evaluate(facets=['facet %d' % index], transport=fake)
+                self.assertTrue(result['degraded'])
+                self.assertEqual((result['answer_issue'], result['scores'], result['reported_provider']),
+                                 ('provider_mismatch', {}, logged))
+                row = self.log()[-1]
+                self.assertEqual((row['degraded'], row['code'], row['reported_provider']), (True, 'answers_invalid', logged))
+        self.assertEqual(self.cache_text(), '')
+
+    def test_an_unmet_pin_is_a_local_result_and_never_a_second_request(self):
+        client.set_mode(self.state, 'on', provider='openrouter')
+        calls = []
+        def unavailable(endpoint, body, key, timeout):
+            calls.append(body)
+            raise urllib.error.HTTPError(client.OPENROUTER_ENDPOINT, 404, 'No allowed providers', {}, None)
+        result = self.evaluate(transport=unavailable)
+        self.assertEqual((result['degraded'], result['diagnostics'][-1], result['http_status']), (True, 'http_error', 404))
+        self.assertEqual([body['provider'] for body in calls], [PIN])
+
+    def test_the_cache_reuses_only_answers_recorded_as_from_typesafe(self):
+        client.set_mode(self.state, 'on', provider='openrouter')
+        fake = Fake()
+        first = self.evaluate(transport=fake)
+        second = self.evaluate(transport=fake)
+        self.assertEqual((first['reported_provider'], second['reported_provider'], second['cache_hit'], len(fake.calls)),
+                         ('TypeSafe', 'TypeSafe', True, 1))
+        [entry] = self.cache_entries()
+        stored = json.loads(entry.read_text(encoding='utf-8'))
+        self.assertEqual(stored['reported_provider'], 'TypeSafe')
+        # An entry without the provider (written before the pin) or from another one is asked again.
+        for changed in ({k: v for k, v in stored.items() if k != 'reported_provider'}, dict(stored, reported_provider='DeepInfra')):
+            with self.subTest(reported_provider=changed.get('reported_provider')):
+                entry.write_text(json.dumps(changed), encoding='utf-8')
+                again = self.evaluate(transport=fake)
+                self.assertFalse(again['cache_hit'])
+                self.assertFalse(again['degraded'], again['diagnostics'])
+                self.assertIn('cache_provider_unverified', again['diagnostics'])
+                self.assertEqual(again['reported_provider'], 'TypeSafe')
+        self.assertEqual(len(fake.calls), 3)
+        # The pin is part of the cache key: a request without it never meets these answers.
+        with patch.object(client, 'openrouter_routing', lambda: {}):
+            self.assertNotEqual(self.evaluate(transport=Fake())['request_hash'], first['request_hash'])
+
+    def test_other_providers_send_log_and_cache_nothing_new(self):
+        self.environ(TYPESAFE_API_KEY=TS_KEY)
+        for provider in ('typesafe', 'vercel'):
+            with self.subTest(provider=provider):
+                client.set_mode(self.state, 'on', provider=provider)
+                fake = Fake(model='jev-1.13.0')
+                result = self.evaluate(transport=fake, source_versions={'p': provider})
+                self.assertNotIn('provider', fake.calls[0]['body'])
+                self.assertEqual(set(result), MAIN_RESULT_KEYS)
+                self.assertEqual(set(self.log()[-1]), MAIN_LOG_KEYS)
+                self.assertNotIn('reported_provider', self.cache_text())
 
 
 class RollbackTest(Case):
@@ -577,7 +667,7 @@ class EngineTest(Case):
                     answers[name] = decisions_answer(question, score=retrieval)
                 else:
                     answers[name] = decisions_answer(question)
-            return dict(model=model, answers=answers, usage=dict(input_tokens=300, cost=2e-05))
+            return dict(model=model, provider='TypeSafe', answers=answers, usage=dict(input_tokens=300, cost=2e-05))
         fake = Fake(); fake.reply = reply
         return fake
 

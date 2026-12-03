@@ -48,13 +48,31 @@ FEATURES = ('context', 'review', 'answer', 'auto_context')
 # Providers the jev command can select. A hand-written other value still behaves like typesafe.
 PROVIDERS = ('typesafe', 'vercel', 'laya', 'openrouter')
 # OpenRouter's Decisions API takes Jev's own {model, state, questions} body and returns the same
-# typed answers, so the request is sent unchanged. The endpoint is fixed: base_url and
+# typed answers, so the request is sent unchanged apart from the endpoint pin (OPENROUTER_PIN). The endpoint is fixed: base_url and
 # TYPESAFE_BASE_URL never redirect it. Its model lives in an `openrouter` block, like Laya's, so
 # the top-level TypeSafe model survives a switch back and a release that predates the block
 # rejects the file after a rollback (advisor off) instead of sending the model name to TypeSafe.
 # OpenRouter receives note text, so it is used only when chosen with `jev ... --provider openrouter`
 # (saved in jev.json); OPENROUTER_API_KEY is read only for that provider and never selects it.
 OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/alpha/decisions'
+# OpenRouter serves Jev from two TypeSafe endpoints, `typesafe` and `typesafe/zdr`; only the second
+# is in its zero-data-retention listing. Every request pins it with two filters that OpenRouter
+# enforced live (2026-12-03): `only` names the endpoint and `zdr` drops any endpoint outside that
+# listing; either one unmet is a 404, never another endpoint. The API ignores routing fields it
+# does not know, so only these two proven fields are relied on. Not configurable.
+OPENROUTER_PIN = 'typesafe/zdr'
+# The response's `provider` names the company, not the endpoint: both endpoints answer "TypeSafe".
+# An answer from anyone else is discarded; that check cannot tell the two endpoints apart.
+OPENROUTER_PROVIDER = 'TypeSafe'
+# A reported provider is kept (result, cache, log) only as a bounded name, never free text.
+PROVIDER_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}')
+
+
+def openrouter_routing():
+    """The `provider` object sent with every OpenRouter request (a fresh copy)."""
+    return dict(only=[OPENROUTER_PIN], zdr=True, allow_fallbacks=False)
+
+
 # The one model the thresholds were measured on (docs/v3/JEV.md, OpenRouter). The default pins it:
 # OpenRouter accepted it as a request model and reported it back unchanged (2026-12-03).
 OPENROUTER_MEASURED = 'typesafe/jev-1.14-20261014'
@@ -335,6 +353,12 @@ def _openrouter_model(reported, configured):
         raise _AnswerInvalid('model_mismatch')
 
 
+def _openrouter_provider(reported):
+    """Only TypeSafe may answer. A missing or other provider means the pin was not honoured."""
+    if reported != OPENROUTER_PROVIDER:
+        raise _AnswerInvalid('provider_mismatch')
+
+
 def _openrouter_refusal(raw):
     """The Decisions API may refuse a question; the whole answer is dropped (local result)."""
     answers = raw.get('answers') if isinstance(raw, dict) else None
@@ -546,6 +570,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
     provider=None; sent=None
     try:
         config=load_config(vault); result['mode']=config['mode']; provider=config['provider']
+        if provider=='openrouter': result['reported_provider']=None
         policy = inspect_config(vault)
         if not isinstance(purpose,str) or purpose not in PURPOSES: raise ValueError('purpose_invalid')
         result['purpose']=purpose
@@ -610,6 +635,10 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         fingerprint=dict(body=body,scope=scope,sources=source_versions or {},endpoint=endpoint,
                          provider=config['provider'],rubric_version=config['rubric_version'],purpose=purpose,purpose_version=MEMORY_VERSION if purpose=='memory_assessment' else 3 if purpose=='answer_check' else 1,policy=policy.get('policy_revision'),probability_adapter=2,schema=3)
         if laya: fingerprint['adapter']=laya.REVISION
+        # The endpoint pin is part of what was asked: answers cached before it are never found.
+        wire=body
+        if provider=='openrouter':
+            wire=dict(body,provider=openrouter_routing()); fingerprint['routing']=wire['provider']
         origin='laya_max_probability' if laya else 'provider_response_unverified'
         digest=hashlib.sha256(json.dumps(fingerprint,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         result['request_hash']=digest
@@ -621,8 +650,13 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 age=time.time()-cached['created_at']
                 if cached['request_hash']==digest and 0<=age<config['cache_ttl']:
                     if inspect_config(vault) != policy: raise ValueError('configuration_changed')
+                    # An OpenRouter entry without the provider that answered (or from another one) is
+                    # not reused; the request is sent again with the pin.
+                    if provider=='openrouter' and cached.get('reported_provider')!=OPENROUTER_PROVIDER:
+                        raise ValueError('cache_provider_unverified')
                     # OpenRouter answers were stored with two-decimal probabilities; read them as written.
                     assign(validate(cached['response'],provider=='openrouter',None))
+                    if provider=='openrouter': result['reported_provider']=OPENROUTER_PROVIDER
                     reported=cached.get('reported_model')
                     if isinstance(reported,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',reported): result['reported_model']=reported
                     provenance=cached.get('confidence_provenance',{})
@@ -639,7 +673,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         except (OSError,ValueError,KeyError,TypeError) as exc:
             if isinstance(exc, ValueError) and str(exc) == 'configuration_changed':
                 raise
-            result['diagnostics'].append('cache_unavailable')
+            result['diagnostics'].append('cache_provider_unverified' if str(exc) == 'cache_provider_unverified' else 'cache_unavailable')
         # laya-serve needs a key only when it was started with LAYA_API_KEY.
         # A saved provider never falls back to another one's key.
         key=(env.get('LAYA_API_KEY') or '') if laya else env.get(key_variable(provider))
@@ -662,7 +696,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             # Recheck in the dispatch worker, after serialization and queueing.
             if source_guard is not None and not source_guard(): raise ValueError('source_or_dependency_changed')
             return unguarded_sender(endpoint, body, key, timeout)
-        raw=_bounded_transport(sender,endpoint,body,key,remaining)
+        raw=_bounded_transport(sender,endpoint,wire,key,remaining)
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         if time.monotonic()-started>config['timeout']: raise ValueError('deadline_exceeded')
         # Usage can be valid even when typed answers fail; retain bounded counters.
@@ -672,11 +706,18 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             # OpenRouter reports the credits charged; a bounded number, never free text.
             if provider=='openrouter' and type(usage.get('cost')) in (int,float) and math.isfinite(usage['cost']) and 0<=usage['cost']<=1000:
                 result['usage']['cost']=float(usage['cost'])
-        if provider=='openrouter': _openrouter_refusal(raw)
+        if provider=='openrouter':
+            # Recorded before any check, so a discarded answer's log row says who sent it.
+            reported_provider=raw.get('provider') if isinstance(raw,dict) else None
+            if isinstance(reported_provider,str) and PROVIDER_NAME.fullmatch(reported_provider):
+                result['reported_provider']=reported_provider
+            _openrouter_refusal(raw)
         quantized = []
         # Vercel and OpenRouter round probabilities to two decimals; only feasible roundings pass.
         validated=validate(raw,config['provider'] in ('vercel','openrouter'),quantized)
-        if provider=='openrouter': _openrouter_model(raw.get('model'),config['model'])
+        if provider=='openrouter':
+            _openrouter_model(raw.get('model'),config['model'])
+            _openrouter_provider(raw.get('provider'))
         result['quantized_probability_count']=len(quantized)
         if quantized: result['diagnostics'].append('quantized_probability')
         assign(validated)
@@ -697,11 +738,13 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 with jev_cache_directory(vault) as cache_fd:
                     if os.name == 'posix' and cache_fd is None:
                         raise OSError('cache busy or unsafe')
+                    entry=dict(created_at=time.time(),request_hash=digest,response=safe,
+                               reported_model=result['reported_model'],confidence_provenance=result['confidence_provenance'],
+                               quantized_probability_count=result['quantized_probability_count'])
+                    if provider=='openrouter': entry['reported_provider']=result['reported_provider']
                     with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as handle:
                         os.chmod(handle.name,0o600)
-                        json.dump(dict(created_at=time.time(),request_hash=digest,response=safe,
-                                       reported_model=result['reported_model'],confidence_provenance=result['confidence_provenance'],
-                                       quantized_probability_count=result['quantized_probability_count']),handle)
+                        json.dump(entry,handle)
                         temporary=handle.name
                     os.replace(temporary,path)
             except OSError: result['diagnostics'].append('cache_write_failed')
@@ -730,7 +773,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 code=(result['diagnostics'] or [None])[-1] if result['degraded'] else None,
                 latency_ms=result['latency_ms'],input_tokens=result['usage'].get('input_tokens'))
             # Which model answered (an alias can move) and what it cost; other providers' rows are unchanged.
-            if provider=='openrouter': row.update(cost=result['usage'].get('cost'),reported_model=result['reported_model'])
+            if provider=='openrouter': row.update(cost=result['usage'].get('cost'),reported_model=result['reported_model'],
+                                                  reported_provider=result.get('reported_provider'))
             log_event(vault,row)
     return result
 
@@ -742,12 +786,14 @@ def log_event(vault, row):
     """Counters for doctor and calibration. Never request text, answers or credentials."""
     allowed = {'purpose', 'mode', 'provider', 'cache_hit', 'degraded', 'code', 'latency_ms', 'input_tokens',
                'network_requests', 'http_requests', 'event', 'strict', 'loose', 'dropped', 'rescued', 'gate_passed', 'outcome',
-               'cost', 'reported_model'}
+               'cost', 'reported_model', 'reported_provider'}
     row = {k: v for k, v in row.items() if k in allowed and (
         v is None or type(v) is bool or (type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1e12) or
         (isinstance(v, str) and re.fullmatch(r'[a-z_]{1,64}', v)) or
         # The provider's model identifier (e.g. typesafe/jev-1.14-20261014), the same bound evaluate applies.
-        (k == 'reported_model' and isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', v)))}
+        (k == 'reported_model' and isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', v)) or
+        # The name OpenRouter reports for the serving company (e.g. TypeSafe), same bound as evaluate.
+        (k == 'reported_provider' and isinstance(v, str) and PROVIDER_NAME.fullmatch(v)))}
     try:
         path=Path(vault)/'jev-calls.jsonl'
         if path.is_symlink(): return
