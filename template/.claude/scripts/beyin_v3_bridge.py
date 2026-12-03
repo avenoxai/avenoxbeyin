@@ -516,6 +516,17 @@ def _check_windows_replacement_metadata(source, staged):
         if owner_only:
             raise OSError('Windows replacement has a different owner than the source; source preserved. '
                           'Set the owner to the current user, then rerun: icacls "<file>" /setowner <user>')
+        try:
+            group_only = (_windows_security_descriptor(source, 0x05) ==
+                          _windows_security_descriptor(staged, 0x05))
+        except OSError:
+            group_only = False
+        if group_only:
+            raise OSError('Windows replacement has a different primary group than the source (owner and DACL match); '
+                          'source preserved. Set the primary group to the current user, then rerun: '
+                          '$a = Get-Acl -LiteralPath "<file>"; '
+                          '$a.SetGroup([System.Security.Principal.NTAccount]"$env:USERDOMAIN\\$env:USERNAME"); '
+                          'Set-Acl -LiteralPath "<file>" -AclObject $a')
         raise OSError('Windows replacement has different access metadata; source preserved')
 
     class StreamData(ctypes.Structure):
