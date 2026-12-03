@@ -368,6 +368,27 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertNotIn('2027-11', human)
         self.assertIn('aylık sayıma dahil edilmedi', human)
 
+    def test_closed_thread_in_the_template_status_style_keeps_its_date(self):
+        """The seeded Threads.md writes `**Status:** 🟢 Active: created DATE`; a thread closed in that style counts."""
+        _, vault, _, env = self._make_vault()
+        (vault / '🔮 850-Companion' / 'Threads.md').write_text(
+            '# Threads\n\n## Active Threads\n'
+            '### Thread: Şablon biçimiyle kapanan\n**Status:** ✅ Closed: 2026-10-14\n\n'
+            '### Thread: Hâlâ açık\n**Status:** 🟢 Active: created 2026-09-01\n\n'
+            '## Closed Threads\n'
+            '### Thread: Kapalı bölümde\n**Status:** ✅ Closed: 2026-11-02\n\n'
+            '### Thread: Türkçe durum\n**Durum:** 🔴 Kapandı — 2026-11-20\n\n'
+            '### Thread: Başka bir tarihten söz eden\n**Status:** ✅ Closed: follow-up 2027-11-30\n',
+            encoding='utf-8',
+        )
+
+        res = self._run_entry(vault, ['journey', '--json'], env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        payload = json.loads(res.stdout.decode('utf-8'))
+        closed = {row['month']: row['closed_threads'] for row in payload['months'] if row['closed_threads']}
+        self.assertEqual(closed, {'2026-10': 1, '2026-11': 2})
+        self.assertEqual(payload['omitted']['undated']['closed_threads'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -297,7 +297,8 @@ def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[b
             continue
         key = fold(head).strip().replace('_', ' ')
         if key in _THREAD_STATUS_KEYS:
-            status = re.match(r'\s*(\w+)\s*(.*)$', value)
+            # The seeded Threads.md writes "🟢 Active: created DATE": an icon may lead and a colon or dash may follow.
+            status = re.match(r'[\s\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]*(\w+)\s*(?:[:\u2013\u2014-]\s*)?(.*)$', value)
             if status and fold(status[1]) in _THREAD_CLOSED_STATUSES:
                 closed = True
                 status_date = status_date or _closing_date(status[2])
