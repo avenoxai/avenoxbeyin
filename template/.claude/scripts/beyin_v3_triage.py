@@ -75,6 +75,7 @@ def _is_safe_file(path: Path, onerror=None) -> bool:
 
 def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) -> dict[str, str]:
     """Frontmatter values for given keys from JSON or flat YAML."""
+    text = text.lstrip('﻿')  # Notepad's UTF-8 BOM; sync's parser strips it before the --- line too
     if not text.startswith('---'):
         return {}
     lines = text.splitlines()
