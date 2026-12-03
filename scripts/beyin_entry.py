@@ -53,6 +53,115 @@ def _doctor_jev_mode(mode, provider):
     return _DOCTOR_JEV_MODES.get(mode, 'bilinmiyor')
 
 
+EMBEDDING_PASSAGE_CAP = 31  # beyin_v3_embedding_index.MAX_PASSAGES (tests pin it)
+EMBEDDING_REASONS = {
+    'jev_not_configured': 'Jev ayarli degil',
+    'jev_config_invalid': 'jev.json bozuk',
+    'jev_off': 'Jev kapali',
+    'jev_kill_switch': 'Jev acil kapatmasi acik',
+    'jev_shadow': 'Jev golge modda',
+    'auto_context_disabled': 'Jev auto_context kapali',
+    'jev_thresholds_unverified': 'Jev saglayicisinin esikleri olculmedi',
+    'jev_key_missing': 'Jev anahtari yok',
+    'context_mode_not_turn': "context_mode 'turn' degil",
+    'embedding_key_missing': 'OPENROUTER_API_KEY yok',
+}
+
+
+def embedding_lines(result):
+    """`embedding` command; reads only reported fields, never a key. ASCII Turkish like jev."""
+    lines = ['Embedding: ' + JEV_MODES.get(result.get('mode'), 'bilinmiyor') +
+             (' (kayitli: ' + JEV_MODES.get(result.get('saved_mode'), 'bilinmiyor') + ')' if result.get('kill_switch') else '')]
+    if not result.get('config_valid', True):
+        if 'provider_unknown' in (result.get('diagnostics') or []):
+            lines.append('embedding.json bu surumun tanimadigi bir saglayici adliyor; embedding kapali sayilir.')
+        else:
+            lines.append('Ayar dosyasi bozuk; embedding.json elle duzeltilmeli. Embedding kapali sayilir.')
+        return lines
+    lines.append('Saglayici: ' + ascii_text(result.get('provider')) + ' (model ' + ascii_text(result.get('model')) + ')')
+    lines.append('Anahtar (' + ascii_text(result.get('key_variable')) + '): ' + ('var' if result.get('key_present') else 'yok'))
+    index = result.get('index') or {}
+    if index.get('present'):
+        lines.append('Indeks: ' + str(index.get('notes', 0)) + ' not, ' + str(index.get('vectors', 0)) + ' vektor' +
+                     ('' if index.get('matches_config', True) else ' (baska model; sonraki sync yeniden kurar)'))
+    else:
+        lines.append('Indeks: henuz yok (beyin.py sync kurar)')
+    recent = result.get('last_24h') or {}
+    lines.append('Son 24 saat: ' + str(recent.get('query_calls', 0)) + ' sorgu, ' + str(recent.get('index_calls', 0)) +
+                 ' indeks istegi, ' + str(recent.get('degraded', 0)) + ' hata')
+    lines.append('Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali'))
+    effect = result.get('hook_effect')
+    if isinstance(effect, dict):
+        if effect.get('active'):
+            lines.append('Hook: notlar Jev auto_context havuzuna aday olarak girer; yalniz Jev kurtarma esigini gecen not eklenir.')
+        else:
+            lines.append('Hook uzerinde etkisi yok (' + EMBEDDING_REASONS.get(effect.get('reason'), ascii_text(effect.get('reason'))) +
+                         '); hook embedding cagrisi yapmaz. Duzeltmek icin: ' + ascii_text(effect.get('fix')))
+    if result.get('mode', 'off') != 'off':
+        lines.append('Gonderilen: uygun not metni (indeks kurulurken) ve uygun istemler OpenRouter\'a gider; ozel, yerel-only, '
+                     'hassas, daily/ ve sir iceren metin gonderilmez.')
+    if result.get('mode', 'off') != 'off' and not result.get('key_present'):
+        lines.append('OPENROUTER_API_KEY yok: embedding cagrisi yapilmaz, sonuclar yerel kalir.')
+    if index.get('capped_notes'):
+        lines.append('Uzun notlar: ' + str(index['capped_notes']) + ' notun yalniz ilk ' +
+                     str(EMBEDDING_PASSAGE_CAP) + ' pasaji vektorlendi; kalan kisimlari sozcukle bulunur.')
+    last = recent.get('last_index_update') or {}
+    if last.get('pending'):
+        lines.append('Son indeks guncellemesi: ' + str(last['pending']) + ' not bekliyor (' +
+                     ascii_text(last.get('code') or last.get('outcome')) + '); sonraki sync devam eder.')
+    budget = result.get('budget_today') or {}
+    if budget:
+        lines.append('Bugunku istek butcesi: ' + str(budget.get('calls')) + ' / ' + str(budget.get('limit')) +
+                     (' (doldu)' if budget.get('exhausted') else ''))
+    index_file = result.get('index_file')
+    if isinstance(index_file, dict):
+        if index_file.get('deleted'):
+            lines.append('Indeks dosyasi silindi (embedding-index.sqlite3).')
+        elif index_file.get('kept'):
+            lines.append('Indeks dosyasi korundu (embedding-index.sqlite3): artik guncellenmez, uygunlugunu yitiren notlarin '
+                         'vektorleri yine silinir. Silmek icin: beyin.py embedding off --purge')
+    return lines
+
+
+EMBEDDING_CONTEXT_CODES = {
+    'embedding_not_configured': 'embedding ayarli degil (beyin.py embedding on; OPENROUTER_API_KEY gerekir)',
+    'embedding_off': 'embedding kapali (beyin.py embedding on)',
+    'embedding_shadow': 'embedding golge modda: istem gonderildi, sonuc gosterilmez (beyin.py embedding on)',
+    'credentials_missing': 'OPENROUTER_API_KEY yok; istem gonderilmedi',
+    'query_too_short': 'soru cok kisa (en az 12 karakter); istem gonderilmedi',
+    'query_acknowledgement': 'soru yalniz onay sozcukleri tasiyor; istem gonderilmedi',
+    'query_sensitive': 'soru sir taramasina takildi; istem gonderilmedi',
+    'daily_budget_exhausted': 'gunluk istek butcesi doldu',
+    'deadline_exceeded': 'embedding istegi zaman asimina ugradi',
+    'index_unreadable': 'embedding indeksi okunamadi (beyin.py sync yeniden kurar)',
+    'config_invalid': 'embedding.json gecersiz',
+    'provider_unknown': 'embedding.json bu surumun tanimadigi bir saglayici adliyor',
+}
+
+
+def embedding_context_lines(semantic):
+    """`context --embedding`: the ungated semantic block after the local records. Shows each
+    result, the notice that they are not judged, and why there are none (diagnostics, hint)."""
+    results = semantic.get('results') or []
+    lines = ['Anlamsal sonuclar (embedding, kapisiz): ' + str(len(results)) + ' sonuc']
+    if semantic.get('notice') and (results or semantic.get('mode') == 'on'):
+        lines.append('Not: yalniz embedding benzerligiyle siralandi; Jev veya sozcuk eslesmesi bu sonuclari degerlendirmedi, '
+                     'en yakin notlar cevap icermese de listelenir.')
+    for number, item in enumerate(results, 1):
+        heading = (' > ' + plain_text(item.get('heading'))) if item.get('heading') else ''
+        lines.append(str(number) + '. ' + plain_text(item.get('title') or item.get('id')) + ' [' +
+                     plain_text(item.get('source')) + ']' + heading + ' (puan ' + str(item.get('score')) + ')')
+        excerpt = str(item.get('excerpt') or '')
+        lines += ['   ' + plain_text(line) for line in excerpt.splitlines() if line.strip()]
+        if item.get('excerpt_truncated'):
+            lines.append('   ...')
+    for code in semantic.get('diagnostics') or []:
+        lines.append('Embedding: ' + EMBEDDING_CONTEXT_CODES.get(code, plain_text(code)))
+    if semantic.get('hint'):
+        lines.append('Ipucu: ' + plain_text(semantic['hint']))
+    return lines
+
+
 def update_lines(result):
     status = result.get('status', 'unknown')
     command = 'py -3' if sys.platform == 'win32' else 'python3'
@@ -95,7 +204,19 @@ def jev_lines(result):
             lines.append('Laya yerel sunucusu: ' + ascii_text(result.get('laya', {}).get('base_url')) +
                          '; LAYA_HOST=127.0.0.1 ile baslat. Puanlar olcum icin kaydedilir, sonuclari degistirmez.')
     elif result.get('mode', 'off') != 'off' and not result.get('key_present'):
-        lines.append('TYPESAFE_API_KEY yok: cagrilar yerel sonuca duser.')
+        lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
+        if result.get('provider') == 'openrouter':
+            lines.append('Saglayici kendiliginden degismez. TypeSafe icin: jev ' + ascii_text(result.get('mode')) +
+                         ' --provider typesafe.')
+    if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off' and not result.get('auto_context_applied'):
+        lines.append('OpenRouter esikleri olculmedi: otomatik baglam puanlari yalniz kaydedilir, baglami degistirmez.')
+    if (result.get('provider_choice') or {}).get('reason') == 'openrouter_key_found':
+        lines.append('Saglayici kendiliginden secildi: openrouter, cunku OPENROUTER_API_KEY var, TYPESAFE_API_KEY yok ve daha once '
+                     'kayitli saglayici yoktu. Baska saglayici icin: beyin.py jev ' + ascii_text(result.get('mode')) +
+                     ' --provider typesafe')
+    if (result.get('provider_choice') or {}).get('reason') == 'no_key_found':
+        lines.append('TYPESAFE_API_KEY da OPENROUTER_API_KEY de bulunamadi; saglayici kaydedilmedi.'
+                     ' Anahtari ekleyip komutu tekrarla ya da --provider typesafe|openrouter ile sec.')
     server = result.get('server')
     if isinstance(server, dict) and server.get('checked'):
         if server.get('reachable') and server.get('pinned_model_loaded'):
@@ -943,12 +1064,20 @@ def human_result(result, command, installed_version=None):
             lines += ['Saglayici: laya (yerel, model ' + ascii_text(result.get('laya', {}).get('model')) + ')',
                       'Anahtar: gerekmez' + (' (LAYA_API_KEY var)' if result.get('key_present') else '')]
         else:
-            lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
+            if provider == 'openrouter':
+                lines.append('Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' +
+                             ascii_text(result.get('openrouter', {}).get('model')) + ')')
+            elif provider:
+                lines.append('Saglayici: ' + ascii_text(provider))
+            lines.append('Anahtar' + (' (' + ascii_text(result['key_variable']) + ')' if result.get('key_variable') else '') +
+                         ': ' + ('var' if result.get('key_present') else 'yok'))
         lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali'),
                   'Son 24 saat: ' + str(result.get('last_24h', {}).get('calls', 0)) + ' cagri']
         if not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
         return '\n'.join(lines + jev_lines(result))
+    if command == 'embedding':
+        return '\n'.join(embedding_lines(result))
     if command == 'jev-audit':
         audit = result.get('audit', {})
         lines = ['Jev auto_context denetimi: ' + ('acik' if audit.get('enabled') else 'kapali'),
@@ -1225,7 +1354,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
             lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
-                         (', sağlayıcı: laya (' if jev.get('provider') == 'laya' else ' (') + 'otomatik bağlam: ' +
+                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter')
+                          else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
                          str(jev.get('last_24h', {}).get('calls', 0)) + ' çağrı')
             if jev.get('context_mode_notice'):
@@ -1234,6 +1364,20 @@ def human_result(result, command, installed_version=None):
                              cm + "' modunda. Etkinleştirmek için: " + py_cmd + ' beyin.py preferences --context-mode turn')
         if jev.get('config_valid') is False:
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
+        embedding = result.get('embedding')
+        if isinstance(embedding, dict):
+            if embedding.get('config_valid') is False:
+                lines.append('Embedding ayarı (embedding.json) geçersiz; embedding kapalı sayılır. Ayrıntı: beyin.py embedding status')
+            elif embedding.get('mode', 'off') == 'off':
+                lines.append('Embedding aday kaynağı: kapalı' + (' (acil kapatma açık)' if embedding.get('kill_switch') else '') + '.')
+            else:
+                effect = embedding.get('hook_effect') or {}
+                lines.append('Embedding aday kaynağı: ' + _DOCTOR_JEV_MODES.get(embedding['mode'], 'bilinmiyor') +
+                             ', indeks ' + str((embedding.get('index') or {}).get('notes', 0)) + ' not, son 24 saat ' +
+                             str((embedding.get('last_24h') or {}).get('query_calls', 0)) + ' sorgu')
+                if effect and not effect.get('active'):
+                    lines.append('Embedding açık ama her turdaki hook üzerinde etkisi yok (' +
+                                 plain_text(effect.get('reason')) + '). Düzeltmek için: ' + plain_text(effect.get('fix')))
         # Context-fill reminder (issue #685)
         ctx_fill = result.get('context_fill') or {}
         if ctx_fill.get('enabled'):
@@ -1663,9 +1807,13 @@ def human_result(result, command, installed_version=None):
         message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
     elif command == 'context':
         records = result.get('records', [])
-        message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
+        semantic = result.get('embedding') if isinstance(result.get('embedding'), dict) else None
+        message = ('\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or
+                   ('Sozcukle eslesen kaynak bulunamadi.' if semantic is not None else 'Eslesen kaynak bulunamadi.'))
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
+        if semantic is not None:
+            message += '\n\n' + '\n'.join(embedding_context_lines(semantic))
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':

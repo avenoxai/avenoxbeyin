@@ -41,7 +41,7 @@ Kapalı bir özelliğin amacı çağrılırsa istemci anahtar okumadan ve ağa �
 
 ### Çağrı kaydı
 
-Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`) ve zaman. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
+Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`), sağlayıcı bildiriyorsa cevabı veren model sürümü (`reported_model`, ör. `typesafe/jev-1.14-20261014`) ve ücret (`cost`, OpenRouter'ın `usage.cost` değeri) ve zaman. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
 
 ### Elle düzenleme
 
@@ -51,7 +51,18 @@ Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık saya�
 {"mode":"shadow","model":"jev-1.13.0","provider":"typesafe","timeout":3,"max_candidates":32,"max_questions":96,"max_input_chars":24000,"cache_ttl":3600}
 ```
 
-`TYPESAFE_API_KEY` ortam değişkeninde olmalıdır. Anahtarı Markdown'a, sürüm kontrolüne veya komut argümanına yazmayın. `env_file` kullanılırsa mutlak yol gerekir. Sağlayıcı URL'si `base_url` veya `TYPESAFE_BASE_URL` ile seçilir; HTTPS ve yerel HTTP desteklenir. Yerel adreslere (`localhost`, `127.0.0.1`, `::1`) giden çağrılar `HTTP_PROXY`, `ALL_PROXY` veya sistem proxy ayarlarını kullanmaz; uzak HTTPS adresleri tanımlı proxy üzerinden gitmeye devam eder. Vercel uyumlu bir köprü kullanılıyorsa `provider: "vercel"` seçilebilir; bu bir Vercel hesap/anahtar kurucusu değildir. Anahtarsız, yerelde çalışan açık ağırlıklı model için [Laya bölümüne](#yerel-laya-arka-ucu-isteğe-bağlı) bakın.
+Sağlayıcı, isteğin hangi adrese ve hangi anahtarla gittiğini belirler; model her durumda TypeSafe'in Jev'idir (Laya hariç):
+
+| Sağlayıcı | Anahtar | Adres | Ayrıntı |
+| --- | --- | --- | --- |
+| `typesafe` (varsayılan) | `TYPESAFE_API_KEY` | TypeSafe API (`base_url`, `TYPESAFE_BASE_URL`) | bu bölüm |
+| `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/alpha/decisions` (sabit) | [OpenRouter bölümü](#openrouter-üzerinden-jev-isteğe-bağlı) |
+| `vercel` | `TYPESAFE_API_KEY` | Vercel uyumlu köprü | aşağıda |
+| `laya` | gerekmez | yerel `laya-serve` (yalnız gölge mod) | [Laya bölümü](#yerel-laya-arka-ucu-isteğe-bağlı) |
+
+`--provider` verilmeden ve daha önce sağlayıcı kaydedilmemişken `jev on|shadow`, anahtarı bulunan sağlayıcıyı seçip `jev.json`'a yazar (önce TypeSafe, sonra OpenRouter) ve çıktıda söyler; sonradan kendiliğinden değiştirmez ([Sağlayıcı nasıl seçilir](#sağlayıcı-nasıl-seçilir)).
+
+TypeSafe sağlayıcısında anahtar `TYPESAFE_API_KEY` ortam değişkeninde olmalıdır. Anahtarı Markdown'a, sürüm kontrolüne veya komut argümanına yazmayın. `env_file` kullanılırsa mutlak yol gerekir. Sağlayıcı URL'si `base_url` veya `TYPESAFE_BASE_URL` ile seçilir; HTTPS ve yerel HTTP desteklenir. Yerel adreslere (`localhost`, `127.0.0.1`, `::1`) giden çağrılar `HTTP_PROXY`, `ALL_PROXY` veya sistem proxy ayarlarını kullanmaz; uzak HTTPS adresleri tanımlı proxy üzerinden gitmeye devam eder. Vercel uyumlu bir köprü kullanılıyorsa `provider: "vercel"` seçilebilir; bu bir Vercel hesap/anahtar kurucusu değildir. Anahtarsız, yerelde çalışan açık ağırlıklı model için [Laya bölümüne](#yerel-laya-arka-ucu-isteğe-bağlı) bakın.
 
 ```sh
 python scripts/beyin_v3.py --vault /path/to/vault --state /path/to/state context "kısa notlar" --project demo --jev
@@ -59,7 +70,7 @@ python scripts/beyin_v3.py --vault /path/to/vault --state /path/to/state context
 
 Kurulu kasada karşılığı: `python beyin.py context "kısa notlar" --project demo --jev --json`. `--json`, danışman teşhislerini de gösterir. İnceleme için `python beyin.py jev-review --project demo --file proposal.json --json` kullanın.
 
-`--jev` ve açık proje kimliği birlikte gerekir. Bu çağrı yerel aramanın en fazla 16 adayından uzaktan değerlendirmeye izin verilenlerin başlıklarını (160 karakter), metin kesitlerini (800 karakter), proje/durum/tarih bilgisini ve sorguyu gönderir. Son çıktıdaki kayıt sayısı ayrı bir sınırdır. Havuz tek isteğin sınırlarına (`max_candidates`, `max_questions`, `max_input_chars`) sığmazsa sırasıyla en fazla üç pakete bölünür; varsayılan 24.000 karakterde 800 karakterlik kesitli 16 aday tek isteğe sığmaz. Her paket bir kez gönderilir, tekrar denenmez; biri başarısız olursa bütün puanlar atılır ve yerel sıra kullanılır. Üç pakete sığmayan havuz için hiç çağrı yapılmaz (`budget_exceeded`). `internal` görünürlük de gönderilebilir; yalnız kamu metni için `--audience public` kullanın. `private`, kapsam dışı, güvenilmeyen, değişmiş ve superseded kayıtlar gönderilmez. Yerel sır örüntüsü eşleşirse çağrı yapılmaz; örüntü taraması tüm hassas bilgileri tanıma garantisi değildir.
+`--jev` ve açık proje kimliği birlikte gerekir. Bu çağrı yerel aramanın en fazla 16 adayından uzaktan değerlendirmeye izin verilenlerin başlıklarını (160 karakter), metin kesitlerini (800 karakter), proje/durum/tarih bilgisini ve sorguyu gönderir. [Embedding aday kaynağı](EMBEDDING.md) `on` iken anlamca yakın en çok 8 not bu havuza sözcük adaylarıyla dönüşümlü katılır; havuz yine en çok 16 adaydır. Son çıktıdaki kayıt sayısı ayrı bir sınırdır. Havuz tek isteğin sınırlarına (`max_candidates`, `max_questions`, `max_input_chars`) sığmazsa sırasıyla en fazla üç pakete bölünür; varsayılan 24.000 karakterde 800 karakterlik kesitli 16 aday tek isteğe sığmaz. Her paket bir kez gönderilir, tekrar denenmez; biri başarısız olursa bütün puanlar atılır ve yerel sıra kullanılır. Üç pakete sığmayan havuz için hiç çağrı yapılmaz (`budget_exceeded`). `internal` görünürlük de gönderilebilir; yalnız kamu metni için `--audience public` kullanın. `private`, kapsam dışı, güvenilmeyen, değişmiş ve superseded kayıtlar gönderilmez. Yerel sır örüntüsü eşleşirse çağrı yapılmaz; örüntü taraması tüm hassas bilgileri tanıma garantisi değildir.
 
 - `off`: ağ/anahtar/cache erişimi yok.
 - `shadow`: puanlar `jev` alanında; yerel sonuç ve sıralama korunur.
@@ -291,6 +302,8 @@ Neden var: yerel "strict" eşleşme bir notu ancak iki ortak kelimeyle getirir. 
 1. Yerel arama strict eşleşmelere ek olarak gevşek adaylar bulur. Uzaktan değerlendirmeye izinli en fazla 8 kayıt seçilir: önce strict eşleşmeler, kalan yerlere gevşek adaylar. Gevşek adaylar iki sıranın dönüşümlü birleşimidir: bütün notun sözcük ağırlığı ve notun isteme en çok uyan bölümünün ağırlığı (strict bölüm puanı, eşiksiz). Böylece uzun bir notun tek bölümündeki cevap, istemin genel bir sözcüğünü tekrar eden kısa notların arkasında kalmaz; sözcük sırasının ilk adayı da yerini korur (#533). Bölüm sırası aynı turda strict aramanın kurduğu bölüm dizinini kullanır; dizin henüz hazır değilse yalnız sözcük sırası kullanılır. Her sıradan en fazla 64 aday bakılır. `daily/`, hariç tutulan klasörler, yerel-only ve zaten strict'te olan kayıtlar sıra kesilmeden önce ayıklanır, yer tüketmez. Havuz aynı görünürlük, güven, tazelik ve supersede kapılarından geçer; `daily/` ve `private` kayıtlar havuza girmez. Sağlayıcıya giden kart sayısı ve kart başına metin sınırı değişmedi.
 2. Tek bir Jev isteği bir konu kapısı ("bu mesaj somut bir konu mu, selam/onay mı") ve aday başına bir evet/hayır sorar.
 
+Gevşek havuza isteğe bağlı üçüncü bir liste de girebilir: [embedding aday kaynağı](EMBEDDING.md) açıkken (`beyin.py embedding on`, `OPENROUTER_API_KEY` ister) istemle hiç ortak sözcüğü olmayan ama anlamca yakın en çok 5 not. Bu adaylar aynı kapılardan geçer, havuzda sözcükle bulunan gevşek adaylardan önce gelir ve aynı kurtarma eşiğiyle (0,6) değerlendirilir; kart sayısı ve kart sınırı değişmez. Embedding yalnız Jev `on` modunda ve `auto_context` açıkken çağrılır; aksi halde hiç istek gitmez. Embedding `on` iken istem önce embed edilir (en çok 2 s ve Jev'e en az 1 s bırakacak kadar); Jev yine en çok 2 s bekler ama hook'un son tarihini (başlangıçtan 3,5 s sonra) aşamaz. Embedding `shadow` iken Jev isteğinin gövdesi ve zaman sınırı embedding yokmuş gibidir, Jev embedding'i beklemez; hook yalnız Jev'den sonra sayacı yazmak için embedding cevabını kendi sınırı kadar bekler. Embedding yolundaki her hata (zaman aşımı, okunamayan indeks, bozuk vektör) yalnız embedding adaylarını kaybettirir; Jev o turda sözcük adaylarını yine puanlar. `context --jev`'de embedding `on` iken en çok 8 anlamca yakın not elle havuza sözcük adaylarıyla dönüşümlü katılır; istem yalnız Jev gerçekten çağrılabiliyorsa (anahtar var, acil kapatma yok, `context` açık) embedding'e gönderilir. Ayrıntı, maliyet ve ölçüm: [EMBEDDING.md](EMBEDDING.md).
+
 Sonuç `on` kipinde şöyle uygulanır: konu kapısı 0,25 altındaysa hiçbir not eklenmez. Strict eşleşme 0,4 altına düşerse çıkarılır. Gevşek aday yalnız 0,6 ve üstünde eklenir. En fazla 5 kayıt, aynı karakter bütçesi. Hiçbir şey değişmiyorsa yerel sonuç olduğu gibi kullanılır. `shadow` kipinde çağrı yapılır, sonuç değişmez, yalnız sayaçlar yazılır (`dropped`, `rescued`).
 
 Yerel sonuca geri dönülen durumlar: 12 karakterden kısa mesaj, yerel sır örüntüsü eşleşmesi, eksik anahtar, zaman aşımı, 429, bozuk yanıt, çağrı sırasında değişen kaynak, kill switch. Hook en fazla 2 saniye bekler ve kendi 5 saniyelik sınırına yaklaşmışsa hiç çağırmaz. `jev.json` yoksa Jev modülü içe aktarılmaz.
@@ -298,6 +311,152 @@ Yerel sonuca geri dönülen durumlar: 12 karakterden kısa mesaj, yerel sır ör
 Bedeli açıkça: her mesajda mesaj metni ve aday notların başlığı ile sorguya göre seçilen en fazla 600 karakterlik pasaj görünümü sağlayıcıya gider. Strict aramanın iki pasajı varsa ikisine de yer ayrılır; uzun pasajlarda sorguyla eşleşen pencere seçilir. Gevşek adayın da ilgili bölümü yerelde seçilir. Kurtarılırsa son zarf en fazla 3.300 karakterlik açılışa öncelik verir. Notun tamamını, açılışla birincil eşleşen pasajı veya açılışla bu pasajın sorguya göre seçilen en fazla 600 karakterlik penceresini taşıyan görünümlerden kalan bütçeye tam sığan ilkini kullanır (`pack_widened`). Hiçbiri sığmazsa açılış kalır. Bu yerel teslim tercihi Jev kartını büyütmez. Bölüm başlığı ve aralıklar arasındaki `[…]` işareti bu 600 karaktere dahildir. Kart şeması, aday sayısı, istemin 2.000 karakterlik sınırı, metadata alanları ve son gönderimden önceki sır taraması değişmez. `private` / `remote_allowed` kontrolleri her zamanki gibi uygulanır. İstanbul'dan daha önce ölçülen tek atımlık çağrı ortanca 1,3 saniye, yüzde onu 2 saniyenin üstündeydi (sunucu ABD batı kıyısında); yeni pasaj görünümü için canlı gecikme ve eşik davranışı ayrıca ölçülmelidir.
 
 Ölçüm (2026-09-20, canlı Jev, 12 sentetik Türkçe/İngilizce not, 26 mesaj, tek koşu): ilgili notu bulma 13/17'den 15/17'ye çıktı, alakasız not enjeksiyonu 2'den 1'e indi, strict'in bulduğu hiçbir ilgili not kaybedilmedi, bir çağrı zaman aşımına uğrayıp yerel sonuca döndü. Bir yanlış ekleme oldu ("bu fonksiyonu test için refactor et" mesajına test stratejisi notu). Bu sentetik bir ölçümdür ve Jev aynı isteğe her seferinde biraz farklı puan verir; gerçek kasada isabet daha düşük çıkabilir. Kendi notlarınızda önce `shadow` ile birkaç gün sayaçlara bakın, sonra `on` yapın.
+
+## OpenRouter üzerinden Jev (isteğe bağlı)
+
+Jev'e TypeSafe API'si yerine OpenRouter'ın Decisions API'si üzerinden de ulaşılabilir. Model aynıdır (TypeSafe'in Jev'i); değişen, isteğin gittiği adres, kullanılan anahtar ve faturadır. TypeSafe hesabı olmayan ama OpenRouter hesabı olan kullanıcı içindir. Varsayılan sağlayıcı (`typesafe`) ve varsayılan kapalı mod değişmez. [Embedding aday kaynağı](EMBEDDING.md) da aynı `OPENROUTER_API_KEY` ile çalışır.
+
+### Açma
+
+```sh
+export OPENROUTER_API_KEY=...                  # ya da env_file içinde
+python beyin.py jev on --enable auto_context   # yalnız bu anahtar varsa sağlayıcı openrouter seçilir
+python beyin.py jev status
+```
+
+Daha önce sağlayıcı kaydedilmemişse ve ortamda yalnız `OPENROUTER_API_KEY` varsa çıktı seçimi ve geri dönüş yolunu söyler:
+
+```text
+Jev: acik
+Ozellikler: context acik, review acik, answer acik, auto_context acik
+Saglayici: openrouter (OpenRouter Decisions API, alpha; model ~typesafe/jev-latest)
+Anahtar (OPENROUTER_API_KEY): var
+Acil kapatma: kapali
+Son 24 saat: 0 cagri
+Otomatik baglam acik: her turda istemin ve en fazla 8 aday ic/kamu notunun basligi ile ilk 600 karakteri saglayiciya gider. Ozel notlar gonderilmez.
+Saglayici kendiliginden secildi: openrouter, cunku OPENROUTER_API_KEY var, TYPESAFE_API_KEY yok ve daha once kayitli saglayici yoktu. Baska saglayici icin: beyin.py jev on --provider typesafe
+```
+
+İki anahtar da varsa veya seçimi açıkça yapmak istiyorsanız `--provider` verin: `python beyin.py jev on --provider openrouter`. Önce ölçmek için `on` yerine `shadow` kullanın.
+
+- Anahtar: `OPENROUTER_API_KEY`, ortamda ya da `jev.json` içindeki `env_file` dosyasında (diğer anahtarlarla aynı ayrıştırma: `export`, tırnak, kabuk genişletmesi yok). Ortam değişkeni dosyadakine üstün gelir. Komut anahtarı kabul etmez, yazdırmaz; `status` yalnız değişkenin adını (`key_variable`) ve var olup olmadığını (`key_present`) gösterir.
+- Ayar `jev.json` içinde ayrı bir `openrouter` bloğunda durur; üst düzeydeki TypeSafe `model` değeri korunur. Komutun yazdığı dosya:
+
+  ```json
+  {"mode": "on", "features": ["context", "review", "answer", "auto_context"], "provider": "openrouter", "openrouter": {"model": "~typesafe/jev-latest"}}
+  ```
+
+- `jev status --check` OpenRouter'ı yoklamaz (`server.reason: not_applicable`); her yoklama ücretli bir karar isteği olurdu. `doctor` ağa çıkmaz; Jev satırında sağlayıcıyı gösterir ("sağlayıcı: openrouter").
+
+### Sağlayıcı nasıl seçilir
+
+Sağlayıcı yalnız `jev on` veya `jev shadow` komutu çalışırken seçilir ve `jev.json`'a yazılır; hiçbir çağrı sırasında sessizce değişmez.
+
+| Durum | Sonuç | `provider_choice.reason` |
+| --- | --- | --- |
+| `--provider typesafe\|openrouter\|vercel\|laya` verildi | o sağlayıcı kaydedilir | `explicit` |
+| `jev.json`'da sağlayıcı zaten kayıtlı | kayıtlı sağlayıcı korunur | `saved` |
+| kayıt yok, `TYPESAFE_API_KEY` var (OpenRouter anahtarı olsa da) | `typesafe` kaydedilir | `typesafe_key_found` |
+| kayıt yok, yalnız `OPENROUTER_API_KEY` var | `openrouter` kaydedilir; çıktı bunu açık sözle söyler | `openrouter_key_found` |
+| kayıt yok, iki anahtar da yok | hiçbir şey kaydedilmez, çağrılar `typesafe` sayılır; eksik anahtar uyarısı ve iki anahtarı da anan `provider_hint` | `no_key_found` |
+| `jev off`, kayıt yok | seçim yapılmaz | `default` |
+
+Seçim `jev on --enable auto_context` gibi özellik değiştiren komutlarda da yapılır, çünkü bu komutlar da bir mod yazar; `jev off` hiçbir zaman sağlayıcı seçmez. Otomatik `openrouter` seçimi JSON çıktısında `provider_choice_notice` alanıyla, insan çıktısında "Saglayici kendiliginden secildi" satırıyla açıklanır; kayıtlı veya `--provider` ile verilmiş sağlayıcıda bu satır çıkmaz.
+
+Kayıtlı sağlayıcının anahtarı sonradan kaybolursa diğer sağlayıcıya geçilmez. Çağrı yerel sonuca düşer; sonuçta `credentials_missing`, eksik değişkenin adı (`missing_key_variable`) ve geçiş komutu (`switch_command`, ör. `beyin.py jev on --provider typesafe`) bulunur. `jev status` aynı durumu söyler:
+
+```text
+Anahtar (OPENROUTER_API_KEY): yok
+…
+OPENROUTER_API_KEY yok: cagrilar yerel sonuca duser.
+Saglayici kendiliginden degismez. TypeSafe icin: jev on --provider typesafe.
+```
+
+Bu sürümden önce yazılmış `jev.json` dosyaları (sağlayıcılı ya da sağlayıcısız) eskisi gibi okunur: sağlayıcısız dosya `typesafe` sayılır, çağrı anında OpenRouter anahtarına bakılmaz (`tests/v3_jev_openrouter_test.py`, `CompatibilityTest`). Sağlayıcısız eski bir dosyada `jev on` yeniden çalıştırılırsa yukarıdaki seçim uygulanır.
+
+### Sağlayıcı değiştirme
+
+```sh
+python beyin.py jev on --provider typesafe      # TypeSafe'e dön; openrouter bloğu saklanır
+python beyin.py jev on --provider openrouter    # OpenRouter'a dön; saklanan model sabitlemesi geri gelir
+```
+
+Değişiklik hemen geçerlidir. Önbellek anahtarı sağlayıcıyı, adresi ve model adını içerdiği için iki sağlayıcının puanları birbirine karışmaz.
+
+### Model: takma ad ya da sabit sürüm
+
+Varsayılan `~typesafe/jev-latest` takma adıdır ve TypeSafe'in en yeni Jev'ine gider; 2026-12-02'de `typesafe/jev-1.14-20261014` cevap verdi. Takma ad haber vermeden yeni bir sürüme geçebilir ve eşikler o sürümde ölçülmemiş olur. Kararlı davranış için sürümü sabitleyin:
+
+```sh
+python beyin.py jev on --model typesafe/jev-1.14            # sürüm
+python beyin.py jev on --model typesafe/jev-1.14-20261014   # tarihli anlık görüntü
+python beyin.py jev on --model '~typesafe/jev-latest'       # takma ada dönüş
+```
+
+`--model` OpenRouter sağlayıcısında (kayıtlı veya aynı komutta seçilmiş) kabul edilir; Laya'da checkpoint seçer, TypeSafe'te kabul edilmez. `typesafe/jev-1.13` de çağrılabiliyor (`typesafe/jev-1.13-20260917`). Yalnız Jev ailesi (`~typesafe/jev-latest` veya `typesafe/jev-X.Y[.Z][-YYYYMMDD]`) kabul edilir; başka model adı `openrouter_model_invalid` ile reddedilir ve `jev.json` değişmez. `--base-url` yalnız Laya içindir.
+
+Cevaptaki `model` alanı denetlenir: Jev ailesinden gelmeyen ya da sabitlenen sürümle uyuşmayan cevap atılır (`answers_invalid`, `answer_issue: model_mismatch`) ve yerel sonuç kullanılır. Cevap veren sürüm `jev-calls.jsonl` içinde `reported_model` olarak kalır; takma adın ne zaman başka sürüme geçtiği buradan görülür. Takma ad aynı önbellek süresi (`cache_ttl`, varsayılan 1 saat) içinde yeni sürüme geçerse o süre boyunca eski sürümün puanı kullanılabilir; takma ad ile sabit sürüm birbirinin puanını kullanmaz.
+
+### Ne gönderilir, nereye
+
+Adres sabittir: `POST https://openrouter.ai/api/alpha/decisions`. `base_url` ve `TYPESAFE_BASE_URL` bu sağlayıcıda kullanılmaz; yönlendirme (redirect) reddedilir; tanımlı HTTPS proxy, uzak TypeSafe çağrılarında olduğu gibi kullanılır. `TYPESAFE_API_KEY` OpenRouter'a hiç gönderilmez, `OPENROUTER_API_KEY` de TypeSafe'e.
+
+İstek gövdesi TypeSafe'e gidenle birebir aynıdır; yalnız `model` alanı OpenRouter model adıdır. Gönderilen içerik ve sınırlar her amaç için bu belgenin ilgili bölümündeki gibidir (`context --jev`, `auto_context`, `jev-answer`, `jev-memory`). Decisions API Jev'in `{model, state, questions}` biçimini ve `noul`/`choice`/`score` soru tiplerini aynen kabul ediyor; anahtarlı öğeler ve backtick içindeki yollar (`notes.k3`, `items.k1`), faset ve paketleme sınırları değişmez. Cevaplar da aynı tiplerle döner ve aynı doğrulamadan geçer. İki fark var:
+
+- Olasılıklar iki ondalığa yuvarlanmış gelir (canlı: `{"0":0.07,"1":0.04,"2":0.89}`). Vercel köprüsü için kullanılan dar tolerans OpenRouter'a da uygulanır: yalnız bağımsız yuvarlamanın üretebileceği dağılımlar kabul edilir, toplamı tutmayan veya puanla çelişen dağılım reddedilir. Doğrudan TypeSafe doğrulaması gevşetilmez.
+- Sağlayıcı soruyu reddedebilir (`type: "refusal"`); o istek atılır ve yerel sonuç kullanılır (`answer_issue: answer_refusal`). Cevaptaki `legend`, `id`, `provider` ve `cost_details` alanları saklanmaz.
+
+Gizlilik kuralları değişmez: `private`, `remote_allowed: false`, `sensitivity: sensitive`, `daily/` kayıtları ve sır taramasına takılan metin gönderilmez; acil kapatma, özellik anahtarları, zaman aşımı ve hook'un 2 saniyelik sınırı aynen uygulanır. Fark, verinin önce OpenRouter'a, oradan TypeSafe'e gitmesidir: iki şirketin veri politikası birlikte geçerlidir. OpenRouter bu model için AB içi yönlendirme sunmuyor (2026-12-02).
+
+**Alpha API.** Yol `alpha`'dır: biçim veya hata davranışı haber vermeden değişebilir. Böyle bir değişiklik yanlış puan değil, doğrulama hatası ve yerel sonuç üretir. HTTP hataları mevcut kodlara eşlenir: 401 `http_unauthorized`, 402 `http_error`, 403 `http_forbidden`, 429 `http_rate_limited`, 5xx `http_server_error`.
+
+### Embedding adaylarıyla birlikte
+
+[Embedding aday kaynağı](EMBEDDING.md) açıksa (`beyin.py embedding on`) `auto_context` havuzuna ve `context --jev`'in elle havuzuna anlamca yakın notlar da girer ([yukarıda](#her-turda-otomatik-bağlam-auto_context)). Jev bu notları da aynı soruyla ve aynı eşiklerle puanlar; embedding hiçbir notu kendi başına teslim etmez. Embedding'in her turdaki bağlamı etkilemesi için Jev `on` modunda, `auto_context` açık ve sağlayıcının eşik satırı ölçülmüş olmalıdır; TypeSafe ve OpenRouter ikisi de ölçülmüştür. Embedding için Jev sağlayıcısından bağımsız olarak `OPENROUTER_API_KEY` gerekir. Holdout ölçümünde (kurulu ürün, OpenRouter, tek koşu) hook'ta doğru not ilk sırada 145 sorunun 81'inden 119'una çıktı, ilgisiz istemde not 31'de 2 kaldı; ayrıntı ve sınırlar [EMBEDDING.md](EMBEDDING.md#ölçülen-sonuçlar).
+
+### Ücret
+
+OpenRouter her cevapta `usage.cost` bildirir; değer sonuçta `usage.cost`, kayıtta `cost` olarak durur. 2026-12-02'deki kalibrasyonda 458 istek (çoğu 8 kartlık `auto_context` isteği) 0,047 USD tuttu, istek başına ortalama yaklaşık 0,0001 USD; ücret neredeyse yalnız giriş token'ına bağlı (iki kısa notlu bir istek 504 token, 0,000021 USD). Bu fiyatlar OpenRouter'ın o günkü fiyatıdır ve takma ad yeni sürüme geçince değişebilir. Ödeme ve harcama sınırı OpenRouter hesabındadır; 402 (kredi yok) ve 403 (harcama sınırı) yerel sonuca düşer.
+
+### Eşikler ve kalibrasyon
+
+`THRESHOLDS` içindeki `('openrouter', '*')` satırı Jev ile aynı değerleri taşır (kapı 0,25, tutma 0,4, kurtarma 0,6, güven 0,8) ve `verified: true` işaretlidir. `status` bunu `calibration: "measured"` ve `auto_context_applied: true` ile gösterir. Satır ölçülmemiş (`false`) olsaydı `status` `calibration: "jev_thresholds_unverified_for_openrouter"` ve `auto_context_applied: false` gösterirdi; `on` modunda `auto_context` bağlamı değiştirmez, yalnız `scored_unverified` sayacı yazardı; `jev-answer` ve `jev-memory` sonuçları `calibration: "unverified_for_provider"` taşırdı. `context --jev` ise bu işarete bakmaz.
+
+Ölçüm (2026-12-02, canlı OpenRouter, tek koşu). Motorun kendi istek kurucuları ve doğrulayıcıları kullanıldı; sorular `beyin-retrieval-eval` deposunun yalnız geliştirme setlerinden (`paraphrase_v2_dev`, `controls_v2_dev`) ve 12 sentetik selamlaşmadan geldi. Her soruya 8 kart: hedef not, aynı klasörden kardeş notlar (aynı konu, başka ayrıntı) ve başka konulardan notlar. İki model ölçüldü: takma ad (`jev-1.14-20261014`) ve sabit `typesafe/jev-1.13` (TypeSafe API'sinde eşiklerin ayarlandığı sürüm ailesi).
+
+| Ölçüt | Eşik | jev-latest (1.14) | jev-1.13 | TypeSafe API, 2026-09-20 |
+| --- | --- | --- | --- | --- |
+| Konu kapısı, selam/teşekkür (12) | 0,25 | en çok 0,09 | en çok 0,11 | ≤ 0,16 |
+| Konu kapısı, gerçek konular (150 soru) | 0,25 | en az 0,39, ortanca 0,95 | en az 0,53, ortanca 0,90 | ≥ 0,39 |
+| Konu kapısı, ajan komutları (11) | 0,25 | 6/11 geçti, en çok 0,71 | 6/11 geçti, en çok 0,67 | ölçülmedi |
+| Konu dışı notlar (615) | tutma 0,4 / kurtarma 0,6 | en çok 0,14 | en çok 0,18 | ≤ 0,31 |
+| Kontrol istemlerindeki notlar (352) | kurtarma 0,6 | en çok 0,55, 0 geçti | en çok 0,47, 0 geçti | ölçülmedi |
+| Kardeş notlar (435) | kurtarma 0,6 | ortanca 0,01, 2 geçti | ortanca 0,02, 2 geçti | ölçülmedi |
+| Hedef notlar (150) | tutma 0,4 / kurtarma 0,6 | ortanca 0,96; 145 tutma, 133 kurtarma üstünde | ortanca 0,91; 147 / 136 | ≥ 0,76 |
+| `context --jev` puanı, hedef (30) / diğer (210) | 1,0 | hedef en az 1,53; diğerlerinden 1'i ≥ 1 | hedef en az 1,71; 4'ü ≥ 1 | ölçülmedi |
+| `jev-answer`, 36 sentetik iddia | güven 0,8 | 36/36 doğru seçim, 34 güvenli, yanlış güvenli 0 | 36/36, 33 güvenli, 0 | 26 iddia, yanlış net etiket 0 |
+| Gecikme (bu makineden, n=224) | | ortanca 447 ms, p90 612 ms | ortanca 415 ms, p90 657 ms | ortanca 1,3 s (İstanbul) |
+
+Selam ile gerçek konu arasındaki boşluk, konu dışı notlar ile kurtarma eşiği arasındaki boşluk iki sürümde de en az TypeSafe API ölçümündeki kadar geniş; iki sürüm birbirine yakın. Bu yüzden eşikler değiştirilmedi ve satır ölçülmüş sayıldı. Ajan komutlarının yarısı konu kapısını geçiyor ("bu SQL sorgusunu daha hızlı hale getir"); ikinci aşamada bu istemlerin hiçbir notu kurtarma eşiğini geçmedi. Hedef notların yaklaşık onda biri kurtarma eşiğinin altında kaldı (en düşük 0,17); gevşek aday olarak gelselerdi eklenmezlerdi.
+
+Sınırlar: tek koşu, sentetik ve Türkçe; sorular ile notları aynı yazar hazırladı. TypeSafe API ile aynı istekler yan yana çalıştırılmadı (bu ortamda TypeSafe anahtarı yoktu); karşılaştırma eski ölçümün belgelenmiş aralıklarıyladır. Takma adın gideceği sonraki sürümler ölçülmedi; kararlı davranış için sürüm sabitleyin ve kendi notlarınızda önce `shadow` ile sayaçlara bakın. Ham veri ve betik: `beyin-retrieval-eval/engine_runs/jev_openrouter_calibration.py`, `jev-openrouter-calibration.json`.
+
+**Kurulu ürün üzerinden (2026-12-02, tek koşu).** Bu daldan üretilen release ZIP'i yönlendirilmiş bir ev dizininde temiz kuruldu; 105 sentetik not gerçek Markdown dosyası olarak yazılıp `beyin.py sync` ile indekslendi. `beyin.py jev shadow --enable auto_context` ortamda yalnız `OPENROUTER_API_KEY` varken çalıştırıldı ve sağlayıcıyı `openrouter` seçip yazdı (`provider_choice.reason: openrouter_key_found`). Her modda 40 soru (ifade başına 8) ve 32 kontrol istemi iki yoldan soruldu: kurulumun yazdığı `UserPromptSubmit` hook komutu (`auto_context`) ve `beyin.py context "<soru>" --project eval --jev` (proje kapsamı notlara dokunmadan `.beyin-projects.json` ile verildi).
+
+| Yol / mod | İlk kayıt doğru (40) | Yalnız yanlış not | Boş | Kayıt gelen kontrol (32) | Ortanca / p95 süre |
+| --- | --- | --- | --- | --- | --- |
+| hook, off | 17 | 5 | 18 | 5 | 292 / 351 ms |
+| hook, shadow | 17 | 5 | 18 | 5 | 777 / 1.140 ms |
+| hook, on | 20 | 0 | 20 | 2 | 816 / 1.036 ms |
+| `context --jev`, off | 17 | 20 | 0 | 32 | 188 / 195 ms |
+| `context --jev`, shadow | 17 | 20 | 0 | 32 | 773 / 1.051 ms |
+| `context --jev`, on | 21 | 1 | 18 | 3 | 762 / 1.064 ms |
+
+Shadow ve on modlarında 72'şer `auto_context` ve 80'er `retrieval` isteği gitti (bazı `context --jev` havuzları iki pakete bölündü); hiçbiri `degraded` olmadı, zaman aşımı yok; sağlayıcının bildirdiği gecikme ortanca 419-498 ms. Toplam ücret 0,053 USD (mod başına `auto_context` 0,0067, `context --jev` 0,0199 USD). Hook'ta `on` üç `partial` soruyu kurtardı, hedefin gelmediği beş soruda gelen yanlış notları çıkardı, hedefin geldiği dört soruda yanındaki ilgisiz notları da çıkardı, kontrol istemlerindeki yanlış notları 5'ten 2'ye indirdi; ikisi de konu kapısını geçen ajan komutlarıydı (biri kurulumun `Kurallar.md` notunu getirdi). `context --jev` `on` modunda 1,0 altındaki kartları attığı için cevapsız sorular boş döndü; bir `inflected` soruda yerel sıranın ilk kaydı olan hedef 1,0 altında puanlanıp düştü. Başka sözcüklerle sorulan (`para_a`, `para_b`) 16 sorunun hiçbiri çözülmedi: bu ölçümde adaylar yalnız yerel sözcük aramasından geliyordu, Jev yalnız bu adayları süzer. Bu açığı [embedding aday kaynağı](EMBEDDING.md#ölçülen-sonuçlar) hedefler. Çalışma dizinindeki 1.124 dosyanın hiçbirinde anahtar yoktu; gerçek ev dizini değişmedi. Shadow modunun bir bölümünde aynı makinede ilgisiz bir dosya sistemi taraması çalıştı; o moddaki süreler biraz yüksek olabilir. Betik ve ham veri: `beyin-retrieval-eval/engine_runs/jev_openrouter_e2e.py`, `jev-openrouter-e2e.json`.
+
+### Geri alma
+
+OpenRouter seçildiğinde `jev.json` her zaman `openrouter` bloğunu taşır. Bu bloğu tanımayan önceki sürümler (Laya bloğunu tanıyanlar dahil) dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`): model adını veya bir anahtarı TypeSafe'e göndermez, ağa çıkmaz, yerel sonuç değişmez. Bu, bu dalın değişiklik öncesi koduyla (`git worktree`, HEAD `0cee56c9`) denendi: üç farklı OpenRouter ayarında eski istemci ve eski `jev status` `config_valid: false`, `mode: "off"` döndürdü, taşıyıcı hiç çağrılmadı. Eski sürümde Jev'i yeniden açmak için bloğu `jev.json`'dan silin (eski `jev` komutu da geçersiz dosyaya yazmaz). `typesafe`'e dönüş (`jev on --provider typesafe`) bloğu saklar; bu yüzden dönüşten sonra da önceki sürüm danışmanı kapalı tutar. Elle yazılmış, bloksuz `{"provider":"openrouter"}` yeni sürümde varsayılan takma adla çalışır; önceki sürümler ise bilinmeyen sağlayıcı adını `typesafe` gibi okur, bu yüzden elle yazmak yerine komutu kullanın.
 
 ## Yerel Laya arka ucu (isteğe bağlı)
 

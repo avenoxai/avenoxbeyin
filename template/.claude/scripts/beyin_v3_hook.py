@@ -972,6 +972,16 @@ def drain_queue(vault, state, maintenance=False):
                 maintain(engine.store)
             except Exception:
                 pass
+            # The optional embedding index (docs/v3/EMBEDDING.md) is brought up to date only here,
+            # in a worker no hook waits for, and only when embedding.json or the index exists.
+            # Bounded requests; a slow or failing API ends the update, never the worker. Vectors of
+            # deleted or no longer eligible notes are purged even with embedding off or no key.
+            if (state / 'embedding.json').exists() or (state / 'embedding-index.sqlite3').exists():
+                try:
+                    from beyin_v3_embedding_index import update_index
+                    update_index(engine.store, reason='worker')
+                except Exception:
+                    pass
         drained = {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
         if quarantined:
             drained["quarantined"] = quarantined
@@ -2049,8 +2059,10 @@ def main(*, grant_origin=None):
                     if remaining >= 0.8:
                         try:
                             from beyin_v3_jev import auto_context
+                            # The deadline matters only to the optional embedding lookup (embedding.json).
                             context = auto_context(store, args.harness, query, context, budget_chars=limit,
-                                                   timeout_cap=min(2.0, remaining), project=project)
+                                                   timeout_cap=min(2.0, remaining), project=project,
+                                                   deadline=started + HOOK_BUDGET - 0.3)
                         except Exception:
                             pass  # an advisor failure must never cost the local context
                 # Opt-in abstention (#909): matches that hold too few of the prompt's terms are

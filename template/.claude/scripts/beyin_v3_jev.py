@@ -172,7 +172,7 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
     with ThreadPoolExecutor(max_workers=1 if mode.get('provider') == 'laya' else len(parts)) as pool:
         advices = list(pool.map(ask, parts))
     # Counters cover every package that was sent, including a failed one.
-    usage = {k: sum(a['usage'][k] for a in advices) for k in ('input_tokens', 'output_tokens')
+    usage = {k: sum(a['usage'][k] for a in advices) for k in ('input_tokens', 'output_tokens', 'cost')
              if all(k in a.get('usage', {}) for a in advices)}
     counters = dict(packages=len(parts), usage=usage,
                     network_requests=sum(a['network_requests'] for a in advices),
@@ -194,7 +194,7 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
 
 
 def advise_context(store, query, *, project, audience='internal', statuses=None,
-                   limit=5, budget_chars=8000, transport=None):
+                   limit=5, budget_chars=8000, transport=None, embedding_transport=None):
     """Retrieve a bounded pool, judge permitted cards, then pack final source records."""
     if not isinstance(project, str) or not project.strip():
         raise ValueError('advisor_requires_explicit_project')
@@ -207,7 +207,18 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         result['jev'] = dict(mode='off', degraded=not mode['valid'],
                              diagnostics=mode.get('diagnostics', []), scores={})
         return result
-    records = store.candidates(query, **params, limit=MANUAL_POOL)
+    # Optional embedding candidates join the manual pool (embedding on); without embedding.json
+    # the module is never imported. The prompt is embedded once; both pool reads below use it.
+    # Only when the advisor can actually be called (key present, not killed): otherwise the
+    # prompt would be sent to the embedding endpoint for a pool nobody judges.
+    semantic = None
+    if (Path(store.state_dir) / 'embedding.json').exists() and can_call(store.state_dir, mode):
+        try:
+            from beyin_v3_embedding_index import manual_lookup
+            semantic = manual_lookup(store, query, transport=embedding_transport)[1]
+        except Exception:
+            semantic = None
+    records = _manual_pool(store, query, params, semantic)
     before = _signature(records)
     remote = [r for r in records if remote_allowed(r)]
     # A local-only note needs meaningful local evidence; common-word matches don't
@@ -230,7 +241,7 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         return result
     advice = _packaged(store, query, cards, project, before, facets, mode, transport,
                        source_guard=_source_guard(store, records, project))
-    current = store.candidates(query, **params, limit=MANUAL_POOL)
+    current = _manual_pool(store, query, params, semantic)
     if before != _signature(current) or not _fresh(store, records):
         result = store.retrieve(query, **params, limit=limit, budget_chars=budget_chars)
         advice = _clear(advice, 'source_or_index_changed')
@@ -246,6 +257,42 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         result = pack_context(ranked, limit, budget_chars, result.get('stale_count', 0))
     result['jev'] = advice
     return result
+
+
+def can_call(state, mode, feature=None):
+    """The advisor would send a request now: a valid, non-off mode (the kill switch reads as off),
+    the feature enabled when one is named, and the provider's key present (Laya needs none)."""
+    if not mode.get('valid') or mode.get('mode') == 'off':
+        return False
+    if feature is not None and feature not in mode.get('features', []):
+        return False
+    if mode.get('provider') == 'laya':
+        return True
+    try:
+        return bool(client._environment(client.load_config(state)).get(client.key_variable(mode.get('provider'))))
+    except Exception:
+        return False
+
+
+def context_can_call(state):
+    """`context --jev` would reach the advisor (scripts/beyin_v3.py indexes embeddings only then)."""
+    try:
+        return can_call(state, client.inspect_config(state), 'context')
+    except Exception:
+        return False
+
+
+def _manual_pool(store, query, params, semantic):
+    """The lexical candidates, alternated with notes found by meaning when embedding is on."""
+    lexical = store.candidates(query, **params, limit=MANUAL_POOL)
+    if semantic is None:
+        return lexical
+    try:
+        from beyin_v3_embedding_index import manual_candidates
+        found = manual_candidates(store, semantic, **params)
+    except Exception:
+        return lexical
+    return _interleave([lexical, found])[:MANUAL_POOL] if found else lexical
 
 
 AUTO_MIN_CHARS = 12  # a one or two word prompt carries no reliable topic
@@ -354,7 +401,8 @@ def card_excerpt(record, query='', project=None):
     return text[:AUTO_EXCERPT]
 
 
-def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None):
+def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None,
+                 deadline=None, embedding_transport=None):
     """Per-turn hook path: strict local matches plus a loose lexical pool, judged in one call.
 
     Multiword strict queries require two shared words (one-word queries require one), so
@@ -374,6 +422,22 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     strict = _unclipped(context)
     if any(r.get('visibility') == 'private' for r in strict):
         return context
+    # Optional embedding candidates (docs/v3/EMBEDDING.md). Without embedding.json the module is
+    # never imported. The prompt is embedded in a thread while the lexical pool is gathered, and
+    # only when Jev can judge what it finds (start_hook_lookup); otherwise nothing is sent.
+    # Embedding shadow is a side measurement: Jev neither waits for it nor loses timeout to it,
+    # and its request body is the one sent without embedding; the lookup is read after Jev.
+    semantic = shadow = None
+    if (Path(store.state_dir) / 'embedding.json').exists():
+        try:
+            from beyin_v3_embedding_index import start_hook_lookup
+            semantic = start_hook_lookup(store, query, timeout_cap=timeout_cap, deadline=deadline,
+                                         strict_slots=sum(1 for r in strict if str(r.get('text', '')).strip() and remote_allowed(r)),
+                                         transport=embedding_transport)
+        except Exception:
+            semantic = None
+        if semantic is not None and semantic.mode != 'on':
+            shadow, semantic = semantic, None
     eligible = _eligible(store, project)
     valid_strict = [eligible[r['id']] for r in strict if r['id'] in eligible]
     if _signature(strict) != _signature(valid_strict):
@@ -409,6 +473,20 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     by_passage = [eligible[i] for i in loose_ranking(store, query, project, AUTO_SCAN)
                   if i in eligible and loose_admissible(eligible[i])]
     loose_remote = _interleave([by_words, by_passage])
+    semantic_spans = {}
+    free_loose = max(0, AUTO_POOL - len([r for r in strict if sendable(r)]))
+    if semantic is not None:
+        # Any embedding failure (unreadable index, damaged vectors, a bug) costs only the
+        # embedding candidates: Jev still judges the lexical pool this turn.
+        try:
+            found, semantic_spans = _semantic_candidates(store, semantic, eligible, loose_admissible, by_words, by_passage,
+                                                         free_loose)
+            if found:
+                from beyin_v3_embedding_index import merge_loose
+                loose_remote = merge_loose(by_words, by_passage, found)
+        except Exception:
+            semantic_spans = {}
+            loose_remote = _interleave([by_words, by_passage])
 
     # Strict records have verified lexical matches and take precedence in the advisor pool.
     strict_remote = [r for r in strict if sendable(r)]
@@ -424,7 +502,15 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     evidence = dict(getattr(context, 'evidence', {}))
     selected_loose = []
     for record in evaluated_loose:
-        narrow, broad, ref = loose_passages(record, query, project)
+        narrow = None
+        if record['id'] in semantic_spans:
+            try:
+                from beyin_v3_embedding_index import semantic_passages
+                narrow, broad, ref = semantic_passages(record, semantic_spans[record['id']])
+            except Exception:
+                narrow = None
+        if narrow is None:
+            narrow, broad, ref = loose_passages(record, query, project)
         selected_loose.append(narrow)
         evidence[record['id']] = ref
         if broad is not None:
@@ -464,9 +550,15 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return context
     if not _fresh(store, records):
         return store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
+    if semantic is not None:
+        # The embedding wait came out of the turn: Jev keeps what is left of it.
+        left = (deadline - time.monotonic()) if deadline is not None else timeout_cap - (semantic.elapsed or 0.0)
+        timeout_cap = max(0.05, min(timeout_cap, left))
     advice = client.evaluate(store.state_dir, query[:AUTO_PROMPT], cards, scope='project:' + project if project else 'auto', purpose='auto_context',
                              source_versions={k: _signature([r])[r['id']] for k, r in keys.items()},
                              transport=transport, timeout_cap=timeout_cap, source_guard=_source_guard(store, records, project))
+    if shadow is not None:
+        _shadow_report(store, shadow, eligible, loose_admissible, by_words, by_passage, free_loose, deadline)
     # Reapply index-only permissions/scope/supersession too, even on transport failure.
     current = _eligible(store, project)
     surviving = [current[r['id']] for r in records if r['id'] in current]
@@ -489,6 +581,12 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
              >= (bar['keep'] if r['id'] in known else bar['rescue']))]
     dropped = len([r for r in strict if r not in keep])
     rescued = len([r for r in keep if r['id'] not in known])
+    if semantic is not None and semantic.mode == 'on':
+        from beyin_v3_embedding import log_call
+        log_call(store.state_dir, dict(event='auto_context', path='hook', mode='on', candidates=len(semantic_spans),
+                                       sent=sum(1 for r in keys.values() if r['id'] in semantic_spans),
+                                       rescued=sum(1 for r in keep if r['id'] in semantic_spans),
+                                       outcome='applied' if advice['mode'] == 'on' and bar['verified'] else 'not_applied'))
     # Laya never reaches `on` (client.SHADOW_ONLY); unmeasured thresholds would only log as well.
     client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',
                                            gate_passed=passed, dropped=dropped, rescued=rescued))
@@ -561,6 +659,50 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     result.evidence = {ident: evidence[ident] for ident in selected_ids if ident in evidence}
     result['jev'] = dict(dropped=len(known - selected_ids), added=len(selected_ids - known))
     return result
+
+
+def _found_by_meaning(store, semantic, eligible, admissible, by_words, by_passage, until=None):
+    """(up to HOOK_POOL admissible records, {id: best passage span} of those no lexical order found)."""
+    from beyin_v3_embedding_index import HOOK_POOL, clean
+    lexical = {r['id'] for r in by_words} | {r['id'] for r in by_passage}
+    found, spans = [], {}
+    for ident, _score, _note, _passage, span in semantic.ranked(set(eligible), until=until):
+        if admissible(eligible[ident]) and semantic.current(eligible[ident]) and clean(store.state_dir, eligible[ident]):
+            found.append(eligible[ident])
+            spans[ident] = span
+            if len(found) >= HOOK_POOL:
+                break
+    return found, {ident: span for ident, span in spans.items() if ident not in lexical}
+
+
+def _semantic_candidates(store, semantic, eligible, admissible, by_words, by_passage, free):
+    """Embedding `on`: (records found by meaning, {id: best passage span} of those no lexical
+    order found). A failed or late embedding call returns ([], {}) and logs the degradation:
+    delivery and the Jev request stay as without embedding."""
+    from beyin_v3_embedding import log_call
+    from beyin_v3_embedding_index import merge_loose
+    found, only = _found_by_meaning(store, semantic, eligible, admissible, by_words, by_passage)
+    if semantic.code:
+        would = [r for r in merge_loose(by_words, by_passage, found)[:free] if r['id'] in only]
+        log_call(store.state_dir, dict(event='auto_context_degraded', path='hook', mode=semantic.mode,
+                                       candidates=len(found), new_to_pool=len(would)))
+        return [], {}
+    return found, only
+
+
+def _shadow_report(store, semantic, eligible, admissible, by_words, by_passage, free, deadline):
+    """Embedding `shadow`, after the Jev call: log how many found-by-meaning-only notes would have
+    taken one of the `free` loose slots. Waits for the lookup no longer than its own timeout and
+    never past the hook deadline; never raises."""
+    try:
+        from beyin_v3_embedding import log_call
+        from beyin_v3_embedding_index import merge_loose
+        found, only = _found_by_meaning(store, semantic, eligible, admissible, by_words, by_passage, until=deadline)
+        would = [r for r in merge_loose(by_words, by_passage, found)[:free] if r['id'] in only]
+        log_call(store.state_dir, dict(event='auto_context_degraded' if semantic.code else 'auto_context_shadow',
+                                       path='hook', mode=semantic.mode, candidates=len(found), new_to_pool=len(would)))
+    except Exception:
+        pass
 
 
 def _eligible(store, project):

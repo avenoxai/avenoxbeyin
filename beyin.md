@@ -204,8 +204,9 @@ gundeme getirme.
 
 Kullanici isterse kurulu `.agents/skills/beyin/SKILL.md` icindeki Jev bolumunu ve
 `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md` adimlarini uygula
-(kurulu pakette `docs/` klasoru yoktur). Anahtar `TYPESAFE_API_KEY` ortam degiskeninde
-durur; Markdown'a, surum kontrolune veya komut argumanina yazilmaz. `jev` komutu anahtar
+(kurulu pakette `docs/` klasoru yoktur). Anahtar `TYPESAFE_API_KEY` (TypeSafe) ya da
+`OPENROUTER_API_KEY` (Jev'e OpenRouter uzerinden; `jev on` hangi anahtar varsa onu secer ve
+soyler) ortam degiskeninde durur; Markdown'a, surum kontrolune veya komut argumanina yazilmaz. `jev` komutu anahtar
 kabul etmez ve yazdirmaz. `env_file` kullanilacaksa mutlak yol gerekir. Kural 5 geregi
 anahtari sohbetten isteme ve sohbete yazdirma; kullanici onu kendi kabuk ortamina
 kendisi koyar. Once `jev shadow` ile olc, sonra `jev on` yap. `jev on` iken ajanin
@@ -218,6 +219,9 @@ hicbir yolda gonderilmez; V3.2.0 ve sonrasinda `remote_allowed: false` ve
 `sensitivity: sensitive` kayitlar da gonderilmez. Bunlari acmadan once kullaniciya soyle. Mod `off` degilken anahtar yoksa komut
 uyarir ve cagrilar yerel sonuca duser. Kapatma: `<python> beyin.py jev off`; acil durumda
 `BEYIN_JEV_DISABLE=1` ortam degiskeni kayitli modu degistirmeden cagrilari durdurur.
+Embedding aday kaynagi (`<python> beyin.py embedding on`) da ayri ve varsayilan kapali bir
+opt-in'dir: not metnini ve istemleri OpenRouter'a gonderir; kullanici istemedikce acma.
+Ayrinti: `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/EMBEDDING.md`.
 
 Anahtar istemeyen yerel secenek: kullanici acikca isterse ayri kurulmus `laya-serve`
 (`LAYA_HOST=127.0.0.1 LAYA_PORT=8765`) icin `<python> beyin.py jev shadow --provider laya`,
