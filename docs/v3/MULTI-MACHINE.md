@@ -97,16 +97,19 @@ Beyni Guncelle.cmd
 .claude/settings.local.json
 .claude/scripts/
 .claude/hermes-plugin/
+.claude/hermes-compat/
 .claude/skills/beyin/
 .claude/skills/beyin-doktor/
 .claude/skills/beyin-guncelle/
 .claude/skills/beyin-kontrol/
+.claude/skills/beyin-yakala/
 .claude/skills/veri-cek/
 .agents/hooks.json
 .agents/skills/beyin/
 .agents/skills/beyin-doktor/
 .agents/skills/beyin-guncelle/
 .agents/skills/beyin-kontrol/
+.agents/skills/beyin-yakala/
 .agents/skills/veri-cek/
 .codex/config.toml
 .codex/hooks.json
@@ -115,6 +118,7 @@ Beyni Guncelle.cmd
 .kiro/skills/beyin-doktor/
 .kiro/skills/beyin-guncelle/
 .kiro/skills/beyin-kontrol/
+.kiro/skills/beyin-yakala/
 .kiro/skills/veri-cek/
 .opencode/plugins/beyin-v3.js
 .omp/hooks/pre/beyin-v3.ts
