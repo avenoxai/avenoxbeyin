@@ -167,6 +167,20 @@ class KnowledgeLintTest(unittest.TestCase):
         result = linter.lint_vault(self.vault)
         self.assertEqual([link['raw'] for link in result['broken_links']], ['[[b#Missing]]'])
 
+    def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
+        # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
+        (self.vault / 'b.md').write_text('## Var Olan\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('| a | b |\n|---|---|\n| [[b\\|kisa]] | [[b#Var Olan\\|bölüm]] |\n'
+                                         '| [[b#Missing\\|yok]] | x |\n'
+                                         '| [[b#Var Olan\\\\\\|üç]] | x |\n', encoding='utf-8')
+        links = linter.extract_wikilinks((self.vault / 'a.md').read_text(encoding='utf-8'))
+        self.assertEqual([(link['file_target'], link['heading'], link['display']) for link in links[:3]],
+                         [('b', None, 'kisa'), ('b', 'Var Olan', 'bölüm'), ('b', 'Missing', 'yok')])
+        # Only the one escape character goes: three backslashes do not reach the bare heading.
+        result = linter.lint_vault(self.vault)
+        self.assertEqual([link['raw'] for link in result['broken_links']],
+                         ['[[b#Missing\\|yok]]', '[[b#Var Olan\\\\\\|üç]]'])
+
     def test_turkish_uppercase_archive_folder_is_skipped(self):
         for source in ('knowledge/ARŞİV/eski.md', 'knowledge/Arşiv/eski2.md', 'knowledge/güncel.md'):
             path = self.vault / source

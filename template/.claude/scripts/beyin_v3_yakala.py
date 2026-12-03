@@ -37,6 +37,9 @@ LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
 WIN_HOTKEY = 'CTRL+ALT+B'
 STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor')
+# A new capture of the same source keeps these states: a bulk `isle` would replace `.ham/<id>.md`.
+# The user reprocesses the card by name (`yakala isle <id>`).
+DONE_STATUSES = ('cikarildi', 'islendi', 'hata')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
 
@@ -1011,7 +1014,16 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                     identifiers = _capture_ids(card['meta'])
                     card['meta']['yakalama_idleri'] = identifiers + [capture_id]
                 _write_capture_card(card['path'], card['meta'], body + addition, vault, copied)
-                return {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault))}
+                result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault)),
+                          'durum': card['meta'].get('durum')}
+                if result['durum'] in DONE_STATUSES:
+                    result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
+                                       'Yeniden islemek icin: yakala isle ' +
+                                       # The file name: no flag of the entry or of `isle` ends in `.md`, so an id
+                                       # like `--json` keeps its card. `--`: `--tekrar.md` is not an option either.
+                                       ('-- ' if card['path'].name.startswith('-') else '') +
+                                       _shell_arg(card['path'].name))
+                return result
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
     if not title:
@@ -6045,6 +6057,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
                 result['ajan'] = sent
                 if sent['status'] in ('ajanda', 'ayni_ajan_isi'):
                     message = '✓  Kaydedildi · Ajan sırasında'
+                    # The agent now holds the card: the capture-time state and reprocess hint are stale.
+                    result.pop('durum', None)
+                    result.pop('ipucu', None)
                 else:
                     message, delay = 'Kaydedildi · Ajan başlayamadı; karta bak', 2000
             except Exception as exc:
@@ -8085,6 +8100,15 @@ def _ps_quote(value):
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r'\1\1', str(value)) + "'"
 
 
+def _shell_arg(value):
+    """One argument of a copyable command for the native shell: PowerShell on Windows, POSIX sh elsewhere."""
+    value = str(value)
+    if os.name != 'nt':
+        import shlex
+        return shlex.quote(value)
+    return value if re.fullmatch(r'[\w.-]+', value) else _ps_quote(value)
+
+
 def _windows_link_hotkey(spec):
     """`CTRL+ALT+B` as the number a shell link stores: virtual key low, HOTKEYF_* flags high."""
     flags, key = 0, 0
@@ -8285,7 +8309,8 @@ def _linux_hotkey_install(kde, qt, gnome, command):
         _try([_which('kbuildsycoca6', 'kbuildsycoca5') or 'kbuildsycoca6'], timeout=30)
         _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.doRegister', KDE_ACTION])
         # Flags 6 = SetPresent|NoAutoloading; with 4 alone the key is stored but never grabbed.
-        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setShortcutKeys', KDE_ACTION, '[([%d],)]' % qt, '6'])
+        # KDE marshals a QKeySequence as four integer slots, zero-filled for a single chord.
+        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setShortcutKeys', KDE_ACTION, '[([%d, 0, 0, 0],)]' % qt, '6'])
         code, out = _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.getGlobalShortcutsByKey', str(qt)])
         return code == 0 and DESKTOP_NAME in out
     if desktop == 'gnome':
@@ -8531,6 +8556,10 @@ AGENT_VIEWS = ('gizli', 'pencere')  # hidden headless run, or a visible interact
 AGENT_NETWORK = ('kisitli', 'acik')
 AGENT_ACTIVE = ('preparing', 'queued', 'running')
 AGENT_CARD_BUSY = ('ajanda', 'onay-bekliyor')
+# Card state of each finished job. A job owns its card only while the card is `ajanda`: once the result
+# is applied or the user releases, retries or finishes it, a late reconcile only clears its flag.
+AGENT_CARD_RESULT = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor',
+                     'cancelled': 'bekliyor'}
 AGENT_MAX_REQUEST = 16000
 AGENT_OUTPUT_LIMIT = 16 * 1024 * 1024
 
@@ -9222,11 +9251,16 @@ def _agent_find_renamed_card(vault, state, job):
     return found.get(job['id'])
 
 
+def _agent_owns_card(meta, job):
+    return meta.get('ajan_isi') == job['id'] and meta.get('durum') == 'ajanda'
+
+
 def _agent_update_card(vault, job, status, reason='', **fields):
     with _WindowsCommitLock(vault):
         path = _agent_card_path(vault, job)
         meta, body = read_card(path)
-        if meta.get('ajan_isi') != job['id']:
+        # A result needs the job's ajanda card; a claim or run stage (ajanda) keeps the base owner check.
+        if not (_agent_owns_card(meta, job) if status != 'ajanda' else meta.get('ajan_isi') == job['id']):
             raise ValueError('Kart baska bir is tarafindan degistirilmis; uzerine yazilmadi.')
         meta.update(durum=status, ajan_guncellendi=now().isoformat(timespec='seconds'), **fields)
         if reason:
@@ -10061,7 +10095,7 @@ def _atomic_bytes(path, data):
 def _agent_end(vault, state, job, status, reason):
     if status == 'cancelled':
         return _agent_end_cancelled(vault, state, job, reason)
-    mapped = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor'}[status]
+    mapped = AGENT_CARD_RESULT[status]
     job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=reason, card_reconcile=True)
     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
     try:
@@ -10299,10 +10333,10 @@ def _agent_worker(vault, state):
                             if target_path is not None:
                                 try:
                                     current, _body = read_card(target_path)
-                                    if current.get('ajan_isi') == job['id']:
+                                    if _agent_owns_card(current, job):
                                         _agent_end(vault, state, job, job['state'], job['result_summary'])
                                     else:
-                                        # A later owner or a pre-commit crash: keep the current card intact.
+                                        # A later owner, a user step or a pre-commit crash: keep the current card intact.
                                         job['card_reconcile'] = False
                                         _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
                                 except (OSError, ValueError):
@@ -13329,6 +13363,14 @@ def _agent_end_cancelled(vault, state, job, reason):
             _agent_batch_execution_evidence(vault, state, job)):
         raise ValueError('Baslamis veya calisma izi bulunan is geri alinamaz.')
     current, _body = read_card(_agent_card_path(vault, job))
+    named = current.get('ajan_isi')
+    if job['state'] == 'cancelled' and isinstance(named, str) and named and not _agent_owns_card(current, job):
+        # The cancel is already recorded: the restore was applied, or the user or a later job took the card.
+        # Clear only this job's flag; the card is not written. A card that names no job (an unreadable
+        # header) keeps the flag, as before.
+        job['card_reconcile'] = False
+        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+        return
     if current.get('ajan_isi') != job['id']:
         raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
     job.update(state='cancelled', result_summary=reason, card_reconcile=True)
@@ -13444,7 +13486,8 @@ def human(result, command):
     if result.get('status') == 'yakalandi':
         return 'Beyne atildi: ' + result['path']
     if result.get('status') == 'mevcut_karta_eklendi':
-        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path']
+        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path'] + \
+            ('\n' + result['ipucu'] if result.get('ipucu') else '')
     if command == 'isle':
         lines = []
         for entry in result['kartlar']:
