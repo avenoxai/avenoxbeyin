@@ -40,7 +40,7 @@ MOC_END_MARKER = "<!-- beyin-moc:end -->"
 HEADING_PATTERN = re.compile(r"#{1,6}[ \t]+(.+)")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
-INLINE_CODE_PATTERN = re.compile(r"`[^`\r\n]*`")
+BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
 ARCHIVE_DIR_NAMES = ("arsiv", "arsivler", "archive", "archives")
 # The official template numbers and decorates its folders: "📦 900-Archive" is the archive.
@@ -66,6 +66,26 @@ def _norm_key(text):
     return unicodedata.normalize("NFC", text.replace("\\", "/")).strip().casefold()
 
 
+def _blank_inline_code(line):
+    """Blank code spans as CommonMark reads them: a backtick run closes at the next run of the
+    same length (``[[x]]`` is code); a run without one stays text. One pass over the runs."""
+    runs = [match.span() for match in BACKTICK_RUN_PATTERN.finditer(line)]
+    closer, later = [None] * len(runs), {}
+    for index in range(len(runs) - 1, -1, -1):
+        size = runs[index][1] - runs[index][0]
+        closer[index], later[size] = later.get(size), index
+    parts, kept, index = [], 0, 0
+    while index < len(runs):
+        end = closer[index]
+        if end is None:
+            index += 1
+            continue
+        start, stop = runs[index][0], runs[end][1]
+        parts += [line[kept:start], " " * (stop - start)]
+        kept, index = stop, end + 1
+    return "".join(parts) + line[kept:]
+
+
 def _lines_outside_code(text, *, blank_inline_code=True):
     """Yield (line number, line) pairs outside fences, masking inline code by default."""
     fence = None
@@ -80,7 +100,7 @@ def _lines_outside_code(text, *, blank_inline_code=True):
             fence = opener.group(1)
             continue
         if blank_inline_code:
-            line = INLINE_CODE_PATTERN.sub(lambda match: " " * len(match.group(0)), line)
+            line = _blank_inline_code(line)
         yield line_idx, line
 
 
