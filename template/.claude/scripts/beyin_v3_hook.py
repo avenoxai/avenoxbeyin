@@ -260,16 +260,30 @@ def has_opt_out(text):
     return any(tag in folded for tag in OPT_OUT_TAGS)
 
 
+# Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). Only this
+# exact voice note is removed; any other leading system-reminder stays a notification.
+_VOICE_NOTE = re.compile(
+    r"\A\s*<system-reminder>\s*The first line of text after this note that is not a system reminder"
+    r"\s+came from a voice call that the user started from this session\.\s*</system-reminder>\s*",
+    re.I,
+)
+
+
+def _strip_voice_note(text):
+    rest = _VOICE_NOTE.sub("", text, count=1)
+    return rest if rest.strip() else text
+
+
 def prompt_text(payload):
     """The user's prompt as text; retrieval and the opt-out check need a string. Claude Code (checked on 2.1.285,
     where task notifications arrive as <task-notification> text), Codex and the bundled OpenCode, Hermes and OMP
     adapters send a string; null or a list of content blocks from any other caller must not crash the turn."""
     prompt = payload.get("prompt") if isinstance(payload, dict) else None
     if isinstance(prompt, str):
-        return prompt
+        return _strip_voice_note(prompt)
     if isinstance(prompt, list):
         parts = [part if isinstance(part, str) else part.get("text") if isinstance(part, dict) else None for part in prompt]
-        return "\n".join(part for part in parts if isinstance(part, str))
+        return _strip_voice_note("\n".join(part for part in parts if isinstance(part, str)))
     return ""
 
 
