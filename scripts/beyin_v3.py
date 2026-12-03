@@ -512,23 +512,50 @@ def load_sync():
     return SyncEngine
 
 
-# Mirror beyin_v3_jev_client.FEATURES and PROVIDERS and beyin_v3_laya.CHECKPOINTS; duplicated
-# so argument parsing never imports the optional client. tests/v3_jev_toggle_test.py pins them.
+# Mirror beyin_v3_jev_client.FEATURES, PROVIDERS and OPENROUTER_MODEL and beyin_v3_laya.CHECKPOINTS;
+# duplicated so argument parsing never imports the optional client. tests/v3_jev_toggle_test.py
+# and tests/v3_jev_openrouter_test.py pin them.
 JEV_FEATURES = ("context", "review", "answer", "auto_context")
-JEV_PROVIDERS = ("typesafe", "vercel", "laya")
+JEV_PROVIDERS = ("typesafe", "vercel", "laya", "openrouter")
 LAYA_MODELS = ("multilingual", "english")
+OPENROUTER_MODEL = re.compile(r"~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?")
+
+
+class JevModels(tuple):
+    """`jev --model` choices: a Laya checkpoint, or a Jev model id for OpenRouter. Any other value
+    is refused by argparse as before (exit 2), and the message still lists the Laya checkpoints."""
+
+    def __contains__(self, value):
+        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(OPENROUTER_MODEL.fullmatch(value)))
+
+
 JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
               "candidate internal/public notes to the provider. Private notes are never sent.")
 JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
                    "candidate internal/public notes to the local Laya server, one request per note. Private notes are never sent. "
                    "Laya is shadow-only: its scores are only logged and never change the context.")
 JEV_WARNING = "TYPESAFE_API_KEY is not set; calls degrade to local results."
+# OpenRouter is used only when saved with --provider openrouter; a missing key never switches providers.
+OPENROUTER_WARNING = "OPENROUTER_API_KEY is not set; calls degrade to local results."
+OPENROUTER_NOTICE = ("provider openrouter (chosen with --provider openrouter): the prompt and candidate note titles and "
+                     "excerpts go to {endpoint} (OpenRouter Decisions API, alpha), which forwards them to TypeSafe; "
+                     "model {model}; key OPENROUTER_API_KEY.")
+# Thresholds were measured on one model; status says which answers may change results.
+OPENROUTER_CALIBRATION = {
+    "measured": "Scores change results only in answers that report model {measured}, the one measured.",
+    "checked_per_answer": ("Model {model} can move to another version: scores change results only in answers that "
+                           "report model {measured}, the one measured; answers from any other model are logged like shadow."),
+    "jev_thresholds_unverified_for_openrouter": ("Model {model} was not measured: its scores are logged like shadow and "
+                                                 "never change results. Measured model: {measured}."),
+}
 LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_url}; start it with LAYA_HOST=127.0.0.1. "
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
 ERROR_HINTS = {
     "laya_shadow_only": ("Laya yalniz golge modda calisir: puanlari olcum icin kaydedilir, gordugun sonucu degistirmez. "
                          "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
+    "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmali: typesafe/jev-1.14-20261014 (varsayilan, olculen), "
+                                 "~typesafe/jev-latest ya da typesafe/jev-X.Y[-YYYYMMDD]."),
     # #593: the index names the folder it was built for. A moved vault reaches it through the pin.
     "runtime belongs to another vault": (
         "Bu state baska bir vault yoluna bagli. Vault tasindiysa ya da adi degistiyse paketteki kurucuyu "
@@ -613,7 +640,13 @@ def jev_advice(result):
     if laya:
         result["provider_notice"] = LAYA_NOTICE.format(base_url=result.get("laya", {}).get("base_url", "?"))
     elif result.get("mode") != "off" and not result.get("key_present"):
-        result["warning"] = JEV_WARNING
+        result["warning"] = OPENROUTER_WARNING if result.get("provider") == "openrouter" else JEV_WARNING
+    if result.get("provider") == "openrouter":
+        block = result.get("openrouter", {})
+        result["provider_notice"] = OPENROUTER_NOTICE.format(endpoint=block.get("endpoint", "?"), model=block.get("model", "?"))
+        if result.get("calibration") in OPENROUTER_CALIBRATION:
+            result["calibration_notice"] = OPENROUTER_CALIBRATION[result["calibration"]].format(
+                model=block.get("model", "?"), measured=block.get("measured_model", "?"))
     return result
 
 
@@ -1646,9 +1679,12 @@ def parser(note_namespace=None, is_json=False):
     jev.add_argument("mode", choices=("status", "off", "shadow", "on"))
     jev.add_argument("--enable", action="append", choices=JEV_FEATURES, default=[])
     jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
-    jev.add_argument("--provider", choices=JEV_PROVIDERS, help="typesafe (default) or laya, a local laya-serve (shadow only)")
+    jev.add_argument("--provider", choices=JEV_PROVIDERS, help="typesafe (default), laya, a local laya-serve (shadow only), "
+                     "or openrouter (Jev through OpenRouter; used only when chosen here, key OPENROUTER_API_KEY)")
     jev.add_argument("--base-url", dest="base_url", help="laya only: loopback URL, default http://127.0.0.1:8765")
-    jev.add_argument("--model", choices=LAYA_MODELS, help="laya only: pinned checkpoint, default multilingual")
+    jev.add_argument("--model", choices=JevModels(LAYA_MODELS), metavar="MODEL",
+                     help="laya: pinned checkpoint, multilingual (default) or english; openrouter: Jev model, "
+                     "default typesafe/jev-1.14-20261014 (the measured one), or ~typesafe/jev-latest, typesafe/jev-X.Y[-YYYYMMDD]")
     jev.add_argument("--check", action="store_true", help="with status: one GET /health to the local Laya server")
     jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
     jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")

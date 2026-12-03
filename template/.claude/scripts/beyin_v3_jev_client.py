@@ -46,7 +46,36 @@ DEFAULTS = dict(mode='off', model='jev-1.13.0', provider='typesafe',
 # Explicit commands are on once a mode is set; the per-turn hook path never is by default.
 FEATURES = ('context', 'review', 'answer', 'auto_context')
 # Providers the jev command can select. A hand-written other value still behaves like typesafe.
-PROVIDERS = ('typesafe', 'vercel', 'laya')
+PROVIDERS = ('typesafe', 'vercel', 'laya', 'openrouter')
+# OpenRouter's Decisions API takes Jev's own {model, state, questions} body and returns the same
+# typed answers, so the request is sent unchanged. The endpoint is fixed: base_url and
+# TYPESAFE_BASE_URL never redirect it. Its model lives in an `openrouter` block, like Laya's, so
+# the top-level TypeSafe model survives a switch back and a release that predates the block
+# rejects the file after a rollback (advisor off) instead of sending the model name to TypeSafe.
+# OpenRouter receives note text, so it is used only when chosen with `jev ... --provider openrouter`
+# (saved in jev.json); OPENROUTER_API_KEY is read only for that provider and never selects it.
+OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/alpha/decisions'
+# The one model the thresholds were measured on (docs/v3/JEV.md, OpenRouter). The default pins it:
+# OpenRouter accepted it as a request model and reported it back unchanged (2026-12-03).
+OPENROUTER_MEASURED = 'typesafe/jev-1.14-20261014'
+OPENROUTER_DEFAULTS = dict(model=OPENROUTER_MEASURED)
+# The alias follows TypeSafe's newest Jev; a pin names a version (typesafe/jev-1.13) or a dated
+# snapshot (typesafe/jev-1.14-20261014). Only the Jev family: thresholds mean nothing elsewhere.
+# scripts/beyin_v3.py mirrors this pattern for argument parsing (tests pin both).
+OPENROUTER_MODEL = re.compile(r'~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?')
+
+
+def key_variable(provider):
+    """The variable a provider's key is read from. Status names it, never its value."""
+    return dict(openrouter='OPENROUTER_API_KEY', laya='LAYA_API_KEY').get(provider, 'TYPESAFE_API_KEY')
+
+
+def can_reach_measured(model):
+    """A configured OpenRouter model that may answer as OPENROUTER_MEASURED: the pin itself, its
+    version (typesafe/jev-1.14) or the alias. Whether it did is read from each response."""
+    return model in (OPENROUTER_MEASURED, '~typesafe/jev-latest') or OPENROUTER_MEASURED.startswith(model + '-')
+
+
 # Providers whose scores are logged for measurement but never change what the user sees.
 # Saving `on` with one of them is refused (laya_shadow_only); a hand-edited `on` is read as
 # `shadow` by load_config, the one place every advisor path takes its mode from. The
@@ -57,19 +86,26 @@ FEATURE_OF = dict(retrieval='context', memory_review='review', evidence_review='
                   answer_check='answer', auto_context='auto_context', memory_assessment='review')
 # Decision thresholds per (provider, checkpoint): the one table a benchmark updates.
 # Jev values were calibrated live on synthetic sets (docs/v3/JEV.md); every provider other than
-# laya uses them. The Laya rows copy them and are NOT measured (`verified` False), so status
+# laya and openrouter uses them. The Laya rows copy them and are NOT measured (`verified` False), so status
 # reports the calibration as unverified. SHADOW_ONLY keeps Laya out of `on` regardless of this
 # flag; `verified` alone would still keep auto_context from changing the delivered context.
+# OpenRouter rows are keyed by the model the response reports, never by the configured name: an
+# alias can move to a version nobody measured. The one row was measured on 2026-12-02 with the
+# engine's own request bodies through the Decisions API, answered by typesafe/jev-1.14-20261014
+# (one run, synthetic Turkish dev sets; docs/v3/JEV.md, OpenRouter). Any other answering model is
+# unverified and evaluate() reads its `on` as `shadow`: scored and logged, never applied.
 THRESHOLDS = {
     ('typesafe', '*'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=True),
     ('laya', 'multilingual'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=False),
     ('laya', 'english'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=False),
+    ('openrouter', OPENROUTER_MEASURED): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=True),
 }
 
 
 def thresholds(provider, model):
-    if provider == 'laya':
-        return THRESHOLDS.get(('laya', model), dict(THRESHOLDS[('typesafe', '*')], verified=False))
+    """For openrouter, `model` is the model a response reported (None before any answer)."""
+    if provider in ('laya', 'openrouter'):
+        return THRESHOLDS.get((provider, model), dict(THRESHOLDS[('typesafe', '*')], verified=False))
     return THRESHOLDS[('typesafe', '*')]
 
 
@@ -234,7 +270,7 @@ def _supplied(vault):
     if path.is_symlink() or path.stat().st_size > 16000: raise ValueError('config_invalid')
     try: supplied = json.loads(path.read_text(encoding='utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError): raise ValueError('config_invalid') from None
-    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya'}:
+    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'openrouter'}:
         raise ValueError('config_invalid')
     return supplied
 
@@ -246,6 +282,9 @@ def load_config(vault):
         # survive a switch back. Releases before the block existed reject it: rollback is off.
         block = config['laya']
         config.update(base_url=block['base_url'], model=block['model'], timeout=block['timeout'])
+    if config['provider'] == 'openrouter':
+        # Only the model comes from the block; the endpoint is fixed (OPENROUTER_ENDPOINT).
+        config['model'] = config['openrouter']['model']
     if config['provider'] in SHADOW_ONLY and config['mode'] == 'on':
         # A hand-edited `on` never applies a shadow-only provider's scores; status shows why.
         config['mode'] = 'shadow'
@@ -273,23 +312,70 @@ def _validated(config):
     if 'laya' in config or config['provider'] == 'laya':
         import beyin_v3_laya as laya
         config['laya'] = laya.validate(config.get('laya', {}))
+    if 'openrouter' in config or config['provider'] == 'openrouter':
+        config['openrouter'] = openrouter_block(config.get('openrouter', {}))
     return config
 
 
+def openrouter_block(block):
+    """The `openrouter` block of jev.json, with defaults applied. Any unknown key is invalid."""
+    if not isinstance(block, dict) or set(block) - set(OPENROUTER_DEFAULTS):
+        raise ValueError('config_invalid')
+    block = dict(OPENROUTER_DEFAULTS, **block)
+    if not isinstance(block['model'], str) or not OPENROUTER_MODEL.fullmatch(block['model']):
+        raise ValueError('config_invalid')
+    return block
+
+
+def _openrouter_model(reported, configured):
+    """The answer must come from the Jev family, and from the pinned version when one is pinned."""
+    if not isinstance(reported, str) or not reported.startswith('typesafe/jev-'):
+        raise _AnswerInvalid('model_mismatch')
+    if not configured.startswith('~') and reported != configured and not reported.startswith(configured + '-'):
+        raise _AnswerInvalid('model_mismatch')
+
+
+def _openrouter_refusal(raw):
+    """The Decisions API may refuse a question; the whole answer is dropped (local result)."""
+    answers = raw.get('answers') if isinstance(raw, dict) else None
+    if isinstance(answers, dict) and any(isinstance(a, dict) and a.get('type') == 'refusal' for a in answers.values()):
+        raise _AnswerInvalid('answer_refusal')
+
+
+def _openrouter_calibration(result):
+    """Thresholds apply only to answers from the model they were measured on (THRESHOLDS).
+
+    The response names the model that answered, so an alias that moved to a newer Jev, or any
+    other pin, is unverified: its `on` is read as `shadow`, scored and logged but never applied,
+    like an unmeasured Laya checkpoint. Every advisor path decides on result['mode'].
+    """
+    if thresholds('openrouter', result['reported_model'])['verified']:
+        result['calibration'] = 'measured'
+        return
+    result['calibration'] = 'unverified_for_model'
+    if result['mode'] == 'on':
+        result['mode'] = 'shadow'
+        result['confidence_provenance']['used_for_selection'] = False
+        result['diagnostics'].append('model_unverified')
+
+
 def _environment(config):
+    names = ('TYPESAFE_API_KEY','TYPESAFE_BASE_URL','LAYA_API_KEY')
+    # OPENROUTER_API_KEY is read only for the provider the user saved; its presence chooses nothing.
+    if config.get('provider') == 'openrouter': names += ('OPENROUTER_API_KEY',)
     values = {}
     if config.get('env_file'):
         path = Path(config['env_file'])
         if not path.is_absolute() or not path.is_file():
             raise ValueError('env_file_invalid')
         for line in path.read_text(encoding='utf-8').splitlines():
-            match = re.fullmatch(r'\s*(?:export\s+)?(TYPESAFE_API_KEY|TYPESAFE_BASE_URL|LAYA_API_KEY)\s*=\s*(.*?)\s*',line)
+            match = re.fullmatch(r'\s*(?:export\s+)?(' + '|'.join(names) + r')\s*=\s*(.*?)\s*',line)
             if match:
                 value = match[2]
                 if len(value)>=2 and value[0]==value[-1] and value[0] in "\"'":
                     value=value[1:-1]
                 values[match[1]]=value
-    for name in ('TYPESAFE_API_KEY','TYPESAFE_BASE_URL','LAYA_API_KEY'):
+    for name in names:
         if name in os.environ: values[name]=os.environ[name]
     return values
 
@@ -517,8 +603,10 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             requests=laya.plan(purpose,body,config['model'])
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         env=_environment(config)
-        # TYPESAFE_BASE_URL and TYPESAFE_API_KEY never apply to the local backend.
-        endpoint=laya.endpoint(config['base_url']) if laya else _endpoint(env.get('TYPESAFE_BASE_URL',config['base_url']))
+        # TYPESAFE_BASE_URL and TYPESAFE_API_KEY never apply to the local backend or to OpenRouter.
+        if laya: endpoint=laya.endpoint(config['base_url'])
+        elif provider=='openrouter': endpoint=OPENROUTER_ENDPOINT
+        else: endpoint=_endpoint(env.get('TYPESAFE_BASE_URL',config['base_url']))
         fingerprint=dict(body=body,scope=scope,sources=source_versions or {},endpoint=endpoint,
                          provider=config['provider'],rubric_version=config['rubric_version'],purpose=purpose,purpose_version=MEMORY_VERSION if purpose=='memory_assessment' else 3 if purpose=='answer_check' else 1,policy=policy.get('policy_revision'),probability_adapter=2,schema=3)
         if laya: fingerprint['adapter']=laya.REVISION
@@ -533,7 +621,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 age=time.time()-cached['created_at']
                 if cached['request_hash']==digest and 0<=age<config['cache_ttl']:
                     if inspect_config(vault) != policy: raise ValueError('configuration_changed')
-                    assign(validate(cached['response'],False,None))
+                    # OpenRouter answers were stored with two-decimal probabilities; read them as written.
+                    assign(validate(cached['response'],provider=='openrouter',None))
                     reported=cached.get('reported_model')
                     if isinstance(reported,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',reported): result['reported_model']=reported
                     provenance=cached.get('confidence_provenance',{})
@@ -543,6 +632,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                     if type(count) is int and 0<=count<=len(question_map):
                         result['quantized_probability_count']=count
                         if count: result['diagnostics'].append('quantized_probability')
+                    if provider=='openrouter': _openrouter_calibration(result)
                     if inspect_config(vault) != policy: raise ValueError('configuration_changed')
                     result['cache_hit']=True
                     return result
@@ -551,7 +641,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 raise
             result['diagnostics'].append('cache_unavailable')
         # laya-serve needs a key only when it was started with LAYA_API_KEY.
-        key=(env.get('LAYA_API_KEY') or '') if laya else env.get('TYPESAFE_API_KEY')
+        # A saved provider never falls back to another one's key.
+        key=(env.get('LAYA_API_KEY') or '') if laya else env.get(key_variable(provider))
         if not key and not laya: raise ValueError('credentials_missing')
         remaining=config['timeout']-(time.monotonic()-started)
         if remaining<=0: raise ValueError('deadline_exceeded')
@@ -578,8 +669,14 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         usage=raw.get('usage',{}) if isinstance(raw,dict) else {}
         if isinstance(usage,dict):
             result['usage']={k:usage[k] for k in ('input_tokens','output_tokens') if type(usage.get(k)) is int and usage[k]>=0}
+            # OpenRouter reports the credits charged; a bounded number, never free text.
+            if provider=='openrouter' and type(usage.get('cost')) in (int,float) and math.isfinite(usage['cost']) and 0<=usage['cost']<=1000:
+                result['usage']['cost']=float(usage['cost'])
+        if provider=='openrouter': _openrouter_refusal(raw)
         quantized = []
-        validated=validate(raw,config['provider']=='vercel',quantized)
+        # Vercel and OpenRouter round probabilities to two decimals; only feasible roundings pass.
+        validated=validate(raw,config['provider'] in ('vercel','openrouter'),quantized)
+        if provider=='openrouter': _openrouter_model(raw.get('model'),config['model'])
         result['quantized_probability_count']=len(quantized)
         if quantized: result['diagnostics'].append('quantized_probability')
         assign(validated)
@@ -591,6 +688,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         present=sum('confidence' in answer for answer in answers.values())
         result['confidence_provenance']=dict(present=present,missing=len(answers)-present,
             used_for_selection=purpose in ('answer_check', 'memory_assessment') and config['mode']=='on',origin=origin)
+        if provider=='openrouter': _openrouter_calibration(result)
         if path:
             try:
                 # Store only validated score output: no prompts, credentials or raw provider metadata.
@@ -627,10 +725,13 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         if sent is not None: result['http_requests']=len(sent)
         result['latency_ms']=round((time.monotonic()-started)*1000,3)
         if result['mode']!='off' and (result['request_hash'] or result['degraded']):
-            log_event(vault,dict(purpose=result.get('purpose'),mode=result['mode'],provider=provider,cache_hit=result['cache_hit'],
+            row=dict(purpose=result.get('purpose'),mode=result['mode'],provider=provider,cache_hit=result['cache_hit'],
                 degraded=result['degraded'],network_requests=result['network_requests'],http_requests=result['http_requests'],
                 code=(result['diagnostics'] or [None])[-1] if result['degraded'] else None,
-                latency_ms=result['latency_ms'],input_tokens=result['usage'].get('input_tokens')))
+                latency_ms=result['latency_ms'],input_tokens=result['usage'].get('input_tokens'))
+            # Which model answered (an alias can move) and what it cost; other providers' rows are unchanged.
+            if provider=='openrouter': row.update(cost=result['usage'].get('cost'),reported_model=result['reported_model'])
+            log_event(vault,row)
     return result
 
 
@@ -640,10 +741,13 @@ LOG_LIMIT = 512000
 def log_event(vault, row):
     """Counters for doctor and calibration. Never request text, answers or credentials."""
     allowed = {'purpose', 'mode', 'provider', 'cache_hit', 'degraded', 'code', 'latency_ms', 'input_tokens',
-               'network_requests', 'http_requests', 'event', 'strict', 'loose', 'dropped', 'rescued', 'gate_passed', 'outcome'}
+               'network_requests', 'http_requests', 'event', 'strict', 'loose', 'dropped', 'rescued', 'gate_passed', 'outcome',
+               'cost', 'reported_model'}
     row = {k: v for k, v in row.items() if k in allowed and (
         v is None or type(v) is bool or (type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1e12) or
-        (isinstance(v, str) and re.fullmatch(r'[a-z_]{1,64}', v)))}
+        (isinstance(v, str) and re.fullmatch(r'[a-z_]{1,64}', v)) or
+        # The provider's model identifier (e.g. typesafe/jev-1.14-20261014), the same bound evaluate applies.
+        (k == 'reported_model' and isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', v)))}
     try:
         path=Path(vault)/'jev-calls.jsonl'
         if path.is_symlink(): return
@@ -706,7 +810,7 @@ def status(vault):
     key_present = False
     key_checked = info['valid'] and info['mode'] != 'off' and bool(features)
     if key_checked:
-        try: key_present=bool(_environment(load_config(vault)).get('LAYA_API_KEY' if laya else 'TYPESAFE_API_KEY'))
+        try: key_present=bool(_environment(load_config(vault)).get(key_variable(provider)))
         except Exception: pass
     try: saved=_validated(dict(DEFAULTS,**_supplied(vault)))['mode']
     except Exception: saved='off'
@@ -726,6 +830,15 @@ def status(vault):
                       endpoint_local=True,key_required=False,
                       calibration='measured' if thresholds('laya',config['model'])['verified'] else 'jev_thresholds_unverified_for_laya',
                       auto_context_applied=False)
+    if provider=='openrouter':
+        # Known before any call only for the pin itself; an alias or a version is checked on every
+        # answer (evaluate reads `on` as `shadow` when another model answered).
+        model=info['model']
+        calibration=('measured' if model==OPENROUTER_MEASURED else 'checked_per_answer' if can_reach_measured(model)
+                     else 'jev_thresholds_unverified_for_openrouter')
+        result.update(openrouter=dict(model=model,endpoint=OPENROUTER_ENDPOINT,measured_model=OPENROUTER_MEASURED),
+                      key_variable=key_variable(provider),calibration=calibration,
+                      auto_context_applied=calibration!='jev_thresholds_unverified_for_openrouter')
     return result
 
 
@@ -751,6 +864,9 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     file after a rollback (advisor off) instead of sending the TypeSafe key to a local port.
     Switching back to typesafe keeps the block for later. A shadow-only provider is never
     saved with mode `on` (laya_shadow_only), whichever of the two arguments changes.
+    provider='openrouter' always writes an `openrouter` block for the same rollback reason.
+    `laya` carries the --base-url/--model options; with OpenRouter only `model` applies (a pin).
+    OpenRouter is saved only when named here: no key in the environment ever chooses it.
     """
     supplied=_supplied(vault)
     if mode is not None: supplied['mode']=mode
@@ -759,14 +875,21 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         supplied['provider']=provider
     if supplied.get('provider') in SHADOW_ONLY and supplied.get('mode',DEFAULTS['mode'])=='on':
         raise ValueError('laya_shadow_only')
-    if laya and supplied.get('provider',DEFAULTS['provider'])!='laya':
+    options=dict(laya or {})
+    if supplied.get('provider')=='openrouter':
+        if set(options)-{'model'}: raise ValueError('laya_option_requires_laya_provider')
+        if not isinstance(supplied.get('openrouter',{}),dict): raise ValueError('config_invalid')
+        try: supplied['openrouter']=openrouter_block(dict(supplied.get('openrouter',{}),**options))
+        except ValueError: raise ValueError('openrouter_model_invalid' if options else 'config_invalid') from None
+        options={}
+    if options and supplied.get('provider',DEFAULTS['provider'])!='laya':
         raise ValueError('laya_option_requires_laya_provider')
     if supplied.get('provider')=='laya':
         import beyin_v3_laya as adapter
         if not isinstance(supplied.get('laya',{}),dict): raise ValueError('config_invalid')
-        block=dict(supplied.get('laya',{}),**(laya or {}))
+        block=dict(supplied.get('laya',{}),**options)
         try: effective=adapter.validate(block)
-        except ValueError: raise ValueError('laya_option_invalid' if laya else 'config_invalid') from None
+        except ValueError: raise ValueError('laya_option_invalid' if options else 'config_invalid') from None
         # Record where calls go and which checkpoint is pinned; timeout only when set by hand.
         supplied['laya']=dict(block,base_url=effective['base_url'],model=effective['model'])
     features=list(supplied.get('features',DEFAULTS['features']))
