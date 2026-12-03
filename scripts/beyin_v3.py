@@ -2404,9 +2404,6 @@ def main(argv=None, return_result=False, outside_check=True):
             # Entries beside the skills that this vault never owned. Information only.
             result['skill_unmanaged'] = health.get('sync', {}).get('skill_unmanaged', [])
             from beyin_v3_projections import is_receipt_view_conflict, is_actionable_sync_warning, LAST_SYNC_WARNINGS_ROW, UNREADABLE_SOURCES_ROW
-            view_sync = health.get('sync', {})
-            result['receipt_view_conflicts'] = [c for c in view_sync.get('conflicts', []) + view_sync.get('warnings', [])
-                                                if is_receipt_view_conflict(c)]
             hook_sync = health.get('sync') if isinstance(health, dict) and isinstance(health.get('sync'), dict) else None
             hook_at = 0.0
             if hook_sync is not None:
@@ -2472,6 +2469,16 @@ def main(argv=None, return_result=False, outside_check=True):
                 raw_sync_warnings = []
                 sync_warning_count = 0
                 effective_sync_status = None
+            # Views and note warnings are separate: only a sync that checked
+            # views may replace their diagnosis. Older rows use the hook fallback.
+            view_conflicts = db_sync.get('receipt_view_conflicts') if use_db_sync else None
+            if not isinstance(view_conflicts, list):
+                view_sync = hook_sync or {}
+                view_conflicts = (view_sync.get('conflicts') or []) + (view_sync.get('warnings') or [])
+            result['receipt_view_conflicts'] = [c for c in view_conflicts if is_receipt_view_conflict(c)]
+            if result['receipt_view_conflicts'] and effective_sync_status not in ('conflict', 'degraded', 'error'):
+                effective_sync_status = 'degraded'
+            result['sync_status'] = effective_sync_status
             result['sync_warnings'] = {
                 'count': sync_warning_count,
                 'warnings': [{'source': w.get('source'), 'reason': w.get('reason')} for w in raw_sync_warnings[:20]],

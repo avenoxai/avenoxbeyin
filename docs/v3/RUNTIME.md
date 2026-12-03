@@ -300,6 +300,10 @@ Açık kurtarma komutu: `python3 beyin.py sync --recover-views` (Windows: `py -3
 olarak kalıcı yazıldıktan sonra görünüm yeniden üretilir. Kurtarma başarısızsa kaynak
 ve takip kaydı korunur; symlink arşiv hedefleri kabul edilmez. Komut receipt kaynaklarını
 ve runtime veritabanını silmez. Arşivdeki kullanıcı eklemelerini uygun bilgi notlarına taşı.
+Doctor, yeni oturum beklemeden, görünümleri gerçekten kontrol eden son
+eşitlemenin çakışma sonucunu gösterir. Yalnızca dizini güncelleyen bir tarama
+önceki görünüm uyarılarını silmez. JSON'daki `sync_status` güncel tanıdır;
+`hook-health.json` son hook çalışmasının ham kaydı olarak kalır.
 Sabit bağlantı varsa arşivin yanında küçük bir `.provenance.json` kaydı da saklanır;
 bu kaydı arşivle birlikte koruyun.
 POSIX'te özgün görünüm değiştirilmeden önce arşiv dosyası, arşiv dizini ve üst dizin

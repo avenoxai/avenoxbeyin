@@ -382,6 +382,14 @@ def companion_opening_lines(opening):
     return lines
 
 
+def doctor_sync_status(result):
+    if 'sync_status' in result:
+        return result['sync_status']
+    health = result.get('hook-health.json')
+    sync_info = health.get('sync') if isinstance(health, dict) else None
+    return sync_info.get('status') if isinstance(sync_info, dict) else None
+
+
 def doctor_attention_count(result):
     """Count distinct actionable items needing user attention in a doctor report.
 
@@ -397,11 +405,9 @@ def doctor_attention_count(result):
     if not isinstance(result, dict):
         return 0
     count = 0
-    health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
-    sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
     # The sync line and the unreadable-notes block (#964) report one fault: the last sync left
     # sources out. Either one is counted once, whichever sync (hook or CLI) recorded it.
-    sync_fault = sync_info.get('status') in ('conflict', 'degraded', 'error') or bool(unreadable_notes_lines(result))
+    sync_fault = doctor_sync_status(result) in ('conflict', 'degraded', 'error') or bool(unreadable_notes_lines(result))
     if sync_fault:
         count += 1
     if missing_companion_lines(result.get('companion_sources')):
@@ -1178,9 +1184,7 @@ def human_result(result, command, installed_version=None):
         if result.get('quarantined_hook_events'):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
-        health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
-        sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
-        if sync_info.get('status') in ('conflict', 'degraded', 'error'):
+        if doctor_sync_status(result) in ('conflict', 'degraded', 'error'):
             lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:

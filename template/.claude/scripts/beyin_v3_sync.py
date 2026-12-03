@@ -1430,15 +1430,28 @@ class SyncEngine:
             degraded_warnings = [w for w in warnings if not is_informational_sync_warning(w)]
             sync_status = 'conflict' if conflicts else 'degraded' if degraded_warnings else 'succeeded'
             actionable_warnings = [w for w in degraded_warnings if is_actionable_sync_warning(w)]
+            sync_health = {
+                'at': time.time(),
+                'status': sync_status,
+                'count': len(actionable_warnings),
+                'warnings': [{'source': w.get('source'), 'reason': w.get('reason')}
+                             for w in actionable_warnings[:100]],
+                'truncated': len(actionable_warnings) > 100,
+            }
+            if not index_only and provenance_durable and not layout_issue:
+                sync_health['receipt_view_conflicts'] = [w for w in warnings if is_receipt_view_conflict(w)]
+            else:
+                # An index-only scan (or a deferred projection) did not check
+                # the view files. Carry forward the last known view diagnosis.
+                row = db.execute('SELECT value FROM metadata WHERE key = ?', (LAST_SYNC_WARNINGS_ROW,)).fetchone()
+                try:
+                    previous = json.loads(row[0]) if row else None
+                except (ValueError, TypeError):
+                    previous = None
+                if isinstance(previous, dict) and isinstance(previous.get('receipt_view_conflicts'), list):
+                    sync_health['receipt_view_conflicts'] = previous['receipt_view_conflicts']
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
-                       (LAST_SYNC_WARNINGS_ROW, json.dumps({
-                           'at': time.time(),
-                           'status': sync_status,
-                           'count': len(actionable_warnings),
-                           'warnings': [{'source': w.get('source'), 'reason': w.get('reason')}
-                                        for w in actionable_warnings[:100]],
-                           'truncated': len(actionable_warnings) > 100,
-                       })))  # ASCII escapes: a name that is not UTF-8 (lone surrogates) stays storable
+                       (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
         for entry in completed:
             entry.unlink(missing_ok=True)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}

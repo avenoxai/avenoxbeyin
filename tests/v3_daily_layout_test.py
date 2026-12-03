@@ -1,6 +1,7 @@
 """Offline daily layout ownership, migration and cross-machine contracts."""
 from datetime import timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -309,6 +310,9 @@ class DailyLayoutTest(unittest.TestCase):
         self.assertIn('seed', self.visible())
 
     def test_edited_views_in_both_transitions_stay_visible_until_recovered(self):
+        spec = importlib.util.spec_from_file_location('beyin_entry_daily_layout_test', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
         self.receipt()
         for old, new in (('v3', 'flat'), ('flat', 'v3')):
             preferences.save_daily_layout(self.vault, old)
@@ -322,13 +326,34 @@ class DailyLayoutTest(unittest.TestCase):
                                 and w.get('kind') == 'receipt_view' for w in result['warnings']))
             self.assertEqual(self.daily(old).read_bytes(), original)
             self.assertTrue(self.daily(new).exists())
+            # The latest CLI sync reports real conflicts even before a hook sees them.
+            cli_conflict = self.cli('doctor')
+            self.assertEqual(cli_conflict['sync_status'], 'degraded')
+            self.assertIn(self.daily(old).relative_to(self.vault).as_posix(),
+                          [w['source'] for w in cli_conflict['receipt_view_conflicts']])
+            self.assertIn('beyin.py sync --recover-views', entry.human_result(cli_conflict, 'doctor'))
             from beyin_v3_hook import drain_queue
             self.assertEqual(drain_queue(self.vault, self.engine.state)['failed'], 0)
             doctor = self.cli('doctor')
             self.assertTrue(any(w['source'] == self.daily(old).relative_to(self.vault).as_posix()
                                 for w in doctor['receipt_view_conflicts']))
-            recovered = self.engine.sync(recover_views=True)
+            hook_path = self.engine.state / 'hook-health.json'
+            recorded = hook_path.read_bytes()
+            self.engine.sync(index_only=True)
+            unresolved = self.cli('doctor')
+            self.assertEqual(unresolved['receipt_view_conflicts'], doctor['receipt_view_conflicts'])
+            self.assertEqual(unresolved['sync_status'], 'degraded')
+            self.assertIn('beyin.py sync --recover-views', entry.human_result(unresolved, 'doctor'))
+            recovered = self.cli('sync', '--recover-views')
             self.assertEqual(recovered['status'], 'succeeded', recovered)
+            clean = self.cli('doctor')
+            self.assertEqual(hook_path.read_bytes(), recorded)
+            self.assertEqual(clean['receipt_view_conflicts'], [])
+            self.assertEqual(clean['sync_status'], 'succeeded')
+            self.assertEqual(clean['sync_warnings']['count'], 0)
+            human = entry.human_result(clean, 'doctor')
+            self.assertNotIn('beyin.py sync --recover-views', human)
+            self.assertNotIn('Kaynak eşitlemesinde sorun var', human)
             self.assertFalse(self.daily(old).exists())
             self.assertEqual(len(recovered['recovered_views']), 1)
             archive = self.vault / recovered['recovered_views'][0]['archive']
