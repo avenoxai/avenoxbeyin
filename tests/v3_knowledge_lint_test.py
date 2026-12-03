@@ -963,16 +963,19 @@ And another link on line 8: [[Components/Auth]].
     def test_unfinished_angle_bracket_link_does_not_crash_lint(self):
         # An unclosed <draft.md is no destination in CommonMark; lint must not raise on it.
         self._write_notes(self.vault, {
-            'notes/a.md': '# A\n[r](<draft.md) [k]( <b.md> "B") [m](<missing.md)\n',
+            'notes/a.md': '# A\n[r](<draft.md) [k]( <b.md> "B") [m](<missing.md)\n'
+                          # A title after <...> may hold parentheses; a missing target stays visible.
+                          '[x](<missing.md> "Draft (new)") [y](<another.md> (Draft)) [z](<b.md> \'T (1)\')\n',
             'notes/b.md': '[[a]]\n',
         })
         links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
-        self.assertEqual([link['file_target'] for link in links], ['b.md'])
-        self.assertEqual(self._lint_cli()['broken_links'], [])
+        self.assertEqual([link['file_target'] for link in links], ['b.md', 'missing.md', 'another.md', 'b.md'])
+        self.assertEqual([link['target'] for link in self._lint_cli()['broken_links']], ['missing.md', 'another.md'])
 
     def test_markdown_link_scan_stays_linear_on_adversarial_lines(self):
         import time
-        for line in ('[a](' + '(' * 200000, '[a](x' * 70000, '[a](<' + '(' * 200000, '[a]((' * 70000):
+        for line in ('[a](' + '(' * 200000, '[a](x' * 70000, '[a](<' + '(' * 200000, '[a]((' * 70000,
+                     '[a](<x> "' + '(' * 200000, '[a](<x> (' * 40000, '[a](<x>' + '\t' * 500 + 'y' * 200000):
             started = time.monotonic()
             linter.extract_markdown_links(line + '\n' + line)
             self.assertLess(time.monotonic() - started, 5)

@@ -168,7 +168,10 @@ def extract_wikilinks(text):
 # A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
 # (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
 MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\("
-                                   r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>[^()\r\n]{0,500}"
+                                   r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>"
+                                   # an optional "title", 'title' or (title) after <...> may hold parentheses
+                                   r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
+                                   r"[ \t]{0,500}"
                                    r"|((?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500}))\)")
 
 
