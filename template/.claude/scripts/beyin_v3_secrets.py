@@ -176,9 +176,44 @@ _SETX_FALLBACK = (r"""(?=[^\s,;]*\d)[^"\'\s,;](?=[^\s,;]{7})\S*?(?="""
 
 # A quoted name may close a subscript: os.environ["NAME"] = "value". The
 # quote is required so a Markdown reference link [token]: url stays text.
+# Go short declarations (:=) and Ruby/PHP/Perl hash rockets (=>) follow the
+# same key and value rules as : and =.
 _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
-    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*[:=]\s*""" + _SECRET_VALUE)
+    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*(?::=|=>|[:=])\s*""" + _SECRET_VALUE)
+
+# XML secret elements (<password>...</password>, <api_key>...</api_key>,
+# <passphrase>...</passphrase>, with optional namespace/prefix and attributes,
+# matched to a case-insensitive closing tag on the same line). Empty, short
+# (<8 chars), placeholder, template and already-redacted values stay text.
+_XML_SECRET_NAME = (
+    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}):)?"
+    r"(?!(?:pad|eos|bos|unk|sep|cls|mask)[_-]?token(?=[ \t>/]))"
+    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|(?-i:[a-z][a-zA-Z0-9]{0,64}(?=[A-Z])))?"
+    r"(?:api[_-]?key|access[_-]?token|token|secret(?:[_-]?access)?[_-]?key"
+    r"|private[_-]?key|(?:client|encryption|signing|master)[_-]?(?:key|secret)"
+    r"|(?:account|shared[_-]?access)[_-]?key"
+    r"|secret|password|passwd|passphrase|" + _TURKISH_NAME + ")"
+)
+_XML_SECRET = re.compile(
+    r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
+    r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
+)
+
+# curl -u / --user credentials on a single command line (user:password, quoted
+# or unquoted, with optional preceding flags). Non-curl commands, passwordless
+# values (admin, admin:) and placeholders ($PASS, pass, [REDACTED]) stay text.
+_CURL_USER = re.compile(
+    r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
+    r"""(?:[ \t]+(?!(?:-u(?=[ \t])|--user(?=[ \t=])|&&|\|\||[;|&]))"""
+    r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
+    r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
+    r"""[ \t]+(?:-u[ \t]+|--user(?:[ \t]+|=))"""
+    r"""(?P<redact>\\{0,8}"[^"\r\n:]*:[^"\r\n]+"|"""
+    r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
+    r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)"""
+)
+_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER)
 
 
 def _prefixed(prefix, rest):
@@ -199,6 +234,8 @@ BUILTIN_PATTERNS = (
     # at the end of the encoded signature, preserving URL fragments and markup.
     re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
+    _XML_SECRET,
+    _CURL_USER,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
@@ -330,6 +367,58 @@ def _without_format(text):
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
+_PLACEHOLDER_WORDS = frozenset({
+    'pass', 'passwd', 'password', 'secret', 'token', 'apikey', 'api_key',
+    'api-key', 'passphrase', 'changeme', 'change_me', 'change-me', 'changeit',
+    'placeholder', 'redacted', '[redacted]', 'your_password', 'your-password',
+    'your_secret', 'your-secret', 'your_token', 'your-token', 'your_api_key',
+    'your-api-key', 'your_passphrase', 'your-passphrase', 'none', 'null',
+    'empty', 'undefined',
+})
+_PLACEHOLDER_TEMPLATE = re.compile(
+    r"(?:\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^{}\s]+\}|\([^()\s]+\))"
+    r"|#\{[^{}\s]+\}|\{\{[^{}\s]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%"
+    r"|@[A-Za-z0-9_.-]+@|<[^<>\s]+>)"
+)
+
+
+def _is_placeholder(value, *, min_len=1):
+    if len(value) < min_len:
+        return True
+    lower = value.lower()
+    if lower in _PLACEHOLDER_WORDS:
+        return True
+    if len(set(lower)) == 1 and lower[0] in '*\u2022x._-?':
+        return True
+    return _PLACEHOLDER_TEMPLATE.fullmatch(value) is not None
+
+
+def _unquote_curl_cred(raw):
+    if raw.endswith(('"', "'")):
+        quote = raw[-1]
+        prefix = raw.lstrip('\\')
+        if prefix.startswith(quote):
+            inner = prefix[1:-1]
+            if raw.startswith('\\'):
+                inner = inner.rstrip('\\')
+            return inner
+    return raw
+
+
+def _is_curl_user_placeholder(raw):
+    cred = _unquote_curl_cred(raw)
+    _, sep, password = cred.partition(':')
+    return not sep or _is_placeholder(password, min_len=1)
+
+
+def _match_span(pattern, text, match):
+    if pattern is _XML_SECRET:
+        start, stop = match.start('redact'), match.end('redact')
+        return None if _is_placeholder(text[start:stop], min_len=8) else (start, stop)
+    if pattern is _CURL_USER:
+        start, stop = match.start('redact'), match.end('redact')
+        return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
+    return match.start(), match.end()
 
 
 def _is_status_line(text, start, end):
@@ -349,16 +438,20 @@ def _sub_normalized(pattern, text, positions, status_source=None):
     parts, mapped, spans = [], [], []
     end, count = 0, 0
     for match in pattern.finditer(text):
-        start, stop = positions[match.start()], positions[match.end() - 1] + 1
+        span = _match_span(pattern, text, match)
+        if span is None:
+            continue
+        mstart, mstop = span
+        start, stop = positions[mstart], positions[mstop - 1] + 1
         if status_source is not None and pattern is _ASSIGNMENT and _is_status_line(status_source, start, stop):
             continue
         value = '[REDACTED]'
-        parts.append(text[end:match.start()])
-        mapped.extend(positions[end:match.start()])
+        parts.append(text[end:mstart])
+        mapped.extend(positions[end:mstart])
         parts.append(value)
-        mapped.extend([positions[match.start()]] * len(value))
+        mapped.extend([positions[mstart]] * len(value))
         spans.append((start, stop, value))
-        end = match.end()
+        end = mstop
         count += 1
     parts.append(text[end:])
     mapped.extend(positions[end:])
@@ -389,6 +482,13 @@ def _redact(text, patterns, preserve_status=False):
             if preserve_status and pattern is _ASSIGNMENT:
                 spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
                          if not _is_status_line(result, m.start(), m.end())]
+                result, matches = _restore_original(result, spans)
+            elif pattern in _CUSTOM_PATTERNS:
+                spans = []
+                for match in pattern.finditer(result):
+                    span = _match_span(pattern, result, match)
+                    if span is not None:
+                        spans.append((span[0], span[1], '[REDACTED]'))
                 result, matches = _restore_original(result, spans)
             else:
                 result, matches = pattern.subn('[REDACTED]', result)
