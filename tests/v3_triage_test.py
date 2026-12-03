@@ -426,9 +426,9 @@ class TriageTest(unittest.TestCase):
         """Windows Notepad saves UTF-8 with a BOM; sync strips it before the --- line, so triage must too."""
         tasks = self.vault / 'tasks'
         tasks.mkdir(parents=True)
-        (tasks / 'done.md').write_text('﻿---\n{"id": "done", "kind": "task", "status": "done"}\n---\nBitti.\n',
+        (tasks / 'done.md').write_text('\ufeff---\n{"id": "done", "kind": "task", "status": "done"}\n---\nBitti.\n',
                                        encoding='utf-8')
-        (tasks / 'old.md').write_text('﻿---\ntitle: Eski BOM Gorevi\nstatus: open\nupdated_at: 2026-09-17\n---\nIs.\n',
+        (tasks / 'old.md').write_text('\ufeff---\ntitle: Eski BOM Gorevi\nstatus: open\nupdated_at: 2026-09-17\n---\nIs.\n',
                                       encoding='utf-8')
         report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
         self.assertEqual((report['open_count'], report['undated_count']), (1, 0))
