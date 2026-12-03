@@ -800,6 +800,24 @@ class HookInstallerTest(unittest.TestCase):
         note.unlink()
         self.assertFalse(self.hook._has_knowledge_update(self.vault, receipt, 20))
 
+    def test_generated_view_does_not_satisfy_stop_like_doctor_skips_it(self):
+        # Doctor's knowledge_freshness skips a generated: true view; the Stop reminder must agree.
+        folder = self.vault / 'knowledge/concepts'
+        folder.mkdir(parents=True)
+        (folder / 'view.MD').write_text('---\n{"generated": true}\n---\n# View\n', encoding='utf-8')
+        (folder / 'wal.MD').write_text('---\nid: wal\n---\n# WAL\n', encoding='utf-8')
+        (self.vault / 'knowledge/INDEX.MD').write_text('# Index\n', encoding='utf-8')
+        for name in ('view.MD', 'wal.MD'):
+            os.utime(folder / name, (30, 30))
+        os.utime(self.vault / 'knowledge/INDEX.MD', (30, 30))
+        self.assertFalse(self.hook._has_knowledge_update(self.vault, {'refs': ['knowledge/concepts/view.MD']}, 20))
+        self.assertFalse(self.hook._has_knowledge_update(self.vault, {'refs': ['knowledge/INDEX.MD']}, 20))
+        self.assertTrue(self.hook._has_knowledge_update(self.vault, {'refs': ['knowledge/concepts/wal.MD']}, 20))
+        edit = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(folder / 'view.MD')}}
+        self.assertFalse(self.hook._edits_knowledge(self.vault, edit))
+        edit['tool_input']['file_path'] = str(folder / 'wal.MD')
+        self.assertTrue(self.hook._edits_knowledge(self.vault, edit))
+
     def test_knowledge_update_rejects_symlink_and_nonknowledge_target(self):
         self.seed()
         folder = self.vault / 'knowledge/concepts'

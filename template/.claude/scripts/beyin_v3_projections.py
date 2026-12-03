@@ -1276,9 +1276,29 @@ NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
-    # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too.
-    return (relative.startswith(DISTILLATION_ROOTS) and relative.casefold().endswith('.md') and
-            not any(relative == item or relative.startswith(item) for item in NOT_DISTILLATION))
+    # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
+    # an old INDEX.MD or LOG.MD seed stays a seed.
+    folded = relative.casefold()
+    return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
+            not any(folded == item or folded.startswith(item) for item in NOT_DISTILLATION))
+
+
+def _note_frontmatter(path):
+    """Frontmatter text from a note's first 4096 bytes ('' without one); raises OSError."""
+    with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
+        head = handle.read(4096).decode('utf-8', errors='ignore')
+    end_idx = head.find('\n---', 3) if head.startswith('---') else -1
+    return head[3:end_idx] if end_idx != -1 else ''
+
+
+def is_distillation(vault, relative):
+    """A distilled note whose frontmatter does not mark it generated: doctor and the Stop hook agree."""
+    if not is_distilled_note(relative):
+        return False
+    try:
+        return not _FRONTMATTER_GENERATED.search(_note_frontmatter(Path(vault) / relative))
+    except OSError:
+        return False
 
 
 def knowledge_freshness(vault, db, now=None):
@@ -1304,12 +1324,9 @@ def knowledge_freshness(vault, db, now=None):
                 continue
             try:
                 mtime = path.stat().st_mtime
-                with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
-                    head = handle.read(4096).decode('utf-8', errors='ignore')
+                frontmatter = _note_frontmatter(path)
             except OSError:
                 continue
-            end_idx = head.find('\n---', 3) if head.startswith('---') else -1
-            frontmatter = head[3:end_idx] if end_idx != -1 else ''
             if _FRONTMATTER_GENERATED.search(frontmatter):
                 continue
             # git checkout, clone and iCloud restore reset mtime; a recorded updated/modified date wins.
