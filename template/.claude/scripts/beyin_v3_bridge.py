@@ -96,6 +96,67 @@ def working_directory(payload, harness):
         return None
 
 
+def repo_root(cwd, roots):
+    """The explicit --project-root that is one verified git repo and owns cwd, else None.
+
+    Claude Code carries `cd`, so a subfolder is the same project as its root. Only a root that is
+    itself a git repo counts (a plain folder or a generic container stays split per folder), the
+    longest owning root wins, and a nested repo or worktree between cwd and the root keeps its own
+    boundary.
+    """
+    if cwd is None:
+        return None
+    owners = [root for root in roots if cwd == root or cwd.is_relative_to(root)]
+    if not owners:
+        return None
+    owner = max(owners, key=lambda root: len(root.parts))
+    if cwd == owner:
+        return None  # already the root: identity unchanged
+    try:
+        if not (owner / '.git').exists():
+            return None
+        folder = cwd
+        while folder != owner:
+            if (folder / '.git').exists():
+                return None
+            folder = folder.parent
+    except OSError:
+        return None
+    return owner
+
+
+def bridge_roots(harness, state, vault, home=None):
+    """The --project-root folders of this state's own installed global bridge (read only, never executed)."""
+    if harness not in ('claude', 'codex'):
+        return []
+    try:
+        _, settings = _settings_snapshot(global_hook_path(harness, home=home))
+        want = (Path(state).resolve(), Path(vault).resolve())
+        events = settings.get('hooks', {})
+        roots = []
+        for groups in events.values() if isinstance(events, dict) else ():
+            for group in groups if isinstance(groups, list) else ():
+                handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
+                for handler in handlers if isinstance(handlers, list) else ():
+                    if not isinstance(handler, dict):
+                        continue
+                    for field in ('command', 'commandWindows'):
+                        command = handler.get(field)
+                        if not isinstance(command, str) or 'beyin_v3_bridge.py' not in _decoded_command(command):
+                            continue
+                        arguments = hook_arguments(command)
+                        if _owner_binding(arguments) != want:
+                            continue
+                        for index, value in enumerate(arguments[:-1]):
+                            if value == '--project-root':
+                                path = Path(arguments[index + 1])
+                                if path.is_absolute() and path.is_dir():
+                                    roots.append(path.resolve())
+        return list(dict.fromkeys(roots))
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
 def origin(payload, harness, vault=None):
     cwd = working_directory(payload, harness)
     if cwd is None:
@@ -1645,6 +1706,12 @@ def _main(argv=None):
         payload['cwd'] = str(cwd)
         scope = link['id'] if link else str(cwd)
         grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
+        if link is None and args.harness != 'antigravity':
+            owner = repo_root(cwd, roots)
+            if owner is not None:
+                # One verified repo: its subfolders share the root's project id and session namespace.
+                scope = str(owner)
+                grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
         if payload.get('event_id'):
@@ -1727,7 +1794,7 @@ def _main(argv=None):
                 pass
         elif read_project_context(state):
             try:
-                proj_info = origin(payload, args.harness, vault)
+                proj_info = grant_origin or origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))
                 extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
                                         budget=rem_budget)

@@ -124,6 +124,12 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
             link = linked_root([cwd], vault, read_links(state, vault, harness))
             if link:
                 scope = link['id']
+            elif harness != 'antigravity':
+                # A subfolder of one verified git --project-root is that project (Claude Code carries `cd`).
+                from beyin_v3_bridge import bridge_roots, repo_root
+                owner = repo_root(cwd, bridge_roots(harness, state, vault))
+                if owner is not None:
+                    scope = str(owner)
     return json.dumps([scope, raw])
 
 
