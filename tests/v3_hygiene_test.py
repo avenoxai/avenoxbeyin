@@ -347,6 +347,21 @@ class HandoffAdviceTest(unittest.TestCase):
         self.assertIn('Arsiv/', text)
         self.assertNotIn('Bolum SINYALI', text)
 
+    def test_upper_case_threads_md_gets_the_same_archive_advice(self):
+        threads = self.project / 'Threads.MD'
+        threads.write_text('konu ' * 600, encoding='utf-8')
+        text = self.warn(threads)
+        self.assertIn('Buyuk devir dosyasi: "projects/ornek/Threads.MD" 600 kelime', text)
+        self.assertNotIn('Bolum SINYALI', text)
+
+    def test_hidden_note_gets_no_cap_warning_like_the_cap_scan(self):
+        for name in ('.HiddenDraft.MD', '.taslak.md'):
+            hidden = self.project / name
+            hidden.write_text('konu ' * 900, encoding='utf-8')
+            self.assertEqual(self.warn(hidden), '')
+            self.assertIsNone(hygiene.file_over_cap(self.vault, hidden))
+        self.assertEqual(hygiene.cap_scan(self.vault)['over'], [])
+
     def test_other_long_notes_keep_split_advice(self):
         plan = self.project / 'Plan.md'
         plan.write_text('konu ' * 600, encoding='utf-8')

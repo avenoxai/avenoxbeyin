@@ -105,7 +105,7 @@ SHALLOW_LIMIT = 2000  # direct children stat'ed per folder on the SessionStart p
 DEFAULT_CAP = 500
 # Handoff files outside the companion (e.g. projects/<proje>/Threads.md): over the cap they get
 # archive advice instead of split advice (#707). Companion copies stay exempt from the cap.
-HANDOFF_NAMES = {'Threads.md', 'Last-Session.md'}
+HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is the same handoff file
 FRONT = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
 PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
@@ -363,7 +363,8 @@ def _excluded(relative, companions=frozenset()):
     return (any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
                 SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') for part in parts[:-1]) or
             sensitive_excluded(parts[0]) and len(parts) > 1 or
-            parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].lower().endswith('.md'))
+            parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].lower().endswith('.md') or
+            parts[-1].startswith('.'))
 
 
 def _shallow_newest(folder, cutoff=None):
@@ -516,7 +517,7 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
             continue
         words = measured[0]
         relative = _vault_relative(vault, path) or str(path)
-        if Path(relative).name in HANDOFF_NAMES:
+        if Path(relative).name.casefold() in HANDOFF_NAMES:
             # A handoff file (project Threads.md) grows by closed topics, not by a second subject (#707).
             lines.append('Buyuk devir dosyasi: "%s" %d kelime - %d kelime tavan uzerinde. Bolme: kapanan ve '
                          'eski bolumleri ayni klasordeki Arsiv/ altina kelimesi kelimesine tasi, acik konular '
