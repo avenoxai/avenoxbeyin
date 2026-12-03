@@ -840,6 +840,18 @@ class TestResolveActiveProject(unittest.TestCase):
         self.assertIsNone(resolve_project_from_query(self.vault, 'alphaş sözcüğü'))
         self.assertIsNone(resolve_project_from_query(self.vault, 'alpha ve beta'))
 
+    def test_query_names_project_in_any_turkish_i_spelling(self):
+        from beyin_v3_projects import resolve_project_from_query
+        for name in ('İzmir-Ofis', 'Işık', 'Mihenk'):
+            (self.vault / 'projects' / name).mkdir(parents=True)
+        # casefold() keeps İ as i + U+0307 and ı apart from i; a Turkish keyboard writes both.
+        for query, project in (('izmir-ofis notları', 'İzmir-Ofis'), ('İZMİR-OFİS NOTLARI', 'İzmir-Ofis'),
+                               ('ışık ne durumda', 'Işık'), ('IŞIK ne durumda', 'Işık'),
+                               ('MİHENK ne durumda', 'Mihenk'), ('mihenk ne durumda', 'Mihenk')):
+            with self.subTest(query=query):
+                self.assertEqual(resolve_project_from_query(self.vault, query), project)
+        self.assertIsNone(resolve_project_from_query(self.vault, 'izmirli ofis'))
+
     def test_external_project_uses_nearest_known_folder(self):
         from beyin_v3_projects import resolve_active_project
         (self.vault / 'teams/alpha').mkdir(parents=True)
