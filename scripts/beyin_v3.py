@@ -732,7 +732,7 @@ def hook_paths(vault: Path) -> dict:
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
@@ -898,7 +898,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     if runtime_path.is_file():
         _local_hook_file(vault, runtime_path)
         try:
-            rdata = json.loads(runtime_path.read_text(encoding="utf-8"))
+            rdata = json.loads(runtime_path.read_text(encoding="utf-8-sig"))
             if isinstance(rdata, dict) and rdata.get("state") != expected_state:
                 runtime_stale = True
         except (OSError, ValueError):
@@ -908,7 +908,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     planned_launchers = {}
     launcher_baselines = {}
     try:
-        manifest = json.loads((state / "v3-install.json").read_text(encoding="utf-8"))
+        manifest = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
         launcher_baselines = {name: base64.b64decode(info.get("installed_content") or "")
                               for name, info in manifest.get("files", {}).items() if isinstance(info, dict)}
     except (OSError, ValueError):
@@ -947,6 +947,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     stale_files = {item["file"] for item in paths_report.get("stale", [])} if not force else set(HOOK_FILES)
     reconciled_files = []
+    unreadable_files = []
     total_reconciled = 0
     all_new_commands = []
     reconciled_originals = {}
@@ -960,10 +961,12 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
         try:
             original_bytes = path.read_bytes()
-            data = json.loads(original_bytes.decode("utf-8"))
+            data = json.loads(original_bytes.decode("utf-8-sig"))
             if not isinstance(data, dict):
+                unreadable_files.append(name)
                 continue
         except (OSError, ValueError, UnicodeError):
+            unreadable_files.append(name)
             continue
 
         file_reconciled = 0
@@ -1087,7 +1090,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     if runtime_path.is_file() and (runtime_stale or force):
         try:
             original_bytes = runtime_path.read_bytes()
-            rdata = json.loads(original_bytes.decode("utf-8"))
+            rdata = json.loads(original_bytes.decode("utf-8-sig"))
             old_state = rdata.get("state", "")
             if old_state != expected_state or force:
                 rdata["state"] = expected_state
@@ -1170,8 +1173,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                         adopt = True
                     elif name == ".beyin-runtime.json":
                         try:
-                            orig_json = json.loads(original.decode("utf-8"))
-                            base_json = json.loads(baseline.decode("utf-8"))
+                            orig_json = json.loads(original.decode("utf-8-sig"))
+                            base_json = json.loads(baseline.decode("utf-8-sig"))
                             if isinstance(orig_json, dict) and isinstance(base_json, dict) and dict(orig_json, state=None) == dict(base_json, state=None):
                                 adopt = True
                         except Exception:
@@ -1184,12 +1187,15 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except (OSError, ValueError, UnicodeError):
             pass
 
-    return {
+    result = {
         "status": "reconciled" if total_reconciled > 0 else "noop",
         "checked": paths_report.get("checked", 0),
         "reconciled_count": total_reconciled,
         "files": reconciled_files,
     }
+    if unreadable_files:
+        result["unreadable_files"] = unreadable_files
+    return result
 
 
 def read_json(filename: str):
