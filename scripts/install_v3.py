@@ -875,7 +875,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     if uninstall:
         previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
         restore, kept_user_text = {}, []
+        aliases = skill_mirror_links(vault, manifest["files"])
         for name, item in manifest["files"].items():
+            if name in aliases:
+                continue  # in-vault link to a managed skill: the target entry decides (#1101)
             path = vault / name
             current = path.read_bytes() if path.exists() else None
             if current is None or digest(current) != item["installed_hash"]:
@@ -894,9 +897,12 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         for name, content in restore.items():
             path = vault / name
             if content is None:
-                path.unlink()
+                path.unlink(missing_ok=True)
             else:
                 atomic(path, content)
+        for link in aliases.values():
+            if link.is_symlink():
+                link.unlink()
         manifest_path.unlink(missing_ok=True)
         result = {"status": "uninstalled", "restored": len(manifest["files"])}
         if kept_user_text:
@@ -1260,6 +1266,12 @@ On an empty local context search, use a configured note-language hint to retry w
         old = path.read_bytes() if path.exists() else None
         original = manifest.get("files", {}).get(name, {}).get("original", encode(old))
         next_manifest["files"][name] = {"original": original, "installed_hash": digest(content), "installed_content": encode(content)}
+    # An in-vault link to a managed skill carries the target's bytes; renew its record with the target's so
+    # the mirror never keeps the previous release's hash (#1101).
+    for name in skill_mirror_links(vault, next_manifest["files"]):
+        target = next_manifest["files"].get(".agents/skills/" + name.split("/")[2] + "/SKILL.md")
+        if target and name in next_manifest["files"]:
+            next_manifest["files"][name].update(installed_hash=target["installed_hash"], installed_content=target["installed_content"])
     next_manifest["commands"] = next_manifest.pop("new_commands", [])
     next_manifest["version"] = version
     if kept:
@@ -1361,6 +1373,25 @@ def package_defaults():
             raise ValueError('Unlisted extracted runtime module')
     archive.seek(0)
     return updater.validate_package(archive)[0]
+
+
+def skill_mirror_links(vault, files):
+    """Mirror names that are in-vault symlinks to a managed skill file, mapped to the link to remove."""
+    vault, found = vault.resolve(), {}
+    for key in list(files):
+        parts = key.split("/")
+        if len(parts) != 4 or parts[:2] != [".agents", "skills"] or parts[3] != "SKILL.md":
+            continue
+        canonical = (vault / key).resolve()
+        for root in SKILL_ROOTS:
+            name = root + "/skills/" + parts[2] + "/SKILL.md"
+            if name == key:
+                continue
+            folder = vault / root / "skills" / parts[2]
+            link = folder if folder.is_symlink() else vault / name
+            if link.is_symlink() and (vault / name).resolve() == canonical and vault in canonical.parents:
+                found[name] = link
+    return found
 
 
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
