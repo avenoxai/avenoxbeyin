@@ -1877,20 +1877,18 @@ def person_sources(vault, target=None):
 OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
 
 
-def observations_block(store, counted=None):
-    """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
-    'pending': M}, with 'at_least' naming each count the opening's window may have cut.
+def opening_observations(store):
+    """Every read of the opening's observation block, done once: (readings, approved sources,
+    pending, at_least). A caller that renders the opening more than once (the hook's client
+    re-budget) reads this once and gives it to each render (observations_block).
 
     The approved notes pass the same gates as every companion source (index, privacy, trust,
     freshness); a pending observation is only a number, its words never reach the opening.
-    The counts come from the opening's window (opening_counts): a cut count is shown as "en az N".
-    counted is None (read the window here) or the opening_counts result (or its error) a caller read once."""
+    The counts come from the opening's window (opening_counts): a cut count is shown as "en az N"."""
     from beyin_v3 import ReadBudgetExceeded
     from beyin_v3_observations import OPENING_MAX_BYTES, opening_counts
-    if isinstance(counted, Exception):
-        raise counted  # the caller's one read failed: as a failed read here
     # From the index: no note file is read to count.
-    approvals, pending, at_least = opening_counts(store) if counted is None else counted
+    approvals, pending, at_least = opening_counts(store)
     records = [record for record, _ in approvals]
     sources = [record['source'] for record in records]
     fresh = set()
@@ -1905,6 +1903,19 @@ def observations_block(store, counted=None):
         except ReadBudgetExceeded:
             at_least = sorted({*at_least, 'approved'})  # a file grew after the count: unread lines
     texts = [reading.strip() for record, reading in approvals if id(record) in fresh and reading.strip()]
+    return texts, sources, pending, at_least
+
+
+def observations_block(store, observations=None):
+    """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
+    'pending': M}, with 'at_least' naming each count the opening's window may have cut.
+    observations is None (read here) or the opening_observations result (or its error) a caller
+    read once: then this render reads no file, index or ledger."""
+    if observations is None:
+        observations = opening_observations(store)
+    if isinstance(observations, Exception):
+        raise observations  # the caller's one read failed: as a failed read here
+    texts, sources, pending, at_least = observations
     approved = len(texts)
     counts = {'approved': approved, 'pending': pending}
     if at_least:
@@ -2025,7 +2036,7 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, counted=None):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, observations=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2033,7 +2044,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     rules_project, the project found from the working directory, scopes the rules alone (#288).
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
     do not establish client delivery, so every source keeps its normal gates and budget.
-    counted: the observation window a caller read once for all its renders (observations_block)."""
+    observations: the observation block's reads, made once by a caller for all its renders (opening_observations)."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2099,7 +2110,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     block, observed = '', []
     try:
-        block, observed, counts = observations_block(store, counted)
+        block, observed, counts = observations_block(store, observations)
         if report is not None:
             report['observations'] = counts
     except Exception:
