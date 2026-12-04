@@ -29,7 +29,7 @@ import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import tempfile
 import time
@@ -385,6 +385,28 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
     metadata.update(payload.get('metadata') or {})
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
+    # The queue file is local state, not trusted input: check the copy history before any file I/O.
+    history = mutation.get('conflict_paths')
+    if history is None:
+        history = [mutation['conflict_path']] if mutation.get('conflict_path') is not None else []
+    folder = PurePosixPath(original.relative_to(engine.root).as_posix()).parent
+    stamped = re.compile(re.escape(original.stem) + r'\.sync-conflict-\d{8}-\d{6}-[0-9a-f]{8}\.md')
+    if not isinstance(history, list) or not all(
+            isinstance(item, str) and PurePosixPath(item).parent == folder and stamped.fullmatch(PurePosixPath(item).name)
+            for item in history):
+        raise ValueError('invalid conflict copy history; preserve and repair the queue record')
+    from beyin_v3_notes import _unlinked
+    for previous in reversed(history):
+        # A retry that would copy the same bytes again reuses that earlier copy.
+        copy = cursor = engine._path(previous)
+        while cursor != engine.root:
+            _unlinked(cursor)
+            cursor = cursor.parent
+        try:
+            if copy.read_bytes() == content.encode('utf-8'):
+                return previous
+        except FileNotFoundError:
+            continue  # the person deleted that copy
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')
     # An exclusive create plus a fresh suffix prevents same-second overwrites.
     with locked(engine):
@@ -410,6 +432,14 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
             except FileExistsError:
                 continue
     raise ValueError('could not allocate a unique conflict copy')
+
+
+def _conflict_copy(mutation, relative):
+    """conflict_path names the newest copy; conflict_paths lists every copy the record made."""
+    paths = mutation.get('conflict_paths') or ([mutation['conflict_path']] if mutation.get('conflict_path') else [])
+    if relative not in paths:
+        paths.append(relative)
+    mutation.update(status='conflict', conflict_path=relative, conflict_paths=paths)
 
 
 def _created_note(engine, payload):
@@ -562,9 +592,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                         mut["idempotent"] = True
                         applied_count += 1
                     else:
-                        conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                        mut["status"] = "conflict"
-                        mut["conflict_path"] = conflict_rel
+                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
                         conflict_count += 1
                 else:
                     res = sync_engine.note_create(source, payload.get("text", ""), payload.get("metadata"))
@@ -586,8 +614,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     mut.update(status='applied', idempotent=True, reconciled=True)
                     applied_count += 1
                 elif raw is None or snapshot['sha256'] != expected:
-                    conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                    mut.update(status='conflict', conflict_path=conflict_rel)
+                    _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
                     conflict_count += 1
                 else:
                     desired = _updated_note(sync_engine, raw, payload)
@@ -599,8 +626,8 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     except NoteConflict as exc:
                         if getattr(exc, 'write_occurred', False):
                             raise  # written but unverified: never pile a conflict copy on top
-                        conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                        mut.update(status='conflict', conflict_path=conflict_rel, error=str(exc))
+                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
+                        mut['error'] = str(exc)
                         conflict_count += 1
 
             elif action == "task_create":
@@ -615,8 +642,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                         mut.update(status='applied', idempotent=True)
                         applied_count += 1
                     else:
-                        conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                        mut.update(status='conflict', conflict_path=conflict_rel)
+                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
                         conflict_count += 1
                 else:
                     res = sync_engine.task_create(source, payload.get("text", ""), payload.get("metadata"))
@@ -736,9 +762,10 @@ def resolve(state, mutation_id, retry=False):
         item["status"] = "pending" if retry else "dismissed"
         item["resolved_at"] = time.time()
         if retry:
-            item["error"] = None  # a conflict copy from the earlier attempt stays listed in conflict_path
+            item["error"] = None  # each conflict copy of an earlier attempt stays listed in conflict_paths
         _save_all_mutations(state, mutations)
-        return {key: item.get(key) for key in ("mutation_id", "status", "action", "source", "conflict_path")}
+        return {key: item.get(key) for key in ("mutation_id", "status", "action", "source", "conflict_path",
+                                               "conflict_paths")}
 
 
 def status(state: str | Path) -> dict:
