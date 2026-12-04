@@ -544,19 +544,6 @@ def windows_sddl(path):
         kernel.LocalFree(descriptor)
 
 
-def set_windows_sddl(path, sddl):
-    import ctypes
-    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
-    descriptor = ctypes.c_void_p()
-    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None):
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:  # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
-        if not advapi.SetFileSecurityW(str(path), 0x80000004, descriptor):
-            raise ctypes.WinError(ctypes.get_last_error())
-    finally:
-        ctypes.WinDLL('kernel32').LocalFree(descriptor)
-
-
 def windows_user_sid():
     done = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], capture_output=True, text=True, check=True)
     return done.stdout.strip().rsplit(',', 1)[1].strip('"')

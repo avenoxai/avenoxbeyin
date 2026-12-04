@@ -163,23 +163,6 @@ def _note_frontmatter_timestamp(path: Path, front_keys: tuple[str, ...], onerror
     return None
 
 
-def _note_age_days(path: Path, now: float, front_keys: tuple[str, ...]) -> float:
-    """Age of a note in days, prioritized by frontmatter date keys for sync immunity,
-
-    falling back to file mtime if no valid frontmatter date is present (used for knowledge notes/outcomes).
-    """
-    ts = _note_frontmatter_timestamp(path, front_keys)
-    if ts is not None:
-        return max(0.0, (now - ts) / 86400.0)
-
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        return 0.0
-
-    return max(0.0, (now - mtime) / 86400.0)
-
-
 def _note_age_and_source(path: Path, now: float) -> tuple[float, str]:
     """Age of a knowledge note in days and the date source used ('created', 'updated', or 'mtime').
     Prioritizes creation date for knowledge production rhythm (#469).

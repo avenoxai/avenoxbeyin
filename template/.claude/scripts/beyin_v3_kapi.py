@@ -841,7 +841,7 @@ def status(vault, state, target=None, everything=False):
                 owner = 'other_script'  # e.g. installed from a source checkout: it never reads Kapı links
         clients[harness] = owner
     return {'status': 'ok' if not problem else problem, 'count': len(links), 'links': rows, 'here': here,
-            'clients': clients, 'skills': sorted(record.get('skills', {})), 'delivery': 'unknown'}
+            'clients': clients, 'skills': sorted(record.get('skills', {}))}
 
 
 # --- kapi kur / kaldir -------------------------------------------------------------------
