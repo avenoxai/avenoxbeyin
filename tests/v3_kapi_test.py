@@ -389,6 +389,18 @@ class LinkTest(Base):
         Path(nfc).mkdir()
         self.assertEqual(kapi._same_place(nfc, nfd), os.path.exists(nfd))
 
+    def test_confirmed_link_keeps_volume_uuid_in_registry_after_device_number_changes(self):
+        uuid = 'a' * 32
+        with patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
+            kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
+            entry, = kapi.read_links(self.state)
+            self.assertEqual(entry['volume_uuid'], uuid)
+            device, inode = entry['fs_id']
+            with patch.object(kapi, 'fs_id', return_value=[device + 1, inode]):
+                self.assertEqual(kapi.match(self.app, [entry]), (entry, 'linked'))
+                self.assertEqual(kapi.link(self.vault, self.state, self.app,
+                                           confirm=no_window)['status'], 'already')
+
     def test_relinking_a_replaced_path_says_so_and_replaces_the_old_link(self):
         kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
         self.app.rename(self.app.with_name('eski'))
