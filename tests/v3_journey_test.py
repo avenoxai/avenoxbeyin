@@ -226,6 +226,25 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(by_month['2026-09']['notes'], 0)
         self.assertEqual(by_month['2026-10']['closed_threads'], 1)
 
+    def test_completed_task_uses_the_core_closed_words(self):
+        """A task counts as completed only for a core closed word that is not a cancellation."""
+        _, vault, _, env = self._make_vault()
+        (vault / 'tasks').mkdir(parents=True, exist_ok=True)
+        # One month per status, so each status is checked on its own.
+        cases = (('emoji', 'done ✅', '2026-06', 1), ('kapali', 'kapalı', '2026-07', 1),
+                 ('iptal', 'iptal', '2026-08', 0), ('cozuldu', 'Çözüldü', '2026-09', 1))
+        for name, status, month, _ in cases:
+            (vault / f'tasks/{name}.md').write_text(
+                f'---\nid: t-{name}\nkind: task\nstatus: {status}\ncompleted_at: {month}-18\n---\nGövde.\n',
+                encoding='utf-8',
+            )
+        res = self._run_entry(vault, ['journey', '--json', '--months', '12'], env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        by_month = {row['month']: row for row in json.loads(res.stdout.decode('utf-8'))['months']}
+        for name, status, month, expected in cases:
+            with self.subTest(status=status):
+                self.assertEqual(by_month.get(month, {}).get('completed_tasks', 0), expected)
+
     def test_privacy_exclusions_missing_receipts_and_months_window(self):
         """Private, untrusted, excluded, missing receipt files stay omitted; --months bounds output."""
         _, vault, state, env = self._make_vault()
