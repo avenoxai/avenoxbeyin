@@ -133,5 +133,17 @@ class CompatTest(unittest.TestCase):
         self.assertEqual(self.source.read_text(), "stock\n")
 
 
+    def test_unsupported_head_explains_what_still_works(self):
+        self.git("commit", "--allow-empty", "-m", "unpackaged build")
+        with self.assertRaises(ValueError) as caught:
+            self.run_action("check")
+        message = str(caught.exception)
+        self.assertIn("Supported builds", message)
+        self.assertIn("enabled in the active Hermes profile", message)
+        self.assertIn("docs/v3/HERMES.md", message)
+        self.assertIn("CLI and TUI", message)
+        self.assertEqual(self.source.read_text(), "stock\n")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -124,6 +124,12 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
             link = linked_root([cwd], vault, read_links(state, vault, harness))
             if link:
                 scope = link['id']
+            elif harness != 'antigravity':
+                # A subfolder of one verified git --project-root is that project (Claude Code carries `cd`).
+                from beyin_v3_bridge import bridge_roots, repo_root
+                owner = repo_root(cwd, bridge_roots(harness, state, vault))
+                if owner is not None:
+                    scope = str(owner)
     return json.dumps([scope, raw])
 
 
@@ -250,7 +256,7 @@ UNDO_LIMITS = ('Plan only: nothing was changed. The log cannot prove who wrote a
 def _backup(vault, source, sha256, allowed):
     """('found', path) for a readable note-edit backup of `source` whose bytes hash to `sha256` and whose
     frontmatter the audience may see; ('unreadable', None) when a matching backup cannot be verified; else ('none', None)."""
-    from beyin_v3 import _rejected_inference
+    from beyin_v3 import _rejected_inference, _untrusted
     from beyin_v3_sync import parse
     root = Path(vault).resolve()
     folder = root / '.beyin-note-write' / 'backups'
@@ -276,9 +282,8 @@ def _backup(vault, source, sha256, allowed):
         if hashlib.sha256(raw).hexdigest() != sha256 or not isinstance(metadata, dict):
             unreadable = True
             continue
-        if (metadata.get('visibility', 'internal') not in allowed or metadata.get('trust') == 'untrusted'
-                or metadata.get('trusted') is False or metadata.get('status') == 'untrusted'
-                or metadata.get('kind') == 'untrusted' or _rejected_inference(metadata)):
+        if (metadata.get('visibility', 'internal') not in allowed or _untrusted(metadata)
+                or _rejected_inference(metadata)):
             continue  # the bytes before were above the audience: never named
         return 'found', path.relative_to(root).as_posix()
     return ('unreadable' if unreadable else 'none'), None
@@ -515,14 +520,14 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
     """Read-and-consume one native turn's union of observed path hashes. Persist no paths or prompt text."""
     import time
     from beyin_v3 import MemoryStore
-    from beyin_v3_hook import prompt_text
+    from beyin_v3_hook import has_opt_out, prompt_text
     raw = payload.get('session_id')
     if not isinstance(raw, str) or raw in ('', 'unknown') or payload.get('stop_hook_active') is True:
         return 0
     digest = hashlib.sha256(raw.encode()).hexdigest()
     if (Path(state) / 'receipt-reminders' / (digest + '.optout')).exists():
         return 0
-    if event == 'UserPromptSubmit' and '[kaydetme]' in prompt_text(payload).casefold():
+    if event == 'UserPromptSubmit' and has_opt_out(prompt_text(payload)):
         return 0
     key = session_key(raw, vault, payload.get('cwd') or vault, state=state, harness=client)
     shell_keys = set()

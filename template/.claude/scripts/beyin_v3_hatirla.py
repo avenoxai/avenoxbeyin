@@ -52,7 +52,7 @@ LOG_FOLDER = 'hatirla'
 LOG_NAME = 'kopyalar.jsonl'
 LOG_KEEP = 200  # lines
 LOG_DAYS = 90
-LOCK_SECONDS = 5
+LOCK_SECONDS = 30  # Allow concurrent windows to finish durable log replacements on slow disks.
 RESERVED, COPIED, FAILED = 'kopyalaniyor', 'panoya_kopyalandi', 'kopyalanamadi'
 CLIP_TIMEOUT = 5
 NO_TK = ('Hatirla penceresi icin bu Python\'da tkinter gerekli; burada pencere acilamiyor. '
@@ -240,7 +240,7 @@ def _locked(path):
                     import fcntl
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except (BlockingIOError, PermissionError):
                 if time.monotonic() > deadline:
                     raise TimeoutError('Hatirla kaydi baska bir pencerede kilitli.')
                 time.sleep(0.05)
@@ -623,7 +623,37 @@ def window(vault, state, ui, graphical=False):
                      relief='flat', bd=8, highlightthickness=1, highlightbackground=P['card_line'],
                      highlightcolor=P['accent'], selectbackground=P['selected'], selectforeground=P['text'],
                      exportselection=False)  # a selected query never reaches X11 PRIMARY
-    entry.pack(fill='x', padx=pad)
+    smooth = windows and hasattr(ui, '_aa_round_rect') and hasattr(tk, 'Canvas')
+    if smooth:  # a smoothed rounded field, as in the capture window
+        field_w, field_h = W - 2 * pad, 48
+        field = tk.Canvas(frame, width=field_w, height=field_h, bg=P['bg'], highlightthickness=0, bd=0)
+        field_on = ui._aa_round_rect(field, field_w, field_h, 12, P['field'], P['accent'], 1.5, P['bg'])
+        field_off = ui._aa_round_rect(field, field_w, field_h, 12, P['field'], P['card_line'], 1.5, P['bg'])
+        smooth = field_on is not None and field_off is not None
+    if smooth:
+        field_bg = field.create_image(0, 0, image=field_on, anchor='nw')
+        entry.configure(bd=0, highlightthickness=0)
+        field.create_window(14, field_h // 2, window=entry, anchor='w', width=field_w - 28)
+        field.pack(fill='x', padx=pad)
+        entry.lift(field)
+        entry.bind('<FocusIn>', lambda _e: field.itemconfigure(field_bg, image=field_on), add='+')
+        entry.bind('<FocusOut>', lambda _e: field.itemconfigure(field_bg, image=field_off), add='+')
+        # A placeholder label over the field, never text in it: it cannot reach the query.
+        hint = tk.Label(entry, text='Neyi hatırlamak istersin?', bg=P['field'], fg=P['faint'],
+                        font=ui._font(15), anchor='w', bd=0, padx=0, cursor='xterm')
+        typed = tk.StringVar(master=root)
+        entry.configure(textvariable=typed)
+
+        def show_hint(*_args):
+            if typed.get():
+                hint.place_forget()
+            else:
+                hint.place(x=3, y=0, relheight=1, relwidth=1)  # x=3 keeps the caret visible
+        typed.trace_add('write', show_hint)
+        hint.bind('<Button-1>', lambda _e: (entry.focus_set(), 'break')[-1])
+        show_hint()
+    else:
+        entry.pack(fill='x', padx=pad)
     listing = tk.Listbox(frame, height=RESULT_LIMIT, width=1, activestyle='none', exportselection=False, relief='flat',
                          bd=0, highlightthickness=0, font=ui._font(12), bg=P['bg'], fg=P['soft'],
                          selectbackground=P['selected'], selectforeground=P['text'])
@@ -633,6 +663,24 @@ def window(vault, state, ui, graphical=False):
                        wraplength=W - 2 * pad - 24, padx=12, pady=10, text='')
     where = tk.Label(frame, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w', justify='left',
                      wraplength=W - 2 * pad)
+    preview_box = None
+    if smooth:  # the passage sits on a smoothed card
+        preview_w = W - 2 * pad
+        preview_box = tk.Canvas(frame, width=preview_w, height=40, bg=P['bg'], highlightthickness=0, bd=0)
+        preview.configure(wraplength=preview_w - 16 - 24)
+        preview_card = preview_box.create_image(0, 0, anchor='nw')
+        preview_box.create_window(8, 4, window=preview, anchor='nw', width=preview_w - 16)
+        preview.lift(preview_box)
+        drawn = {'height': None}
+
+        def redraw_card(_event=None):
+            height = preview.winfo_reqheight() + 8
+            if drawn['height'] != height:
+                drawn['height'] = height
+                preview_box.configure(height=height)
+                preview_box.itemconfigure(preview_card, image=ui._aa_round_rect(
+                    preview_box, preview_w, height, 12, P['card'], P['card_line'], 1, P['bg']))
+        preview.bind('<Configure>', redraw_card)
     footer = tk.Frame(frame, bg=P['bg'])
     footer.pack(fill='x', side='bottom', padx=pad, pady=(10, 14))
     status = tk.Label(footer, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w',
@@ -642,7 +690,20 @@ def window(vault, state, ui, graphical=False):
     freshness.pack(side='left', padx=(12, 0))
     button = tk.Label(footer, text='Kopyala', bg=P['key'], fg=P['faint'], font=ui._font(12, 'bold'), padx=12, pady=4,
                       cursor='hand2')
-    button.pack(side='right')
+    pill_image = ui._aa_round_rect(footer, 1, 1, 0, P['key'], P['key_line'], 1, P['bg']) if smooth else None
+    if pill_image is not None:  # a smoothed pill behind the copy button
+        import tkinter.font as tkfont
+        pill_w = tkfont.Font(root=root, font=ui._font(12, 'bold')).measure('Kopyala') + 28
+        pill_h = 32
+        pill = tk.Canvas(footer, width=pill_w, height=pill_h, bg=P['bg'], highlightthickness=0, bd=0, cursor='hand2')
+        pill.create_image(0, 0, anchor='nw', image=ui._aa_round_rect(pill, pill_w, pill_h, 8, P['key'], P['key_line'], 1, P['bg']))
+        button.configure(padx=0, pady=0)
+        pill.create_window(pill_w // 2, pill_h // 2, window=button)
+        pill.pack(side='right')
+        button.lift(pill)
+        pill.bind('<Button-1>', lambda event: do_copy(event))
+    else:
+        button.pack(side='right')
     found = {'query': None, 'results': [], 'shown': False}
 
     def say(text, colour=None):
@@ -662,7 +723,7 @@ def window(vault, state, ui, graphical=False):
     def reveal():
         if not found['shown']:
             listing.pack(fill='x', padx=pad, pady=(12, 6))
-            preview.pack(fill='x', padx=pad)
+            (preview_box or preview).pack(fill='x', padx=pad)
             where.pack(fill='x', padx=pad, pady=(6, 0))
             found['shown'] = True  # no fixed height: the window grows to the list and the preview
 
@@ -844,6 +905,11 @@ def window(vault, state, ui, graphical=False):
     except tk.TclError:
         pass
     root.deiconify()
+    if windows:
+        try:
+            ui._win_dwm(ui._win_hwnd(root))  # rounded corners and, in the dark theme, a dark caption
+        except Exception:
+            pass
     if sys.platform == 'darwin':
         ui._style_mac(focus=True)
     root.lift()

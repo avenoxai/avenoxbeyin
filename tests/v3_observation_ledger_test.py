@@ -719,6 +719,14 @@ class ApprovalBoundaryTest(EngineCase):
         self.assertEqual([(item['id'], item['decision']) for item in self.listed()], [(ident, 'pending')])
         self.assertEqual([row['status'] for row in self.rows()], ['pending'])
 
+    def test_recovery_requires_the_same_reading_as_well_as_its_quote(self):
+        ident = self.add()['id']
+        self.engine.note_create(f'{FOLDER}/{ident}.md', '# Another reading', {
+            'kind': 'inference', 'observation_of': ident, 'observation_type': 'tendency',
+            'evidence': [{'session': SESSION, 'quote': QUOTE}], 'visibility': 'internal'})
+        self.assertEqual([(item['id'], item['decision']) for item in self.listed()], [(ident, 'pending')])
+        self.assertEqual([row['status'] for row in self.rows()], ['pending'])
+
     def test_an_approval_never_publishes_the_quote_when_the_ledger_cannot_take_the_decision(self):
         ident = self.add()['id']
         os.link(self.state / LEDGER, self.root / 'outside-copy.jsonl')  # the ledger now fails the check

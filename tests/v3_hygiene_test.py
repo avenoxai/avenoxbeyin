@@ -111,6 +111,16 @@ class BoundaryTest(unittest.TestCase):
         for name in ('📦 900-Archive', 'Arşiv', '🏰 300-Projects', '🔮 850-Companion', 'Kasaba', 'Özellikler'):
             self.assertFalse(hygiene.sensitive_excluded(name), name)
 
+    def test_cash_register_compound_is_not_kasa(self):
+        # #1207: "Yazar Kasa" is a cash register, not a vault; the joined form already passed.
+        for name in ('Yazar Kasa', 'yazar-kasa', 'YAZAR KASA', '🏰 Yazar Kasalar', 'yazarkasa'):
+            self.assertFalse(hygiene.sensitive_excluded(name), name)
+        # Another kasa-class word in the same name, or kasa not right after "yazar", still excludes.
+        for name in ('Yazar Kasa Şifreleri', 'Kasa Yazar', '🔐 Kasa', 'Yazar Notları Kasa', 'Müşteri Yazar Kasa'):
+            self.assertTrue(hygiene.sensitive_excluded(name), name)
+        self.assertFalse(hygiene.sensitive_source('Projects/yazar-kasa/yazar-kasa.md'))
+        self.assertTrue(hygiene.sensitive_source('Kasa/yazar-kasa/yazar-kasa.md'))
+
     def test_walk_stops_at_code_trees_and_nested_repositories(self):
         (self.vault / '.obsidian').mkdir()
         (self.vault / 'app/node_modules/pkg/.git').mkdir(parents=True)
@@ -153,6 +163,14 @@ class ClosedTasksTest(unittest.TestCase):
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/alt/bitti.md', 'tasks/alt/iptal.md'])
         self.assertEqual(before, {path: path.stat().st_mtime_ns for path in self.vault.rglob('*')}, 'report only, never a move')
 
+    def test_upper_case_md_task_is_listed_like_sync_reads_it(self):
+        path = self.vault / 'tasks/Eski.MD'
+        path.write_text('---\nid: e\nstatus: done\n---\n# eski\n', encoding='utf-8')
+        now = time.time()
+        os.utime(path, (now - 40 * 86400, now - 40 * 86400))
+        report = hygiene.closed_tasks(self.vault, days=30, now=now)
+        self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/Eski.MD'])
+
     def test_body_line_is_not_a_status(self):
         path = self.vault / 'tasks/not.md'
         path.write_text('---\nid: n\nstatus: active\n---\nstatus: done\n', encoding='utf-8')
@@ -185,6 +203,17 @@ class ClosedTasksTest(unittest.TestCase):
         os.utime(old, (now - 45 * 86400, now - 45 * 86400))
         report = hygiene.closed_tasks(self.vault, days=30, now=now)
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/eski-tr.md'])
+
+    def test_closed_status_with_words_after_it_is_recognized(self):
+        # The core rule: the first status word decides (done ✅, Tamamlandı - teslim edildi).
+        now = time.time()
+        for name, status in (('emoji', 'done ✅'), ('turkish', 'Tamamlandı - teslim edildi'), ('kapali', 'kapalı')):
+            path = self.vault / f'tasks/{name}.md'
+            path.write_text(f'---\nid: {name}\nstatus: {status}\n---\n# {name}\n', encoding='utf-8')
+            os.utime(path, (now - 45 * 86400, now - 45 * 86400))
+        report = hygiene.closed_tasks(self.vault, days=30, now=now)
+        self.assertEqual(sorted(entry['source'] for entry in report['closed']),
+                         ['tasks/emoji.md', 'tasks/kapali.md', 'tasks/turkish.md'])
 
     def test_active_tasks_never_listed_and_missing_folder_is_empty(self):
         active = self.vault / 'tasks/aktif.md'
@@ -339,6 +368,21 @@ class HandoffAdviceTest(unittest.TestCase):
         self.assertIn('Arsiv/', text)
         self.assertNotIn('Bolum SINYALI', text)
 
+    def test_upper_case_threads_md_gets_the_same_archive_advice(self):
+        threads = self.project / 'Threads.MD'
+        threads.write_text('konu ' * 600, encoding='utf-8')
+        text = self.warn(threads)
+        self.assertIn('Buyuk devir dosyasi: "projects/ornek/Threads.MD" 600 kelime', text)
+        self.assertNotIn('Bolum SINYALI', text)
+
+    def test_hidden_note_gets_no_cap_warning_like_the_cap_scan(self):
+        for name in ('.HiddenDraft.MD', '.taslak.md'):
+            hidden = self.project / name
+            hidden.write_text('konu ' * 900, encoding='utf-8')
+            self.assertEqual(self.warn(hidden), '')
+            self.assertIsNone(hygiene.file_over_cap(self.vault, hidden))
+        self.assertEqual(hygiene.cap_scan(self.vault)['over'], [])
+
     def test_other_long_notes_keep_split_advice(self):
         plan = self.project / 'Plan.md'
         plan.write_text('konu ' * 600, encoding='utf-8')
@@ -395,6 +439,15 @@ class RealLayoutTest(unittest.TestCase):
         self.assertTrue(questions[0].startswith('Makaleler/ klasoru 60 gundur bos.'), questions[0])
         cold = [entry['folder'] for entry in hygiene.promotion(self.vault, self.state)['cold']]
         self.assertEqual(cold, ['Makaleler'])
+
+    def test_cap_check_reads_an_upper_case_md_note_like_sync(self):
+        # Sync indexes Rapor.MD as a note (source_paths.scan_skips_file folds the name); the cap
+        # scan and the post-edit check skipped it, so a long .MD note never got a warning.
+        for name in ('Makaleler/uzun.md', 'Makaleler/Rapor.MD'):
+            (self.vault / name).write_text('kelime ' * 900, encoding='utf-8')
+        self.assertEqual(sorted(entry['file'] for entry in hygiene.cap_scan(self.vault)['over']),
+                         ['Makaleler/Rapor.MD', 'Makaleler/uzun.md'])
+        self.assertEqual(hygiene.file_over_cap(self.vault, self.vault / 'Makaleler/Rapor.MD'), (900, True))
 
     def test_cap_scan_skips_code_trees_kasa_and_nested_repositories(self):
         for relative in ('node_modules/pkg/README.md', '🔐 Kasa/hesap.md', 'clone/.git/x.md', 'clone/big.md'):

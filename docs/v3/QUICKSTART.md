@@ -160,9 +160,14 @@ Each session opening shows the approved notes' readings (newest approval first, 
 lines and 800 characters, the rest as a count) and the number of pending observations, never
 their words; a withdrawn approval never appears. The block only uses the room the companion
 files leave, so it never costs `Kurallar.md` a line: when that room is short it keeps only the
-count line, then nothing. Both counts come from the index; only the newest 64 approval notes are
-read from disk, for the freshness check of the lines shown.
-`doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`
+count line, then nothing. Both counts come from the index, and the approval notes are read from
+disk only for the freshness check of the lines shown. The opening reads only a window, whatever
+the number of notes and the size of the ledger: the 64 approval-note records the index changed
+last, within 512 KiB of index payload and 512 KiB of note files, and the newest 64 ledger rows
+within the ledger's last 512 KiB. When older records are outside that window, the count is shown
+as a lower bound (`en az N`), never as a total.
+`doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`, with `en az` and the window when
+a count may be cut.
 `observation ask TEXT` keeps a question about the user (one line, 1-200 characters, no secret)
 as an open row of the machine-local `state/observation-questions.jsonl`; the same text again
 returns the same `q-` id; at most 20 are open. `observation questions` lists the open ones (a

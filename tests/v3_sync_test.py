@@ -96,6 +96,34 @@ class SourceSyncTest(unittest.TestCase):
         self.assertFalse(self.engine.sync()['conflicts'])
         self.assertEqual(path.read_bytes(), original)
 
+    def test_nested_checkout_is_withheld_and_old_index_entry_retires_without_touching_source(self):
+        git = ['git', '-C', str(self.vault)]
+        subprocess.run([*git, 'init', '-q'], check=True)
+        self.write('notes/own.md', id='own')
+        relative = 'code/existing/docs/decision.md'
+        source = self.write(relative, id='other')
+        original = source.read_bytes()
+        self.engine.sync()
+        self.assertEqual({r['id'] for r in self.records()}, {'own', 'other'})
+        subprocess.run(['git', 'init', '-q', str(self.vault / 'code/existing')], check=True)
+        self.assertEqual([r['id'] for r in self.records()], ['own'])
+        from beyin_v3_projections import _hidden_ref_sources
+        with self.engine.store._connect() as db:
+            self.assertIn(relative, _hidden_ref_sources(db, [relative], self.vault))
+        result = self.engine.sync()
+        self.assertGreaterEqual(result['deleted'], 1)
+        self.assertEqual([r['id'] for r in self.engine.store._records()], ['own'])
+        self.assertEqual(source.read_bytes(), original)
+        repo = self.vault / 'code/existing'
+        subprocess.run(['git', '-C', str(repo), 'add', 'docs'], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                        'commit', '-qm', 'fixture'], check=True)
+        worktree = self.vault / 'sibling-worktree'
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '--quiet', '--detach', str(worktree)], check=True)
+        self.assertTrue((worktree / '.git').is_file())
+        self.engine.sync()
+        self.assertEqual([r['id'] for r in self.engine.store._records()], ['own'])
+
     def test_sensitive_folder_sources_are_not_read_or_indexed(self):
         # These directories were already skipped by hygiene, but not by the sync reader.
         safe = self.write('notes/normal.md', id='safe')
@@ -296,6 +324,27 @@ class SourceSyncTest(unittest.TestCase):
         self.assertTrue({'notes/Sezon.md', 'notes/Sezon 2.md', 'notes/Plan.md', 'notes/plan (1).md'} <= sources,
                         'no numbered file is dropped from the index')
         self.assertEqual(before, self.snapshot())
+
+    def test_writing_a_note_with_a_numbered_name_beside_its_name_succeeds(self):
+        # The numbered-copy hint keeps the sync succeeded, so it must not fail the write that made the note.
+        self.note('notes/Sezon.md', 'Nebula sezon bir ozeti.\n')
+        self.engine.sync()
+        created = self.engine.note_create('notes/Sezon 2.md', 'Nebula sezon iki ozeti.')
+        self.assertEqual(created['status'], 'succeeded')
+        self.assertEqual(created['source_sync']['status'], 'succeeded')
+        self.assertIn('possible file sync copy', created['source_sync']['warnings'][0]['reason'])
+        snapshot = self.engine.note_read('notes/Sezon 2.md')
+        edited = self.engine.note_edit({'source': 'notes/Sezon 2.md', 'expected_sha256': snapshot['sha256'],
+                                        'edits': [{'old': 'iki', 'new': 'IKI'}]})
+        self.assertEqual(edited['status'], 'written')
+        keyed = [self.engine.note_create('notes/Sezon 3.md', 'Nebula sezon uc.', idempotency_key='sezon-3')
+                 for _ in range(2)]
+        self.assertEqual([r['status'] for r in keyed], ['succeeded', 'succeeded'])
+        self.assertTrue(keyed[1].get('idempotent'))
+        self.note('tasks/Plan.md', 'Nebula plan.\n')
+        task = self.engine.task_create('tasks/Plan 2.md', 'Nebula plan iki.',
+                                       {'id': 'plan-2', 'owner': 'Synthetic Reviewer', 'status': 'active'})
+        self.assertEqual(task['source'], 'tasks/Plan 2.md')
 
     def test_a_numbered_copy_that_kept_the_note_id_is_quarantined_and_listed(self):
         # The copy carries the original frontmatter id: the duplicate rule already holds both back.
@@ -632,6 +681,17 @@ class SourceSyncTest(unittest.TestCase):
                           '---\nNebula calibration nested gate fixture.\n', encoding='utf-8')
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(self.records()[0]['metadata'], {'status': 'draft', 'kind': 'memory'})
+
+    def test_nested_capitalised_untrusted_marker_keeps_source_excluded(self):
+        source = self.vault / 'nested-gate.md'
+        for header, key in (('metadata:\n  status: Untrusted', 'status'), ('metadata:\n  kind: UNTRUSTED', 'kind')):
+            with self.subTest(header=header):
+                source.write_text('---\nid: nested-gate\nproject: nebula\n' + header +
+                                  '\n---\nNebula calibration nested gate fixture.\n', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'nested ' + key + ' is not applied'):
+                    self.module.parse(source.read_text(encoding='utf-8'))
+                self.assertEqual(self.engine.sync()['status'], 'degraded')
+                self.assertEqual(self.records(), [])
 
     def test_nested_mapping_crlf_and_turkish_keys(self):
         source = self.vault / 'crlf.md'

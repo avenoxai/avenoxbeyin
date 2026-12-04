@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.20.0** ile bir oturumda hangi notların yazıldığını görebilir, geri alma planını dosyalara dokunmadan inceleyebilirsin. [Sürüm notu](docs/v3/releases/3.20.0.md) · [Önceki sürüm](docs/v3/releases/3.19.0.md).
+> **V3.21.0** ile iki bilgisayardaki kasayı Git üzerinden tek komutla eşitleyebilir, Jev için sağlayıcıyı açıkça seçebilir ve taşınan kasanın kancalarını onarabilirsin. [Sürüm notu](docs/v3/releases/3.21.0.md) · [Önceki sürüm](docs/v3/releases/3.20.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -131,7 +131,7 @@ Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı refer
 
 İstemcilerin hook ve güven akışları farklıdır. Codex Desktop'ta açık skill kullanımı ile otomatik hook teslimi aynı şey değildir; otomatik Desktop akışı henüz doğrulanmış sayılmaz. [Gerçek istemci kontrolleri](docs/v3/LIVE-CLIENTS.md).
 
-Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md).
+Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md). Birden çok bağımsız Git deposuyla çalışıyorsan her depoyu kendi yerinde bağlayıp son oturum özetini klasör yoluyla seçebilirsin. [İki depolu örnek](docs/v3/KAPI.md#birden-çok-git-deposuyla-çalışma)
 
 ## Bir kaynağı tek tuşla yakala
 

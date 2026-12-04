@@ -363,7 +363,10 @@ uzun kaynak listesi fare tekerleği veya PgUp/PgDn ile kaydırılır. Not kutusu
 ipuçları yerinde kalır. Pencere görüntüsü kullanıcı seçmeden karta eklenmez; link ve görüntü
 birlikte kaydedilebilir.
 
-Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Sayfa kimliği her
+Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Kart `cikarildi`,
+`islendi` veya `hata` durumundaysa durum değişmez ve toplu `isle` kartı almaz; ilk ham çıktı
+(`.ham/<id>.md`) korunur. Çıktı durumu ve yeniden işleme komutunu kartın dosya adıyla (`yakala isle <id>.md`) bildirir.
+Sayfa kimliği her
 sistemde aynı kuralla hesaplanır (senkronlanan bir vault'u Mac ve Windows birlikte okuyabilir):
 aynı YouTube videosu (`youtu.be`, `watch?v=`, `shorts/`, `live/`, `embed/`, `music.youtube.com`)
 ve aynı X/Twitter gönderisi tek kartta toplanır; alan adı tam eşleşir (`notyoutube.com` YouTube
@@ -510,6 +513,7 @@ Ne yapar, ne yapmaz:
   sonra biraz daha sürebilir.
 - Kopyala bir dışarı verme işlemidir. Önce kaydın şimdi de aynı içerikle verilebilir olduğu
   denetlenir; not bulunduktan sonra değiştiyse ya da artık verilemiyorsa kopyalanmaz, yeniden ara.
+  Başka bir pencere kopyalama kaydını yazıyorsa Hatırla kilidin açılmasını en fazla 30 saniye bekler.
   Sonra bu makinede bir kayıt satırı açılır ve diske yazdırılır
   (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır yazılamazsa hiçbir şey kopyalanmaz. Satır
   açıldıktan hemen sonra, metin çıkmadan önce kayıt bir kez daha denetlenir. Kopya
