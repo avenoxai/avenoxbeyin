@@ -2340,7 +2340,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
         import ctypes
 
         def descriptor(path, parts):
-            if parts == 0x07:
+            if parts in (0x07, 0x05):
                 return path.encode()
             return b'equal-for-diagnostic-read'
 
@@ -2353,6 +2353,17 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
     def test_dacl_or_group_difference_keeps_the_access_metadata_refusal(self):
         with self.assertRaisesRegex(OSError, 'different access metadata'):
             self.check({'source': (b'admins', b'a'), 'staged': (b'user', b'b')})
+
+    def test_group_only_difference_is_refused_with_the_fix_named(self):
+        # #1174: only the primary group differs (owner+DACL equal); still refused, now explained.
+        def descriptor(path, parts):
+            if parts == 0x07:
+                return path.encode()
+            return b'same'
+
+        with patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor):
+            with self.assertRaisesRegex(OSError, r'different primary group.*SetGroup'):
+                bridge._check_windows_replacement_metadata('source', 'staged')
 
 if __name__ == '__main__':
     unittest.main()
