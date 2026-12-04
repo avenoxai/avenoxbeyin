@@ -5249,6 +5249,72 @@ PALETTE = dict(PALETTES[_system_theme()])
 KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REPO', 'pdf': 'PDF', 'makale': 'SAYFA'}
 
 
+def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
+    """Rows of '#rrggbb' strings for an anti-aliased rounded rectangle, pre-blended over `bg`.
+
+    Tk on Windows draws polygons without anti-aliasing, so rounded corners come out stepped. Coverage
+    comes from each pixel centre's signed distance to the shape. Only the corner bands are computed;
+    straight edges and middle rows repeat, so a 560x300 card takes tens of milliseconds, not hundreds.
+    """
+    hexrgb = lambda c: tuple(int(c.lstrip('#')[k:k + 2], 16) for k in (0, 2, 4))
+    B, F, O = hexrgb(bg), hexrgb(fill), hexrgb(outline)
+    w, h = int(w), int(h)
+    hw, hh = w / 2, h / 2
+    band = int(r + width + 2)  # past this distance from an edge the corner no longer matters
+
+    def colour(i, j):
+        dx = abs(i + 0.5 - hw) - (hw - r)
+        dy = abs(j + 0.5 - hh) - (hh - r)
+        d = (max(dx, 0.0) ** 2 + max(dy, 0.0) ** 2) ** 0.5 + min(max(dx, dy), 0.0) - r
+        outer = min(max(0.5 - d, 0.0), 1.0)
+        inner = min(max(0.5 - d - width, 0.0), 1.0)
+        return '#%02x%02x%02x' % tuple(round(B[k] * (1 - outer) + F[k] * inner + O[k] * (outer - inner)) for k in range(3))
+
+    def row(j):
+        left = [colour(i, j) for i in range(min(band, w))]
+        if w < 2 * len(left):
+            return [colour(i, j) for i in range(w)]
+        return left + [colour(len(left), j)] * (w - 2 * len(left)) + left[::-1]
+
+    top = [row(j) for j in range(min(band, h))]
+    if h < 2 * len(top):
+        return [row(j) for j in range(h)]
+    return top + [row(len(top))] * (h - 2 * len(top)) + top[::-1]
+
+
+def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
+    """An opaque PhotoImage of `_aa_round_rect_rows`, or None; the same size and colours are made once per process."""
+    import tkinter as tk
+    key = (str(canvas.tk), int(w), int(h), r, fill, outline, width, bg)
+    cache = _aa_round_rect.__dict__.setdefault('cache', {})
+    if key not in cache:
+        try:
+            image = tk.PhotoImage(master=canvas, width=int(w), height=int(h))
+            image.put(' '.join('{' + ' '.join(row) + '}' for row in _aa_round_rect_rows(w, h, r, fill, outline, width, bg)))
+        except Exception:  # no image support (a stub Tk, a broken photo): callers fall back to the polygon
+            image = None
+        cache[key] = image
+    return cache[key]
+
+
+def _win_dwm(hwnd):
+    """Windows 11: ask the compositor for rounded window corners and, in the dark theme, a dark caption.
+
+    Both attributes are drawn by DWM itself (anti-aliased). Older Windows ignores them and keeps square
+    corners; nothing else changes.
+    """
+    import ctypes as C
+    try:
+        dwm = C.WinDLL('dwmapi')
+        dwm.DwmSetWindowAttribute.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
+        corner = C.c_int(2)  # DWMWCP_ROUND
+        dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 33, C.byref(corner), 4)  # DWMWA_WINDOW_CORNER_PREFERENCE
+        dark = C.c_int(1 if PALETTE.get('bg') == PALETTES['dark']['bg'] else 0)
+        dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 20, C.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+    except (AttributeError, OSError):
+        pass
+
+
 def _font(size, weight='normal'):
     if sys.platform == 'darwin':
         family = '.AppleSystemUIFont'
@@ -5852,13 +5918,22 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     # Main field: a soft card with the accent ring while it has the keyboard, placeholder inside.
     y = 64
-    field = _round_rect(canvas, pad, y, W - pad, y + 56, 14, fill=P['field'], outline=P['accent'], width=1.5)
+    field_on = field_off = None
+    if windows:  # Tk does not anti-alias polygons on Windows: the field is a smoothed image instead
+        field_on = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['accent'], 1.5, P['bg'])
+        field_off = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['card_line'], 1.5, P['bg'])
+    if field_on is not None and field_off is not None:
+        field = canvas.create_image(pad, y, image=field_on, anchor='nw')
+        field_focus = lambda on: canvas.itemconfigure(field, image=field_on if on else field_off)
+    else:
+        field = _round_rect(canvas, pad, y, W - pad, y + 56, 14, fill=P['field'], outline=P['accent'], width=1.5)
+        field_focus = lambda on: canvas.itemconfigure(field, outline=P['accent'] if on else P['card_line'])
     entry = tk.Entry(root, font=_font(15), fg=P['text'], bg=P['field'], insertbackground=P['accent'], insertwidth=2,
                      selectbackground=P['selected'], selectforeground=P['text'],
                      relief='flat', bd=0, highlightthickness=0)
     canvas.create_window(pad + 18, y + 12, window=entry, anchor='nw', width=W - 2 * pad - 36, height=32)
-    entry.bind('<FocusIn>', lambda _e: canvas.itemconfigure(field, outline=P['accent']))
-    entry.bind('<FocusOut>', lambda _e: canvas.itemconfigure(field, outline=P['card_line']))
+    entry.bind('<FocusIn>', lambda _e: field_focus(True))
+    entry.bind('<FocusOut>', lambda _e: field_focus(False))
     placeholder_text = 'Neden kaydediyorsun?' if (url or files or clip_text or sources) else 'Aklındakini yaz…'
     hint = {'on': False}
 
@@ -7684,6 +7759,7 @@ def _win_managed_chrome(root):
     put(hwnd, -20, get(hwnd, -20) & ~0x08000000)  # no WS_EX_NOACTIVATE
     user.SetWindowPos.argtypes = [C.c_void_p, C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_int, C.c_uint32]
     user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20)
+    _win_dwm(hwnd)
     return hwnd
 
 
