@@ -58,26 +58,43 @@ def _valid(row):
             and (row.get('note') is None or isinstance(row['note'], str)))
 
 
-def _rows(state, max_bytes=None):
-    """{id: last valid row}, in first-seen order; None when the ledger is larger than max_bytes.
+def _rows(state):
+    """{id: last valid row}, in first-seen order.
 
     Each physical line is decoded on its own, so a torn line (also one cut inside a multibyte
     character) or a foreign row is skipped, as in the learning ledger. A later row counts only
     when it carries the first row's identity; it never replaces the observation with other words.
     """
-    rows = {}
-    path = Path(state) / LEDGER
     try:
-        if max_bytes is None:
-            data = path.read_bytes()
-        else:
-            with path.open('rb') as ledger:
-                data = ledger.read(max_bytes + 1)  # as the learning ledger's opening budget (#1126)
+        data = (Path(state) / LEDGER).read_bytes()
     except FileNotFoundError:
-        return rows
-    if max_bytes is not None and len(data) > max_bytes:
-        return None
-    for line in data.split(b'\n'):
+        return {}
+    return _folded(data.split(b'\n'))
+
+
+def _tail(state, max_rows, max_bytes):
+    """(rows, cut): the newest max_rows lines within the ledger's last max_bytes, folded as _rows
+    folds the whole file; cut is True when older lines were left out. At most max_bytes + 1 bytes
+    are read and max_rows lines decoded, whatever the ledger's size. Rows are only appended, so a
+    decision is never older than its pending row: a row seen pending here is pending."""
+    try:
+        with (Path(state) / LEDGER).open('rb') as ledger:
+            size = ledger.seek(0, os.SEEK_END)
+            # One byte before the window tells whether its first line is whole (as chat_trace's tail).
+            start = max(0, size - max_bytes - 1)
+            ledger.seek(start)
+            data = ledger.read(size - start)
+    except FileNotFoundError:
+        return {}, False
+    if start:
+        data = data.partition(b'\n')[2]
+    lines = [line for line in data.split(b'\n') if line]
+    return _folded(lines[-max_rows:]), bool(start) or len(lines) > max_rows
+
+
+def _folded(lines):
+    rows = {}
+    for line in lines:
         try:
             row = json.loads(line.decode('utf-8'))
         except ValueError:
@@ -475,18 +492,20 @@ def decide(engine, ident, decision, reason=None, confirm=None):
     return result
 
 
-# SessionStart budget, as main bounds the learning ledger (#1126) and the flagged notes (#1089).
+# SessionStart window, with main's budget for the learning ledger (#1126) and the flagged notes (#1089).
 OPENING_MAX_NOTES = 64
 OPENING_MAX_BYTES = 512 * 1024
 
 
 def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYTES):
-    """Read-only, for the session opening and doctor: ((source, record id) of each approved note,
-    newest approval first; pending count), from the index alone: no note file is read here.
+    """Read-only, for the session opening and doctor: ((source, record id, reading) of each approved
+    note, newest approval first; pending count; at_least), from the index alone: no note file is read.
 
-    None, never a partial count, when the opening's budget cannot cover it: more than max_notes
-    approval notes in the index, or more than max_bytes of their index payload, of the files the
-    caller then reads, or of the raw ledger.
+    The opening's window, whatever the vault's and the ledger's size: of the newest max_notes approval
+    note records of the index (by their last change, the events sequence), each that fits in
+    max_bytes of payload, then in max_bytes of the files the caller reads; and the newest max_notes ledger
+    rows within its last max_bytes (_tail). at_least names each count the window may have cut
+    ('approved', 'pending'): that count is a lower bound, never a claim that nothing is outside.
 
     Approved: an indexed approval note `notes/gozlemler/<id>.md` of this id (kind inference,
     observation_of the id) with validity current and a readable approved_at that passes the gates
@@ -494,27 +513,48 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
     device that shares the vault (and not this ledger) sees it too, unless this device's ledger
     holds the id with a no or the note is not the approval of the row's reading (_carries). The
     caller reads them from disk through source_snapshot's freshness check. Pending: what list
-    shows, with a row whose approval note is indexed counted as decided; no lock, no ledger row."""
+    shows, with a row whose approval note is indexed counted as decided; a row whose note is
+    indexed outside the window is not counted, since the window cannot tell. No lock, no row."""
     import sqlite3
     from beyin_v3 import _rejected_inference, effective_visibility, sensitive_source
     from beyin_v3_projections import _receipt_instant
+    local, ledger_cut = _tail(store.state_dir, max_notes, max_bytes)
+    # As flagged_notes: octet_length (SQLite 3.43) takes the size from the record header.
+    size = 'octet_length(r.payload)' if sqlite3.sqlite_version_info >= (3, 43) else 'length(CAST(r.payload AS BLOB))'
     with store._connect() as db:
         try:
-            sized = db.execute('SELECT m.id, length(CAST(r.payload AS BLOB)) FROM markdown_sources m '
-                               'JOIN records r ON r.id = m.id WHERE m.source LIKE ? LIMIT ?',
-                               (FOLDER + '/o-%.md', max_notes + 1)).fetchall()
+            # The newest records by their last change (events keeps each current record's newest
+            # event, #585), measured, no payload: the order key comes from the events index.
+            newest = db.execute(
+                f'SELECT p.id, {size} FROM (SELECT m.id AS id, '
+                '(SELECT max(e.sequence) FROM events e WHERE e.record_id = m.id) AS k '
+                'FROM markdown_sources m WHERE m.source LIKE ? ORDER BY k DESC, m.id LIMIT ?) p '
+                'JOIN records r ON r.id = p.id ORDER BY p.k DESC, p.id',
+                (FOLDER + '/o-%.md', max_notes + 1)).fetchall()
         except sqlite3.OperationalError as error:
             if 'no such table' not in str(error):
                 raise  # a locked or broken index is no count of zero
-            sized = []  # a store that never synced Markdown has no ownership table
-        if len(sized) > max_notes or sum(size for _, size in sized) > max_bytes:
-            return None
-        rows = db.execute('SELECT m.source, m.id, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
-                          'WHERE m.id IN (SELECT value FROM json_each(?))',
-                          (json.dumps([ident for ident, _ in sized]),)).fetchall() if sized else []
-    local = _rows(store.state_dir, max_bytes)
-    if local is None:
-        return None
+            newest = []  # a store that never synced Markdown has no ownership table
+        approved_cut, chosen, room = len(newest) > max_notes, [], max_bytes
+        for record_id, length in newest[:max_notes]:
+            if length > room:
+                approved_cut = True  # left out, never decoded
+                continue
+            room -= length
+            chosen.append(record_id)
+        rows = []
+        if chosen:
+            # As flagged_notes: one statement, so the measured rows are the fetched rows.
+            fetched = db.execute(
+                f'WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records r '
+                'WHERE r.id IN (SELECT value FROM json_each(?1))) '
+                'SELECT n, NULL, NULL, NULL FROM total UNION ALL '
+                'SELECT NULL, m.source, m.id, r.payload FROM records r JOIN markdown_sources m ON m.id = r.id, total '
+                'WHERE n <= ?2 AND r.id IN (SELECT value FROM json_each(?1))',
+                (json.dumps(chosen), max_bytes)).fetchall()
+            if next(n for n, _, _, _ in fetched if n is not None) > max_bytes:
+                approved_cut = True  # a sync between the two reads grew them: nothing decoded
+            rows = [(source, record_id, payload) for n, source, record_id, payload in fetched if n is None]
     decided, approved = {}, []
     for source, record_id, payload in rows:
         ident = Path(source).stem
@@ -545,18 +585,30 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
         instant = _receipt_instant(record.get('approved_at'))
         if record.get('validity') == 'current' and instant is not None:
             approved.append((instant, source, record_id, row['text']))
-    size = 0
-    for _, source, _, _ in approved:
-        try:
-            size += (store.vault_root / source).stat().st_size
-        except (OSError, ValueError):
-            continue  # the freshness check reads nothing for it either
-    if size > max_bytes:
-        return None  # the caller hashes each of these files
     approved.sort(reverse=True)
-    pending = sum(row['status'] == 'pending' and not (ident in decided and _carries(row, *decided[ident]))
-                  for ident, row in local.items())
-    return [(source, record_id, reading) for _, source, record_id, reading in approved], pending
+    kept, room = [], max_bytes
+    for item in approved:
+        try:
+            length = (store.vault_root / item[1]).stat().st_size
+        except (OSError, ValueError):
+            length = 0  # the freshness check reads nothing for it either
+        if length > room:
+            approved_cut = True  # the caller hashes each kept file: this one stays unread
+            continue
+        room -= length
+        kept.append(item)
+    pending = [ident for ident, row in local.items()
+               if row['status'] == 'pending' and not (ident in decided and _carries(row, *decided[ident]))]
+    unknown = set()
+    outside = [note_source(ident) for ident in pending if note_source(ident) not in {row[0] for row in rows}]
+    if approved_cut and outside:
+        with store._connect() as db:
+            unknown = {Path(source).stem for (source,) in db.execute(
+                'SELECT source FROM markdown_sources WHERE source IN (SELECT value FROM json_each(?))',
+                (json.dumps(outside),))}
+    at_least = [name for name, cut in (('approved', approved_cut), ('pending', ledger_cut or bool(unknown))) if cut]
+    return ([(source, record_id, reading) for _, source, record_id, reading in kept],
+            len(pending) - len(unknown), at_least)
 
 
 def _row_of(ident, metadata, body):

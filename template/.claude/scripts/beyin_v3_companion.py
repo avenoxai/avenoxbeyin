@@ -1884,16 +1884,14 @@ def _observation_line(text):
 
 
 def observations_block(store):
-    """(block, approved sources, approved count, pending count) for the opening; read-only.
+    """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
+    'pending': M}, with 'at_least' naming each count the opening's window may have cut.
 
     The approved notes pass the same gates as every companion source (index, privacy, trust,
     freshness); a pending observation is only a number, its words never reach the opening.
-    Over the opening's budget (opening_counts) there is no block and both counts are None."""
+    The counts come from the opening's window (opening_counts): a cut count is shown as "en az N"."""
     from beyin_v3_observations import FOLDER, opening_counts
-    counts = opening_counts(store)  # from the index: no note file is read to count
-    if counts is None:
-        return '', [], None, None
-    approvals, pending = counts
+    approvals, pending, at_least = opening_counts(store)  # from the index: no note file is read to count
     sources = [source for source, _, _ in approvals]
     owned = {source: (record_id, reading.strip()) for source, record_id, reading in approvals}
     texts = []
@@ -1906,9 +1904,13 @@ def observations_block(store):
                  if (record.get('id'), record.get('text')) == owned.get(record['source'])}
         texts = [shown[source] for source in sources if shown.get(source)]
     approved = len(texts)
-    count = f'Onay bekleyen gözlem: {pending} (`beyin.py observation list`).\n'
+    counts = {'approved': approved, 'pending': pending}
+    if at_least:
+        counts['at_least'] = at_least
+    words = {name: f'en az {counts[name]}' if name in at_least else f'{counts[name]}' for name in ('approved', 'pending')}
+    count = f'Onay bekleyen gözlem: {words["pending"]} (`beyin.py observation list`).\n'
     if not approved and not pending:
-        return '', [], 0, 0
+        return '', [], counts
     lines = []
     for text in texts:
         line = f'- {text}\n'
@@ -1916,8 +1918,8 @@ def observations_block(store):
             break
         lines.append(line)
     more = approved - len(lines)
-    head = f'\nKullanıcı hakkında onaylı gözlemler ({approved}):\n' + ''.join(lines) if approved else '\n'
-    return head + (f'(+{more})\n' if more else '') + count, sources, approved, pending
+    head = f'\nKullanıcı hakkında onaylı gözlemler ({words["approved"]}):\n' + ''.join(lines) if approved else '\n'
+    return head + (f'(+{more})\n' if more else '') + count, sources, counts
 
 
 def observation_view(block, budget):
@@ -2093,9 +2095,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     block, observed = '', []
     try:
-        block, observed, approved, pending = observations_block(store)
+        block, observed, counts = observations_block(store)
         if report is not None:
-            report['observations'] = None if approved is None else {'approved': approved, 'pending': pending}
+            report['observations'] = counts
     except Exception:
         pass  # Like the size check: observations must never cost the session its context.
     fixed = len(header) + len(notice) + sum(len(label) for label, _, _ in sections)

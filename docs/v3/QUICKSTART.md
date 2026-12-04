@@ -161,10 +161,13 @@ lines and 800 characters, the rest as a count) and the number of pending observa
 their words; a withdrawn approval never appears. The block only uses the room the companion
 files leave, so it never costs `Kurallar.md` a line: when that room is short it keeps only the
 count line, then nothing. Both counts come from the index, and the approval notes are read from
-disk only for the freshness check of the lines shown. The opening reads at most 64 approval notes
-and 512 KiB of their index records, of their files and of the ledger; over that budget it shows no
-block and no number, never a partial count.
-`doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`, or that the budget is exceeded.
+disk only for the freshness check of the lines shown. The opening reads only a window, whatever
+the number of notes and the size of the ledger: the 64 approval-note records the index changed
+last, within 512 KiB of index payload and 512 KiB of note files, and the newest 64 ledger rows
+within the ledger's last 512 KiB. When older records are outside that window, the count is shown
+as a lower bound (`en az N`), never as a total.
+`doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`, with `en az` and the window when
+a count may be cut.
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments

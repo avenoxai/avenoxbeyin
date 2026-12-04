@@ -388,9 +388,11 @@ def companion_opening_lines(opening):
                          'bütçesini gözden geçirin.')
     counts = opening.get('observations')
     if isinstance(counts, dict):
-        lines.append(f'Gözlemler (bilgi): onaylı {counts.get("approved", 0)}, onay bekleyen {counts.get("pending", 0)}.')
-    elif 'observations' in opening:
-        lines.append('Gözlemler (bilgi): açılış sınırını aşıyor (en çok 64 not ve 512 KiB), sayılmadı.')
+        # A count the opening's window may have cut is a lower bound (en az), never a total.
+        cut = counts.get('at_least') or []
+        words = {name: f'{"en az " if name in cut else ""}{counts.get(name, 0)}' for name in ('approved', 'pending')}
+        lines.append(f'Gözlemler (bilgi): onaylı {words["approved"]}, onay bekleyen {words["pending"]}'
+                     + (' (açılış yalnız en yeni 64 kaydı ve 512 KiB okur).' if cut else '.'))
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):
