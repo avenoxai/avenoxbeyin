@@ -623,9 +623,12 @@ class HookTest(QuestionCase):
     def bisected_reads(self, smaller, session_id):
         """A whole SessionStart, the first `smaller` client re-budgets forced one character smaller
         (2 = the bisect path): (text, renders, reads of the observation block and its question).
-        Main's general-search decode of the whole index (_records) is left out."""
-        calls, general = [], []
+        Main's general-search decode of the whole index (_records) is left out. read: per call of the
+        hook's one read of the block (opening_observations) or of the question (opening_question),
+        (main's _records calls inside it, the reads made by its end)."""
+        calls, general, read = [], [], []
         rebudget, records = companion.client_rebudget, runtime.MemoryStore._records
+        read_block, read_question = companion.opening_observations, observations.opening_question
 
         def forced(harness, budget, text):
             calls.append(budget)
@@ -638,15 +641,29 @@ class HookTest(QuestionCase):
             finally:
                 general.append(len(reads['payloads']) - before)
 
+        def counts():
+            return {'index payloads': len(reads['payloads']) - sum(general),
+                    'ledger reads': len(reads['ledger_bytes']), 'ledger rows': len(reads['ledger_rows']),
+                    'note files': sorted(reads['notes']),
+                    'question reads': len(asked['bytes']), 'question rows': len(asked['rows'])}
+
+        def once(reader):
+            def counted(*args, **kwargs):
+                before = len(general)
+                try:
+                    return reader(*args, **kwargs)
+                finally:
+                    read.append((len(general) - before, counts()))
+            return counted
+
         # A generous hook budget: the bisect runs all its renders on a slow machine too.
         with patch.object(hook, 'HOOK_BUDGET', 600), patch.object(companion, 'client_rebudget', forced), \
-                patch.object(runtime.MemoryStore, '_records', all_records), counted_question_reads() as asked, \
-                opening_test.ObservationOpeningTest.counted_reads(self) as reads:
+                patch.object(runtime.MemoryStore, '_records', all_records), \
+                patch.object(companion, 'opening_observations', once(read_block)), \
+                patch.object(observations, 'opening_question', once(read_question)), \
+                counted_question_reads() as asked, opening_test.ObservationOpeningTest.counted_reads(self) as reads:
             text = self.hook_start(session_id)
-        return text, len(calls), {'index payloads': len(reads['payloads']) - sum(general),
-                                  'ledger reads': len(reads['ledger_bytes']), 'ledger rows': len(reads['ledger_rows']),
-                                  'note files': sorted(reads['notes']),
-                                  'question reads': len(asked['bytes']), 'question rows': len(asked['rows'])}
+        return text, len(calls), counts(), read
 
     def test_a_bisected_opening_with_the_question_reads_each_source_once(self):
         """#1103 round 4 with the question line: on the client re-budget's bisect path a whole
@@ -658,13 +675,18 @@ class HookTest(QuestionCase):
         observations.decide(self.engine, ident, 'approve', confirm=confirm)
         self.observe('Prefers calls for urgent news', 'Call me when it is urgent')
         names = [path.name for path in (self.vault / 'notes/gozlemler').iterdir()]
-        single, renders, once = self.bisected_reads(0, 'synthetic-question-single')
+        single, renders, once, read = self.bisected_reads(0, 'synthetic-question-single')
         self.assertEqual(renders, 1)
         self.assertEqual(once, {'index payloads': 1, 'ledger reads': 1, 'ledger rows': 3, 'note files': names,
                                 'question reads': 1, 'question rows': 1})
-        text, renders, reads = self.bisected_reads(2, 'synthetic-question-bisect')
+        # One question read, then one block read; all made by its end, none by main's _records there.
+        self.assertEqual([calls for calls, _ in read], [0, 0])
+        self.assertEqual(read[-1][1], once)
+        text, renders, reads, read = self.bisected_reads(2, 'synthetic-question-bisect')
         self.assertGreaterEqual(renders, 10)  # re-budget, then the bisect
         self.assertEqual(reads, once)  # each read once per hook run, as with one render
+        self.assertEqual([calls for calls, _ in read], [0, 0])
+        self.assertEqual(read[-1][1], once)  # before the first render: no render reads any of them
         lines = '- Plans shipments on Tuesdays\n' + line(Q1, 1) + COUNT.format(1)
         self.assertIn(lines, single)
         self.assertIn(lines, text)  # the same lines
