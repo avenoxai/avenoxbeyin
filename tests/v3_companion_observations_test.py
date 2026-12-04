@@ -95,7 +95,8 @@ class ObservationOpeningTest(unittest.TestCase):
     def note(self, text, approved_at=None, rejected=False, **extra):
         """One approval note in the shape `observation approve` writes (or one later withdrawn), at a chosen time."""
         self.made += 1
-        ident = 'o-' + hashlib.sha256(f'note-{self.made}'.encode()).hexdigest()[:12]
+        # The id observation add gives this reading and quote.
+        ident = observations._identity(SESSION, 'tendency', text, f'QUOTE_{self.made} said in session')
         metadata = {'kind': 'inference'}
         if rejected:
             metadata.update(validity='rejected', rejected_reason='The user said no.',
@@ -241,7 +242,7 @@ class ObservationOpeningTest(unittest.TestCase):
         from beyin_v3_sync import render
         folder = self.vault / 'notes/gozlemler'
         folder.mkdir(parents=True, exist_ok=True)
-        ident = 'o-' + hashlib.sha256(f'many-{number}'.encode()).hexdigest()[:12]
+        ident = observations._identity(SESSION, 'tendency', text, f'MANY_QUOTE_{number}')
         metadata = {'kind': 'inference', 'validity': 'current', 'approved_at': approved_at.isoformat(),
                     'observation_type': 'tendency', 'observation_of': ident,
                     'evidence': [{'session': SESSION, 'quote': f'MANY_QUOTE_{number}'}], 'visibility': 'internal'}
@@ -396,15 +397,29 @@ class ObservationOpeningTest(unittest.TestCase):
         """The note of the row's own reading and quote, synced before its ledger row landed (or from
         another device): the card is shown and the row is no longer pending, as observation list says.
         Another heading over the same quote is no approval of this reading (#1237: _approved_note)."""
-        for case in ('same reading', 'other device', 'decided here', 'other heading', 'other type'):
+        from beyin_v3_sync import render
+        for case in ('same reading', 'other device', 'decided here', 'crlf', 'other heading', 'other type',
+                     'edited elsewhere'):
             with self.subTest(case=case):
                 self.build(NOTES)
                 ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Reads mail at 7',
                                          'I read mail at 7')['id']
                 if case == 'decided here':
                     observations.decide(self.engine, ident, 'approve', confirm=self.confirm(ident))
+                elif case == 'crlf':
+                    # The same note after a checkout or editor that writes CRLF line ends.
+                    path = self.vault / f'notes/gozlemler/{ident}.md'
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(render(
+                        {'kind': 'inference', 'validity': 'current', 'approved_at': BASE.isoformat(),
+                         'observation_type': 'tendency', 'observation_of': ident,
+                         'evidence': [{'session': SESSION, 'quote': 'I read mail at 7'}], 'visibility': 'internal'},
+                        '# Reads mail at 7\n\nReads mail at 7\n\nKanıt: "I read mail at 7"\n')
+                        .replace('\n', '\r\n').encode('utf-8'))
+                    self.assertIn(b'\r\n', path.read_bytes())
+                    self.assertEqual(self.engine.sync()['status'], 'succeeded')
                 else:
-                    heading = 'Another reading' if case == 'other heading' else 'Reads mail at 7'
+                    heading = 'Another reading' if case in ('other heading', 'edited elsewhere') else 'Reads mail at 7'
                     # The bytes observation approve writes, synced in by the note writer.
                     self.engine.note_create(
                         f'notes/gozlemler/{ident}.md',
@@ -413,11 +428,15 @@ class ObservationOpeningTest(unittest.TestCase):
                          'observation_type': 'reaction' if case == 'other type' else 'tendency',
                          'observation_of': ident,
                          'evidence': [{'session': SESSION, 'quote': 'I read mail at 7'}], 'visibility': 'internal'})
-                if case == 'other device':
+                if case in ('other device', 'edited elsewhere'):
                     (self.state / 'observations.jsonl').unlink()  # this device never saw the row
                 report = {}
                 text = self.opening(report=report)
-                if case in ('other heading', 'other type'):
+                if case == 'edited elsewhere':
+                    # The id binds the approved reading: another heading under it was never approved.
+                    self.assertEqual(report['observations'], {'approved': 0, 'pending': 0})
+                    self.assertNotIn('Another reading', text)
+                elif case in ('other heading', 'other type'):
                     self.assertEqual(report['observations'], {'approved': 0, 'pending': 1})
                     self.assertNotIn(HEADER, text)
                     self.assertIn('\n' + COUNT.format(1), text)
