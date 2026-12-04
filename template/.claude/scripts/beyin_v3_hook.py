@@ -2060,13 +2060,19 @@ def main(*, grant_origin=None):
                         ask = opening_question(state) or False
                     except Exception:
                         ask = False  # a question must never cost the session its context
+                # Read the observation window once: every render below (client re-budgets) shows the same.
+                try:
+                    from beyin_v3_observations import opening_counts
+                    counted = opening_counts(store)
+                except Exception as error:
+                    counted = error  # each render fails it as its own read did: no observation block
 
                 def render_opening(budget):
                     report = {}
                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
                                                  query, receipt, warning, project=project, report=report,
                                                  rules_project=rules_project, ambient_snapshot=not native_start,
-                                                 ask=ask)
+                                                 ask=ask, counted=counted)
                     return rendered, report.get('related_records', [])
 
                 text, usage_records = render_opening(limit)

@@ -738,6 +738,50 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertIn(block(['Reads mail at 7'], 1), texts[1])
         self.assertEqual(self.ledger_state(), before)
 
+    def test_a_re_rendered_opening_reads_the_window_once(self):
+        """A client re-budget renders the opening again; the index and ledger window of the counts is
+        read once per SessionStart, so the bound holds for the whole hook, not for one render."""
+        approved = observations.add(self.vault, self.state, SESSION, 'tendency', 'Reads mail at 7', 'I read mail at 7')
+        observations.decide(self.engine, approved['id'], 'approve', confirm=self.confirm(approved['id']))
+        self.pending(2)
+        calls = []
+        rebudget = companion.client_rebudget
+
+        def once_smaller(harness, budget, text):
+            calls.append(budget)
+            return budget - 1 if len(calls) == 1 else rebudget(harness, budget, text)
+
+        window, index = [], []
+        counts = observations.opening_counts
+
+        def counted_window(*args, **kwargs):
+            # The index payloads this read decodes (retrieval decodes the index on its own path).
+            window.append(1)
+            before = len(reads['payloads'])
+            try:
+                return counts(*args, **kwargs)
+            finally:
+                index.extend(reads['payloads'][before:])
+
+        payload = dict(hook_event_name='SessionStart', session_id='synthetic-observation-hook')
+        output = io.StringIO()
+        argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude']
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
+                patch.object(sys, 'stdout', output), \
+                patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True), \
+                patch.object(companion, 'client_rebudget', once_smaller), \
+                patch.object(observations, 'opening_counts', counted_window), self.counted_reads() as reads:
+            hook.main()
+        text = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+        self.assertGreaterEqual(len(calls), 2)  # the opening was rendered twice
+        # The index and ledger window once per SessionStart: one ledger read, each row and each
+        # index payload of the window decoded once.
+        self.assertEqual({'window': len(window), 'ledger reads': len(reads['ledger_bytes']),
+                          'ledger rows': len(reads['ledger_rows']), 'index payloads': len(index)},
+                         {'window': 1, 'ledger reads': 1, 'ledger rows': 4, 'index payloads': 1})
+        self.assertIn(block(['Reads mail at 7'], 2), text)  # the card is unchanged
+        self.assertEqual(text.count(HEADER), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
