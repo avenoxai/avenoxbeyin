@@ -1548,6 +1548,8 @@ def parser(note_namespace=None, is_json=False):
     settings.add_argument("--secret-filter", choices=("on", "off"))
     settings.add_argument("--daily-layout", choices=("flat", "v3", "off"),
                           help="Vault-wide receipt views (default v3, off disables them); applied by the next sync")
+    settings.add_argument("--person-template", choices=("seed", "off"),
+                          help="off: install and update no longer create 📋 Templates/Kisi.md (an existing file is kept)")
     settings.add_argument("--update-notifications", choices=("on", "off"))
     settings.add_argument("--last-session-chars", type=int, help="Hygiene limit for Last-Session.md; 0 turns it off")
     settings.add_argument("--threads-chars", type=int, help="Hygiene limit for Threads.md; 0 turns it off")
@@ -2010,6 +2012,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.note_language is not None:
                 preferences.note_language_tag(args.note_language)
             daily_layout = preferences.read_daily_layout(vault)  # validate before saving any setting
+            person_template = preferences.read_person_template(vault)
             import beyin_v3_companion as companion
             limits = {name: value for name, value in (('Last-Session.md', args.last_session_chars),
                                                       ('Threads.md', args.threads_chars)) if value is not None}
@@ -2109,6 +2112,10 @@ def main(argv=None, return_result=False, outside_check=True):
             result['daily_layout'] = daily_layout
             if args.daily_layout is not None:
                 result['daily_layout'] = preferences.save_daily_layout(vault, args.daily_layout)
+                result['status'] = 'saved'
+            result['person_template'] = person_template
+            if args.person_template is not None:
+                result['person_template'] = preferences.save_person_template(vault, args.person_template)
                 result['status'] = 'saved'
             if exclusion_notice:
                 result['exclusion_notice'] = exclusion_notice
