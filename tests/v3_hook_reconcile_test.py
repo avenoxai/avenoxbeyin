@@ -318,13 +318,92 @@ class HookReconcileTest(unittest.TestCase):
         path = self.vault / '.claude/settings.local.json'
         data = json.loads(path.read_text())
         data['user_setting'] = 'preserve me'
+        data['permissions'] = {'allow': ['Bash(git status)']}  # what Claude Code adds by itself
         path.write_text(json.dumps(data))
         res = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile'], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)['status'], 'reconciled')
+        # The record follows the reconciled hook commands but never takes the user's own keys (#353).
+        import base64
+        record = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files']['.claude/settings.local.json']
+        baseline = json.loads(base64.b64decode(record['installed_content']))
+        self.assertNotIn('user_setting', baseline)
+        self.assertNotIn('permissions', baseline)
         uninstall = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state), '--uninstall'], env=self.env, capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(uninstall.returncode, 0)
-        self.assertEqual(json.loads(path.read_text())['user_setting'], 'preserve me')
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+        self.assertEqual(json.loads(uninstall.stdout)['status'], 'uninstalled')
+        left = json.loads(path.read_text())
+        self.assertEqual(left['user_setting'], 'preserve me')
+        self.assertEqual(left['permissions'], {'allow': ['Bash(git status)']})
+        self.assertNotIn('hooks', left)
 
+
+    def moved_vault(self):
+        import shutil
+        moved = self.root / 'Moved Vault'
+        shutil.move(str(self.vault), str(moved))
+        self.vault = moved
+
+    def uninstall_result(self):
+        return subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state),
+                               '--uninstall'], env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_failed_record_write_is_reported_and_force_repairs_it(self):
+        import importlib.util
+        from unittest import mock
+        self.install()
+        self.moved_vault()
+        record = self.state / 'v3-install.json'
+        before = record.read_bytes()
+        vault_before = {path: path.read_bytes() for path in self.vault.rglob('*') if path.is_file()
+                        and not path.name.endswith('.bak')}
+        # A file-system fault cannot hold on POSIX: the CLI opens its store first, which sets the
+        # state folder back to 0o700 (MemoryStore), so only the record write itself is made to fail.
+        spec = importlib.util.spec_from_file_location('v3_cli_record_fault', CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        write = cli._write_hook_json
+        refused = []
+
+        def refuse_record(path, data):
+            if Path(path) == record.resolve():
+                refused.append(path)
+                raise PermissionError(13, 'Permission denied', str(path))
+            return write(path, data)
+
+        with clean_environ(**self.env), mock.patch.object(cli, '_write_hook_json', refuse_record):
+            error, code = cli.main(['--vault', str(self.vault), '--state', str(self.state), 'hook-reconcile'],
+                                   return_result=True)
+        self.assertEqual(len(refused), 1, error)  # the setup must reach the record write
+        self.assertNotEqual(code, 0, error)
+        self.assertIn('v3-install.json', error['message'])
+        self.assertEqual(record.read_bytes(), before)
+        after = {path: path.read_bytes() for path in self.vault.rglob('*') if path.is_file()
+                 and not path.name.endswith('.bak')}
+        self.assertEqual(after, vault_before)
+        repaired = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile', '--force'],
+                                  env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        # The rollback left the old hooks and record in step, so uninstall alone cannot tell a repair.
+        self.assertEqual(self.doctor_report()['hook_paths']['status'], 'ok')
+        settings = self.vault / '.claude/settings.local.json'
+        self.assertEqual(json.loads(record.read_text(encoding='utf-8'))['files']['.claude/settings.local.json']['installed_hash'],
+                         hashlib.sha256(settings.read_bytes()).hexdigest())
+        uninstall = self.uninstall_result()
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+
+    def test_hash_only_hook_record_follows_the_reconcile(self):
+        self.install()
+        record = self.state / 'v3-install.json'
+        manifest = json.loads(record.read_text(encoding='utf-8'))
+        manifest['files']['.claude/settings.local.json'].pop('installed_content')  # an older record keeps only the hash
+        record.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
+        self.moved_vault()
+        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile'],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        uninstall = self.uninstall_result()
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
 
     def test_hook_reconcile_syncs_runtime_json_and_launchers_and_manifest(self):
         self.install()

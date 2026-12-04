@@ -951,21 +951,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     all_new_commands = []
     reconciled_originals = {}
 
-    for name in HOOK_FILES:
-        path = vault / name
-        if not path.is_file():
-            continue
-        if name not in stale_files and not force:
-            continue
-
-        try:
-            original_bytes = path.read_bytes()
-            data = json.loads(original_bytes.decode("utf-8"))
-            if not isinstance(data, dict):
-                continue
-        except (OSError, ValueError, UnicodeError):
-            continue
-
+    def rewrite(name, data):
+        """Point the managed handlers of one parsed hook file at this vault, state and interpreter."""
         file_reconciled = 0
         changes = []
 
@@ -1066,6 +1053,24 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                                 if harness == "codex":
                                     handler["commandWindows"] = windows
                                 file_reconciled += 1
+        return file_reconciled, changes
+
+    for name in HOOK_FILES:
+        path = vault / name
+        if not path.is_file():
+            continue
+        if name not in stale_files and not force:
+            continue
+
+        try:
+            original_bytes = path.read_bytes()
+            data = json.loads(original_bytes.decode("utf-8"))
+            if not isinstance(data, dict):
+                continue
+        except (OSError, ValueError, UnicodeError):
+            continue
+
+        file_reconciled, changes = rewrite(name, data)
 
         if file_reconciled > 0:
             if path.read_bytes() != original_bytes:
@@ -1164,6 +1169,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     file_path = vault / name
                     baseline = base64.b64decode(files[name].get("installed_content") or "")
                     original = reconciled_originals.get(name, b"")
+                    if not baseline and original and hashlib.sha256(original).hexdigest() == files[name].get("installed_hash"):
+                        baseline = original  # an older record keeps only the hash: the bytes it names
                     # Never adopt user edits as installer-owned content.
                     adopt = False
                     if baseline.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
@@ -1180,7 +1187,29 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                         file_bytes = file_path.read_bytes()
                         files[name]["installed_hash"] = hashlib.sha256(file_bytes).hexdigest()
                         files[name]["installed_content"] = base64.b64encode(file_bytes).decode("ascii")
-            _write_hook_json(manifest_path, manifest)
+                    elif not adopt and name in HOOK_FILES and baseline:
+                        # The user's own keys stay out of the record: the baseline gets only this
+                        # reconcile's handler rewrite, so it keeps matching the managed handlers (#353).
+                        base_data = json.loads(baseline.decode("utf-8"))
+                        if isinstance(base_data, dict) and rewrite(name, base_data)[0]:
+                            base_bytes = (json.dumps(base_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                            files[name]["installed_hash"] = hashlib.sha256(base_bytes).hexdigest()
+                            files[name]["installed_content"] = base64.b64encode(base_bytes).decode("ascii")
+            try:
+                _write_hook_json(manifest_path, manifest)
+            except OSError as exc:
+                # Files and record change together or not at all: a plain rerun would find valid hooks
+                # and stop, so put the reconciled files back before reporting the failure.
+                kept = []
+                for name, data in reconciled_originals.items():
+                    try:
+                        (vault / name).write_bytes(data)
+                    except OSError:
+                        kept.append(name)
+                raise RuntimeError("v3-install.json could not be updated (" + str(exc) + "); " +
+                                   ("reconciled files left changed: " + ", ".join(kept) + "; fix the cause, then run "
+                                    "beyin.py hook-reconcile --force" if kept else
+                                    "nothing changed; fix the cause, then run beyin.py hook-reconcile again")) from exc
         except (OSError, ValueError, UnicodeError):
             pass
 
