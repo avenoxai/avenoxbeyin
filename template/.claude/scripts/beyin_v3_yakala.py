@@ -4385,6 +4385,30 @@ def _source_row_layout(count, room):
     return max(36, min(44, (room + 4) // max(count, 1))) - 4, 4
 
 
+def _source_list_heights(content_height, room):
+    """(viewport, scroll height) of the source list.
+
+    A canvas shows rows 0..height-1, so an outline drawn on its last row is cut off. The cards start one
+    pixel down and the list keeps one more pixel below the last card, so both edges of every card show.
+    """
+    return min(content_height, room) + 2, content_height + 2
+
+
+WIN_ICON_FONTS = ('Segoe Fluent Icons', 'Segoe MDL2 Assets')
+CHECK_BOX, CHECK_BOX_CHECKED = '\ue739', '\ue73d'  # Checkbox, CheckboxCompositeReversed
+
+
+def _check_glyph_font(families, windows=None):
+    """The Windows icon font that draws a check box, or None.
+
+    Tk on Windows draws polygons without anti-aliasing, and Segoe UI has no '✓', so the fallback glyph
+    came out jagged. The icon font draws the box and its tick as one smoothed glyph of the same size.
+    """
+    if not (os.name == 'nt' if windows is None else windows):
+        return None
+    return next((family for family in WIN_ICON_FONTS if family in families), None)
+
+
 def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt', entry=None, reveal=None, layout=(58, 8)):
     """Independent source cards with a check box and a shortcut badge; consume shortcuts before Entry's class bindings.
 
@@ -4398,6 +4422,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     name_font, detail_font, badge_font = _font(12, 'bold'), _font(11), _font(10, 'bold')
     badge_measure = tkfont.Font(root=root, font=badge_font).measure
     name_measure = tkfont.Font(root=root, font=name_font).measure
+    icons = _check_glyph_font(set(getattr(tkfont, 'families', lambda **_options: ())(root=root)))
     mark = 9 if height >= 40 else 8
 
     def paint():
@@ -4407,8 +4432,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
                                  outline=P['accent'] if on else P['faint'] if hover else P['card_line'])
             canvas.itemconfigure(tile['name'], fill=P['text'] if on else P['soft'])
             canvas.itemconfigure(tile['detail'], fill=P['soft'] if on else P['muted'])
-            canvas.itemconfigure(tile['mark'], fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
-            canvas.itemconfigure(tile['tick'], state='normal' if on else 'hidden')
+            if tile['fill'] is not None:
+                canvas.itemconfigure(tile['fill'], state='normal' if on else 'hidden')
+                canvas.itemconfigure(tile['mark'], state='hidden' if on else 'normal', fill=P['soft'] if hover else P['faint'])
+            else:
+                canvas.itemconfigure(tile['mark'], fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
+            canvas.itemconfigure(tile['tick'], state='normal' if on and tile['fill'] is None else 'hidden')
             if tile['badge'] is not None:
                 canvas.itemconfigure(tile['badge'], fill=P['chip'] if on else P['key'], outline=P['accent'] if on else P['key_line'])
                 canvas.itemconfigure(tile['keys'], fill=P['chip_text'] if on else P['muted'])
@@ -4418,7 +4447,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
         card = _round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])
         # Links can be combined now, so every source is a check box.
         cx = pad + 18 + mark
-        shape = _round_rect(canvas, cx - mark, middle - mark, cx + mark, middle + mark, 5, width=1.5)
+        if icons:
+            fill = canvas.create_text(cx, middle, text=CHECK_BOX_CHECKED, font=(icons, 15), fill=P['accent'], state='hidden')
+            shape = canvas.create_text(cx, middle, text=CHECK_BOX, font=(icons, 15), fill=P['faint'])
+        else:
+            fill = None
+            shape = _round_rect(canvas, cx - mark, middle - mark, cx + mark, middle + mark, 5, width=1.5)
         tick = canvas.create_text(cx, middle, text='✓', fill=P['accent_text'], font=_font(10, 'bold'))
         text_x = cx + mark + 14
         right = width - pad - 14
@@ -4454,7 +4488,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
                                            text=_fit(canvas, source['label'], name_font, right - text_x))
             detail = canvas.create_text(text_x, middle + 11, anchor='w', font=detail_font,
                                         text=_fit(canvas, value, detail_font, right - text_x))
-        tile = dict(source=source, card=card, name=name_item, detail=detail, mark=shape, tick=tick,
+        tile = dict(source=source, card=card, name=name_item, detail=detail, mark=shape, tick=tick, fill=fill,
                     badge=badge, keys=keys_text, hover=False)
         tiles.append(tile)
 
@@ -4469,7 +4503,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             tile['hover'] = entered
             canvas.configure(cursor='hand2' if entered else '')
             paint()
-        for item in [card, shape, tick, name_item, detail, badge, keys_text] + extras:
+        for item in [card, fill, shape, tick, name_item, detail, badge, keys_text] + extras:
             if item is None:
                 continue
             canvas.tag_bind(item, '<Button-1>', toggle)
@@ -5870,20 +5904,21 @@ def popup(vault, context=None, state=None, root=None, session=None):
         y += 26
         # Cards shrink to one line first; only then does the list scroll.
         room = max(40, min(480, max_height - y - 64))  # 64: gap, hairline and footer below the list
+        room -= 2  # the pixel of air above and below the cards comes out of the same budget
         layout = _source_row_layout(len(sources), room)
         pitch = sum(layout)
         content_height = pitch * len(sources) - layout[1]  # no gap after the last card
-        viewport = min(content_height, room)
-        scrolling = content_height > viewport
+        viewport, scroll_height = _source_list_heights(content_height, room)
+        scrolling = content_height > room
         rows = tk.Canvas(root, width=W - 2 * pad, height=viewport, highlightthickness=0, bd=0, bg=P['bg'])
         canvas.create_window(pad, y, window=rows, anchor='nw', width=W - 2 * pad, height=viewport)
-        rows.configure(scrollregion=(0, 0, W - 2 * pad, content_height))
+        rows.configure(scrollregion=(0, 0, W - 2 * pad, scroll_height))
 
         def reveal(row):
             if scrolling:
-                rows.yview_moveto(min(row * pitch, content_height - viewport) / content_height)
+                rows.yview_moveto(min(row * pitch, scroll_height - viewport) / scroll_height)
 
-        _windows_source_cards(rows, root, sources, 0, W - 2 * pad, 1,
+        _windows_source_cards(rows, root, sources, 1, W - 2 * pad, 1,
                               key_label='Option' if sys.platform == 'darwin' and os.name != 'nt' else 'Alt',
                               entry=entry, reveal=reveal, layout=layout)
         if scrolling:
