@@ -793,6 +793,9 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
     if current == 'busy':
         raise WebError(409, _busy_message(running))  # a second server would orphan the first
     if current == 'running':
+        if read_only and not running.get('read_only'):
+            # The mode is fixed at start: reopening would hand out a write-enabled page.
+            raise WebError(409, 'Yazma açık bir web görünümü çalışıyor; salt okunur açmak için önce beyin.py web durdur')
         url = launch_url(running)
         # Don't expose launch token in human output (#691.1)
         display_url = f'http://127.0.0.1:{running["port"]}/'
