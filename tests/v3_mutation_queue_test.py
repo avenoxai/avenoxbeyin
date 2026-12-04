@@ -1113,12 +1113,12 @@ class MutationQueueTest(unittest.TestCase):
     def test_a_copy_that_cannot_be_read_does_not_add_another(self):
         from unittest.mock import patch
         path, mutation_id, first = self._conflicted_update()
-        read_bytes = Path.read_bytes
-        def locked_copy(target):
+        open_file = Path.open
+        def locked_copy(target, *args, **kwargs):
             if target.name == Path(first).name:
                 raise PermissionError(13, 'held by another program')
-            return read_bytes(target)
-        with patch.object(Path, 'read_bytes', locked_copy):
+            return open_file(target, *args, **kwargs)
+        with patch.object(Path, 'open', locked_copy):
             self.assertEqual(self._retry(mutation_id)['status'], 'failed')
         self.assertEqual(self._copies(path), [Path(first).name])
 

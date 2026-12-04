@@ -876,7 +876,10 @@ def repair_bound_logs(state, vault):
     database = state / "memory.sqlite3"
     proven = set()
     for backup in state.glob("memory-before-rebind*.sqlite3"):
-        info = backup.lstat()
+        try:
+            info = backup.lstat()
+        except FileNotFoundError:
+            continue
         if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0):
             continue
         try:

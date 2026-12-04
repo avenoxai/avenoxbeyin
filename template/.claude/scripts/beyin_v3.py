@@ -617,9 +617,6 @@ _WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 _MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
                             r"(?:\s+\"[^\"]*\")?\s*\)")
 
-# Fenced blocks (``` or ~~~, any fence length) and inline code spans quote links, they do not make them.
-# A closing fence may end in \r: notes written on Windows keep CRLF line endings.
-_CODE_SPAN = re.compile(r'(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[`~]*[ \t\r]*$|(`+)[^\n]*?\2')
 
 
 def _link_fold(value):
@@ -636,7 +633,8 @@ def _link_keys(record):
     in code are skipped.
     """
     text = record.get("text") if isinstance(record.get("text"), str) else ""
-    text = _CODE_SPAN.sub(" ", text)
+    from beyin_v3_lint import _lines_outside_code
+    text = "\n".join(line for _, line in _lines_outside_code(text))
     keys = []
     for match in _WIKI_LINK.finditer(text):
         keys.append((match.group(0), _supersedes_key(match.group(0))))
