@@ -1804,6 +1804,10 @@ def parser(note_namespace=None, is_json=False):
                           help="Treat platform as unattended in Hermes (e.g. custom bot); repeatable")
     settings.add_argument("--hermes-reset-platforms", action="store_true",
                           help="Reset Hermes platform overrides to defaults")
+    settings.add_argument("--hermes-session-cwd", choices=("on", "off"),
+                          help="Opt-in: on a Hermes without the per-message directory API, give local "
+                               "(Desktop/CLI/TUI) sessions whose working directory is inside the vault "
+                               "automatic context")
     compact = sub.add_parser("companion-compact", help="Move older Last-Session/Threads entries verbatim into a private archive; deletes nothing")
     compact.add_argument("--dry-run", action="store_true", help="Report what would move without writing")
     state_compact = sub.add_parser("state-compact", help="Drop event snapshots past retention and stale temp files "
@@ -2466,8 +2470,18 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['hermes_platforms'] = {**h_conf, 'effective_unattended': effective}
                     if not h_valid:
                         result['hermes_platforms_notice'] = 'hermes-platforms.json gecersiz; varsayilan platformlar kullaniliyor.'
+                if args.hermes_session_cwd is not None:
+                    result['hermes_session_cwd'] = 'on' if hermes_settings.save_session_cwd(
+                        state, args.hermes_session_cwd == 'on') else 'off'
+                    result['status'] = 'saved'
+                else:
+                    s_on, s_valid = hermes_settings.read_session_cwd(state)
+                    result['hermes_session_cwd'] = 'on' if s_on else 'off'
+                    if not s_valid:
+                        result['hermes_session_cwd_notice'] = 'hermes-session-cwd.json gecersiz; yerel oturum dizini kapali sayiliyor.'
             except ImportError:
-                if args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms:
+                if args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms \
+                        or args.hermes_session_cwd is not None:
                     raise ValueError("Hermes platform settings module is unavailable; reinstall the vault")
             env_overrides = read_env_overrides()
             if env_overrides:
@@ -2521,6 +2535,12 @@ def main(argv=None, return_result=False, outside_check=True):
                                                   and isinstance(local_context.get('enabled'), bool) else None)
             except (OSError, ValueError):
                 result['hermes_local_context'] = None
+            try:  # opt-in local session directory fallback (#1178); damaged file reads as off
+                import beyin_v3_hermes as hermes_settings
+                session_cwd_on, _ = hermes_settings.read_session_cwd(state)
+                result['hermes_session_cwd'] = 'on' if session_cwd_on else 'off'
+            except ImportError:
+                result['hermes_session_cwd'] = None
             result['legacy_external_schedules'] = 'not_inspected; review custom OS/compiler schedules before migration'
             try:  # information only: the last scheduled-check run, if the user set one up (#267)
                 _ensure_scripts_path()
