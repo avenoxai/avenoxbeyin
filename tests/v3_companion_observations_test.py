@@ -786,9 +786,10 @@ class ObservationOpeningTest(unittest.TestCase):
         """One whole SessionStart through hook.main, the first `smaller` client re-budgets forced
         one character smaller (2 = the bisect path). (text, renders, reads of the observation block):
         index payloads decoded (main's general-search decode of the whole index, _records, left out),
-        ledger reads and rows, note files read."""
-        calls, general = [], []
-        rebudget, records = companion.client_rebudget, runtime.MemoryStore._records
+        ledger reads and rows, note files read. read: (main's _records calls inside the hook's one
+        read of the block, the reads made by its end), one item per opening_observations call."""
+        calls, general, read = [], [], []
+        rebudget, records, read_block = companion.client_rebudget, runtime.MemoryStore._records, companion.opening_observations
 
         def forced(harness, budget, text):
             calls.append(budget)
@@ -801,6 +802,18 @@ class ObservationOpeningTest(unittest.TestCase):
             finally:
                 general.append(len(reads['payloads']) - before)
 
+        def counts():
+            return {'index payloads': len(reads['payloads']) - sum(general),
+                    'ledger reads': len(reads['ledger_bytes']), 'ledger rows': len(reads['ledger_rows']),
+                    'note files': sorted(reads['notes'])}
+
+        def one_read(store):
+            before = len(general)
+            try:
+                return read_block(store)
+            finally:
+                read.append((len(general) - before, counts()))
+
         payload = dict(hook_event_name='SessionStart', session_id=session_id)
         output = io.StringIO()
         argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude']
@@ -809,12 +822,10 @@ class ObservationOpeningTest(unittest.TestCase):
                 patch.object(sys, 'stdout', output), \
                 patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True), \
                 patch.object(hook, 'HOOK_BUDGET', 600), patch.object(companion, 'client_rebudget', forced), \
-                patch.object(runtime.MemoryStore, '_records', all_records), self.counted_reads() as reads:
+                patch.object(runtime.MemoryStore, '_records', all_records),                 patch.object(companion, 'opening_observations', one_read), self.counted_reads() as reads:
             hook.main()
         text = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
-        return text, len(calls), {'index payloads': len(reads['payloads']) - sum(general),
-                                  'ledger reads': len(reads['ledger_bytes']), 'ledger rows': len(reads['ledger_rows']),
-                                  'note files': sorted(reads['notes'])}
+        return text, len(calls), counts(), read
 
     def test_a_bisected_opening_reads_each_observation_source_once(self):
         """Round 4: on a client re-budget the hook renders the opening again and then bisects the
@@ -826,12 +837,14 @@ class ObservationOpeningTest(unittest.TestCase):
             observations.decide(self.engine, ident, 'approve', confirm=self.confirm(ident))
         self.pending(2)
         names = sorted(path.name for path in (self.vault / 'notes/gozlemler').iterdir())
-        single, renders, once = self.session_start_reads(0, 'synthetic-observation-single')
+        single, renders, once, read = self.session_start_reads(0, 'synthetic-observation-single')
         self.assertEqual(renders, 1)
         self.assertEqual(once, {'index payloads': 2, 'ledger reads': 1, 'ledger rows': 6, 'note files': names})
-        text, renders, reads = self.session_start_reads(2, 'synthetic-observation-bisect')
+        self.assertEqual(read, [(0, once)])  # all made in the one read, none by main's _records there
+        text, renders, reads, read = self.session_start_reads(2, 'synthetic-observation-bisect')
         self.assertGreaterEqual(renders, 10)  # re-budget, then the bisect
         self.assertEqual(reads, once)  # each read once per hook run, as with one render
+        self.assertEqual(read, [(0, once)])  # before the first render: no render reads any of them
         card = block(['Plans on Mondays', 'Reads mail at 7'], 2)
         self.assertIn(card, single)
         self.assertIn(card, text)  # the same card
