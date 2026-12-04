@@ -1456,7 +1456,7 @@ def main():
             selected_state = args.state
             if selected_state is None:
                 pin_path = args.vault / '.beyin-runtime.json'
-                pin_data = json.loads(pin_path.read_text(encoding='utf-8')) if pin_path.is_file() else {}
+                pin_data = json.loads(pin_path.read_text(encoding='utf-8-sig')) if pin_path.is_file() else {}
                 pinned = pin_data.get('state') if isinstance(pin_data, dict) else None
                 selected_state = Path(pinned).expanduser() if isinstance(pinned, str) and Path(pinned).expanduser().is_absolute() else defaults.default_state(args.vault.resolve())
             result = defaults.hook_reconcile(args.vault, selected_state)
