@@ -635,36 +635,29 @@ class SyncEngine:
             def _walk_facts(facts_dict):
                 nonlocal total_redacted
                 result = {}
+
+                def _redact_scalar(value, key):
+                    redacted, count = redact_secrets(value, self.state)
+                    if count > 0:
+                        return redacted, count
+                    _, fallback = redact_secrets(f'{key}: {json.dumps(value, ensure_ascii=False)}', self.state)
+                    if fallback > 0:
+                        return '[REDACTED]', fallback
+                    return value, 0
+
                 for k, v in facts_dict.items():
                     if isinstance(v, str):
-                        v_redacted, count = redact_secrets(v, self.state)
-                        if count > 0:
-                            result[k] = v_redacted
-                            total_redacted += count
-                        else:
-                            cand_redacted, c2 = redact_secrets(f'{k}: {json.dumps(v, ensure_ascii=False)}', self.state)
-                            if c2 > 0:
-                                result[k] = '[REDACTED]'
-                                total_redacted += c2
-                            else:
-                                result[k] = v
+                        result[k], count = _redact_scalar(v, k)
+                        total_redacted += count
                     elif isinstance(v, dict):
                         result[k] = _walk_facts(v)
                     elif isinstance(v, list):
                         new_list = []
                         for item in v:
                             if isinstance(item, str):
-                                item_redacted, count = redact_secrets(item, self.state)
-                                if count > 0:
-                                    new_list.append(item_redacted)
-                                    total_redacted += count
-                                else:
-                                    cand_redacted, c2 = redact_secrets(f'{k}: {json.dumps(item, ensure_ascii=False)}', self.state)
-                                    if c2 > 0:
-                                        new_list.append('[REDACTED]')
-                                        total_redacted += c2
-                                    else:
-                                        new_list.append(item)
+                                item_redacted, count = _redact_scalar(item, k)
+                                new_list.append(item_redacted)
+                                total_redacted += count
                             elif isinstance(item, dict):
                                 new_list.append(_walk_facts(item))
                             elif isinstance(item, list):
