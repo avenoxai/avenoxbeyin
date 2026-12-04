@@ -77,6 +77,51 @@ Alt klasörde açılan oturum da aynı projedir. Projenin içindeki ayrı bir gi
 içeri klonlanmış başka depo) ayrı sayılır ve bir şey almaz. Bağlar iç içe olmaz: bağlı bir
 klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağlanamaz.
 
+## Birden çok Git deposuyla çalışma
+
+Örneğin kodun iki ayrı depoda, Beyin ise ayrı bir klasörde olsun. Aşağıdaki komutları
+Beyin klasöründe çalıştır. Tırnak içindeki yolları kendi depolarının yollarıyla değiştir.
+Windows'ta `python3` yerine `py -3` kullan.
+
+```sh
+python3 beyin.py preferences --project-context on
+python3 beyin.py bagla "../kod/mağaza" --ad "Mağaza"
+python3 beyin.py bagla "../kod/ödeme" --ad "Ödeme"
+python3 beyin.py durum --hepsi
+python3 beyin.py kapi baglam "../kod/ödeme"
+```
+
+Önceden Kapı kuruluysa güncellemeden sonra `kapi kur` komutunu aynı istemcilerle
+yeniden çalıştır. Böylece ajanın kullandığı komut açıklaması güncellenir. Mevcut bağlar
+ve Beyin’deki kayıtlar korunur.
+
+Her yeni proje için pencerede kendi bağını onayla. Projeyi klasör yolu seçer. Depoda veya
+alt klasöründeyken ajana “bu projenin son özetini göster” diyebilirsin. Ajan o klasörde
+`kapi baglam` çalıştırır. Bağın onayladığı son oturum özetini okur. Henüz özet
+yazılmadıysa veya paylaşım kapalıysa bunu bildirir. Kaynak kodunu taramaz.
+Başka projenin bağını etkilemeden çıkmak için `python3 beyin.py ayir "../kod/ödeme"` çalıştır.
+Git worktree ayrı bir çalışma klasörüdür ve kendi bağını ister. Klasörün adı veya
+yeri değişirse eski yolu `ayir` ile kaldırıp yeni yolu `bagla` ile onayla.
+
+### Proje ve Beyin zaten iç içeyse
+
+`git -C "projenin/yolu" rev-parse --show-toplevel` depo kökünü gösterir.
+Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin içindeyse
+`bagla` bağlantıyı reddeder. Beyin’in kendi Git deposu olabilir.
+
+- **Depo Beyin’in içindeyse** Beyin eşitlemesi iç deponun `.git` klasörünü veya
+  worktree dosyasını gördüğünde o ağacı atlar. Önceden indekslenmiş Markdown
+  kayıtlarını temizlemek için Beyin klasöründe `python3 beyin.py sync` çalıştır.
+  Kaynak dosyalar yerlerinde kalır.
+- **Beyin proje deposunun içindeyse** proje kökünü veya onun alt klasörünü bağlama.
+  Normalde kullandığın bağımsız bir çalışma kopyası varsa onu seç. Yoksa dosyalarını,
+  kaydedilmemiş değişikliklerini ve Git geçmişini kendi taşıma/yedekleme yönteminle
+  koruyarak iki klasörü ayır. Bağlantı komutları klasör taşımaz. Bir worktree
+  taşınacaksa Git’in worktree taşıma yöntemini kullan.
+- Ayrı konumlar hazır olduğunda depoda `git status` ile önceki değişikliklerinin
+  durduğunu doğrula. Beyin’in yeri değiştiyse yeni yerden `kapi kur` çalıştır.
+  Projeyi kendi yolunda `bagla`, ardından `durum` ve `kapi baglam` ile kontrol et.
+
 ## Görmek ve geri almak
 
 - `beyin.py durum`: bulunduğun klasörün durumu, kaç bağ olduğu ve köprü kurulu istemciler.

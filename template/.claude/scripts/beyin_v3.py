@@ -1505,6 +1505,18 @@ def _name_match_score(record, terms):
     return best_score
 
 
+def inside_nested_checkout(root, target):
+    """Check a resolved target already proven inside root for an intervening checkout."""
+    if target == root:
+        return False
+    for folder in target.parents:
+        if folder == root:
+            break
+        if os.path.lexists(folder / '.git'):
+            return True
+    return False
+
+
 def _path_redirected(path):
     """Symlinks and Windows reparse points require a fresh realpath check."""
     try:
@@ -1638,6 +1650,8 @@ class MemoryStore:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
             raise ValueError("source missing or outside vault")
+        if inside_nested_checkout(self.vault_root, target):
+            raise ValueError("source belongs to a nested Git repository")
         return Path(value).as_posix()
 
     def _validate(self, record, *, _resolved_source=None):

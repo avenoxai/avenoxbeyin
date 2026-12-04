@@ -842,6 +842,51 @@ class BridgeKapiTest(Base):
         result = self.run_hook(self.hook_command(), payload, folder)
         return result['hookSpecificOutput']['additionalContext'] if result else ''
 
+    def test_explicit_context_follows_two_independent_repositories(self):
+        git_init(self.other)
+        dirty = self.other / 'not-yayımlanmadı.md'
+        dirty.write_bytes(b'uncommitted work')
+        git_status = ['git', '-C', str(self.other), 'status', '--porcelain']
+        before_dirty = subprocess.check_output(git_status)
+        self.assertTrue(before_dirty)
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        installed_skill = kapi.skill_path('claude').read_text(encoding='utf-8')
+        self.assertIn('kapi baglam', installed_skill)
+        self.assertIn('bu projenin son oturum özetini', installed_skill.split('---')[1])
+        bridge.save_project_context(self.state, True)
+        for folder, summary in ((self.app, 'MAGAZA kararı'), (self.other, 'ODEME kararı')):
+            kapi.link(self.vault, self.state, folder, confirm=lambda text: 'yes')
+            empty = self.cli('kapi', 'baglam', '--json', cwd=folder)
+            self.assertEqual(json.loads(empty.stdout)['status'], 'empty', empty.stderr)
+            self.receipt_in(folder, self.start_text(folder, summary[:5]), summary)
+
+        # Refresh an existing installation with two populated grants.
+        before = (self.state / kapi.REGISTRY).read_bytes()
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        self.assertEqual((self.state / kapi.REGISTRY).read_bytes(), before)
+
+        def context(*args, cwd=None):
+            result = self.cli('kapi', 'baglam', *args, '--json', cwd=cwd)
+            return json.loads(result.stdout)
+
+        self.assertIn('MAGAZA', context(cwd=self.app / 'src')['context'])
+        selected = context(str(self.other), cwd=self.vault)
+        self.assertIn('ODEME', selected['context'])
+        self.assertNotIn('MAGAZA', selected['context'])
+        worktree = self.root / 'ikinci çalışma'
+        subprocess.run(['git', '-C', str(self.app), 'worktree', 'add', '--detach', str(worktree)],
+                       check=True, capture_output=True)
+        self.assertEqual(context(cwd=worktree)['error'], 'not_linked')
+        self.assertEqual(self.cli('ayir', cwd=self.app / 'src').returncode, 0)
+        self.assertEqual(context(cwd=self.app)['error'], 'not_linked')
+        self.assertEqual(context(cwd=self.other), selected)
+        bridge.save_project_context(self.state, False)
+        self.assertEqual(context(cwd=self.other)['status'], 'disabled')
+        self.assertEqual(subprocess.check_output(git_status), before_dirty)
+        self.assertEqual(dirty.read_bytes(), b'uncommitted work')
+        for folder in (self.app, worktree):
+            self.assertEqual(subprocess.check_output(['git', '-C', str(folder), 'status', '--porcelain']), b'')
+
     def test_the_grant_fixes_what_is_shared_until_the_person_links_again(self):
         # KR1 #3: a link approved without the project block never receives it.
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
