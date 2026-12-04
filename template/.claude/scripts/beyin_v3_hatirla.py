@@ -535,8 +535,8 @@ def command(vault):
     return None
 
 
-def launch(vault, state, popen=None):
-    """Start the Hatırla window as its own process; the capture window closes as on Esc.
+def launch(vault, state, popen=None, env=None):
+    """Start the Hatırla window as its own process; by default the capture window closes as on Esc.
 
     A process of its own keeps the Windows warm-window protocol untouched: the capture window
     finishes exactly as a cancel. On Windows the foreground capture window first lets any process
@@ -551,6 +551,10 @@ def launch(vault, state, popen=None):
     # the state pin: a synced pin can name another user's folder this user cannot enter. The
     # installed entry resolves the state itself.
     options['cwd'] = str(Path.home())
+    if env:
+        child_env = dict(os.environ)
+        child_env.update(env)
+        options['env'] = child_env
     if os.name == 'nt' and sys.platform == 'win32':
         try:
             import ctypes
@@ -587,6 +591,62 @@ def tell(message):
 
 # ---------------------------------------------------------------- window (thin; logic above)
 
+def _parse_side_anchor(raw):
+    """Parse `x,y,width,height` passed via BEYIN_HATIRLA_YANINDA, or None if invalid."""
+    if not raw:
+        return None
+    parts = str(raw).split(',')
+    if len(parts) != 4:
+        return None
+    try:
+        x, y, width, height = (int(part) for part in parts)
+    except ValueError:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return x, y, width, height
+
+
+def _parse_owner_hwnd(raw):
+    """Parse a positive Windows HWND passed via BEYIN_HATIRLA_YAKALA_HWND, or None."""
+    if not raw:
+        return None
+    try:
+        hwnd = int(str(raw).strip())
+    except ValueError:
+        return None
+    return hwnd if hwnd > 0 else None
+
+
+def _side_position(anchor, work, width, gap=16):
+    """Place Hatırla to the right of Yakala, else to its left, else None (keep default)."""
+    left, _top, right, _bottom = work
+    ax, ay, aw, _ah = anchor
+    right_x = ax + aw + gap
+    if right_x + width <= right and right_x >= left:
+        return right_x, ay
+    left_x = ax - gap - width
+    if left_x >= left and left_x + width <= right:
+        return left_x, ay
+    return None
+
+
+def _focus_window_if_visible(hwnd, ui):
+    """Return foreground focus to a still-visible Yakala window on Windows."""
+    if not hwnd:
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL('user32')
+        user32.IsWindow.argtypes, user32.IsWindow.restype = [ctypes.c_void_p], ctypes.c_int
+        user32.IsWindowVisible.argtypes, user32.IsWindowVisible.restype = [ctypes.c_void_p], ctypes.c_int
+        if not (user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd)):
+            return False
+        return bool(ui._win_focus(hwnd))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
 def unavailable(message, graphical):
     """No window here: say so on the terminal, and in a native dialog for a launch from a window."""
     if graphical:
@@ -612,7 +672,16 @@ def window(vault, state, ui, graphical=False):
     P = ui.PALETTE
     root.configure(bg=P['bg'])
     root.resizable(False, False)
-    work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+    side_anchor = _parse_side_anchor(os.environ.pop('BEYIN_HATIRLA_YANINDA', '')) if windows else None
+    owner_hwnd = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_HWND', '')) if windows else None
+    work = None
+    if windows and owner_hwnd and hasattr(ui, '_win_monitor'):
+        try:
+            work = ui._win_monitor(owner_hwnd)
+        except Exception:
+            work = None
+    if not work:
+        work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     W, _height = ui._popup_bounds(work)
     pad = 24
     frame = tk.Frame(root, bg=P['bg'], highlightthickness=1, highlightbackground=P['line'])
@@ -892,14 +961,33 @@ def window(vault, state, ui, graphical=False):
     # fire <<ListboxSelect>>), so one press never moves two rows.
     entry.bind('<Down>', move(1))
     entry.bind('<Up>', move(-1))
-    root.bind('<Escape>', lambda _e: root.destroy())
+    def close_escape(_event=None):
+        if windows and owner_hwnd:
+            _focus_window_if_visible(owner_hwnd, ui)
+        root.destroy()
+    root.bind('<Escape>', close_escape)
+    if windows:
+        def focus_search(event):
+            if getattr(event, 'widget', None) is root:
+                try:
+                    entry.focus_set()
+                except tk.TclError:
+                    pass
+        root.bind('<Activate>', focus_search, add='+')
     listing.bind('<<ListboxSelect>>', show)
     listing.bind('<Double-Button-1>', do_copy)
     button.bind('<Button-1>', do_copy)
     root.protocol('WM_DELETE_WINDOW', root.destroy)
     root.minsize(W, 1)
     x, top = ui._popup_position(work, W, 460)
-    root.geometry('+%d+%d' % (x, top))
+    if side_anchor:
+        placed = _side_position(side_anchor, work, W)
+        if placed is not None:
+            x, top = placed
+    if windows and (x < 0 or top < 0):
+        root.geometry('+0+0')
+    else:
+        root.geometry('+%d+%d' % (x, top))
     try:
         root.attributes('-topmost', True)
     except tk.TclError:
@@ -907,6 +995,8 @@ def window(vault, state, ui, graphical=False):
     root.deiconify()
     if windows:
         try:
+            if x < 0 or top < 0:
+                ui._win_place(root, x, top)
             ui._win_dwm(ui._win_hwnd(root))  # rounded corners and, in the dark theme, a dark caption
         except Exception:
             pass

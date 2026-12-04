@@ -16,6 +16,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,8 @@ STARTER, CARDS = DEFAULT_INBOX.split('/')
 RAW = '.ham'
 FILES = 'dosyalar'
 STATE_FILE = 'yakala.json'
+RECALL_SIDE_STATE_FILE = 'yakala-hatirla.json'
+RECALL_SIDE_SCHEMA = 1
 DEFUDDLE = 'defuddle@0.19.4'  # pinned: npx runs exactly this release
 LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
@@ -4543,10 +4546,81 @@ def _escape_scope(front, source, popup, own=()):
     window), 'consume' (the source page is in front: close the popup, keep Esc from the page) or
     'pass' (another window was clicked: close the popup and let that window see Esc too).
 
-    `own` holds the popup's other windows (an image preview): their Esc is theirs, not the popup's."""
+    `own` holds the popup's other windows (an image preview, a Hatırla window opened beside it):
+    their Esc is theirs, not the popup's."""
     if not front or front == popup or front in own:
         return None
     return 'consume' if source and front == source else 'pass'
+
+
+def _find_recall_window(user32=None):
+    """Return the HWND of an open Hatırla Tk window on Windows, or None."""
+    try:
+        import ctypes
+        if user32 is None:
+            user32 = ctypes.WinDLL('user32')
+        find_window = getattr(user32, 'FindWindowW', None)
+        if find_window is None:
+            return None
+        find_window.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        find_window.restype = ctypes.c_void_p
+        hwnd = find_window('TkTopLevel', 'Hatırla')
+        return hwnd if type(hwnd) is int and hwnd else None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _focus_existing_recall():
+    """Bring an already-open Hatırla window to the foreground on Windows; return its HWND or None."""
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL('user32')
+        hwnd = _find_recall_window(user32)
+        if not hwnd:
+            return None
+        is_iconic = getattr(user32, 'IsIconic', None)
+        if is_iconic is not None:
+            is_iconic.argtypes, is_iconic.restype = [ctypes.c_void_p], ctypes.c_int
+            if is_iconic(hwnd):
+                user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow(hwnd)
+        return hwnd
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _escape_own_windows(root, user32=None):
+    """Companion window HWNDs whose Esc belongs to them, not the capture popup."""
+    data = getattr(root, '__dict__', {})
+    handles = set(data.get('_preview_windows', ()))
+    handles.update(data.get('_own_windows', ()))
+    if data.get('_recall_side_active'):
+        recall = _find_recall_window(user32)
+        if recall:
+            handles.add(recall)
+    return handles
+
+
+def _recall_side_env(root, tcl_error=()):
+    """Geometry and window handle of the open capture popup for a side-by-side Hatırla window."""
+    env = {}
+    errors = (AttributeError, OSError, TypeError, ValueError) + (
+        (tcl_error,) if isinstance(tcl_error, type) else tuple(tcl_error))
+    try:
+        vals = (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
+        if all(type(v) is int for v in vals) and vals[2] > 0 and vals[3] > 0:
+            env['BEYIN_HATIRLA_YANINDA'] = '%d,%d,%d,%d' % vals
+    except errors:
+        pass
+    try:
+        hwnd = _win_hwnd(root)
+        if type(hwnd) is int and hwnd > 0:
+            env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
+    except errors:
+        pass
+    return env
 
 
 def _win_escape_modified(event):
@@ -4582,6 +4656,9 @@ def _win_escape_guard(root, popup, source, dismiss):
     user32.UnhookWindowsHookEx.argtypes = [handle]
     user32.GetForegroundWindow.restype = handle
     user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
+    find_window = getattr(user32, 'FindWindowW', None)
+    if find_window is not None:
+        find_window.argtypes, find_window.restype = [ctypes.c_wchar_p, ctypes.c_wchar_p], handle
     pressed, hook = threading.Event(), None
     active = {'on': True}
     modifiers = set()
@@ -4606,7 +4683,7 @@ def _win_escape_guard(root, popup, source, dismiss):
             # LLKHF_ALTDOWN also protects an Alt held before this hook was installed.
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
-                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, getattr(root, '__dict__', {}).get('_preview_windows', ()))
+                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, _escape_own_windows(root, user32))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
@@ -6423,16 +6500,26 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Control-KP_Enter>', send_agent)
 
     def recall(_event=None):
-        # Hatırla runs as its own process; this window then closes exactly as on Esc.
+        # Hatırla runs as its own process; by default this window closes as on Esc.
         if saving['on'] or result:
             return 'break'
+        active_state = state or resolve_state(vault)
+        side_by_side = windows and read_recall_side(active_state)
+        if side_by_side and _focus_existing_recall():
+            vars(root)['_recall_side_active'] = True
+            return 'break'
+        launch_env = _recall_side_env(root, tk.TclError) if side_by_side else None
         try:
             import beyin_v3_hatirla as hatirla
-            opened = hatirla.launch(vault, state or resolve_state(vault))
+            opened = (hatirla.launch(vault, active_state, env=launch_env) if launch_env
+                      else hatirla.launch(vault, active_state))
         except ImportError:  # a listener copy without the vault's modules
             opened = False
         if not opened:
             canvas.itemconfigure(status, text='Hatırla açılamadı', fill=P['accent'])
+            return 'break'
+        if side_by_side:
+            vars(root)['_recall_side_active'] = True
             return 'break'
         result['status'] = 'hatirla'
         if windows:
@@ -6458,6 +6545,13 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     root.bind('<Escape>', escape if windows else lambda _e: close())
     if windows:
+        def restore_entry_focus(event):
+            if getattr(event, 'widget', None) is root:
+                try:
+                    entry.focus_set()
+                except tk.TclError:
+                    pass
+        root.bind('<Activate>', restore_entry_focus)
         root.protocol('WM_DELETE_WINDOW', dismiss)
         close_label = canvas.create_text(W - pad, 33, text='×', anchor='e', fill=P['muted'], font=_font(20))
         canvas.tag_bind(close_label, '<Button-1>', dismiss)
@@ -6556,6 +6650,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
             root.mainloop()
     finally:
         stop_escape()
+        if windows:
+            vars(root).pop('_recall_side_active', None)
         if session:
             session.focus = session.dismiss = None
         _image_done(image)
@@ -8304,6 +8400,43 @@ def _state_path(state):
     return Path(state) / STATE_FILE
 
 
+def _recall_side_path(state):
+    return Path(state) / RECALL_SIDE_STATE_FILE
+
+
+def read_recall_side(state):
+    """Whether Ctrl+F keeps Yakala open and opens Hatırla beside it (Windows-only setting).
+
+    Missing, unreadable, malformed or non-boolean values fall back to False (default off).
+    """
+    if state is None:
+        return False
+    path = _recall_side_path(state)
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return False
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True
+
+
+def configure_recall_side(state, mode=None):
+    """Show or update state/yakala-hatirla.json without touching yakala.json or the listener."""
+    state = Path(state).resolve()
+    if mode is not None:
+        if mode not in ('acik', 'kapali'):
+            raise ValueError('Gecersiz deger: acik ya da kapali beklenir.')
+        enabled = mode == 'acik'
+        state.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled}, ensure_ascii=False) + '\n'
+        _atomic_text(_recall_side_path(state), payload, prefix='.yakala-hatirla-')
+        return {'status': 'kaydedildi', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled, 'etkili': os.name == 'nt'}
+    return {'status': 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': read_recall_side(state),
+            'etkili': os.name == 'nt'}
+
+
 def _mac_path():
     """Predictable, sanitized PATH for LaunchAgent: active Python dir, Homebrew, and POSIX system bins."""
     ordered = []
@@ -8865,7 +8998,10 @@ def uninstall(vault, state):
     if owns_state and _state_path(state).exists():
         _state_path(state).unlink()
         removed.append(STATE_FILE)
-    if not owns_state and _state_path(state).exists():
+    if owns_state and _recall_side_path(state).exists():
+        _recall_side_path(state).unlink()
+        removed.append(RECALL_SIDE_STATE_FILE)
+    if not owns_state and (_state_path(state).exists() or _recall_side_path(state).exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
     return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
@@ -13946,6 +14082,8 @@ def main(argv=None, vault=None, state=None):
     add.add_argument('--arac', default='komut')
     recall = command_parser('hatirla', help='Hatirla penceresi: kaydettigini ara, tek alintiyi panoya kopyala')
     recall.add_argument('--grafik', action='store_true', help=argparse.SUPPRESS)  # started from a window, not a terminal
+    recall_side = command_parser('hatirla-yaninda', help='Ctrl+F\'de Yakala penceresini acik tut (yalniz Windows)')
+    recall_side.add_argument('mode', nargs='?', choices=('acik', 'kapali'))
     window = command_parser('pencere', help='Yakalama penceresini ac')
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
@@ -14059,6 +14197,8 @@ def main(argv=None, vault=None, state=None):
     elif command == 'hatirla':
         import beyin_v3_hatirla as hatirla
         result = hatirla.window(vault, state, sys.modules[__name__], graphical=args.grafik)
+    elif command == 'hatirla-yaninda':
+        result = configure_recall_side(state, args.mode)
     elif command == 'pencere':
         if argv is None and sys.platform.startswith('linux'):
             _hand_over(vault, state)  # started by the hotkey from the state copy
@@ -14124,7 +14264,7 @@ def main(argv=None, vault=None, state=None):
         result = clipper_template(find_inbox(vault, state))
     if sys.stdout is None:
         return 0
-    if as_json or command == 'sablon':
+    if as_json or command in ('sablon', 'hatirla-yaninda'):
         # Keep the stream check: literal characters only for a UTF-8 stream, ASCII escapes for a
         # legacy code page, where printing them raw fails the command after it did its work (#268).
         print(_json_text(result, sys.stdout))
