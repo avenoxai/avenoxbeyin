@@ -545,7 +545,7 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
     shows, with a row whose approval note is indexed counted as decided; a row whose note is
     indexed outside the window is not counted, since the window cannot tell. No lock, no row."""
     import sqlite3
-    from beyin_v3 import _rejected_inference, effective_visibility, sensitive_source
+    from beyin_v3 import _rejected_inference, _untrusted, effective_visibility, sensitive_source
     from beyin_v3_projections import _receipt_instant
     local, ledger_cut = _tail(store.state_dir, max_notes, max_bytes, bound=_own_id)
     # As flagged_notes: octet_length (SQLite 3.43) takes the size from the record header.
@@ -604,8 +604,7 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
         decided[ident] = record, body
         # The gates of MemoryStore.source_snapshot and _eligible, before any file is read.
         if (sensitive_source(source) or effective_visibility(record) not in ('public', 'internal')
-                or record.get('trust') == 'untrusted' or record.get('trusted') is False
-                or record.get('status') == 'untrusted' or _rejected_inference(record)):
+                or _untrusted(record) or _rejected_inference(record)):
             continue
         # Without this device's row, the id itself binds the approved reading and quote (_identity).
         row = local.get(ident) or _row_of(ident, record, body)
