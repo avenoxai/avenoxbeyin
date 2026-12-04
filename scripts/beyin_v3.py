@@ -753,12 +753,11 @@ def _adapter_embedded_paths(name: str, text: str) -> list:
     return found
 
 
-def _load_script_module(vault: Path, filename: str, module_name: str):
-    candidate = vault / ".claude/scripts" / filename
+def _load_script_module(filename: str, module_name: str):
+    # Use the planner shipped alongside this CLI or installer, including when reconciling a moved vault.
+    candidate = Path(__file__).resolve().parent / filename
     if not candidate.is_file():
-        candidate = Path(__file__).resolve().parent / filename
-        if not candidate.is_file():
-            candidate = Path(__file__).resolve().parents[1] / "template/.claude/scripts" / filename
+        candidate = Path(__file__).resolve().parents[1] / "template/.claude/scripts" / filename
     if not candidate.is_file():
         return None
     spec = importlib.util.spec_from_file_location(module_name, candidate)
@@ -1049,7 +1048,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             continue
         _local_hook_file(vault, apath)
         try:
-            amod = _load_script_module(vault, script_name, f"beyin_reconcile_adapter_{idx}")
+            amod = _load_script_module(script_name, f"beyin_reconcile_adapter_{idx}")
             if amod is None:
                 continue
             planned_map = amod.plan_plugin(vault, state)
@@ -1318,7 +1317,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     manifest_path = state / "v3-install.json"
     if manifest_path.is_file() and (all_new_commands or reconciled_files):
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
             cmds = set(manifest.get("commands", []))
             cmds.update(all_new_commands)
             manifest["commands"] = sorted(cmds)

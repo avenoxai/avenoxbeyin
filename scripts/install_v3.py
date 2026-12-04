@@ -878,8 +878,12 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         aliases = skill_mirror_links(vault, manifest["files"])
         for name, item in manifest["files"].items():
             if name in aliases:
+                if item.get("original") is not None:
+                    raise ValueError("Restore the original skill mirror as a regular file before uninstall: " + name)
                 continue  # in-vault link to a managed skill: the target entry decides (#1101)
             path = vault / name
+            if not path.resolve().is_relative_to(vault):
+                raise ValueError("Uninstall conflict: managed destination escapes vault: " + name)
             current = path.read_bytes() if path.exists() else None
             if current is None or digest(current) != item["installed_hash"]:
                 baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
@@ -903,6 +907,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         for link in aliases.values():
             if link.is_symlink():
                 link.unlink()
+            elif _junction(link):
+                link.rmdir()
         manifest_path.unlink(missing_ok=True)
         result = {"status": "uninstalled", "restored": len(manifest["files"])}
         if kept_user_text:
@@ -1375,6 +1381,11 @@ def package_defaults():
     return updater.validate_package(archive)[0]
 
 
+def _junction(path):
+    return (os.name == "nt" and path.exists() and
+            getattr(path.lstat(), "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT)
+
+
 def skill_mirror_links(vault, files):
     """Mirror names that are in-vault symlinks to a managed skill file, mapped to the link to remove."""
     vault, found = vault.resolve(), {}
@@ -1388,8 +1399,11 @@ def skill_mirror_links(vault, files):
             if name == key:
                 continue
             folder = vault / root / "skills" / parts[2]
-            link = folder if folder.is_symlink() else vault / name
-            if link.is_symlink() and (vault / name).resolve() == canonical and vault in canonical.parents:
+            if folder.parent.resolve() != folder.parent:
+                continue
+            directory_link = folder.is_symlink() or _junction(folder)
+            link = folder if directory_link else vault / name
+            if (directory_link or link.is_symlink()) and (vault / name).resolve() == canonical and vault in canonical.parents:
                 found[name] = link
     return found
 

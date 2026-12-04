@@ -1,7 +1,6 @@
-﻿"""Uninstall with in-vault symlinked skill mirrors (#1101).
+"""Uninstall with in-vault symlinked skill mirrors (#1101).
 
-Without symlink privilege (Windows) the links are junctions that the patched
-Path.is_symlink/unlink treat as symlinks, so the same code path runs everywhere.
+Windows falls back to actual directory junctions when symlink creation is unavailable.
 """
 import importlib.util
 import json
@@ -11,7 +10,6 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SKILLS = ('beyin', 'beyin-doktor', 'beyin-guncelle')
@@ -33,18 +31,7 @@ class SymlinkMirrorUninstallTest(unittest.TestCase):
         self.vault.mkdir()
         self.installer = module(ROOT / 'scripts/install_v3.py', 'beyin_symlink_installer')
         self.installer.install(self.vault, self.state)
-        self.links, self.junctions = [], set()
-        real, unlink, junctions = Path.is_symlink, Path.unlink, self.junctions
-
-        def is_symlink(path):
-            return (path in junctions and os.path.lexists(path)) or real(path)
-
-        def remove(path, *args, **kw):
-            return os.rmdir(path) if path in junctions else unlink(path, *args, **kw)
-        for name, replacement in (('is_symlink', is_symlink), ('unlink', remove)):
-            patcher = mock.patch.object(Path, name, replacement)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.links = []
 
     def link_mirrors(self):
         for root in ROOTS:
@@ -59,7 +46,6 @@ class SymlinkMirrorUninstallTest(unittest.TestCase):
                         raise
                     subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
                                    check=True, capture_output=True)
-                    self.junctions.add(mirror)
                 self.links.append(mirror)
 
     def check(self, stale):
