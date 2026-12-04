@@ -167,6 +167,20 @@ class KnowledgeLintTest(unittest.TestCase):
         result = linter.lint_vault(self.vault)
         self.assertEqual([link['raw'] for link in result['broken_links']], ['[[b#Missing]]'])
 
+    def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
+        # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
+        (self.vault / 'b.md').write_text('## Var Olan\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('| a | b |\n|---|---|\n| [[b\\|kisa]] | [[b#Var Olan\\|bölüm]] |\n'
+                                         '| [[b#Missing\\|yok]] | x |\n'
+                                         '| [[b#Var Olan\\\\\\|üç]] | x |\n', encoding='utf-8')
+        links = linter.extract_wikilinks((self.vault / 'a.md').read_text(encoding='utf-8'))
+        self.assertEqual([(link['file_target'], link['heading'], link['display']) for link in links[:3]],
+                         [('b', None, 'kisa'), ('b', 'Var Olan', 'bölüm'), ('b', 'Missing', 'yok')])
+        # Only the one escape character goes: three backslashes do not reach the bare heading.
+        result = linter.lint_vault(self.vault)
+        self.assertEqual([link['raw'] for link in result['broken_links']],
+                         ['[[b#Missing\\|yok]]', '[[b#Var Olan\\\\\\|üç]]'])
+
     def test_turkish_uppercase_archive_folder_is_skipped(self):
         for source in ('knowledge/ARŞİV/eski.md', 'knowledge/Arşiv/eski2.md', 'knowledge/güncel.md'):
             path = self.vault / source
@@ -271,6 +285,41 @@ class KnowledgeLintTest(unittest.TestCase):
     def test_wikilink_scan_stays_linear_on_adversarial_lines(self):
         import time
         for line in ('[[' + 'a' * 200000, '[[a' * 70000, '[[' + 'a|' * 100000, '![[' * 70000):
+            started = time.monotonic()
+            linter.extract_wikilinks(line + '\n' + line)
+            self.assertLess(time.monotonic() - started, 5)
+
+    def test_double_backtick_code_span_quotes_links_like_a_single_one(self):
+        """``[[x]]`` is a code span in CommonMark and Obsidian; a lone ` opens nothing."""
+        text = ('Write ``[[missing]]`` or ``[a](gone.md)`` like this.\n'
+                'Span ``with ` inside [[also-code]]`` and `[[single-code]]`.\n'
+                'Real [[real]] after an unclosed ` here.\n'
+                'Mismatched `` [[real2]] ` runs stay text.\n')
+        self.assertEqual([link['file_target'] for link in linter.extract_wikilinks(text)], ['real', 'real2'])
+        self.assertEqual(linter.extract_markdown_links(text), [])
+
+    def test_escaped_backtick_openers_and_literal_closers(self):
+        cases = [
+            (r'Escaped \`` [real](real.md) `` end.', True),
+            (r'Code `` [inside](inside.md) \`` [real](real.md)', True),
+            (r'Escaped \` [real](real.md) ` end.', True),
+            (r'Even \\`` [inside](inside.md) `` end.', False),
+            (r'Odd \`` [inside](inside.md) ` end.', False),
+            (r'Plain ` [inside](inside.md) \` [real](real.md)', True),
+        ]
+        for line, expected in cases:
+            with self.subTest(line=line):
+                targets = linter.extract_markdown_links(line)
+                self.assertEqual(len(targets), int(expected))
+                if expected:
+                    self.assertEqual(targets[0]['file_target'], 'real.md')
+        self._write_notes(self.vault, {'knowledge/links.md': '\n'.join(line for line, _ in cases)})
+        report = self._lint_cli()
+        self.assertEqual({entry['target'] for entry in report['broken_links']}, {'real.md'})
+
+    def test_inline_code_scan_stays_linear_on_adversarial_lines(self):
+        import time
+        for line in ('`' * 200000, '` ' * 100000, ''.join('`' * n + 'x' for n in range(1, 600)), '`` `' * 50000):
             started = time.monotonic()
             linter.extract_wikilinks(line + '\n' + line)
             self.assertLess(time.monotonic() - started, 5)
@@ -945,6 +994,40 @@ And another link on line 8: [[Components/Auth]].
         result = linter.lint_vault(self.vault)
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["broken_links_count"], 0)
+
+    def test_markdown_link_target_may_hold_parentheses(self):
+        # CommonMark keeps balanced parentheses in a destination, and <...> may hold any; Obsidian
+        # writes [a](Toplantı%20(eski).md) for such a file. The target was cut at the first ")".
+        self._write_notes(self.vault, {
+            'notes/a.md': '# A\n[a](Toplantı%20(eski).md) [b](<Toplantı (eski).md> "Başlık")\n'
+                          '[c](Toplantı%20(yeni).md)\n',
+            'notes/Toplantı (eski).md': '[[a]]\n',
+        })
+        links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
+        self.assertEqual([link['file_target'] for link in links],
+                         ['Toplantı (eski).md', 'Toplantı (eski).md', 'Toplantı (yeni).md'])
+        report = self._lint_cli()
+        self.assertEqual([link['target'] for link in report['broken_links']], ['Toplantı (yeni).md'])
+
+    def test_unfinished_angle_bracket_link_does_not_crash_lint(self):
+        # An unclosed <draft.md is no destination in CommonMark; lint must not raise on it.
+        self._write_notes(self.vault, {
+            'notes/a.md': '# A\n[r](<draft.md) [k]( <b.md> "B") [m](<missing.md)\n'
+                          # A title after <...> may hold parentheses; a missing target stays visible.
+                          '[x](<missing.md> "Draft (new)") [y](<another.md> (Draft)) [z](<b.md> \'T (1)\')\n',
+            'notes/b.md': '[[a]]\n',
+        })
+        links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
+        self.assertEqual([link['file_target'] for link in links], ['b.md', 'missing.md', 'another.md', 'b.md'])
+        self.assertEqual([link['target'] for link in self._lint_cli()['broken_links']], ['missing.md', 'another.md'])
+
+    def test_markdown_link_scan_stays_linear_on_adversarial_lines(self):
+        import time
+        for line in ('[a](' + '(' * 200000, '[a](x' * 70000, '[a](<' + '(' * 200000, '[a]((' * 70000,
+                     '[a](<x> "' + '(' * 200000, '[a](<x> (' * 40000, '[a](<x>' + '\t' * 500 + 'y' * 200000):
+            started = time.monotonic()
+            linter.extract_markdown_links(line + '\n' + line)
+            self.assertLess(time.monotonic() - started, 5)
 
     def test_inline_markdown_link_requires_an_adjacent_open_parenthesis(self):
         self._write_notes(self.vault, {

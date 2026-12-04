@@ -327,7 +327,9 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         doc2 = self.beyin_json('doctor')
         self.assertEqual(doc2['sync_warnings']['count'], 0)
         self.assertNotEqual(doc2['status'], 'needs_attention')
-        self.assertNotIn('Okunamayan', self.beyin('doctor', '--human'))
+        clean_human = self.beyin('doctor', '--human')
+        self.assertNotIn('Okunamayan', clean_human)
+        self.assertNotIn('Kaynak eşitlemesinde sorun var', clean_human)
 
     def test_prompt_turn_keeps_the_short_sync_line_without_filenames(self):
         # Names open the session only; every turn while a note stays broken keeps 3.18.0's line.
@@ -366,6 +368,8 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         doc = self.beyin_json('doctor')
         self.assertEqual(doc['sync_warnings']['count'], 0)
         self.assertEqual(doc['status'], 'needs_attention')
+        self.assertEqual(doc['sync_status'], 'degraded')
+        self.assertIn('Kaynak eşitlemesinde sorun var', self.beyin('doctor', '--human'))
 
     def session_start_output(self, harness):
         payload = {'hook_event_name': 'SessionStart', 'session_id': f'synthetic-unreadable-964-{harness}',

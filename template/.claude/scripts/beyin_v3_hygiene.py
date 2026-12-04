@@ -40,6 +40,7 @@ if _MODULE_DIR not in sys.path:
 # Compatibility exports used by the sync/bridge/projection modules and Yakala checks.
 from beyin_v3 import (
     SENSITIVE_WORDS as SENSITIVE_WORDS,
+    _is_closed_task,
     sensitive_fold as fold,
     sensitive_excluded,
     sensitive_source as sensitive_source,
@@ -94,10 +95,6 @@ SORU_SKIP_DIRS = re.compile(r'(?:daily|knowledge|receipts|tasks|notes|nodes|node
 # Archives are not kasa-class: they are quiet by design, not private, and the
 # template ships "📦 900-Archive".
 
-TERMINAL_STATUSES = frozenset((
-    'done', 'cancelled', 'canceled', 'kapandi', 'completed',
-    'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved'
-))
 # Directories a walk must never descend into: they are code, not notes.
 CODE_DIRS = {'node_modules', 'venv', '.venv', '__pycache__'}
 WALK_LIMIT = 20000  # directories; a doctor report must stay bounded on any vault
@@ -105,7 +102,7 @@ SHALLOW_LIMIT = 2000  # direct children stat'ed per folder on the SessionStart p
 DEFAULT_CAP = 500
 # Handoff files outside the companion (e.g. projects/<proje>/Threads.md): over the cap they get
 # archive advice instead of split advice (#707). Companion copies stay exempt from the cap.
-HANDOFF_NAMES = {'Threads.md', 'Last-Session.md'}
+HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is the same handoff file
 FRONT = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
 PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
@@ -347,8 +344,13 @@ def flat_front_value(value):
 
 def _front_status(text):
     """The frontmatter status, folded, from JSON (what V3 writes) or flat YAML frontmatter; else None."""
-    vals = _front_values(text, ('status', 'durum'))
-    return vals.get('status') or vals.get('durum')
+    from beyin_v3 import _status_word
+    from beyin_v3_sync import parse
+    try:
+        front, _ = parse(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return _status_word(dict(front, kind='task'))
 
 
 def _archived_body(text):
@@ -363,7 +365,8 @@ def _excluded(relative, companions=frozenset()):
     return (any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
                 SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') for part in parts[:-1]) or
             sensitive_excluded(parts[0]) and len(parts) > 1 or
-            parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].endswith('.md'))
+            parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].lower().endswith('.md') or
+            parts[-1].startswith('.'))
 
 
 def _shallow_newest(folder, cutoff=None):
@@ -435,7 +438,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     Symlinks are refused: a vault link has no body of its own to cap.
     """
     path = Path(path)
-    if path.is_symlink() or path.suffix != '.md':
+    if path.is_symlink() or path.suffix.lower() != '.md':
         return None
     relative = _vault_relative(vault, path)
     if relative is None or _excluded(relative, companion_names(vault, state)):
@@ -472,7 +475,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
                       and not (top and sensitive_excluded(name)) and not skipped(name)]
         for name in files:
-            if SKILL_OR_INDEX.search(name) or not name.endswith('.md') or name.startswith('.'):
+            if SKILL_OR_INDEX.search(name) or not name.lower().endswith('.md') or name.startswith('.'):
                 continue
             path = Path(directory) / name
             if path.is_symlink():
@@ -516,7 +519,7 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
             continue
         words = measured[0]
         relative = _vault_relative(vault, path) or str(path)
-        if Path(relative).name in HANDOFF_NAMES:
+        if Path(relative).name.casefold() in HANDOFF_NAMES:
             # A handoff file (project Threads.md) grows by closed topics, not by a second subject (#707).
             lines.append('Buyuk devir dosyasi: "%s" %d kelime - %d kelime tavan uzerinde. Bolme: kapanan ve '
                          'eski bolumleri ayni klasordeki Arsiv/ altina kelimesi kelimesine tasi, acik konular '
@@ -774,7 +777,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
         folders[:] = sorted(name for name in folders if not name.startswith('.'))
         for name in sorted(files):
             path = Path(directory) / name
-            if not name.endswith('.md') or name.startswith('.') or path.is_symlink():
+            if not name.lower().endswith('.md') or name.startswith('.') or path.is_symlink():
                 continue
             try:
                 modified = path.stat().st_mtime
@@ -783,7 +786,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 text = path.read_text(encoding='utf-8', errors='replace')
             except (OSError, ValueError):
                 continue
-            if _front_status(text) not in TERMINAL_STATUSES:
+            if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
                 continue
             closed.append({'source': path.relative_to(vault).as_posix(),
                            'days_old': int((now - modified) // 86400)})

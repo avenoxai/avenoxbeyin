@@ -503,8 +503,8 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
                 if first is None:
                     first = moment
                 if not knowledge:
-                    from beyin_v3_projections import is_distilled_note
-                    knowledge = any(is_distilled_note(relative) for relative in hits)
+                    from beyin_v3_projections import is_distillation
+                    knowledge = any(is_distillation(probe.root, relative) for relative in hits)
             if probe.stats >= MAX_STATS or (observed_paths is None and first is not None and knowledge):
                 break
         return None if first is None else {'at': first, 'knowledge': knowledge}

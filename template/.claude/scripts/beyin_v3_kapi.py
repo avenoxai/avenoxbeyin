@@ -125,6 +125,39 @@ def fs_id(path):
     return [st.st_dev, st.st_ino]
 
 
+def _darwin_volume_uuid(path, identity):
+    """Read ATTR_VOL_UUID from the same directory whose device and inode we just sampled."""
+    if sys.platform != 'darwin' or identity is None:
+        return None
+    import ctypes
+    import struct
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(fd)
+            if [st.st_dev, st.st_ino] != identity:
+                return None
+            # Darwin sys/attr.h: five bitmaps with ATTR_VOL_INFO | ATTR_VOL_UUID.
+            attrs = struct.pack('=HHIIIII', 5, 0, 0, 0x80040000, 0, 0, 0)
+            result = ctypes.create_string_buffer(20)  # uint32 length, 16 UUID bytes
+            if ctypes.CDLL(None).fgetattrlist(fd, attrs, result, len(result), 0) != 0:
+                return None
+            size, uuid = struct.unpack('=I16s', result.raw)
+            return uuid.hex() if size == len(result) and any(uuid) else None
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def _same_identity(path, entry, current):
+    if current is None or entry['fs_id'][1] != current[1]:
+        return False
+    if 'volume_uuid' in entry:
+        return _darwin_volume_uuid(path, current) == entry['volume_uuid']
+    return current == entry['fs_id']
+
+
 def _valid_fs_id(value):
     return isinstance(value, list) and len(value) == 2 and all(type(part) is int for part in value) and value[1] > 0
 
@@ -169,8 +202,14 @@ def _clean_link(value):
             not isinstance(project, str) or not project.strip() or len(project) > NAME_LIMIT or
             not _valid_fs_id(identity) or not isinstance(minted, str) or not _ID.fullmatch(minted)):
         return None
-    return {'root': root, 'project': project, 'fs_id': identity, 'id': minted,
+    link = {'root': root, 'project': project, 'fs_id': identity, 'id': minted,
             'summary': value.get('summary') is True, 'linked_at': value.get('linked_at')}
+    if 'volume_uuid' in value:
+        uuid = value['volume_uuid']
+        if not isinstance(uuid, str) or not re.fullmatch(r'[0-9a-f]{32}', uuid) or uuid == '0' * 32:
+            return None
+        link['volume_uuid'] = uuid
+    return link
 
 
 def _read_registry(state, vault=None):
@@ -348,7 +387,7 @@ def match(folder, links):
             if not _same_place(current, link['root']):
                 continue  # case-sensitive sibling: another folder that only looks alike
             here = fs_id(current) if here is None else here
-            if here is None or here != link['fs_id']:
+            if not _same_identity(current, link, here):
                 return None, 'stale'
             if nested is not None:
                 return None, 'nested_git'
@@ -395,6 +434,25 @@ def project_block(vault, state, link):
                                       other_count=False, tasks=False)
     except Exception:
         return ''
+
+
+def folder_context(vault, state, target=None):
+    """Read the same grant-scoped block as the bridge without starting a client session."""
+    folder = _real(target if target is not None else os.getcwd())
+    owner_guard(vault, state)
+    links, problem = _read_registry(state, vault)
+    if problem:
+        raise KapiError(problem, 'Kapı kaydı okunamadı. Kaydı beyin.py durum ile denetle.')
+    if not os.path.isdir(folder):
+        raise KapiError('missing', 'Klasör bulunamadı: ' + folder)
+    chosen = linked_root([folder], vault, links)
+    if chosen is None:
+        raise KapiError('not_linked', 'Bu klasörde geçerli bir Kapı bağı yok. beyin.py durum ile denetle.')
+    import beyin_v3_bridge as bridge
+    enabled = chosen['summary'] and bridge.read_project_context(state)
+    block = project_block(vault, state, chosen) if enabled else ''
+    return {'status': 'ready' if block else ('empty' if enabled else 'disabled'),
+            'project': chosen['project'], 'context': block}
 
 
 # --- the confirmation window ---------------------------------------------------------------
@@ -599,7 +657,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     if problem:
         raise KapiError(problem, 'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(state / REGISTRY))
     for existing in links:
-        if _same_place(existing['root'], root) and existing['fs_id'] == identity:
+        if _same_place(existing['root'], root) and _same_identity(root, existing, identity):
             return {'status': 'already', 'root': root, 'project': existing['project']}
     for other in links:
         if _same_place(other['root'], root):
@@ -623,6 +681,9 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         number += 1
     candidate = {'root': root, 'project': project, 'fs_id': identity, 'id': 'prj_' + secrets.token_hex(12),
                  'summary': bridge.read_project_context(state)}
+    volume = _darwin_volume_uuid(root, identity)
+    if volume is not None:
+        candidate['volume_uuid'] = volume
     notes = []
     if any(_same_place(other['root'], root) for other in links):
         notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
@@ -635,7 +696,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     seen = sorted(other['id'] for other in links if _same_place(other['root'], root))
 
     def change(current):
-        if identity is None or fs_id(root) != identity:
+        if not _same_identity(root, candidate, fs_id(root)):
             raise KapiError('changed', 'Klasör pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
         here = sorted(other['id'] for other in current if _same_place(other['root'], root))
         kept = [other for other in current if not _same_place(other['root'], root)]
@@ -751,7 +812,7 @@ def status(vault, state, target=None, everything=False):
     rows = []
     for entry in links if everything else ():
         current = fs_id(entry['root'])
-        rows.append(dict(entry, state='ok' if current == entry['fs_id'] else
+        rows.append(dict(entry, state='ok' if _same_identity(entry['root'], entry, current) else
                          ('missing' if not os.path.isdir(entry['root']) else 'changed')))
     here = {'folder': folder}
     if _vault_owned(Path(folder), Path(_real(vault))):
@@ -818,7 +879,7 @@ def skill_text(vault):
     return ('---\n'
             'name: ' + SKILL + '\n'
             'description: Kullanıcı bulunduğu klasörde Beyin hafızasını kullanmak, klasörü ya da projeyi '
-            'Beyin\'e bağlamak, bağı kaldırmak veya bağlı klasörleri görmek istediğinde kullan '
+            'Beyin\'e bağlamak, bağı kaldırmak, bağlı klasörleri veya bu projenin son oturum özetini görmek istediğinde kullan '
             '("hafızamı burada kullan", "beyni bağla", "bu projeyi beynime bağla", "Beyin\'den ayır").\n'
             '---\n' + SKILL_MARKER + '\n\n'
             '# Beyin: bu klasörü bağla\n\n'
@@ -828,6 +889,8 @@ def skill_text(vault):
             'Onayı kullanıcı verir; pencereyi sen tıklama, başka yoldan geçmeye ya da kayıt dosyasını elle '
             'düzenlemeye çalışma. Komut pencere açılamadığını söylerse çıktıdaki komutu kullanıcıya ver; '
             'kendi terminalinde çalıştırsın.\n'
+            '- Kullanıcı bu projenin son özetini istediğinde: `' + cli + ' kapi baglam`\n'
+            '  Özet yoksa bunu söyle; başka projelerde arama yapma.\n'
             '- Bu klasörün durumu: `' + cli + ' durum`\n'
             '- Bağı kaldır: `' + cli + ' ayir` (Beyin\'in kendiliğinden gönderdiğini durdurur)\n\n'
             'Açılış notunu almak için bu klasörde yeni bir oturum aç. Onaydan sonra zaten açık olan '
@@ -1053,6 +1116,10 @@ def uninstall(state, vault=None):
 
 def _lines(command, result):
     status_ = result.get('status')
+    if command == 'baglam':
+        detail = {'disabled': 'Bu bağ için oturum özeti paylaşımı kapalı.',
+                  'empty': 'Bu bağ için kullanılabilir bir oturum özeti yok.'}
+        return ['Proje: ' + result['project'], result['context'] or detail[status_]]
     if command == 'bagla':
         if status_ == 'linked':
             return ['Bağlandı: ' + result['root'], 'Beyin\'deki proje adı: ' + result['project'],
@@ -1176,10 +1243,12 @@ def main(argv, vault, state, as_json=False):
     show.add_argument('--hepsi', action='store_true', help='Bütün bağlı klasörleri yollarıyla listele')
     kapi = sub.add_parser('kapi', help='Kapı kurulumu: kur ya da kaldir')
     actions = kapi.add_subparsers(dest='islem', required=True)
+    context = actions.add_parser('baglam', help='Seçilen klasörün onaylanmış son proje özetini göster')
+    context.add_argument('klasor', nargs='?', help='Proje ya da alt klasörü (varsayılan: bulunduğun klasör)')
     setup = actions.add_parser('kur', help='Köprü kancalarını ve beyin-bagla skill\'ini istemcilere yaz')
     setup.add_argument('--istemci', action='append', choices=HARNESSES, help='Yalnız bu istemci (tekrarlanabilir)')
     teardown = actions.add_parser('kaldir', help='kur\'un yazdıklarını ve bütün bağları kaldır')
-    for each in (add, remove, show, setup, teardown):
+    for each in (add, remove, show, context, setup, teardown):
         each.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     try:
         args = parser.parse_args(argv)
@@ -1194,6 +1263,8 @@ def main(argv, vault, state, as_json=False):
             result = unlink(state, args.klasor, vault)
         elif command == 'durum':
             result = status(vault, state, args.klasor, args.hepsi)
+        elif command == 'baglam':
+            result = folder_context(vault, state, args.klasor)
         elif command == 'kur':
             result = install(vault, state, args.istemci)
         else:
