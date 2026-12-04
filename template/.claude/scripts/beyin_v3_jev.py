@@ -215,7 +215,7 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
     local_only = [r for r in store.candidates(query, **params, strict=True, limit=MANUAL_POOL)
                   if not remote_allowed(r)]
     try:
-        cards = [dict(id=r['id'], title=str(r.get('title') or '')[:160], statement=json.dumps(dict(text=r['text'][:MANUAL_EXCERPT],
+        cards = [dict(id=r['id'], title=str(r.get('title') or '')[:160], statement=json.dumps(dict(text=card_excerpt(r, query, project, MANUAL_EXCERPT, fill=True),
                       excerpt_truncated=len(r['text']) > MANUAL_EXCERPT, project=r.get('project'), status=r.get('status'), updated_at=r.get('updated_at')), ensure_ascii=False),
                       scope='project:' + project, domains=[r.get('kind', 'note')]) for r in remote]
         _safe(store, [query, cards])
@@ -296,20 +296,21 @@ def _card_heading(head, limit, overlap):
     return max(windows, key=overlap)
 
 
-def card_excerpt(record, query='', project=None):
+def card_excerpt(record, query='', project=None, limit=None, fill=False):
     """Best-matching heading-aware passage excerpt for a Jev candidate card (#507).
 
     If the candidate already carries a strict passage excerpt (text_truncated=True)
-    or is shorter than AUTO_EXCERPT, its opening slice is already authoritative.
+    or is shorter than limit, its opening slice is already authoritative.
     For longer loose/ambient notes, locate the Markdown block with highest lexical
     overlap with query terms, preserving the section heading path for Jev.
     """
+    limit = AUTO_EXCERPT if limit is None else limit
     text = record.get('text', '')
-    if not text or len(text) <= AUTO_EXCERPT or record.get('text_truncated'):
-        return text[:AUTO_EXCERPT]
+    if not text or len(text) <= limit or record.get('text_truncated'):
+        return text[:limit]
 
     if not query or not isinstance(query, str):
-        return text[:AUTO_EXCERPT]
+        return text[:limit]
 
     try:
         from beyin_v3 import _tokens, STOPWORDS, _strict_terms, _query_roots
@@ -317,7 +318,7 @@ def card_excerpt(record, query='', project=None):
         ignored = STOPWORDS | _tokens(project or '')
         terms = _strict_terms(_tokens(query) - ignored)
         if not terms:
-            return text[:AUTO_EXCERPT]
+            return text[:limit]
 
         # Admission already selected this candidate. Use the shared conservative
         # query-root rules only to locate its matching excerpt, never to admit notes.
@@ -328,19 +329,20 @@ def card_excerpt(record, query='', project=None):
             tokens = _tokens(value)
             return sum(term in tokens or roots.get(term) in tokens for term in terms)
 
-        blocks = split_blocks(text, target=AUTO_EXCERPT // 2, overlap=AUTO_EXCERPT // 6)
+        blocks = split_blocks(text, target=limit // 2, overlap=limit // 6)
         if not blocks:
-            return text[:AUTO_EXCERPT]
+            return text[:limit]
 
         best_score = 0
         best_block = None
         for head, start, end in blocks:
             # Score only the bounded window that will actually reach the advisor.
             # Reserve up to a third for headings; long paragraphs are split above.
-            head_limit = AUTO_EXCERPT // 3 - 2
+            head_limit = limit // 3 - 2
             head = _card_heading(head, head_limit, overlap)
-            body = text[start:end]
-            passage = (head + '\n\n' + body if head else body)[:AUTO_EXCERPT]
+            # fill: the explicit manual path keeps its full budget, so continue past the block.
+            body = text[start:] if fill else text[start:end]
+            passage = (head + '\n\n' + body if head else body)[:limit]
             score = overlap(passage)
             if score > best_score:
                 best_score = score
@@ -351,7 +353,7 @@ def card_excerpt(record, query='', project=None):
     except Exception:
         pass
 
-    return text[:AUTO_EXCERPT]
+    return text[:limit]
 
 
 def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None):
