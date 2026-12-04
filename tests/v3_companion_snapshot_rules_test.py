@@ -392,6 +392,35 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn('Proje Kurallar.md ölçümü', entry.human_result(
             {'status': 'ok', 'companion_rules_opening': opening}, 'doctor'))
 
+    def test_recap_over_limit_scan_keeps_warning_when_project_rules_are_cut(self):
+        # Codex review (P2): project rule files beyond the scan cap stay unmeasured; the daily
+        # summary must keep its "lengths not fully checked" warning instead of a false clean.
+        recap = load('beyin_v3_recap_overlimit', 'template/.claude/scripts/beyin_v3_recap.py')
+        preferences = load('beyin_v3_preferences_overlimit', 'template/.claude/scripts/beyin_v3_preferences.py')
+        state = Path(self.tmp.name) / 'state'
+        state.mkdir()
+        self.write('Kurallar.md', '# Rules\n- Short global rule.\n')
+        for n in range(3):
+            source = f'projects/p{n}/Kurallar.md'
+            (self.vault / source).parent.mkdir(parents=True, exist_ok=True)
+            body = '# Rules\n- Short rule.\n' if n < 2 else rules_file(16000)[0]
+            (self.vault / source).write_text(body, encoding='utf-8', newline='\n')
+            self.store.ingest({'id': source, 'kind': 'note', 'status': 'active', 'text': body,
+                               'source': source, 'updated_at': '2026-10-16T10:00:00Z'})
+
+        with mock.patch.dict(sys.modules, {'beyin_v3_companion': companion,
+                                           'beyin_v3_preferences': preferences}):
+            items, incomplete = recap._collect_over_limit_files(self.vault, state, self.store, lambda p: True)
+        self.assertFalse(incomplete)
+        self.assertEqual([i['path'] for i in items], ['projects/p2/Kurallar.md'])
+
+        with mock.patch.dict(sys.modules, {'beyin_v3_companion': companion,
+                                           'beyin_v3_preferences': preferences}):
+            items_cut, incomplete_cut = recap._collect_over_limit_files(
+                self.vault, state, self.store, lambda p: True, max_projects=2)
+        self.assertTrue(incomplete_cut)
+        self.assertEqual(items_cut, [])
+
     def test_doctor_measures_a_scope_named_project_folder_once(self):
         # #893: a .beyin-projects.json name and the folder's own name reach the same rule file.
         # It is one file to measure and count, under the scope's name as SessionStart resolves
