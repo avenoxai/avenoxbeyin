@@ -421,6 +421,99 @@ class HookReconcileTest(unittest.TestCase):
             self.assertEqual(launcher.read_bytes(), edited)
             self.assertEqual(json.loads(manifest_path.read_text(encoding='utf-8'))['files'][name], baseline)
 
+    def test_utf8_bom_hook_file_detected_and_reconciled(self):
+        self.install()
+        import shutil
+        moved = self.root / 'Moved Bom Vault'
+        shutil.move(str(self.vault), str(moved))
+        self.vault = moved
+        settings = self.vault / '.claude/settings.local.json'
+        settings.write_bytes(b'\xef\xbb\xbf' + settings.read_bytes())
+
+        before = self.doctor_report()['hook_paths']
+        self.assertEqual(before['status'], 'stale')
+        self.assertFalse(
+            any(item.get('file') == '.claude/settings.local.json' and item.get('reason') == 'unreadable'
+                for item in before.get('stale', [])),
+            before,
+        )
+
+        rec = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault),
+                              '--state', str(self.state), '--reconcile-hooks'],
+                             env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+        payload = json.loads(rec.stdout)
+        self.assertEqual(payload['status'], 'reconciled')
+        self.assertTrue(any(f['file'] == '.claude/settings.local.json' for f in payload['files']), payload)
+        self.assertNotIn('unreadable_files', payload)
+
+        after = self.doctor_report()['hook_paths']
+        self.assertFalse(
+            any(item.get('file') == '.claude/settings.local.json' for item in after.get('stale', [])),
+            after,
+        )
+
+    def test_malformed_hook_json_is_reported_in_unreadable_files(self):
+        self.install()
+        settings = self.vault / '.claude/settings.local.json'
+        settings.write_text('{not valid json', encoding='utf-8')
+        rec = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault),
+                              '--state', str(self.state), '--reconcile-hooks'],
+                             env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+        payload = json.loads(rec.stdout)
+        self.assertEqual(payload.get('unreadable_files'), ['.claude/settings.local.json'], payload)
+
+    def test_moved_vault_adapters_are_flagged_stale_and_reconciled(self):
+        self.install()
+        import shutil
+        old_name = self.vault.name
+        moved = self.root / 'Moved Adapters Vault'
+        shutil.move(str(self.vault), str(moved))
+        self.vault = moved
+
+        before = self.doctor_report()['hook_paths']
+        self.assertEqual(before['status'], 'stale')
+        stale_files = {item['file'] for item in before.get('stale', [])}
+        for adapter in ('.claude/hermes-plugin/__init__.py', '.omp/hooks/pre/beyin-v3.ts', '.pi/extensions/beyin-v3.ts'):
+            self.assertIn(adapter, stale_files, before)
+
+        rec = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault),
+                              '--state', str(self.state), '--reconcile-hooks'],
+                             env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+        payload = json.loads(rec.stdout)
+        self.assertEqual(payload['status'], 'reconciled')
+        reconciled_names = {entry['file'] for entry in payload['files']}
+        for adapter in ('.claude/hermes-plugin/__init__.py', '.omp/hooks/pre/beyin-v3.ts', '.pi/extensions/beyin-v3.ts'):
+            self.assertIn(adapter, reconciled_names, payload)
+            self.assertNotIn(old_name, (self.vault / adapter).read_text(encoding='utf-8'))
+            self.assertTrue((self.vault / (adapter + '.bak')).is_file())
+
+        after = self.doctor_report()['hook_paths']
+        self.assertEqual(after['status'], 'ok', after)
+        self.assertEqual(after.get('adapters_checked'), 4, after)
+
+    def test_reconcile_preserves_user_edited_adapter_and_its_manifest_baseline(self):
+        self.install()
+        import shutil
+        moved = self.root / 'Moved Custom Adapter Vault'
+        shutil.move(str(self.vault), str(moved))
+        self.vault = moved
+        adapter_name = '.claude/hermes-plugin/__init__.py'
+        adapter = self.vault / adapter_name
+        edited = adapter.read_bytes() + b'\n# USER_CUSTOM_ADAPTER\n'
+        adapter.write_bytes(edited)
+        manifest_path = self.state / 'v3-install.json'
+        baseline = json.loads(manifest_path.read_text(encoding='utf-8'))['files'][adapter_name]
+
+        rec = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault),
+                              '--state', str(self.state), '--reconcile-hooks'],
+                             env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+        self.assertEqual(adapter.read_bytes(), edited)
+        self.assertEqual(json.loads(manifest_path.read_text(encoding='utf-8'))['files'][adapter_name], baseline)
+
 
 if __name__ == "__main__":
     unittest.main()

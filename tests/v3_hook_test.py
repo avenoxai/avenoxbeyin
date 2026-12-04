@@ -2622,6 +2622,19 @@ class HookInstallerTest(unittest.TestCase):
         # Should fallback gracefully without crashing
         self.invoke(dict(self.payload, cwd=cwd_path))
 
+    def test_claude_desktop_voice_note_is_real_prompt(self):
+        note = ('<system-reminder>\nThe first line of text after this note that is not a system reminder '
+                'came from a voice call that the user started from this session.\n</system-reminder>\n\n')
+        payload = {'prompt': note + 'Proje durumu ne?'}
+        self.assertFalse(self.hook.is_synthetic_prompt(payload))
+        self.assertEqual(self.hook.prompt_text(payload), 'Proje durumu ne?')
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': [{'type': 'text', 'text': note + 'Proje durumu ne?'}]}))
+        # negative controls: note alone, other reminders, voice note not leading, notifications after the note
+        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note}))
+        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': '<system-reminder>other</system-reminder> Proje durumu ne?'}))
+        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + '<task-notification>done</task-notification>'}))
+        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + '<system-reminder>x</system-reminder> hi'}))
+
     def test_is_synthetic_prompt_detection(self):
         # Prefix heuristics
         for prefix in (

@@ -336,9 +336,20 @@ def sensitive_fold(name):
     return unicodedata.normalize('NFC', text.replace('̇', '')).translate(_SENSITIVE_FOLD)
 
 
+# "Yazar kasa" is a cash register, not a vault (#1207); the joined "yazarkasa" already passed.
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')
+
+
+def sensitive_words(words):
+    """Folded name words that count for privacy: a kasa word right after "yazar" names a device."""
+    return [word for i, word in enumerate(words)
+            if not (i and words[i - 1] == 'yazar' and _KASA_WORD.fullmatch(word))]
+
+
 def sensitive_excluded(name):
     """True when a directory name carries a kasa-class word (any position, any case/normal form)."""
-    return any(SENSITIVE_WORDS.fullmatch(word) for word in re.findall(r'[^\W\d_]+', sensitive_fold(name)))
+    words = sensitive_words(re.findall(r'[^\W\d_]+', sensitive_fold(name)))
+    return any(SENSITIVE_WORDS.fullmatch(word) for word in words)
 
 
 def sensitive_source(source):
@@ -1588,8 +1599,10 @@ class MemoryStore:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
             # Stable across a supported vault move, distinct for a new index at the same path.
-            created = db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
-            if created.rowcount and os.path.lexists(self.state_dir / 'writes.sqlite3'):
+            # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
+            before = db.total_changes
+            db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
+            if db.total_changes != before and os.path.lexists(self.state_dir / 'writes.sqlite3'):
                 # A rebuilt index may sit beside a previous index's log. Keep that log intact,
                 # even if locked, and persist the new log choice before any writer can use it.
                 db.execute("INSERT OR REPLACE INTO metadata SELECT 'write_log_generation', value FROM metadata "

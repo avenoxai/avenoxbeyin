@@ -648,6 +648,12 @@ def jev_audit_config(state: Path, mode: str, include_scores: bool, no_include_sc
 
 HOOK_FILES = (".claude/settings.local.json", ".codex/hooks.json", ".agents/hooks.json",
               ".kiro/hooks/beyin-v3.json")
+ADAPTER_FILES = (
+    (".claude/hermes-plugin/__init__.py", "beyin_v3_hermes.py"),
+    (".opencode/plugins/beyin-v3.js", "beyin_v3_opencode.py"),
+    (".omp/hooks/pre/beyin-v3.ts", "beyin_v3_omp.py"),
+    (".pi/extensions/beyin-v3.ts", "beyin_v3_pi.py"),
+)
 
 
 # Fixed machine-local installation paths only, not all managed files/user scripts.
@@ -720,7 +726,54 @@ def _hook_arguments(command: str) -> list:
     return hook_arguments(command)
 
 
-def hook_paths(vault: Path) -> dict:
+def _adapter_embedded_paths(name: str, text: str) -> list:
+    """Extract installer-pinned VAULT and PYTHON string literals from managed adapter files."""
+    import ast
+    found = []
+    if name == ".claude/hermes-plugin/__init__.py":
+        match = re.search(
+            r"VAULT\s*=\s*Path\(os\.environ\.get\('BEYIN_VAULT'\)\s+or\s+((?:'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"))\)",
+            text,
+        )
+        if match:
+            try:
+                value = ast.literal_eval(match.group(1))
+                if isinstance(value, str):
+                    found.append(("adapter_vault", "vault", value))
+            except (SyntaxError, ValueError):
+                pass
+        return found
+    for event, kind, pattern in (
+        ("adapter_python", "python", r'const\s+PYTHON\s*=\s*process\.env\.BEYIN_PYTHON\s*\|\|\s*("(?:\\.|[^"\\])*")'),
+        ("adapter_vault", "vault", r'const\s+VAULT\s*=\s*(?:process\.env\.BEYIN_VAULT\s*\|\|\s*)?("(?:\\.|[^"\\])*")'),
+    ):
+        match = re.search(pattern, text)
+        if match:
+            try:
+                value = json.loads(match.group(1))
+                if isinstance(value, str):
+                    found.append((event, kind, value))
+            except ValueError:
+                pass
+    return found
+
+
+def _load_script_module(filename: str, module_name: str):
+    # Use the planner shipped alongside this CLI or installer, including when reconciling a moved vault.
+    candidate = Path(__file__).resolve().parent / filename
+    if not candidate.is_file():
+        candidate = Path(__file__).resolve().parents[1] / "template/.claude/scripts" / filename
+    if not candidate.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(module_name, candidate)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def hook_paths(vault: Path, *, limit: int | None = 20) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
     A vault moved to another account or machine together with its hook files keeps commands
@@ -737,7 +790,7 @@ def hook_paths(vault: Path) -> dict:
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
@@ -781,11 +834,62 @@ def hook_paths(vault: Path) -> dict:
                 entry = {"file": name, "event": event, "reason": reason, "path": value}
                 if entry not in stale:
                     stale.append(entry)
-    if not checked and not stale:
+    adapters_checked = 0
+    for name, _ in ADAPTER_FILES:
+        path = vault / name
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            stale.append({"file": name, "reason": "unreadable"})
+            continue
+        embedded = _adapter_embedded_paths(name, text)
+        if not embedded:
+            continue
+        adapters_checked += 1
+        for event, kind, value in embedded:
+            if kind == "vault":
+                try:
+                    same = Path(value).resolve() == here
+                except OSError:
+                    same = False
+                if not same:
+                    entry = {"file": name, "event": event, "reason": "other_vault", "path": value}
+                    if entry not in stale:
+                        stale.append(entry)
+            elif kind == "python":
+                if Path(value).is_absolute() and not Path(value).exists():
+                    entry = {"file": name, "event": event, "reason": "python_missing", "path": value}
+                    if entry not in stale:
+                        stale.append(entry)
+    if not checked and not adapters_checked and not stale:
         return {"status": "not_installed", "checked": 0}
     result = {"status": "stale" if stale else "ok", "checked": checked}
+    if adapters_checked:
+        result["adapters_checked"] = adapters_checked
     if stale:
-        result["stale"] = stale[:20]
+        all_stale_files = sorted({item["file"] for item in stale})
+        if limit is not None and len(stale) > limit:
+            # Keep at least one entry per affected file within the bounded preview so later
+            # hook files (.agents, .kiro) and adapters are never hidden behind earlier ones.
+            selected, seen_files = [], set()
+            for item in stale:
+                if item["file"] not in seen_files:
+                    selected.append(item)
+                    seen_files.add(item["file"])
+                    if len(selected) == limit:
+                        break
+            if len(selected) < limit:
+                for item in stale:
+                    if item not in selected:
+                        selected.append(item)
+                        if len(selected) == limit:
+                            break
+            result["stale"] = selected
+        else:
+            result["stale"] = stale
+        result["stale_files"] = all_stale_files
         result["hint"] = ("Hook commands point to another install location (vault moved, or hook files synced "
                           "from another machine). Run the installer again on this machine with this vault; if the "
                           "vault moved from another account or folder, pass the old state folder (or a copy) with "
@@ -887,7 +991,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     for name in HOOK_FILES:
         _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
-    paths_report = hook_paths(vault)
+    paths_report = hook_paths(vault, limit=None)
     if paths_report.get("status") == "not_installed":
         return {
             "status": "not_installed",
@@ -903,7 +1007,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     if runtime_path.is_file():
         _local_hook_file(vault, runtime_path)
         try:
-            rdata = json.loads(runtime_path.read_text(encoding="utf-8"))
+            rdata = json.loads(runtime_path.read_text(encoding="utf-8-sig"))
             if isinstance(rdata, dict) and rdata.get("state") != expected_state:
                 runtime_stale = True
         except (OSError, ValueError):
@@ -913,7 +1017,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     planned_launchers = {}
     launcher_baselines = {}
     try:
-        manifest = json.loads((state / "v3-install.json").read_text(encoding="utf-8"))
+        manifest = json.loads((state / "v3-install.json").read_text(encoding="utf-8-sig"))
         launcher_baselines = {name: base64.b64decode(info.get("installed_content") or "")
                               for name, info in manifest.get("files", {}).items() if isinstance(info, dict)}
     except (OSError, ValueError):
@@ -941,7 +1045,30 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except Exception:
             pass
 
-    if paths_report.get("status") != "stale" and not force and not runtime_stale and not launchers_stale:
+    adapters_stale = False
+    planned_adapters = {}
+    for idx, (aname, script_name) in enumerate(ADAPTER_FILES):
+        apath = vault / aname
+        if not apath.is_file():
+            continue
+        _local_hook_file(vault, apath)
+        try:
+            amod = _load_script_module(script_name, f"beyin_reconcile_adapter_{idx}")
+            if amod is None:
+                continue
+            planned_map = amod.plan_plugin(vault, state)
+            if aname not in planned_map:
+                continue
+            expected_bytes = planned_map[aname]
+            planned_adapters[aname] = expected_bytes
+            original = apath.read_bytes()
+            baseline = launcher_baselines.get(aname)
+            if baseline is not None and original.replace(b"\r\n", b"\n") == baseline.replace(b"\r\n", b"\n") and original != expected_bytes:
+                adapters_stale = True
+        except Exception:
+            pass
+
+    if paths_report.get("status") != "stale" and not force and not runtime_stale and not launchers_stale and not adapters_stale:
         return {
             "status": "ok",
             "checked": paths_report.get("checked", 0),
@@ -950,8 +1077,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             "message": "Hook paths are already valid; no reconciliation needed.",
         }
 
-    stale_files = {item["file"] for item in paths_report.get("stale", [])} if not force else set(HOOK_FILES)
+    stale_files = set(paths_report.get("stale_files", ())) if not force else set(HOOK_FILES)
     reconciled_files = []
+    unreadable_files = []
     total_reconciled = 0
     all_new_commands = []
     reconciled_originals = {}
@@ -965,10 +1093,12 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
         try:
             original_bytes = path.read_bytes()
-            data = json.loads(original_bytes.decode("utf-8"))
+            data = json.loads(original_bytes.decode("utf-8-sig"))
             if not isinstance(data, dict):
+                unreadable_files.append(name)
                 continue
         except (OSError, ValueError, UnicodeError):
+            unreadable_files.append(name)
             continue
 
         file_reconciled = 0
@@ -1092,7 +1222,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     if runtime_path.is_file() and (runtime_stale or force):
         try:
             original_bytes = runtime_path.read_bytes()
-            rdata = json.loads(original_bytes.decode("utf-8"))
+            rdata = json.loads(original_bytes.decode("utf-8-sig"))
             old_state = rdata.get("state", "")
             if old_state != expected_state or force:
                 rdata["state"] = expected_state
@@ -1155,10 +1285,44 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except OSError:
             pass
 
+    for aname, expected_bytes in planned_adapters.items():
+        apath = vault / aname
+        if not apath.is_file():
+            continue
+        try:
+            original_bytes = apath.read_bytes()
+            baseline = launcher_baselines.get(aname)
+            if baseline is None or original_bytes.replace(b"\r\n", b"\n") != baseline.replace(b"\r\n", b"\n"):
+                continue  # A user-edited adapter remains user-owned, including with --force.
+            if original_bytes != expected_bytes or force:
+                if apath.read_bytes() != original_bytes:
+                    raise RuntimeError("Adapter changed during reconciliation; preserved")
+                backup_path = _backup_hook_file(apath, original_bytes)
+                _local_hook_file(vault, apath)
+                if apath.read_bytes() != original_bytes:
+                    raise RuntimeError("Adapter changed after backup; preserved")
+                apath.write_bytes(expected_bytes)
+                reconciled_originals[aname] = original_bytes
+                reconciled_files.append({
+                    "file": aname,
+                    "backup": str(backup_path.relative_to(vault).as_posix()),
+                    "reconciled": 1,
+                    "changes": [{
+                        "event": "adapter",
+                        "old_command": "",
+                        "new_command": "",
+                        "old_summary": aname,
+                        "new_summary": aname,
+                    }],
+                })
+                total_reconciled += 1
+        except OSError:
+            pass
+
     manifest_path = state / "v3-install.json"
     if manifest_path.is_file() and (all_new_commands or reconciled_files):
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
             cmds = set(manifest.get("commands", []))
             cmds.update(all_new_commands)
             manifest["commands"] = sorted(cmds)
@@ -1175,8 +1339,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                         adopt = True
                     elif name == ".beyin-runtime.json":
                         try:
-                            orig_json = json.loads(original.decode("utf-8"))
-                            base_json = json.loads(baseline.decode("utf-8"))
+                            orig_json = json.loads(original.decode("utf-8-sig"))
+                            base_json = json.loads(baseline.decode("utf-8-sig"))
                             if isinstance(orig_json, dict) and isinstance(base_json, dict) and dict(orig_json, state=None) == dict(base_json, state=None):
                                 adopt = True
                         except Exception:
@@ -1189,12 +1353,15 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         except (OSError, ValueError, UnicodeError):
             pass
 
-    return {
+    result = {
         "status": "reconciled" if total_reconciled > 0 else "noop",
         "checked": paths_report.get("checked", 0),
         "reconciled_count": total_reconciled,
         "files": reconciled_files,
     }
+    if unreadable_files:
+        result["unreadable_files"] = unreadable_files
+    return result
 
 
 def read_json(filename: str):

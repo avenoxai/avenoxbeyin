@@ -875,8 +875,15 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     if uninstall:
         previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
         restore, kept_user_text = {}, []
+        aliases = skill_mirror_links(vault, manifest["files"])
         for name, item in manifest["files"].items():
+            if name in aliases:
+                if item.get("original") is not None:
+                    raise ValueError("Restore the original skill mirror as a regular file before uninstall: " + name)
+                continue  # in-vault link to a managed skill: the target entry decides (#1101)
             path = vault / name
+            if not path.resolve().is_relative_to(vault):
+                raise ValueError("Uninstall conflict: managed destination escapes vault: " + name)
             current = path.read_bytes() if path.exists() else None
             if current is None or digest(current) != item["installed_hash"]:
                 baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
@@ -894,9 +901,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         for name, content in restore.items():
             path = vault / name
             if content is None:
-                path.unlink()
+                path.unlink(missing_ok=True)
             else:
                 atomic(path, content)
+        for link in aliases.values():
+            if link.is_symlink():
+                link.unlink()
+            elif _junction(link):
+                link.rmdir()
         manifest_path.unlink(missing_ok=True)
         result = {"status": "uninstalled", "restored": len(manifest["files"])}
         if kept_user_text:
@@ -1260,6 +1272,12 @@ On an empty local context search, use a configured note-language hint to retry w
         old = path.read_bytes() if path.exists() else None
         original = manifest.get("files", {}).get(name, {}).get("original", encode(old))
         next_manifest["files"][name] = {"original": original, "installed_hash": digest(content), "installed_content": encode(content)}
+    # An in-vault link to a managed skill carries the target's bytes; renew its record with the target's so
+    # the mirror never keeps the previous release's hash (#1101).
+    for name in skill_mirror_links(vault, next_manifest["files"]):
+        target = next_manifest["files"].get(".agents/skills/" + name.split("/")[2] + "/SKILL.md")
+        if target and name in next_manifest["files"]:
+            next_manifest["files"][name].update(installed_hash=target["installed_hash"], installed_content=target["installed_content"])
     next_manifest["commands"] = next_manifest.pop("new_commands", [])
     next_manifest["version"] = version
     if kept:
@@ -1363,6 +1381,33 @@ def package_defaults():
     return updater.validate_package(archive)[0]
 
 
+def _junction(path):
+    return (os.name == "nt" and path.exists() and
+            getattr(path.lstat(), "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT)
+
+
+def skill_mirror_links(vault, files):
+    """Mirror names that are in-vault symlinks to a managed skill file, mapped to the link to remove."""
+    vault, found = vault.resolve(), {}
+    for key in list(files):
+        parts = key.split("/")
+        if len(parts) != 4 or parts[:2] != [".agents", "skills"] or parts[3] != "SKILL.md":
+            continue
+        canonical = (vault / key).resolve()
+        for root in SKILL_ROOTS:
+            name = root + "/skills/" + parts[2] + "/SKILL.md"
+            if name == key:
+                continue
+            folder = vault / root / "skills" / parts[2]
+            if folder.parent.resolve() != folder.parent:
+                continue
+            directory_link = folder.is_symlink() or _junction(folder)
+            link = folder if directory_link else vault / name
+            if (directory_link or link.is_symlink()) and (vault / name).resolve() == canonical and vault in canonical.parents:
+                found[name] = link
+    return found
+
+
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
             exclude_components=(), include_components=(), rebind_state=False):
@@ -1456,7 +1501,7 @@ def main():
             selected_state = args.state
             if selected_state is None:
                 pin_path = args.vault / '.beyin-runtime.json'
-                pin_data = json.loads(pin_path.read_text(encoding='utf-8')) if pin_path.is_file() else {}
+                pin_data = json.loads(pin_path.read_text(encoding='utf-8-sig')) if pin_path.is_file() else {}
                 pinned = pin_data.get('state') if isinstance(pin_data, dict) else None
                 selected_state = Path(pinned).expanduser() if isinstance(pinned, str) and Path(pinned).expanduser().is_absolute() else defaults.default_state(args.vault.resolve())
             result = defaults.hook_reconcile(args.vault, selected_state)

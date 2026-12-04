@@ -41,7 +41,7 @@ kopyalama talimatı değildir.
 | `.presence/` | yalnız `parallel-sessions` açıksa | Açık oturumlar için kısa ömürlü JSON işaretleridir. Oturum kimliği ve zaman damgaları taşır; istem metni ya da çalışma klasörü taşımaz. Git ya da bulut eşitlemesi, bu metadata'yı da taşır. |
 | `knowledge/conversations/` | yalnız chat trace açık ve özet yazılmışsa | Kullanıcı/ajan konuşmasından üretilen Markdown özetleridir; not metni gibi eşitlenir ve içerik taşıyabilir. |
 | `daily/v3/`, `knowledge/v3/` | hayır | Bu görünümler yerel veritabanındaki receipt'lerden üretilir (`beyin_v3_projections.py` `project_receipts()`). Receipt'ler eşitlendiyse aynı saat dilimindeki iki makinede aynı çıkar; dosya adı makinenin yerel günüdür, farklı saat dilimindeki makineler aynı receipt'i farklı güne koyabilir. Git'e alınırlarsa öbür makineden gelen dosya elle düzenlenmiş sayılır (`manual receipt view edit preserved`) ve o görünüm artık güncellenmez. |
-| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makinenin güncellemesi onu kendi bloğu sayar ve çakışma vermez. |
+| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makine **aynı sürüme** geçerken onu kendi bloğu sayar ve çakışma vermez; ancak ara sürüm atlanırsa (ör. ilk makine `3.20`'ye geçtikten sonra öbür makine doğrudan daha yeni bir bloğa sahip sürüme geçerse) kurucu bunu yönetilen blok değişikliği (`Reinstall conflict: managed file changed AGENTS.md`) olarak bildirir. Bu durumda `<!-- beyin-v3:start -->`...`<!-- beyin-v3:end -->` dışındaki kullanıcı metnini koruyarak ara sürümle hizalayın ya da bloğu güncelleyin. |
 | Kurulum dosyaları | hayır | Bir kısmı bu makinenin yollarını taşır (`.beyin-runtime.json`, hook dosyaları, Hermes ve OMP eklentileri); geri kalanı bu makinede kurulu sürüme aittir. Güncellemeyi önce yapan makinenin dosyaları git'le öbürüne geçerse o makinenin kurulum kaydıyla uyuşmaz; yeniden kurulum `Reinstall conflict: managed file changed` hatasıyla durur. |
 
 `--daily-layout flat` seçildiğinde üretilen günlükler `daily/YYYY-MM-DD.md` içindedir.
@@ -97,16 +97,19 @@ Beyni Guncelle.cmd
 .claude/settings.local.json
 .claude/scripts/
 .claude/hermes-plugin/
+.claude/hermes-compat/
 .claude/skills/beyin/
 .claude/skills/beyin-doktor/
 .claude/skills/beyin-guncelle/
 .claude/skills/beyin-kontrol/
+.claude/skills/beyin-yakala/
 .claude/skills/veri-cek/
 .agents/hooks.json
 .agents/skills/beyin/
 .agents/skills/beyin-doktor/
 .agents/skills/beyin-guncelle/
 .agents/skills/beyin-kontrol/
+.agents/skills/beyin-yakala/
 .agents/skills/veri-cek/
 .codex/config.toml
 .codex/hooks.json
@@ -115,6 +118,7 @@ Beyni Guncelle.cmd
 .kiro/skills/beyin-doktor/
 .kiro/skills/beyin-guncelle/
 .kiro/skills/beyin-kontrol/
+.kiro/skills/beyin-yakala/
 .kiro/skills/veri-cek/
 .opencode/plugins/beyin-v3.js
 .omp/hooks/pre/beyin-v3.ts
@@ -212,24 +216,30 @@ kurulumları bu garantinin dışındadır.
 ## Önerilen `.gitattributes`
 
 ```gitattributes
-# Receipt dosyaları bayt bayt karşılaştırılır: satır sonu dönüştürülmez
+# Receipt ve arşiv dosyaları bayt/uzunluk doğrulamalıdır: satır sonu dönüştürülmez
 receipts/** -text
+**/Arşiv/*.md -text
 # Kart ve kayıt düzenindeki companion dosyaları: iki makinenin eklemeleri birlikte kalır
 **/Last-Session.md merge=union
 **/Journal.md merge=union
-**/Arşiv/*.md merge=union
+**/Kararlar.md merge=union
 ```
 
-**`receipts/** -text`:** Git for Windows varsayılanı `core.autocrlf=true`, eşitlenen
-receipt kaynaklarını CRLF'ye çevirebilir. Güncel motor yalnız satır sonu farkını aynı
-receipt kabul eder; eski istemciler bayt karşılaştırması nedeniyle çakışma bildirebilir.
-Bu satır gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler; `eol=lf` de
+**`receipts/** -text` ve `**/Arşiv/*.md -text`:** Git for Windows varsayılanı `core.autocrlf=true`, eşitlenen
+receipt ve aylık arşiv kaynaklarını CRLF'ye çevirebilir. Güncel motor yalnız satır sonu farkını tolere etse de
+eski istemciler satır sonu değişiminde bayt/uzunluk uyuşmazlığı bildirebilir.
+`-text` gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler; `eol=lf` de
 kullanılabilir.
 
 **`merge=union`:** Git iki tarafın satırlarını da tutar, çakışma çıkarmaz. Satır silmez ama
-çift bırakabilir. Bu yüzden yalnız yeni kaydın eklendiği dosyalar için uygundur:
-oturum başına kartlı `Last-Session.md`, `Journal.md` ve arşiv. `Threads.md`, `Kurallar.md`
-ve `Core.md` bilerek listede değil. Bu dosyalarda bir bilginin tek güncel hali vardır;
+çift bırakabilir ve ortak kapanış satırlarını tekilleştirebilir. Bu yüzden yalnız yeni kaydın eklendiği,
+sabit kapanış etiketi paylaşmayan dosyalar için uygundur:
+oturum başına kartlı `Last-Session.md`, `Journal.md` ve `<!-- beyin-decision: <özet> -->` anahtarlı `Kararlar.md`.
+`**/Arşiv/*.md` bilerek `merge=union` listesinde değildir: `companion-compact` her kaydı özdeş
+`<!-- /beyin-compact-v1 -->` kapanış satırı ve `chars`/`sha256` çerçevesiyle yazar; iki makinenin aynı ay
+sonuna eklediği kayıtlar `merge=union` ile birleştiğinde ortak kapanış satırı tekilleşir ve doğrulama
+sessizce bozulur. `Threads.md`, `Kurallar.md`
+ve `Core.md` de bilerek listede değil. Bu dosyalarda bir bilginin tek güncel hali vardır;
 iki makine aynı satırı değiştirirse görünür bir çakışma, sessizce yan yana kalan iki
 çelişkili satırdan iyidir.
 

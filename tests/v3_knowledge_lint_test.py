@@ -289,6 +289,41 @@ class KnowledgeLintTest(unittest.TestCase):
             linter.extract_wikilinks(line + '\n' + line)
             self.assertLess(time.monotonic() - started, 5)
 
+    def test_double_backtick_code_span_quotes_links_like_a_single_one(self):
+        """``[[x]]`` is a code span in CommonMark and Obsidian; a lone ` opens nothing."""
+        text = ('Write ``[[missing]]`` or ``[a](gone.md)`` like this.\n'
+                'Span ``with ` inside [[also-code]]`` and `[[single-code]]`.\n'
+                'Real [[real]] after an unclosed ` here.\n'
+                'Mismatched `` [[real2]] ` runs stay text.\n')
+        self.assertEqual([link['file_target'] for link in linter.extract_wikilinks(text)], ['real', 'real2'])
+        self.assertEqual(linter.extract_markdown_links(text), [])
+
+    def test_escaped_backtick_openers_and_literal_closers(self):
+        cases = [
+            (r'Escaped \`` [real](real.md) `` end.', True),
+            (r'Code `` [inside](inside.md) \`` [real](real.md)', True),
+            (r'Escaped \` [real](real.md) ` end.', True),
+            (r'Even \\`` [inside](inside.md) `` end.', False),
+            (r'Odd \`` [inside](inside.md) ` end.', False),
+            (r'Plain ` [inside](inside.md) \` [real](real.md)', True),
+        ]
+        for line, expected in cases:
+            with self.subTest(line=line):
+                targets = linter.extract_markdown_links(line)
+                self.assertEqual(len(targets), int(expected))
+                if expected:
+                    self.assertEqual(targets[0]['file_target'], 'real.md')
+        self._write_notes(self.vault, {'knowledge/links.md': '\n'.join(line for line, _ in cases)})
+        report = self._lint_cli()
+        self.assertEqual({entry['target'] for entry in report['broken_links']}, {'real.md'})
+
+    def test_inline_code_scan_stays_linear_on_adversarial_lines(self):
+        import time
+        for line in ('`' * 200000, '` ' * 100000, ''.join('`' * n + 'x' for n in range(1, 600)), '`` `' * 50000):
+            started = time.monotonic()
+            linter.extract_wikilinks(line + '\n' + line)
+            self.assertLess(time.monotonic() - started, 5)
+
     def _lint_cli(self, *args):
         report, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
                                  'lint', *args], return_result=True)

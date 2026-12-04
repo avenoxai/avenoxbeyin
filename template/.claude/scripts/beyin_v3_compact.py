@@ -72,6 +72,7 @@ DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 
 ARCHIVE_RECORD = re.compile(r'<!-- beyin-compact-v1: (\{[^\n]+\}) -->\r?\n')
 RECORD_END = '<!-- /beyin-compact-v1 -->'
+RECORD_CLOSING = re.compile(r'\r?\n' + re.escape(RECORD_END))
 DELTA_BACKUP = '{} karakter fark yedeği (needs_rewrite)'
 # A line diff runs under the shared note-writer lock. Beyond this many changed lines a
 # complete copy is written instead; it is larger but never slow and never lossy (#596).
@@ -108,6 +109,28 @@ def _apply_delta(base, parts):
     return ''.join(out)
 
 
+def _newline_equivalent_record(content, start, size, digest):
+    """Recover only a payload whose original length and hash agree after a Git newline conversion."""
+    limit = min(len(content), start + 2 * size + 2 + len(RECORD_END))
+    previous, crlfs, newlines = start, 0, 0
+    for marker in RECORD_CLOSING.finditer(content, start, limit):
+        stop = marker.start()
+        crlfs += content.count('\r\n', previous, stop)
+        newlines += content.count('\n', previous, stop)
+        previous = stop
+        lf_size = stop - start - crlfs
+        if lf_size > size:
+            break
+        # An embedded closing marker is legal text. Copy and hash only length-matching candidates.
+        if size not in (lf_size, lf_size + newlines):
+            continue
+        normalized = content[start:stop].replace('\r\n', '\n')
+        candidate = normalized if lf_size == size else normalized.replace('\n', '\r\n')
+        if _hash(candidate) == digest:
+            return candidate, stop, marker.group()
+    return None
+
+
 def _records(content, source):
     """Verified records of ONE monthly archive for `source`: (moves, versions, latest_full, gaps).
 
@@ -132,7 +155,10 @@ def _records(content, source):
             closing = next((newline + RECORD_END for newline in ('\n', '\r\n')
                             if content.startswith(newline + RECORD_END, stop)), None)
             if closing is None or _hash(payload) != meta['sha256']:
-                continue
+                verified = _newline_equivalent_record(content, match.end(), size, meta['sha256'])
+                if verified is None:
+                    continue
+                payload, stop, closing = verified
             end = stop + len(closing)
             spans.append((match.start(), end))
             if not isinstance(meta['source'], str) or unicodedata.normalize('NFC', meta['source']) != source:

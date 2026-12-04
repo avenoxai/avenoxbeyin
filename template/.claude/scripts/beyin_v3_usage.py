@@ -71,6 +71,13 @@ def _schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS citations (id TEXT PRIMARY KEY)")
 
 
+def _inserted(db, sql, params):
+    """True when the statement added a row; rowcount is -1 for INSERT under a Turkish locale on Python 3.12."""
+    before = db.total_changes
+    db.execute(sql, params)
+    return db.total_changes != before
+
+
 def _timestamp(now):
     return (now if now is not None else datetime.now(timezone.utc)).timestamp()
 
@@ -99,7 +106,7 @@ def record_injected(state, records, *, session, turn, now=None):
         elif not _turn(db, session):
             return  # An empty turn only supersedes an existing set of targets.
         event = hashlib.sha256((str(session) + ":" + turn).encode("utf-8")).hexdigest()
-        if not db.execute("INSERT OR IGNORE INTO deliveries VALUES (?)", (event,)).rowcount:
+        if not _inserted(db, "INSERT OR IGNORE INTO deliveries VALUES (?)", (event,)):
             return
         db.create_function("remember_injection", 2, _remember_injection)
         db.executemany("""INSERT INTO notes(id, source, injected, recent, touched)
@@ -144,7 +151,7 @@ def record_cited(state, event_id, refs, sync):
         db.execute("BEGIN IMMEDIATE")
         _schema(db)
         event = hashlib.sha256(event_id.encode("utf-8")).hexdigest()
-        if not db.execute("INSERT OR IGNORE INTO citations VALUES (?)", (event,)).rowcount:
+        if not _inserted(db, "INSERT OR IGNORE INTO citations VALUES (?)", (event,)):
             return
         db.executemany("""INSERT INTO notes(id, source, cited, touched) VALUES (?, ?, 1, ?)
                           ON CONFLICT(id) DO UPDATE SET source=excluded.source, cited=cited+1,
