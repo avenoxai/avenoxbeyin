@@ -215,7 +215,7 @@ class HermesHarnessTest(unittest.TestCase):
         self.assertIn(('mm-1', 'SessionEnd'), events, 'An attended chat keeps receipt tracking')
         self.assertNotIn('cli-1', {sid for sid, _ in events}, 'A local session is never admitted, so never tracked')
         self.assertNotIn(('never-seen', 'SessionEnd'), events, 'No admitted turn, no vault checkpoint')
-        self.assertTrue(self.module.UNATTENDED_PLATFORMS >= {'telegram', 'cron', 'a2a'})
+        self.assertTrue(self.module.DEFAULT_UNATTENDED_PLATFORMS >= {'telegram', 'cron', 'a2a'})
 
     def test_gateway_sessions_run_in_the_vault_not_the_gateway_folder(self):
         # The gateway's process directory is the Hermes install folder; without a cwd the

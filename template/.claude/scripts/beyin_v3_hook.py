@@ -394,10 +394,6 @@ def _get_session_receipt(database, harness, session, since):
     return None
 
 
-def _has_receipt(database, harness, session, since):
-    return _get_session_receipt(database, harness, session, since) is not None
-
-
 def _tr_fold(text):
     # str.lower() turns İ into i + U+0307 and keeps ı; fold both so İ, I, ı and i compare equal.
     return text.replace("\u0130", "i").replace("I", "i").lower().replace("\u0307", "").replace("ı", "i")
