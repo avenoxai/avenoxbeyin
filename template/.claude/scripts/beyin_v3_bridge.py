@@ -131,9 +131,8 @@ def save_project_context(state, enabled):
 
 def _visible(record):
     """The default internal audience gate shared with retrieval (_eligible)."""
-    from beyin_v3 import effective_visibility
-    return (effective_visibility(record) in ('public', 'internal') and record.get('trust') != 'untrusted' and
-            record.get('trusted') is not False and record.get('status') != 'untrusted' and record.get('kind') != 'untrusted')
+    from beyin_v3 import _untrusted, effective_visibility
+    return effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
 
 
 def _fresh(vault, record):

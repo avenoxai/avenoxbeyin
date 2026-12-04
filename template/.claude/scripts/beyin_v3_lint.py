@@ -698,10 +698,8 @@ def _moc_reader(metadata, relative, scopes):
 
 def _moc_skip_reason(metadata, relative, scopes, moc_scope, moc_rank):
     """Why a note's title must stay out of this MOC, or None when every MOC reader may read it."""
-    from beyin_v3 import _rejected_inference, record_scope
-    if (metadata.get("trust") == "untrusted" or metadata.get("trusted") is False
-            or metadata.get("status") == "untrusted" or metadata.get("kind") == "untrusted"
-            or _rejected_inference(metadata)):
+    from beyin_v3 import _rejected_inference, _untrusted, record_scope
+    if _untrusted(metadata) or _rejected_inference(metadata):
         return "untrusted"  # the same records retrieval never delivers
     project = metadata.get("project")
     if project is not None and not isinstance(project, str):

@@ -394,9 +394,8 @@ def _scan_allowed(path, vault, excluded, onerror=None):
         visibility = values.get('visibility')
         if visibility not in (None, 'public', 'internal'):
             return False
-        if values.get('trust') == 'untrusted' or values.get('trusted') == 'false':
-            return False
-        if values.get('status') == 'untrusted' or values.get('kind') == 'untrusted':
+        from beyin_v3 import _untrusted
+        if values.get('trusted') == 'false' or _untrusted(values):
             return False
         return True
     except OSError as exc:
@@ -733,7 +732,8 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
         # The fast scanner reads 4096 chars. Recheck the full normalized header so
         # BOM-prefixed or long privacy metadata cannot leak topic titles/dates.
         values = _front_values(text, ('visibility', 'trust', 'trusted'))
-        if values.get('visibility') == 'private' or values.get('trust') == 'untrusted' or values.get('trusted') == 'false':
+        from beyin_v3 import _untrusted
+        if values.get('visibility') == 'private' or values.get('trusted') == 'false' or _untrusted(values):
             return dict(report, status='unavailable', reason='excluded_or_unreadable_source')
     except (OSError, ValueError):
         return dict(report, status='unavailable', reason='unreadable_source')

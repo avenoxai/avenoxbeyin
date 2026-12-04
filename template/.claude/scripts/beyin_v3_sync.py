@@ -23,7 +23,7 @@ if _MODULE_DIR not in sys.path:
 
 from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary,
-                      _path_redirected, _plain_link, _rejected_inference, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
+                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
@@ -202,7 +202,7 @@ def _mapping_value(sub_key, value):
     parsed = _parse_yaml_value(value)
     if isinstance(parsed, dict):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-    if sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and parsed == 'untrusted'):
+    if sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and _marker(parsed) == 'untrusted'):
         raise ValueError(f'nested {sub_key} is not applied; move it to top-level frontmatter')
     return parsed
 
@@ -877,7 +877,7 @@ class SyncEngine:
             records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')]
         ignored = [{'id': record.get('id'), 'source': record.get('source'), 'kind': record.get('kind')}
                    for record in records
-                   if record.get('validity') == 'rejected' and record.get('kind') not in ('inference', 'preference')]
+                   if record.get('validity') == 'rejected' and not _rejection_kind(record)]
         dependents, ambiguous = rejected_dependents(records)
         return {'ignored_rejection_count': len(ignored), 'ignored_rejections': ignored[:20],
                 'rejected_dependent_count': len(dependents), 'rejected_dependents': dependents[:20],
