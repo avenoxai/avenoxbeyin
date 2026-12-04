@@ -111,6 +111,16 @@ class BoundaryTest(unittest.TestCase):
         for name in ('📦 900-Archive', 'Arşiv', '🏰 300-Projects', '🔮 850-Companion', 'Kasaba', 'Özellikler'):
             self.assertFalse(hygiene.sensitive_excluded(name), name)
 
+    def test_cash_register_compound_is_not_kasa(self):
+        # #1207: "Yazar Kasa" is a cash register, not a vault; the joined form already passed.
+        for name in ('Yazar Kasa', 'yazar-kasa', 'YAZAR KASA', '🏰 Yazar Kasalar', 'yazarkasa'):
+            self.assertFalse(hygiene.sensitive_excluded(name), name)
+        # Another kasa-class word in the same name, or kasa not right after "yazar", still excludes.
+        for name in ('Yazar Kasa Şifreleri', 'Kasa Yazar', '🔐 Kasa', 'Yazar Notları Kasa', 'Müşteri Yazar Kasa'):
+            self.assertTrue(hygiene.sensitive_excluded(name), name)
+        self.assertFalse(hygiene.sensitive_source('Projects/yazar-kasa/yazar-kasa.md'))
+        self.assertTrue(hygiene.sensitive_source('Kasa/yazar-kasa/yazar-kasa.md'))
+
     def test_walk_stops_at_code_trees_and_nested_repositories(self):
         (self.vault / '.obsidian').mkdir()
         (self.vault / 'app/node_modules/pkg/.git').mkdir(parents=True)
@@ -193,6 +203,17 @@ class ClosedTasksTest(unittest.TestCase):
         os.utime(old, (now - 45 * 86400, now - 45 * 86400))
         report = hygiene.closed_tasks(self.vault, days=30, now=now)
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/eski-tr.md'])
+
+    def test_closed_status_with_words_after_it_is_recognized(self):
+        # The core rule: the first status word decides (done ✅, Tamamlandı - teslim edildi).
+        now = time.time()
+        for name, status in (('emoji', 'done ✅'), ('turkish', 'Tamamlandı - teslim edildi'), ('kapali', 'kapalı')):
+            path = self.vault / f'tasks/{name}.md'
+            path.write_text(f'---\nid: {name}\nstatus: {status}\n---\n# {name}\n', encoding='utf-8')
+            os.utime(path, (now - 45 * 86400, now - 45 * 86400))
+        report = hygiene.closed_tasks(self.vault, days=30, now=now)
+        self.assertEqual(sorted(entry['source'] for entry in report['closed']),
+                         ['tasks/emoji.md', 'tasks/kapali.md', 'tasks/turkish.md'])
 
     def test_active_tasks_never_listed_and_missing_folder_is_empty(self):
         active = self.vault / 'tasks/aktif.md'

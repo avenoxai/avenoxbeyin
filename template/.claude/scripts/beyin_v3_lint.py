@@ -40,7 +40,7 @@ MOC_END_MARKER = "<!-- beyin-moc:end -->"
 HEADING_PATTERN = re.compile(r"#{1,6}[ \t]+(.+)")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
-INLINE_CODE_PATTERN = re.compile(r"`[^`\r\n]*`")
+BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
 ARCHIVE_DIR_NAMES = ("arsiv", "arsivler", "archive", "archives")
 # The official template numbers and decorates its folders: "📦 900-Archive" is the archive.
@@ -66,6 +66,33 @@ def _norm_key(text):
     return unicodedata.normalize("NFC", text.replace("\\", "/")).strip().casefold()
 
 
+def _blank_inline_code(line):
+    """Blank code spans as CommonMark reads them: a backtick run closes at the next run of the
+    same length (``[[x]]`` is code); a run without one stays text. One pass over the runs."""
+    runs = [match.span() for match in BACKTICK_RUN_PATTERN.finditer(line)]
+    closer, openers, later = [None] * len(runs), [0] * len(runs), {}
+    for index in range(len(runs) - 1, -1, -1):
+        start, stop = runs[index]
+        before = start
+        while before and line[before - 1] == "\\":
+            before -= 1
+        # Outside code an odd backslash escapes the first opening tick. Inside, all ticks close literally.
+        opener = start + (start - before) % 2
+        openers[index] = opener
+        closer[index] = later.get(stop - opener)
+        later[stop - start] = index
+    parts, kept, index = [], 0, 0
+    while index < len(runs):
+        end = closer[index]
+        if end is None:
+            index += 1
+            continue
+        start, stop = openers[index], runs[end][1]
+        parts += [line[kept:start], " " * (stop - start)]
+        kept, index = stop, end + 1
+    return "".join(parts) + line[kept:]
+
+
 def _lines_outside_code(text, *, blank_inline_code=True):
     """Yield (line number, line) pairs outside fences, masking inline code by default."""
     fence = None
@@ -80,7 +107,7 @@ def _lines_outside_code(text, *, blank_inline_code=True):
             fence = opener.group(1)
             continue
         if blank_inline_code:
-            line = INLINE_CODE_PATTERN.sub(lambda match: " " * len(match.group(0)), line)
+            line = _blank_inline_code(line)
         yield line_idx, line
 
 
@@ -166,7 +193,14 @@ def extract_wikilinks(text):
     return results
 
 
-MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\(([^)\r\n]{1,500})\)")
+# A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
+# (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
+MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\("
+                                   r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>"
+                                   # an optional "title", 'title' or (title) after <...> may hold parentheses
+                                   r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
+                                   r"[ \t]{0,500}"
+                                   r"|((?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500}))\)")
 
 
 def extract_markdown_links(text):
@@ -182,19 +216,21 @@ def extract_markdown_links(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()
-            raw_target = match.group(3).strip()
+            if match.group(3) is not None:
+                # <...> may hold spaces and parentheses; a title may follow the closing >.
+                raw_target = match.group(3).strip()
+            else:
+                raw_target = match.group(4).strip()
+                # An unclosed <draft.md is not a destination in CommonMark (an unfinished edit).
+                if raw_target.startswith("<"):
+                    continue
+                # Trim title attribute if present (e.g. target.md "title")
+                parts = raw_target.split(None, 1)
+                if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
+                    raw_target = parts[0]
 
             if not raw_target:
                 continue
-
-            # Strip <...> wrapper if present
-            if raw_target.startswith("<") and raw_target.endswith(">") and len(raw_target) >= 2:
-                raw_target = raw_target[1:-1].strip()
-
-            # Trim title attribute if present (e.g. target.md "title")
-            parts = raw_target.split(None, 1)
-            if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
-                raw_target = parts[0]
 
             # Ignore pure anchor-only links (#section)
             if raw_target.startswith("#"):
@@ -698,10 +734,8 @@ def _moc_reader(metadata, relative, scopes):
 
 def _moc_skip_reason(metadata, relative, scopes, moc_scope, moc_rank):
     """Why a note's title must stay out of this MOC, or None when every MOC reader may read it."""
-    from beyin_v3 import _rejected_inference, record_scope
-    if (metadata.get("trust") == "untrusted" or metadata.get("trusted") is False
-            or metadata.get("status") == "untrusted" or metadata.get("kind") == "untrusted"
-            or _rejected_inference(metadata)):
+    from beyin_v3 import _rejected_inference, _untrusted, record_scope
+    if _untrusted(metadata) or _rejected_inference(metadata):
         return "untrusted"  # the same records retrieval never delivers
     project = metadata.get("project")
     if project is not None and not isinstance(project, str):

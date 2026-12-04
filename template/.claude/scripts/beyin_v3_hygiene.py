@@ -40,6 +40,7 @@ if _MODULE_DIR not in sys.path:
 # Compatibility exports used by the sync/bridge/projection modules and Yakala checks.
 from beyin_v3 import (
     SENSITIVE_WORDS as SENSITIVE_WORDS,
+    _is_closed_task,
     sensitive_fold as fold,
     sensitive_excluded,
     sensitive_source as sensitive_source,
@@ -94,10 +95,6 @@ SORU_SKIP_DIRS = re.compile(r'(?:daily|knowledge|receipts|tasks|notes|nodes|node
 # Archives are not kasa-class: they are quiet by design, not private, and the
 # template ships "📦 900-Archive".
 
-TERMINAL_STATUSES = frozenset((
-    'done', 'cancelled', 'canceled', 'kapandi', 'completed',
-    'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved'
-))
 # Directories a walk must never descend into: they are code, not notes.
 CODE_DIRS = {'node_modules', 'venv', '.venv', '__pycache__'}
 WALK_LIMIT = 20000  # directories; a doctor report must stay bounded on any vault
@@ -347,8 +344,13 @@ def flat_front_value(value):
 
 def _front_status(text):
     """The frontmatter status, folded, from JSON (what V3 writes) or flat YAML frontmatter; else None."""
-    vals = _front_values(text, ('status', 'durum'))
-    return vals.get('status') or vals.get('durum')
+    from beyin_v3 import _status_word
+    from beyin_v3_sync import parse
+    try:
+        front, _ = parse(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return _status_word(dict(front, kind='task'))
 
 
 def _archived_body(text):
@@ -784,7 +786,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 text = path.read_text(encoding='utf-8', errors='replace')
             except (OSError, ValueError):
                 continue
-            if _front_status(text) not in TERMINAL_STATUSES:
+            if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
                 continue
             closed.append({'source': path.relative_to(vault).as_posix(),
                            'days_old': int((now - modified) // 86400)})

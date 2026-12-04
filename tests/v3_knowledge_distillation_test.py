@@ -99,6 +99,21 @@ class KnowledgeDistillationTest(unittest.TestCase):
         self.assertIsNone(freshness['last_distilled_at'])
         self.assertIsNone(freshness['latest_source'])
 
+    def test_knowledge_freshness_reads_frontmatter_after_a_bom(self):
+        """Notepad saves UTF-8 with a BOM; sync still reads the frontmatter, so freshness must too."""
+        engine = SyncEngine(self.vault, self.state)
+        now = datetime(2026, 9, 25, 12, tzinfo=timezone.utc).timestamp()
+        concepts = self.vault / 'knowledge/concepts'
+        concepts.mkdir(parents=True)
+        (concepts / 'wal.md').write_text('\ufeff---\nupdated: 2026-06-01\n---\nx\n', encoding='utf-8')
+        (concepts / 'view.md').write_text('\ufeff---\n{"generated": true}\n---\n# Görünüm\n', encoding='utf-8')
+        for note in concepts.iterdir():
+            os.utime(note, (now, now))  # a fresh checkout
+        with engine.store._connect() as db:
+            freshness = knowledge_freshness(self.vault, db, now=now)
+        self.assertEqual(freshness['latest_source'], 'knowledge/concepts/wal.md')
+        self.assertGreaterEqual(freshness['days_ago'], 115)
+
     def test_knowledge_freshness_ignores_template_seed_files(self):
         """A fresh install ships knowledge/index.md and log.md; they are not a distillation."""
         engine = SyncEngine(self.vault, self.state)
@@ -127,6 +142,26 @@ class KnowledgeDistillationTest(unittest.TestCase):
             freshness = knowledge_freshness(self.vault, db, now=now)
         self.assertEqual(freshness['latest_source'], 'knowledge/concepts/json.md')
         self.assertGreaterEqual(freshness['days_ago'], 106)
+
+    def test_upper_case_md_note_counts_as_distilled_like_sync_reads_it(self):
+        from beyin_v3_projections import is_distilled_note
+        engine = SyncEngine(self.vault, self.state)
+        now = time.time()
+        old, new = self.vault / 'knowledge/concepts/eski.md', self.vault / 'knowledge/concepts/WAL.MD'
+        old.parent.mkdir(parents=True)
+        for path, age in ((old, 5), (new, 1)):
+            path.write_text('# Not\n', encoding='utf-8')
+            os.utime(path, (now - age * 86400, now - age * 86400))
+        self.assertTrue(is_distilled_note('knowledge/concepts/WAL.MD'))
+        self.assertFalse(is_distilled_note('knowledge/concepts/WAL.txt'))
+        # An old upper-case compiler seed stays a seed, like knowledge/index.md and log.md.
+        for seed in ('knowledge/INDEX.MD', 'knowledge/Log.md', 'knowledge/V3/outcomes.MD'):
+            self.assertFalse(is_distilled_note(seed), seed)
+            (self.vault / seed).parent.mkdir(parents=True, exist_ok=True)
+            (self.vault / seed).write_text('# Seed\n', encoding='utf-8')
+        with engine.store._connect() as db:
+            freshness = knowledge_freshness(self.vault, db, now=now)
+        self.assertEqual((freshness['latest_source'], freshness['days_ago']), ('knowledge/concepts/WAL.MD', 1))
 
     def test_knowledge_freshness_keeps_the_frontmatter_utc_offset(self):
         """updated: ...Z or ...+05:45 is one instant; dropping the suffix read it as local wall time."""

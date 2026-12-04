@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Video motoru ön kontrolü: HyperFrames hattının istediği araçları tek turda raporlar.
+
+Kullanım:
+    python on-kontrol.py            # insan okunur tablo
+    python on-kontrol.py --json     # ajan/otomasyon için
+    python on-kontrol.py --vault "<kasa yolu>"   # defter klasörüne yazma iznini de dene
+
+Çıkış kodu: zorunlu bir araç eksikse 1, hepsi hazırsa 0. Uyarılar çıkış kodunu değiştirmez.
+
+Yalnız standart kütüphane kullanır. Kurulum yapmaz ve paket indirmez (`npx --no-install`
+yalnız yerel kurulumu çalıştırır). `--vault` verildiğinde kasa kökünde tek bir geçici dosya
+oluşturup siler; klasör oluşturmaz, başka dosyaya dokunmaz.
+"""
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+MIN_NODE = 22
+NODE_HINT = {
+    "Windows": "winget install OpenJS.NodeJS.LTS",
+    "Darwin": "brew install node",
+    "Linux": "sudo apt install nodejs npm  (dağıtıma göre değişir)",
+}
+FFMPEG_HINT = {
+    "Windows": "winget install Gyan.FFmpeg",
+    "Darwin": "brew install ffmpeg",
+    "Linux": "sudo apt install ffmpeg",
+}
+
+
+def run(command, timeout=20):
+    """Komutu çalıştır, (kod, stdout+stderr) döndür. Araç yoksa (None, '')."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
+                                check=False, shell=False)
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return None, ""
+    return result.returncode, (result.stdout or "") + (result.stderr or "")
+
+
+def first_line(text):
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def check_node(report):
+    binary = shutil.which("node")
+    if not binary:
+        report.append({"name": "node", "status": "missing", "required": True,
+                       "detail": f"Node.js {MIN_NODE}+ bulunamadı",
+                       "fix": NODE_HINT.get(platform.system(), "Node.js kur")})
+        return
+    code, output = run([binary, "--version"])
+    version = first_line(output)
+    match = re.match(r"v(\d+)\.", version)
+    major = int(match.group(1)) if match else 0
+    ok = code == 0 and major >= MIN_NODE
+    report.append({
+        "name": "node",
+        "status": "ok" if ok else "outdated",
+        "required": True,
+        "detail": version or "sürüm okunamadı",
+        "fix": "" if ok else f"Node.js {MIN_NODE}+ gerekli. {NODE_HINT.get(platform.system(), '')}".strip(),
+    })
+
+
+def check_npx(report):
+    binary = shutil.which("npx")
+    if not binary:
+        report.append({"name": "npx", "status": "missing", "required": True, "detail": "bulunamadı",
+                       "fix": "npm ile birlikte gelir; Node.js kurulumunu tamamla."})
+        return
+    code, output = run([binary, "--version"])
+    version = first_line(output)
+    ok = code == 0 and bool(version)
+    report.append({"name": "npx", "status": "ok" if ok else "error", "required": True,
+                   "detail": version if ok else f"komut çalışmadı (çıkış {code})",
+                   "fix": "" if ok else "npx var ama yanıt vermiyor; Node.js/npm kurulumunu onar."})
+
+
+def check_ffmpeg(report):
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        report.append({"name": "ffmpeg", "status": "missing", "required": True, "detail": "bulunamadı",
+                       "fix": FFMPEG_HINT.get(platform.system(), "ffmpeg kur")})
+    else:
+        code, output = run([binary, "-version"])
+        report.append({"name": "ffmpeg", "status": "ok" if code == 0 else "error", "required": True,
+                       "detail": first_line(output), "fix": "" if code == 0 else "ffmpeg çalışmıyor, yeniden kur."})
+    probe = shutil.which("ffprobe")
+    report.append({"name": "ffprobe", "status": "ok" if probe else "missing", "required": False,
+                   "detail": "bulunamadı" if not probe else "hazır",
+                   "fix": "" if probe else "ffmpeg paketiyle birlikte gelir; ayrı kurulum gerekmez."})
+
+
+def check_hyperframes(report):
+    npx = shutil.which("npx")
+    if not npx:
+        report.append({"name": "hyperframes", "status": "unknown", "required": False,
+                       "detail": "npx yok, kontrol edilemedi", "fix": ""})
+        return
+    code, output = run([npx, "--no-install", "hyperframes", "--version"], timeout=45)
+    if code == 0 and first_line(output):
+        report.append({"name": "hyperframes", "status": "ok", "required": False,
+                       "detail": first_line(output), "fix": ""})
+        return
+    report.append({"name": "hyperframes", "status": "missing", "required": False,
+                   "detail": "yerel kurulumda bulunamadı (npx --no-install)",
+                   "fix": "npm install -g hyperframes  (ya da proje içinde npm install hyperframes)"})
+
+
+def check_vault_write(report, vault):
+    """Probe the given vault ROOT; never create it and never create Video-Motoru."""
+    if not vault:
+        return
+    root = os.path.abspath(vault)
+    if not os.path.isdir(root):
+        report.append({"name": "kasa yazma", "status": "error", "required": True,
+                       "detail": f"kasa kökü yok: {root}",
+                       "fix": "Var olan kasa kökünü ver; betik klasör oluşturmaz."})
+        return
+    try:
+        handle, probe = tempfile.mkstemp(prefix=".on-kontrol-", dir=root)
+        os.close(handle)
+        os.unlink(probe)
+        report.append({"name": "kasa yazma", "status": "ok", "required": True,
+                       "detail": root, "fix": ""})
+    except OSError as error:
+        report.append({"name": "kasa yazma", "status": "error", "required": True,
+                       "detail": f"{root}: {error}", "fix": "Klasör iznini düzelt ya da --vault yolunu değiştir."})
+
+
+def summarize(report):
+    return {
+        "ok": all(item["status"] == "ok" or not item["required"] for item in report),
+        "blocking": [item for item in report if item["required"] and item["status"] != "ok"],
+        "warnings": [item for item in report if not item["required"] and item["status"] not in ("ok", "unknown")],
+        "platform": f"{platform.system()} {platform.release()}",
+        "python": sys.version.split()[0],
+    }
+
+
+MARK = {"ok": "OK  ", "missing": "YOK ", "outdated": "ESKI", "error": "HATA", "unknown": "?   "}
+
+
+def print_human(report, summary):
+    print(f"Video motoru ön kontrolü · {summary['platform']} · Python {summary['python']}")
+    print("-" * 68)
+    for item in report:
+        print(f"{MARK.get(item['status'], item['status']):5} {item['name']:<14} {item['detail']}")
+        if item["status"] != "ok" and item.get("fix"):
+            print(f"      -> {item['fix']}")
+    print("-" * 68)
+    if summary["blocking"]:
+        print("Eksik zorunlu araç: " + ", ".join(item["name"] for item in summary["blocking"]))
+        print("Yukarıdaki kurulum satırlarını uygulayıp betiği yeniden çalıştır.")
+    else:
+        print("Zorunlu araçlar hazır. Video motoru kurulumuna geçebilirsin.")
+    if summary["warnings"]:
+        print("Uyarı (zorunlu değil): " + ", ".join(item["name"] for item in summary["warnings"]))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Video motoru ön kontrolü")
+    parser.add_argument("--json", action="store_true", help="makine okunur çıktı")
+    parser.add_argument("--vault", default="", help="kasa kökü; verilirse Video-Motoru klasörüne yazma denenir")
+    args = parser.parse_args(argv)
+
+    report = []
+    check_node(report)
+    check_npx(report)
+    check_ffmpeg(report)
+    check_hyperframes(report)
+    check_vault_write(report, args.vault)
+    summary = summarize(report)
+
+    if args.json:
+        print(json.dumps({"checks": report, "summary": summary}, ensure_ascii=False, indent=2))
+    else:
+        print_human(report, summary)
+    return 0 if summary["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
