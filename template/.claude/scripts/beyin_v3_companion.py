@@ -1878,33 +1878,18 @@ OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
 QUESTION_LABEL = 'Açık soru ('
 
 
-def observations_block(store, ask=False, counted=None):
-    """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
-    'pending': M}, with 'at_least' naming each count the opening's window may have cut.
+def opening_observations(store):
+    """Every read of the opening's observation block, done once: (readings, approved sources,
+    pending, at_least). A caller that renders the opening more than once (the hook's client
+    re-budget) reads this once and gives it to each render (observations_block).
 
     The approved notes pass the same gates as every companion source (index, privacy, trust,
     freshness); a pending observation is only a number, its words never reach the opening.
-    The counts come from the opening's window (opening_counts): a cut count is shown as "en az N".
-    counted is None (read the window here) or the opening_counts result (or its error) a caller read once.
-    With ask, the one open question waiting longest sits before the count line, so a tight
-    opening drops it first. Showing it records nothing: the agent records when it asks.
-    ask is True (read the question here) or the opening_question result a caller read once."""
+    The counts come from the opening's window (opening_counts): a cut count is shown as "en az N"."""
     from beyin_v3 import ReadBudgetExceeded
-    from beyin_v3_observations import OPENING_MAX_BYTES, opening_counts, opening_question
-    if isinstance(counted, Exception):
-        raise counted  # the caller's one read failed: as a failed read here
+    from beyin_v3_observations import OPENING_MAX_BYTES, opening_counts
     # From the index: no note file is read to count.
-    approvals, pending, at_least = opening_counts(store) if counted is None else counted
-    asked = ''
-    if ask:
-        try:
-            chosen = opening_question(store.state_dir) if ask is True else ask
-        except Exception:
-            chosen = None  # a question must never cost the approved readings their place
-        if chosen:
-            ident, text, total, cut = chosen
-            # From the ledger's window: when it cut older rows, the open count is a lower bound.
-            asked = f'{QUESTION_LABEL}1/{"en az " if cut else ""}{total}): {text} (`{ident}`)\n'
+    approvals, pending, at_least = opening_counts(store)
     records = [record for record, _ in approvals]
     sources = [record['source'] for record in records]
     fresh = set()
@@ -1919,6 +1904,33 @@ def observations_block(store, ask=False, counted=None):
         except ReadBudgetExceeded:
             at_least = sorted({*at_least, 'approved'})  # a file grew after the count: unread lines
     texts = [reading.strip() for record, reading in approvals if id(record) in fresh and reading.strip()]
+    return texts, sources, pending, at_least
+
+
+def observations_block(store, ask=False, observations=None):
+    """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
+    'pending': M}, with 'at_least' naming each count the opening's window may have cut.
+    observations is None (read here) or the opening_observations result (or its error) a caller
+    read once: then this render reads no file, index or ledger.
+    With ask, the one open question waiting longest sits before the count line, so a tight
+    opening drops it first. Showing it records nothing: the agent records when it asks.
+    ask is True (read the question here) or the opening_question result a caller read once."""
+    from beyin_v3_observations import opening_question
+    if observations is None:
+        observations = opening_observations(store)
+    if isinstance(observations, Exception):
+        raise observations  # the caller's one read failed: as a failed read here
+    texts, sources, pending, at_least = observations
+    asked = ''
+    if ask:
+        try:
+            chosen = opening_question(store.state_dir) if ask is True else ask
+        except Exception:
+            chosen = None  # a question must never cost the approved readings their place
+        if chosen:
+            ident, text, total, cut = chosen
+            # From the ledger's window: when it cut older rows, the open count is a lower bound.
+            asked = f'{QUESTION_LABEL}1/{"en az " if cut else ""}{total}): {text} (`{ident}`)\n'
     approved = len(texts)
     counts = {'approved': approved, 'pending': pending}
     if at_least:
@@ -2044,7 +2056,7 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, ask=False, counted=None):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, ask=False, observations=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2053,7 +2065,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
     do not establish client delivery, so every source keeps its normal gates and budget.
     ask (the hook's SessionStart only) adds the open question waiting longest (#94).
-    counted: the observation window a caller read once for all its renders (observations_block)."""
+    observations: the observation block's reads, made once by a caller for all its renders (opening_observations)."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2119,7 +2131,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     block, observed = '', []
     try:
-        block, observed, counts = observations_block(store, ask, counted)
+        block, observed, counts = observations_block(store, ask, observations)
         if report is not None:
             report['observations'] = counts
     except Exception:

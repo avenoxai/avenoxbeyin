@@ -782,6 +782,61 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertIn(block(['Reads mail at 7'], 2), text)  # the card is unchanged
         self.assertEqual(text.count(HEADER), 1)
 
+    def session_start_reads(self, smaller, session_id):
+        """One whole SessionStart through hook.main, the first `smaller` client re-budgets forced
+        one character smaller (2 = the bisect path). (text, renders, reads of the observation block):
+        index payloads decoded (main's general-search decode of the whole index, _records, left out),
+        ledger reads and rows, note files read."""
+        calls, general = [], []
+        rebudget, records = companion.client_rebudget, runtime.MemoryStore._records
+
+        def forced(harness, budget, text):
+            calls.append(budget)
+            return budget - 1 if len(calls) <= smaller else rebudget(harness, budget, text)
+
+        def all_records(store):
+            before = len(reads['payloads'])
+            try:
+                return records(store)
+            finally:
+                general.append(len(reads['payloads']) - before)
+
+        payload = dict(hook_event_name='SessionStart', session_id=session_id)
+        output = io.StringIO()
+        argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude']
+        # A generous hook budget: the bisect runs all its renders on a slow machine too.
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
+                patch.object(sys, 'stdout', output), \
+                patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True), \
+                patch.object(hook, 'HOOK_BUDGET', 600), patch.object(companion, 'client_rebudget', forced), \
+                patch.object(runtime.MemoryStore, '_records', all_records), self.counted_reads() as reads:
+            hook.main()
+        text = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+        return text, len(calls), {'index payloads': len(reads['payloads']) - sum(general),
+                                  'ledger reads': len(reads['ledger_bytes']), 'ledger rows': len(reads['ledger_rows']),
+                                  'note files': sorted(reads['notes'])}
+
+    def test_a_bisected_opening_reads_each_observation_source_once(self):
+        """Round 4: on a client re-budget the hook renders the opening again and then bisects the
+        budget (up to limit.bit_length() renders). Every read of the observation block (index payloads,
+        ledger, note files) happens once per hook run, before the first render, and the card is the
+        one a single render shows."""
+        for reading in ('Reads mail at 7', 'Plans on Mondays'):
+            ident = observations.add(self.vault, self.state, SESSION, 'tendency', reading, f'I said: {reading}')['id']
+            observations.decide(self.engine, ident, 'approve', confirm=self.confirm(ident))
+        self.pending(2)
+        names = sorted(path.name for path in (self.vault / 'notes/gozlemler').iterdir())
+        single, renders, once = self.session_start_reads(0, 'synthetic-observation-single')
+        self.assertEqual(renders, 1)
+        self.assertEqual(once, {'index payloads': 2, 'ledger reads': 1, 'ledger rows': 6, 'note files': names})
+        text, renders, reads = self.session_start_reads(2, 'synthetic-observation-bisect')
+        self.assertGreaterEqual(renders, 10)  # re-budget, then the bisect
+        self.assertEqual(reads, once)  # each read once per hook run, as with one render
+        card = block(['Plans on Mondays', 'Reads mail at 7'], 2)
+        self.assertIn(card, single)
+        self.assertIn(card, text)  # the same card
+        self.assertEqual(text.count(HEADER), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
