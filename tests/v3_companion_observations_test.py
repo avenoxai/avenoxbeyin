@@ -61,11 +61,14 @@ HEAVY = {
 BASE = datetime(2026, 11, 20, 9, 0, tzinfo=timezone.utc)
 
 
-def block(texts, pending, total=None):
+def block(texts, pending, total=None, at_least=()):
+    """The opening's card; at_least names each number the opening's window may have cut."""
     total = len(texts) if total is None else total
-    head = f'{HEADER} ({total}):\n' + ''.join(f'- {text}\n' for text in texts) if total else ''
+    shown = f'en az {total}' if 'approved' in at_least else total
+    head = f'{HEADER} ({shown}):\n' + ''.join(f'- {text}\n' for text in texts) if total else ''
     more = total - len(texts)
-    return head + (f'(+{more})\n' if more else '') + COUNT.format(pending)
+    return head + (f'(+{more})\n' if more else '') + COUNT.format(
+        f'en az {pending}' if 'pending' in at_least else pending)
 
 
 class ObservationOpeningTest(unittest.TestCase):
@@ -294,42 +297,87 @@ class ObservationOpeningTest(unittest.TestCase):
                 self.assertEqual(len(reads), len(set(reads)))  # each note at most once
                 self.assertIn(newest.name, reads)  # the freshness check still reads the shown batch
 
-    def test_over_the_opening_budget_the_reads_stay_bounded_and_no_number_is_shown(self):
-        """As main bounds the learning ledger (#1126) and the flagged notes (#1089): at most 64 notes and
-        512 KiB of index payload, of live note files and of the raw ledger; over it, no number at all."""
+    def test_a_large_vault_and_ledger_open_the_card_from_the_newest_window_with_bounded_reads(self):
+        """The opening reads only the newest 64 records of the index and of the ledger, and at most
+        512 KiB of index payload, of note files and of the ledger, whatever their total size. The card
+        stays, from that window; a number the window may have cut says "en az", never more than was read."""
         max_notes, max_bytes = 64, 512 * 1024  # pinned apart from the constants
         ledger = 'observations.jsonl'
 
+        def rows(count, quote):
+            # Decided rows only grow the ledger; a pending row is added by observation add.
+            return [json.dumps({'id': 'o-' + hashlib.sha256(f'old-{i}'.encode()).hexdigest()[:12],
+                                'session': SESSION, 'type': 'tendency', 'text': f'Old reading {i}',
+                                'quote': quote, 'created_at': BASE.isoformat(),
+                                'status': 'rejected', 'note': None, 'reason': 'No.'}) for i in range(count)]
+
+        def append(lines):
+            path = self.state / ledger
+            old = path.read_bytes() if path.exists() else b''
+            path.write_bytes(old + ('\n'.join(lines) + '\n').encode('utf-8'))
+
+        def notes(count, body_extra='', one_by_one=False, first=0):
+            for i in range(first, first + count):
+                self.write_note(i, f'Reading {i:03d}', BASE + timedelta(minutes=i), body_extra)
+                if one_by_one:  # each approval synced on its own, as observation approve does
+                    self.assertEqual(self.engine.sync()['status'], 'succeeded')
+
+        def many_notes():
+            notes(300)  # older approvals, indexed in one sync
+            self.assertEqual(self.engine.sync()['status'], 'succeeded')
+            for i in range(10):  # the newest approvals, each synced after them
+                self.write_note(5000 + i, f'Newest {i}', BASE + timedelta(days=1, minutes=i))
+                self.assertEqual(self.engine.sync()['status'], 'succeeded')
+            self.pending(2)
+
         def big_ledger():
-            # Decided rows only grow the file; the pending ones sit at its end.
-            lines = [json.dumps({'id': 'o-' + hashlib.sha256(f'old-{i}'.encode()).hexdigest()[:12],
-                                 'session': SESSION, 'type': 'tendency', 'text': f'Old reading {i}',
-                                 'quote': 'LEDGER_QUOTE ' + 'q' * 480, 'created_at': BASE.isoformat(),
-                                 'status': 'rejected', 'note': None, 'reason': 'No.'}) for i in range(1000)]
-            (self.state / ledger).write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
+            notes(3)
+            append(rows(1000, 'LEDGER_QUOTE ' + 'q' * 480))
             self.assertGreater((self.state / ledger).stat().st_size, max_bytes)
             self.pending(2)
 
-        def notes(count, body_extra=''):
-            for i in range(count):
-                self.write_note(i, f'Reading {i:03d}', BASE + timedelta(minutes=i), body_extra)
+        def long_ledger():
+            notes(3)
+            # An old pending observation, then 100 small decisions (far under 512 KiB), then a new one:
+            # the old one is outside the newest 64 rows, so the count is a lower bound, not its absence.
+            observations.add(self.vault, self.state, SESSION, 'reaction', 'OLD_PENDING_TEXT', 'OLD_PENDING_QUOTE')
+            append(rows(100, 'LEDGER_QUOTE short'))
+            self.assertLess((self.state / ledger).stat().st_size, max_bytes)
+            self.pending(1)
+
+        def grown_file():
+            notes(2, one_by_one=True)
+            # The newest approval's file grows past the budget after the sync: it is not read at all.
+            newest = next(path for path in (self.vault / 'notes/gozlemler').iterdir()
+                          if b'Reading 001' in path.read_bytes())
+            newest.write_bytes(newest.read_bytes() + b'x' * (600 * 1024))
+            self.pending(2)
 
         cases = {
-            'notes': lambda: (notes(max_notes + 1), self.pending(2)),
-            'index bytes': lambda: (notes(3, 'x' * (200 * 1024)), self.pending(2)),
-            'ledger bytes': lambda: (notes(3), big_ledger()),
+            # case: (setup, newest lines shown, approved, pending, at_least)
+            'notes': (many_notes, [f'Newest {i}' for i in range(9, 1, -1)], 64, 2, ['approved']),
+            'index bytes': (lambda: (notes(3, 'x' * (200 * 1024), one_by_one=True), self.pending(2)),
+                            ['Reading 002', 'Reading 001'], 2, 2, ['approved']),
+            'ledger bytes': (big_ledger, ['Reading 002', 'Reading 001', 'Reading 000'], 3, 2, ['pending']),
+            'ledger rows': (long_ledger, ['Reading 002', 'Reading 001', 'Reading 000'], 3, 1, ['pending']),
+            'file bytes': (grown_file, ['Reading 000'], 1, 2, ['approved']),
         }
-        for case, setup in cases.items():
+        for case, (setup, lines, approved, pending, at_least) in cases.items():
             with self.subTest(case=case):
                 self.build(NOTES)
                 setup()
                 self.assertEqual(self.engine.sync()['status'], 'succeeded')
-                decoded, ledger_bytes, note_reads = [], [], []
+                payloads, payload_bytes, ledger_rows, ledger_bytes, note_reads = [], [], [], [], []
                 loads, read_bytes, path_open = json.loads, Path.read_bytes, Path.open
 
                 def counting_loads(value, *args, **kwargs):
-                    decoded.append(1)
-                    return loads(value, *args, **kwargs)
+                    result = loads(value, *args, **kwargs)
+                    if isinstance(result, dict) and 'source' in result:  # an index payload
+                        payloads.append(result['source'])
+                        payload_bytes.append(len(value.encode('utf-8') if isinstance(value, str) else value))
+                    else:
+                        ledger_rows.append(1)
+                    return result
 
                 def counting_read_bytes(path):
                     data = read_bytes(path)
@@ -372,19 +420,29 @@ class ObservationOpeningTest(unittest.TestCase):
                         patch.object(Path, 'read_bytes', counting_read_bytes), \
                         patch.object(Path, 'open', counting_open):
                     text = self.opening(report=report)
+                # The reads: the newest 64 records of each store, 512 KiB each, whatever the totals.
+                self.assertLessEqual(len(payloads), max_notes)
+                self.assertLessEqual(sum(payload_bytes), max_bytes)
+                self.assertLessEqual(len(ledger_rows), max_notes)
                 self.assertLessEqual(sum(ledger_bytes), max_bytes + 1)
-                self.assertLessEqual(len(decoded), max_notes)  # index payloads and ledger rows decoded
                 self.assertLessEqual(len(note_reads), max_notes)
-                self.assertIsNone(report['observations'])
-                self.assertNotIn(HEADER, text)
-                self.assertNotIn('Onay bekleyen gözlem', text)
-                for canary in ('Reading 0', 'MANY_QUOTE_', 'LEDGER_QUOTE'):
+                self.assertEqual(len(note_reads), len(set(note_reads)))
+                # The card, from the window, with honest numbers.
+                expected = {'approved': approved, 'pending': pending, 'at_least': at_least}
+                self.assertEqual(report['observations'], expected)
+                self.assertIn(block(lines, pending, total=approved, at_least=at_least), text)
+                for canary in ('MANY_QUOTE_', 'LEDGER_QUOTE', 'OLD_PENDING', 'PENDING_TEXT', 'Old reading'):
                     self.assertNotIn(canary, text)
+                if case == 'file bytes':
+                    self.assertEqual(len(note_reads), 1)  # the grown file is never read
                 _, opening = companion.opening_report(self.store, 8000)
+                self.assertEqual(opening['observations'], expected)
                 human = entry.human_result({'status': 'ok', 'companion_opening': opening}, 'doctor', '3.21.0')
-                self.assertIn('Gözlemler (bilgi): açılış sınırını aşıyor (en çok 64 not ve 512 KiB), sayılmadı.',
+                words = lambda name, value: f'en az {value}' if name in at_least else f'{value}'
+                self.assertIn(f'Gözlemler (bilgi): onaylı {words("approved", approved)}, onay bekleyen '
+                              f'{words("pending", pending)} (açılış yalnız en yeni 64 kaydı ve 512 KiB okur).',
                               human.splitlines())
-        # One note under each limit: the numbers come back.
+        # Within both windows the numbers are exact, with no "en az".
         self.build(NOTES)
         notes(max_notes)
         self.pending(2)
@@ -392,6 +450,27 @@ class ObservationOpeningTest(unittest.TestCase):
         report = {}
         self.opening(report=report)
         self.assertEqual(report['observations'], {'approved': max_notes, 'pending': 2})
+
+    def test_a_pending_row_whose_note_is_outside_the_window_is_not_counted_as_pending(self):
+        """A pending row whose approval note is indexed but older than the newest 64 records: the
+        window cannot tell whether that note carries the row (observation list would call it decided),
+        so the row is not counted as pending and the pending number is a lower bound."""
+        ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Crash reading', 'Crash quote')['id']
+        # The approval note landed, its ledger row did not (a crash between the two writes).
+        self.engine.note_create(f'notes/gozlemler/{ident}.md', '# Crash reading\n\nCrash reading\n\nKanıt: "Crash quote"', {
+            'kind': 'inference', 'validity': 'current', 'approved_at': (BASE - timedelta(days=1)).isoformat(),
+            'observation_type': 'tendency', 'observation_of': ident,
+            'evidence': [{'session': SESSION, 'quote': 'Crash quote'}], 'visibility': 'internal'})
+        for i in range(64):  # 64 newer approvals, synced after it
+            self.write_note(i, f'Reading {i:03d}', BASE + timedelta(minutes=i))
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        report = {}
+        text = self.opening(report=report)
+        self.assertEqual(report['observations'], {'approved': 64, 'pending': 0, 'at_least': ['approved', 'pending']})
+        self.assertIn(block([f'Reading {i:03d}' for i in range(63, 55, -1)], 0, total=64,
+                            at_least=('approved', 'pending')), text)
+        self.assertNotIn('Crash', text)
+        self.assertEqual(observations.list_items(self.vault, self.state), [])  # list: decided, not pending
 
     def test_a_synced_approval_note_with_the_approved_reading_opens_the_card(self):
         """The note of the row's own reading and quote, synced before its ledger row landed (or from
