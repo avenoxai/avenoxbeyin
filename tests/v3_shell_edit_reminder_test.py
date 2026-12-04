@@ -624,9 +624,11 @@ class ShellEditUnitTest(unittest.TestCase):
             log = root / 'log.jsonl'
             for day, expected in (('2026-11-07', None), ('2026-11-06', 'hit')):
                 with self.subTest(day):
-                    log.write_text(json.dumps({'type': 'assistant', 'timestamp': stamp(time.time() - 1), 'message': {
+                    # Model the command around the actual edit, regardless of SQLite setup time.
+                    edited = (vault / 'daily' / (day + '.md')).stat().st_mtime
+                    log.write_text(json.dumps({'type': 'assistant', 'timestamp': stamp(edited - 1), 'message': {
                         'content': [{'type': 'tool_use', 'id': 'd', 'name': 'Bash', 'input': {'command': 'cat daily/' + day + '.md'}}]}})
-                                   + '\n' + json.dumps({'type': 'user', 'timestamp': stamp(time.time()), 'message': {
+                                   + '\n' + json.dumps({'type': 'user', 'timestamp': stamp(edited + 1), 'message': {
                                        'content': [{'type': 'tool_result', 'tool_use_id': 'd', 'content': ''}]}}) + '\n',
                                    encoding='utf-8')
                     found = self.module.shell_edit({'transcript_path': str(log), 'cwd': str(vault)}, vault, state)
