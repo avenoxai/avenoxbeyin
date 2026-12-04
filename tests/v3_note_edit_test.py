@@ -269,6 +269,17 @@ class NoteEditTest(unittest.TestCase):
             self.engine.note_edit(self.request())
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin file flags')
+    def test_note_edit_ignores_only_the_icloud_tracked_flag(self):
+        path = self.write()
+        os.chflags(path, 0x40)  # UF_TRACKED: iCloud Drive sets it on every synced file (#1068)
+        self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+        os.chflags(path, 0x40 | stat.UF_NODUMP)
+        with self.assertRaisesRegex(OSError, 'file flags'):
+            self.engine.note_edit(self.request(old='ALPHA', new='alpha'))
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX ownership')
     def test_owner_and_group_must_match_before_publication(self):
         from types import SimpleNamespace

@@ -123,8 +123,13 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
         raise OSError(f'could not verify note extended attributes after applying permissions: {listed}')
 
 
+# iCloud puts UF_TRACKED (rename/delete tracking) on every synced file and re-adds it after replace (#1068).
+_IGNORED_FLAGS = getattr(stat, 'UF_TRACKED', 0x40) if sys.platform == 'darwin' else 0
+
+
 def _prepare_posix(source, staged, info, api):
-    if info.st_mode & 0o7000 or getattr(info, 'st_flags', 0):
+    flags = getattr(info, 'st_flags', 0) & ~_IGNORED_FLAGS
+    if info.st_mode & 0o7000 or flags:
         raise OSError('cannot safely replace a note with special permission bits or file flags')
     target = os.fstat(staged)
     if target.st_uid != info.st_uid:
@@ -135,7 +140,7 @@ def _prepare_posix(source, staged, info, api):
     target = os.fstat(staged)
     if (target.st_uid, target.st_gid, target.st_mode) != (info.st_uid, info.st_gid, info.st_mode):
         raise OSError('could not verify note owner, group and permissions')
-    if getattr(target, 'st_flags', 0) != getattr(info, 'st_flags', 0):
+    if getattr(target, 'st_flags', 0) & ~_IGNORED_FLAGS != flags:
         raise OSError('staged note has different file flags')
 
 
