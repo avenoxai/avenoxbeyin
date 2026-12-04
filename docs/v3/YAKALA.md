@@ -556,11 +556,14 @@ py -3 beyin.py yakala hatirla-yaninda acik
 - Argümansız `beyin.py yakala hatirla-yaninda` mevcut durumu JSON olarak gösterir; kapatmak için
   `kapali` yaz. Dinleyiciyi yeniden kurman gerekmez; Yakala ayarı **Ctrl+F** anında okur.
 - Ayar bu makinenin durum klasöründe `yakala-hatirla.json` dosyasında tutulur (`yakala.json` ve
-  `.beyin-preferences.json`'a girmez); `beyin.py yakala kaldir` bu dosyayı da siler.
+  `.beyin-preferences.json`'a girmez); `beyin.py yakala kaldir` bu vault'a ait durum klasöründeki
+  bu dosyayı da siler (sahipliği doğrulanmayan paylaşılan `--state` klasöründe ayarlar korunur).
 - Açıkken **Ctrl+F** Yakala penceresini ve yazmakta olduğun taslağı açık bırakır; Hatırla'yı
-  Yakala'nın sağında, sığmazsa solunda, o da sığmazsa varsayılan konumda açar. Hatırla zaten
-  açıksa ikinci **Ctrl+F** yeni pencere açmaz, var olan Hatırla'yı öne getirip arama kutusuna odak
-  verir. Hatırla'da **Esc** yalnız Hatırla'yı kapatıp odağı Yakala'nın not alanına döndürür;
+  Yakala'nın sağında, sığmazsa solunda, o da sığmazsa varsayılan konumda (çalışma alanına sığacak
+  biçimde) açar. Aynı Yakala oturumunda Hatırla zaten açıksa ya da henüz açılıyorsa ikinci
+  **Ctrl+F** yeni pencere açmaz, var olan Hatırla'yı öne getirip arama kutusuna odak verir.
+  Hatırla'da **Esc** yalnız Hatırla'yı kapatır; onu açan Yakala penceresi hâlâ görünürse odağı not
+  alanına döndürür (önceki Yakala kapatıldıysa yeni bir Yakala oturumuna otomatik bağlanmaz).
   Yakala'da **Esc** yalnız Yakala'yı kapatır. Yalnız Windows'ta etkilidir; macOS ve Linux'ta
   okunmaz.
 

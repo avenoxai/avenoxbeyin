@@ -535,7 +535,7 @@ def command(vault):
     return None
 
 
-def launch(vault, state, popen=None, env=None):
+def launch(vault, state, popen=None, env=None, return_process=False):
     """Start the Hatırla window as its own process; by default the capture window closes as on Esc.
 
     A process of its own keeps the Windows warm-window protocol untouched: the capture window
@@ -544,7 +544,7 @@ def launch(vault, state, popen=None, env=None):
     """
     argv = command(vault)
     if not argv:
-        return False
+        return None if return_process else False
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
                'close_fds': True}
     # The user's home, never the vault (a process standing there blocks moves and renames) and never
@@ -565,10 +565,10 @@ def launch(vault, state, popen=None, env=None):
     else:
         options['start_new_session'] = True
     try:
-        (popen or subprocess.Popen)(argv, **options)
+        proc = (popen or subprocess.Popen)(argv, **options)
     except OSError:
-        return False
-    return True
+        return None if return_process else False
+    return (proc if proc is not None else True) if return_process else True
 
 
 def tell(message):
@@ -618,29 +618,42 @@ def _parse_owner_hwnd(raw):
     return hwnd if hwnd > 0 else None
 
 
-def _side_position(anchor, work, width, gap=16):
+def _side_position(anchor, work, width, height=460, gap=16):
     """Place Hatırla to the right of Yakala, else to its left, else None (keep default)."""
-    left, _top, right, _bottom = work
+    left, top, right, bottom = work
     ax, ay, aw, _ah = anchor
+    y = max(top, min(ay, max(top, bottom - height)))
     right_x = ax + aw + gap
     if right_x + width <= right and right_x >= left:
-        return right_x, ay
+        return right_x, y
     left_x = ax - gap - width
     if left_x >= left and left_x + width <= right:
-        return left_x, ay
+        return left_x, y
     return None
 
 
-def _focus_window_if_visible(hwnd, ui):
-    """Return foreground focus to a still-visible Yakala window on Windows."""
-    if not hwnd:
+def _focus_window_if_visible(hwnd, ui, owner_pid=None):
+    """Return foreground focus to a still-visible Yakala window owned by `owner_pid` on Windows."""
+    if not hwnd or type(owner_pid) is not int or owner_pid <= 0:
         return False
     try:
         import ctypes
         user32 = ctypes.WinDLL('user32')
-        user32.IsWindow.argtypes, user32.IsWindow.restype = [ctypes.c_void_p], ctypes.c_int
-        user32.IsWindowVisible.argtypes, user32.IsWindowVisible.restype = [ctypes.c_void_p], ctypes.c_int
-        if not (user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd)):
+        handle = ctypes.c_void_p
+        user32.IsWindow.argtypes, user32.IsWindow.restype = [handle], ctypes.c_int
+        user32.IsWindowVisible.argtypes, user32.IsWindowVisible.restype = [handle], ctypes.c_int
+        user32.IsIconic.argtypes, user32.IsIconic.restype = [handle], ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [handle, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        user32.GetClassNameW.argtypes, user32.GetClassNameW.restype = [handle, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int
+        if not (user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd)) or user32.IsIconic(hwnd):
+            return False
+        actual_pid = ctypes.c_uint32()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(actual_pid))
+        if actual_pid.value != owner_pid:
+            return False
+        class_buf = ctypes.create_unicode_buffer(64)
+        if not user32.GetClassNameW(hwnd, class_buf, len(class_buf)) or class_buf.value != 'TkTopLevel':
             return False
         return bool(ui._win_focus(hwnd))
     except (AttributeError, OSError, TypeError, ValueError):
@@ -674,10 +687,14 @@ def window(vault, state, ui, graphical=False):
     root.resizable(False, False)
     side_anchor = _parse_side_anchor(os.environ.pop('BEYIN_HATIRLA_YANINDA', '')) if windows else None
     owner_hwnd = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_HWND', '')) if windows else None
+    owner_pid = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_PID', '')) if windows else None
+    side_mode = bool(windows and (side_anchor or owner_hwnd))
     work = None
     if windows and owner_hwnd and hasattr(ui, '_win_monitor'):
         try:
-            work = ui._win_monitor(owner_hwnd)
+            candidate = ui._win_monitor(owner_hwnd)
+            if isinstance(candidate, tuple) and len(candidate) == 4 and all(type(v) is int for v in candidate):
+                work = candidate
         except Exception:
             work = None
     if not work:
@@ -962,11 +979,11 @@ def window(vault, state, ui, graphical=False):
     entry.bind('<Down>', move(1))
     entry.bind('<Up>', move(-1))
     def close_escape(_event=None):
-        if windows and owner_hwnd:
-            _focus_window_if_visible(owner_hwnd, ui)
+        if windows and owner_hwnd and owner_pid:
+            _focus_window_if_visible(owner_hwnd, ui, owner_pid)
         root.destroy()
     root.bind('<Escape>', close_escape)
-    if windows:
+    if side_mode:
         def focus_search(event):
             if getattr(event, 'widget', None) is root:
                 try:
@@ -981,7 +998,7 @@ def window(vault, state, ui, graphical=False):
     root.minsize(W, 1)
     x, top = ui._popup_position(work, W, 460)
     if side_anchor:
-        placed = _side_position(side_anchor, work, W)
+        placed = _side_position(side_anchor, work, W, 460)
         if placed is not None:
             x, top = placed
     if windows and (x < 0 or top < 0):

@@ -4553,58 +4553,92 @@ def _escape_scope(front, source, popup, own=()):
     return 'consume' if source and front == source else 'pass'
 
 
-def _find_recall_window(user32=None):
-    """Return the HWND of an open Hatırla Tk window on Windows, or None."""
+def _recall_process_alive(proc):
+    """Whether a launched Hatırla child process is still running."""
+    poll = getattr(proc, 'poll', None)
+    if not callable(poll):
+        return False
+    try:
+        return poll() is None
+    except OSError:
+        return False
+
+
+def _find_recall_window(pid, user32=None, *, configure=True):
+    """Return the HWND of our visible Hatırla Tk window owned by `pid` on Windows, or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
     try:
         import ctypes
         if user32 is None:
             user32 = ctypes.WinDLL('user32')
-        find_window = getattr(user32, 'FindWindowW', None)
-        if find_window is None:
+        find_ex = getattr(user32, 'FindWindowExW', None)
+        is_visible = getattr(user32, 'IsWindowVisible', None)
+        get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+        if find_ex is None or is_visible is None or get_pid is None:
             return None
-        find_window.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-        find_window.restype = ctypes.c_void_p
-        hwnd = find_window('TkTopLevel', 'Hatırla')
-        return hwnd if type(hwnd) is int and hwnd else None
+        if configure:
+            handle = ctypes.c_void_p
+            find_ex.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
+            find_ex.restype = handle
+            is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+            get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
+        prev, seen = None, set()
+        for _ in range(64):
+            hwnd = find_ex(None, prev, 'TkTopLevel', 'Hatırla')
+            if type(hwnd) is not int or not hwnd or hwnd in seen:
+                return None
+            seen.add(hwnd)
+            prev = hwnd
+            if not is_visible(hwnd):
+                continue
+            actual = ctypes.c_uint32()
+            get_pid(hwnd, ctypes.byref(actual))
+            if actual.value == pid:
+                return hwnd
+        return None
     except (AttributeError, OSError, TypeError, ValueError):
         return None
 
 
-def _focus_existing_recall():
-    """Bring an already-open Hatırla window to the foreground on Windows; return its HWND or None."""
+def _focus_existing_recall(pid):
+    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
     try:
         import ctypes
         user32 = ctypes.WinDLL('user32')
-        hwnd = _find_recall_window(user32)
+        hwnd = _find_recall_window(pid, user32)
         if not hwnd:
             return None
         is_iconic = getattr(user32, 'IsIconic', None)
         if is_iconic is not None:
             is_iconic.argtypes, is_iconic.restype = [ctypes.c_void_p], ctypes.c_int
             if is_iconic(hwnd):
-                user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-        user32.SetForegroundWindow(hwnd)
+        user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
+        if not user32.SetForegroundWindow(hwnd):
+            return None
         return hwnd
     except (AttributeError, OSError, TypeError, ValueError):
         return None
 
 
-def _escape_own_windows(root, user32=None):
+def _escape_own_windows(root, user32=None, *, configure=True):
     """Companion window HWNDs whose Esc belongs to them, not the capture popup."""
     data = getattr(root, '__dict__', {})
-    handles = set(data.get('_preview_windows', ()))
-    handles.update(data.get('_own_windows', ()))
+    handles = set(data.get('_preview_windows') or ())
     if data.get('_recall_side_active'):
-        recall = _find_recall_window(user32)
+        pid = data.get('_recall_pid')
+        recall = _find_recall_window(pid, user32, configure=configure) if type(pid) is int and pid > 0 else None
         if recall:
             handles.add(recall)
     return handles
 
 
 def _recall_side_env(root, tcl_error=()):
-    """Geometry and window handle of the open capture popup for a side-by-side Hatırla window."""
+    """Geometry, window handle and PID of the open capture popup for a side-by-side Hatırla window."""
     env = {}
     errors = (AttributeError, OSError, TypeError, ValueError) + (
         (tcl_error,) if isinstance(tcl_error, type) else tuple(tcl_error))
@@ -4618,6 +4652,9 @@ def _recall_side_env(root, tcl_error=()):
         hwnd = _win_hwnd(root)
         if type(hwnd) is int and hwnd > 0:
             env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
+            pid = os.getpid()
+            if type(pid) is int and pid > 0:
+                env['BEYIN_HATIRLA_YAKALA_PID'] = str(pid)
     except errors:
         pass
     return env
@@ -4656,9 +4693,15 @@ def _win_escape_guard(root, popup, source, dismiss):
     user32.UnhookWindowsHookEx.argtypes = [handle]
     user32.GetForegroundWindow.restype = handle
     user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
-    find_window = getattr(user32, 'FindWindowW', None)
-    if find_window is not None:
-        find_window.argtypes, find_window.restype = [ctypes.c_wchar_p, ctypes.c_wchar_p], handle
+    find_ex = getattr(user32, 'FindWindowExW', None)
+    if find_ex is not None:
+        find_ex.argtypes, find_ex.restype = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p], handle
+    is_visible = getattr(user32, 'IsWindowVisible', None)
+    if is_visible is not None:
+        is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+    get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+    if get_pid is not None:
+        get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
     pressed, hook = threading.Event(), None
     active = {'on': True}
     modifiers = set()
@@ -4683,7 +4726,8 @@ def _win_escape_guard(root, popup, source, dismiss):
             # LLKHF_ALTDOWN also protects an Alt held before this hook was installed.
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
-                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, _escape_own_windows(root, user32))
+                scope = _escape_scope(user32.GetForegroundWindow(), source, popup,
+                                      _escape_own_windows(root, user32, configure=False))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
@@ -6499,27 +6543,57 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Control-Return>', send_agent)
     root.bind('<Control-KP_Enter>', send_agent)
 
+    recall_activate_bound = {'on': False}
+
+    def enable_recall_side_focus():
+        vars(root)['_recall_side_active'] = True
+        if not recall_activate_bound['on']:
+            recall_activate_bound['on'] = True
+
+            def restore_entry_focus(event):
+                if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
+                    try:
+                        entry.focus_set()
+                    except tk.TclError:
+                        pass
+            root.bind('<Activate>', restore_entry_focus, add='+')
+
     def recall(_event=None):
         # Hatırla runs as its own process; by default this window closes as on Esc.
         if saving['on'] or result:
             return 'break'
         active_state = state or resolve_state(vault)
         side_by_side = windows and read_recall_side(active_state)
-        if side_by_side and _focus_existing_recall():
-            vars(root)['_recall_side_active'] = True
-            return 'break'
+        if side_by_side:
+            proc = vars(root).get('_recall_process')
+            pid = vars(root).get('_recall_pid')
+            if pid and _focus_existing_recall(pid):
+                enable_recall_side_focus()
+                return 'break'
+            if _recall_process_alive(proc):
+                enable_recall_side_focus()
+                return 'break'
+            vars(root).pop('_recall_process', None)
+            vars(root).pop('_recall_pid', None)
         launch_env = _recall_side_env(root, tk.TclError) if side_by_side else None
         try:
             import beyin_v3_hatirla as hatirla
-            opened = (hatirla.launch(vault, active_state, env=launch_env) if launch_env
-                      else hatirla.launch(vault, active_state))
+            if side_by_side:
+                opened = (hatirla.launch(vault, active_state, env=launch_env, return_process=True) if launch_env
+                          else hatirla.launch(vault, active_state, return_process=True))
+            else:
+                opened = hatirla.launch(vault, active_state)
         except ImportError:  # a listener copy without the vault's modules
             opened = False
         if not opened:
             canvas.itemconfigure(status, text='Hatırla açılamadı', fill=P['accent'])
             return 'break'
         if side_by_side:
-            vars(root)['_recall_side_active'] = True
+            vars(root)['_recall_process'] = opened
+            pid = getattr(opened, 'pid', None)
+            if type(pid) is int and pid > 0:
+                vars(root)['_recall_pid'] = pid
+            enable_recall_side_focus()
             return 'break'
         result['status'] = 'hatirla'
         if windows:
@@ -6545,13 +6619,6 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     root.bind('<Escape>', escape if windows else lambda _e: close())
     if windows:
-        def restore_entry_focus(event):
-            if getattr(event, 'widget', None) is root:
-                try:
-                    entry.focus_set()
-                except tk.TclError:
-                    pass
-        root.bind('<Activate>', restore_entry_focus)
         root.protocol('WM_DELETE_WINDOW', dismiss)
         close_label = canvas.create_text(W - pad, 33, text='×', anchor='e', fill=P['muted'], font=_font(20))
         canvas.tag_bind(close_label, '<Button-1>', dismiss)
@@ -6651,7 +6718,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
     finally:
         stop_escape()
         if windows:
-            vars(root).pop('_recall_side_active', None)
+            for key in ('_recall_side_active', '_recall_process', '_recall_pid'):
+                vars(root).pop(key, None)
         if session:
             session.focus = session.dismiss = None
         _image_done(image)
@@ -8419,7 +8487,8 @@ def read_recall_side(state):
         data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return False
-    return isinstance(data, dict) and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True
+    return (isinstance(data, dict) and type(data.get('schema')) is int
+            and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True)
 
 
 def configure_recall_side(state, mode=None):

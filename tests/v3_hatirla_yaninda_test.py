@@ -24,6 +24,26 @@ from v3_hatirla_test import Scripted  # noqa: E402
 from v3_package_helpers import inherited_env  # noqa: E402
 import v3_yakala_pano_test as pano  # noqa: E402
 
+ROLLBACK_BASELINE = 'v3.21.0'
+
+
+def _fake_pid_setter(mapping):
+    """Build a fake GetWindowThreadProcessId(hwnd, byref(c_uint32)) side_effect."""
+    def _set_pid(hwnd, out_ptr):
+        pid = mapping.get(hwnd, 0)
+        ctypes.cast(out_ptr, ctypes.POINTER(ctypes.c_uint32))[0] = pid
+        return 1 if pid else 0
+    return _set_pid
+
+
+def _fake_class_setter(mapping):
+    """Build a fake GetClassNameW(hwnd, buf, size) side_effect."""
+    def _set_class(hwnd, buf, _size):
+        name = mapping.get(hwnd, '')
+        buf.value = name
+        return len(name)
+    return _set_class
+
 
 class SideBySideSettingTest(unittest.TestCase):
     """Reading, CLI toggling, isolation and uninstall ownership of state/yakala-hatirla.json."""
@@ -53,6 +73,8 @@ class SideBySideSettingTest(unittest.TestCase):
             ('non-utf8', b'\xff\xfe{'),
             ('array', b'[]'),
             ('wrong-schema', json.dumps({'schema': 2, 'yaninda': True}).encode('utf-8')),
+            ('schema-bool-true', json.dumps({'schema': True, 'yaninda': True}).encode('utf-8')),
+            ('schema-float-one', json.dumps({'schema': 1.0, 'yaninda': True}).encode('utf-8')),
             ('missing-schema', json.dumps({'yaninda': True}).encode('utf-8')),
             ('false', json.dumps({'schema': 1, 'yaninda': False}).encode('utf-8')),
             ('string-true', json.dumps({'schema': 1, 'yaninda': 'true'}).encode('utf-8')),
@@ -123,35 +145,56 @@ class SideBySideSettingTest(unittest.TestCase):
         yakala_json = json.loads((self.state / 'yakala.json').read_text(encoding='utf-8'))
         self.assertNotIn('yaninda', yakala_json)
 
-    def test_uninstall_removes_setting_when_owned_and_preserves_foreign_owner_state(self):
+    def test_uninstall_removes_setting_when_owned_and_preserves_foreign_or_unowned_state(self):
+        for folder in (self.base / 'p', self.base / 's', self.base / 'u'):
+            folder.mkdir(exist_ok=True)
+        nt_os = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
+
+        # 1. Owner matches this vault: uninstall deletes both yakala.json and yakala-hatirla.json.
         self.run_main('hatirla-yaninda', 'acik')
         setting = self.state / 'yakala-hatirla.json'
         self.assertTrue(setting.is_file())
-        # Owner matches this vault: uninstall deletes both yakala.json and yakala-hatirla.json.
         (self.state / 'yakala.json').write_text(
             json.dumps({'schema': 1, 'vault': str(self.vault)}), encoding='utf-8')
-        with patch.object(yakala, '_windows_stop_listener'), \
+        with patch.object(yakala, 'os', nt_os), patch.object(yakala.sys, 'platform', 'win32'), \
+                patch.object(yakala, '_windows_stop_listener'), \
                 patch.object(yakala, '_windows_dirs', return_value=(self.base / 'p', self.base / 's', self.base / 'u')):
-            for folder in (self.base / 'p', self.base / 's', self.base / 'u'):
-                folder.mkdir(exist_ok=True)
             done = yakala.uninstall(self.vault, self.state)
         self.assertEqual(done['status'], 'kaldirildi')
         self.assertIn('yakala-hatirla.json', done['kaldirilan'])
         self.assertFalse(setting.exists())
 
-        # Windows foreign-owner state folder: uninstall keeps yakala-hatirla.json just like yakala.json.
+        # 2. Windows foreign-owner state folder: uninstall keeps yakala-hatirla.json just like yakala.json.
         other_vault = self.base / 'other-vault'
         other_vault.mkdir()
         self.run_main('hatirla-yaninda', 'acik')
         (self.state / 'yakala.json').write_text(
             json.dumps({'schema': 1, 'vault': str(other_vault)}), encoding='utf-8')
-        nt_os = types.SimpleNamespace(**{**vars(os), 'name': 'nt'})
         with patch.object(yakala, 'os', nt_os), patch.object(yakala.sys, 'platform', 'win32'), \
                 patch.object(yakala, '_windows_stop_listener'), \
                 patch.object(yakala, '_windows_dirs', return_value=(self.base / 'p', self.base / 's', self.base / 'u')):
             partial = yakala.uninstall(self.vault, self.state)
         self.assertEqual(partial['status'], 'kismen_kaldirildi')
         self.assertTrue(setting.is_file())
+
+        # 3. Windows custom --state without yakala.json: ownership unverified, so shared-state guard preserves it.
+        (self.state / 'yakala.json').unlink()
+        with patch.object(yakala, 'os', nt_os), patch.object(yakala.sys, 'platform', 'win32'), \
+                patch.object(yakala, '_windows_stop_listener'), \
+                patch.object(yakala, '_windows_dirs', return_value=(self.base / 'p', self.base / 's', self.base / 'u')):
+            unowned = yakala.uninstall(self.vault, self.state)
+        self.assertEqual(unowned['status'], 'kismen_kaldirildi')
+        self.assertTrue(setting.is_file())
+
+        # 4. Windows default state folder without yakala.json: owned by this vault, so uninstall deletes it.
+        with patch.object(yakala, 'os', nt_os), patch.object(yakala.sys, 'platform', 'win32'), \
+                patch.object(yakala, 'default_state', return_value=self.state), \
+                patch.object(yakala, '_windows_stop_listener'), \
+                patch.object(yakala, '_windows_dirs', return_value=(self.base / 'p', self.base / 's', self.base / 'u')):
+            default_done = yakala.uninstall(self.vault, self.state)
+        self.assertEqual(default_done['status'], 'kaldirildi')
+        self.assertIn('yakala-hatirla.json', default_done['kaldirilan'])
+        self.assertFalse(setting.exists())
 
 
 class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
@@ -184,6 +227,24 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
 
             def winfo_height(self):
                 return geometry[3]
+
+            def mainloop(self):
+                for action, value in self.script:
+                    if not self.alive:
+                        break
+                    if action == 'call':
+                        value(self, focus_calls)
+                    elif action == 'type':
+                        self.entry.type(value)
+                    elif action == 'key':
+                        self.bound[value](types.SimpleNamespace(widget=self))
+                    else:
+                        self.seen.append((self.entry.text, self.canvas.texts()))
+                for _ in range(400):
+                    if not (self.alive and self.timers):
+                        break
+                    handler, args = self.timers.pop(0)
+                    handler(*args)
 
         fake = types.ModuleType('tkinter')
         fake.Tk = lambda: roots.append(TrackedRoot(script)) or roots[-1]
@@ -221,21 +282,38 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
             result = yakala.popup(self.vault, None, state=self.state)
         return result, roots[0], focus_calls
 
+    def test_setting_off_on_windows_keeps_legacy_ctrl_f_and_no_activate_binding(self):
+        for case, setup in (('missing-file', lambda: None),
+                            ('explicit-kapali', lambda: yakala.configure_recall_side(self.state, 'kapali'))):
+            with self.subTest(case=case):
+                setup()
+                with patch.object(yakala, '_focus_existing_recall',
+                                  side_effect=AssertionError('must not refocus when off')), \
+                        patch.object(hatirla, 'launch', return_value=True) as launch:
+                    result, root, _ = self.run_popup([('key', '<Control-f>')], windows=True)
+                self.assertEqual(result, {'status': 'hatirla'})
+                launch.assert_called_once_with(self.vault, self.state)
+                self.assertNotIn('<Activate>', root.bound)
+
     def test_setting_on_windows_keeps_capture_open_and_preserves_draft(self):
         yakala.configure_recall_side(self.state, 'acik')
+        proc = Mock(pid=4321)
+        proc.poll.return_value = None
         with patch.object(yakala, '_focus_existing_recall', return_value=None) as refocus, \
-                patch.object(hatirla, 'launch', return_value=True) as launch:
+                patch.object(hatirla, 'launch', return_value=proc) as launch:
             result, root, _ = self.run_popup([
                 ('type', 'taslak not'),
                 ('key', '<Control-f>'),
                 ('look', None),
                 ('key', '<Return>'),
             ], windows=True, geometry=(200, 180, 600, 320), hwnd=555)
-        refocus.assert_called_once()
+        refocus.assert_not_called()
         launch.assert_called_once()
+        self.assertTrue(launch.call_args.kwargs['return_process'])
         env = launch.call_args.kwargs['env']
         self.assertEqual(env['BEYIN_HATIRLA_YANINDA'], '200,180,600,320')
         self.assertEqual(env['BEYIN_HATIRLA_YAKALA_HWND'], '555')
+        self.assertEqual(env['BEYIN_HATIRLA_YAKALA_PID'], str(os.getpid()))
         self.assertEqual(root.seen[0][0], 'taslak not')
         self.assertEqual(result['status'], 'yakalandi')
         card = yakala.find_card(self.vault, result['id'])
@@ -243,31 +321,77 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
 
     def test_second_ctrl_f_focuses_existing_recall_without_launching_another(self):
         yakala.configure_recall_side(self.state, 'acik')
-        with patch.object(yakala, '_focus_existing_recall', side_effect=[None, 888]) as refocus, \
-                patch.object(hatirla, 'launch', return_value=True) as launch:
+        proc = Mock(pid=4321)
+        proc.poll.return_value = None
+        with patch.object(yakala, '_focus_existing_recall', return_value=888) as refocus, \
+                patch.object(hatirla, 'launch', return_value=proc) as launch:
             result, _root, _ = self.run_popup([
                 ('key', '<Control-f>'),
                 ('key', '<Control-f>'),
                 ('key', '<Escape>'),
             ], windows=True)
-        self.assertEqual(refocus.call_count, 2)
+        refocus.assert_called_once_with(4321)
         launch.assert_called_once()
         self.assertEqual(result, {'status': 'vazgecildi'})
 
-    def test_focus_existing_recall_restores_minimized_and_activates_window(self):
+    def test_rapid_second_ctrl_f_while_hatirla_is_starting_does_not_spawn_duplicate(self):
+        yakala.configure_recall_side(self.state, 'acik')
+        first_proc = Mock(pid=4321)
+        first_proc.poll.return_value = None  # still starting, Tk window not yet visible
+        second_proc = Mock(pid=5432)
+        second_proc.poll.return_value = None
+        with patch.object(yakala, '_focus_existing_recall', return_value=None) as refocus, \
+                patch.object(hatirla, 'launch', side_effect=[first_proc, second_proc]) as launch:
+            result, _root, _ = self.run_popup([
+                ('key', '<Control-f>'),
+                ('key', '<Control-f>'),  # window not yet visible, process alive -> must not launch again
+                ('call', lambda _r, _f: setattr(first_proc.poll, 'return_value', 0)),  # first exited
+                ('key', '<Control-f>'),  # exited -> launches a fresh Hatırla
+                ('key', '<Escape>'),
+            ], windows=True)
+        self.assertEqual(refocus.call_count, 2)
+        self.assertEqual(launch.call_count, 2)
+        self.assertEqual(result, {'status': 'vazgecildi'})
+
+    def test_focus_existing_recall_verifies_pid_visibility_and_restores_minimized(self):
         user = Mock()
-        user.FindWindowW.return_value = 888
+        # Z-order has: 700 (foreign PID), 701 (hidden/withdrawn our PID), 888 (visible our PID), then 0.
+        user.FindWindowExW.side_effect = [700, 701, 888, 0]
+        user.IsWindowVisible.side_effect = lambda h: 0 if h == 701 else 1
+        user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({700: 9999, 701: 4321, 888: 4321})
         user.IsIconic.return_value = 1
+        user.SetForegroundWindow.return_value = 1
         with patch.object(ctypes, 'WinDLL', return_value=user, create=True):
-            self.assertEqual(yakala._focus_existing_recall(), 888)
-        user.FindWindowW.assert_called_once_with('TkTopLevel', 'Hatırla')
+            self.assertEqual(yakala._focus_existing_recall(4321), 888)
         user.ShowWindow.assert_called_once_with(888, 9)
         user.SetForegroundWindow.assert_called_once_with(888)
 
+        # Foreign-only window or missing PID must never be focused.
+        user_foreign = Mock()
+        user_foreign.FindWindowExW.side_effect = [700, 0]
+        user_foreign.IsWindowVisible.return_value = 1
+        user_foreign.GetWindowThreadProcessId.side_effect = _fake_pid_setter({700: 9999})
+        with patch.object(ctypes, 'WinDLL', return_value=user_foreign, create=True):
+            self.assertIsNone(yakala._focus_existing_recall(4321))
+            self.assertIsNone(yakala._focus_existing_recall(None))
+        user_foreign.SetForegroundWindow.assert_not_called()
+
+        # Denied SetForegroundWindow returns None (caller relies on alive process check).
+        user_denied = Mock()
+        user_denied.FindWindowExW.side_effect = [888, 0]
+        user_denied.IsWindowVisible.return_value = 1
+        user_denied.GetWindowThreadProcessId.side_effect = _fake_pid_setter({888: 4321})
+        user_denied.IsIconic.return_value = 0
+        user_denied.SetForegroundWindow.return_value = 0
+        with patch.object(ctypes, 'WinDLL', return_value=user_denied, create=True):
+            self.assertIsNone(yakala._focus_existing_recall(4321))
+
     def test_yakala_escape_closes_only_yakala_and_leaves_hatirla_untouched(self):
         yakala.configure_recall_side(self.state, 'acik')
+        proc = Mock(pid=4321)
+        proc.poll.return_value = None
         with patch.object(yakala, '_focus_existing_recall', return_value=None), \
-                patch.object(hatirla, 'launch', return_value=True) as launch, \
+                patch.object(hatirla, 'launch', return_value=proc) as launch, \
                 patch.object(yakala, '_win_escape_modified', return_value=False):
             result, root, _ = self.run_popup([
                 ('key', '<Control-f>'),
@@ -277,19 +401,44 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         self.assertEqual(result, {'status': 'vazgecildi'})
         self.assertFalse(root.alive)
         self.assertNotIn('_recall_side_active', vars(root))
+        self.assertNotIn('_recall_process', vars(root))
+        self.assertNotIn('_recall_pid', vars(root))
 
-    def test_yakala_activate_returns_keyboard_focus_to_note_entry(self):
+    def test_yakala_activate_bound_only_in_side_mode_and_refocuses_note_entry(self):
         yakala.configure_recall_side(self.state, 'acik')
+        proc = Mock(pid=4321)
+        proc.poll.return_value = None
+        seen = {}
+
+        def check_before_ctrl_f(root, _focus_calls):
+            seen['bound_before'] = '<Activate>' in root.bound
+
+        def fire_activate_while_open(root, focus_calls):
+            seen['bound_after'] = '<Activate>' in root.bound
+            before = len(focus_calls)
+            root.bound['<Activate>'](types.SimpleNamespace(widget=root))
+            seen['focused_root'] = len(focus_calls) - before
+            # Child widget activation must not steal focus.
+            root.bound['<Activate>'](types.SimpleNamespace(widget=object()))
+            seen['focused_child'] = len(focus_calls) - before
+
         with patch.object(yakala, '_focus_existing_recall', return_value=None), \
-                patch.object(hatirla, 'launch', return_value=True):
-            result, root, focus_calls = self.run_popup([('key', '<Escape>')], windows=True)
+                patch.object(hatirla, 'launch', return_value=proc):
+            result, root, focus_calls = self.run_popup([
+                ('call', check_before_ctrl_f),
+                ('key', '<Control-f>'),
+                ('call', fire_activate_while_open),
+                ('key', '<Escape>'),
+            ], windows=True)
         self.assertEqual(result, {'status': 'vazgecildi'})
-        before = len(focus_calls)
+        self.assertFalse(seen['bound_before'])
+        self.assertTrue(seen['bound_after'])
+        self.assertEqual(seen['focused_root'], 1)
+        self.assertEqual(seen['focused_child'], 1)
+        # After teardown, _recall_side_active is cleared so a stale Activate event is a no-op.
+        after_close = len(focus_calls)
         root.bound['<Activate>'](types.SimpleNamespace(widget=root))
-        self.assertEqual(len(focus_calls), before + 1)
-        # Child widget activation must not steal focus.
-        root.bound['<Activate>'](types.SimpleNamespace(widget=object()))
-        self.assertEqual(len(focus_calls), before + 1)
+        self.assertEqual(len(focus_calls), after_close)
 
     def test_non_windows_never_reads_side_setting_and_keeps_closing_capture(self):
         yakala.configure_recall_side(self.state, 'acik')
@@ -297,47 +446,63 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
             with self.subTest(platform=platform), \
                     patch.object(yakala, 'read_recall_side', side_effect=AssertionError('must not read on ' + platform)), \
                     patch.object(hatirla, 'launch', return_value=True) as launch:
-                result, _root, _ = self.run_popup([('key', '<Control-f>')], windows=False, platform=platform)
+                result, root, _ = self.run_popup([('key', '<Control-f>')], windows=False, platform=platform)
             self.assertEqual(result, {'status': 'hatirla'})
             launch.assert_called_once_with(self.vault, self.state)
+            self.assertNotIn('<Activate>', root.bound)
 
 
 class EscapeGuardRecallScopeTest(unittest.TestCase):
-    """Global Windows Esc hook treats an open Hatırla window as own so Esc closes only Hatırla."""
+    """Global Windows Esc hook treats only our verified Hatırla window as own."""
 
     def test_escape_scope_accepts_own_handles(self):
         self.assertIsNone(yakala._escape_scope(777, 42, 99, own={777}))
         self.assertEqual(yakala._escape_scope(42, 42, 99, own={777}), 'consume')
         self.assertEqual(yakala._escape_scope(50, 42, 99, own={777}), 'pass')
 
-    def test_win_escape_guard_ignores_esc_when_hatirla_is_foreground(self):
-        user, kernel, dismiss = Mock(), Mock(), Mock()
-        root = types.SimpleNamespace(after=Mock(), _recall_side_active=True)
-        user.FindWindowW.return_value = 777
-        user.GetForegroundWindow.return_value = 777
-        user.SetWindowsHookExW.return_value = 100
-        user.CallNextHookEx.return_value = 73
-        user.GetAsyncKeyState.return_value = 0
-        kernel.GetModuleHandleW.return_value = 1
-        with patch.object(ctypes, 'WinDLL', side_effect=lambda name, **_kw: user if name == 'user32' else kernel, create=True), \
-                patch.object(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE, create=True):
-            stop = yakala._win_escape_guard(root, 99, 42, dismiss)
-            callback = user.SetWindowsHookExW.call_args.args[1]
-            esc = (ctypes.c_uint32 * 6)(0x1B, 0, 0, 0, 0, 0)
-            # Hatırla is foreground: hook passes Esc through and never dismisses Yakala.
-            self.assertEqual(callback(0, 0x100, ctypes.addressof(esc)), 73)
-            root.after.call_args.args[1]()
-            dismiss.assert_not_called()
-            # Switching foreground to the source window still dismisses Yakala on Esc.
-            user.GetForegroundWindow.return_value = 42
-            self.assertEqual(callback(0, 0x100, ctypes.addressof(esc)), 1)
-            root.after.call_args.args[1]()
-            dismiss.assert_called_once()
-            stop()
+    def test_escape_own_windows_handles_none_preview_and_verifies_recall_pid(self):
+        root = types.SimpleNamespace(_preview_windows=None, _recall_side_active=True, _recall_pid=4321)
+        user = Mock()
+        user.FindWindowExW.side_effect = [700, 777, 0]
+        user.IsWindowVisible.return_value = 1
+        user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({700: 9999, 777: 4321})
+        self.assertEqual(yakala._escape_own_windows(root, user), {777})
+
+    def test_win_escape_guard_ignores_esc_only_for_our_verified_hatirla(self):
+        esc = (ctypes.c_uint32 * 6)(0x1B, 0, 0, 0, 0, 0)
+        for case, other_front, expected_return in (
+            ('foreign-hatirla-passes-and-dismisses', 700, 73),
+            ('source-window-consumes-and-dismisses', 42, 1),
+        ):
+            with self.subTest(case=case):
+                user, kernel, dismiss = Mock(), Mock(), Mock()
+                root = types.SimpleNamespace(after=Mock(), _recall_side_active=True, _recall_pid=4321)
+                user.FindWindowExW.side_effect = lambda _p, prev, _c, _t: {None: 700, 700: 777}.get(prev, 0)
+                user.IsWindowVisible.return_value = 1
+                user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({700: 9999, 777: 4321})
+                user.GetForegroundWindow.return_value = 777
+                user.SetWindowsHookExW.return_value = 100
+                user.CallNextHookEx.return_value = 73
+                user.GetAsyncKeyState.return_value = 0
+                kernel.GetModuleHandleW.return_value = 1
+                with patch.object(ctypes, 'WinDLL', side_effect=lambda name, **_kw: user if name == 'user32' else kernel, create=True), \
+                        patch.object(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE, create=True):
+                    stop = yakala._win_escape_guard(root, 99, 42, dismiss)
+                    callback = user.SetWindowsHookExW.call_args.args[1]
+                    # Our verified Hatırla (777, PID 4321) is foreground: hook passes Esc through and never dismisses Yakala.
+                    self.assertEqual(callback(0, 0x100, ctypes.addressof(esc)), 73)
+                    root.after.call_args.args[1]()
+                    dismiss.assert_not_called()
+                    # Switching foreground to a foreign "Hatırla" (700, PID 9999) or source (42) dismisses Yakala.
+                    user.GetForegroundWindow.return_value = other_front
+                    self.assertEqual(callback(0, 0x100, ctypes.addressof(esc)), expected_return)
+                    root.after.call_args.args[1]()
+                    dismiss.assert_called_once()
+                    stop()
 
 
 class HatirlaWindowSideBySideTest(unittest.TestCase):
-    """Hatırla side placement, search refocus on Activate, and focus return on Esc."""
+    """Hatırla side placement, vertical clamping, search refocus on Activate, and focus return on Esc."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-yaninda-win-')
@@ -357,10 +522,10 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
 
         class TrackedTk(real_tk):
             def winfo_screenwidth(self):
-                return work[2] - work[0]
+                return work[2] - work[0] if isinstance(work, tuple) else 1920
 
             def winfo_screenheight(self):
-                return work[3] - work[1]
+                return work[3] - work[1] if isinstance(work, tuple) else 1040
 
             def geometry(self, value):
                 geometries.append(value)
@@ -418,64 +583,123 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
         win_place.assert_called_once()
         self.assertEqual(win_place.call_args.args[1:], (-1084, 180))
 
+    def test_side_position_clamps_vertical_coordinates_to_work_area(self):
+        # Bottom overflow: ay=760 on 1040px work area clamps to bottom - 460 = 580.
+        self.assertEqual(hatirla._side_position((200, 760, 600, 320), (0, 0, 1920, 1040), 600), (816, 580))
+        # Top underflow (dragged above top edge or top taskbar): clamps to work.top.
+        self.assertEqual(hatirla._side_position((200, -40, 600, 320), (0, 0, 1920, 1040), 600), (816, 0))
+        self.assertEqual(hatirla._side_position((1200, 10, 600, 320), (0, 40, 1920, 1080), 600), (584, 40))
+        # Short monitor (height < 460): pins to work.top so title bar stays visible.
+        self.assertEqual(hatirla._side_position((200, 120, 600, 200), (0, 0, 1920, 400), 600), (816, 0))
+        # Stacked top monitor with negative Y coordinates.
+        self.assertEqual(hatirla._side_position((200, -200, 600, 320), (0, -1080, 1920, -40), 600), (816, -500))
+        # End-to-end window placement clamps bottom overflow.
+        _, geo, _, _ = self.run_hatirla(
+            lambda w: w.root.destroy(),
+            env={'BEYIN_HATIRLA_YANINDA': '200,760,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555'},
+            work=(0, 0, 1920, 1040),
+        )
+        self.assertEqual(geo[-1], '+816+580')
+
+    def test_non_tuple_win_monitor_falls_back_to_screen_bounds(self):
+        _, geo, _, _ = self.run_hatirla(
+            lambda w: w.root.destroy(),
+            env={'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555'},
+            work=Mock(),  # truthy non-tuple must not crash _popup_bounds
+        )
+        self.assertEqual(geo[-1], '+816+180')
+
     def test_non_windows_ignores_side_env_vars(self):
-        env = {'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555'}
+        env = {'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555',
+               'BEYIN_HATIRLA_YAKALA_PID': '1234'}
         _, geo, _, _ = self.run_hatirla(lambda w: w.root.destroy(), env=env, windows=False, work=(0, 0, 1920, 1040))
         expected_x, expected_top = yakala._popup_position((0, 0, 1920, 1040), 600, 460)
         self.assertEqual(geo[-1], '+%d+%d' % (expected_x, expected_top))
 
-    def test_hatirla_escape_returns_focus_only_when_yakala_is_still_visible(self):
-        user = Mock()
-        user.IsWindow.return_value = 1
-        user.IsWindowVisible.return_value = 1
-        with patch.object(ctypes, 'WinDLL', return_value=user, create=True), \
+    def test_hatirla_escape_returns_focus_only_for_verified_visible_yakala_window(self):
+        base_env = {'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555',
+                    'BEYIN_HATIRLA_YAKALA_PID': '1234'}
+
+        def make_user(*, is_window=1, visible=1, iconic=0, pid=1234, cls='TkTopLevel'):
+            user = Mock()
+            user.IsWindow.return_value = is_window
+            user.IsWindowVisible.return_value = visible
+            user.IsIconic.return_value = iconic
+            user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({555: pid})
+            user.GetClassNameW.side_effect = _fake_class_setter({555: cls})
+            return user
+
+        # Matching visible non-minimized TkTopLevel owned by Yakala PID -> focus returns.
+        with patch.object(ctypes, 'WinDLL', return_value=make_user(), create=True), \
                 patch.object(yakala, '_win_focus', return_value=True) as focus:
-            scripted, _, _, _ = self.run_hatirla(
-                lambda w: w.key('<Escape>'),
-                env={'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555'},
-            )
+            scripted, _, _, _ = self.run_hatirla(lambda w: w.key('<Escape>'), env=base_env)
         self.assertFalse(scripted.alive)
         focus.assert_called_once_with(555)
 
-        # Hidden (warm-withdrawn) Yakala window must not be focused when Hatırla closes.
-        user.IsWindowVisible.return_value = 0
-        with patch.object(ctypes, 'WinDLL', return_value=user, create=True), \
-                patch.object(yakala, '_win_focus', return_value=True) as focus:
-            self.run_hatirla(
-                lambda w: w.key('<Escape>'),
-                env={'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555'},
-            )
-        focus.assert_not_called()
+        # Hidden, minimized, wrong PID (recycled HWND), wrong class, or missing PID -> must NOT focus.
+        for label, user, env in (
+            ('hidden', make_user(visible=0), base_env),
+            ('minimized', make_user(iconic=1), base_env),
+            ('recycled-pid', make_user(pid=9999), base_env),
+            ('wrong-class', make_user(cls='Notepad'), base_env),
+            ('missing-pid-env', make_user(), {'BEYIN_HATIRLA_YANINDA': '200,180,600,320',
+                                              'BEYIN_HATIRLA_YAKALA_HWND': '555'}),
+        ):
+            with self.subTest(case=label), \
+                    patch.object(ctypes, 'WinDLL', return_value=user, create=True), \
+                    patch.object(yakala, '_win_focus', return_value=True) as focus:
+                self.run_hatirla(lambda w: w.key('<Escape>'), env=env)
+            focus.assert_not_called()
 
-    def test_hatirla_activate_focuses_search_entry(self):
-        seen = {}
+    def test_hatirla_activate_bound_only_in_side_mode(self):
+        # Default / standalone launch on Windows must NOT bind <Activate> (keeps Listbox focus intact).
+        standalone_seen = {}
 
-        def script(w):
-            seen['before'] = True
+        def check_standalone(w):
+            standalone_seen['has_activate'] = '<Activate>' in w.root.handlers
+            w.root.destroy()
+
+        self.run_hatirla(check_standalone, windows=True)
+        self.assertFalse(standalone_seen['has_activate'])
+
+        # Side-by-side launch binds <Activate> and returns focus to the search entry.
+        side_seen = {}
+
+        def check_side(w):
+            side_seen['has_activate'] = '<Activate>' in w.root.handlers
             w.root.handlers['<Activate>'](types.SimpleNamespace(widget=w.root))
             w.root.destroy()
 
-        _, _, focus_calls, _ = self.run_hatirla(script, windows=True)
-        self.assertTrue(seen.get('before'))
-        # Once on initial open, once on <Activate>.
+        _, _, focus_calls, _ = self.run_hatirla(
+            check_side,
+            env={'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555'},
+            windows=True,
+        )
+        self.assertTrue(side_seen['has_activate'])
         self.assertGreaterEqual(len(focus_calls), 2)
 
-    def test_launch_passes_extra_env_only_when_provided(self):
+    def test_launch_passes_extra_env_and_optional_return_process(self):
         started = []
+        fake_proc = Mock(pid=7777)
         (self.vault / 'beyin.py').write_text('', encoding='utf-8')
-        self.assertTrue(hatirla.launch(self.vault, self.state, popen=lambda argv, **opt: started.append((argv, opt))))
+        # Backwards-compatible default returns bool True.
+        res_default = hatirla.launch(self.vault, self.state, popen=lambda argv, **opt: (started.append((argv, opt)), fake_proc)[1])
+        self.assertIs(res_default, True)
         self.assertNotIn('env', started[-1][1])
-        self.assertTrue(hatirla.launch(
+        # return_process=True returns the started process object and forwards env.
+        res_proc = hatirla.launch(
             self.vault, self.state,
-            popen=lambda argv, **opt: started.append((argv, opt)),
+            popen=lambda argv, **opt: (started.append((argv, opt)), fake_proc)[1],
             env={'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555'},
-        ))
+            return_process=True,
+        )
+        self.assertIs(res_proc, fake_proc)
         self.assertEqual(started[-1][1]['env']['BEYIN_HATIRLA_YANINDA'], '200,180,600,320')
         self.assertEqual(started[-1][1]['env']['BEYIN_HATIRLA_YAKALA_HWND'], '555')
 
 
 class SideBySideRollbackTest(unittest.TestCase):
-    """Rollback safety: origin/main and strict readers work unchanged with yakala-hatirla.json present."""
+    """Rollback safety: fixed baseline tag and strict readers work unchanged with yakala-hatirla.json present."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-yaninda-rollback-')
@@ -486,22 +710,27 @@ class SideBySideRollbackTest(unittest.TestCase):
         self.vault.mkdir()
         self.state.mkdir()
 
-    def test_setting_never_touches_vault_preferences_or_exclusions(self):
+    def test_setting_never_touches_vault_preferences_or_exclusions_or_yakala_schema(self):
         yakala.configure_recall_side(self.state, 'acik')
         self.assertEqual(list(self.vault.iterdir()), [])
         self.assertEqual(preferences.read(self.vault), preferences.validate({}))
         self.assertEqual(exclusions.read_exclusions(self.vault), [])
         self.assertEqual(yakala.status(self.vault, self.state)['status'], 'tamam')
+        yakala.install(self.vault, self.state, hotkey=False)
+        saved = json.loads((self.state / 'yakala.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['schema'], 1)
+        self.assertNotIn('yaninda', saved)
+        self.assertEqual(yakala.status(self.vault, self.state)['status'], 'tamam')
 
-    def test_origin_main_ignores_yakala_hatirla_json_and_keeps_legacy_ctrl_f_behavior(self):
-        ref = subprocess.run(['git', 'rev-parse', '--verify', '-q', 'origin/main^{commit}'], cwd=ROOT,
+    def test_v3_21_0_ignores_yakala_hatirla_json_and_keeps_legacy_ctrl_f_behavior(self):
+        ref = subprocess.run(['git', 'rev-parse', '--verify', '-q', ROLLBACK_BASELINE + '^{commit}'], cwd=ROOT,
                              capture_output=True, text=True)
         if ref.returncode != 0:
-            self.skipTest('origin/main ref is not available in this checkout')
-        old = self.base / 'origin_main_scripts'
+            self.skipTest(ROLLBACK_BASELINE + ' ref is not available in this checkout')
+        old = self.base / 'baseline_scripts'
         old.mkdir()
         for name in ('beyin_v3_yakala.py', 'beyin_v3_hatirla.py', 'beyin_v3_preferences.py', 'beyin_v3_exclusions.py'):
-            raw = subprocess.run(['git', 'show', 'origin/main:template/.claude/scripts/' + name], cwd=ROOT,
+            raw = subprocess.run(['git', 'show', ROLLBACK_BASELINE + ':template/.claude/scripts/' + name], cwd=ROOT,
                                  capture_output=True, check=True).stdout
             (old / name).write_bytes(raw)
         yakala.configure_recall_side(self.state, 'acik')
