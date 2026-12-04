@@ -32,11 +32,12 @@ def _stamp(info):
 
 
 class _DarwinAttributes:
+    """Python does not expose Darwin's descriptor-based extended attribute API."""
+
     # macOS stamps this on a file for the application that created it and does
     # not let another writer copy the value, so a staged note can differ here.
     system_managed = frozenset({b'com.apple.provenance'})
 
-    """Python does not expose Darwin's descriptor-based extended attribute API."""
     def __init__(self):
         import ctypes
         self.lib = ctypes.CDLL(None, use_errno=True)

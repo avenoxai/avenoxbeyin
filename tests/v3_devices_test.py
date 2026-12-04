@@ -383,6 +383,17 @@ class ComputersSyncTest(Base):
         self.assertEqual(code, 1)
         self.assertIn("requires --level computers", err)
 
+    def test_push_updates_configured_upstream_when_local_name_differs(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        git(vault, "branch", "-m", "workstation")
+        git(vault, "commit", "--allow-empty", "-qm", "local receipt")
+        devices.apply(vault, state, {"level": "computers"})
+        code, out, err = self.run_cli(vault, state, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["pushed"])
+        self.assertEqual(git(bare, "rev-parse", "main"), git(vault, "rev-parse", "HEAD"))
+        self.assertEqual(git(bare, "branch", "--list", "workstation"), "")
+
     def test_sync_once_refuses_dirty_worktree_without_mutating_files(self):
         _, (vault_a, state_a), _ = self.setup_bare_pair()
         devices.apply(vault_a, state_a, {"level": "computers"})

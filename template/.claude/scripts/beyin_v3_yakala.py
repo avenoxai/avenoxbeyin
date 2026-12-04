@@ -5283,10 +5283,10 @@ def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
 
 
 def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
-    """An opaque PhotoImage of `_aa_round_rect_rows`, or None; the same size and colours are made once per process."""
+    """An opaque PhotoImage of `_aa_round_rect_rows`, or None; reuse the same size and colours for this canvas."""
     import tkinter as tk
-    key = (str(canvas.tk), int(w), int(h), r, fill, outline, width, bg)
-    cache = _aa_round_rect.__dict__.setdefault('cache', {})
+    key = (int(w), int(h), r, fill, outline, width, bg)
+    cache = vars(canvas).setdefault('_aa_rect_images', {})
     if key not in cache:
         try:
             image = tk.PhotoImage(master=canvas, width=int(w), height=int(h))

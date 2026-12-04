@@ -501,14 +501,11 @@ def apply(vault, state, options):
 def _rev_counts(vault):
     counts = _git(vault, 'rev-list', '--left-right', '--count', 'HEAD...@{u}')
     if counts.returncode != 0:
-        return 0, 0
+        raise DevicesError('cannot compare HEAD with its upstream: ' + _short_err(counts))
     parts = counts.stdout.strip().split()
-    if len(parts) != 2:
-        return 0, 0
-    try:
-        return int(parts[0]), int(parts[1])
-    except ValueError:
-        return 0, 0
+    if len(parts) != 2 or not all(value.isdecimal() for value in parts):
+        raise DevicesError('git returned invalid upstream counts')
+    return int(parts[0]), int(parts[1])
 
 
 def _short_err(proc):
@@ -636,7 +633,11 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     ahead_after, behind_after = _rev_counts(vault)
     pushed = False
     if push and ahead_after > 0:
-        pushed_proc = _git(vault, 'push', remote, 'HEAD', timeout=SYNC_TIMEOUT)
+        target = _git(vault, 'config', '--get-all', 'branch.' + comp['branch'] + '.merge')
+        branches = target.stdout.splitlines()
+        if target.returncode or len(branches) != 1 or not branches[0].startswith('refs/heads/'):
+            raise DevicesError('the upstream must be a single remote branch')
+        pushed_proc = _git(vault, 'push', '--', remote, 'HEAD:' + branches[0], timeout=SYNC_TIMEOUT)
         if pushed_proc.returncode != 0:
             result = {
                 'status': 'push_rejected',
