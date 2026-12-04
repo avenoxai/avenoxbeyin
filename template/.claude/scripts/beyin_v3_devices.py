@@ -197,13 +197,24 @@ def doctor(state):
     return result
 
 
-# ---------------------------------------------------------------- read-only git facts
+# ---------------------------------------------------------------- git operations
+
+# Repository-scoped settings inherited from a parent Git process must not override -C.
+# Keep transport, credential and global configuration for the selected vault.
+_GIT_REPO_ENV = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+    "GIT_NAMESPACE", "GIT_QUARANTINE_PATH",
+})
+
 
 def _git(vault, *args, timeout=GIT_TIMEOUT):
     exe = shutil.which('git')
     if not exe:
         return subprocess.CompletedProcess(args, 127, '', 'git not found')
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
     env.update({'GIT_TERMINAL_PROMPT': '0', 'LC_ALL': 'C', 'LANGUAGE': 'C'})
     try:
         return subprocess.run([exe, '-C', str(vault), '-c', 'core.quotePath=false', *args],
@@ -585,7 +596,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
 
     remote_cfg = _git(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
     remote = remote_cfg.stdout.strip() if remote_cfg.returncode == 0 and remote_cfg.stdout.strip() else comp['upstream'].split('/', 1)[0]
-    fetched = _git(vault, 'fetch', '--prune', remote, timeout=SYNC_TIMEOUT)
+    fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=SYNC_TIMEOUT)
     if fetched.returncode != 0:
         raise DevicesError('git fetch failed: ' + _short_err(fetched))
 

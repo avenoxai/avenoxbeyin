@@ -383,6 +383,15 @@ class ComputersSyncTest(Base):
         self.assertEqual(code, 1)
         self.assertIn("requires --level computers", err)
 
+    def test_git_uses_the_selected_vault_even_when_called_from_another_git_process(self):
+        _, (vault, _), (other, _) = self.setup_bare_pair()
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"),
+                                          "GIT_WORK_TREE": str(other),
+                                          "GIT_INDEX_FILE": str(other / ".git" / "index")}):
+            selected = devices._git(vault, "rev-parse", "--show-toplevel")
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertEqual(Path(selected.stdout.strip()).resolve(), vault.resolve())
+
     def test_push_updates_configured_upstream_when_local_name_differs(self):
         bare, (vault, state), _ = self.setup_bare_pair()
         git(vault, "branch", "-m", "workstation")
