@@ -80,19 +80,20 @@ def _tail(state, max_rows, max_bytes):
     try:
         with (Path(state) / LEDGER).open('rb') as ledger:
             size = ledger.seek(0, os.SEEK_END)
+            start = max(0, size - max_bytes)
             # One byte before the window tells whether its first line is whole (as chat_trace's tail).
-            start = max(0, size - max_bytes - 1)
-            ledger.seek(start)
-            data = ledger.read(size - start)
+            ledger.seek(max(0, start - 1))
+            data = ledger.read(size - max(0, start - 1))
     except FileNotFoundError:
         return {}, False
     if start:
         data = data.partition(b'\n')[2]
     lines = [line for line in data.split(b'\n') if line]
-    return _folded(lines[-max_rows:]), bool(start) or len(lines) > max_rows
+    # Without the id's first row, the id itself must be the one add gives the row's words.
+    return _folded(lines[-max_rows:], bound=True), bool(start) or len(lines) > max_rows
 
 
-def _folded(lines):
+def _folded(lines, bound=False):
     rows = {}
     for line in lines:
         try:
@@ -100,6 +101,8 @@ def _folded(lines):
         except ValueError:
             continue
         if not _valid(row):
+            continue
+        if bound and _identity(row['session'], row['type'], row['text'], row['quote']) != row['id']:
             continue
         first = rows.get(row['id'])
         if first is None or all(first[key] == row[key] for key in IDENTITY):
@@ -498,7 +501,7 @@ OPENING_MAX_BYTES = 512 * 1024
 
 
 def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYTES):
-    """Read-only, for the session opening and doctor: ((source, record id, reading) of each approved
+    """Read-only, for the session opening and doctor: ((index record, reading) of each approved
     note, newest approval first; pending count; at_least), from the index alone: no note file is read.
 
     The opening's window, whatever the vault's and the ledger's size: of the newest max_notes approval
@@ -512,7 +515,7 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
     every companion source passes (sensitive folder, visibility, trust, withdrawal), so another
     device that shares the vault (and not this ledger) sees it too, unless this device's ledger
     holds the id with a no or the note is not the approval of the row's reading (_carries). The
-    caller reads them from disk through source_snapshot's freshness check. Pending: what list
+    caller reads them from disk through _eligible's bounded freshness check. Pending: what list
     shows, with a row whose approval note is indexed counted as decided; a row whose note is
     indexed outside the window is not counted, since the window cannot tell. No lock, no row."""
     import sqlite3
@@ -532,7 +535,7 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
                 'JOIN records r ON r.id = p.id ORDER BY p.k DESC, p.id',
                 (FOLDER + '/o-%.md', max_notes + 1)).fetchall()
         except sqlite3.OperationalError as error:
-            if 'no such table' not in str(error):
+            if 'no such table: markdown_sources' not in str(error):
                 raise  # a locked or broken index is no count of zero
             newest = []  # a store that never synced Markdown has no ownership table
         approved_cut, chosen, room = len(newest) > max_notes, [], max_bytes
@@ -584,7 +587,7 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
             continue  # a no, or not the reading and words the user approved
         instant = _receipt_instant(record.get('approved_at'))
         if record.get('validity') == 'current' and instant is not None:
-            approved.append((instant, source, record_id, row['text']))
+            approved.append((instant, source, record, row['text']))
     approved.sort(reverse=True)
     kept, room = [], max_bytes
     for item in approved:
@@ -607,7 +610,7 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
                 'SELECT source FROM markdown_sources WHERE source IN (SELECT value FROM json_each(?))',
                 (json.dumps(outside),))}
     at_least = [name for name, cut in (('approved', approved_cut), ('pending', ledger_cut or bool(unknown))) if cut]
-    return ([(source, record_id, reading) for _, source, record_id, reading in kept],
+    return ([(record, reading) for _, _, record, reading in kept],
             len(pending) - len(unknown), at_least)
 
 

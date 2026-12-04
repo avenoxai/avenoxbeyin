@@ -274,21 +274,12 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         newest.write_bytes(newest.read_bytes() + b'\nlater\n')
         # Every read of an observation note during one whole opening, with and without a first prompt.
-        read_bytes, read_text = Path.read_bytes, Path.read_text
-
-        def counted(function, reads):
-            def read(path, *args, **kwargs):
-                if 'gozlemler' in str(path):
-                    reads.append(Path(path).name)
-                return function(path, *args, **kwargs)
-            return read
-
         for query in ('', 'Reading MANY_QUOTE weekly'):
             with self.subTest(query=query):
-                reads, report = [], {}
-                with patch.object(Path, 'read_bytes', counted(read_bytes, reads)), \
-                        patch.object(Path, 'read_text', counted(read_text, reads)):
+                report = {}
+                with self.counted_reads() as counted:
                     text = companion.context(self.store, 10000, SESSION, 'claude', query=query, report=report)
+                reads = counted['notes']
                 self.assertEqual(report['observations'], {'approved': eligible, 'pending': 5})
                 self.assertIn(block([f'Reading {i:03d}' for i in range(eligible - 1, eligible - 9, -1)], 5,
                                     total=eligible), text)
@@ -670,8 +661,8 @@ class ObservationOpeningTest(unittest.TestCase):
             db.execute('INSERT INTO records (id, payload) VALUES (?, ?)', ('!foreign', json.dumps(foreign)))
             db.commit()
         text = self.opening()
-        self.assertNotIn('FOREIGN_CANARY', text)  # the line is left out, never taken from the other record
-        self.assertNotIn(HEADER, text)
+        self.assertNotIn('FOREIGN_CANARY', text)  # never a line of a record that does not own the path
+        self.assertIn(block(['Owned reading'], 0), text)  # the owned note's own checked record
 
     def test_an_index_that_cannot_be_read_is_reported_unavailable_not_zero(self):
         import sqlite3

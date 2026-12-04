@@ -1877,12 +1877,6 @@ def person_sources(vault, target=None):
 OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
 
 
-def _observation_line(text):
-    """The reading of a decision note: its first line, without the heading mark."""
-    first = next((line.strip() for line in text.splitlines() if line.strip()), '')
-    return first[2:].strip() if first.startswith('# ') else first
-
-
 def observations_block(store):
     """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
     'pending': M}, with 'at_least' naming each count the opening's window may have cut.
@@ -1890,19 +1884,23 @@ def observations_block(store):
     The approved notes pass the same gates as every companion source (index, privacy, trust,
     freshness); a pending observation is only a number, its words never reach the opening.
     The counts come from the opening's window (opening_counts): a cut count is shown as "en az N"."""
-    from beyin_v3_observations import FOLDER, opening_counts
+    from beyin_v3 import ReadBudgetExceeded
+    from beyin_v3_observations import OPENING_MAX_BYTES, opening_counts
     approvals, pending, at_least = opening_counts(store)  # from the index: no note file is read to count
-    sources = [source for source, _, _ in approvals]
-    owned = {source: (record_id, reading.strip()) for source, record_id, reading in approvals}
-    texts = []
-    if sources:
-        snapshot = store.source_snapshot([Path(source).name for source in sources], source_directory=FOLDER,
-                                         budget_chars=200000, text_transform=lambda name, text: _observation_line(text))
-        # Only the counted note's own record with the reading that was checked: another record of the
-        # same path, or a sync between the count and this read, supplies no line.
-        shown = {record['source']: record['text'] for record in snapshot['records']
-                 if (record.get('id'), record.get('text')) == owned.get(record['source'])}
-        texts = [shown[source] for source in sources if shown.get(source)]
+    records = [record for record, _ in approvals]
+    sources = [record['source'] for record in records]
+    fresh = set()
+    if records:
+        # As flagged_notes: the records that were checked, through the shared gates and a bounded
+        # freshness read. A note that changed since (also by a sync after the count) gives no line.
+        try:
+            if store._homepage_dependent(records):
+                raise ReadBudgetExceeded  # its policy reads the whole index
+            fresh = {id(record) for record in store._eligible('internal', records=records,
+                                                              max_read=OPENING_MAX_BYTES)[0]}
+        except ReadBudgetExceeded:
+            at_least = sorted({*at_least, 'approved'})  # a file grew after the count: unread lines
+    texts = [reading.strip() for record, reading in approvals if id(record) in fresh and reading.strip()]
     approved = len(texts)
     counts = {'approved': approved, 'pending': pending}
     if at_least:
@@ -1918,8 +1916,9 @@ def observations_block(store):
             break
         lines.append(line)
     more = approved - len(lines)
+    rest = f'(+en az {more})\n' if 'approved' in at_least else f'(+{more})\n'
     head = f'\nKullanıcı hakkında onaylı gözlemler ({words["approved"]}):\n' + ''.join(lines) if approved else '\n'
-    return head + (f'(+{more})\n' if more else '') + count, sources, counts
+    return head + (rest if more else '') + count, sources, counts
 
 
 def observation_view(block, budget):
