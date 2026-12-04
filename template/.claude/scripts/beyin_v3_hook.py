@@ -454,7 +454,7 @@ def _has_knowledge_update(vault, receipt, since):
     """A distilled note cited by this receipt with a recent mtime."""
     if not receipt or not vault:
         return False
-    from beyin_v3_projections import is_distilled_note
+    from beyin_v3_projections import is_distillation, is_distilled_note
     root = Path(vault).resolve()
     refs = receipt.get("refs")
     if not isinstance(refs, (list, tuple)):
@@ -471,7 +471,7 @@ def _has_knowledge_update(vault, receipt, since):
                 continue
             path = lexical.resolve()
             resolved_rel = path.relative_to(root).as_posix()
-            if not path.is_file() or not is_distilled_note(resolved_rel):
+            if not path.is_file() or not is_distillation(root, resolved_rel):
                 continue
             if path.stat().st_mtime >= since:
                 return True
@@ -487,13 +487,13 @@ def _edits_knowledge(vault, payload):
     first edit is the knowledge note keeps that evidence here instead of in the mtime scan.
     """
     from beyin_v3_hygiene import edited_paths
-    from beyin_v3_projections import is_distilled_note
+    from beyin_v3_projections import is_distillation
     root = Path(vault).resolve()
     for path in edited_paths(payload, limit=None):
         try:
             if path.is_symlink():
                 continue
-            if is_distilled_note(path.resolve().relative_to(root).as_posix()):
+            if is_distillation(root, path.resolve().relative_to(root).as_posix()):
                 return True
         except (ValueError, OSError):
             continue
