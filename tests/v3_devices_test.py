@@ -591,6 +591,41 @@ class ComputersSyncTest(Base):
         self.assertTrue(bom_attrs["archive_union_conflict"])
         self.assertEqual(bom_attrs["missing_union_rules"], [])
 
+    def test_gitattributes_archive_rule_requires_text_for_byte_preservation(self):
+        # PR incelemesinden regresyon: yalniz `eol=lf` ile `git add` CRLF arsiv baytlarini
+        # LF'ye cevirir; `-text` baytlari korur. Kanonik arsiv dogrulamasu `eol=lf`'yi
+        # tek basina yeterli saymamali ve plan `-text` istemeli.
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        archive = vault_a / "Projeler" / "ornek" / "Arşiv" / "2026-12-04.md"
+        archive.parent.mkdir(parents=True)
+        crlf = b"## 2026-12-04\r\n- ornek kayit\r\n<!-- /beyin-compact-v1 -->\r\n"
+        archive.write_bytes(crlf)
+        rel = str(archive.relative_to(vault_a)).replace("\\", "/")
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md eol=lf\n", encoding="utf-8")
+        git(vault_a, "add", "--", rel)
+        env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                               capture_output=True, env=env).stdout
+        self.assertNotEqual(blob, crlf)
+        self.assertNotIn(b"\r", blob)
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["computers"]["gitattributes"]["archive_no_text"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md -text" in step for step in plan["manual_steps"]), plan["manual_steps"])
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md -text\n", encoding="utf-8")
+        git(vault_a, "rm", "-q", "--cached", "--", rel)
+        git(vault_a, "add", "--", rel)
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                               capture_output=True, env=env).stdout
+        self.assertEqual(blob, crlf)
+
 
 if __name__ == "__main__":
     unittest.main()
