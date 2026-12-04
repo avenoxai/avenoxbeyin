@@ -743,8 +743,35 @@ class ChromiumCommittedURLTest(unittest.TestCase):
             self.assertEqual(address.call_count, 2)
             renderer.assert_called_once_with(42)
 
+    def test_elided_leading_www_label_resolves_to_the_document_url(self):
+        # Measured on Brave 158.1.100.59 (Windows 11): the omnibox shows youtube.com/watch?v=...
+        # while the committed document is https://www.youtube.com/watch?v=...
+        for value, url in (('youtube.com/watch?v=QTb6NxSSrM4', 'https://www.youtube.com/watch?v=QTb6NxSSrM4'),
+                           ('example.com/current', 'http://www.example.com/current'),
+                           ('example.com', 'https://www.example.com/'),
+                           ('example.com/', 'https://www.example.com/'),
+                           ('example.com:8080/a', 'http://www.example.com:8080/a')):
+            with self.subTest(value=value, url=url), patch.object(y, '_uia_address_bar', return_value=value) as address, \
+                    patch.object(y, '_opera_snapshot', return_value={'value': url}) as renderer:
+                self.assertEqual(y._chromium_committed_url(42, 'BraveOmniboxViewViews'), url)
+            self.assertEqual(address.call_count, 2)
+            renderer.assert_called_once_with(42)
+
+    def test_www_elision_never_adds_strips_or_moves_other_host_labels(self):
+        for value, url in (('www.example.com/current', 'http://example.com/current'),
+                           ('example.com/current', 'http://www.www.example.com/current'),
+                           ('example.com/current', 'http://m.example.com/current'),
+                           ('example.com/current', 'http://wwwexample.com/current'),
+                           ('example.com/current', 'http://www.other.example/current'),
+                           ('example.com/current', 'http://www.example.com/different'),
+                           ('example.com/current?a=1', 'https://www.example.com/current?a=2'),
+                           ('com', 'https://www.com/')):
+            with self.subTest(value=value, url=url), patch.object(y, '_uia_address_bar', return_value=value), \
+                    patch.object(y, '_opera_snapshot', return_value={'value': url}):
+                self.assertIsNone(y._chromium_committed_url(42, 'BraveOmniboxViewViews'))
+
     def test_conflicting_document_or_unmeasured_formatting_is_rejected(self):
-        for url in ('https://other.example/current', 'http://www.example.com/current',
+        for url in ('https://other.example/current',
                     'http://example.com/current?new=1', 'http://example.com/different'):
             with self.subTest(url=url), patch.object(y, '_uia_address_bar', return_value='example.com/current'), \
                     patch.object(y, '_opera_snapshot', return_value={'value': url}):

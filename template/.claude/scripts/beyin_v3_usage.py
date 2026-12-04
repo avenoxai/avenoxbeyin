@@ -201,6 +201,76 @@ def summarize_usage(state, *, window_days=30, now=None):
     return result
 
 
+# SessionStart budget for the flagged-note hint, as for the learning candidate scan (#1126).
+OPENING_MAX_FLAGGED_NOTES = 64
+OPENING_MAX_FLAGGED_BYTES = 512 * 1024
+
+
+def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
+    """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
+
+    Verdicts are counters with no time or note revision, so a later fix or `ok` cannot be told
+    apart from an earlier one: the balance of the counters is the only stored fact.
+    With a budget (the SessionStart hint) the result is None, never a partial list, when the
+    check would pass max_notes flagged notes, max_bytes of index payload or of live note files
+    (the freshness gate hashes each file), or a homepage dependency (it reads the whole index).
+    `feedback --list` passes no budget and stays exact.
+    """
+    if not (state / DATABASE).is_file():
+        return []
+    query = "SELECT id, ok, wrong, stale FROM notes WHERE wrong + stale > ok"
+    with _connect(state, mode="ro") as db:
+        rows = (db.execute(query).fetchall() if max_notes is None
+                else db.execute(query + " LIMIT ?", (max_notes + 1,)).fetchall())
+    if max_notes is not None and len(rows) > max_notes:
+        return None
+    counts = {note_id: (ok, wrong, stale) for note_id, ok, wrong, stale in rows}
+    if not counts:
+        return []
+    # Only the flagged ids, never the whole index; the usage writer's own filter also applies,
+    # so a note renamed to a name the counters refuse is not listed under that name.
+    ids = json.dumps(sorted(counts))
+    with store._connect() as db:
+        if max_bytes is None:
+            rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?))",
+                              (ids,)).fetchall()
+        else:
+            # One statement, so the measured rows are the fetched rows. octet_length (SQLite 3.43)
+            # takes the byte size from the record header; older SQLite measures through a cast.
+            size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
+            rows = db.execute(
+                f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records "
+                "WHERE id IN (SELECT value FROM json_each(?1))) "
+                "SELECT n, NULL FROM total UNION ALL SELECT NULL, payload FROM records, total "
+                "WHERE n <= ?2 AND id IN (SELECT value FROM json_each(?1))", (ids, max_bytes)).fetchall()
+            if next(n for n, _ in rows if n is not None) > max_bytes:
+                return None
+            rows = [(payload,) for n, payload in rows if n is None]
+        records = [json.loads(row[0]) for row in rows]
+    records = [record for record in records if record.get("id") in counts
+               and isinstance(record.get("source"), str) and not _is_private_or_sensitive(record)]
+    if max_bytes is not None:
+        if store._homepage_dependent(records):
+            return None
+        size = 0
+        for record in records:
+            try:
+                size += (store.vault_root / record["source"]).stat().st_size
+            except (OSError, ValueError):
+                continue  # the bounded read below still covers it
+        if size > max_bytes:
+            return None  # cheap early exit; the read itself is bounded too
+        from beyin_v3 import ReadBudgetExceeded
+        try:
+            eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
+        except ReadBudgetExceeded:
+            return None  # a note grew after the size check
+    else:
+        eligible, _ = store._eligible("internal", records=records)
+    return [dict(id=record["id"], source=record["source"], **dict(zip(VERDICTS, counts[record["id"]])))
+            for record in sorted(eligible, key=lambda record: record["source"])]
+
+
 def feedback_hint(state, query, *, session):
     if not session or not query:
         return ""

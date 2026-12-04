@@ -1505,6 +1505,18 @@ def _name_match_score(record, terms):
     return best_score
 
 
+def inside_nested_checkout(root, target):
+    """Check a resolved target already proven inside root for an intervening checkout."""
+    if target == root:
+        return False
+    for folder in target.parents:
+        if folder == root:
+            break
+        if os.path.lexists(folder / '.git'):
+            return True
+    return False
+
+
 def _path_redirected(path):
     """Symlinks and Windows reparse points require a fresh realpath check."""
     try:
@@ -1513,6 +1525,10 @@ def _path_redirected(path):
         # Let the original resolver/type check decide missing or inaccessible paths.
         return True
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+
+
+class ReadBudgetExceeded(Exception):
+    """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
 
 
 class MemoryStore:
@@ -1638,6 +1654,8 @@ class MemoryStore:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
             raise ValueError("source missing or outside vault")
+        if inside_nested_checkout(self.vault_root, target):
+            raise ValueError("source belongs to a nested Git repository")
         return Path(value).as_posix()
 
     def _validate(self, record, *, _resolved_source=None):
@@ -2196,23 +2214,30 @@ class MemoryStore:
         with self._connect() as db:
             return [json.loads(row[0]) for row in db.execute("SELECT payload FROM records ORDER BY id")]
 
+    @staticmethod
+    def _homepage_dependent(records):
+        """True when _homepage_policy resolves these records against the full index."""
+        return any(r.get('workspace_homepage') is True or '<!-- beyin-field:' in r.get('text', '')
+                   or '<!-- beyin-homepage-create:' in r.get('text', '') for r in records)
+
     def _homepage_policy(self, records, available=None):
         # Import only for this opt-in format; ordinary vault retrieval stays unchanged.
-        if not any(r.get('workspace_homepage') is True or '<!-- beyin-field:' in r.get('text', '')
-                   or '<!-- beyin-homepage-create:' in r.get('text', '') for r in records):
+        if not self._homepage_dependent(records):
             return records
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None):
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
         rejected_only inverts the rejection gate alone, for rejected_matches: the same
         scope applies to history that is looked up but never delivered. records lets a
         caller narrow the returned set. Homepage dependencies are resolved against
         the full index, never just that subset. Ordinary subsets need no table scan.
+        max_read bounds the bytes the freshness gate reads in total; past it the gate
+        raises ReadBudgetExceeded instead of returning a partial answer.
         """
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -2226,6 +2251,7 @@ class MemoryStore:
         scopes = read_project_scopes(self.vault_root) if project is not None else None
         eligible = []
         stale_count = 0
+        remaining = max_read
         for record in records:
             # Old indexes can still hold these notes until the next sync. Never deliver them.
             if sensitive_source(record.get("source")):
@@ -2243,7 +2269,16 @@ class MemoryStore:
                         continue
             try:
                 self._source(record["source"])
-                actual = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
+                path = self.vault_root / record["source"]
+                if remaining is None:
+                    raw = path.read_bytes()
+                else:
+                    with open(path, "rb") as handle:
+                        raw = handle.read(remaining + 1)
+                    remaining -= len(raw)
+                    if remaining < 0:
+                        raise ReadBudgetExceeded
+                actual = hashlib.sha256(raw).hexdigest()
                 if actual != record.get("source_sha256"):
                     stale_count += 1
                     continue

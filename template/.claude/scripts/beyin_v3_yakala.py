@@ -3900,11 +3900,14 @@ def _chromium_committed_url(window, class_name):
     if not value:
         return None
     displayed = value.partition('://')[2]
-    # A missing trailing root slash is harmless. Other display transformations (www elision,
-    # percent decoding, IDN formatting) need device evidence; a conflicting URL is not accepted.
+    # A missing trailing root slash is harmless, and Chromium hides one leading "www." host label
+    # (measured on Brave 158: youtube.com/watch?v=... for https://www.youtube.com/watch?v=...).
+    # The returned URL is always the document's own. Other display transformations
+    # (percent decoding, IDN formatting) need device evidence; a conflicting URL is not accepted.
     document = urlparse(value)
     root_slash = document.path == '/' and not document.query and not document.fragment
-    if first != displayed and not (root_slash and first == displayed[:-1]):
+    shown = (displayed, displayed[4:]) if displayed.startswith('www.') else (displayed,)
+    if not any(first == text or (root_slash and first == text[:-1]) for text in shown):
         return None
     if _uia_address_bar(window, class_name) != first or _win_foreground({'hwnd': window}) != window:
         return None
@@ -4385,6 +4388,30 @@ def _source_row_layout(count, room):
     return max(36, min(44, (room + 4) // max(count, 1))) - 4, 4
 
 
+def _source_list_heights(content_height, room):
+    """(viewport, scroll height) of the source list.
+
+    A canvas shows rows 0..height-1, so an outline drawn on its last row is cut off. The cards start one
+    pixel down and the list keeps one more pixel below the last card, so both edges of every card show.
+    """
+    return min(content_height, room) + 2, content_height + 2
+
+
+WIN_ICON_FONTS = ('Segoe Fluent Icons', 'Segoe MDL2 Assets')
+CHECK_BOX, CHECK_BOX_CHECKED = '\ue739', '\ue73d'  # Checkbox, CheckboxCompositeReversed
+
+
+def _check_glyph_font(families, windows=None):
+    """The Windows icon font that draws a check box, or None.
+
+    Tk on Windows draws polygons without anti-aliasing, and Segoe UI has no '✓', so the fallback glyph
+    came out jagged. The icon font draws the box and its tick as one smoothed glyph of the same size.
+    """
+    if not (os.name == 'nt' if windows is None else windows):
+        return None
+    return next((family for family in WIN_ICON_FONTS if family in families), None)
+
+
 def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt', entry=None, reveal=None, layout=(58, 8)):
     """Independent source cards with a check box and a shortcut badge; consume shortcuts before Entry's class bindings.
 
@@ -4398,6 +4425,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     name_font, detail_font, badge_font = _font(12, 'bold'), _font(11), _font(10, 'bold')
     badge_measure = tkfont.Font(root=root, font=badge_font).measure
     name_measure = tkfont.Font(root=root, font=name_font).measure
+    icons = _check_glyph_font(set(getattr(tkfont, 'families', lambda **_options: ())(root=root)))
     mark = 9 if height >= 40 else 8
 
     def paint():
@@ -4407,8 +4435,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
                                  outline=P['accent'] if on else P['faint'] if hover else P['card_line'])
             canvas.itemconfigure(tile['name'], fill=P['text'] if on else P['soft'])
             canvas.itemconfigure(tile['detail'], fill=P['soft'] if on else P['muted'])
-            canvas.itemconfigure(tile['mark'], fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
-            canvas.itemconfigure(tile['tick'], state='normal' if on else 'hidden')
+            if tile['fill'] is not None:
+                canvas.itemconfigure(tile['fill'], state='normal' if on else 'hidden')
+                canvas.itemconfigure(tile['mark'], state='hidden' if on else 'normal', fill=P['soft'] if hover else P['faint'])
+            else:
+                canvas.itemconfigure(tile['mark'], fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
+            canvas.itemconfigure(tile['tick'], state='normal' if on and tile['fill'] is None else 'hidden')
             if tile['badge'] is not None:
                 canvas.itemconfigure(tile['badge'], fill=P['chip'] if on else P['key'], outline=P['accent'] if on else P['key_line'])
                 canvas.itemconfigure(tile['keys'], fill=P['chip_text'] if on else P['muted'])
@@ -4418,7 +4450,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
         card = _round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])
         # Links can be combined now, so every source is a check box.
         cx = pad + 18 + mark
-        shape = _round_rect(canvas, cx - mark, middle - mark, cx + mark, middle + mark, 5, width=1.5)
+        if icons:
+            fill = canvas.create_text(cx, middle, text=CHECK_BOX_CHECKED, font=(icons, 15), fill=P['accent'], state='hidden')
+            shape = canvas.create_text(cx, middle, text=CHECK_BOX, font=(icons, 15), fill=P['faint'])
+        else:
+            fill = None
+            shape = _round_rect(canvas, cx - mark, middle - mark, cx + mark, middle + mark, 5, width=1.5)
         tick = canvas.create_text(cx, middle, text='✓', fill=P['accent_text'], font=_font(10, 'bold'))
         text_x = cx + mark + 14
         right = width - pad - 14
@@ -4454,7 +4491,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
                                            text=_fit(canvas, source['label'], name_font, right - text_x))
             detail = canvas.create_text(text_x, middle + 11, anchor='w', font=detail_font,
                                         text=_fit(canvas, value, detail_font, right - text_x))
-        tile = dict(source=source, card=card, name=name_item, detail=detail, mark=shape, tick=tick,
+        tile = dict(source=source, card=card, name=name_item, detail=detail, mark=shape, tick=tick, fill=fill,
                     badge=badge, keys=keys_text, hover=False)
         tiles.append(tile)
 
@@ -4469,7 +4506,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             tile['hover'] = entered
             canvas.configure(cursor='hand2' if entered else '')
             paint()
-        for item in [card, shape, tick, name_item, detail, badge, keys_text] + extras:
+        for item in [card, fill, shape, tick, name_item, detail, badge, keys_text] + extras:
             if item is None:
                 continue
             canvas.tag_bind(item, '<Button-1>', toggle)
@@ -5212,6 +5249,72 @@ PALETTE = dict(PALETTES[_system_theme()])
 KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REPO', 'pdf': 'PDF', 'makale': 'SAYFA'}
 
 
+def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
+    """Rows of '#rrggbb' strings for an anti-aliased rounded rectangle, pre-blended over `bg`.
+
+    Tk on Windows draws polygons without anti-aliasing, so rounded corners come out stepped. Coverage
+    comes from each pixel centre's signed distance to the shape. Only the corner bands are computed;
+    straight edges and middle rows repeat, so a 560x300 card takes tens of milliseconds, not hundreds.
+    """
+    hexrgb = lambda c: tuple(int(c.lstrip('#')[k:k + 2], 16) for k in (0, 2, 4))
+    B, F, O = hexrgb(bg), hexrgb(fill), hexrgb(outline)
+    w, h = int(w), int(h)
+    hw, hh = w / 2, h / 2
+    band = int(r + width + 2)  # past this distance from an edge the corner no longer matters
+
+    def colour(i, j):
+        dx = abs(i + 0.5 - hw) - (hw - r)
+        dy = abs(j + 0.5 - hh) - (hh - r)
+        d = (max(dx, 0.0) ** 2 + max(dy, 0.0) ** 2) ** 0.5 + min(max(dx, dy), 0.0) - r
+        outer = min(max(0.5 - d, 0.0), 1.0)
+        inner = min(max(0.5 - d - width, 0.0), 1.0)
+        return '#%02x%02x%02x' % tuple(round(B[k] * (1 - outer) + F[k] * inner + O[k] * (outer - inner)) for k in range(3))
+
+    def row(j):
+        left = [colour(i, j) for i in range(min(band, w))]
+        if w < 2 * len(left):
+            return [colour(i, j) for i in range(w)]
+        return left + [colour(len(left), j)] * (w - 2 * len(left)) + left[::-1]
+
+    top = [row(j) for j in range(min(band, h))]
+    if h < 2 * len(top):
+        return [row(j) for j in range(h)]
+    return top + [row(len(top))] * (h - 2 * len(top)) + top[::-1]
+
+
+def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
+    """An opaque PhotoImage of `_aa_round_rect_rows`, or None; reuse the same size and colours for this canvas."""
+    import tkinter as tk
+    key = (int(w), int(h), r, fill, outline, width, bg)
+    cache = vars(canvas).setdefault('_aa_rect_images', {})
+    if key not in cache:
+        try:
+            image = tk.PhotoImage(master=canvas, width=int(w), height=int(h))
+            image.put(' '.join('{' + ' '.join(row) + '}' for row in _aa_round_rect_rows(w, h, r, fill, outline, width, bg)))
+        except Exception:  # no image support (a stub Tk, a broken photo): callers fall back to the polygon
+            image = None
+        cache[key] = image
+    return cache[key]
+
+
+def _win_dwm(hwnd):
+    """Windows 11: ask the compositor for rounded window corners and, in the dark theme, a dark caption.
+
+    Both attributes are drawn by DWM itself (anti-aliased). Older Windows ignores them and keeps square
+    corners; nothing else changes.
+    """
+    import ctypes as C
+    try:
+        dwm = C.WinDLL('dwmapi')
+        dwm.DwmSetWindowAttribute.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
+        corner = C.c_int(2)  # DWMWCP_ROUND
+        dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 33, C.byref(corner), 4)  # DWMWA_WINDOW_CORNER_PREFERENCE
+        dark = C.c_int(1 if PALETTE.get('bg') == PALETTES['dark']['bg'] else 0)
+        dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 20, C.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+    except (AttributeError, OSError):
+        pass
+
+
 def _font(size, weight='normal'):
     if sys.platform == 'darwin':
         family = '.AppleSystemUIFont'
@@ -5815,13 +5918,22 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     # Main field: a soft card with the accent ring while it has the keyboard, placeholder inside.
     y = 64
-    field = _round_rect(canvas, pad, y, W - pad, y + 56, 14, fill=P['field'], outline=P['accent'], width=1.5)
+    field_on = field_off = None
+    if windows:  # Tk does not anti-alias polygons on Windows: the field is a smoothed image instead
+        field_on = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['accent'], 1.5, P['bg'])
+        field_off = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['card_line'], 1.5, P['bg'])
+    if field_on is not None and field_off is not None:
+        field = canvas.create_image(pad, y, image=field_on, anchor='nw')
+        field_focus = lambda on: canvas.itemconfigure(field, image=field_on if on else field_off)
+    else:
+        field = _round_rect(canvas, pad, y, W - pad, y + 56, 14, fill=P['field'], outline=P['accent'], width=1.5)
+        field_focus = lambda on: canvas.itemconfigure(field, outline=P['accent'] if on else P['card_line'])
     entry = tk.Entry(root, font=_font(15), fg=P['text'], bg=P['field'], insertbackground=P['accent'], insertwidth=2,
                      selectbackground=P['selected'], selectforeground=P['text'],
                      relief='flat', bd=0, highlightthickness=0)
     canvas.create_window(pad + 18, y + 12, window=entry, anchor='nw', width=W - 2 * pad - 36, height=32)
-    entry.bind('<FocusIn>', lambda _e: canvas.itemconfigure(field, outline=P['accent']))
-    entry.bind('<FocusOut>', lambda _e: canvas.itemconfigure(field, outline=P['card_line']))
+    entry.bind('<FocusIn>', lambda _e: field_focus(True))
+    entry.bind('<FocusOut>', lambda _e: field_focus(False))
     placeholder_text = 'Neden kaydediyorsun?' if (url or files or clip_text or sources) else 'Aklındakini yaz…'
     hint = {'on': False}
 
@@ -5870,20 +5982,21 @@ def popup(vault, context=None, state=None, root=None, session=None):
         y += 26
         # Cards shrink to one line first; only then does the list scroll.
         room = max(40, min(480, max_height - y - 64))  # 64: gap, hairline and footer below the list
+        room -= 2  # the pixel of air above and below the cards comes out of the same budget
         layout = _source_row_layout(len(sources), room)
         pitch = sum(layout)
         content_height = pitch * len(sources) - layout[1]  # no gap after the last card
-        viewport = min(content_height, room)
-        scrolling = content_height > viewport
+        viewport, scroll_height = _source_list_heights(content_height, room)
+        scrolling = content_height > room
         rows = tk.Canvas(root, width=W - 2 * pad, height=viewport, highlightthickness=0, bd=0, bg=P['bg'])
         canvas.create_window(pad, y, window=rows, anchor='nw', width=W - 2 * pad, height=viewport)
-        rows.configure(scrollregion=(0, 0, W - 2 * pad, content_height))
+        rows.configure(scrollregion=(0, 0, W - 2 * pad, scroll_height))
 
         def reveal(row):
             if scrolling:
-                rows.yview_moveto(min(row * pitch, content_height - viewport) / content_height)
+                rows.yview_moveto(min(row * pitch, scroll_height - viewport) / scroll_height)
 
-        _windows_source_cards(rows, root, sources, 0, W - 2 * pad, 1,
+        _windows_source_cards(rows, root, sources, 1, W - 2 * pad, 1,
                               key_label='Option' if sys.platform == 'darwin' and os.name != 'nt' else 'Alt',
                               entry=entry, reveal=reveal, layout=layout)
         if scrolling:
@@ -7646,6 +7759,7 @@ def _win_managed_chrome(root):
     put(hwnd, -20, get(hwnd, -20) & ~0x08000000)  # no WS_EX_NOACTIVATE
     user.SetWindowPos.argtypes = [C.c_void_p, C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_int, C.c_uint32]
     user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20)
+    _win_dwm(hwnd)
     return hwnd
 
 
