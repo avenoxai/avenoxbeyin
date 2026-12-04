@@ -528,6 +528,69 @@ class ComputersSyncTest(Base):
         self.assertEqual(code, 2, err)
         self.assertEqual(json.loads(out)["status"], "busy")
 
+    def test_gitattributes_accepts_multimachine_rules_and_warns_on_archive_union(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Arşiv/*.md -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(attrs["receipts_no_text"])
+        self.assertTrue(attrs["archive_no_text"])
+        self.assertFalse(attrs["archive_union_conflict"])
+        self.assertEqual(attrs["missing_union_rules"], [])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        planned = json.loads(out)
+        self.assertEqual(planned["warnings"], [])
+        self.assertFalse(any(".gitattributes" in step for step in planned["manual_steps"]), planned["manual_steps"])
+
+        # Negative / legacy check: archive merge=union triggers explicit warning and Kararlar.md missing rule
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Arşiv/*.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        legacy_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertFalse(legacy_attrs["archive_no_text"])
+        self.assertTrue(legacy_attrs["archive_union_conflict"])
+        self.assertEqual(legacy_attrs["missing_union_rules"], ["**/Kararlar.md merge=union"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        legacy_plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md merge=union" in w for w in legacy_plan["warnings"]), legacy_plan["warnings"])
+        self.assertTrue(any("Kararlar.md" in s and "Arşiv/*.md -text" in s for s in legacy_plan["manual_steps"]),
+                        legacy_plan["manual_steps"])
+
+        # UTF-8 BOM on first line + combined "-text merge=union" still triggers warning
+        (vault_a / ".gitattributes").write_text(
+            "\ufeffreceipts/** -text\n"
+            "**/Arşiv/*.md -text merge=union\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        bom_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(bom_attrs["receipts_no_text"])
+        self.assertTrue(bom_attrs["archive_no_text"])
+        self.assertTrue(bom_attrs["archive_union_conflict"])
+        self.assertEqual(bom_attrs["missing_union_rules"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
