@@ -74,6 +74,20 @@ def update_lines(result):
     return lines
 
 
+def openrouter_calibration_lines(result):
+    """Which OpenRouter answers may change results: only the measured model's (jev status)."""
+    block = result.get('openrouter') or {}
+    model, measured = ascii_text(block.get('model')), ascii_text(block.get('measured_model'))
+    calibration = result.get('calibration')
+    if calibration == 'measured':
+        return ['OpenRouter: puanlar yalniz olculen model (' + measured + ') cevap verdiginde sonucu degistirir.']
+    if calibration == 'checked_per_answer':
+        return ['OpenRouter modeli ' + model + ' baska bir surume gecebilir: puanlar yalniz cevabi ' + measured +
+                ' verdiginde uygulanir; baska modelin cevabi golge moddaki gibi yalniz kaydedilir.']
+    return ['OpenRouter modeli ' + model + ' olculmedi: puanlari golge moddaki gibi yalniz kaydedilir, sonuclari '
+            'degistirmez. Olculen model: ' + measured + '.']
+
+
 def jev_lines(result):
     """Shared by the jev command and the doctor summary; reads only reported fields."""
     lines = []
@@ -95,7 +109,9 @@ def jev_lines(result):
             lines.append('Laya yerel sunucusu: ' + ascii_text(result.get('laya', {}).get('base_url')) +
                          '; LAYA_HOST=127.0.0.1 ile baslat. Puanlar olcum icin kaydedilir, sonuclari degistirmez.')
     elif result.get('mode', 'off') != 'off' and not result.get('key_present'):
-        lines.append('TYPESAFE_API_KEY yok: cagrilar yerel sonuca duser.')
+        lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
+    if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
+        lines += openrouter_calibration_lines(result)
     server = result.get('server')
     if isinstance(server, dict) and server.get('checked'):
         if server.get('reachable') and server.get('pinned_model_loaded'):
@@ -948,6 +964,10 @@ def human_result(result, command, installed_version=None):
         if result.get('provider') == 'laya':
             lines += ['Saglayici: laya (yerel, model ' + ascii_text(result.get('laya', {}).get('model')) + ')',
                       'Anahtar: gerekmez' + (' (LAYA_API_KEY var)' if result.get('key_present') else '')]
+        elif provider == 'openrouter':
+            lines += ['Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' +
+                      ascii_text(result.get('openrouter', {}).get('model')) + ')',
+                      'Anahtar (OPENROUTER_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         else:
             lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
         lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali') +
@@ -1235,7 +1255,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
             lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
-                         (', sağlayıcı: laya (' if jev.get('provider') == 'laya' else ' (') + 'otomatik bağlam: ' +
+                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter')
+                          else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
                          str(jev.get('last_24h', {}).get('calls', 0)) + ' çağrı')
             if jev.get('context_mode_notice'):

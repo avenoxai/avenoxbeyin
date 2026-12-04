@@ -108,12 +108,12 @@ def _assess(store, proposal, *, project, transport):
         return result
     if advice['mode'] != 'on':
         result['diagnostics'] = ['shadow_not_applied']
-        return _calibration(result, mode)
+        return _calibration(result, mode, [advice])
     choices = advice['relations']
     result['dimensions'] = {name: choices[name] for name in ('support', 'commitment', 'kind')}
     result['prior_relations'] = [dict(record_id=record['id'], **choices['relation_p' + str(i)])
                                  for i, record in enumerate(priors)]
-    _calibration(result, mode)
+    _calibration(result, mode, [advice])
     uncertain = any(not (item['confidence'] >= limits(mode)['confidence']) for item in choices.values())
     conflict = any(relation['choice'] == 'contradiction' for relation in result['prior_relations'])
     if conflict:
