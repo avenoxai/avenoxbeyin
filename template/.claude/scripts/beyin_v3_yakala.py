@@ -3900,11 +3900,14 @@ def _chromium_committed_url(window, class_name):
     if not value:
         return None
     displayed = value.partition('://')[2]
-    # A missing trailing root slash is harmless. Other display transformations (www elision,
-    # percent decoding, IDN formatting) need device evidence; a conflicting URL is not accepted.
+    # A missing trailing root slash is harmless, and Chromium hides one leading "www." host label
+    # (measured on Brave 158: youtube.com/watch?v=... for https://www.youtube.com/watch?v=...).
+    # The returned URL is always the document's own. Other display transformations
+    # (percent decoding, IDN formatting) need device evidence; a conflicting URL is not accepted.
     document = urlparse(value)
     root_slash = document.path == '/' and not document.query and not document.fragment
-    if first != displayed and not (root_slash and first == displayed[:-1]):
+    shown = (displayed, displayed[4:]) if displayed.startswith('www.') else (displayed,)
+    if not any(first == text or (root_slash and first == text[:-1]) for text in shown):
         return None
     if _uia_address_bar(window, class_name) != first or _win_foreground({'hwnd': window}) != window:
         return None
