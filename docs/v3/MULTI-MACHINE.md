@@ -97,6 +97,7 @@ Beyni Guncelle.cmd
 .claude/settings.local.json
 .claude/scripts/
 .claude/hermes-plugin/
+.claude/hermes-compat/
 .claude/skills/beyin/
 .claude/skills/beyin-doktor/
 .claude/skills/beyin-guncelle/
