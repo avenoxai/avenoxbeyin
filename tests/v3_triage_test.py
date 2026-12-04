@@ -541,13 +541,15 @@ class TriageTest(unittest.TestCase):
         tasks.mkdir()
         for name, head, body in (
                 ('active', {'status': 'active'}, 'status: Tamamlandı'),
+                ('waiting', {'durum': 'waiting'}, 'status: done'),
+                ('legacy-open', {'status': 'open'}, 'status: Tamamlandı'),
                 ('structured', {'status': [], 'durum': 'Kapalı'}, 'pending'),
                 ('body', {}, 'status: Tamamlandı'),
                 ('example', {}, '```text\nstatus: Tamamlandı\n```')):
             header = dict(head, title=name, updated_at='2026-09-01')
             (tasks / (name + '.md')).write_text('---\n' + json.dumps(header) + '\n---\n' + body, encoding='utf-8')
         report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
-        self.assertEqual(sorted(t['title'] for t in report['stale_tasks']), ['active', 'example', 'structured'])
+        self.assertEqual(sorted(t['title'] for t in report['stale_tasks']), ['active', 'example', 'structured', 'waiting'])
 
     def test_knowledge_digest_scanning(self):
         knowledge = self.vault / '🧠 500-Knowledge' / 'concepts'

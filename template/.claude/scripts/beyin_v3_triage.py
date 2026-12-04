@@ -496,8 +496,9 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 closed = _is_closed_task(record)
 
                 live_lines = list(_unfenced_thread_lines(text.splitlines()))
-                # A legacy `status:` line counts in the body only, never inside the frontmatter.
-                if not _status_word(record):
+                # Older notes use 'open' as a placeholder and put the actual status in the body.
+                # A V3 status such as 'active' or 'waiting' remains authoritative.
+                if status == 'open':
                     for line in _unfenced_thread_lines(body.splitlines()):
                         m = re.match(r'(?i)^status:\s*(.+)', line.strip())
                         if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
