@@ -159,7 +159,9 @@ def inventory(vault, state):
         path = Path.home() / '.claude.json'
         data = configuration(Path.home(), path)
         projects = data.get('projects')
-        project = projects.get(str(vault)) if isinstance(projects, dict) else {}
+        # Windows keys use forward slashes (D:/notes/vault); Path equality also ignores case there.
+        project = next((value for key, value in projects.items() if Path(key) == Path(vault)),
+                       {}) if isinstance(projects, dict) else {}
         for label, config in (('Claude Code', data), ('Kasa', project)):
             servers = config.get('mcpServers') if isinstance(config, dict) else {}
             if isinstance(servers, dict):
