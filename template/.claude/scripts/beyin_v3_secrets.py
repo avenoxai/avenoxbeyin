@@ -353,6 +353,12 @@ def _without_format(text):
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
+# A status word is a known password-lifecycle verb in a finite form, or a
+# fixed word. Any other lowercase word (zorbalikxq) may be the password itself.
+_STATUS_WORD = re.compile(
+    r"(?:(?:değiştiril|değiş|yenilen|sıfırlan|güncellen|doğrulan|belirlen|ertelen|unutul)"
+    r"(?:[dt][ıiuü]|m[ae]d[ıi]|(?:m[ae]y)?[ae]c[ae]k|(?:m[ae])?m[ıiuü]ş(?:t[ıiuü]r)?)"
+    r"|yok|unchanged)")
 
 
 def _is_status_line(text, start, end):
@@ -365,7 +371,7 @@ def _is_status_line(text, start, end):
     if end < len(text) and not text.startswith(('\n', '\r\n'), end):
         return False
     label, _, word = text[start:end - 1].partition(': ')
-    return word.isalpha() and word.islower() and _STATUS_LABEL.fullmatch(label) is not None
+    return _STATUS_WORD.fullmatch(word) is not None and _STATUS_LABEL.fullmatch(label) is not None
 
 
 def _sub_normalized(pattern, text, positions, status_source=None):

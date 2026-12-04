@@ -77,6 +77,9 @@ MUST_MASK = (
     'Şi\u200bfre: yenilenecek.',
     'Şifre: değiştirilmedi.9',
     'Şifre: yenilenecek.123',
+    'parola: zorbalikxq.',
+    'şifre: zorbalikxq.',
+    'Parola: değişkenparola.',
 )
 
 MUST_KEEP = (
@@ -517,7 +520,7 @@ class SecretFilterTest(unittest.TestCase):
     def test_write_filter_intent_tables(self):
         save(self.vault, {'secret_filter': True})
         # Preserve the S3 row numbers so a change in either direction is visible.
-        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44, 45}
+        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44}
         for row, text in enumerate(MUST_MASK, 1):
             with self.subTest(table='must mask', row=row, text=text):
                 expected = (text, 0) if row in mask_misses else ('[REDACTED]', 1)
