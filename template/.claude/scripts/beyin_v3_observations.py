@@ -329,13 +329,13 @@ def _approved_note(vault, row):
     try:
         if path.is_symlink() or root.resolve() not in path.resolve().parents:
             return False
-        metadata, _ = parse(path.read_text(encoding='utf-8'))
+        metadata, body = parse(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return False
-    evidence = metadata.get('evidence')
     return (metadata.get('kind') == 'inference' and metadata.get('observation_of') == ident
-            and isinstance(evidence, list)
-            and {'session': row['session'], 'quote': row['quote']} in evidence)
+            and metadata.get('observation_type') == row['type']
+            and metadata.get('evidence') == [{'session': row['session'], 'quote': row['quote']}]
+            and body.split('\n', 1)[0] == '# ' + row['text'])
 
 
 def _reconciled(vault, state):
