@@ -715,12 +715,14 @@ def _hook_arguments(command: str) -> list:
     return hook_arguments(command)
 
 
-def hook_paths(vault: Path) -> dict:
+def hook_paths(vault: Path, state: Path | None = None) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
     A vault moved to another account or machine together with its hook files keeps commands
     such as C:\\Users\\<old>\\...\\beyin_v3_hook.py; every lifecycle hook then fails with a
-    generic error. Reads only managed hook files; never writes and never walks the vault."""
+    generic error. With a state, a hook bound to another state folder is stale too: beyin.py and the
+    hooks would read and write two different states. Reads only managed hook files; never writes and
+    never walks the vault."""
     _ensure_scripts_path()  # The source installer also calls hook_reconcile directly.
     stale, checked = [], 0
     try:
@@ -732,7 +734,7 @@ def hook_paths(vault: Path) -> dict:
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM is valid, as for the installer
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
@@ -750,8 +752,9 @@ def hook_paths(vault: Path) -> dict:
                     if not isinstance(group, dict):
                         continue
                     for handler in group.get("hooks", [group]) if "hooks" in group else [group]:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            handlers.append((event, handler["command"]))
+                        for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
+                            if isinstance(handler, dict) and isinstance(handler.get(field), str):
+                                handlers.append((event, handler[field]))
         for event, command in handlers:
             arguments = _hook_arguments(command)
             expected = "/beyin_v3_kiro.py" if name == ".kiro/hooks/beyin-v3.json" else "/beyin_v3_hook.py"
@@ -770,6 +773,19 @@ def hook_paths(vault: Path) -> dict:
                     same = False
                 if not same:
                     reasons.append(("other_vault", bound))
+            bound = None  # read as the hook's argparse does: "--state X" or "--state=X", the last one wins
+            for index, argument in enumerate(arguments):
+                if argument == "--state" and index + 1 < len(arguments):
+                    bound = arguments[index + 1]
+                elif argument.startswith("--state="):
+                    bound = argument[len("--state="):]
+            if state is not None and bound is not None:
+                try:
+                    same = Path(bound).resolve() == Path(state).resolve()
+                except OSError:
+                    same = False
+                if not same:
+                    reasons.append(("other_state", bound))
             if arguments and Path(arguments[0]).is_absolute() and not Path(arguments[0]).exists():
                 reasons.append(("python_missing", arguments[0]))
             for reason, value in reasons:
@@ -780,6 +796,7 @@ def hook_paths(vault: Path) -> dict:
         return {"status": "not_installed", "checked": 0}
     result = {"status": "stale" if stale else "ok", "checked": checked}
     if stale:
+        result["files"] = sorted({entry["file"] for entry in stale})  # every affected file, before the row limit
         result["stale"] = stale[:20]
         result["hint"] = ("Hook commands point to another install location (vault moved, or hook files synced "
                           "from another machine). Run the installer again on this machine with this vault; if the "
@@ -882,7 +899,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     for name in HOOK_FILES:
         _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
-    paths_report = hook_paths(vault)
+    paths_report = hook_paths(vault, state)
     if paths_report.get("status") == "not_installed":
         return {
             "status": "not_installed",
@@ -945,7 +962,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             "message": "Hook paths are already valid; no reconciliation needed.",
         }
 
-    stale_files = {item["file"] for item in paths_report.get("stale", [])} if not force else set(HOOK_FILES)
+    stale_files = set(paths_report.get("files", [])) if not force else set(HOOK_FILES)
     reconciled_files = []
     total_reconciled = 0
     all_new_commands = []
@@ -1064,7 +1081,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
         try:
             original_bytes = path.read_bytes()
-            data = json.loads(original_bytes.decode("utf-8"))
+            data = json.loads(original_bytes.decode("utf-8-sig"))
             if not isinstance(data, dict):
                 continue
         except (OSError, ValueError, UnicodeError):
@@ -1092,7 +1109,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     if runtime_path.is_file() and (runtime_stale or force):
         try:
             original_bytes = runtime_path.read_bytes()
-            rdata = json.loads(original_bytes.decode("utf-8"))
+            rdata = json.loads(original_bytes.decode("utf-8-sig"))
             old_state = rdata.get("state", "")
             if old_state != expected_state or force:
                 rdata["state"] = expected_state
@@ -1178,7 +1195,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     elif name == ".beyin-runtime.json":
                         try:
                             orig_json = json.loads(original.decode("utf-8"))
-                            base_json = json.loads(baseline.decode("utf-8"))
+                            base_json = json.loads(baseline.decode("utf-8-sig"))
                             if isinstance(orig_json, dict) and isinstance(base_json, dict) and dict(orig_json, state=None) == dict(base_json, state=None):
                                 adopt = True
                         except Exception:
@@ -1190,7 +1207,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     elif not adopt and name in HOOK_FILES and baseline:
                         # The user's own keys stay out of the record: the baseline gets only this
                         # reconcile's handler rewrite, so it keeps matching the managed handlers (#353).
-                        base_data = json.loads(baseline.decode("utf-8"))
+                        base_data = json.loads(baseline.decode("utf-8-sig"))
                         if isinstance(base_data, dict) and rewrite(name, base_data)[0]:
                             base_bytes = (json.dumps(base_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
                             files[name]["installed_hash"] = hashlib.sha256(base_bytes).hexdigest()
@@ -2264,7 +2281,7 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['scheduled_check'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # information only: a stale-path report must never hide the rest of doctor
-                result['hook_paths'] = hook_paths(vault)
+                result['hook_paths'] = hook_paths(vault, state)
             except Exception as exc:
                 result['hook_paths'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # optional global bridge belongs to the user, never reconcile it automatically
