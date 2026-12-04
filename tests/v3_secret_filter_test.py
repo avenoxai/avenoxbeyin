@@ -391,6 +391,27 @@ class SecretFilterTest(unittest.TestCase):
         cert = '-----BEGIN CERTIFICATE-----\nMIIBsyntheticPublicCertificate\n-----END CERTIFICATE-----'
         self.assertEqual(redact(cert, self.state), (cert, 0))
 
+    def test_oauth_client_and_webhook_signing_secrets_are_redacted(self):
+        """Google OAuth client secrets, Stripe/Svix webhook signing secrets and Supabase secret
+        keys have a fixed prefix. Each one passed through untouched when it stood alone, outside
+        a NAME=value assignment, for example pasted from a console page or a .env diff."""
+        values = [
+            'GOCSPX-' + 'a1B2c3D4'*3 + 'e5F6',
+            'whsec_' + 'g7H8i9J0'*4,
+            'whsec_' + 'K1l2M3n4'*5 + 'o5+/p6Q7r8S9t0=',
+            'sb_secret_' + 'u1V2w3X4'*3 + 'y5Z6_-a',
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+        for text in ('GOCSPX- önekli istemci sırrı', 'whsec_ ile başlayan imza sırrı',
+                     'sb_secret_ anahtarı', 'GOCSPX-short', 'whsec_short1', 'sb_secret_short'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
                'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')

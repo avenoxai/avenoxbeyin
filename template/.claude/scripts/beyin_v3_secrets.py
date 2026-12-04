@@ -322,6 +322,14 @@ BUILTIN_PATTERNS = (
     # starts at Q~ so re can search for that literal; the four characters before it stay,
     # and the first three are the hint the Azure portal itself shows for every secret.
     re.compile(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
+
+    # Signing and client secrets with a fixed prefix: a Google OAuth client secret is
+    # GOCSPX- and 28 characters; a Stripe or Svix webhook signing secret is whsec_ and
+    # base64 (Stripe 32 letters or digits, Svix up to 44 with + / =); a Supabase secret
+    # key is sb_secret_. The prefix alone or a short run stays text.
+    _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
+    _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
+    _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
 )
 
 
