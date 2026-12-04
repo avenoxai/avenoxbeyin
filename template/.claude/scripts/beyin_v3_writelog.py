@@ -570,3 +570,199 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
         db.execute('UPDATE notice_turn SET done=1' + where, identity)
         db.execute('DELETE FROM notice_paths' + where, identity)
         return len(sources)
+
+
+def restore_selection(store, plan, audience, note=None):
+    """The digest pins the reviewed source hashes, archive choices, audience, session and index."""
+    entries = []
+    for row in plan['notes']:
+        source = row.get('source')
+        if not source or note and source != note or row.get('chain_break'):
+            continue
+        if row['action'] == 'candidate':
+            action = 'restore'
+        elif (row.get('reason') == 'the session created this note'
+              and source.startswith(('notes/', 'knowledge/'))):
+            action = 'archive'
+        else:
+            continue
+        entries.append({'source': source, 'action': action, 'before': row['current_sha256'],
+                        'target': row.get('target_sha256'), 'backup': row.get('backup')})
+    return {'entries': entries, 'vault': str(store.vault_root), 'index': store.index_id, 'audience': audience,
+            'session': plan['session'], 'client': plan['client'], 'selected_note': note}
+
+
+def restore_token(selection):
+    return hashlib.sha256(json.dumps(selection, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _checked_bytes(path, digest):
+    from beyin_v3_notes import _unlinked
+    _unlinked(path)
+    if not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError('expected a regular file of at most 16 MiB')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError('a reviewed version changed; preserve it and make a fresh plan')
+    return raw
+
+
+def _restore_inputs(engine, row):
+    from beyin_v3_notes import _human, _refuse_tracked_view, source_path
+    source = row['source']
+    path = source_path(engine, source)
+    _refuse_tracked_view(engine, source)
+    current = _checked_bytes(path, row['before'])
+    _human(current.decode())
+    if path.stat().st_nlink != 1:
+        raise ValueError('cannot safely restore a note with multiple hard links')
+    if row['action'] == 'archive':
+        return current, None
+    backup = inside(engine.root, row['backup'])
+    if backup is None or backup.stat().st_size > 24 * 1024 * 1024:
+        raise ValueError('backup unavailable')
+    data = json.loads(backup.read_bytes())
+    target = base64.b64decode(data['bytes_base64'], validate=True)
+    if data['source'] != source or hashlib.sha256(target).hexdigest() != row['target']:
+        raise ValueError('the selected backup changed')
+    _human(target.decode())
+    return current, target
+
+
+def _rewrite(engine, source, current, target):
+    from beyin_v3_notes import apply
+    return apply(engine, {'source': source, 'expected_sha256': hashlib.sha256(current).hexdigest(),
+                          'edits': [{'old': current.decode(), 'new': target.decode()}]})
+
+
+def _move_without_replace(source, destination, digest):
+    """Link first so an existing destination is never overwritten, including during crash recovery."""
+    from beyin_v3_notes import _fsync_parent, _unlinked
+    _checked_bytes(source, digest)
+    _unlinked(destination)
+    if not destination.exists():
+        os.link(source, destination, follow_symlinks=False)
+        _fsync_parent(destination)
+    if not source.samefile(destination):
+        raise ValueError('archive destination occupied; existing files preserved')
+    _checked_bytes(source, digest)
+    source.unlink()
+    _fsync_parent(source)
+
+
+def _undo_paths(engine, folder, row):
+    from beyin_v3_notes import source_path, _unlinked
+    path = source_path(engine, row['source'])
+    stem = hashlib.sha256(row['source'].encode()).hexdigest()
+    before, archive = folder / (stem + '.before'), folder / (stem + '.md')
+    for item in (folder.parent, folder, before, archive):
+        _unlinked(item)
+    return path, before, archive
+
+
+def _rollback_restore(engine, folder, selection):
+    """Compensate only from known postimages. A foreign edit stops recovery with the backup intact."""
+    failures = []
+    for row in reversed(selection['entries']):
+        try:
+            path, original, archive = _undo_paths(engine, folder, row)
+            if row['action'] == 'archive':
+                if archive.exists():
+                    if path.exists() and path.samefile(archive):
+                        _checked_bytes(path, row['before'])
+                        archive.unlink()
+                    else:
+                        _move_without_replace(archive, path, row['before'])
+                else:
+                    _checked_bytes(path, row['before'])
+            elif not path.is_file() or _sha(path) != row['before']:
+                current = _checked_bytes(path, row['target'])
+                _rewrite(engine, row['source'], current, _checked_bytes(original, row['before']))
+        except (OSError, RuntimeError, ValueError) as exc:
+            failures.append(exc)
+    engine.sync()
+    if failures:
+        raise ValueError('rollback preserved a changed source; backups and pending journal remain in '
+                         + str(folder)) from failures[0]
+
+
+def apply_restore(engine, key, client, audience, note, token):
+    from beyin_v3_notes import _fsync_parent, _unlinked, locked
+    from beyin_v3_sync import atomic
+    if not isinstance(token, str) or not _SHA256.fullmatch(token):
+        raise ValueError('--apply requires the plan_id from a reviewed plan')
+    with locked(engine) as local:
+        root = local / 'session-undo'
+        folder = root / token
+        journal = folder / 'transaction.json'
+        for path in (root, folder, journal):
+            _unlinked(path)
+        if journal.exists():
+            saved = json.loads(journal.read_bytes())
+            selected = saved['selection']
+            if (restore_token(selected) != token or selected['index'] != engine.store.index_id
+                    or selected['vault'] != str(engine.root) or selected['session'] != key
+                    or selected['audience'] != audience or selected['selected_note'] != note
+                    or client is not None and selected['client'] != client):
+                raise ValueError('the saved transaction does not match this request')
+            if saved['status'] == 'committed':
+                return {'applied': True, 'status': 'already_applied', 'plan_id': token}
+            if saved['status'] == 'pending':
+                _rollback_restore(engine, folder, selected)
+                atomic(journal, json.dumps(dict(saved, status='rolled_back')))
+                return {'applied': False, 'status': 'rolled_back', 'plan_id': token}
+            if saved['status'] != 'rolled_back':
+                raise ValueError('unrecognized restore journal')
+
+        plan = undo_plan(engine.store, engine.root, key, client=client, audience=audience)
+        selected = restore_selection(engine.store, plan, audience, note)
+        entries = selected['entries']
+        if restore_token(selected) != token or not entries:
+            raise ValueError('reviewed plan expired or contains no applicable notes')
+        if len(entries) > 100:
+            raise ValueError('select one note for a session with over 100 candidates')
+        root.mkdir(mode=0o700, exist_ok=True)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        payloads = []
+        total = 0
+        for row in entries:
+            path, original, archive = _undo_paths(engine, folder, row)
+            current, target = _restore_inputs(engine, row)
+            total += len(current) + len(target or b'')
+            if total > 64 * 1024 * 1024:
+                raise ValueError('select individual notes for a plan larger than 64 MiB')
+            if archive.exists():
+                raise ValueError('archive already occupied')
+            atomic(original, current.decode())
+            _checked_bytes(original, row['before'])
+            payloads.append((current, target))
+        saved = {'selection': selected, 'status': 'pending'}
+        atomic(journal, json.dumps(saved))
+        _fsync_parent(journal)
+        try:
+            for row, (current, target) in zip(entries, payloads):
+                path, _, archive = _undo_paths(engine, folder, row)
+                if target is None:
+                    _move_without_replace(path, archive, row['before'])
+                else:
+                    _rewrite(engine, row['source'], current, target)
+            report = engine.sync()
+            for row in entries:
+                path, _, archive = _undo_paths(engine, folder, row)
+                if row['action'] == 'restore':
+                    _checked_bytes(path, row['target'])
+                else:
+                    _checked_bytes(archive, row['before'])
+                    if path.exists():
+                        raise ValueError('a new file appeared at the archived path')
+                if engine._source_issues(report, row['source']):
+                    raise ValueError('restore could not be verified in the index')
+            atomic(journal, json.dumps(dict(saved, status='committed')))
+        except Exception:
+            _rollback_restore(engine, folder, selected)
+            atomic(journal, json.dumps(dict(saved, status='rolled_back')))
+            raise
+        return {'applied': True, 'status': 'committed', 'plan_id': token,
+                'restored': [r['source'] for r in entries if r['action'] == 'restore'],
+                'archived': [{'source': r['source'], 'archive': _undo_paths(engine, folder, r)[2].relative_to(engine.root).as_posix()}
+                             for r in entries if r['action'] == 'archive']}
