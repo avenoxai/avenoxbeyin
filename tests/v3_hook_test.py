@@ -630,6 +630,39 @@ class HookInstallerTest(unittest.TestCase):
         engine.receipt('no-session-1', 'Edited the task note.', ['notes/task.md'], 'claude')
         self.assertEqual(self.lifecycle('Stop', 'no-session', 'claude')['decision'], 'block')
 
+    def test_stop_receipt_reminder_returns_in_each_new_edit_window(self):
+        # A window that needed a reminder (and a learning reminder) closes like one that did not.
+        engine = self.seed()
+        for name, summary in (('reminded', 'Edited the task note.'),
+                              ('both-reminded', 'Edited the task note.\nÖğrenilen: WAL timeout en az 5 sn.')):
+            with self.subTest(session=name):
+                session = hashlib.sha256(name.encode()).hexdigest()[:24]
+                self.lifecycle('PostToolUse', name, 'claude')
+                self.assertEqual(self.lifecycle('Stop', name, 'claude')['decision'], 'block')
+                engine.receipt(name + '-1', summary, ['notes/task.md'], 'claude', session=session)
+                if name == 'both-reminded':
+                    self.assertIn('Learnings were reported', self.lifecycle('Stop', name, 'claude')['reason'])
+                self.assertEqual(self.lifecycle('Stop', name, 'claude'), {})
+                # Edits after that receipt open a new window.
+                self.lifecycle('PostToolUse', name, 'claude')
+                self.assertEqual(self.lifecycle('Stop', name, 'claude').get('decision'), 'block')
+                if name == 'both-reminded':
+                    # The new window's receipt with learnings gets its own learning reminder.
+                    engine.receipt(name + '-2', summary, ['notes/task.md'], 'claude', session=session)
+                    self.assertIn('Learnings were reported', self.lifecycle('Stop', name, 'claude').get('reason', ''))
+
+    def test_stop_receipt_reminder_returns_after_a_window_closed_by_a_continued_stop(self):
+        # The receipt is written while answering the reminder, so the Stop that sees it is a continued one.
+        engine = self.seed()
+        session = hashlib.sha256(b'continued').hexdigest()[:24]
+        self.lifecycle('PostToolUse', 'continued', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'continued', 'claude')['decision'], 'block')
+        engine.receipt('continued-1', 'Edited the task note.', ['notes/task.md'], 'claude', session=session)
+        self.assertEqual(self.lifecycle('Stop', 'continued', 'claude', stop_hook_active=True), {})
+        self.lifecycle('UserPromptSubmit', 'continued', 'claude', prompt='Next')
+        self.lifecycle('PostToolUse', 'continued', 'claude')
+        self.assertEqual(self.lifecycle('Stop', 'continued', 'claude').get('decision'), 'block')
+
     def test_user_prompt_submit_accepts_null_and_block_list_prompts(self):
         self.seed()
         for index, prompt in enumerate((None, [{'type': 'text', 'text': 'Nebula calibration owner'}], 42)):
@@ -799,6 +832,24 @@ class HookInstallerTest(unittest.TestCase):
         self.assertFalse(self.hook._has_knowledge_update(self.vault, {'refs': ['notes/task.md']}, 20))
         note.unlink()
         self.assertFalse(self.hook._has_knowledge_update(self.vault, receipt, 20))
+
+    def test_generated_view_does_not_satisfy_stop_like_doctor_skips_it(self):
+        # Doctor's knowledge_freshness skips a generated: true view; the Stop reminder must agree.
+        folder = self.vault / 'knowledge/concepts'
+        folder.mkdir(parents=True)
+        (folder / 'view.MD').write_text('---\n{"generated": true}\n---\n# View\n', encoding='utf-8')
+        (folder / 'wal.MD').write_text('---\nid: wal\n---\n# WAL\n', encoding='utf-8')
+        (self.vault / 'knowledge/INDEX.MD').write_text('# Index\n', encoding='utf-8')
+        for name in ('view.MD', 'wal.MD'):
+            os.utime(folder / name, (30, 30))
+        os.utime(self.vault / 'knowledge/INDEX.MD', (30, 30))
+        self.assertFalse(self.hook._has_knowledge_update(self.vault, {'refs': ['knowledge/concepts/view.MD']}, 20))
+        self.assertFalse(self.hook._has_knowledge_update(self.vault, {'refs': ['knowledge/INDEX.MD']}, 20))
+        self.assertTrue(self.hook._has_knowledge_update(self.vault, {'refs': ['knowledge/concepts/wal.MD']}, 20))
+        edit = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(folder / 'view.MD')}}
+        self.assertFalse(self.hook._edits_knowledge(self.vault, edit))
+        edit['tool_input']['file_path'] = str(folder / 'wal.MD')
+        self.assertTrue(self.hook._edits_knowledge(self.vault, edit))
 
     def test_knowledge_update_rejects_symlink_and_nonknowledge_target(self):
         self.seed()

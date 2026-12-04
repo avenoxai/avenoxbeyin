@@ -603,15 +603,13 @@ def decisions(text, moved_lines):
 def _decision_source_allowed(text):
     """A copied line must never broaden the source's local visibility or trust policy."""
     from beyin_v3_sync import parse
-    from beyin_v3 import _rejected_inference
+    from beyin_v3 import _rejected_inference, _untrusted
     try:
         metadata, _ = parse(text)
     except (ValueError, TypeError):
         return False
     return (metadata.get('visibility', 'internal') in ('internal', 'public')
-            and metadata.get('trust') != 'untrusted' and metadata.get('trusted') is not False
-            and metadata.get('status') != 'untrusted' and metadata.get('kind') != 'untrusted'
-            and not _rejected_inference(metadata))
+            and not _untrusted(metadata) and not _rejected_inference(metadata))
 
 
 def _decision_ledger_check(target, vault):
@@ -801,13 +799,13 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     files = {}
-    active_keys = None
+    active_keys, sessions_unknown = None, False
     if state is not None:
         try:
             from beyin_v3_parallel import active_session_keys
             active_keys = active_session_keys(state, vault=vault, now=now.timestamp())
         except Exception:
-            active_keys = None
+            active_keys, sessions_unknown = None, True
     for name in LIMITS:
         path = target / name
         limit = configured[name]
@@ -830,6 +828,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         report = {'chars': chars, 'limit': limit}
         if not limit or chars <= limit:
             files[name] = dict(report, status='within_limit' if limit else 'limit_off')
+            continue
+        if sessions_unknown and name == 'Last-Session.md':
+            # A running session's card must not move on a guess (#759).
+            files[name] = dict(report, status='needs_attention',
+                               reason='running sessions could not be read; nothing moved')
             continue
         archive_name = f'{Path(name).stem}-{month}.md'
         archive_relative = f'{relative}/{ARCHIVE_DIRECTORY}/{archive_name}'

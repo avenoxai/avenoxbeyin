@@ -172,7 +172,7 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
     with ThreadPoolExecutor(max_workers=1 if mode.get('provider') == 'laya' else len(parts)) as pool:
         advices = list(pool.map(ask, parts))
     # Counters cover every package that was sent, including a failed one.
-    usage = {k: sum(a['usage'][k] for a in advices) for k in ('input_tokens', 'output_tokens')
+    usage = {k: sum(a['usage'][k] for a in advices) for k in ('input_tokens', 'output_tokens', 'cost')
              if all(k in a.get('usage', {}) for a in advices)}
     counters = dict(packages=len(parts), usage=usage,
                     network_requests=sum(a['network_requests'] for a in advices),
@@ -188,7 +188,12 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
                   scores={k: v for a in advices for k, v in a['scores'].items()},
                   facet_scores={j: {k: v for a in advices for k, v in a['facet_scores'].get(j, {}).items()}
                                 for j in range(len(facets))})
-    if len({a['mode'] for a in advices}) != 1:
+    # OpenRouter reads `on` as `shadow` per answer from an unmeasured model; one such package keeps
+    # the whole pool unapplied rather than reordering only part of it.
+    unverified = [a for a in advices if a.get('calibration') == 'unverified_for_model']
+    if unverified and {a['mode'] for a in advices} <= {'on', 'shadow'}:
+        advice.update(mode='shadow', calibration='unverified_for_model')
+    elif len({a['mode'] for a in advices}) != 1:
         advice = _clear(advice, 'configuration_changed')
     return advice
 
@@ -266,8 +271,13 @@ AUTO_KEEP = _JEV['keep']
 AUTO_RESCUE = _JEV['rescue']
 
 
-def limits(mode):
-    """Thresholds for the configured provider and checkpoint (Jev's unless provider is laya)."""
+def limits(mode, advice=None):
+    """Thresholds for the configured provider and checkpoint (Jev's unless provider is laya).
+
+    OpenRouter's row is chosen by the model that answered (`advice`), not the configured name.
+    """
+    if mode.get('provider') == 'openrouter':
+        return client.thresholds('openrouter', (advice or {}).get('reported_model'))
     return client.thresholds(mode.get('provider'), mode.get('model'))
 
 
@@ -479,7 +489,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     scores = advice['scores']
     if advice['degraded'] or advice['mode'] == 'off' or not scores:
         return context
-    bar = limits(mode)
+    bar = limits(mode, advice)
     passed = scores['topical'] >= bar['gate']
     by_record = {r['id']: scores[k] for k, r in keys.items()}
     unscored_strict = known - {r['id'] for r in keys.values()}
@@ -707,9 +717,18 @@ def context_limit(mode):
     return mode.get('context_limit') or CONTEXT_LIMIT
 
 
-def _calibration(result, mode):
-    """Mark decisions made with thresholds nobody measured for this provider."""
-    if mode.get('valid') and mode.get('mode') != 'off' and not limits(mode)['verified']:
+def _calibration(result, mode, advices=()):
+    """Mark decisions made with thresholds nobody measured for this provider.
+
+    OpenRouter is measured per answering model; client.evaluate already read an unmeasured
+    model's `on` as `shadow`, so the mark only explains why nothing was applied.
+    """
+    if not mode.get('valid') or mode.get('mode') == 'off':
+        return result
+    if mode.get('provider') == 'openrouter':
+        if any(a.get('calibration') == 'unverified_for_model' for a in advices):
+            result['calibration'] = 'unverified_for_model'
+    elif not limits(mode)['verified']:
         result['calibration'] = 'unverified_for_provider'
     return result
 
@@ -738,7 +757,7 @@ def verify_answer(store, claims, *, project, transport=None):
             if (not isinstance(cite, dict) or set(cite) != {'record_id', 'source_sha256', 'quote'}
                     or any(not isinstance(v, str) or not v.strip() for v in cite.values())):
                 raise ValueError('invalid_citation')
-    results, items, snapshots, references = [], {}, {}, {}
+    results, items, snapshots, references, advices = [], {}, {}, {}, {}
     by_id = _eligible(store, project)  # one full-index pass per phase, not per claim
     for index, claim in enumerate(claims):
         item = dict(index=index, verdict='insufficient', mechanical_verified=False, diagnostics=[])
@@ -790,7 +809,6 @@ def verify_answer(store, claims, *, project, transport=None):
         order = list(items)
         # A local single-worker server (laya) would only queue parallel batches.
         with ThreadPoolExecutor(max_workers=1 if mode.get('provider') == 'laya' else 4) as pool:
-            advices = {}
             for part in pool.map(ask, [order[i:i + BATCH] for i in range(0, len(order), BATCH)]):
                 advices.update(part)
         try:
@@ -820,4 +838,4 @@ def verify_answer(store, claims, *, project, transport=None):
                 else:
                     item.update(verdict='uncertain', diagnostics=['low_confidence'])
     return _calibration(dict(status='advisory_only', claims=results, approved=False,
-                             memory_written=False, rewrites=False), mode)
+                             memory_written=False, rewrites=False), mode, advices.values())

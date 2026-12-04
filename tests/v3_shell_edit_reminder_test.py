@@ -270,6 +270,17 @@ class ShellEditReminderTest(unittest.TestCase):
                 answer = self.stop(name)
                 self.assertEqual(answer if expected == {} else answer.get('decision'), expected)
 
+    def test_replayed_shell_edit_gives_its_learning_reminder_once(self):
+        # Without a new prompt, each Stop reads the same turn and finds the same shell edit again.
+        self.prompt('replay', 'notu düzelt')
+        self.shell('replay', "sed -i 's/a/b/' notes/a.md", lambda: self.write('notes/a.md', 'yeni\n', append=True))
+        time.sleep(0.01)
+        self.engine().receipt('replay-1', 'Not düzeltildi.\nÖğrenilen: WAL zaman aşımı en az 5 sn.', ['notes/a.md'],
+                              'claude', session=digest('replay'))
+        self.assertEqual(self.stop('replay').get('decision'), 'block')
+        self.assertEqual(self.stop('replay'), {})
+        self.assertEqual(self.stop('replay'), {})
+
     # -- coverage ---------------------------------------------------------------------------
     def test_shell_edited_turn_closes_coverage_despite_a_later_question(self):
         self.engine().sync()

@@ -77,6 +77,9 @@ MUST_MASK = (
     'Şi\u200bfre: yenilenecek.',
     'Şifre: değiştirilmedi.9',
     'Şifre: yenilenecek.123',
+    'parola: zorbalikxq.',
+    'şifre: zorbalikxq.',
+    'Parola: değişkenparola.',
 )
 
 MUST_KEEP = (
@@ -316,6 +319,47 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_cloud_and_commerce_token_formats_are_redacted(self):
+        """Further gitleaks default rules: Azure AD client secrets, Twilio, Atlassian, Brevo,
+        RubyGems, Alibaba, Fly.io, Clojars, Hugging Face org, OpenShift, EasyPost, Duffel,
+        Shippo, Frame.io, Square and Adobe. Each one passed through untouched when it stood
+        alone, outside a NAME=value assignment."""
+        values = [
+            'abc8Q~' + 'Ab1_~.-x'*4,
+            'SK' + '0123456789abcdef'*2,
+            'ATATT3' + 'xA9_-='*31,
+            'xkeysib-' + 'a1'*32 + '-' + 'Zx9'*5 + 'q',
+            'rubygems_' + 'ab12'*12,
+            'LTAI' + 'aB3'*6 + 'xy',
+            'fo1_' + 'aB3_-'*8 + 'aBc',
+            'fm2_' + 'aB3+/'*21,
+            'fm1r_' + 'aB3+/'*21,
+            'CLOJARS_' + 'ab12'*15,
+            'api_org_' + 'abcdefghij'*3 + 'abcd',
+            'sha256~' + 'aB3_-'*8 + 'aBc',
+            'EZAK' + 'ab3'*18,
+            'duffel_test_' + 'aB3_-'*8 + 'aBc',
+            'shippo_live_' + 'ab12'*10,
+            'fio-u-' + 'aB3_'*16,
+            'EAAA' + 'aB3_-'*12,
+            'sq0atp-' + 'aB3_-'*5,
+            'p8e-' + 'aB3d'*8,
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+                    self.assertNotIn(value[8:], filtered)
+        for text in ('SK' + 'g'*32, 'SK' + 'a'*31, 'xSK' + 'a'*32, 'LTAI' + 'a'*19,
+                     'rubygems_' + 'g'*48, 'sha256~' + 'a'*20, 'shippo_live_' + 'g'*40,
+                     'EAAA' + 'a'*21, 'abcdQ~' + 'a'*32, 'ATATT3' + 'a'*20,
+                     'sha256~ özeti dosya adında', 'api_org_ önekli kuruluş anahtarı',
+                     'EAAA ile başlayan Square anahtarı', 'fo1_ ve fm2_ Fly.io önekleri'):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
@@ -346,6 +390,27 @@ class SecretFilterTest(unittest.TestCase):
         """#227: a certificate is public by design; only private key blocks are redacted."""
         cert = '-----BEGIN CERTIFICATE-----\nMIIBsyntheticPublicCertificate\n-----END CERTIFICATE-----'
         self.assertEqual(redact(cert, self.state), (cert, 0))
+
+    def test_oauth_client_and_webhook_signing_secrets_are_redacted(self):
+        """Google OAuth client secrets, Stripe/Svix webhook signing secrets and Supabase secret
+        keys have a fixed prefix. Each one passed through untouched when it stood alone, outside
+        a NAME=value assignment, for example pasted from a console page or a .env diff."""
+        values = [
+            'GOCSPX-' + 'a1B2c3D4'*3 + 'e5F6',
+            'whsec_' + 'g7H8i9J0'*4,
+            'whsec_' + 'K1l2M3n4'*5 + 'o5+/p6Q7r8S9t0=',
+            'sb_secret_' + 'u1V2w3X4'*3 + 'y5Z6_-a',
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+        for text in ('GOCSPX- önekli istemci sırrı', 'whsec_ ile başlayan imza sırrı',
+                     'sb_secret_ anahtarı', 'GOCSPX-short', 'whsec_short1', 'sb_secret_short'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
 
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
@@ -476,7 +541,7 @@ class SecretFilterTest(unittest.TestCase):
     def test_write_filter_intent_tables(self):
         save(self.vault, {'secret_filter': True})
         # Preserve the S3 row numbers so a change in either direction is visible.
-        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44, 45}
+        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44}
         for row, text in enumerate(MUST_MASK, 1):
             with self.subTest(table='must mask', row=row, text=text):
                 expected = (text, 0) if row in mask_misses else ('[REDACTED]', 1)

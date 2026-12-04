@@ -193,7 +193,14 @@ def extract_wikilinks(text):
     return results
 
 
-MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\(([^)\r\n]{1,500})\)")
+# A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
+# (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
+MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\("
+                                   r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>"
+                                   # an optional "title", 'title' or (title) after <...> may hold parentheses
+                                   r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
+                                   r"[ \t]{0,500}"
+                                   r"|((?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500}))\)")
 
 
 def extract_markdown_links(text):
@@ -209,19 +216,21 @@ def extract_markdown_links(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()
-            raw_target = match.group(3).strip()
+            if match.group(3) is not None:
+                # <...> may hold spaces and parentheses; a title may follow the closing >.
+                raw_target = match.group(3).strip()
+            else:
+                raw_target = match.group(4).strip()
+                # An unclosed <draft.md is not a destination in CommonMark (an unfinished edit).
+                if raw_target.startswith("<"):
+                    continue
+                # Trim title attribute if present (e.g. target.md "title")
+                parts = raw_target.split(None, 1)
+                if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
+                    raw_target = parts[0]
 
             if not raw_target:
                 continue
-
-            # Strip <...> wrapper if present
-            if raw_target.startswith("<") and raw_target.endswith(">") and len(raw_target) >= 2:
-                raw_target = raw_target[1:-1].strip()
-
-            # Trim title attribute if present (e.g. target.md "title")
-            parts = raw_target.split(None, 1)
-            if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
-                raw_target = parts[0]
 
             # Ignore pure anchor-only links (#section)
             if raw_target.startswith("#"):
@@ -725,10 +734,8 @@ def _moc_reader(metadata, relative, scopes):
 
 def _moc_skip_reason(metadata, relative, scopes, moc_scope, moc_rank):
     """Why a note's title must stay out of this MOC, or None when every MOC reader may read it."""
-    from beyin_v3 import _rejected_inference, record_scope
-    if (metadata.get("trust") == "untrusted" or metadata.get("trusted") is False
-            or metadata.get("status") == "untrusted" or metadata.get("kind") == "untrusted"
-            or _rejected_inference(metadata)):
+    from beyin_v3 import _rejected_inference, _untrusted, record_scope
+    if _untrusted(metadata) or _rejected_inference(metadata):
         return "untrusted"  # the same records retrieval never delivers
     project = metadata.get("project")
     if project is not None and not isinstance(project, str):

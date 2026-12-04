@@ -15,6 +15,7 @@ import re
 import unicodedata
 
 from beyin_v3 import (
+    CLOSED_TASK_STATUSES,
     _rejected_inference,
     _status_word,
     _trusted_record,
@@ -33,9 +34,8 @@ from beyin_v3_projections import (
 from beyin_v3_recap import plain_text, source_filter, write_human_output
 from beyin_v3_triage import _threads_source, _unfenced_thread_lines
 
-COMPLETED_TASK_STATUSES = frozenset({
-    'done', 'completed', 'tamamlandi', 'kapandi', 'kapali', 'closed', 'bitti', 'cozuldu', 'resolved',
-})
+# The core closed words less the cancellations: a cancelled task is closed, not completed.
+COMPLETED_TASK_STATUSES = CLOSED_TASK_STATUSES - {'cancelled', 'canceled', 'iptal'}
 _THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
 _THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
 _THREAD_CLOSING_KEYS = frozenset({

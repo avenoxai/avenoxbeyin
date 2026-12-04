@@ -137,10 +137,10 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         if vault is not None and source:
             # Knowledge evidence is optional: a source that cannot be classified still opens the window.
             try:
-                from beyin_v3_projections import is_distilled_note
+                from beyin_v3_projections import is_distillation
                 lexical = Path(vault) / source
                 canonical = lexical.resolve().relative_to(Path(vault).resolve()).as_posix()
-                if not lexical.is_symlink() and lexical.is_file() and is_distilled_note(canonical):
+                if not lexical.is_symlink() and lexical.is_file() and is_distillation(vault, canonical):
                     marker['knowledge'] = True
             except Exception:
                 pass
@@ -517,23 +517,50 @@ def load_sync():
     return SyncEngine
 
 
-# Mirror beyin_v3_jev_client.FEATURES and PROVIDERS and beyin_v3_laya.CHECKPOINTS; duplicated
-# so argument parsing never imports the optional client. tests/v3_jev_toggle_test.py pins them.
+# Mirror beyin_v3_jev_client.FEATURES, PROVIDERS and OPENROUTER_MODEL and beyin_v3_laya.CHECKPOINTS;
+# duplicated so argument parsing never imports the optional client. tests/v3_jev_toggle_test.py
+# and tests/v3_jev_openrouter_test.py pin them.
 JEV_FEATURES = ("context", "review", "answer", "auto_context")
-JEV_PROVIDERS = ("typesafe", "vercel", "laya")
+JEV_PROVIDERS = ("typesafe", "vercel", "laya", "openrouter")
 LAYA_MODELS = ("multilingual", "english")
+OPENROUTER_MODEL = re.compile(r"~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?")
+
+
+class JevModels(tuple):
+    """`jev --model` choices: a Laya checkpoint, or a Jev model id for OpenRouter. Any other value
+    is refused by argparse as before (exit 2), and the message still lists the Laya checkpoints."""
+
+    def __contains__(self, value):
+        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(OPENROUTER_MODEL.fullmatch(value)))
+
+
 JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
               "candidate internal/public notes to the provider. Private notes are never sent.")
 JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
                    "candidate internal/public notes to the local Laya server, one request per note. Private notes are never sent. "
                    "Laya is shadow-only: its scores are only logged and never change the context.")
 JEV_WARNING = "TYPESAFE_API_KEY is not set; calls degrade to local results."
+# OpenRouter is used only when saved with --provider openrouter; a missing key never switches providers.
+OPENROUTER_WARNING = "OPENROUTER_API_KEY is not set; calls degrade to local results."
+OPENROUTER_NOTICE = ("provider openrouter (chosen with --provider openrouter): the prompt and candidate note titles and "
+                     "excerpts go to {endpoint} (OpenRouter Decisions API, alpha), which forwards them to TypeSafe; "
+                     "model {model}; key OPENROUTER_API_KEY.")
+# Thresholds were measured on one model; status says which answers may change results.
+OPENROUTER_CALIBRATION = {
+    "measured": "Scores change results only in answers that report model {measured}, the one measured.",
+    "checked_per_answer": ("Model {model} can move to another version: scores change results only in answers that "
+                           "report model {measured}, the one measured; answers from any other model are logged like shadow."),
+    "jev_thresholds_unverified_for_openrouter": ("Model {model} was not measured: its scores are logged like shadow and "
+                                                 "never change results. Measured model: {measured}."),
+}
 LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_url}; start it with LAYA_HOST=127.0.0.1. "
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
 ERROR_HINTS = {
     "laya_shadow_only": ("Laya yalniz golge modda calisir: puanlari olcum icin kaydedilir, gordugun sonucu degistirmez. "
                          "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
+    "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmali: typesafe/jev-1.14-20261014 (varsayilan, olculen), "
+                                 "~typesafe/jev-latest ya da typesafe/jev-X.Y[-YYYYMMDD]."),
     # #593: the index names the folder it was built for. A moved vault reaches it through the pin.
     "runtime belongs to another vault": (
         "Bu state baska bir vault yoluna bagli. Vault tasindiysa ya da adi degistiyse paketteki kurucuyu "
@@ -618,7 +645,13 @@ def jev_advice(result):
     if laya:
         result["provider_notice"] = LAYA_NOTICE.format(base_url=result.get("laya", {}).get("base_url", "?"))
     elif result.get("mode") != "off" and not result.get("key_present"):
-        result["warning"] = JEV_WARNING
+        result["warning"] = OPENROUTER_WARNING if result.get("provider") == "openrouter" else JEV_WARNING
+    if result.get("provider") == "openrouter":
+        block = result.get("openrouter", {})
+        result["provider_notice"] = OPENROUTER_NOTICE.format(endpoint=block.get("endpoint", "?"), model=block.get("model", "?"))
+        if result.get("calibration") in OPENROUTER_CALIBRATION:
+            result["calibration_notice"] = OPENROUTER_CALIBRATION[result["calibration"]].format(
+                model=block.get("model", "?"), measured=block.get("measured_model", "?"))
     return result
 
 
@@ -773,12 +806,14 @@ def _load_script_module(filename: str, module_name: str):
     return module
 
 
-def hook_paths(vault: Path, *, limit: int | None = 20) -> dict:
+def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
     A vault moved to another account or machine together with its hook files keeps commands
     such as C:\\Users\\<old>\\...\\beyin_v3_hook.py; every lifecycle hook then fails with a
-    generic error. Reads only managed hook files; never writes and never walks the vault."""
+    generic error. With a state, a hook bound to another state folder is stale too: beyin.py and the
+    hooks would read and write two different states. Reads only managed hook files; never writes and
+    never walks the vault."""
     _ensure_scripts_path()  # The source installer also calls hook_reconcile directly.
     stale, checked = [], 0
     try:
@@ -790,7 +825,7 @@ def hook_paths(vault: Path, *, limit: int | None = 20) -> dict:
         if not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM is valid, as for the installer
         except (OSError, ValueError, UnicodeError):
             stale.append({"file": name, "reason": "unreadable"})
             continue
@@ -808,8 +843,9 @@ def hook_paths(vault: Path, *, limit: int | None = 20) -> dict:
                     if not isinstance(group, dict):
                         continue
                     for handler in group.get("hooks", [group]) if "hooks" in group else [group]:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            handlers.append((event, handler["command"]))
+                        for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
+                            if isinstance(handler, dict) and isinstance(handler.get(field), str):
+                                handlers.append((event, handler[field]))
         for event, command in handlers:
             arguments = _hook_arguments(command)
             expected = "/beyin_v3_kiro.py" if name == ".kiro/hooks/beyin-v3.json" else "/beyin_v3_hook.py"
@@ -828,6 +864,19 @@ def hook_paths(vault: Path, *, limit: int | None = 20) -> dict:
                     same = False
                 if not same:
                     reasons.append(("other_vault", bound))
+            bound = None  # read as the hook's argparse does: "--state X" or "--state=X", the last one wins
+            for index, argument in enumerate(arguments):
+                if argument == "--state" and index + 1 < len(arguments):
+                    bound = arguments[index + 1]
+                elif argument.startswith("--state="):
+                    bound = argument[len("--state="):]
+            if state is not None and bound is not None:
+                try:
+                    same = Path(bound).resolve() == Path(state).resolve()
+                except OSError:
+                    same = False
+                if not same:
+                    reasons.append(("other_state", bound))
             if arguments and Path(arguments[0]).is_absolute() and not Path(arguments[0]).exists():
                 reasons.append(("python_missing", arguments[0]))
             for reason, value in reasons:
@@ -890,6 +939,7 @@ def hook_paths(vault: Path, *, limit: int | None = 20) -> dict:
         else:
             result["stale"] = stale
         result["stale_files"] = all_stale_files
+        result["files"] = all_stale_files
         result["hint"] = ("Hook commands point to another install location (vault moved, or hook files synced "
                           "from another machine). Run the installer again on this machine with this vault; if the "
                           "vault moved from another account or folder, pass the old state folder (or a copy) with "
@@ -904,10 +954,10 @@ def global_bridge_paths(vault: Path, state: Path) -> dict | None:
     return inspect(vault, state)
 
 
-def antigravity_pointer(state: Path) -> dict | None:
+def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
     _ensure_scripts_path()
     from beyin_v3_bridge import antigravity_pointer as inspect
-    return inspect(state)
+    return inspect(state, vault=vault)
 
 
 def _hook_commands(argv):
@@ -991,7 +1041,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     for name in HOOK_FILES:
         _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
-    paths_report = hook_paths(vault, limit=None)
+    paths_report = hook_paths(vault, state, limit=None)
     if paths_report.get("status") == "not_installed":
         return {
             "status": "not_installed",
@@ -1084,23 +1134,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     all_new_commands = []
     reconciled_originals = {}
 
-    for name in HOOK_FILES:
-        path = vault / name
-        if not path.is_file():
-            continue
-        if name not in stale_files and not force:
-            continue
-
-        try:
-            original_bytes = path.read_bytes()
-            data = json.loads(original_bytes.decode("utf-8-sig"))
-            if not isinstance(data, dict):
-                unreadable_files.append(name)
-                continue
-        except (OSError, ValueError, UnicodeError):
-            unreadable_files.append(name)
-            continue
-
+    def rewrite(name, data):
+        """Point the managed handlers of one parsed hook file at this vault, state and interpreter."""
         file_reconciled = 0
         changes = []
 
@@ -1201,6 +1236,26 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                                 if harness == "codex":
                                     handler["commandWindows"] = windows
                                 file_reconciled += 1
+        return file_reconciled, changes
+
+    for name in HOOK_FILES:
+        path = vault / name
+        if not path.is_file():
+            continue
+        if name not in stale_files and not force:
+            continue
+
+        try:
+            original_bytes = path.read_bytes()
+            data = json.loads(original_bytes.decode("utf-8-sig"))
+            if not isinstance(data, dict):
+                unreadable_files.append(name)
+                continue
+        except (OSError, ValueError, UnicodeError):
+            unreadable_files.append(name)
+            continue
+
+        file_reconciled, changes = rewrite(name, data)
 
         if file_reconciled > 0:
             if path.read_bytes() != original_bytes:
@@ -1333,6 +1388,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     file_path = vault / name
                     baseline = base64.b64decode(files[name].get("installed_content") or "")
                     original = reconciled_originals.get(name, b"")
+                    if not baseline and original and hashlib.sha256(original).hexdigest() == files[name].get("installed_hash"):
+                        baseline = original  # an older record keeps only the hash: the bytes it names
                     # Never adopt user edits as installer-owned content.
                     adopt = False
                     if baseline.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
@@ -1349,7 +1406,29 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                         file_bytes = file_path.read_bytes()
                         files[name]["installed_hash"] = hashlib.sha256(file_bytes).hexdigest()
                         files[name]["installed_content"] = base64.b64encode(file_bytes).decode("ascii")
-            _write_hook_json(manifest_path, manifest)
+                    elif not adopt and name in HOOK_FILES and baseline:
+                        # The user's own keys stay out of the record: the baseline gets only this
+                        # reconcile's handler rewrite, so it keeps matching the managed handlers (#353).
+                        base_data = json.loads(baseline.decode("utf-8-sig"))
+                        if isinstance(base_data, dict) and rewrite(name, base_data)[0]:
+                            base_bytes = (json.dumps(base_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                            files[name]["installed_hash"] = hashlib.sha256(base_bytes).hexdigest()
+                            files[name]["installed_content"] = base64.b64encode(base_bytes).decode("ascii")
+            try:
+                _write_hook_json(manifest_path, manifest)
+            except OSError as exc:
+                # Files and record change together or not at all: a plain rerun would find valid hooks
+                # and stop, so put the reconciled files back before reporting the failure.
+                kept = []
+                for name, data in reconciled_originals.items():
+                    try:
+                        (vault / name).write_bytes(data)
+                    except OSError:
+                        kept.append(name)
+                raise RuntimeError("v3-install.json could not be updated (" + str(exc) + "); " +
+                                   ("reconciled files left changed: " + ", ".join(kept) + "; fix the cause, then run "
+                                    "beyin.py hook-reconcile --force" if kept else
+                                    "nothing changed; fix the cause, then run beyin.py hook-reconcile again")) from exc
         except (OSError, ValueError, UnicodeError):
             pass
 
@@ -1683,6 +1762,8 @@ def parser(note_namespace=None, is_json=False):
     settings.add_argument("--secret-filter", choices=("on", "off"))
     settings.add_argument("--daily-layout", choices=("flat", "v3", "off"),
                           help="Vault-wide receipt views (default v3, off disables them); applied by the next sync")
+    settings.add_argument("--person-template", choices=("seed", "off"),
+                          help="off: install and update no longer create 📋 Templates/Kisi.md (an existing file is kept)")
     settings.add_argument("--update-notifications", choices=("on", "off"))
     settings.add_argument("--last-session-chars", type=int, help="Hygiene limit for Last-Session.md; 0 turns it off")
     settings.add_argument("--threads-chars", type=int, help="Hygiene limit for Threads.md; 0 turns it off")
@@ -1831,9 +1912,12 @@ def parser(note_namespace=None, is_json=False):
     jev.add_argument("mode", choices=("status", "off", "shadow", "on"))
     jev.add_argument("--enable", action="append", choices=JEV_FEATURES, default=[])
     jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
-    jev.add_argument("--provider", choices=JEV_PROVIDERS, help="typesafe (default) or laya, a local laya-serve (shadow only)")
+    jev.add_argument("--provider", choices=JEV_PROVIDERS, help="typesafe (default), laya, a local laya-serve (shadow only), "
+                     "or openrouter (Jev through OpenRouter; used only when chosen here, key OPENROUTER_API_KEY)")
     jev.add_argument("--base-url", dest="base_url", help="laya only: loopback URL, default http://127.0.0.1:8765")
-    jev.add_argument("--model", choices=LAYA_MODELS, help="laya only: pinned checkpoint, default multilingual")
+    jev.add_argument("--model", choices=JevModels(LAYA_MODELS), metavar="MODEL",
+                     help="laya: pinned checkpoint, multilingual (default) or english; openrouter: Jev model, "
+                     "default typesafe/jev-1.14-20261014 (the measured one), or ~typesafe/jev-latest, typesafe/jev-X.Y[-YYYYMMDD]")
     jev.add_argument("--check", action="store_true", help="with status: one GET /health to the local Laya server")
     jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
     jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
@@ -2129,7 +2213,7 @@ def main(argv=None, return_result=False, outside_check=True):
                         argument_parser.error("--project-root is required with --uninstall for openbot")
                     result = bridge_mod.uninstall_bridge(args.harness, vault=vault, state=state, roots=args.project_root)
                 else:
-                    result = bridge_mod.uninstall_bridge(args.harness, state=state)
+                    result = bridge_mod.uninstall_bridge(args.harness, state=state, vault=vault)
             elif args.install:
                 if not args.project_root:
                     argument_parser.error("--project-root is required with --install")
@@ -2169,6 +2253,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.note_language is not None:
                 preferences.note_language_tag(args.note_language)
             daily_layout = preferences.read_daily_layout(vault)  # validate before saving any setting
+            person_template = preferences.read_person_template(vault)
             import beyin_v3_companion as companion
             limits = {name: value for name, value in (('Last-Session.md', args.last_session_chars),
                                                       ('Threads.md', args.threads_chars)) if value is not None}
@@ -2268,6 +2353,10 @@ def main(argv=None, return_result=False, outside_check=True):
             result['daily_layout'] = daily_layout
             if args.daily_layout is not None:
                 result['daily_layout'] = preferences.save_daily_layout(vault, args.daily_layout)
+                result['status'] = 'saved'
+            result['person_template'] = person_template
+            if args.person_template is not None:
+                result['person_template'] = preferences.save_person_template(vault, args.person_template)
                 result['status'] = 'saved'
             if exclusion_notice:
                 result['exclusion_notice'] = exclusion_notice
@@ -2440,7 +2529,7 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['scheduled_check'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # information only: a stale-path report must never hide the rest of doctor
-                result['hook_paths'] = hook_paths(vault)
+                result['hook_paths'] = hook_paths(vault, state)
             except Exception as exc:
                 result['hook_paths'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # optional global bridge belongs to the user, never reconcile it automatically
@@ -2450,7 +2539,7 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['global_bridge_paths'] = {'status': 'unavailable', 'error': type(exc).__name__}
             try:  # read only: an earlier release's GEMINI.md block outlives an update and its handler
-                pointer = antigravity_pointer(state)
+                pointer = antigravity_pointer(state, vault)
                 if pointer is not None:
                     result['antigravity_pointer'] = pointer
             except Exception as exc:

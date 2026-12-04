@@ -315,6 +315,51 @@ class KillSwitchTest(JevToggleTestCase):
                 self.assertEqual(advice['mode'], 'off')
         self.assertFalse(self.calls)
 
+    def test_status_says_when_the_kill_switch_holds_only_in_this_process(self):
+        # A hook started without BEYIN_JEV_DISABLE still calls; status must not read as the state's mode.
+        entry = load_module('v3_jev_kill_scope_entry', ENTRY)
+        client.set_mode(self.state, 'shadow', enable=['auto_context'])
+        seen = {}
+        for name, environment in (('env', dict(self.env, BEYIN_JEV_DISABLE='1')), ('file', self.env)):
+            if name == 'file':
+                (self.state / 'jev.disabled').write_text('', encoding='utf-8')
+            result = self.cli('jev', 'status', env=environment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            current = json.loads(result.stdout)
+            self.assertEqual((current['mode'], current['saved_mode'], current['kill_switch']), ('off', 'shadow', True))
+            seen[name] = (current.get('kill_switch_source'), entry.human_result(current, 'jev'),
+                          entry.human_result({'status': 'never_seen', 'jev': current}, 'doctor'))
+        self.assertEqual((seen['env'][0], seen['file'][0]), ('env', 'file'))
+        self.assertIn('Acil kapatma: acik (yalniz bu kabuk', seen['env'][1])
+        self.assertIn('yalnız bu kabukta', seen['env'][2])
+        self.assertNotIn('bu kabuk', seen['file'][1] + seen['file'][2])
+
+    def test_one_status_reads_the_kill_switch_once(self):
+        # jev.disabled can appear or go between two reads; one answer must not contradict itself.
+        client.set_mode(self.state, 'shadow', enable=['auto_context'])
+        real_exists, answers = Path.exists, iter([False, True] * 10)
+
+        def flickering(path, *arguments, **keywords):
+            return next(answers) if path.name == 'jev.disabled' else real_exists(path, *arguments, **keywords)
+        with patch.dict(os.environ, {}, clear=True), patch.object(Path, 'exists', flickering):
+            current = client.status(self.state)
+        self.assertEqual(current['kill_switch'], current['kill_switch_source'] is not None)
+        self.assertEqual(current['mode'] == 'off', current['kill_switch'])
+        self.assertEqual(current['automatic_model_calls'], not current['kill_switch'])
+
+    def test_env_kill_switch_text_names_only_the_inheriting_processes(self):
+        # Whether another hook calls depends on its own environment and features: claim nothing about it.
+        entry = load_module('v3_jev_kill_text_entry', ENTRY)
+        client.set_mode(self.state, 'shadow')
+        with patch.dict(os.environ, {'BEYIN_JEV_DISABLE': '1'}, clear=True):
+            current = client.status(self.state)
+        texts = (entry.human_result(current, 'jev'),
+                 entry.human_result({'status': 'never_seen', 'jev': current}, 'doctor'))
+        self.assertIn('yalniz onu tasiyan surecleri durdurur', texts[0])
+        self.assertIn('yalnız onu taşıyan süreçleri durdurur', texts[1])
+        for text in texts:
+            self.assertNotIn('devam eder', text)
+
     def test_disabled_feature_returns_off_before_any_call(self):
         client.set_mode(self.state, 'on', disable=['answer'])
         item = dict(id='a', claim='Sentetik iddia.', quotes=[STATEMENT], context=[])

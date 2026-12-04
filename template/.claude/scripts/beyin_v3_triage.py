@@ -15,7 +15,6 @@ try:
         sensitive_excluded,
         companion_names,
         INBOX_WORDS,
-        TERMINAL_STATUSES,
         _inbox_folder,
         CODE_DIRS,
         inbox_report,
@@ -36,10 +35,6 @@ except ImportError:
         return {'🔮 850-Companion', 'Companion', '850-Companion'}
 
     INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
-    TERMINAL_STATUSES = frozenset((
-        'done', 'cancelled', 'canceled', 'kapandi', 'completed',
-        'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved'
-    ))
     CODE_DIRS = {'node_modules', 'venv', '.venv', '__pycache__'}
 
     def _inbox_folder(name, configured=None):
@@ -51,11 +46,6 @@ except ImportError:
 
     def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None, *, include_note=None):
         return {'folders': [], 'attention': False, 'max_items': max_items, 'max_days': max_days}
-
-EXTENDED_TERMINAL_STATUSES = frozenset(TERMINAL_STATUSES | {
-    'done', 'cancelled', 'canceled', 'kapandi', 'completed',
-    'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved'
-})
 
 DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?')
 
@@ -394,9 +384,8 @@ def _scan_allowed(path, vault, excluded, onerror=None):
         visibility = values.get('visibility')
         if visibility not in (None, 'public', 'internal'):
             return False
-        if values.get('trust') == 'untrusted' or values.get('trusted') == 'false':
-            return False
-        if values.get('status') == 'untrusted' or values.get('kind') == 'untrusted':
+        from beyin_v3 import _untrusted
+        if values.get('trusted') == 'false' or _untrusted(values):
             return False
         return True
     except OSError as exc:
@@ -415,7 +404,9 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     undated (age_days: None) rather than inventing an age from file mtime.
     Open tasks include active, waiting, and blocked tasks.
     """
+    from beyin_v3 import _is_closed_task, _status_word
     from beyin_v3_index import dir_key
+    from beyin_v3_sync import parse
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
     open_tasks = []
@@ -493,23 +484,27 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     scan_error(exc)
                     continue
 
-                status_val = _front_values(text[:4096], ('status', 'durum'), fold_values=True)
-                status = status_val.get('status') or status_val.get('durum') or 'open'
-                if not status:
-                    status = 'open'
+                # Closed by the core rule on the top-level metadata the sync parses (#761).
+                try:
+                    front, body = parse(text)
+                except (TypeError, ValueError, RecursionError):
+                    front, body = _front_values(text[:4096], ('status', 'durum'), fold_values=False), text
+                if not isinstance(front, dict):
+                    front = {}
+                record = dict(front, kind='task')
+                status = _status_word(record) or 'open'
+                closed = _is_closed_task(record)
 
                 live_lines = list(_unfenced_thread_lines(text.splitlines()))
-                # Check markdown content for status / checkboxes if not terminal from frontmatter
-                if status not in EXTENDED_TERMINAL_STATUSES:
-                    for line in live_lines:
-                        m = re.match(r'(?i)^status:\s*([a-zA-Z_-]+)', line.strip())
-                        if m:
-                            st = m.group(1).lower()
-                            if st in EXTENDED_TERMINAL_STATUSES:
-                                status = st
-                                break
+                # A legacy `status:` line counts in the body only, never inside the frontmatter.
+                if not _status_word(record):
+                    for line in _unfenced_thread_lines(body.splitlines()):
+                        m = re.match(r'(?i)^status:\s*(.+)', line.strip())
+                        if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
+                            closed = True
+                            break
 
-                if status in EXTENDED_TERMINAL_STATUSES:
+                if closed:
                     continue
 
                 # Title
@@ -733,7 +728,8 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
         # The fast scanner reads 4096 chars. Recheck the full normalized header so
         # BOM-prefixed or long privacy metadata cannot leak topic titles/dates.
         values = _front_values(text, ('visibility', 'trust', 'trusted'))
-        if values.get('visibility') == 'private' or values.get('trust') == 'untrusted' or values.get('trusted') == 'false':
+        from beyin_v3 import _untrusted
+        if values.get('visibility') == 'private' or values.get('trusted') == 'false' or _untrusted(values):
             return dict(report, status='unavailable', reason='excluded_or_unreadable_source')
     except (OSError, ValueError):
         return dict(report, status='unavailable', reason='unreadable_source')

@@ -468,7 +468,7 @@ def _has_knowledge_update(vault, receipt, since):
     """A distilled note cited by this receipt with a recent mtime."""
     if not receipt or not vault:
         return False
-    from beyin_v3_projections import is_distilled_note
+    from beyin_v3_projections import is_distillation, is_distilled_note
     root = Path(vault).resolve()
     refs = receipt.get("refs")
     if not isinstance(refs, (list, tuple)):
@@ -485,7 +485,7 @@ def _has_knowledge_update(vault, receipt, since):
                 continue
             path = lexical.resolve()
             resolved_rel = path.relative_to(root).as_posix()
-            if not path.is_file() or not is_distilled_note(resolved_rel):
+            if not path.is_file() or not is_distillation(root, resolved_rel):
                 continue
             if path.stat().st_mtime >= since:
                 return True
@@ -501,13 +501,13 @@ def _edits_knowledge(vault, payload):
     first edit is the knowledge note keeps that evidence here instead of in the mtime scan.
     """
     from beyin_v3_hygiene import edited_paths
-    from beyin_v3_projections import is_distilled_note
+    from beyin_v3_projections import is_distillation
     root = Path(vault).resolve()
     for path in edited_paths(payload, limit=None):
         try:
             if path.is_symlink():
                 continue
-            if is_distilled_note(path.resolve().relative_to(root).as_posix()):
+            if is_distillation(root, path.resolve().relative_to(root).as_posix()):
                 return True
         except (ValueError, OSError):
             continue
@@ -600,13 +600,41 @@ def _queue_cli_edit(flag, vault, state, payload, harness="claude", grant_origin=
         pass  # coverage bookkeeping never costs the reminder
 
 
-def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None):
+def _reminded(marker, window):
+    """A reminder marker names the edit window it reminded; an empty one ([kaydetme], or an older hook) counts for all."""
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    try:
+        return not text or json.loads(text)["at"] == window
+    except (ValueError, TypeError, KeyError):
+        return True  # an unreadable marker stays quiet, as before
+
+
+def reminder_opt_out(folder, digest):
+    """[kaydetme] for this session: .optout, or the empty .done/.kdone pair that hooks before #754 wrote.
+    A pair the reminders wrote names its window, so it is not an opt-out."""
+    folder = Path(folder)
+    if os.path.lexists(folder / (digest + ".optout")):
+        return True
+    try:
+        return all(os.lstat(folder / (digest + suffix)).st_size == 0 for suffix in (".done", ".kdone"))
+    except OSError:
+        return False
+
+
+def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
     if deferred and event == "Stop":
         # Empty, per-session markers carry neither transcript nor rendered text.
         pending.touch(exist_ok=False)
         return None
-    with marker.open("x", encoding="utf-8"):
-        pass  # An overlapping hook already gave the reminder if this marker exists.
+    from beyin_v3_learning import _ledger_lock
+    # Only one hook may advance this marker from the previous edit window.
+    with _ledger_lock(marker.parent, timeout=0.3, lock_name="receipt-reminder.lock"):
+        if _reminded(marker, window):
+            return None
+        atomic(marker, {"at": window})
     if deferred:
         pending.unlink(missing_ok=True)
         return {"context": "Reminder from the previous turn: " + reason}
@@ -668,7 +696,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 return None
             if not deferred or not (pending_receipt.is_file() or pending_knowledge.is_file()):
                 return None
-        if optout.exists() or (done.exists() and kdone.exists()):
+        if reminder_opt_out(folder, digest):
             return None
         if event == "PostToolUse":
             if bridge_cli is None and _edits_only_outside_vault(vault, payload):
@@ -680,10 +708,10 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 if marker.get("knowledge") is not True:
                     atomic(edited, dict(marker, knowledge=True))
             return None
-        if payload.get("stop_hook_active") is True:
-            return None
+        # A continued Stop gives no reminder, but it still closes a window that has its receipt.
+        continued = payload.get("stop_hook_active") is True
         if not edited.exists():
-            if next_prompt:
+            if next_prompt or continued:
                 pending_receipt.unlink(missing_ok=True)
                 pending_knowledge.unlink(missing_ok=True)
                 return None
@@ -702,11 +730,12 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
                 return None
-            if not done.exists():
+            if not continued and not _reminded(done, since):
                 # Keep the edit window so a later Stop can check a new receipt for learning.
                 reason = (BRIDGE_RECEIPT_REMINDER.format(cli=_bridge_cli(bridge_cli), harness=harness, session=session)
                           if bridge_cli is not None else RECEIPT_REMINDER.format(harness=harness, session=session))
-                result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness)
+                result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness,
+                                                  window=since)
                 if result and event == 'Stop' and harness in ('claude', 'codex') and bridge_cli is None:
                     from beyin_v3_preferences import receipt_notice
                     try:
@@ -724,7 +753,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
 
         # Receipt exists! Check if receipt declared learning or explicitly claimed no learning.
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
-        if not kdone.exists():
+        if not _reminded(kdone, since):
             summary = receipt.get("summary", "")
             reason = (KNOWLEDGE_REMINDER if _has_declared_learning(summary)
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
@@ -732,11 +761,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
                     not _has_knowledge_update(vault, receipt, since)):
+                if continued:
+                    return None
                 if bridge_cli is not None:
                     cli = _bridge_cli(bridge_cli)
                     reason = (reason.replace("python3 beyin.py", cli) +
                               f" Beyin CLI for this project: {cli}; write the note with note-create.")
-                return _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness)
+                return _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness,
+                                                window=since)
 
         if deferred:
             pending_knowledge.unlink(missing_ok=True)

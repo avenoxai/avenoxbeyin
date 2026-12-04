@@ -406,8 +406,8 @@ def _rejected_inference(record):
 
     Old sources may use status=rejected; status is still the task lifecycle field.
     """
-    return (record.get("kind") in ("inference", "preference") and
-            (record.get("validity") == "rejected" or record.get("status") == "rejected"))
+    return (_rejection_kind(record) and
+            (record.get("validity") == "rejected" or _marker(_status_value(record)) == "rejected"))
 
 
 # A note whose own status says it was replaced is history, like a note another trusted note
@@ -419,14 +419,32 @@ RETIRED_STATUSES = frozenset(("superseded", "retired", "archived", "archive", "d
 _STATUS_FOLD = str.maketrans("ŞşĞğÜüÇçÖöİIı", "SsGgUuCcOoiii")
 
 
+def _status_value(record):
+    """The status field, or its Turkish alias `durum` when the status is missing or blank."""
+    value = record.get("status")
+    if (value is None or (isinstance(value, str) and not value.strip())) and record.get("durum") is not None:
+        value = record.get("durum")
+    return value
+
+
+def _marker(value):
+    """A whole trust or rejection marker, case and Turkish-letter folded; '' when not a string.
+
+    Unlike a lifecycle status, a marker is never its first word: `untrusted-source-review` is not one.
+    """
+    return unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold() if isinstance(value, str) else ""
+
+
+def _rejection_kind(record):
+    return _marker(record.get("kind")) in ("inference", "preference")
+
+
 def _status_word(record):
     """First word of the status, case and Turkish-letter folded; missing status means active.
 
     A task without a status is not active: task_create always writes one.
     """
-    value = record.get("status")
-    if (value is None or (isinstance(value, str) and not value.strip())) and record.get("durum") is not None:
-        value = record.get("durum")
+    value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
     word = re.match(r"[^\W_]+", unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold())
@@ -439,6 +457,12 @@ def _status_allowed(record, allowed):
     return word not in RETIRED_STATUSES if allowed is None else word in allowed
 
 
+def _untrusted(record):
+    """Untrusted marker in trust, status (or durum) or kind, folded like the retirement gate."""
+    return record.get("trusted") is False or "untrusted" in (
+        _marker(record.get("trust")), _marker(_status_value(record)), _marker(record.get("kind")))
+
+
 def _allowed_statuses(statuses):
     if statuses is None:
         return None
@@ -448,7 +472,7 @@ def _allowed_statuses(statuses):
 
 
 CLOSED_TASK_STATUSES = frozenset((
-    "done", "cancelled", "canceled", "kapandi", "completed",
+    "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
 
@@ -489,9 +513,7 @@ def _supersedes_key(value):
 
 
 def _trusted_record(record):
-    return (record.get("trust") != "untrusted" and record.get("trusted") is not False
-            and record.get("status") != "untrusted" and record.get("kind") != "untrusted"
-            and not _rejected_inference(record))
+    return not _untrusted(record) and not _rejected_inference(record)
 
 
 def _cyclic_supersedes(edges):
@@ -601,8 +623,11 @@ def resolve_supersedes(records):
 
 
 _WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
-# A destination is <angle bracketed> (may hold spaces) or a bare path; an optional "title" may follow.
-_MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|([^()<>\s]+))(?:\s+\"[^\"]*\")?\s*\)")
+# A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
+# balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
+_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
+                            r"(?:\s+\"[^\"]*\")?\s*\)")
+
 
 
 def _link_fold(value):
@@ -615,9 +640,12 @@ def _link_fold(value):
 def _link_keys(record):
     """Vault-relative link targets in a record's text: [[wikilinks]] by name, Markdown links by path.
 
-    A Markdown link is resolved against the note's folder; URLs and in-page anchors are skipped.
+    A Markdown link is resolved against the note's folder; URLs, in-page anchors and links quoted
+    in code are skipped.
     """
     text = record.get("text") if isinstance(record.get("text"), str) else ""
+    from beyin_v3_lint import _lines_outside_code
+    text = "\n".join(line for _, line in _lines_outside_code(text))
     keys = []
     for match in _WIKI_LINK.finditer(text):
         keys.append((match.group(0), _supersedes_key(match.group(0))))
@@ -1712,7 +1740,7 @@ class MemoryStore:
         for field in ("project", "kind", "status", "updated_at"):
             if field in record and not isinstance(record[field], str):
                 raise ValueError(field + " must be a string")
-        if record.get("kind") in ("inference", "preference"):
+        if _rejection_kind(record):
             if record.get("validity", "current") not in ("current", "rejected"):
                 raise ValueError("inference validity must be current or rejected")
             for field in ("rejected_reason", "rejected_at"):
@@ -1818,9 +1846,7 @@ class MemoryStore:
         # trail. Later clean notes at a retired path have sequences past the cutoff.
         if rows[-1][0] <= quarantined.get(boundary.get("source"), 0):
             return []
-        if (effective_visibility(boundary) not in allowed or boundary.get("trust") == "untrusted" or
-                boundary.get("trusted") is False or boundary.get("status") == "untrusted" or
-                boundary.get("kind") == "untrusted"):
+        if effective_visibility(boundary) not in allowed or _untrusted(boundary):
             return []
         if current:
             try:
@@ -1833,9 +1859,7 @@ class MemoryStore:
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
                  "record": dict(record, remote_allowed=False) if boundary.get('remote_allowed') is False else record}
                 for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
-                row[0] > quarantined.get(record.get("source"), 0) and
-                record.get("trust") != "untrusted" and record.get("trusted") is not False and
-                record.get("status") != "untrusted" and record.get("kind") != "untrusted"]
+                row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()
@@ -1946,9 +1970,7 @@ class MemoryStore:
         for record in records:
             if sensitive_source(record.get("source")):
                 continue
-            if (effective_visibility(record) not in allowed or record.get("trust") == "untrusted" or
-                    record.get("trusted") is False or record.get("status") == "untrusted" or
-                    record.get("kind") == "untrusted" or _rejected_inference(record)):
+            if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record):
                 continue
             source = record.get("source", "")
             if source_directory is not None and Path(source).parent.as_posix() != source_directory:
@@ -2269,7 +2291,7 @@ class MemoryStore:
             # Old indexes can still hold these notes until the next sync. Never deliver them.
             if sensitive_source(record.get("source")):
                 continue
-            if effective_visibility(record) not in allowed or record.get("trust") == "untrusted" or record.get("trusted") is False or record.get("status") == "untrusted" or record.get("kind") == "untrusted" or _rejected_inference(record) != rejected_only:
+            if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record) != rejected_only:
                 continue
             if project is not None:
                 if scopes is None:

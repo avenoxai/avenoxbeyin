@@ -995,6 +995,40 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["broken_links_count"], 0)
 
+    def test_markdown_link_target_may_hold_parentheses(self):
+        # CommonMark keeps balanced parentheses in a destination, and <...> may hold any; Obsidian
+        # writes [a](Toplantı%20(eski).md) for such a file. The target was cut at the first ")".
+        self._write_notes(self.vault, {
+            'notes/a.md': '# A\n[a](Toplantı%20(eski).md) [b](<Toplantı (eski).md> "Başlık")\n'
+                          '[c](Toplantı%20(yeni).md)\n',
+            'notes/Toplantı (eski).md': '[[a]]\n',
+        })
+        links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
+        self.assertEqual([link['file_target'] for link in links],
+                         ['Toplantı (eski).md', 'Toplantı (eski).md', 'Toplantı (yeni).md'])
+        report = self._lint_cli()
+        self.assertEqual([link['target'] for link in report['broken_links']], ['Toplantı (yeni).md'])
+
+    def test_unfinished_angle_bracket_link_does_not_crash_lint(self):
+        # An unclosed <draft.md is no destination in CommonMark; lint must not raise on it.
+        self._write_notes(self.vault, {
+            'notes/a.md': '# A\n[r](<draft.md) [k]( <b.md> "B") [m](<missing.md)\n'
+                          # A title after <...> may hold parentheses; a missing target stays visible.
+                          '[x](<missing.md> "Draft (new)") [y](<another.md> (Draft)) [z](<b.md> \'T (1)\')\n',
+            'notes/b.md': '[[a]]\n',
+        })
+        links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
+        self.assertEqual([link['file_target'] for link in links], ['b.md', 'missing.md', 'another.md', 'b.md'])
+        self.assertEqual([link['target'] for link in self._lint_cli()['broken_links']], ['missing.md', 'another.md'])
+
+    def test_markdown_link_scan_stays_linear_on_adversarial_lines(self):
+        import time
+        for line in ('[a](' + '(' * 200000, '[a](x' * 70000, '[a](<' + '(' * 200000, '[a]((' * 70000,
+                     '[a](<x> "' + '(' * 200000, '[a](<x> (' * 40000, '[a](<x>' + '\t' * 500 + 'y' * 200000):
+            started = time.monotonic()
+            linter.extract_markdown_links(line + '\n' + line)
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_inline_markdown_link_requires_an_adjacent_open_parenthesis(self):
         self._write_notes(self.vault, {
             'notes/a.md': '# A\n'

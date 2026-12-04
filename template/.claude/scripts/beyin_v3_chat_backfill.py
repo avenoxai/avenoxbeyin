@@ -441,14 +441,10 @@ def _record(state, session, status):
 def _marker_suppressed(state, stem, session):
     """The hooks' own opt-out records: the chat trace counter and the receipt reminder marker."""
     import beyin_v3_chat_trace as trace
+    from beyin_v3_hook import reminder_opt_out
     # The receipt reminder hook marks [kaydetme] even while chat trace is off (beyin_v3_hook.py).
     digest = hashlib.sha256(stem.encode('utf-8')).hexdigest()
-    folder = Path(state) / 'receipt-reminders'
-    optout = folder / (digest + '.optout')
-    # Older hooks wrote both markers for opt-out, including with chat trace off.
-    # Both can also result from sequential reminders, so err on the side of privacy.
-    legacy = all(os.path.lexists(folder / (digest + suffix)) for suffix in ('.done', '.kdone'))
-    if os.path.lexists(optout) or legacy:
+    if reminder_opt_out(Path(state) / 'receipt-reminders', digest):
         return True
     try:
         value = trace._read(Path(state) / trace.SESSIONS / ('claude-' + session + '.json'))

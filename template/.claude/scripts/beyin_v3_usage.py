@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from beyin_v3 import sensitive_fold, sensitive_source
+from beyin_v3 import _untrusted, sensitive_fold, sensitive_source
 
 DATABASE = "note-usage.sqlite3"
 MAX_ENTRIES = 2000
@@ -30,9 +30,9 @@ def _is_private_or_sensitive(record):
     # or unknown visibility stays out (#891).
     if record.get("visibility", "internal") not in ("public", "internal"):
         return True
-    if record.get("trust") in ("untrusted", "false", "private"):
+    if record.get("trust") in ("false", "private") or _untrusted(record):
         return True
-    if any(record.get(key) in ("untrusted", "private") for key in ("status", "kind")):
+    if any(record.get(key) == "private" for key in ("status", "kind")):
         return True
     source = record["source"].replace("\\", "/")
     return sensitive_source(source) or any(
