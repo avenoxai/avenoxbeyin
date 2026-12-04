@@ -70,17 +70,24 @@ def _blank_inline_code(line):
     """Blank code spans as CommonMark reads them: a backtick run closes at the next run of the
     same length (``[[x]]`` is code); a run without one stays text. One pass over the runs."""
     runs = [match.span() for match in BACKTICK_RUN_PATTERN.finditer(line)]
-    closer, later = [None] * len(runs), {}
+    closer, openers, later = [None] * len(runs), [0] * len(runs), {}
     for index in range(len(runs) - 1, -1, -1):
-        size = runs[index][1] - runs[index][0]
-        closer[index], later[size] = later.get(size), index
+        start, stop = runs[index]
+        before = start
+        while before and line[before - 1] == "\\":
+            before -= 1
+        # Outside code an odd backslash escapes the first opening tick. Inside, all ticks close literally.
+        opener = start + (start - before) % 2
+        openers[index] = opener
+        closer[index] = later.get(stop - opener)
+        later[stop - start] = index
     parts, kept, index = [], 0, 0
     while index < len(runs):
         end = closer[index]
         if end is None:
             index += 1
             continue
-        start, stop = runs[index][0], runs[end][1]
+        start, stop = openers[index], runs[end][1]
         parts += [line[kept:start], " " * (stop - start)]
         kept, index = stop, end + 1
     return "".join(parts) + line[kept:]
