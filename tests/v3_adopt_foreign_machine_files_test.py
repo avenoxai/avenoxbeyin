@@ -5,9 +5,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
+import traceback
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -147,6 +152,77 @@ class AdoptForeignMachineFilesTest(unittest.TestCase):
                 self.assertEqual(snapshot(vault), before)
                 self.assertFalse((self.state / 'v3-install.json').exists())
 
+    def assert_link_refused(self, vault, result):
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('Unmanaged file conflict ' + OMP + ' (symlink or junction path rejected)',
+                      json.loads(result.stderr)['message'])
+        self.assertFalse((self.state / 'v3-install.json').exists())
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction test')
+    def test_windows_junction_on_the_way_is_refused_while_the_stock_copy_is_listed(self):
+        # The same stock bytes, once in a plain folder and once behind a real junction (Python 3.11
+        # has no os.path.isjunction; the lstat reparse tag still sees it).
+        plain = self.installer(self.vault, self.state, '--plan', FLAG)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertIn(OMP, json.loads(plain.stdout)['adopt'])
+        vault = self.vault.parent / 'Junction vault'
+        shutil.copytree(self.vault, vault, symlinks=True)
+        folder = (vault / OMP).parent
+        moved = vault.parent / 'junction target'
+        folder.replace(moved)
+        done = subprocess.run(['cmd', '/c', 'mklink', '/J', str(folder), str(moved)], capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.addCleanup(lambda: os.rmdir(folder))
+        before, target = snapshot(vault), snapshot(moved)
+        for arguments in (('--plan', FLAG), (FLAG,)):
+            with self.subTest(arguments=arguments):
+                self.assert_link_refused(vault, self.installer(vault, self.state, *arguments))
+                self.assertEqual(snapshot(vault), before)
+                self.assertEqual(snapshot(moved), target)
+
+    def test_a_reparse_point_on_the_way_is_refused_before_the_file_is_read(self):
+        # What a junction looks like to lstat on Windows, on any platform and Python version.
+        installer, folder = load_installer(), (self.vault / OMP).parent
+        lstat, read_bytes, read = Path.lstat, Path.read_bytes, []
+
+        def fake_lstat(path):
+            if path == folder:
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+            return lstat(path)
+
+        def recorded(path):
+            read.append(path)
+            return read_bytes(path)
+
+        with patch.dict(os.environ, self.env, clear=True), patch.object(Path, 'lstat', fake_lstat), \
+                patch.object(Path, 'read_bytes', recorded):
+            for plan_only in (True, False):
+                with self.subTest(plan_only=plan_only):
+                    with self.assertRaisesRegex(ValueError, re.escape(OMP + ' (symlink or junction path rejected)')):
+                        installer.install(self.vault, self.state, version=VERSION, plan_only=plan_only,
+                                          adopt_foreign=True)
+        self.assertNotIn(self.vault / OMP, read)
+        self.assertEqual(snapshot(self.vault), self.before)
+        self.assertFalse((self.state / 'v3-install.json').exists())
+
+    def test_a_link_that_appears_after_the_plan_is_refused_at_apply_time(self):
+        installer = load_installer()
+        check = installer.linked_machine_file
+
+        def appears_later(vault, name):
+            # The plan saw a plain folder; the apply-time check sees a link.
+            callers = {frame.name for frame in traceback.extract_stack(limit=4)}
+            return 'refuse_linked_adoption' in callers or check(vault, name)
+
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(installer, 'linked_machine_file', appears_later):
+            with self.assertRaisesRegex(ValueError, 'symlink or junction path rejected'):
+                installer.install(self.vault, self.state, version=VERSION, adopt_foreign=True)
+        self.assertEqual(snapshot(self.vault), self.before)
+        self.assertFalse((self.state / 'v3-install.json').exists())
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
     def test_interrupted_adoption_rolls_back_to_the_previous_bytes_or_resumes(self):
         installer = load_installer()
         replace, calls = os.replace, []
@@ -196,7 +272,7 @@ class MachineFileShapeTest(unittest.TestCase):
         vault = Path(temp.name).resolve()
         (vault / name).parent.mkdir(parents=True, exist_ok=True)
         (vault / name).write_bytes(there)
-        return self.installer.foreign_machine_file(vault, name, here, there)
+        return self.installer.foreign_machine_file(name, here, there)
 
     def test_command_argv_round_trips_both_forms(self):
         for argv in (['/usr/bin/python3', '/vault/.claude/scripts/beyin_v3_kiro.py', '--event', 'Stop'],

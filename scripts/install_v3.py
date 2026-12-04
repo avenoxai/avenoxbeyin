@@ -518,15 +518,6 @@ def jbytes(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
 
-# PowerShell recognizes typographic single quotes as delimiters too.
-PS_QUOTES = "'‘’‚‛"
-
-
-def powershell_script(argv):
-    quote_map = str.maketrans({quote: quote * 2 for quote in PS_QUOTES})
-    return "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv) + "; exit $LASTEXITCODE"
-
-
 def commands(argv):
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
@@ -535,7 +526,11 @@ def commands(argv):
     posix = shlex.join(portable_argv)
     # Explicit PowerShell invocation with single-quoted literals inside encoded code.
     # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
-    encoded = base64.b64encode(powershell_script(argv).encode("utf-16le")).decode()
+    # PowerShell recognizes typographic single quotes as delimiters too.
+    quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
+    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
+    script += "; exit $LASTEXITCODE"
+    encoded = base64.b64encode(script.encode("utf-16le")).decode()
     launcher = "powershell.exe"
     if os.name == "nt":
         windows_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
@@ -547,6 +542,10 @@ def commands(argv):
         launcher = subprocess.list2cmdline([launcher_path])
     windows = launcher + " -NoProfile -NonInteractive -EncodedCommand " + encoded
     return posix, windows
+
+
+# The single quotes commands() doubles inside a PowerShell literal (#1148 reads them back only).
+PS_QUOTES = "'‘’‚‛"
 
 
 def command_argv(command):
@@ -561,8 +560,13 @@ def command_argv(command):
         quotes = re.escape(PS_QUOTES)
         argv = [re.sub("([" + quotes + r"])\1", r"\1", match.group(1))
                 for match in re.finditer("'((?:[^" + quotes + "]|([" + quotes + r"])\2)*)'", script)]
-        # Rebuilding the script is the check: any byte the quoting above did not account for differs.
-        return argv if argv and powershell_script(argv) == script else None
+        # Rebuilding the script with commands() itself is the check: any byte the quoting above did
+        # not account for differs.
+        try:
+            rebuilt = encoded_script(commands(argv)[1]) if argv else ""
+        except ValueError:
+            return None
+        return argv if rebuilt and rebuilt == script else None
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -655,22 +659,33 @@ def _masked_machine_file(name, data):
     return None
 
 
-def _link_on_path(vault, name):
-    """A symlink or Windows junction at the file or at any folder between it and the vault."""
-    junction = getattr(os.path, "isjunction", lambda path: False)
+_RUNTIME_NOTES = []
+
+
+def linked_machine_file(vault, name):
+    """Whether the file at `name`, or a folder between it and the vault, is a symlink or a junction.
+    The runtime's own `_unlinked` check decides (lstat and st_reparse_tag, so a junction is seen on
+    Python 3.11 too); it never follows the link, so it runs before any byte of the file is read."""
+    if not _RUNTIME_NOTES:
+        spec = importlib.util.spec_from_file_location('beyin_install_notes', ROOT / 'template/.claude/scripts/beyin_v3_notes.py')
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        _RUNTIME_NOTES.append(module)
     path = vault / name
     while path != vault and vault in path.parents:
-        if path.is_symlink() or junction(path):
+        try:
+            _RUNTIME_NOTES[0]._unlinked(path)
+        except ValueError:
             return True
         path = path.parent
     return False
 
 
-def foreign_machine_file(vault, name, planned, current):
+def foreign_machine_file(name, planned, current):
     """True when the unrecorded file at `name` is this release's own stock output written on another
     machine or at another vault path: byte for byte the planned file except for the pinned paths.
-    A user line, another release's layout, an unknown file or a link on the way is never one."""
-    if name not in MACHINE_FILES or planned is None or current is None or _link_on_path(vault, name):
+    A user line, another release's layout or an unknown file is never one. The caller has already
+    refused a link on the way (linked_machine_file) before reading `current`."""
+    if name not in MACHINE_FILES or planned is None or current is None:
         return False
     expected = _masked_machine_file(name, planned)
     return expected is not None and _masked_machine_file(name, current) == expected
@@ -1430,6 +1445,13 @@ On an empty local context search, use a configured note-language hint to retry w
     for name in planned:
         item = manifest["files"].get(name)
         path = vault / name
+        # #1148: an unrecorded generated file is checked for a link before its bytes are read. A
+        # linked one is never classified as adoptable; with the flag it is refused unread, and
+        # without it the checks below are the same as before.
+        linked = not item and name in MACHINE_FILES and linked_machine_file(vault, name)
+        if linked and adopt_foreign:
+            conflicts.append("Unmanaged file conflict " + name + " (symlink or junction path rejected)")
+            continue
         current = path.read_bytes() if path.exists() else None
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
@@ -1447,7 +1469,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if not semantic and not legacy:
                 # Refused by default (#1148): this machine has no record of the file, so replacing
                 # another machine's stock output is the user's explicit choice, never the installer's.
-                if foreign_machine_file(vault, name, planned[name], current):
+                if not linked and foreign_machine_file(name, planned[name], current):
                     foreign.append(name)
                     if adopt_foreign:
                         continue
@@ -1521,6 +1543,18 @@ On an empty local context search, use a configured note-language hint to retry w
         if adopt_foreign:
             plan["adopted"] = sorted(foreign)
         return plan
+
+    def refuse_linked_adoption():
+        # The link check again at apply time: before anything is changed or the journal reads the
+        # adopted files' old bytes, and once more under the install lock right before they are
+        # replaced (#1148).
+        linked = [name for name in foreign if linked_machine_file(vault, name)]
+        if linked:
+            raise ValueError("Unmanaged file conflict " + ", ".join(sorted(linked)) +
+                             " (symlink or junction path rejected). Nothing was changed")
+    if adopt_foreign:
+        refuse_linked_adoption()
+
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
     rebound, repaired = None, []
@@ -1555,6 +1589,8 @@ On an empty local context search, use a configured note-language hint to retry w
     with updater.locked(vault,state):
         if (state/'update-journal.json').exists():
             raise ValueError('Pending installation; run installed beyin.py recover or rollback first')
+        if adopt_foreign:
+            refuse_linked_adoption()
         atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
     if sorted(user_excluded) != stored_excluded:
