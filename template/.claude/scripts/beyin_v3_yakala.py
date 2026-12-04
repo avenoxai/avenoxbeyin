@@ -4606,7 +4606,7 @@ def _win_escape_guard(root, popup, source, dismiss):
             # LLKHF_ALTDOWN also protects an Alt held before this hook was installed.
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
-                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, getattr(root, '_preview_windows', ()))
+                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, getattr(root, '__dict__', {}).get('_preview_windows', ()))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
