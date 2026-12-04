@@ -347,10 +347,19 @@ class ObservationOpeningTest(unittest.TestCase):
 
         def grown_file():
             notes(2, one_by_one=True)
-            # The newest approval's file grows past the budget after the sync: it is not read at all.
-            newest = next(path for path in (self.vault / 'notes/gozlemler').iterdir()
-                          if b'Reading 001' in path.read_bytes())
-            newest.write_bytes(newest.read_bytes() + b'x' * (600 * 1024))
+            self.pending(2)
+
+            def grow():
+                # The newest approval's file grows past the budget after the last sync: never read.
+                newest = next(path for path in (self.vault / 'notes/gozlemler').iterdir()
+                              if b'Reading 001' in path.read_bytes())
+                newest.write_bytes(newest.read_bytes() + b'x' * (600 * 1024))
+            return grow
+
+        def one_large_note():
+            notes(2, one_by_one=True)
+            # The newest record alone is larger than the budget: it is left out, the older ones stay.
+            self.write_note(2, 'LARGE_CANARY reading', BASE + timedelta(days=1), 'x' * (600 * 1024))
             self.pending(2)
 
         cases = {
@@ -358,6 +367,7 @@ class ObservationOpeningTest(unittest.TestCase):
             'notes': (many_notes, [f'Newest {i}' for i in range(9, 1, -1)], 64, 2, ['approved']),
             'index bytes': (lambda: (notes(3, 'x' * (200 * 1024), one_by_one=True), self.pending(2)),
                             ['Reading 002', 'Reading 001'], 2, 2, ['approved']),
+            'one large note': (one_large_note, ['Reading 001', 'Reading 000'], 2, 2, ['approved']),
             'ledger bytes': (big_ledger, ['Reading 002', 'Reading 001', 'Reading 000'], 3, 2, ['pending']),
             'ledger rows': (long_ledger, ['Reading 002', 'Reading 001', 'Reading 000'], 3, 1, ['pending']),
             'file bytes': (grown_file, ['Reading 000'], 1, 2, ['approved']),
@@ -365,8 +375,10 @@ class ObservationOpeningTest(unittest.TestCase):
         for case, (setup, lines, approved, pending, at_least) in cases.items():
             with self.subTest(case=case):
                 self.build(NOTES)
-                setup()
+                later = setup()
                 self.assertEqual(self.engine.sync()['status'], 'succeeded')
+                if callable(later):
+                    later()
                 payloads, payload_bytes, ledger_rows, ledger_bytes, note_reads = [], [], [], [], []
                 loads, read_bytes, path_open = json.loads, Path.read_bytes, Path.open
 
@@ -431,7 +443,7 @@ class ObservationOpeningTest(unittest.TestCase):
                 expected = {'approved': approved, 'pending': pending, 'at_least': at_least}
                 self.assertEqual(report['observations'], expected)
                 self.assertIn(block(lines, pending, total=approved, at_least=at_least), text)
-                for canary in ('MANY_QUOTE_', 'LEDGER_QUOTE', 'OLD_PENDING', 'PENDING_TEXT', 'Old reading'):
+                for canary in ('MANY_QUOTE_', 'LEDGER_QUOTE', 'OLD_PENDING', 'PENDING_TEXT', 'Old reading', 'LARGE_CANARY'):
                     self.assertNotIn(canary, text)
                 if case == 'file bytes':
                     self.assertEqual(len(note_reads), 1)  # the grown file is never read
