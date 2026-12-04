@@ -176,6 +176,10 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
                 input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=60, env=env,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
+            if event == "SessionStart":
+                self.assertNotIn("synthetic antigravity note", res.stdout)
+            else:
+                self.assertIn("synthetic antigravity note", res.stdout)
         before = self.snapshot()
         # Ambiguous outer Claude + Antigravity identities must fail without writing.
         ambiguous = self.cli("feedback", artemis, "ok",

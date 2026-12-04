@@ -1965,7 +1965,7 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None):
+            rules_project=None, loaded=None, *, ambient_snapshot=True):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2258,7 +2258,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         retrieval_budget = min(remaining, retrieval_share) if companion_clipped else remaining
         ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100))
     elif remaining > 200:
-        if not companion_clipped:
+        if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
