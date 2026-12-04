@@ -2049,11 +2049,20 @@ def main(*, grant_origin=None):
                 # The opening may carry its own machine-local budget (#140); never a vault preference.
                 opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars']))
                 limit = opening_limit
+                # Every read of the observation block (index, ledger, note files) once, before the
+                # first render: the renders below (client re-budgets, bisect) read none of them.
+                try:
+                    from beyin_v3_companion import opening_observations
+                    observations = opening_observations(store)
+                except Exception as error:
+                    observations = error  # each render fails it as its own read did: no observation block
+
                 def render_opening(budget):
                     report = {}
                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
                                                  query, receipt, warning, project=project, report=report,
-                                                 rules_project=rules_project, ambient_snapshot=not native_start)
+                                                 rules_project=rules_project, ambient_snapshot=not native_start,
+                                                 observations=observations)
                     return rendered, report.get('related_records', [])
 
                 text, usage_records = render_opening(limit)
