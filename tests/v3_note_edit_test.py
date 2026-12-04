@@ -400,6 +400,7 @@ class NoteEditTest(unittest.TestCase):
 
             class Fake:
                 system_managed = getattr(kind, 'system_managed', frozenset())
+                system_restamped = getattr(kind, 'system_restamped', frozenset())
                 names = staticmethod(lambda fd: set(files[fd]))
                 get = staticmethod(lambda fd, name: files[fd][name])
                 set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
@@ -421,6 +422,19 @@ class NoteEditTest(unittest.TestCase):
                 _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
             with self.assertRaisesRegex(OSError, 'inherited different'):
                 _apply_permissions_and_attributes(api(_DarwinAttributes, {}, {provenance: b'B'}), 1, 2, 0o600)
+            # macOS re-stamps com.apple.macl on the replaced file: the staged copy may lack it or differ.
+            macl = b'com.apple.macl'
+            _apply_permissions_and_attributes(
+                api(_DarwinAttributes, {provenance: b'A', macl: b'L'}, {provenance: b'B'}), 1, 2, 0o600)
+            _apply_permissions_and_attributes(
+                api(_DarwinAttributes, {provenance: b'A', macl: b'L'}, {provenance: b'B', macl: b'M'}), 1, 2, 0o600)
+            # A staged note may not gain it when the original lacks it, and other attributes stay strict.
+            with self.assertRaisesRegex(OSError, 'inherited different'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {provenance: b'B', macl: b'M'}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {macl: b'L', other: b'1'}, {}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api(_LinuxAttributes, {macl: b'L'}, {}), 1, 2, 0o600)
             # The exception is Darwin's alone.
             with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
                 _apply_permissions_and_attributes(
