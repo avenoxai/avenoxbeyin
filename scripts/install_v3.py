@@ -25,6 +25,14 @@ ROOT = Path(__file__).resolve().parents[1]
 HERMES_COMPAT_ASSETS = None
 
 
+def user_launcher():
+    path = ROOT / 'template/.claude/scripts/beyin_v3_user_launcher.py'
+    spec = importlib.util.spec_from_file_location('beyin_install_user_launcher', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def hermes_compat_assets():
     if HERMES_COMPAT_ASSETS is not None:
         return {name: base64.b64decode(data, validate=True) for name, data in HERMES_COMPAT_ASSETS.items()}
@@ -891,6 +899,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             original = item.get("original")
             if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
                 kept_user_text.append(name)
+        launcher = user_launcher()
+        launcher.uninstall_bound(vault)
         for name, content in restore.items():
             path = vault / name
             if content is None:
@@ -1428,6 +1438,10 @@ def main():
     mode.add_argument("--uninstall", action="store_true")
     mode.add_argument("--plan", action="store_true", help="report what an install would do; change nothing")
     mode.add_argument("--reconcile-hooks", action="store_true", help="reconcile stale hook commands with backup")
+    parser.add_argument("--launcher-default", choices=user_launcher().CLIENTS,
+                        help="install the current user's beyin command with this default client")
+    parser.add_argument("--launcher-add-path", action="store_true",
+                        help="also register the command directory in the user's PATH")
     parser.add_argument("--version", help="source-install version; must be semver")
     parser.add_argument("--accept-customized-legacy", action="append", default=[], metavar="PATH",
                         help="retire one named customized legacy runner (vault-relative); repeatable")
@@ -1441,6 +1455,10 @@ def main():
                         help="this vault was moved or renamed: bind the --state index to its new path "
                              "(refused while the old path still exists; the index is backed up first)")
     args = parser.parse_args()
+    if args.launcher_add_path and not args.launcher_default:
+        parser.error("--launcher-add-path requires --launcher-default")
+    if args.launcher_default and (args.uninstall or args.reconcile_hooks or args.plan):
+        parser.error("--launcher-default applies to an install only")
     if args.rebind_state and (args.uninstall or args.reconcile_hooks):
         parser.error("--rebind-state applies to an install only")
     if args.rebind_state and args.state is None:
@@ -1471,6 +1489,14 @@ def main():
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
                          exclude_components=excluded,
                          include_components=included, rebind_state=args.rebind_state)
+        if args.launcher_default:
+            options = ['install', '--default', args.launcher_default]
+            if args.launcher_add_path:
+                options.append('--add-path')
+            try:
+                result['launcher'] = user_launcher().manage(args.vault.resolve(), options, report=False)
+            except (OSError, ValueError) as exc:
+                result['launcher'] = {'status': 'needs_attention', 'message': str(exc)}
         print(json.dumps(plan_report(result) if args.plan else result))
     except Exception as exc:
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)

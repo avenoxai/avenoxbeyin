@@ -1877,6 +1877,13 @@ def _extract_command(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] in (['launcher'], ['user-launch']):
+        vault = Path(__file__).resolve().parent
+        module_path = vault / '.claude/scripts/beyin_v3_user_launcher.py'
+        spec = importlib.util.spec_from_file_location('beyin_user_launcher', module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.entry(vault, argv if argv[0] == 'launcher' else argv[1:])
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
