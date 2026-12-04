@@ -132,7 +132,36 @@ def _records(content, source):
             closing = next((newline + RECORD_END for newline in ('\n', '\r\n')
                             if content.startswith(newline + RECORD_END, stop)), None)
             if closing is None or _hash(payload) != meta['sha256']:
-                continue
+                # Git for Windows (core.autocrlf=true) can convert LF archive records to CRLF on
+                # checkout, shifting byte length and raw hash without changing content. Only accept
+                # an exact newline-only equivalent bounded to at most double the recorded char count.
+                verified = None
+                bound = min(len(content), match.end() + size * 2 + 4 + len(RECORD_END))
+                cursor = match.end()
+                while True:
+                    marker_pos = content.find(RECORD_END, cursor, bound)
+                    if marker_pos < 0:
+                        break
+                    if marker_pos >= match.end() + 2 and content[marker_pos - 2:marker_pos] == '\r\n':
+                        cand_stop, cand_closing = marker_pos - 2, '\r\n' + RECORD_END
+                    elif marker_pos >= match.end() + 1 and content[marker_pos - 1:marker_pos] == '\n':
+                        cand_stop, cand_closing = marker_pos - 1, '\n' + RECORD_END
+                    else:
+                        cursor = marker_pos + len(RECORD_END)
+                        continue
+                    candidate = content[match.end():cand_stop]
+                    lf_version = candidate.replace('\r\n', '\n')
+                    if len(lf_version) == size and _hash(lf_version) == meta['sha256']:
+                        verified = (lf_version, cand_stop, cand_closing)
+                        break
+                    crlf_version = lf_version.replace('\n', '\r\n')
+                    if len(crlf_version) == size and _hash(crlf_version) == meta['sha256']:
+                        verified = (crlf_version, cand_stop, cand_closing)
+                        break
+                    cursor = marker_pos + len(RECORD_END)
+                if verified is None:
+                    continue
+                payload, stop, closing = verified
             end = stop + len(closing)
             spans.append((match.start(), end))
             if not isinstance(meta['source'], str) or unicodedata.normalize('NFC', meta['source']) != source:

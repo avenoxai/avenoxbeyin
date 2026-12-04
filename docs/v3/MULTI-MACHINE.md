@@ -213,24 +213,30 @@ kurulumları bu garantinin dışındadır.
 ## Önerilen `.gitattributes`
 
 ```gitattributes
-# Receipt dosyaları bayt bayt karşılaştırılır: satır sonu dönüştürülmez
+# Receipt ve arşiv dosyaları bayt/uzunluk doğrulamalıdır: satır sonu dönüştürülmez
 receipts/** -text
+**/Arşiv/*.md -text
 # Kart ve kayıt düzenindeki companion dosyaları: iki makinenin eklemeleri birlikte kalır
 **/Last-Session.md merge=union
 **/Journal.md merge=union
-**/Arşiv/*.md merge=union
+**/Kararlar.md merge=union
 ```
 
-**`receipts/** -text`:** Git for Windows varsayılanı `core.autocrlf=true`, eşitlenen
-receipt kaynaklarını CRLF'ye çevirebilir. Güncel motor yalnız satır sonu farkını aynı
-receipt kabul eder; eski istemciler bayt karşılaştırması nedeniyle çakışma bildirebilir.
-Bu satır gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler; `eol=lf` de
+**`receipts/** -text` ve `**/Arşiv/*.md -text`:** Git for Windows varsayılanı `core.autocrlf=true`, eşitlenen
+receipt ve aylık arşiv kaynaklarını CRLF'ye çevirebilir. Güncel motor yalnız satır sonu farkını tolere etse de
+eski istemciler satır sonu değişiminde bayt/uzunluk uyuşmazlığı bildirebilir.
+`-text` gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler; `eol=lf` de
 kullanılabilir.
 
 **`merge=union`:** Git iki tarafın satırlarını da tutar, çakışma çıkarmaz. Satır silmez ama
-çift bırakabilir. Bu yüzden yalnız yeni kaydın eklendiği dosyalar için uygundur:
-oturum başına kartlı `Last-Session.md`, `Journal.md` ve arşiv. `Threads.md`, `Kurallar.md`
-ve `Core.md` bilerek listede değil. Bu dosyalarda bir bilginin tek güncel hali vardır;
+çift bırakabilir ve ortak kapanış satırlarını tekilleştirebilir. Bu yüzden yalnız yeni kaydın eklendiği,
+sabit kapanış etiketi paylaşmayan dosyalar için uygundur:
+oturum başına kartlı `Last-Session.md`, `Journal.md` ve `<!-- beyin-decision: <özet> -->` anahtarlı `Kararlar.md`.
+`**/Arşiv/*.md` bilerek `merge=union` listesinde değildir: `companion-compact` her kaydı özdeş
+`<!-- /beyin-compact-v1 -->` kapanış satırı ve `chars`/`sha256` çerçevesiyle yazar; iki makinenin aynı ay
+sonuna eklediği kayıtlar `merge=union` ile birleştiğinde ortak kapanış satırı tekilleşir ve doğrulama
+sessizce bozulur. `Threads.md`, `Kurallar.md`
+ve `Core.md` de bilerek listede değil. Bu dosyalarda bir bilginin tek güncel hali vardır;
 iki makine aynı satırı değiştirirse görünür bir çakışma, sessizce yan yana kalan iki
 çelişkili satırdan iyidir.
 
