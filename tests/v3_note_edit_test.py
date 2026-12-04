@@ -286,6 +286,40 @@ class NoteEditTest(unittest.TestCase):
                 _prepare_posix(1, 2, source, None)
             chown.assert_called_once_with(2, -1, source.st_gid)
 
+    def test_only_darwin_provenance_may_differ_on_the_staged_note(self):
+        from beyin_v3_note_metadata import _DarwinAttributes, _LinuxAttributes, _apply_permissions_and_attributes
+
+        def api(kind, source, staged):
+            files = {1: source, 2: staged}
+
+            class Fake:
+                system_managed = getattr(kind, 'system_managed', frozenset())
+                names = staticmethod(lambda fd: set(files[fd]))
+                get = staticmethod(lambda fd, name: files[fd][name])
+                set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
+
+            return Fake()
+
+        provenance, other = b'com.apple.provenance', b'com.apple.quarantine'
+        with patch.object(os, 'fchmod', create=True):
+            # Another application created the note: only the system's own stamp differs.
+            _apply_permissions_and_attributes(
+                api(_DarwinAttributes, {provenance: b'A', b'user.tag': b'x'}, {provenance: b'B'}), 1, 2, 0o600)
+            # Any other differing value is still refused, and the message names it alone.
+            with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.quarantine$'):
+                _apply_permissions_and_attributes(
+                    api(_DarwinAttributes, {provenance: b'A', other: b'1'}, {provenance: b'B', other: b'2'}),
+                    1, 2, 0o600)
+            # A missing or added stamp is still refused.
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'inherited different'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {}, {provenance: b'B'}), 1, 2, 0o600)
+            # The exception is Darwin's alone.
+            with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
+                _apply_permissions_and_attributes(
+                    api(_LinuxAttributes, {provenance: b'A'}, {provenance: b'B'}), 1, 2, 0o600)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
     def test_note_edit_refuses_windows_named_stream(self):
         path = self.write()

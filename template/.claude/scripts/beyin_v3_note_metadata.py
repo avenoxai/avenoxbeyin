@@ -32,6 +32,10 @@ def _stamp(info):
 
 
 class _DarwinAttributes:
+    # macOS stamps this on a file for the application that created it and does
+    # not let another writer copy the value, so a staged note can differ here.
+    system_managed = frozenset({b'com.apple.provenance'})
+
     """Python does not expose Darwin's descriptor-based extended attribute API."""
     def __init__(self):
         import ctypes
@@ -110,8 +114,13 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
             raise OSError('cannot safely transfer a non-user note extended attribute')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
-    if api.names(staged) != names or any(api.get(source, n) != api.get(staged, n) for n in names):
+    if api.names(staged) != names:
         raise OSError('could not verify note extended attributes after applying permissions')
+    system_managed = getattr(api, 'system_managed', frozenset())
+    changed = sorted(n for n in names - system_managed if api.get(source, n) != api.get(staged, n))
+    if changed:
+        listed = ', '.join(os.fsdecode(n) for n in changed)
+        raise OSError(f'could not verify note extended attributes after applying permissions: {listed}')
 
 
 def _prepare_posix(source, staged, info, api):
