@@ -528,7 +528,7 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
         if state is not None and store is not None:
             import beyin_v3_companion as companion
             import beyin_v3_preferences as preferences
-            prefs = preferences.load(state)
+            prefs = preferences.read(vault)
             if prefs.get('context_mode') != 'off':
                 budget = companion.client_budget(
                     'claude', companion.opening_budget(state, prefs.get('context_chars', 8000))
