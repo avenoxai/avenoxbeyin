@@ -8493,11 +8493,12 @@ def uninstall(vault, state):
             if link.exists():
                 link.unlink()
                 removed.append(str(link.name))
-    link = Path(vault) / '.claude/skills/beyin-yakala'
-    if link.is_symlink() and os.readlink(link).replace('\\', '/').endswith('.agents/skills/beyin-yakala'):
-        link.unlink()
-        removed.append('.claude/skills/beyin-yakala')
-    for root in ('.agents', '.claude'):
+    for root in ('.claude', '.kiro'):
+        link = Path(vault) / root / 'skills/beyin-yakala'
+        if link.is_symlink() and os.readlink(link).replace('\\', '/').endswith('.agents/skills/beyin-yakala'):
+            link.unlink()
+            removed.append(root + '/skills/beyin-yakala')
+    for root in ('.agents', '.claude', '.kiro'):
         skill = Path(vault) / root / 'skills/beyin-yakala/SKILL.md'
         if skill.is_file() and SKILL_MARK in skill.read_text(encoding='utf-8', errors='ignore'):
             skill.unlink()
