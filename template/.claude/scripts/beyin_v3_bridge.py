@@ -441,7 +441,7 @@ def gemini_md_unclear(home=None):
     return bool(_GEMINI_STRAY.search(GEMINI_BLOCK.sub('', read[1])))
 
 
-def _antigravity_owner(state, home=None):
+def _antigravity_owner(state, home=None, vault=None):
     target = global_hook_path('antigravity', home=home)
     if not target.exists():
         return 'absent'
@@ -449,10 +449,10 @@ def _antigravity_owner(state, home=None):
         data = json.loads(target.read_text(encoding='utf-8')) if target.is_file() else None
     except (OSError, ValueError, UnicodeError):
         data = None
-    return _bridge_owner('antigravity', state, data)['state'] if isinstance(data, dict) else 'unidentified'
+    return _bridge_owner('antigravity', state, data, vault)['state'] if isinstance(data, dict) else 'unidentified'
 
 
-def antigravity_pointer(state, home=None):
+def antigravity_pointer(state, home=None, vault=None):
     """Doctor's read-only view of GEMINI.md: an earlier release's path block, or text the bridge
     will not edit, reported whether or not a handler remains (an older hooks.json can drop it and
     leave the paths loaded everywhere), with the hook owner for the hint. None when clean."""
@@ -462,7 +462,7 @@ def antigravity_pointer(state, home=None):
         status = 'legacy_paths'
     else:
         return None
-    return {'status': status, 'owner': _antigravity_owner(state, home=home)}
+    return {'status': status, 'owner': _antigravity_owner(state, home=home, vault=vault)}
 
 
 def _backup_file(path, *, source=None):
@@ -687,7 +687,9 @@ def bridge_owner(harness, state=None, home=None):
     return _bridge_owner(harness, state, settings)
 
 
-def _bridge_owner(harness, state, settings):
+def _bridge_owner(harness, state, settings, vault=None):
+    """With a vault, this state's bridge that calls another vault still installed (a copy that kept
+    the state pin, not a move) is 'other', as in Kapı (#765)."""
     my_state = Path(state).resolve() if state is not None else None
     bindings = set()
     if harness == 'opencode':
@@ -717,9 +719,13 @@ def _bridge_owner(harness, state, settings):
     elif len(bindings) > 1:
         status = 'mixed'
     else:
-        owner, vault = next(iter(bindings))
-        return {'state': 'mine' if owner == my_state else 'other',
-                'owner_state': str(owner), 'vault': str(vault)}
+        owner, bound = next(iter(bindings))
+        mine = owner == my_state
+        if mine and vault is not None:
+            from beyin_v3_kapi import _other_installed_vault
+            mine = not _other_installed_vault(str(bound), os.path.realpath(vault))
+        return {'state': 'mine' if mine else 'other',
+                'owner_state': str(owner), 'vault': str(bound)}
     return {'state': status, 'owner_state': None, 'vault': None}
 
 
@@ -1184,7 +1190,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    owner_info = _bridge_owner(harness, state, data)
+    owner_info = _bridge_owner(harness, state, data, vault)
     if owner_info['state'] in ('unidentified', 'mixed'):
         raise ValueError(f'Global bridge for {harness} has {owner_info["state"]} ownership; preserved')
     replaced_owner = None
@@ -1307,7 +1313,7 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    owner = _bridge_owner(harness, state, data)['state'] if state is not None else None
+    owner = _bridge_owner(harness, state, data, vault)['state'] if state is not None else None
     if state is not None and owner != 'mine':
         # With no Beyin handler left at all, the GEMINI.md block has no owner to keep it.
         orphan = remove_gemini_md(home=home) if harness == 'antigravity' and owner == 'absent' else 0
@@ -1439,8 +1445,8 @@ def _main(argv=None):
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0
             target_state = args.state
-            if not target_state and args.vault:
-                vault_dir = args.vault.expanduser().resolve()
+            vault_dir = args.vault.expanduser().resolve() if args.vault else None
+            if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
                     try:
                         rt = json.loads((vault_dir / '.beyin-runtime.json').read_text(encoding='utf-8'))
@@ -1449,7 +1455,7 @@ def _main(argv=None):
                         pass
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
-            result = uninstall_bridge(args.harness, state=target_state)
+            result = uninstall_bridge(args.harness, state=target_state, vault=vault_dir)
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
 
