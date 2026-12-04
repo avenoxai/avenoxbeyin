@@ -247,6 +247,17 @@ class BackfillTest(unittest.TestCase):
         # A later summary is still possible for a skipped session.
         self.assertEqual(self.backfill.write(self.vault, self.state, self.s5, 'Sentetik ikinci özet.')['backfill'], 'written')
 
+    def test_a_session_traced_while_it_ran_is_not_offered_again(self):
+        # chat-trace write and a checkpoint's chat_trace are the live paths; once the session ends,
+        # a pending entry would make the agent write a second summary of the same session.
+        self.enable()
+        self.trace.write(self.vault, self.state, 'claude', self.s5, 'Kamera rayı planı canlı kaydedildi.')
+        self.trace.write(self.vault, self.state, 'claude', self.s1, 'Ray kararı checkpoint ile kaydedildi.',
+                         checkpoint_key=hashlib.sha256(b'checkpoint-step').hexdigest())
+        plan = self.plan()
+        self.assertEqual(plan['pending'], [])
+        self.assertEqual(plan['counts']['written'], 2)
+
     def test_writer_lock_taken_right_after_the_note_write_cannot_leave_the_session_pending(self):
         # #766: the note and the ledger entry used to be two separately locked steps. A prompt hook or
         # another writer taking the lock in between made the ledger step fail, the session stayed
@@ -362,6 +373,24 @@ class BackfillTest(unittest.TestCase):
         self.assertFalse((self.vault / 'knowledge').exists())
         self.assertFalse((self.state / self.backfill.LEDGER).exists())
 
+    def test_english_opt_out_alias_excludes_the_session(self):
+        plain = Transcript('b1b1b1b1-aaaa-4aaa-8aaa-0000000000b1', self.vault, '2026-09-03')
+        plain.user('Keep this one out [NoSave]').assistant('Understood.')
+        # The alias also counts inside an unread long line, split across two reads.
+        split = Transcript('b2b2b2b2-aaaa-4aaa-8aaa-0000000000b2', self.vault, '2026-09-04')
+        split.user('Kısa ve normal bir soru.')
+        prefix = b'{"type":"user","message":{"role":"user","content":"'
+        padding = 4096 + 1 - 4 - len(prefix)
+        split.raw((prefix + b'x' * padding).decode() + '[nosave] private' + 'y' * 5000 + '"}}')
+        sessions = [h(plain.save(self.folder, self.base + 20).stem), h(split.save(self.folder, self.base + 30).stem)]
+        self.enable()
+        with patch.object(self.backfill, 'MAX_LINE', 4096):
+            plan = self.plan()
+            self.assertEqual([item['session'] for item in plan['pending']], [self.s1, self.s5])
+            for session in sessions:
+                with self.subTest(session=session):
+                    self.assert_refused(session, 'kaydetme')
+
     def test_session_past_the_scan_limit_is_never_offered(self):
         big = Transcript('b1b1b1b1-aaaa-4aaa-8aaa-0000000000b1', self.vault, '2026-09-06')
         big.user('Büyük oturumun ilk sorusu.').assistant('Yanıt.')
@@ -422,6 +451,25 @@ class BackfillTest(unittest.TestCase):
         res = self.backfill.show(self.vault, self.state, self.s5)
         self.assertIn('messages', res)
 
+    def test_two_given_reminders_do_not_suppress_backfill(self):
+        # Only an empty pair (an older hook's [kaydetme]) is an opt-out; reminders the hook gave are not.
+        from beyin_v3_hook import receipt_reminder
+        from beyin_v3_sync import SyncEngine
+
+        def event(name):
+            return receipt_reminder({'session_id': self.latest.stem, 'hook_event_name': name},
+                                    self.state, 'claude', name, vault=self.vault)
+        (self.vault / 'notes').mkdir()
+        (self.vault / 'notes/x.md').write_text('# Ray\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        event('PostToolUse')
+        self.assertEqual(event('Stop')['decision'], 'block')
+        engine.receipt('both-1', 'Not yazıldı.\nÖğrenilen: ray en az 2 m.', ['notes/x.md'], 'claude', session=self.s5)
+        self.assertEqual(event('Stop')['decision'], 'block')
+        self.enable()
+        self.assertIn(self.s5, [item['session'] for item in self.plan()['pending']])
+
     def test_private_keys_and_literals_cut_by_the_limit_are_hidden_whole(self):
         import base64
         import random
@@ -477,6 +525,26 @@ class BackfillTest(unittest.TestCase):
             self.skipTest('symlinks unavailable on this platform')
         with self.assertRaisesRegex(ValueError, 'not a link'):
             self.plan(projects_dir=link)
+
+    def test_a_bridged_session_traced_while_it_ran_is_not_offered_by_project_backfill(self):
+        # In an external project the bridge prints a receipt session scoped to that project, while
+        # the transcript is named by the raw Claude Code session id.
+        from beyin_v3_writelog import session_key
+        repo = self.root / 'code repo'
+        repo.mkdir()
+        folder = self.config / 'projects' / '-synthetic-code-repo'
+        raw = '77777777-aaaa-4aaa-8aaa-000000000007'
+        Transcript(raw, repo, '2026-08-30').user('Depo için test komutu belirlendi.').save(folder, self.base)
+        self.enable()
+        previous = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, previous)
+        os.environ['CLAUDE_CODE_SESSION_ID'] = raw
+        scoped = session_key(raw, self.vault, repo, state=self.state, harness='claude')
+        self.assertNotEqual(scoped, h(raw))
+        self.trace.write(self.vault, self.state, 'claude', scoped, 'Depo izi canlı kaydedildi.')
+        del os.environ['CLAUDE_CODE_SESSION_ID']
+        self.assertEqual(self.plan(projects_dir=folder)['pending'], [])
 
     def test_summary_with_secret_email_or_phone_is_rejected_before_any_write(self):
         self.enable()

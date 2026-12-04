@@ -653,6 +653,78 @@ class BatchCancelTest(BatchFiles):
             self.assertEqual(yakala._agent_worker(self.vault, self.state), 0)
         run.assert_not_called()
 
+    def test_repeated_cancel_after_bitti_finishes_the_batch(self):
+        result, originals = self.prepared(1)
+        real = yakala._agent_json
+
+        def locked_once(path, value):
+            if path.name == 'job.json' and value.get('state') == 'cancelled' and value.get('card_reconcile') is False:
+                raise OSError('simulated file lock')
+            return real(path, value)
+
+        with patch.object(yakala, '_agent_json', side_effect=locked_once):
+            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'bekliyor')
+        yakala.finish(self.vault, originals[0]['id'], state=self.state)
+        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(again['kart_uzlastirma_bekleyen'], 0)
+        self.assertTrue(again['bitti'])
+        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'islendi')
+
+    def test_repeated_cancel_after_a_new_job_took_the_card_finishes_the_old_batch(self):
+        result, originals = self.prepared(1)
+        old = self.members(result)[0]
+        real = yakala._agent_json
+
+        def locked_once(path, value):
+            if path.name == 'job.json' and value.get('state') == 'cancelled' and value.get('card_reconcile') is False:
+                raise OSError('simulated file lock')
+            return real(path, value)
+
+        with patch.object(yakala, '_agent_json', side_effect=locked_once):
+            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+        # The restored card is sent again: a new job owns it now.
+        yakala.enqueue_agent(self.vault, self.state, originals[0]['id'], 'Yeni istek.')
+        card = yakala.find_card(self.vault, originals[0]['id'], self.state)
+        self.assertNotEqual(card['meta']['ajan_isi'], old['id'])
+        before = card['path'].read_bytes()
+        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(again['kart_uzlastirma_bekleyen'], 0)
+        self.assertTrue(again['bitti'])
+        self.assertEqual(again['korunan'], [])
+        self.assertEqual(card['path'].read_bytes(), before)  # the new owner's card is not written
+        self.assertFalse(yakala._agent_load_job(self.vault, self.state, old['id']).get('card_reconcile'))
+
+    def test_repeated_cancel_keeps_the_flag_while_the_card_header_is_unreadable(self):
+        result, originals = self.prepared(1)
+        old = self.members(result)[0]
+        with patch.object(yakala, '_agent_update_card', side_effect=OSError('simulated file lock')):
+            first = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(first['kart_uzlastirma_bekleyen'], 1)
+        card = yakala.find_card(self.vault, originals[0]['id'], self.state)
+        self.assertEqual(card['meta']['durum'], 'ajanda')
+        whole = card['path'].read_bytes()
+        # An editor is saving the frontmatter: no closing line yet, so the card reads as {}.
+        card['path'].write_bytes(whole.split(b'\n---', 1)[0] + b'\n')
+        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(again['kart_uzlastirma_bekleyen'], 1)
+        self.assertTrue(yakala._agent_load_job(self.vault, self.state, old['id'])['card_reconcile'])
+        card['path'].write_bytes(whole)
+        last = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(last['kart_uzlastirma_bekleyen'], 0)
+        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['meta']['durum'], 'bekliyor')
+
+    def test_cancel_of_a_queued_job_still_refuses_a_card_of_another_job(self):
+        result, originals = self.prepared(1)
+        self.mutate_card(originals[0], ajan_isi='baska-is')
+        before = yakala.find_card(self.vault, originals[0]['id'], self.state)['path'].read_bytes()
+        again = yakala.cancel_agent_batch(self.vault, self.state, result['batch_id'])
+        self.assertEqual(again['iptal_edilen'], [])
+        self.assertEqual(len(again['korunan']), 1)
+        self.assertEqual(yakala.find_card(self.vault, originals[0]['id'], self.state)['path'].read_bytes(), before)
+
     def test_cancel_intent_is_durable_before_card_restore(self):
         result, _ = self.prepared(1)
         job = self.members(result)[0]

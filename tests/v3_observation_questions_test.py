@@ -10,6 +10,7 @@ nothing; the agent runs `observation asked QID` when it puts the question to the
 and closes the question; `drop` closes it without an answer.
 Synthetic vaults only.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -77,6 +78,63 @@ LINKS = links_supported()
 
 def rules(text):
     return re.findall(r'RULE_\d\d: keep this synthetic working rule whole', text)
+
+
+@contextmanager
+def counted_question_reads():
+    """Every question row decoded (any module) and every byte read from the question ledger
+    (Path reads and the builtin open), as the observations opening test counts its ledger."""
+    reads = {'rows': [], 'bytes': []}
+    loads, read_bytes, path_open, builtin_open = json.loads, Path.read_bytes, Path.open, open
+
+    def counting_loads(value, *args, **kwargs):
+        result = loads(value, *args, **kwargs)
+        if isinstance(result, dict) and str(result.get('id', '')).startswith('q-'):
+            reads['rows'].append(result['id'])
+        return result
+
+    inside = []
+
+    def counting_read_bytes(path):
+        inside.append(path)  # Path.read_bytes may open through Path.open: count the read once
+        try:
+            data = read_bytes(path)
+        finally:
+            inside.pop()
+        if Path(path).name == QUESTIONS:
+            reads['bytes'].append(len(data))
+        return data
+
+    class Counted:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def read(self, *args):
+            data = self.handle.read(*args)
+            reads['bytes'].append(len(data))
+            return data
+
+        def __iter__(self):
+            for row in self.handle:
+                reads['bytes'].append(len(row))
+                yield row
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.handle.close()
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+    def wrap(handle, path):
+        return Counted(handle) if not inside and Path(path).name == QUESTIONS else handle
+
+    with patch('json.loads', counting_loads), patch.object(Path, 'read_bytes', counting_read_bytes), \
+            patch.object(Path, 'open', lambda path, *a, **k: wrap(path_open(path, *a, **k), path)), \
+            patch('builtins.open', lambda path, *a, **k: wrap(builtin_open(path, *a, **k), path)):
+        yield reads
 
 
 def qid(text):
@@ -256,6 +314,51 @@ class LedgerTest(QuestionCase):
             handle.write(json.dumps(dict(self.rows()[0], text='Other words?')).encode() + b'\n')
         self.assertEqual([item['text'] for item in observations.questions(self.state)], [Q1, Q2])
 
+    def write_rows(self, rows):
+        ledger = self.state / QUESTIONS
+        before = ledger.read_bytes() if ledger.exists() else b''
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_bytes(before + b''.join(json.dumps(row).encode('utf-8') + b'\n' for row in rows))
+
+    def question_row(self, text, created_at=BASE.isoformat(), **fields):
+        return dict({'id': qid(text), 'text': text, 'status': 'open', 'created_at': created_at,
+                     'asked_at': None, 'answer': None}, **fields)
+
+    def test_the_listing_and_the_opening_window_agree_on_a_question_state(self):
+        """Astra #3: a later row of the same text decides in both readers; an id that is not its
+        text's id counts in neither."""
+        self.ask(Q1)
+        observations.drop(self.state, qid(Q1))
+        filler = []
+        for i in range(32):
+            row = self.question_row(f'Closed synthetic question {i:02d}?')
+            filler += [row, dict(row, status='dropped')]
+        later = self.question_row(Q1, created_at=(BASE + timedelta(days=1)).isoformat())
+        foreign = dict(self.question_row(Q2), id=qid(Q3))
+        self.write_rows(filler + [later, foreign])
+        listed = [item['id'] for item in observations.questions(self.state)]
+        chosen = observations.opening_question(self.state)
+        self.assertEqual(listed, [qid(Q1)])
+        self.assertEqual(chosen[:3], (qid(Q1), Q1, 1))
+
+    def test_a_row_without_its_keys_is_skipped_and_never_hides_the_others(self):
+        """Astra #5: a hand-edited row without asked_at or answer is no question."""
+        self.ask(Q1)
+        bare = self.question_row(Q2)
+        del bare['asked_at']
+        no_answer = self.question_row(Q3)
+        del no_answer['answer']
+        self.write_rows([bare, no_answer])
+        self.assertEqual([item['id'] for item in observations.questions(self.state)], [qid(Q1)])
+        self.assertIn(line(Q1, 1), self.opening())
+
+    def test_oldest_first_compares_instants_not_spellings(self):
+        """Astra #9: 09:00+02:00 is 07:00 UTC, older than 08:00Z."""
+        self.write_rows([self.question_row(Q1, created_at='2026-11-20T08:00:00+00:00'),
+                         self.question_row(Q2, created_at='2026-11-20T09:00:00+02:00')])
+        self.assertEqual([item['id'] for item in observations.questions(self.state)], [qid(Q2), qid(Q1)])
+        self.assertEqual(observations.opening_question(self.state)[0], qid(Q2))
+
     def test_the_observation_ledger_is_untouched(self):
         oid = self.observe()
         before = (self.state / 'observations.jsonl').read_bytes()
@@ -319,7 +422,7 @@ class OpeningTest(QuestionCase):
         self.assertNotIn(LABEL, self.opening())
         # The read-only selection takes the same clock: two hours later Q3 was asked 7 days ago.
         self.assertIsNone(observations.opening_question(self.state, now=now))
-        self.assertEqual(observations.opening_question(self.state, now=now + timedelta(hours=2)), (qid(Q3), Q3, 3))
+        self.assertEqual(observations.opening_question(self.state, now=now + timedelta(hours=2)), (qid(Q3), Q3, 3, False))
 
     def test_the_listing_and_the_opening_withhold_a_question_a_new_secret_rule_refuses(self):
         self.ask('Is the codeword violet harbor still in use?')
@@ -328,6 +431,25 @@ class OpeningTest(QuestionCase):
         self.assertEqual([(item['id'], item.get('withheld'), 'text' in item) for item in listed],
                          [(qid('Is the codeword violet harbor still in use?'), True, False)])
         self.assertNotIn('violet', self.opening())
+        # Astra #6: a withheld question still counts: the count never says fewer than are open.
+        self.ask(Q1)
+        self.assertIn(line(Q1, 2), self.opening())
+
+    def test_a_question_never_costs_the_approved_readings_their_place(self):
+        """Astra #2: under a tight opening the question yields before an approved reading."""
+        self.ask(Q1)
+        oid = self.observe()
+        row = observations._rows(self.state)[oid]
+        observations.decide(self.engine, oid, 'approve', confirm=observations.confirmation(row))
+        reading = '- Plans shipments on Tuesdays\n'
+        seen = set()
+        for budget in range(600, 1600, 2):
+            with self.subTest(budget=budget):
+                without = self.opening(budget, ask=False)
+                if reading in without:
+                    seen.add(budget)
+                    self.assertIn(reading, self.opening(budget))
+        self.assertTrue(seen)
 
     def test_a_malformed_row_never_costs_the_opening_or_the_rest(self):
         self.ask(Q1)
@@ -411,6 +533,91 @@ class HookTest(QuestionCase):
             text = self.hook_start()
             self.assertLess(time.monotonic() - started, 3.0)
         self.assertIn(line(Q1, 2), text)
+
+    def test_a_long_question_history_opens_from_the_newest_window_with_bounded_reads(self):
+        """SessionStart reads at most the question ledger's last 512 KiB (+1 byte) and decodes at most
+        its newest 64 rows, whatever its size. The one question comes from that window; when older rows
+        are outside it, the open count is a lower bound, never a claim that nothing older is open."""
+        max_rows, max_bytes = 64, 512 * 1024  # pinned apart from the constants
+        old = 'Which old synthetic question was never asked?'
+
+        def closed(count, pad):
+            # Closed questions only grow the ledger: an open row, then its dropped row.
+            rows = []
+            for i in range(count):
+                text = f'Closed synthetic question {i:04d} ' + 'x' * pad
+                row = {'id': qid(text), 'text': text, 'status': 'open', 'created_at': BASE.isoformat(),
+                       'asked_at': None, 'answer': None}
+                rows += [json.dumps(row), json.dumps(dict(row, status='dropped'))]
+            ledger = self.state / QUESTIONS
+            before = ledger.read_bytes() if ledger.exists() else b''
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            ledger.write_bytes(before + ('\n'.join(rows) + '\n').encode('utf-8'))
+
+        cases = {
+            # case: (closed questions, pad, ledger over 512 KiB, the line shown)
+            'ledger bytes': (1500, 150, True, line(Q1, 'en az 2')),
+            'ledger rows': (50, 0, False, line(Q1, 'en az 2')),
+            'window edge': (30, 0, False, line(Q1, 2)),  # 60 + 2 rows, then Q2 asked twice: exactly 64
+        }
+        for case, (count, pad, big, expected) in cases.items():
+            with self.subTest(case=case):
+                self.build(NOTES)
+                if case != 'window edge':
+                    self.ask(old)  # open and never asked: the full ledger would show it first
+                closed(count, pad)
+                for text in (Q1, Q2):
+                    self.ask(text)
+                if case == 'window edge':
+                    for days in (9, 8):
+                        observations.asked(self.state, qid(Q2), now=datetime.now(timezone.utc) - timedelta(days=days))
+                    self.assertEqual(len(self.rows()), max_rows)
+                size = (self.state / QUESTIONS).stat().st_size
+                self.assertEqual(size > max_bytes, big)
+                with counted_question_reads() as reads:
+                    text = self.hook_start()
+                self.assertLessEqual(sum(reads['bytes']), max_bytes + 1)
+                self.assertLessEqual(len(reads['rows']), max_rows)
+                self.assertEqual(text.count(LABEL), 1, text)
+                self.assertIn(expected, text)
+                self.assertNotIn(old, text)
+                if case == 'window edge':
+                    continue
+                # Inside the window the rule is unchanged: once asked, Q1 rests and Q2 shows;
+                # with both resting nothing shows, and the old question is never called absent.
+                observations.asked(self.state, qid(Q1))
+                self.assertIn(line(Q2, 'en az 2'), self.hook_start())
+                observations.asked(self.state, qid(Q2))
+                self.assertNotIn(LABEL, self.hook_start())
+                # The full read is unchanged for the listing: the old question is still open.
+                self.assertIn(qid(old), [item['id'] for item in observations.questions(self.state)])
+
+    def test_a_re_rendered_opening_reads_the_question_window_once(self):
+        """Astra #1: a client re-budget renders the opening again; the question ledger is read once
+        per SessionStart, so the bound holds for the whole hook, not for one render."""
+        self.ask(Q1)
+        rows = []
+        for i in range(1500):
+            row = {'id': qid(f'Closed synthetic question {i:04d} ' + 'x' * 150),
+                   'text': f'Closed synthetic question {i:04d} ' + 'x' * 150, 'status': 'open',
+                   'created_at': BASE.isoformat(), 'asked_at': None, 'answer': None}
+            rows += [json.dumps(row), json.dumps(dict(row, status='dropped'))]
+        ledger = self.state / QUESTIONS
+        ledger.write_bytes(ledger.read_bytes() + ('\n'.join(rows) + '\n').encode('utf-8'))
+        self.ask(Q2)
+        calls = []
+        rebudget = companion.client_rebudget
+
+        def once_smaller(harness, budget, text):
+            calls.append(budget)
+            return budget - 1 if len(calls) == 1 else rebudget(harness, budget, text)
+
+        with patch.object(companion, 'client_rebudget', once_smaller), counted_question_reads() as reads:
+            text = self.hook_start()
+        self.assertGreaterEqual(len(calls), 2)  # the opening was rendered twice
+        self.assertLessEqual(sum(reads['bytes']), 512 * 1024 + 1)
+        self.assertLessEqual(len(reads['rows']), 64)
+        self.assertIn(line(Q2, 'en az 1'), text)
 
     def test_a_folder_question_in_the_opening_means_no_second_question(self):
         self.ask(Q1)

@@ -15,6 +15,7 @@ import re
 import unicodedata
 
 from beyin_v3 import (
+    CLOSED_TASK_STATUSES,
     _rejected_inference,
     _status_word,
     _trusted_record,
@@ -33,9 +34,8 @@ from beyin_v3_projections import (
 from beyin_v3_recap import plain_text, source_filter, write_human_output
 from beyin_v3_triage import _threads_source, _unfenced_thread_lines
 
-COMPLETED_TASK_STATUSES = frozenset({
-    'done', 'completed', 'tamamlandi', 'kapandi', 'kapali', 'closed', 'bitti', 'cozuldu', 'resolved',
-})
+# The core closed words less the cancellations: a cancelled task is closed, not completed.
+COMPLETED_TASK_STATUSES = CLOSED_TASK_STATUSES - {'cancelled', 'canceled', 'iptal'}
 _THREAD_CLOSED_STATUSES = COMPLETED_TASK_STATUSES | frozenset({'kapatildi'})
 _THREAD_STATUS_KEYS = frozenset({'status', 'durum'})
 _THREAD_CLOSING_KEYS = frozenset({
@@ -297,7 +297,8 @@ def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[b
             continue
         key = fold(head).strip().replace('_', ' ')
         if key in _THREAD_STATUS_KEYS:
-            status = re.match(r'\s*(\w+)\s*(.*)$', value)
+            # The seeded Threads.md writes "🟢 Active: created DATE": an icon may lead and a colon or dash may follow.
+            status = re.match(r'[\s\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]*(\w+)\s*(?:[:\u2013\u2014-]\s*)?(.*)$', value)
             if status and fold(status[1]) in _THREAD_CLOSED_STATUSES:
                 closed = True
                 status_date = status_date or _closing_date(status[2])
@@ -407,8 +408,8 @@ def _collect_journal_entries(vault: Path, state: Path | None, threads_source: Pa
             continue
         dates = _extract_inline_dates(heading_text)
         if dates:
-            latest = max(dates)
-            months.append(f'{latest.year:04d}-{latest.month:02d}')
+            entry_date = dates[0]
+            months.append(f'{entry_date.year:04d}-{entry_date.month:02d}')
         else:
             undated += 1
     return months, undated

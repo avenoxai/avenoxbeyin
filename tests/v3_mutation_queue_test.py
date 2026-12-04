@@ -1017,6 +1017,126 @@ class MutationQueueTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'mutation_id'):
             mutation.enqueue_mutation(self.state, 'note_create', 'notes/once.md', payload, mutation_id='../x')
 
+    def test_client_mutation_id_stays_a_no_op_after_clear_applied(self):
+        payload = {'text': 'first version'}
+        mutation.enqueue_mutation(self.state, 'note_create', 'notes/a.md', payload, mutation_id='client-0001')
+        self.assertEqual(mutation.replay_mutations(self.vault, self.state, self.sync)['applied'], 1)
+        self.assertEqual(mutation.clear_applied(self.state)['pruned'], 1)
+        (self.vault / 'notes/a.md').unlink()  # The person deletes the note after the first replay.
+        self.sync.sync()
+        again = mutation.enqueue_mutation(self.state, 'note_create', 'notes/a.md', payload, mutation_id='client-0001')
+        self.assertTrue(again.get('duplicate'))
+        self.assertEqual(again['status'], 'applied')
+        self.assertEqual(mutation.list_mutations(self.state), [])
+        self.assertEqual(mutation.replay_mutations(self.vault, self.state, self.sync)['applied'], 0)
+        self.assertFalse((self.vault / 'notes/a.md').exists())
+        with self.assertRaisesRegex(ValueError, 'different mutation'):
+            mutation.enqueue_mutation(self.state, 'note_create', 'notes/a.md', {'text': 'other'},
+                                      mutation_id='client-0001')
+
+    def test_a_retried_clear_keeps_every_distinct_pruned_id(self):
+        from unittest.mock import patch
+        older = [{'mutation_id': f'older-{n:04d}', 'action': 'note_create', 'source': f'notes/o{n}.md',
+                  'status': 'applied', 'payload_sha256': mutation._payload_digest({'text': f'o{n}'})}
+                 for n in range(mutation.TOMBSTONE_MAX_RECORDS - 1)]
+        (self.state / mutation.TOMBSTONE_FILE).write_text(json.dumps(older), encoding='utf-8')
+        mutation.enqueue_mutation(self.state, 'note_create', 'notes/new.md', {'text': 'new'}, mutation_id='client-new1')
+        mutation.replay_mutations(self.vault, self.state, self.sync)
+        with patch.object(mutation, '_save_all_mutations', side_effect=OSError('queue replace failed')):
+            with self.assertRaises(OSError):
+                mutation.clear_applied(self.state)
+        self.assertEqual(mutation.clear_applied(self.state)['pruned'], 1)
+        again = mutation.enqueue_mutation(self.state, 'note_create', 'notes/o0.md', {'text': 'o0'},
+                                          mutation_id='older-0000')
+        self.assertTrue(again.get('duplicate'), 'the retried clear must not evict the oldest distinct id')
+        self.assertEqual(mutation.list_mutations(self.state), [])
+
+    def test_status_reports_a_damaged_tombstone_file(self):
+        (self.state / mutation.TOMBSTONE_FILE).write_text('{broken', encoding='utf-8')
+        self.assertEqual(mutation.doctor(self.state)['status'], 'invalid')
+        with self.assertRaisesRegex(ValueError, 'preserve and repair'):
+            mutation.enqueue_mutation(self.state, 'note_create', 'notes/x.md', {'text': 'x'}, mutation_id='client-x001')
+
+    def test_retried_note_update_conflict_reuses_its_copy_and_lists_every_copy(self):
+        path = self.vault / 'notes/b.md'
+        self.sync.note_edit({'source': 'notes/b.md', 'expected_sha256': None, 'content': 'one\n'})
+        old = _hash(path.read_bytes())
+        path.write_bytes(b'two\n')  # Another device changed the note before this update replays.
+        item = mutation.enqueue_mutation(self.state, 'note_update', 'notes/b.md',
+                                         {'text': 'offline text', 'expected_hash': old})
+        first = mutation.replay_mutations(self.vault, self.state, self.sync)['mutations'][0]
+        self.assertEqual(first['status'], 'conflict')
+        for _ in range(2):
+            mutation.resolve(self.state, item['mutation_id'], retry=True)
+            self.assertEqual(mutation.replay_mutations(self.vault, self.state, self.sync)['conflicts'], 1)
+        copies = lambda: sorted(p.relative_to(self.vault).as_posix() for p in path.parent.glob('b.sync-conflict-*.md'))
+        self.assertEqual(copies(), [first['conflict_path']], 'a retry with the same offline text adds no copy')
+        path.write_bytes(b'---\nproject: nebula\n---\nthree\n')  # Now the copy carries other metadata.
+        mutation.resolve(self.state, item['mutation_id'], retry=True)
+        mutation.replay_mutations(self.vault, self.state, self.sync)
+        record, = mutation.list_mutations(self.state)
+        self.assertEqual(len(copies()), 2)
+        self.assertEqual(record['conflict_paths'][0], first['conflict_path'])
+        self.assertEqual(sorted(record['conflict_paths']), copies())
+        self.assertEqual(record['conflict_path'], record['conflict_paths'][-1])
+
+    def _conflicted_update(self):
+        path = self.vault / 'notes/b.md'
+        self.sync.note_edit({'source': 'notes/b.md', 'expected_sha256': None, 'content': 'one\n'})
+        old = _hash(path.read_bytes())
+        path.write_bytes(b'---\nproject: alpha\n---\ntwo\n')
+        item = mutation.enqueue_mutation(self.state, 'note_update', 'notes/b.md',
+                                         {'text': 'offline text', 'expected_hash': old})
+        first = mutation.replay_mutations(self.vault, self.state, self.sync)['mutations'][0]
+        self.assertEqual(first['status'], 'conflict')
+        return path, item['mutation_id'], first['conflict_path']
+
+    def _copies(self, path):
+        return sorted(p.name for p in path.parent.glob(path.stem + '.sync-conflict-*.md'))
+
+    def _retry(self, mutation_id):
+        mutation.resolve(self.state, mutation_id, retry=True)
+        return mutation.replay_mutations(self.vault, self.state, self.sync)['mutations'][0]
+
+    def test_a_retry_reuses_any_recorded_copy_with_the_same_bytes(self):
+        path, mutation_id, first = self._conflicted_update()
+        path.write_bytes(b'---\nproject: beta\n---\ntwo\n')
+        self.assertEqual(self._retry(mutation_id)['status'], 'conflict')
+        path.write_bytes(b'---\nproject: alpha\n---\nthree\n')  # Back to the first metadata.
+        again = self._retry(mutation_id)
+        self.assertEqual(again['conflict_path'], first)
+        self.assertEqual(len(self._copies(path)), 2)
+        (self.vault / first).unlink()  # A copy the person deleted is not a read error.
+        self.assertEqual(self._retry(mutation_id)['status'], 'conflict')
+        self.assertEqual(len(self._copies(path)), 2)
+
+    def test_a_copy_that_cannot_be_read_does_not_add_another(self):
+        from unittest.mock import patch
+        path, mutation_id, first = self._conflicted_update()
+        open_file = Path.open
+        def locked_copy(target, *args, **kwargs):
+            if target.name == Path(first).name:
+                raise PermissionError(13, 'held by another program')
+            return open_file(target, *args, **kwargs)
+        with patch.object(Path, 'open', locked_copy):
+            self.assertEqual(self._retry(mutation_id)['status'], 'failed')
+        self.assertEqual(self._copies(path), [Path(first).name])
+
+    def test_damaged_copy_history_is_refused_before_any_write(self):
+        path, mutation_id, first = self._conflicted_update()
+        (self.vault / 'notes/other.md').write_bytes((self.vault / first).read_bytes())
+        queue = self.state / mutation.MUTATION_QUEUE_FILE
+        for history in ({'conflict_path': 'notes/other.md', 'conflict_paths': ['notes/other.md']},
+                        {'conflict_paths': first}):
+            with self.subTest(history=history):
+                record = json.loads(queue.read_text(encoding='utf-8'))
+                record.update(history)
+                queue.write_text(json.dumps(record) + '\n', encoding='utf-8')
+                done = self._retry(mutation_id)
+                self.assertEqual(done['status'], 'failed')
+                self.assertIn('conflict copy history', done['error'])
+                self.assertEqual(self._copies(path), [Path(first).name])
+
     def test_enqueue_and_replay_keep_the_runtime_vault_binding(self):
         # An enqueue for another vault is refused like an ordinary write, so a replay from this
         # vault cannot write that vault's content here (review on #409).

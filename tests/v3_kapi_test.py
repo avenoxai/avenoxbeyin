@@ -140,6 +140,23 @@ class ResolverTest(Base):
         (self.code / 'düz').mkdir()
         self.assertEqual(kapi.match(self.code / 'düz', links)[0]['project'], 'parent')
 
+    def test_remounted_volume_must_match_uuid_and_inode(self):
+        entry = self.entry(self.app, 'app')
+        device, inode = entry['fs_id']
+        uuid = 'a' * 32
+        entry['volume_uuid'] = uuid
+        with patch.object(kapi, 'fs_id', return_value=[device + 1, inode]), \
+                patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
+            self.assertEqual(kapi.match(self.app, [entry])[1], 'linked')
+            legacy = dict(entry)
+            del legacy['volume_uuid']
+            self.assertEqual(kapi.match(self.app, [legacy])[1], 'stale')
+        for other in ('b' * 32, None):
+            with patch.object(kapi, '_darwin_volume_uuid', return_value=other):
+                self.assertEqual(kapi.match(self.app, [entry])[1], 'stale')
+        with patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
+            self.assertFalse(kapi._same_identity(self.app, entry, [device, inode + 1]))
+
     def test_a_moved_folder_is_not_linked_at_its_new_place(self):
         links = [self.entry(self.app, 'app')]
         moved = self.root / 'tasindi'
@@ -371,6 +388,18 @@ class LinkTest(Base):
         self.assertFalse(kapi._same_place(nfc, nfd))  # neither exists
         Path(nfc).mkdir()
         self.assertEqual(kapi._same_place(nfc, nfd), os.path.exists(nfd))
+
+    def test_confirmed_link_keeps_volume_uuid_in_registry_after_device_number_changes(self):
+        uuid = 'a' * 32
+        with patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
+            kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
+            entry, = kapi.read_links(self.state)
+            self.assertEqual(entry['volume_uuid'], uuid)
+            device, inode = entry['fs_id']
+            with patch.object(kapi, 'fs_id', return_value=[device + 1, inode]):
+                self.assertEqual(kapi.match(self.app, [entry]), (entry, 'linked'))
+                self.assertEqual(kapi.link(self.vault, self.state, self.app,
+                                           confirm=no_window)['status'], 'already')
 
     def test_relinking_a_replaced_path_says_so_and_replaces_the_old_link(self):
         kapi.link(self.vault, self.state, self.app, confirm=self.answer('yes'))
@@ -842,6 +871,51 @@ class BridgeKapiTest(Base):
         result = self.run_hook(self.hook_command(), payload, folder)
         return result['hookSpecificOutput']['additionalContext'] if result else ''
 
+    def test_explicit_context_follows_two_independent_repositories(self):
+        git_init(self.other)
+        dirty = self.other / 'not-yayımlanmadı.md'
+        dirty.write_bytes(b'uncommitted work')
+        git_status = ['git', '-C', str(self.other), 'status', '--porcelain']
+        before_dirty = subprocess.check_output(git_status)
+        self.assertTrue(before_dirty)
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        installed_skill = kapi.skill_path('claude').read_text(encoding='utf-8')
+        self.assertIn('kapi baglam', installed_skill)
+        self.assertIn('bu projenin son oturum özetini', installed_skill.split('---')[1])
+        bridge.save_project_context(self.state, True)
+        for folder, summary in ((self.app, 'MAGAZA kararı'), (self.other, 'ODEME kararı')):
+            kapi.link(self.vault, self.state, folder, confirm=lambda text: 'yes')
+            empty = self.cli('kapi', 'baglam', '--json', cwd=folder)
+            self.assertEqual(json.loads(empty.stdout)['status'], 'empty', empty.stderr)
+            self.receipt_in(folder, self.start_text(folder, summary[:5]), summary)
+
+        # Refresh an existing installation with two populated grants.
+        before = (self.state / kapi.REGISTRY).read_bytes()
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        self.assertEqual((self.state / kapi.REGISTRY).read_bytes(), before)
+
+        def context(*args, cwd=None):
+            result = self.cli('kapi', 'baglam', *args, '--json', cwd=cwd)
+            return json.loads(result.stdout)
+
+        self.assertIn('MAGAZA', context(cwd=self.app / 'src')['context'])
+        selected = context(str(self.other), cwd=self.vault)
+        self.assertIn('ODEME', selected['context'])
+        self.assertNotIn('MAGAZA', selected['context'])
+        worktree = self.root / 'ikinci çalışma'
+        subprocess.run(['git', '-C', str(self.app), 'worktree', 'add', '--detach', str(worktree)],
+                       check=True, capture_output=True)
+        self.assertEqual(context(cwd=worktree)['error'], 'not_linked')
+        self.assertEqual(self.cli('ayir', cwd=self.app / 'src').returncode, 0)
+        self.assertEqual(context(cwd=self.app)['error'], 'not_linked')
+        self.assertEqual(context(cwd=self.other), selected)
+        bridge.save_project_context(self.state, False)
+        self.assertEqual(context(cwd=self.other)['status'], 'disabled')
+        self.assertEqual(subprocess.check_output(git_status), before_dirty)
+        self.assertEqual(dirty.read_bytes(), b'uncommitted work')
+        for folder in (self.app, worktree):
+            self.assertEqual(subprocess.check_output(['git', '-C', str(folder), 'status', '--porcelain']), b'')
+
     def test_the_grant_fixes_what_is_shared_until_the_person_links_again(self):
         # KR1 #3: a link approved without the project block never receives it.
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
@@ -1078,6 +1152,22 @@ class BridgeKapiTest(Base):
         other_form = str(self.root / unicodedata.normalize('NFD', 'çalış'))
         self.assertEqual(kapi.unlink(self.state, other_form)['status'], 'not_linked')
         self.assertEqual(kapi.unlink(self.state, nfc)['status'], 'unlinked')
+
+
+class KurHumanErrorTest(unittest.TestCase):
+    def lines(self, error):
+        result = {'clients': [{'harness': 'claude', 'hooks': 'error', 'error': error}]}
+        return '\n'.join(kapi._lines('kur', result))
+
+    def test_windows_owner_mismatch_names_the_cause_and_the_fix(self):
+        text = self.lines('Windows replacement has a different owner than the source; source preserved.')
+        self.assertIn('kancalar yazılamadı', text)
+        self.assertIn('icacls "<dosya>" /setowner <kullanıcı>', text)
+
+    def test_other_errors_are_not_given_the_owner_hint(self):
+        text = self.lines('Windows replacement has different access metadata; source preserved')
+        self.assertIn('kancalar yazılamadı', text)
+        self.assertNotIn('icacls', text)
 
 
 class WindowProviderTest(unittest.TestCase):

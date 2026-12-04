@@ -736,7 +736,7 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
     """
     vault = Path(vault).resolve()
     target = directory(vault) if target is None else target
-    configured, valid = read_limits(state) if state is not None else (dict(DEFAULT_LIMITS), True)
+    configured, valid = read_limits(state) if state is not None else (dict(LIMITS), True)
 
     def scan_dir(dir_path, dir_name):
         """Scan a single directory for companion files and limits."""
@@ -939,42 +939,35 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 files = report.get('files', {})
                 if name in files:
                     over.append(f'{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
-        # Project directories over-limit files
-        for proj in report.get('projects', []):
-            for name in proj.get('over_limit', []):
-                files = proj.get('files', {})
-                if name in files:
-                    over.append(f'{proj["directory"]}/{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
         if over:
             python = 'py -3' if sys.platform == 'win32' else 'python3'
-            if parallel and any('Last-Session.md' in o for o in over):
-                # Find the Last-Session.md that's over limit
-                chars = None
-                if 'Last-Session.md' in report.get('over_limit', []):
-                    chars = report['files']['Last-Session.md']['chars']
+            if parallel and 'Last-Session.md' in report.get('over_limit', []):
+                chars = report['files']['Last-Session.md']['chars']
+                suggested = ((chars + 999) // 1000) * 1000
+                if suggested <= LIMIT_RANGE[1]:
+                    advice = (f'If these cards are still needed, consider: {python} beyin.py preferences '
+                              f'--last-session-chars {suggested} (fits the current file, not future growth). ')
                 else:
-                    for proj in report.get('projects', []):
-                        if 'Last-Session.md' in proj.get('over_limit', []):
-                            chars = proj['files']['Last-Session.md']['chars']
-                            break
-                if chars is not None:
-                    suggested = ((chars + 999) // 1000) * 1000
-                    if suggested <= LIMIT_RANGE[1]:
-                        advice = (f'If these cards are still needed, consider: {python} beyin.py preferences '
-                                  f'--last-session-chars {suggested} (fits the current file, not future growth). ')
-                    else:
-                        advice = 'The file exceeds the supported limit; coordinate a handoff review before archiving. '
-                    lines.append('Memory hygiene: ' + '; '.join(over) + '. Parallel-session notices are enabled. '
-                                 "Do not compact other sessions' fresh cards just to clear this warning. " + advice +
-                                 'Only edit your own card; coordinate compaction after other sessions finish.\n')
-                else:
-                    lines.append('Memory hygiene: ' + '; '.join(over) + f'. Before other memory writes run: {python} beyin.py companion-compact '
-                                 '(moves old entries verbatim to a private archive, deletes nothing). Do not read the whole file; '
-                                 'afterwards rewrite in place, never append.\n')
+                    advice = 'The file exceeds the supported limit; coordinate a handoff review before archiving. '
+                lines.append('Memory hygiene: ' + '; '.join(over) + '. Parallel-session notices are enabled. '
+                             "Do not compact other sessions' fresh cards just to clear this warning. " + advice +
+                             'Only edit your own card; coordinate compaction after other sessions finish.\n')
             else:
                 lines.append('Memory hygiene: ' + '; '.join(over) + f'. Before other memory writes run: {python} beyin.py companion-compact '
                              '(moves old entries verbatim to a private archive, deletes nothing). Do not read the whole file; '
                              'afterwards rewrite in place, never append.\n')
+        for proj in report.get('projects', []):
+            files = proj.get('files', {})
+            for name in proj.get('over_limit', []):
+                if name not in files:
+                    continue
+                prefix = (f'Memory hygiene: {proj["directory"]}/{name} is {files[name]["chars"]} chars '
+                          f'(limit {files[name]["limit"]}). ')
+                if parallel and name == 'Last-Session.md':
+                    prefix += 'Only edit your own card. After other sessions finish, '
+                    lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
+                else:
+                    lines.append(prefix + 'Move old entries verbatim to a separate archive note.\n')
     if rules and rules.get('clipped'):
         share = rules.get('share', 0)
         chars = rules.get('chars', 0)
@@ -1868,8 +1861,9 @@ def person_sources(vault, target=None):
         try:
             resolved = lexical.resolve()
             if resolved.is_relative_to(vault) and resolved.is_dir() and not resolved.is_symlink():
-                for p_file in sorted(resolved.glob('*.md')):
-                    if (p_file.is_file() and not p_file.is_symlink() and
+                # glob('*.md') is case-sensitive on Linux; sync reads Ayse.MD as a note everywhere.
+                for p_file in sorted(resolved.iterdir()):
+                    if (p_file.name.casefold().endswith('.md') and p_file.is_file() and not p_file.is_symlink() and
                             not p_file.name.startswith('.') and p_file not in seen):
                         seen.add(p_file)
                         found.append(p_file)
@@ -1881,49 +1875,54 @@ def person_sources(vault, target=None):
 
 
 OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
-OBSERVATION_BATCH = 64  # newest approvals read per opening; older ones are only counted
-
-
-def _observation_line(text):
-    """The reading of a decision note: its first line, without the heading mark."""
-    first = next((line.strip() for line in text.splitlines() if line.strip()), '')
-    return first[2:].strip() if first.startswith('# ') else first
+QUESTION_LABEL = 'Açık soru ('
 
 
 def observations_block(store, ask=False):
-    """(block, approved sources, approved count, pending count) for the opening; read-only.
+    """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
+    'pending': M}, with 'at_least' naming each count the opening's window may have cut.
 
     The approved notes pass the same gates as every companion source (index, privacy, trust,
     freshness); a pending observation is only a number, its words never reach the opening.
+    The counts come from the opening's window (opening_counts): a cut count is shown as "en az N".
     With ask, the one open question waiting longest sits before the count line, so a tight
-    opening drops it first. Showing it records nothing: the agent records when it asks."""
-    from beyin_v3_observations import FOLDER, opening_counts, opening_question
-    approvals, pending = opening_counts(store)  # from the index: no note file is read to count
-    sources, owned = [source for source, _ in approvals], dict(approvals)
+    opening drops it first. Showing it records nothing: the agent records when it asks.
+    ask is True (read the question here) or the opening_question result a caller read once."""
+    from beyin_v3 import ReadBudgetExceeded
+    from beyin_v3_observations import OPENING_MAX_BYTES, opening_counts, opening_question
+    approvals, pending, at_least = opening_counts(store)  # from the index: no note file is read to count
     asked = ''
     if ask:
         try:
-            chosen = opening_question(store.state_dir)
+            chosen = opening_question(store.state_dir) if ask is True else ask
         except Exception:
             chosen = None  # a question must never cost the approved readings their place
         if chosen:
-            ident, text, total = chosen
-            asked = f'Açık soru (1/{total}): {text} (`{ident}`)\n'
-    texts = []
-    batch = sources[:OBSERVATION_BATCH]
-    if batch:
-        snapshot = store.source_snapshot([Path(source).name for source in batch], source_directory=FOLDER,
-                                         budget_chars=200000, text_transform=lambda name, text: _observation_line(text))
-        # Only the counted note's own record: another record of the same path supplies no line.
-        shown = {record['source']: record['text'] for record in snapshot['records']
-                 if record.get('id') == owned.get(record['source'])}
-        texts = [shown[source] for source in batch if shown.get(source)]
-    # Only the newest batch is read: an older approval is counted, never shown, so a long
-    # history neither slows the opening nor empties the block.
-    approved = len(texts) + len(sources) - len(batch)
-    count = f'Onay bekleyen gözlem: {pending} (`beyin.py observation list`).\n'
+            ident, text, total, cut = chosen
+            # From the ledger's window: when it cut older rows, the open count is a lower bound.
+            asked = f'{QUESTION_LABEL}1/{"en az " if cut else ""}{total}): {text} (`{ident}`)\n'
+    records = [record for record, _ in approvals]
+    sources = [record['source'] for record in records]
+    fresh = set()
+    if records:
+        # As flagged_notes: the records that were checked, through the shared gates and a bounded
+        # freshness read. A note that changed since (also by a sync after the count) gives no line.
+        try:
+            if store._homepage_dependent(records):
+                raise ReadBudgetExceeded  # its policy reads the whole index
+            fresh = {id(record) for record in store._eligible('internal', records=records,
+                                                              max_read=OPENING_MAX_BYTES)[0]}
+        except ReadBudgetExceeded:
+            at_least = sorted({*at_least, 'approved'})  # a file grew after the count: unread lines
+    texts = [reading.strip() for record, reading in approvals if id(record) in fresh and reading.strip()]
+    approved = len(texts)
+    counts = {'approved': approved, 'pending': pending}
+    if at_least:
+        counts['at_least'] = at_least
+    words = {name: f'en az {counts[name]}' if name in at_least else f'{counts[name]}' for name in ('approved', 'pending')}
+    count = f'Onay bekleyen gözlem: {words["pending"]} (`beyin.py observation list`).\n'
     if not approved and not pending:
-        return ('\n' + asked if asked else ''), [], 0, 0
+        return ('\n' + asked if asked else ''), [], counts
     lines = []
     for text in texts:
         line = f'- {text}\n'
@@ -1931,15 +1930,21 @@ def observations_block(store, ask=False):
             break
         lines.append(line)
     more = approved - len(lines)
-    head = f'\nKullanıcı hakkında onaylı gözlemler ({approved}):\n' + ''.join(lines) if approved else '\n'
-    return head + (f'(+{more})\n' if more else '') + asked + count, batch, approved, pending
+    rest = f'(+en az {more})\n' if 'approved' in at_least else f'(+{more})\n'
+    head = f'\nKullanıcı hakkında onaylı gözlemler ({words["approved"]}):\n' + ''.join(lines) if approved else '\n'
+    return head + (rest if more else '') + asked + count, sources, counts
 
 
 def observation_view(block, budget):
-    """The whole block, else its last line (the pending count), else nothing: never a cut line."""
+    """The whole block, else the block without the open question (it yields first), else its last
+    line (the pending count), else nothing: never a cut line."""
     if len(block) <= budget:
         return block
-    count = '\n' + block.splitlines(keepends=True)[-1]
+    lines = block.splitlines(keepends=True)
+    readings = ''.join(line for line in lines if not line.startswith(QUESTION_LABEL))
+    if readings.strip() and len(readings) <= budget:
+        return readings
+    count = '\n' + lines[-1]
     return count if len(count) <= budget else ''
 
 
@@ -2035,7 +2040,7 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, ask=False):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, ask=False):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2109,9 +2114,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     block, observed = '', []
     try:
-        block, observed, approved, pending = observations_block(store, ask)
+        block, observed, counts = observations_block(store, ask)
         if report is not None:
-            report['observations'] = {'approved': approved, 'pending': pending}
+            report['observations'] = counts
     except Exception:
         pass  # Like the size check: observations must never cost the session its context.
     fixed = len(header) + len(notice) + sum(len(label) for label, _, _ in sections)
@@ -2312,7 +2317,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # so it can never cost Kurallar.md or a floor a line (#94).
         shown_block = observation_view(block, budget - len(text))
         text += shown_block
-        if shown_block != block:
+        if shown_block not in (block, ''.join(line for line in block.splitlines(keepends=True)
+                                              if not line.startswith(QUESTION_LABEL))):
             observed = []  # the readings are not shown: retrieval may show those notes as usual
     extra = ''
     related_records = []
@@ -2347,7 +2353,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100),
                                    exclude_folder=observation_folder)
     elif remaining > 200:
-        if not companion_clipped:
+        if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
                                             exclude_folder=observation_folder)
         else:

@@ -317,7 +317,8 @@ def locked(vault, state):
                     continue
                 connection = sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=5)
             else:
-                connection = sqlite3.connect(path, timeout=5)
+                # Another updater may still be journaling and replacing the release files.
+                connection = sqlite3.connect(path, timeout=30)
             connections.append(connection)
             connection.execute('BEGIN IMMEDIATE')
         yield
@@ -458,13 +459,46 @@ def _homepage_rollback_guard(vault, operations):
                 failed(exc)
 
 
+def _unlink_skill_mirrors(vault, journal):
+    """Replay only the uninstall's verified links, preserving any replacement the user made."""
+    managed = {op['name'] for op in journal['operations'] if op['scope'] == 'vault'}
+    for name in journal.get('skill_mirrors', []):
+        parts = PurePosixPath(name).parts
+        if (len(parts) not in (3, 4) or parts[0] not in ('.claude', '.kiro')
+                or parts[1] != 'skills' or (len(parts) == 4 and parts[3] != 'SKILL.md')):
+            raise ValueError('invalid uninstall skill mirror')
+        expected = PurePosixPath('.agents', 'skills', parts[2])
+        canonical = (expected / 'SKILL.md').as_posix()
+        if canonical not in managed or canonical not in MANAGED_SKILL_PATHS:
+            raise ValueError('unrecognized uninstall skill mirror')
+        link = vault.joinpath(*parts)
+        if link.parent.resolve() != link.parent:
+            raise ValueError('uninstall skill mirror parent changed: ' + name)
+        try:
+            info = link.lstat()
+        except FileNotFoundError:
+            continue  # already removed by an interrupted uninstall
+        target = vault / (canonical if len(parts) == 4 else expected)
+        if target.resolve() != target or link.resolve() != target:
+            raise ValueError('uninstall skill mirror target changed: ' + name)
+        if stat.S_ISLNK(info.st_mode):
+            link.unlink()
+        elif os.name == 'nt' and getattr(info, 'st_reparse_tag', None) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+            link.rmdir()
+        else:
+            raise ValueError('uninstall skill mirror is no longer a link: ' + name)
+
+
 def _apply(vault, state, journal, migration=None):
+    if journal['direction'] == 'uninstall':
+        _unlink_skill_mirrors(vault, journal)
     if journal['direction'] == 'rollback':
         _homepage_rollback_guard(vault, journal['operations'])
     for index, operation in enumerate(journal['operations']):
         path = _destination(vault, state, operation)
         if operation['name'] == '.beyin-version':
-            _runtime_health(state)
+            if journal['direction'] != 'uninstall':  # an uninstall never needs a readable index
+                _runtime_health(state)
             for prior in journal['operations'][:index]:
                 target = _destination(vault, state, prior)
                 actual_prior = target.read_bytes() if target.exists() else None
@@ -734,6 +768,9 @@ def rollback(vault, state):
         if not backup.exists(): raise ValueError('no update backup available')
         original = json.loads(backup.read_text(encoding='utf-8'))
         if original.get('vault') != str(vault): raise ValueError('backup belongs to another vault')
+        if pending.exists() and original.get('direction') == 'uninstall':
+            raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
+                             'or run the installer to finish it and install again')
         # A pending rollback already contains the intended restore direction.
         # Reversing it again would restore the upgrade instead of finishing rollback.
         if pending.exists() and original.get('direction') == 'rollback':

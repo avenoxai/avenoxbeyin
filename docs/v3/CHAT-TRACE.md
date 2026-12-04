@@ -80,6 +80,8 @@ python beyin.py chat-trace backfill --session OTURUM --file iz.txt    # açıkç
 python beyin.py chat-trace backfill --session OTURUM --skip           # kaydedilecek bir şey yok
 ```
 
+Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki kaydedilmemiş düzeltme satırında da sayılmaz; defter okunamıyorsa hiçbir Claude Code oturumu sayılmaz (RUNTIME.md, "Kaydedilmemiş düzeltme sinyali").
+
 - Varsayılan çağrı bir denemedir: vault'a ve state'e yazmaz. En eski oturum önce gelir;
   yalnız oturum hash'i, ilk gün, son etkinlik günü, insan turu sayısı ve boyut listelenir
   (`--limit`, varsayılan 20, en çok 200). Ham oturum kimliği, dosya yolu ve metin basılmaz.
@@ -106,7 +108,7 @@ python beyin.py chat-trace backfill --session OTURUM --skip           # kaydedil
   `knowledge/conversations/YYYY-MM.md`, kopya engeli, kilit ve SHA doğrulaması aynıdır. Tarih ve
   ay, özetin yazıldığı gün değil oturumun ilk günüdür. Gizli değer, özel anahtar başlığı,
   e-posta veya telefon numarası içeren özet reddedilir.
-- `[kaydetme]` (büyük/küçük harf duyarsız) şu yerlerden birindeyse oturum listelenmez,
+- `[kaydetme]` ya da İngilizce takma adı `[nosave]` (büyük/küçük harf duyarsız; ikisi bütün kancalarda aynı işi görür) şu yerlerden birindeyse oturum listelenmez,
   gösterilmez ve yazılmaz: kullanıcının yazdığı bir mesaj (komut argümanları dahil), okunmadan
   atlanan 1 MiB'den uzun bir satırın herhangi bir yeri (örneğin ekran görüntüsüyle aynı mesaj;
   burada kimin yazdığı ayırt edilmez, fazla dışlamak güvenli taraftır), kancanın oturum sayacı
@@ -114,7 +116,9 @@ python beyin.py chat-trace backfill --session OTURUM --skip           # kaydedil
   işaret, iz kapalıyken geçen eski oturumları da kapsar. İstemcinin eklediği `system-reminder`
   bloklarındaki alıntı opt-out sayılmaz.
 - Yazılan veya atlanan oturumlar yalnız hash olarak `state/chat-trace-backfill.json` içinde
-  tutulur; komut yeniden çalışınca bunlar atlanır. Bozuk defterin üzerine yazılmaz, hata verilir.
+  tutulur; komut yeniden çalışınca bunlar atlanır. Çalışırken `chat-trace write` veya checkpoint
+  `chat_trace` ile izini yazan Claude oturumu da deftere yazılmış olarak girer. Bozuk defterin
+  üzerine yazılmaz, hata verilir.
   Defter oturum başına tek kayıttır: daha sonra devam ettirilen ya da aynı anda başka bir
   pencerede süren bir oturum yeniden listelenmez. Geri aktarım izi açık ister; o oturumun yeni
   turlarını normal iz kancası kapsar.

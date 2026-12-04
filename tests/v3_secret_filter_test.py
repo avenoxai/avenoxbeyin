@@ -77,6 +77,9 @@ MUST_MASK = (
     'Şi\u200bfre: yenilenecek.',
     'Şifre: değiştirilmedi.9',
     'Şifre: yenilenecek.123',
+    'parola: zorbalikxq.',
+    'şifre: zorbalikxq.',
+    'Parola: değişkenparola.',
 )
 
 MUST_KEEP = (
@@ -316,6 +319,47 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_cloud_and_commerce_token_formats_are_redacted(self):
+        """Further gitleaks default rules: Azure AD client secrets, Twilio, Atlassian, Brevo,
+        RubyGems, Alibaba, Fly.io, Clojars, Hugging Face org, OpenShift, EasyPost, Duffel,
+        Shippo, Frame.io, Square and Adobe. Each one passed through untouched when it stood
+        alone, outside a NAME=value assignment."""
+        values = [
+            'abc8Q~' + 'Ab1_~.-x'*4,
+            'SK' + '0123456789abcdef'*2,
+            'ATATT3' + 'xA9_-='*31,
+            'xkeysib-' + 'a1'*32 + '-' + 'Zx9'*5 + 'q',
+            'rubygems_' + 'ab12'*12,
+            'LTAI' + 'aB3'*6 + 'xy',
+            'fo1_' + 'aB3_-'*8 + 'aBc',
+            'fm2_' + 'aB3+/'*21,
+            'fm1r_' + 'aB3+/'*21,
+            'CLOJARS_' + 'ab12'*15,
+            'api_org_' + 'abcdefghij'*3 + 'abcd',
+            'sha256~' + 'aB3_-'*8 + 'aBc',
+            'EZAK' + 'ab3'*18,
+            'duffel_test_' + 'aB3_-'*8 + 'aBc',
+            'shippo_live_' + 'ab12'*10,
+            'fio-u-' + 'aB3_'*16,
+            'EAAA' + 'aB3_-'*12,
+            'sq0atp-' + 'aB3_-'*5,
+            'p8e-' + 'aB3d'*8,
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+                    self.assertNotIn(value[8:], filtered)
+        for text in ('SK' + 'g'*32, 'SK' + 'a'*31, 'xSK' + 'a'*32, 'LTAI' + 'a'*19,
+                     'rubygems_' + 'g'*48, 'sha256~' + 'a'*20, 'shippo_live_' + 'g'*40,
+                     'EAAA' + 'a'*21, 'abcdQ~' + 'a'*32, 'ATATT3' + 'a'*20,
+                     'sha256~ özeti dosya adında', 'api_org_ önekli kuruluş anahtarı',
+                     'EAAA ile başlayan Square anahtarı', 'fo1_ ve fm2_ Fly.io önekleri'):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
@@ -346,6 +390,27 @@ class SecretFilterTest(unittest.TestCase):
         """#227: a certificate is public by design; only private key blocks are redacted."""
         cert = '-----BEGIN CERTIFICATE-----\nMIIBsyntheticPublicCertificate\n-----END CERTIFICATE-----'
         self.assertEqual(redact(cert, self.state), (cert, 0))
+
+    def test_oauth_client_and_webhook_signing_secrets_are_redacted(self):
+        """Google OAuth client secrets, Stripe/Svix webhook signing secrets and Supabase secret
+        keys have a fixed prefix. Each one passed through untouched when it stood alone, outside
+        a NAME=value assignment, for example pasted from a console page or a .env diff."""
+        values = [
+            'GOCSPX-' + 'a1B2c3D4'*3 + 'e5F6',
+            'whsec_' + 'g7H8i9J0'*4,
+            'whsec_' + 'K1l2M3n4'*5 + 'o5+/p6Q7r8S9t0=',
+            'sb_secret_' + 'u1V2w3X4'*3 + 'y5Z6_-a',
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+        for text in ('GOCSPX- önekli istemci sırrı', 'whsec_ ile başlayan imza sırrı',
+                     'sb_secret_ anahtarı', 'GOCSPX-short', 'whsec_short1', 'sb_secret_short'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
 
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
@@ -476,7 +541,7 @@ class SecretFilterTest(unittest.TestCase):
     def test_write_filter_intent_tables(self):
         save(self.vault, {'secret_filter': True})
         # Preserve the S3 row numbers so a change in either direction is visible.
-        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44, 45}
+        mask_misses = {*range(1, 15), 16, 18, 41, 43, 44}
         for row, text in enumerate(MUST_MASK, 1):
             with self.subTest(table='must mask', row=row, text=text):
                 expected = (text, 0) if row in mask_misses else ('[REDACTED]', 1)
@@ -530,6 +595,188 @@ class SecretFilterTest(unittest.TestCase):
                      'a--token Synth3ticValue99xyz'):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_walrus_and_hash_rocket_assignments_are_redacted(self):
+        """#1227: Go := and Ruby/PHP/Perl => assignments follow the same rules as : and =."""
+        from beyin_v3 import MemoryStore
+        from beyin_v3_jev import _safe
+        store = MemoryStore(self.state, self.vault)
+        masked = (
+            ('password := "Xy7kL9amQ2"', '[REDACTED]'),
+            ('apiKey := "Xy7kL9amQ2pR"', '[REDACTED]'),
+            ('DB_PASSWORD := "Xy7kL9amQ2"', '[REDACTED]'),
+            ('password := `Xy7kL9amQ2`', '[REDACTED]'),
+            ('api_key => "Xy7kL9amQ2pR"', '[REDACTED]'),
+            ("'password' => 'Xy7kL9amQ2'", '[REDACTED]'),
+            ('"api_key" => "Xy7kL9amQ2pR"', '[REDACTED]'),
+            (':api_key => "Xy7kL9amQ2pR"', ':[REDACTED]'),
+            ('clientSecret => Xy7kL9amQ2pR', '[REDACTED]'),
+        )
+        for text, expected in masked:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+                self.assertEqual(redact(expected, self.state), (expected, 0))
+                with self.assertRaisesRegex(ValueError, '^advisor_sensitive_input$'):
+                    _safe(store, {'statement': text})
+        kept = (
+            'password := ""',
+            'password := short',
+            'password := "short"',
+            'password := "must be rotated monthly"',
+            'password: "Xy7 kL9 amQ2"',
+            'password="Xy7 kL9 amQ2"',
+            'api_key => short',
+            'api_key => "short"',
+            'PUBLIC_KEY := "Xy7kL9amQ2pR"',
+            'pad_token := "Xy7kL9amQ2pR"',
+            'auth_token: >-\n  Lm3Np4Qr5St6Uv7W',
+        )
+        for text in kept:
+            with self.subTest(kept=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+                if not text.endswith('"short"'):
+                    self.assertIsNone(_safe(store, {'statement': text}))
+
+    def test_xml_secret_elements_are_redacted(self):
+        """#1227: XML secret elements redact values while ignoring placeholders and non-secret tags."""
+        from beyin_v3 import MemoryStore
+        from beyin_v3_jev import _safe
+        store = MemoryStore(self.state, self.vault)
+        masked = (
+            ('<password>Xy7kL9amQ2</password>', '<password>[REDACTED]</password>'),
+            ('<PASSWORD>Xy7kL9amQ2</PASSWORD>', '<PASSWORD>[REDACTED]</PASSWORD>'),
+            ('<Password>Xy7kL9amQ2</password>', '<Password>[REDACTED]</password>'),
+            ('<password encrypted="false">Xy7kL9amQ2</password>',
+             '<password encrypted="false">[REDACTED]</password>'),
+            ('<api_key>Xy7kL9amQ2pR</api_key>', '<api_key>[REDACTED]</api_key>'),
+            ('<api-key>Xy7kL9amQ2pR</api-key>', '<api-key>[REDACTED]</api-key>'),
+            ('<apiKey>Xy7kL9amQ2pR</apiKey>', '<apiKey>[REDACTED]</apiKey>'),
+            ('<secret>Xy7kL9amQ2pR</secret>', '<secret>[REDACTED]</secret>'),
+            ('<token>Xy7kL9amQ2pR</token>', '<token>[REDACTED]</token>'),
+            ('<passphrase>Xy7kL9amQ2pR</passphrase>', '<passphrase>[REDACTED]</passphrase>'),
+            ('<db-password>Xy7kL9amQ2</db-password>', '<db-password>[REDACTED]</db-password>'),
+            ('<dbPassword>Xy7kL9amQ2</dbPassword>', '<dbPassword>[REDACTED]</dbPassword>'),
+            ('<sec:password>Xy7kL9amQ2</sec:password>', '<sec:password>[REDACTED]</sec:password>'),
+            ('<password>  Xy7kL9amQ2  </password>', '<password>  [REDACTED]  </password>'),
+            ('<password>Xy7k\u200bL9amQ2</password>', '<password>[REDACTED]</password>'),
+        )
+        for text, expected in masked:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+                self.assertEqual(redact(expected, self.state), (expected, 0))
+                with self.assertRaisesRegex(ValueError, '^advisor_sensitive_input$'):
+                    _safe(store, {'statement': text})
+        maven = (
+            '<server>\n  <id>nexus</id>\n  <username>deploy</username>\n'
+            '  <password>Xy7kL9amQ2</password>\n  <passphrase>Ab12Cd34Ef</passphrase>\n</server>'
+        )
+        filtered, count = redact(maven, self.state)
+        self.assertEqual(count, 2)
+        self.assertIn('<username>deploy</username>', filtered)
+        self.assertIn('<password>[REDACTED]</password>', filtered)
+        self.assertIn('<passphrase>[REDACTED]</passphrase>', filtered)
+        kept = (
+            '<password></password>',
+            '<password>   </password>',
+            '<password/>',
+            '<password>short</password>',
+            '<password>1234567</password>',
+            '<password>***</password>',
+            '<password>********</password>',
+            '<password>xxxxxxxx</password>',
+            '<password>changeme</password>',
+            '<password>CHANGEME</password>',
+            '<password>placeholder</password>',
+            '<password>${DB_PASS}</password>',
+            '<password>${env.DB_PASSWORD}</password>',
+            '<password>$DB_PASSWORD</password>',
+            '<password>{{DB_PASS}}</password>',
+            '<password>%DB_PASSWORD%</password>',
+            '<password>#{db.pass}</password>',
+            '<password>[REDACTED]</password>',
+            '<password>must be rotated monthly</password>',
+            '<title>SomeVeryLongTitle123</title>',
+            '<div>SomeVeryLongContent123</div>',
+            '<username>administrator123</username>',
+            '<password_file>/etc/secrets/pass</password_file>',
+            '<password-policy>minimum-8-chars</password-policy>',
+            '<pad_token>tokenizer_pad_123</pad_token>',
+            '<public_key>MIIBIjANBgkqhkiG9w0B</public_key>',
+            '<password>Xy7kL9amQ2</username>',
+        )
+        for text in kept:
+            with self.subTest(kept=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+                self.assertIsNone(_safe(store, {'statement': text}))
+
+    def test_curl_user_credentials_are_redacted(self):
+        """#1227: curl -u/--user credentials redact while keeping non-curl commands and placeholders."""
+        from beyin_v3 import MemoryStore
+        from beyin_v3_jev import _safe
+        store = MemoryStore(self.state, self.vault)
+        masked = (
+            ('curl -u admin:Xy7kL9amQ2 https://api.example.com',
+             'curl -u [REDACTED] https://api.example.com', 1),
+            ('curl --user admin:Xy7kL9amQ2 https://api.example.com',
+             'curl --user [REDACTED] https://api.example.com', 1),
+            ('curl --user=admin:Xy7kL9amQ2 https://api.example.com',
+             'curl --user=[REDACTED] https://api.example.com', 1),
+            ('curl -u "admin:Xy7kL9amQ2" https://api.example.com',
+             'curl -u [REDACTED] https://api.example.com', 1),
+            ("curl -u 'admin:Xy7kL9amQ2' https://api.example.com",
+             'curl -u [REDACTED] https://api.example.com', 1),
+            ('curl --user="admin:Xy7kL9amQ2" https://api.example.com',
+             'curl --user=[REDACTED] https://api.example.com', 1),
+            ('curl -sS -X POST -u admin:Xy7kL9amQ2 https://api.example.com',
+             'curl -sS -X POST -u [REDACTED] https://api.example.com', 1),
+            ('curl -sS -X POST -H "Accept: application/json" --user admin:Xy7kL9amQ2 https://api.example.com',
+             'curl -sS -X POST -H "Accept: application/json" --user [REDACTED] https://api.example.com', 1),
+            ('curl -u :Xy7kL9amQ2 https://api.example.com',
+             'curl -u [REDACTED] https://api.example.com', 1),
+            ('curl.exe -u admin:Xy7kL9amQ2 https://api.example.com',
+             'curl.exe -u [REDACTED] https://api.example.com', 1),
+            ('curl -u admin:Xy7k\u200bL9amQ2 https://api.example.com',
+             'curl -u [REDACTED] https://api.example.com', 1),
+            ('curl -H "Authorization: Bearer aBcDeFgHiJkLmNoPqRsTuV12" -u admin:Xy7kL9amQ2 https://api.example.com',
+             'curl -H "Authorization: [REDACTED]" -u [REDACTED] https://api.example.com', 2),
+            ('curl https://a.example.com && curl -u admin:Xy7kL9amQ2 https://b.example.com',
+             'curl https://a.example.com && curl -u [REDACTED] https://b.example.com', 1),
+        )
+        for text, expected, count in masked:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, count))
+                self.assertEqual(redact(expected, self.state), (expected, 0))
+                with self.assertRaisesRegex(ValueError, '^advisor_sensitive_input$'):
+                    _safe(store, {'statement': text})
+        kept = (
+            'git push -u origin main',
+            'git push -u origin:main',
+            'python -u script.py',
+            'python -u a:b',
+            'ls -u',
+            'curl -u admin https://api.example.com',
+            'curl -u admin: https://api.example.com',
+            'curl -u "admin:" https://api.example.com',
+            'curl --user admin https://api.example.com',
+            'curl --user=admin: https://api.example.com',
+            'curl -u user:pass https://api.example.com',
+            'curl -u user:password https://api.example.com',
+            'curl -u admin:changeme https://api.example.com',
+            'curl -u admin:$PASS https://api.example.com',
+            'curl -u admin:${DB_PASS} https://api.example.com',
+            'curl -u "admin:$PASS" https://api.example.com',
+            'curl -u admin:[REDACTED] https://api.example.com',
+            'curl -u admin:******** https://api.example.com',
+            'curl -u <user>:<password> https://api.example.com',
+            'curl https://api.example.com && git push -u origin:main',
+            'curl https://api.example.com; python -u foo:bar',
+            'curl -sS https://api.example.com\ngit push -u origin:main',
+            'curl -u user:pass\nnext line',
+        )
+        for text in kept:
+            with self.subTest(kept=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+                self.assertIsNone(_safe(store, {'statement': text}))
 
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
@@ -772,7 +1019,18 @@ class SecretFilterTest(unittest.TestCase):
                      'password=`' + 'A_' * 100000 + 'A=' + '`' * 100000 + 'x',
                      'Token: `A_B=` ' * 20000, 'password=`A_B=``' * 20000,
                      ('Token: `A_B=`' + '\\' * 9 + 'n ') * 20000, ('Token: `A_B=`' + '\\"' * 9 + ' ') * 20000,
-                     ("Token: `A_B=`'" + 'a' * 20 + '\\' * 9 + 'n ') * 10000):
+                     ("Token: `A_B=`'" + 'a' * 20 + '\\' * 9 + 'n ') * 10000,
+                     'password' + ' ' * 100000 + ':= "' + 'A' * 7,
+                     'password ' + ':= ' * 20000,
+                     '<password>' + 'a' * 100000,
+                     '<password ' + 'a' * 100000 + '>Xy7kL9amQ2</password>',
+                     '<a.b.' * 20000 + '>',
+                     '<password>' * 20000,
+                     'curl ' * 20000,
+                     'curl ' + '-H "x" ' * 5000 + 'https://example.com',
+                     'curl ' + 'a ' * 20000,
+                     'curl -u ' + 'a' * 100000,
+                     'curl -u "' + 'a' * 100000):
             with self.subTest(text=text[:12], length=len(text)):
                 started = time.monotonic()
                 redact(text, self.state)

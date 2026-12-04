@@ -289,6 +289,151 @@ class AgentOrphanRecoveryTest(fixtures.AgentFiles):
         self.assertFalse(saved.get('card_reconcile'))
 
 
+class AgentApprovalCountTest(fixtures.AgentFiles):
+    def cli(self, *argv):
+        output = io.StringIO()
+        with patch.object(yakala.sys, 'stdout', output):
+            self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=self.state), 0)
+        return json.loads(output.getvalue())
+
+    def stop_without_client(self):
+        # No agent CLI: the real worker ends the job as approval_required at once.
+        with patch.object(yakala, '_agent_executable', side_effect=FileNotFoundError('claude')):
+            self.assertEqual(yakala.main(['_ajan-worker', '--state', str(self.state)],
+                                         vault=self.vault, state=self.state), 0)
+
+    def waiting(self):
+        cards = self.cli('liste', '--durum', 'onay-bekliyor')['kartlar']
+        return self.cli('ajan')['onay_bekliyor'], len(cards)
+
+    def test_released_and_resent_approvals_leave_the_status_count(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        self.assertEqual(self.waiting(), (1, 1))
+        self.assertEqual(self.cli('ajan-serbest', card['id'])['status'], 'ajan_karti_serbest')
+        self.assertEqual(self.waiting(), (0, 0))
+        self.cli('ajan-gonder', card['id'], '--istek', 'Yeniden özetle.')
+        self.stop_without_client()
+        self.assertEqual(self.waiting(), (1, 1))
+        self.cli('ajan-serbest', card['id'])
+        self.assertEqual(self.waiting(), (0, 0))
+        self.assertNotIn('onay', yakala.session_notice(self.vault, self.state))
+
+    def test_approval_with_failed_card_write_is_still_counted(self):
+        self.configure()
+        _, job, card = self.queued()
+        # The job record says approval_required; every result write to the card fails, so it stays ajanda.
+        real = yakala._agent_update_card
+
+        def locked(vault, job, status, *args, **kwargs):
+            if status != 'ajanda':
+                raise OSError('simulated file lock')
+            return real(vault, job, status, *args, **kwargs)
+
+        with patch.object(yakala, '_agent_update_card', side_effect=locked):
+            self.stop_without_client()
+        self.assertEqual(yakala._agent_load_job(self.vault, self.state, job['id'])['state'], 'approval_required')
+        self.assertEqual({row['id']: row['durum'] for row in self.cli('liste')['kartlar']}[card['id']], 'ajanda')
+        status = self.cli('ajan')
+        self.assertEqual((status['sirada'], status['calisiyor'], status['onay_bekliyor']), (0, 0, 1))
+
+    def test_approval_in_a_previous_inbox_is_still_counted(self):
+        self.configure()
+        self.queued()
+        self.stop_without_client()
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+        moved = self.cli('kur', '--kisayol-yok', '--klasor', 'Notlar/Yakala')
+        self.assertEqual(moved['klasor'], 'Notlar/Yakala')
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+
+    def test_renamed_waiting_card_is_counted_once(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
+        self.assertEqual(self.waiting(), (1, 1))
+
+    def test_unrelated_card_with_list_job_id_does_not_hide_a_renamed_approval(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
+        # Another card carries a list-typed ajan_isi (hand edit); it must not stop the status command.
+        (card['path'].parent / 'ilgisiz.md').write_bytes(
+            b'---\ntur: "yakala"\ndurum: "ajanda"\najan_isi: ["baska-is"]\n---\n\nIlgisiz kart.\n')
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+
+    def test_two_cards_for_one_renamed_job_are_not_counted(self):
+        self.configure()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        renamed = card['path'].with_name('yeni-ad-' + card['path'].name)
+        card['path'].rename(renamed)
+        copy = renamed.with_name('kopya-' + card['path'].name)
+        copy.write_bytes(renamed.read_bytes())
+        self.assertEqual(self.waiting(), (0, 2))
+
+    def test_many_unresolved_jobs_scan_the_inbox_once(self):
+        self.configure()
+        cards = []
+        for index in range(6):
+            _, _, card = self.queued(text='Kart ' + str(index))
+            self.stop_without_client()
+            cards.append(card['path'])
+        for path in cards[:3]:
+            path.unlink()  # removed by the user: an unresolved old approval job
+        renamed = cards[3].with_name('yeni-ad-' + cards[3].name)
+        cards[3].rename(renamed)  # one real approval, renamed
+        twin = cards[4].with_name('yeni-ad-' + cards[4].name)
+        cards[4].rename(twin)
+        twin.with_name('kopya-' + cards[4].name).write_bytes(twin.read_bytes())  # two owners: not counted
+        cards[5].rename(cards[5].with_name('yeni-ad-' + cards[5].name))
+        cards[5].with_name('yeni-ad-' + cards[5].name).unlink()  # renamed, then removed
+        inbox_dir = renamed.parent
+        (inbox_dir / 'ilgisiz.md').write_bytes(
+            b'---\ntur: "yakala"\ndurum: "ajanda"\najan_isi: ["baska-is"]\n---\n\nIlgisiz kart.\n')
+        for index in range(5):
+            self.card(text='Ilgisiz kaynak ' + str(index))
+        reads = {}
+        real = yakala.read_card
+
+        def counted(path):
+            key = Path(path).name
+            reads[key] = reads.get(key, 0) + 1
+            return real(path)
+
+        listings = []
+        real_iterdir = Path.iterdir
+
+        def listed(folder):
+            listings.append(folder)
+            return real_iterdir(folder)
+
+        with patch.object(yakala, 'read_card', side_effect=counted), patch.object(Path, 'iterdir', listed):
+            self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+        # Six unresolved jobs, one pass: one inbox listing, an unrelated card is read once,
+        # the matched card at most twice.
+        self.assertEqual(sum(folder == inbox_dir for folder in listings), 1)
+        self.assertEqual(reads.get('ilgisiz.md'), 1)
+        self.assertLessEqual(max(reads.values()), 2)
+        self.assertLessEqual(sum(reads.values()), len(list(inbox_dir.glob('*.md'))) + 1)
+
+    def test_deeply_nested_card_does_not_hide_a_renamed_approval(self):
+        self.configure()
+        _, _, own = self.queued(text='Kendi karti')
+        self.stop_without_client()
+        _, _, card = self.queued()
+        self.stop_without_client()
+        card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
+        # A frontmatter value nested past the JSON decoder's recursion limit (hand edit or a broken sync):
+        # in an unrelated card, and in a job's own card at its recorded path (that one is not counted).
+        nested = b'baska: ' + b'[' * 100000 + b']' * 100000 + b'\n'
+        (card['path'].parent / 'derin.md').write_bytes(b'---\ntur: "yakala"\n' + nested + b'---\n\nBozuk kart.\n')
+        own['path'].write_bytes(own['path'].read_bytes().replace(b'\n---\n', b'\n' + nested + b'---\n', 1))
+        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+
+
 
 class AgentBridgeLeaseTest(unittest.TestCase):
     setUp = fixtures.AgentBridgeFilesTest.setUp
@@ -340,6 +485,87 @@ class AgentBridgeLeaseTest(unittest.TestCase):
         self.assertIn('capabilities', responses[0]['result'])
         self.assertEqual(responses[1]['error']['code'], -32000)
         self.assertNotIn('tools', responses[1].get('result', {}))
+
+
+class AgentLateReconcileTest(fixtures.AgentFiles):
+    def cli(self, *argv):
+        output = io.StringIO()
+        with patch.object(yakala.sys, 'stdout', output):
+            self.assertEqual(yakala.main(['--json', *argv], vault=self.vault, state=self.state), 0)
+        return json.loads(output.getvalue())
+
+    def worker(self):
+        self.assertEqual(yakala.main(['_ajan-worker', '--state', str(self.state)],
+                                     vault=self.vault, state=self.state), 0)
+
+    def durum(self, card_id):
+        return {row['id']: row['durum'] for row in self.cli('liste')['kartlar']}[card_id]
+
+    def test_late_reconcile_never_reverts_a_card_the_user_finished(self):
+        real = yakala._agent_json
+
+        def locked_once(path, value):
+            # One transient lock (antivirus, sync) on the write that clears card_reconcile.
+            if path.name == 'job.json' and value.get('card_reconcile') is False and \
+                    value.get('state') in ('approval_required', 'failed'):
+                raise OSError('simulated file lock')
+            return real(path, value)
+
+        for failure, ended, user_steps in (
+                (FileNotFoundError('claude'), 'onay-bekliyor', (('ajan-serbest',), ('isle',), ('bitti',))),
+                (RuntimeError('client crashed'), 'hata', (('bitti',),))):
+            with self.subTest(ended=ended):
+                self.configure()
+                _, job, card = self.queued(text='Kart ' + ended)
+                with patch.object(yakala, '_agent_executable', side_effect=failure), \
+                        patch.object(yakala, '_agent_json', side_effect=locked_once):
+                    self.worker()
+                self.assertEqual(self.durum(card['id']), ended)
+                self.assertTrue(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+                for step in user_steps:
+                    self.cli(*step, card['id'])
+                self.assertEqual(self.durum(card['id']), 'islendi')
+                self.worker()  # any later Ctrl+Enter, ajan-gonder or ajan-devam wakes it
+                self.assertEqual(self.durum(card['id']), 'islendi')
+                self.assertFalse(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+
+    def test_late_reconcile_never_reclaims_a_released_card_that_failed_again(self):
+        real = yakala._agent_json
+
+        def locked_once(path, value):
+            if path.name == 'job.json' and value.get('card_reconcile') is False and value.get('state') == 'failed':
+                raise OSError('simulated file lock')
+            return real(path, value)
+
+        self.configure()
+        _, job, card = self.queued(text='Kart serbest')
+        with patch.object(yakala, '_agent_executable', side_effect=RuntimeError('client crashed')),                 patch.object(yakala, '_agent_json', side_effect=locked_once):
+            self.worker()
+        self.assertEqual(self.durum(card['id']), 'hata')
+        self.assertTrue(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+        self.cli('ajan-serbest', card['id'])
+        with patch.object(yakala, 'extract', side_effect=OSError('source unreachable')):
+            self.assertEqual(self.cli('isle', card['id'])['kartlar'][0]['durum'], 'hata')  # the user's own run
+        before = card['path'].read_bytes()
+        self.assertIn(b'kullaniciya-devredildi', before)
+        with patch.object(yakala, '_agent_notify') as notify:
+            self.worker()
+        notify.assert_not_called()
+        self.assertEqual(card['path'].read_bytes(), before)
+        self.assertFalse(yakala._agent_load_job(self.vault, self.state, job['id'])['card_reconcile'])
+
+    def test_queued_job_whose_card_was_reset_by_hand_still_starts(self):
+        # The ajanda-only rule is for results. Claiming a queued job keeps the base owner check,
+        # so one hand-edited card does not leave its job `running` and stop the queue.
+        self.configure()
+        _, job, card = self.queued(text='Kart elle sifirlandi')
+        current = yakala.find_card(self.vault, card['id'], self.state)
+        current['meta']['durum'] = 'bekliyor'
+        yakala.write_card(current['path'], current['meta'], current['body'])
+        with patch.object(yakala, '_agent_executable', side_effect=FileNotFoundError('claude')):
+            self.worker()
+        self.assertEqual(yakala._agent_load_job(self.vault, self.state, job['id'])['state'], 'approval_required')
+        self.assertEqual(self.durum(card['id']), 'onay-bekliyor')
 
 
 @unittest.skipIf(os.name == 'nt', 'POSIX guardian integration; Windows uses its native Job Object.')
