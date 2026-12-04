@@ -451,6 +451,25 @@ class BackfillTest(unittest.TestCase):
         res = self.backfill.show(self.vault, self.state, self.s5)
         self.assertIn('messages', res)
 
+    def test_two_given_reminders_do_not_suppress_backfill(self):
+        # Only an empty pair (an older hook's [kaydetme]) is an opt-out; reminders the hook gave are not.
+        from beyin_v3_hook import receipt_reminder
+        from beyin_v3_sync import SyncEngine
+
+        def event(name):
+            return receipt_reminder({'session_id': self.latest.stem, 'hook_event_name': name},
+                                    self.state, 'claude', name, vault=self.vault)
+        (self.vault / 'notes').mkdir()
+        (self.vault / 'notes/x.md').write_text('# Ray\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        event('PostToolUse')
+        self.assertEqual(event('Stop')['decision'], 'block')
+        engine.receipt('both-1', 'Not yazıldı.\nÖğrenilen: ray en az 2 m.', ['notes/x.md'], 'claude', session=self.s5)
+        self.assertEqual(event('Stop')['decision'], 'block')
+        self.enable()
+        self.assertIn(self.s5, [item['session'] for item in self.plan()['pending']])
+
     def test_private_keys_and_literals_cut_by_the_limit_are_hidden_whole(self):
         import base64
         import random
