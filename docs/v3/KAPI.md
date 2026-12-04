@@ -108,6 +108,9 @@ klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağ
 - Ağ sürücüsü ya da exFAT gibi klasöre kalıcı kimlik vermeyen bir diskteki klasör bağlanamaz.
 - Bağ klasörün kendisine aittir: klasör taşınırsa ya da aynı yola başka bir klasör konursa (geri
   yükleme, yeniden klonlama) bağ çalışmaz ve üst klasörün bağı da oraya geçmez. Yeniden bağla.
+- macOS'ta birim UUID'si okunabiliyorsa yeni bağ, yeniden başlatmada aygıt numarası değişse
+  bile aynı klasörü tanır. Eski bağ yeniden başlatmadan sonra geçersiz görünüyorsa klasörün
+  içinde bir kez daha `bagla` çalıştırıp doğru klasörü onayla.
 - Vault'u taşıdıysan `kapi kur`u yeni yerden yeniden çalıştır; kancalar ve skill yenilenir. Eski
   vault hala kuruluysa (kopyalanmış vault) kopyadan `kur`, `kaldir`, `bagla` ve `ayir` reddedilir:
   kopya kendi durum klasörüyle kurulmalı.

@@ -140,6 +140,23 @@ class ResolverTest(Base):
         (self.code / 'düz').mkdir()
         self.assertEqual(kapi.match(self.code / 'düz', links)[0]['project'], 'parent')
 
+    def test_remounted_volume_must_match_uuid_and_inode(self):
+        entry = self.entry(self.app, 'app')
+        device, inode = entry['fs_id']
+        uuid = 'a' * 32
+        entry['volume_uuid'] = uuid
+        with patch.object(kapi, 'fs_id', return_value=[device + 1, inode]), \
+                patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
+            self.assertEqual(kapi.match(self.app, [entry])[1], 'linked')
+            legacy = dict(entry)
+            del legacy['volume_uuid']
+            self.assertEqual(kapi.match(self.app, [legacy])[1], 'stale')
+        for other in ('b' * 32, None):
+            with patch.object(kapi, '_darwin_volume_uuid', return_value=other):
+                self.assertEqual(kapi.match(self.app, [entry])[1], 'stale')
+        with patch.object(kapi, '_darwin_volume_uuid', return_value=uuid):
+            self.assertFalse(kapi._same_identity(self.app, entry, [device, inode + 1]))
+
     def test_a_moved_folder_is_not_linked_at_its_new_place(self):
         links = [self.entry(self.app, 'app')]
         moved = self.root / 'tasindi'

@@ -125,6 +125,39 @@ def fs_id(path):
     return [st.st_dev, st.st_ino]
 
 
+def _darwin_volume_uuid(path, identity):
+    """Read ATTR_VOL_UUID from the same directory whose device and inode we just sampled."""
+    if sys.platform != 'darwin' or identity is None:
+        return None
+    import ctypes
+    import struct
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(fd)
+            if [st.st_dev, st.st_ino] != identity:
+                return None
+            # Darwin sys/attr.h: five bitmaps with ATTR_VOL_INFO | ATTR_VOL_UUID.
+            attrs = struct.pack('=HHIIIII', 5, 0, 0, 0x80040000, 0, 0, 0)
+            result = ctypes.create_string_buffer(20)  # uint32 length, 16 UUID bytes
+            if ctypes.CDLL(None).fgetattrlist(fd, attrs, result, len(result), 0) != 0:
+                return None
+            size, uuid = struct.unpack('=I16s', result.raw)
+            return uuid.hex() if size == len(result) and any(uuid) else None
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def _same_identity(path, entry, current):
+    if current is None or entry['fs_id'][1] != current[1]:
+        return False
+    if 'volume_uuid' in entry:
+        return _darwin_volume_uuid(path, current) == entry['volume_uuid']
+    return current == entry['fs_id']
+
+
 def _valid_fs_id(value):
     return isinstance(value, list) and len(value) == 2 and all(type(part) is int for part in value) and value[1] > 0
 
@@ -169,8 +202,14 @@ def _clean_link(value):
             not isinstance(project, str) or not project.strip() or len(project) > NAME_LIMIT or
             not _valid_fs_id(identity) or not isinstance(minted, str) or not _ID.fullmatch(minted)):
         return None
-    return {'root': root, 'project': project, 'fs_id': identity, 'id': minted,
+    link = {'root': root, 'project': project, 'fs_id': identity, 'id': minted,
             'summary': value.get('summary') is True, 'linked_at': value.get('linked_at')}
+    if 'volume_uuid' in value:
+        uuid = value['volume_uuid']
+        if not isinstance(uuid, str) or not re.fullmatch(r'[0-9a-f]{32}', uuid) or uuid == '0' * 32:
+            return None
+        link['volume_uuid'] = uuid
+    return link
 
 
 def _read_registry(state, vault=None):
@@ -348,7 +387,7 @@ def match(folder, links):
             if not _same_place(current, link['root']):
                 continue  # case-sensitive sibling: another folder that only looks alike
             here = fs_id(current) if here is None else here
-            if here is None or here != link['fs_id']:
+            if not _same_identity(current, link, here):
                 return None, 'stale'
             if nested is not None:
                 return None, 'nested_git'
@@ -599,7 +638,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     if problem:
         raise KapiError(problem, 'Kapı kaydı okunamadı ya da daha yeni bir sürümden: ' + str(state / REGISTRY))
     for existing in links:
-        if _same_place(existing['root'], root) and existing['fs_id'] == identity:
+        if _same_place(existing['root'], root) and _same_identity(root, existing, identity):
             return {'status': 'already', 'root': root, 'project': existing['project']}
     for other in links:
         if _same_place(other['root'], root):
@@ -623,6 +662,9 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         number += 1
     candidate = {'root': root, 'project': project, 'fs_id': identity, 'id': 'prj_' + secrets.token_hex(12),
                  'summary': bridge.read_project_context(state)}
+    volume = _darwin_volume_uuid(root, identity)
+    if volume is not None:
+        candidate['volume_uuid'] = volume
     notes = []
     if any(_same_place(other['root'], root) for other in links):
         notes.append('Bu yol daha önce başka bir klasöre bağlıydı; o bağ bu klasörle değiştirilir.')
@@ -635,7 +677,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     seen = sorted(other['id'] for other in links if _same_place(other['root'], root))
 
     def change(current):
-        if identity is None or fs_id(root) != identity:
+        if not _same_identity(root, candidate, fs_id(root)):
             raise KapiError('changed', 'Klasör pencere açıkken değişti; hiçbir şey kaydedilmedi. Yeniden dene.')
         here = sorted(other['id'] for other in current if _same_place(other['root'], root))
         kept = [other for other in current if not _same_place(other['root'], root)]
@@ -751,7 +793,7 @@ def status(vault, state, target=None, everything=False):
     rows = []
     for entry in links if everything else ():
         current = fs_id(entry['root'])
-        rows.append(dict(entry, state='ok' if current == entry['fs_id'] else
+        rows.append(dict(entry, state='ok' if _same_identity(entry['root'], entry, current) else
                          ('missing' if not os.path.isdir(entry['root']) else 'changed')))
     here = {'folder': folder}
     if _vault_owned(Path(folder), Path(_real(vault))):
