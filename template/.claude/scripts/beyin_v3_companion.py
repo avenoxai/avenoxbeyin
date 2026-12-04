@@ -1861,8 +1861,9 @@ def person_sources(vault, target=None):
         try:
             resolved = lexical.resolve()
             if resolved.is_relative_to(vault) and resolved.is_dir() and not resolved.is_symlink():
-                for p_file in sorted(resolved.glob('*.md')):
-                    if (p_file.is_file() and not p_file.is_symlink() and
+                # glob('*.md') is case-sensitive on Linux; sync reads Ayse.MD as a note everywhere.
+                for p_file in sorted(resolved.iterdir()):
+                    if (p_file.name.casefold().endswith('.md') and p_file.is_file() and not p_file.is_symlink() and
                             not p_file.name.startswith('.') and p_file not in seen):
                         seen.add(p_file)
                         found.append(p_file)
