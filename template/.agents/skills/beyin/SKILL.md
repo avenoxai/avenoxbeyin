@@ -197,5 +197,6 @@ Sonuç hiçbir zaman kayıt onayı veya görev tamamlandığının kanıtı değ
 
 `remote_allowed: false` kaydı yerelde tutar, başlığı dahil Jev'e göndermez. `visibility: private` otomatik bağlama da girmez. Kullanıcının mahremiyetini model puanıyla aşma. Yerel devam referanslarını geçmiş konuşmanın tamamı gibi sunma.
 
+Kullanıcı belirli bir makbuzu unutturmak istediğinde önce `python3 beyin.py receipt-forget --hash HASH` ile yerel kapsamı göster. Seçilen makbuz için silme kararı verildiğinde aynı komutu `--apply` ile çalıştır. Görünüm sonucunu kontrol et. Not geçmişindeki ayrı metinler, yedekler ve Git nesneleri kapsam dışındadır.
 
 Oturum hedefi özelliği açıksa kullanıcı yön değiştirdiğinde `goal --session ID --harness CLIENT --set "yeni hedef"` ile kısa hedefi güncelle. Checkpoint çıktısındaki hedefte adı geçmeyen notları kullanıcıyla değerlendir. Hedefi paylaşılan Last-Session kartına aktarmak istendiğinde karta `"include_goal": true` ekle.

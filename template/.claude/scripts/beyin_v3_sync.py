@@ -21,7 +21,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
+from beyin_v3 import (receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary,
                       _path_redirected, _plain_link, _rejected_inference, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file
@@ -1066,6 +1066,10 @@ class SyncEngine:
         for entry in sorted(self.journal.glob('*.json')):
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
+                if intent.get('kind') == 'receipt':
+                    if receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+                        completed.append(entry)
+                        continue
                 # Failed note-create operations can leave an intent behind. Its
                 # replay is a note writer too. Never wait here while holding a DB
                 # transaction: another writer may hold the note lock and need it.
@@ -1111,11 +1115,11 @@ class SyncEngine:
                 conflicts.append({'journal': entry.name, 'reason': str(exc)})
         return completed, conflicts
 
-    def _receipt_event(self, relative, expected_summary=None):
+    def _receipt_event(self, relative, expected_summary=None, *, raw=None):
         """Rebuild a receipts row from its immutable source; ValueError when the file is not a valid receipt."""
-        path = self._path(relative, existing=True)
-        # Keep legacy bytes available for exact reconstruction of old generated views.
-        text = path.read_bytes().decode('utf-8')
+        path = self._path(relative, existing=raw is None)
+        # Forgetting can validate the originally captured bytes after an interrupted rename.
+        text = (path.read_bytes() if raw is None else raw).decode('utf-8')
         if _has_conflict_markers(text):
             raise ValueError('unresolved git conflict markers; resolve the merge before sync')
         metadata, body = parse(text)
@@ -1186,6 +1190,20 @@ class SyncEngine:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts = [], []
         known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
+        forgotten = set()
+        for name in names:
+            marker = re.fullmatch(r'([0-9a-f]{64})\.forgotten', name)
+            if not marker:
+                continue
+            digest = marker.group(1)
+            try:
+                if receipt_forgotten(self.root, digest):
+                    forgotten.add(digest)
+            except (ValueError, OSError):
+                warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
+        for filename, event in known.items():
+            if filename[:-3] in forgotten:
+                db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
         for name in names:
             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
                 # receipt() writes only <hash>.md; that name with anything more is a sync service's
@@ -1194,6 +1212,8 @@ class SyncEngine:
                 if re.fullmatch(r'[0-9a-f]{64}.+\.md', name, re.IGNORECASE):
                     warnings.append({'source': 'receipts/' + name, 'reason': 'file sync copy of a receipt; '
                                      'receipts are append-only, compare it with the original and delete the copy'})
+                continue
+            if name[:-3] in forgotten:
                 continue
             rel = 'receipts/' + name
             try:
@@ -1987,6 +2007,8 @@ class SyncEngine:
             event['session'] = session
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if receipt_forgotten(self.root, _hash(event_id)):
+                raise ReceiptConflict('Receipt was explicitly forgotten')
             row = db.execute('SELECT payload FROM receipts WHERE id=?', (event_id,)).fetchone()
             if not row and self._path(source).exists():
                 # Local state was reset: adopt the on-disk receipt instead of reporting a false conflict.
