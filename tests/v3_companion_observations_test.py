@@ -236,35 +236,28 @@ class ObservationOpeningTest(unittest.TestCase):
         self.assertEqual(count_only, before)
         self.assertEqual(with_block, before)
 
-    def test_only_the_newest_approvals_are_read_and_all_are_counted(self):
-        for i in range(5):
-            self.note(f'Reading {i}', BASE + timedelta(hours=i))
-        with patch.object(companion, 'OBSERVATION_BATCH', 2):
-            text = self.opening()
-        self.assertIn(block(['Reading 4', 'Reading 3'], 0, total=5), text)
-        self.assertNotIn('Reading 2', text.split(HEADER)[1].split('\n[')[0])
-
-    def test_a_vault_with_many_observations_is_counted_from_the_index_and_reads_one_batch(self):
-        """Counting reads the index; only the newest batch is read from disk, once per note."""
+    def write_note(self, number, text, approved_at, body_extra='', **extra):
+        """One approval note file in the shape `observation approve` writes, without a sync."""
         from beyin_v3_sync import render
         folder = self.vault / 'notes/gozlemler'
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        ident = 'o-' + hashlib.sha256(f'many-{number}'.encode()).hexdigest()[:12]
+        metadata = {'kind': 'inference', 'validity': 'current', 'approved_at': approved_at.isoformat(),
+                    'observation_type': 'tendency', 'observation_of': ident,
+                    'evidence': [{'session': SESSION, 'quote': f'MANY_QUOTE_{number}'}], 'visibility': 'internal'}
+        metadata.update(extra)
+        path = folder / f'{ident}.md'
+        path.write_bytes(render(metadata, f'# {text}\n\n{text}\n\nKanıt: "MANY_QUOTE_{number}"\n{body_extra}')
+                         .encode('utf-8'))
+        return path
 
-        def write(number, text, approved_at, **extra):
-            ident = 'o-' + hashlib.sha256(f'many-{number}'.encode()).hexdigest()[:12]
-            metadata = {'kind': 'inference', 'validity': 'current', 'approved_at': approved_at.isoformat(),
-                        'observation_type': 'tendency', 'observation_of': ident,
-                        'evidence': [{'session': SESSION, 'quote': f'MANY_QUOTE_{number}'}], 'visibility': 'internal'}
-            metadata.update(extra)
-            path = folder / f'{ident}.md'
-            path.write_bytes(render(metadata, f'# {text}\n\n{text}\n\nKanıt: "MANY_QUOTE_{number}"\n').encode('utf-8'))
-            return path
-
-        eligible = 300
+    def test_a_vault_within_the_budget_is_counted_from_the_index_and_reads_each_note_once(self):
+        """56 notes (under the 64-note budget): the gates apply before the count, each note is read once."""
+        write = self.write_note
+        eligible = 40
         for i in range(eligible):
             write(i, f'Reading {i:03d}', BASE + timedelta(minutes=i))
-        # Older than the shown batch, so only the count can see them: never counted.
-        for i in range(20):
+        for i in range(5):
             write(1000 + i, f'Withdrawn {i}', BASE - timedelta(days=1), validity='rejected',
                   rejected_reason='No.', rejected_at=BASE.isoformat())
             write(2000 + i, f'PRIVATE_MANY {i}', BASE - timedelta(days=1), visibility='private')
@@ -299,6 +292,141 @@ class ObservationOpeningTest(unittest.TestCase):
                 self.assertLessEqual(len(reads), 64, sorted(reads)[:10])  # the batch, pinned apart from the constant
                 self.assertEqual(len(reads), len(set(reads)))  # each note at most once
                 self.assertIn(newest.name, reads)  # the freshness check still reads the shown batch
+
+    def test_over_the_opening_budget_the_reads_stay_bounded_and_no_number_is_shown(self):
+        """As main bounds the learning ledger (#1126) and the flagged notes (#1089): at most 64 notes and
+        512 KiB of index payload, of live note files and of the raw ledger; over it, no number at all."""
+        max_notes, max_bytes = 64, 512 * 1024  # pinned apart from the constants
+        ledger = 'observations.jsonl'
+
+        def big_ledger():
+            # Decided rows only grow the file; the pending ones sit at its end.
+            lines = [json.dumps({'id': 'o-' + hashlib.sha256(f'old-{i}'.encode()).hexdigest()[:12],
+                                 'session': SESSION, 'type': 'tendency', 'text': f'Old reading {i}',
+                                 'quote': 'LEDGER_QUOTE ' + 'q' * 480, 'created_at': BASE.isoformat(),
+                                 'status': 'rejected', 'note': None, 'reason': 'No.'}) for i in range(1000)]
+            (self.state / ledger).write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
+            self.assertGreater((self.state / ledger).stat().st_size, max_bytes)
+            self.pending(2)
+
+        def notes(count, body_extra=''):
+            for i in range(count):
+                self.write_note(i, f'Reading {i:03d}', BASE + timedelta(minutes=i), body_extra)
+
+        cases = {
+            'notes': lambda: (notes(max_notes + 1), self.pending(2)),
+            'index bytes': lambda: (notes(3, 'x' * (200 * 1024)), self.pending(2)),
+            'ledger bytes': lambda: (notes(3), big_ledger()),
+        }
+        for case, setup in cases.items():
+            with self.subTest(case=case):
+                self.build(NOTES)
+                setup()
+                self.assertEqual(self.engine.sync()['status'], 'succeeded')
+                decoded, ledger_bytes, note_reads = [], [], []
+                loads, read_bytes, path_open = json.loads, Path.read_bytes, Path.open
+
+                def counting_loads(value, *args, **kwargs):
+                    decoded.append(1)
+                    return loads(value, *args, **kwargs)
+
+                def counting_read_bytes(path):
+                    data = read_bytes(path)
+                    if Path(path).name == ledger:
+                        ledger_bytes.append(len(data))
+                    elif 'gozlemler' in str(path):
+                        note_reads.append(Path(path).name)
+                    return data
+
+                class Counted:
+                    def __init__(self, handle):
+                        self.handle = handle
+
+                    def read(self, *args):
+                        data = self.handle.read(*args)
+                        ledger_bytes.append(len(data))
+                        return data
+
+                    def __iter__(self):
+                        for line in self.handle:
+                            ledger_bytes.append(len(line))
+                            yield line
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        self.handle.close()
+
+                    def __getattr__(self, name):
+                        return getattr(self.handle, name)
+
+                def counting_open(path, *args, **kwargs):
+                    handle = path_open(path, *args, **kwargs)
+                    return Counted(handle) if Path(path).name == ledger else handle
+
+                report = {}
+                with patch.object(observations, 'json', type('Json', (), {
+                            'loads': staticmethod(counting_loads), 'dumps': staticmethod(json.dumps)})), \
+                        patch.object(Path, 'read_bytes', counting_read_bytes), \
+                        patch.object(Path, 'open', counting_open):
+                    text = self.opening(report=report)
+                self.assertLessEqual(sum(ledger_bytes), max_bytes + 1)
+                self.assertLessEqual(len(decoded), max_notes)  # index payloads and ledger rows decoded
+                self.assertLessEqual(len(note_reads), max_notes)
+                self.assertIsNone(report['observations'])
+                self.assertNotIn(HEADER, text)
+                self.assertNotIn('Onay bekleyen gözlem', text)
+                for canary in ('Reading 0', 'MANY_QUOTE_', 'LEDGER_QUOTE'):
+                    self.assertNotIn(canary, text)
+                _, opening = companion.opening_report(self.store, 8000)
+                human = entry.human_result({'status': 'ok', 'companion_opening': opening}, 'doctor', '3.21.0')
+                self.assertIn('Gözlemler (bilgi): açılış sınırını aşıyor (en çok 64 not ve 512 KiB), sayılmadı.',
+                              human.splitlines())
+        # One note under each limit: the numbers come back.
+        self.build(NOTES)
+        notes(max_notes)
+        self.pending(2)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        report = {}
+        self.opening(report=report)
+        self.assertEqual(report['observations'], {'approved': max_notes, 'pending': 2})
+
+    def test_a_synced_approval_note_with_the_approved_reading_opens_the_card(self):
+        """The note of the row's own reading and quote, synced before its ledger row landed (or from
+        another device): the card is shown and the row is no longer pending, as observation list says.
+        Another heading over the same quote is no approval of this reading (#1237: _approved_note)."""
+        for case in ('same reading', 'other device', 'decided here', 'other heading', 'other type'):
+            with self.subTest(case=case):
+                self.build(NOTES)
+                ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Reads mail at 7',
+                                         'I read mail at 7')['id']
+                if case == 'decided here':
+                    observations.decide(self.engine, ident, 'approve', confirm=self.confirm(ident))
+                else:
+                    heading = 'Another reading' if case == 'other heading' else 'Reads mail at 7'
+                    # The bytes observation approve writes, synced in by the note writer.
+                    self.engine.note_create(
+                        f'notes/gozlemler/{ident}.md',
+                        f'# {heading}\n\n{heading}\n\nKanıt: "I read mail at 7"',
+                        {'kind': 'inference', 'validity': 'current', 'approved_at': BASE.isoformat(),
+                         'observation_type': 'reaction' if case == 'other type' else 'tendency',
+                         'observation_of': ident,
+                         'evidence': [{'session': SESSION, 'quote': 'I read mail at 7'}], 'visibility': 'internal'})
+                if case == 'other device':
+                    (self.state / 'observations.jsonl').unlink()  # this device never saw the row
+                report = {}
+                text = self.opening(report=report)
+                if case in ('other heading', 'other type'):
+                    self.assertEqual(report['observations'], {'approved': 0, 'pending': 1})
+                    self.assertNotIn(HEADER, text)
+                    self.assertIn('\n' + COUNT.format(1), text)
+                    self.assertEqual([item['id'] for item in observations.list_items(self.vault, self.state)], [ident])
+                else:
+                    self.assertEqual(report['observations'], {'approved': 1, 'pending': 0})
+                    self.assertIn(block(['Reads mail at 7'], 0), text)
+                    self.assertNotIn('I read mail at 7', text)
+                    self.assertEqual(observations.list_items(self.vault, self.state), [])
 
     def test_a_note_with_other_evidence_leaves_the_row_pending_in_the_count(self):
         ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Own reading', 'Own quote')['id']
