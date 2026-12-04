@@ -1586,8 +1586,10 @@ def parser(note_namespace=None, is_json=False):
     task = sub.add_parser("task-create", help="Create and verify an explicit new task")
     task.add_argument("--file", default="-", help="JSON {source: tasks/name.md, text, metadata: {id,status,owner}}")
     feedback_p = sub.add_parser("feedback", help="Record feedback (ok, wrong, stale) for a note or source")
-    feedback_p.add_argument("target", help="Note ID, source path, or identifier")
-    feedback_p.add_argument("verdict", choices=["ok", "wrong", "stale"], help="Feedback verdict")
+    feedback_p.add_argument("target", nargs="?", help="Note ID, source path, or identifier")
+    feedback_p.add_argument("verdict", nargs="?", choices=["ok", "wrong", "stale"], help="Feedback verdict")
+    feedback_p.add_argument("--list", action="store_true",
+                            help="Read-only: notes with more wrong/stale than ok verdicts that the internal audience may see")
     feedback_p.add_argument("--session", help="Session identifier or the receipt session value shown by the hook")
 
     goal = sub.add_parser("goal", help="Inspect or change this session’s opt-in local goal")
@@ -2954,14 +2956,24 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "feedback":
             _ensure_scripts_path()
             import beyin_v3_usage as usage
-            if args.session is not None:
-                session = args.session if re.fullmatch(r"[0-9a-f]{24}", args.session) else usage.session_key(args.session)
+            if args.list:
+                if args.target is not None or args.verdict is not None or args.session is not None:
+                    raise ValueError("feedback --list takes no target, verdict or --session")
+                listed = []
+                if (state / "memory.sqlite3").exists():
+                    listed = usage.flagged_notes(state, load_engine().MemoryStore(state, vault, read_only=True))
+                result = {"notes": listed}
+            elif args.target is None or args.verdict is None:
+                raise ValueError("feedback needs a target and a verdict, or --list")
             else:
-                identities = {os.environ[name] for name in (
-                    "BEYIN_V3_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID"
-                ) if os.environ.get(name)}
-                session = usage.session_key(identities.pop()) if len(identities) == 1 else None
-            result = usage.record_feedback(state, args.target, args.verdict, session=session)
+                if args.session is not None:
+                    session = args.session if re.fullmatch(r"[0-9a-f]{24}", args.session) else usage.session_key(args.session)
+                else:
+                    identities = {os.environ[name] for name in (
+                        "BEYIN_V3_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID"
+                    ) if os.environ.get(name)}
+                    session = usage.session_key(identities.pop()) if len(identities) == 1 else None
+                result = usage.record_feedback(state, args.target, args.verdict, session=session)
 
         elif args.command == "goal":
             from beyin_v3_checkpoint import goal_setting, session_goal

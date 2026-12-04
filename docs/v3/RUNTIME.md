@@ -60,6 +60,12 @@ Yazım satırı eklenirken 30 günü geçen yazım satırlarından, receipt bağ
 
 `checkpoint` ayrıca `touched` ekler (#968 madde 4): oturumun ve istemcisinin şimdiye kadar satırı olan görünür notlar, satır türleriyle ve ilk satır sırasıyla, en çok 20 not ve kalanın sayısı (`more`). Liste karta yazılmaz; `--dry-run` liste vermez; anahtar türetilemezse ya da kayıt yoksa `unknown` döner. Terminal çıktısı notları `Bu oturumda değişen notlar (yazım kaydı):` satırında adlandırır.
 
+### Kaydedilmemiş düzeltme sinyali
+
+Her istemcide UserPromptSubmit, insanın yazdığı en çok 500 karakterlik bir istemde düzeltme veya tercih ipucu (`hayır` ile başlayan istem, `yanlış anladın/yaptın/oldu`, `öyle değil`, `bundan sonra`, `her zaman`, `tercih ediyorum`, `istemiyorum`, `demiştim`, `no,` ile başlayan istem, `that's wrong`, `from now on`, `I prefer`, `I told you`; `feedback_hint` gibi `sensitive_fold` ile katlanmış metinde) bulursa `correction-cues/<istemci>-<oturum>.json` dosyasını yalnız iki alanla yeniden yazar: son ipucunun zamanı (`last`) ve kural dosyalarının imzası (`rules`). İmza, companion klasöründeki `Kurallar.md`, `Core.md`, `Soul.md` ile proje köklerinin (`projects/`, şablonun `🏰 300-Projects/` ve benzerleri) alt klasörlerindeki `Kurallar.md`, `.rules.md`, `rules.md` dosyalarının yol, boyut ve `mtime_ns` listesinin sha256 özetidir; durumda proje adı kalmaz, dosyalar okunmaz, kasa taranmaz. Bir klasör veya dosya okunamazsa imza yoktur: ipucu yazılmaz, açılış hiçbir oturumu adlandırmaz. İstem metni tutulmaz, eski dosya okunmaz. Sentetik tur, alt ajan veya devredilmiş istem (`agent_id`, `agent_type`, sohbet izinin insan denetimi), `no_memory` ve sohbet izinin otomatik saydığı turlar (Codex `codex_exec`, Claude Code `sdk-cli` veya `CLAUDE_CODE_SESSION_ATTENDED=0`) ipucu sayılmaz; bu turlardaki `[kaydetme]` (veya İngilizce takma adı `[nosave]`, büyük/küçük harf duyarsız) yine geçerlidir. İlk istemi SessionStart ile gönderen istemcilerde (OpenCode, Hermes) o istemdeki işaret de geçerlidir; makbuz hatırlatıcısının o oturum için bıraktığı `.optout` işareti de ipucu yazımını durdurur. Bu işaret oturumun dosyasını siler ve `<istemci>-<oturum>.optout` işaretini bırakır; makbuz hatırlatıcısı kapalıyken de oturumun sonraki ipuçları yazılmaz.
+
+SessionStart, `correction-cues` klasörünü bir kez listeler ve kural dosyalarını bir kez `stat` eder. Son 7 gündeki diğer oturumlardan (geçerli oturum istemci ve oturum çiftiyle ayrılır) imzası bugünküyle aynı olanları sayar ve tek satır ekler: `Earlier sessions with a possible user correction or preference and no change to Kurallar.md, Core.md or Soul.md since: N (latest YYYY-MM-DD, session XXXXXXXX). Read it and save what still holds.` Yani son ipucundan sonra bu dosyalardan hiçbiri, kim tarafından olursa olsun (ajan, CLI, editör, kişinin kendisi), değişmemiştir. Son oturum Claude Code'daysa ve sohbet izi açıksa satır `beyin.py chat-trace backfill --session OTURUM --show` komutunu verir. Yalnız Claude Code oturumları için `chat-trace backfill` defterine bakılır: `written` veya `skipped` olan oturum sayılmaz, defter okunamıyorsa Claude Code oturumları sayılmaz. Bozuk bir dosya yalnız kendisi atlanır. Bağlantı veya junction olan klasör ya da dosya okunmaz, yazılmaz, silinmez. SessionStart hiçbir dosyayı silmez; 7 günü geçen ipucu ve işaret dosyalarını ve yarım kalmış `.tmp` dosyalarını worker'ın saklama adımı siler. Sınırlar: herhangi bir kural dosyası değişikliği (başka bir oturumunki de) önceki bütün oturumları kapatır; `.beyin-projects.json` ile eşlenen klasörlerdeki ve proje kökünün daha derinindeki kural dosyaları imzada yoktur; ipucu kelime eşleşmesidir, anlam denetimi değildir. Yeni bir tercih ayarı yoktur.
+
 ### Not kullanımı ve geri bildirim
 
 Otomatik bağlamda sunulan uygun notlar ve receipt'te kaynak gösterilen uygun notlar
@@ -78,6 +84,21 @@ komutunda hook'un `Receipt session` değerini veya istemcinin oturum kimliğini 
 Komut `--session` verilmezse geçerli istemci sürecinin oturum kimliğini kullanır.
 Oturum belirsizse veya hedef o oturumda sunulan notlardan biriyle tekil olarak
 eşleşmiyorsa komut hata verir. Geri bildirim notu düzenlemez, yerel sayacı artırır.
+
+SessionStart, `wrong` ve `stale` sayısının toplamı `ok` sayısından büyük olan notları
+sayar ve tek satır ekler: `Notes marked wrong or stale more often than ok: N. List them with beyin.py feedback --list.`
+Salt okunur `python3 beyin.py feedback --list` aynı notları kimlik, yol ve sayılarla listeler.
+İkisi de notun indeksteki güncel kaydını retrieval'ın görünürlük, güven ve kaynak tazeliği
+kapısından (`internal` hedef kitle) ve kullanım sayaçlarının kendi filtresinden geçirir; sonradan özel
+yapılan, silinen veya sayaçların reddettiği bir ada (ör. `private-plan.md`) taşınan not sayılmaz.
+İndeksten yalnız işaretli kimliklerin kaydı okunur.
+Açılıştaki kontrolün bütçesi vardır (öğrenme adayı taramasındaki gibi): en çok 64 işaretli not ve
+indeks kaydı ile canlı dosya için ayrı ayrı en çok 512 KiB. Dosya okuması da bu bütçeyle sınırlıdır; kontrolden sonra
+büyüyen bir dosya bütçeden fazla okunmaz. Bütçe aşılırsa, ya da işaretli notlardan biri
+bütün indeksi okuyan bir çalışma alanı ana sayfasıysa, satır hiç gösterilmez; eksik bir sayı verilmez.
+Elle çağrılan `feedback --list` bütçesizdir ve tam listeyi verir.
+Sayaçlar geri bildirimin zamanını ve notun o anki sürümünü tutmaz: sonraki bir düzeltme veya
+`ok` öncekinden ayırt edilemez, yalnız sayıların dengesi kullanılır. Not, sıralama ve arşiv değişmez.
 
 Codex reports edits when its PostToolUse event names an editor matched by the installed hook. In code-mode hosts that report only the outer `exec` call, an inner `apply_patch` can change Markdown without opening the edit window. Receipt coverage can then undercount edits. Record a receipt explicitly after meaningful work. SessionStart context and the Stop event have separate triggers.
 

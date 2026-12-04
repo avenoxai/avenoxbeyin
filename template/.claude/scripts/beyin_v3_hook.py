@@ -1781,6 +1781,14 @@ def main(*, grant_origin=None):
                         reminder = result
             except Exception:
                 pass  # A failed optional tally must preserve the original decision and reminder.
+        if (not args.metadata_only and not sync_note and event in ('UserPromptSubmit', 'SessionStart')
+                and not is_synthetic_prompt(payload)):
+            try:
+                # A time and a rule-file stat signature only, never the prompt.
+                from beyin_v3_corrections import record_prompt
+                record_prompt(vault, state, args.harness, payload, opt_out_only=event == 'SessionStart')
+            except Exception:
+                pass  # A cue count can never cost the turn.
         if not args.metadata_only and event == 'UserPromptSubmit' and (state / 'chat-trace.json').is_file():
             try:
                 from beyin_v3_chat_trace import hint
@@ -1860,6 +1868,23 @@ def main(*, grant_origin=None):
                         review_notice += (f'Open learning candidates: {count}'
                                           + (f'; oldest {oldest}' if oldest else '')
                                           + '. List them with beyin.py learn --list --all.\n')
+                except Exception:
+                    pass  # Same contract as the review hint: informational only.
+                try:
+                    from beyin_v3_usage import OPENING_MAX_FLAGGED_BYTES, OPENING_MAX_FLAGGED_NOTES, flagged_notes
+                    flagged = flagged_notes(state, store, max_notes=OPENING_MAX_FLAGGED_NOTES,
+                                            max_bytes=OPENING_MAX_FLAGGED_BYTES)
+                    flagged = len(flagged) if flagged else 0  # None: over budget, so no count at all
+                    if flagged:
+                        review_notice += (f'Notes marked wrong or stale more often than ok: {flagged}. '
+                                          'List them with beyin.py feedback --list.\n')
+                except Exception:
+                    pass  # Same contract as the review hint: informational only.
+                try:
+                    from beyin_v3_corrections import session_hash, session_notice
+                    raw = payload.get('session_id')
+                    review_notice += session_notice(vault, state, (args.harness, session_hash(raw))
+                                                    if isinstance(raw, str) else None)
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
             query = "" if native_start else prompt_text(payload)
