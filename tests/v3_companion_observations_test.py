@@ -6,6 +6,7 @@ most 8 lines and 800 characters. A pending observation of state/observations.jso
 as a number, a rejected one never. The opening and doctor read the ledger and the notes and
 write nothing. Synthetic vaults only; the notes go through the real note writer and sync.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
@@ -67,6 +68,7 @@ def block(texts, pending, total=None, at_least=()):
     shown = f'en az {total}' if 'approved' in at_least else total
     head = f'{HEADER} ({shown}):\n' + ''.join(f'- {text}\n' for text in texts) if total else ''
     more = total - len(texts)
+    more = f'en az {more}' if more and 'approved' in at_least else more
     return head + (f'(+{more})\n' if more else '') + COUNT.format(
         f'en az {pending}' if 'pending' in at_least else pending)
 
@@ -297,6 +299,80 @@ class ObservationOpeningTest(unittest.TestCase):
                 self.assertEqual(len(reads), len(set(reads)))  # each note at most once
                 self.assertIn(newest.name, reads)  # the freshness check still reads the shown batch
 
+    @contextmanager
+    def counted_reads(self, ledger='observations.jsonl'):
+        """Every JSON decode (any module) of an observation payload or ledger row, and every byte read
+        from the ledger and from observation note files (Path reads and the builtin open)."""
+        reads = {name: [] for name in ('payloads', 'payload_bytes', 'ledger_rows', 'ledger_bytes', 'notes', 'note_bytes')}
+        loads, read_bytes, path_open, builtin_open = json.loads, Path.read_bytes, Path.open, open
+
+        def counting_loads(value, *args, **kwargs):
+            result = loads(value, *args, **kwargs)
+            if isinstance(result, dict) and str(result.get('source', '')).startswith('notes/gozlemler/'):
+                reads['payloads'].append(result['source'])
+                reads['payload_bytes'].append(len(value.encode('utf-8') if isinstance(value, str) else value))
+            elif isinstance(result, dict) and {'created_at', 'status', 'quote'} <= set(result):
+                reads['ledger_rows'].append(1)
+            return result
+
+        def kind(path):
+            path = Path(path)
+            return 'ledger' if path.name == ledger else 'note' if 'gozlemler' in path.parts else None
+
+        inside = []
+
+        def counting_read_bytes(path):
+            inside.append(path)  # Path.read_bytes may open through Path.open: count the read once
+            try:
+                data = read_bytes(path)
+            finally:
+                inside.pop()
+            if kind(path) == 'ledger':
+                reads['ledger_bytes'].append(len(data))
+            elif kind(path) == 'note':
+                reads['notes'].append(Path(path).name)
+                reads['note_bytes'].append(len(data))
+            return data
+
+        class Counted:
+            def __init__(self, handle, key):
+                self.handle, self.key = handle, key
+
+            def read(self, *args):
+                data = self.handle.read(*args)
+                reads[self.key].append(len(data))
+                return data
+
+            def __iter__(self):
+                for line in self.handle:
+                    reads[self.key].append(len(line))
+                    yield line
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.handle.close()
+
+            def __getattr__(self, name):
+                return getattr(self.handle, name)
+
+        def wrap(handle, path):
+            if inside:
+                return handle
+            if kind(path) == 'ledger':
+                return Counted(handle, 'ledger_bytes')
+            if kind(path) == 'note':
+                reads['notes'].append(Path(path).name)
+                return Counted(handle, 'note_bytes')
+            return handle
+
+        with patch('json.loads', counting_loads), patch.object(Path, 'read_bytes', counting_read_bytes), \
+                patch.object(Path, 'open', lambda path, *a, **k: wrap(path_open(path, *a, **k), path)), \
+                patch.object(runtime, 'open', lambda path, *a, **k: wrap(builtin_open(path, *a, **k), path),
+                             create=True):
+            yield reads
+
     def test_a_large_vault_and_ledger_open_the_card_from_the_newest_window_with_bounded_reads(self):
         """The opening reads only the newest 64 records of the index and of the ledger, and at most
         512 KiB of index payload, of note files and of the ledger, whatever their total size. The card
@@ -379,66 +455,20 @@ class ObservationOpeningTest(unittest.TestCase):
                 self.assertEqual(self.engine.sync()['status'], 'succeeded')
                 if callable(later):
                     later()
-                payloads, payload_bytes, ledger_rows, ledger_bytes, note_reads = [], [], [], [], []
-                loads, read_bytes, path_open = json.loads, Path.read_bytes, Path.open
-
-                def counting_loads(value, *args, **kwargs):
-                    result = loads(value, *args, **kwargs)
-                    if isinstance(result, dict) and 'source' in result:  # an index payload
-                        payloads.append(result['source'])
-                        payload_bytes.append(len(value.encode('utf-8') if isinstance(value, str) else value))
-                    else:
-                        ledger_rows.append(1)
-                    return result
-
-                def counting_read_bytes(path):
-                    data = read_bytes(path)
-                    if Path(path).name == ledger:
-                        ledger_bytes.append(len(data))
-                    elif 'gozlemler' in str(path):
-                        note_reads.append(Path(path).name)
-                    return data
-
-                class Counted:
-                    def __init__(self, handle):
-                        self.handle = handle
-
-                    def read(self, *args):
-                        data = self.handle.read(*args)
-                        ledger_bytes.append(len(data))
-                        return data
-
-                    def __iter__(self):
-                        for line in self.handle:
-                            ledger_bytes.append(len(line))
-                            yield line
-
-                    def __enter__(self):
-                        return self
-
-                    def __exit__(self, *args):
-                        self.handle.close()
-
-                    def __getattr__(self, name):
-                        return getattr(self.handle, name)
-
-                def counting_open(path, *args, **kwargs):
-                    handle = path_open(path, *args, **kwargs)
-                    return Counted(handle) if Path(path).name == ledger else handle
-
+                with self.counted_reads(ledger) as reads:
+                    companion.observations_block(self.store)  # the observation path of the opening
+                # Every decoder and every byte of that path: the newest 64 records of each store and
+                # 512 KiB of index payload, of note files and of the ledger, whatever the totals.
+                self.assertLessEqual(len(reads['payloads']), max_notes)
+                self.assertEqual(len(reads['payloads']), len(set(reads['payloads'])))  # each decoded once
+                self.assertLessEqual(sum(reads['payload_bytes']), max_bytes)
+                self.assertLessEqual(len(reads['ledger_rows']), max_notes)
+                self.assertLessEqual(sum(reads['ledger_bytes']), max_bytes + 1)
+                self.assertLessEqual(len(reads['notes']), max_notes)
+                self.assertEqual(len(reads['notes']), len(set(reads['notes'])))
+                self.assertLessEqual(sum(reads['note_bytes']), max_bytes + 1)
                 report = {}
-                with patch.object(observations, 'json', type('Json', (), {
-                            'loads': staticmethod(counting_loads), 'dumps': staticmethod(json.dumps)})), \
-                        patch.object(Path, 'read_bytes', counting_read_bytes), \
-                        patch.object(Path, 'open', counting_open):
-                    text = self.opening(report=report)
-                # The reads: the newest 64 records of each store, 512 KiB each, whatever the totals.
-                self.assertLessEqual(len(payloads), max_notes)
-                self.assertLessEqual(sum(payload_bytes), max_bytes)
-                self.assertLessEqual(len(ledger_rows), max_notes)
-                self.assertLessEqual(sum(ledger_bytes), max_bytes + 1)
-                self.assertLessEqual(len(note_reads), max_notes)
-                self.assertEqual(len(note_reads), len(set(note_reads)))
+                text = self.opening(report=report)
                 # The card, from the window, with honest numbers.
                 expected = {'approved': approved, 'pending': pending, 'at_least': at_least}
                 self.assertEqual(report['observations'], expected)
@@ -446,7 +476,7 @@ class ObservationOpeningTest(unittest.TestCase):
                 for canary in ('MANY_QUOTE_', 'LEDGER_QUOTE', 'OLD_PENDING', 'PENDING_TEXT', 'Old reading', 'LARGE_CANARY'):
                     self.assertNotIn(canary, text)
                 if case == 'file bytes':
-                    self.assertEqual(len(note_reads), 1)  # the grown file is never read
+                    self.assertEqual(len(reads['notes']), 1)  # the grown file is never read
                 _, opening = companion.opening_report(self.store, 8000)
                 self.assertEqual(opening['observations'], expected)
                 human = entry.human_result({'status': 'ok', 'companion_opening': opening}, 'doctor', '3.21.0')
@@ -483,6 +513,71 @@ class ObservationOpeningTest(unittest.TestCase):
                             at_least=('approved', 'pending')), text)
         self.assertNotIn('Crash', text)
         self.assertEqual(observations.list_items(self.vault, self.state), [])  # list: decided, not pending
+
+    def test_a_note_changed_and_synced_after_the_count_supplies_no_line(self):
+        """Astra round 2, finding 5: the line comes from the revision that was checked. A sync that
+        changes the note's evidence between the count and the freshness read keeps id and heading,
+        but it is not the approval the count checked: no line."""
+        source = self.note('Checked reading', BASE)
+        counts = observations.opening_counts
+
+        def then_changed(store, *args, **kwargs):
+            result = counts(store, *args, **kwargs)
+            path = self.vault / source
+            path.write_bytes(path.read_bytes().replace(b'QUOTE_1 said in session', b'Other words entirely'))
+            self.assertEqual(self.engine.sync()['status'], 'succeeded')
+            return result
+
+        with patch.object(observations, 'opening_counts', then_changed):
+            text = self.opening()
+        self.assertNotIn('Checked reading', text)
+
+    def test_a_ledger_row_with_another_identity_than_its_id_is_not_counted(self):
+        """Astra round 2, finding 6: a row whose id is not the one add gives its words (the whole-file
+        fold would keep the first row of that id) is no pending observation in the window either."""
+        ident = observations.add(self.vault, self.state, SESSION, 'tendency', 'Real reading', 'Real quote')['id']
+        observations.decide(self.engine, ident, 'reject', reason='No.')
+        path = self.state / 'observations.jsonl'
+        filler = [json.dumps({'id': observations._identity(SESSION, 'tendency', f'Filler {i}', 'q'),
+                              'session': SESSION, 'type': 'tendency', 'text': f'Filler {i}', 'quote': 'q',
+                              'created_at': BASE.isoformat(), 'status': 'rejected', 'note': None}) for i in range(70)]
+        forged = json.dumps({'id': ident, 'session': SESSION, 'type': 'tendency', 'text': 'Other words',
+                             'quote': 'Other quote', 'created_at': BASE.isoformat(), 'status': 'pending', 'note': None})
+        path.write_bytes(path.read_bytes() + ('\n'.join(filler + [forged]) + '\n').encode('utf-8'))
+        self.assertEqual(observations.list_items(self.vault, self.state), [])  # the whole ledger: nothing pending
+        report = {}
+        self.opening(report=report)
+        self.assertEqual(report['observations'], {'approved': 0, 'pending': 0, 'at_least': ['pending']})
+
+    def test_an_index_without_its_events_table_is_no_count_of_zero(self):
+        """Astra round 2, finding 7: only a store that never synced Markdown may count as empty."""
+        import sqlite3
+        from contextlib import closing
+        self.note('Approved reading', BASE)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            db.execute('DROP TABLE events')
+            db.commit()
+        with self.assertRaises(sqlite3.OperationalError):
+            companion.observations_block(self.store)
+
+    def test_a_ledger_one_byte_over_the_window_is_cut(self):
+        """Astra round 2, finding 8: at 512 KiB + 1 bytes the oldest line is outside the window."""
+        max_bytes = 512 * 1024
+        path = self.state / 'observations.jsonl'
+        observations.add(self.vault, self.state, SESSION, 'reaction', 'First pending', 'First quote')
+        rows = [json.dumps({'id': observations._identity(SESSION, 'tendency', f'Filler {i}', 'q'),
+                            'session': SESSION, 'type': 'tendency', 'text': f'Filler {i}', 'quote': 'q',
+                            'created_at': BASE.isoformat(), 'status': 'rejected', 'note': None,
+                            'reason': 'r' * 9000}) for i in range(55)]
+        data = path.read_bytes() + ('\n'.join(rows) + '\n').encode('utf-8')
+        pad = max_bytes + 1 - len(data)
+        self.assertGreater(pad, 0)
+        rows[-1] = rows[-1].replace('"reason": "', '"reason": "' + 'r' * pad, 1)
+        path.write_bytes(path.read_bytes() + ('\n'.join(rows) + '\n').encode('utf-8'))
+        self.assertEqual(path.stat().st_size, max_bytes + 1)
+        report = {}
+        self.opening(report=report)
+        self.assertEqual(report['observations'], {'approved': 0, 'pending': 0, 'at_least': ['pending']})
 
     def test_a_synced_approval_note_with_the_approved_reading_opens_the_card(self):
         """The note of the row's own reading and quote, synced before its ledger row landed (or from
