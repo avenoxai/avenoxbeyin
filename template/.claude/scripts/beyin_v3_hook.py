@@ -615,11 +615,12 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
         # Empty, per-session markers carry neither transcript nor rendered text.
         pending.touch(exist_ok=False)
         return None
-    if not _reminded(marker, window):
-        marker.unlink(missing_ok=True)  # an earlier window's reminder
-    with marker.open("x", encoding="utf-8") as handle:
-        # An overlapping hook already gave the reminder if this marker exists.
-        handle.write(json.dumps({"at": window}))
+    from beyin_v3_learning import _ledger_lock
+    # Only one hook may advance this marker from the previous edit window.
+    with _ledger_lock(marker.parent, timeout=0.3, lock_name="receipt-reminder.lock"):
+        if _reminded(marker, window):
+            return None
+        atomic(marker, {"at": window})
     if deferred:
         pending.unlink(missing_ok=True)
         return {"context": "Reminder from the previous turn: " + reason}

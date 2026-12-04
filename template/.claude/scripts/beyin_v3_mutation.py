@@ -403,8 +403,11 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
             _unlinked(cursor)
             cursor = cursor.parent
         try:
-            if copy.read_bytes() == content.encode('utf-8'):
-                return previous
+            expected = content.encode('utf-8')
+            if copy.is_file() and copy.stat().st_size == len(expected):
+                with copy.open('rb') as stream:
+                    if stream.read(len(expected) + 1) == expected:
+                        return previous
         except FileNotFoundError:
             continue  # the person deleted that copy
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')

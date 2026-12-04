@@ -51,9 +51,12 @@ class HybridEvalTest(unittest.TestCase):
     def test_heldout_report_not_gated_on_win(self):
         # Honest evaluation: held-out numbers are reported, not tuned. Only sanity-bound them.
         sysd = ev.evaluate()["splits"]["test"]["systems"]
-        _, fp_h = ev._pooled(sysd["hybrid_rrf_abstain"])
-        _, fp_l = ev._pooled(sysd["lexical_nonstrict"])
-        self.assertLessEqual(fp_h, fp_l)
+        for system in sysd.values():
+            for count in ("positive", "negative"):
+                self.assertGreater(sum(d[count] for d in system["dimensions"].values()), 0)
+            for metric in ev._pooled(system):
+                self.assertGreaterEqual(metric, 0)
+                self.assertLessEqual(metric, 1)
 
 
 if __name__ == "__main__":

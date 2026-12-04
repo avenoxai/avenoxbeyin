@@ -876,6 +876,9 @@ def repair_bound_logs(state, vault):
     database = state / "memory.sqlite3"
     proven = set()
     for backup in state.glob("memory-before-rebind*.sqlite3"):
+        info = backup.lstat()
+        if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+            continue
         try:
             with closing(sqlite3.connect(backup.resolve().as_uri() + "?mode=ro", uri=True)) as copy:
                 values = dict(copy.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))

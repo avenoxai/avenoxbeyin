@@ -536,6 +536,19 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(open_titles, ['j_t_active.md', 't_active.md', 't_nested.md'])
         self.assertEqual((report['open_count'], report['stale_count']), (3, 3))
 
+    def test_body_status_is_only_a_legacy_fallback(self):
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        for name, head, body in (
+                ('active', {'status': 'active'}, 'status: Tamamlandı'),
+                ('structured', {'status': [], 'durum': 'Kapalı'}, 'pending'),
+                ('body', {}, 'status: Tamamlandı'),
+                ('example', {}, '```text\nstatus: Tamamlandı\n```')):
+            header = dict(head, title=name, updated_at='2026-09-01')
+            (tasks / (name + '.md')).write_text('---\n' + json.dumps(header) + '\n---\n' + body, encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual(sorted(t['title'] for t in report['stale_tasks']), ['active', 'example', 'structured'])
+
     def test_knowledge_digest_scanning(self):
         knowledge = self.vault / '🧠 500-Knowledge' / 'concepts'
         knowledge.mkdir(parents=True)

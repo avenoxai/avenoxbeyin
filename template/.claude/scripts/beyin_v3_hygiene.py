@@ -344,8 +344,13 @@ def flat_front_value(value):
 
 def _front_status(text):
     """The frontmatter status, folded, from JSON (what V3 writes) or flat YAML frontmatter; else None."""
-    vals = _front_values(text, ('status', 'durum'))
-    return vals.get('status') or vals.get('durum')
+    from beyin_v3 import _status_word
+    from beyin_v3_sync import parse
+    try:
+        front, _ = parse(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return _status_word(dict(front, kind='task'))
 
 
 def _archived_body(text):

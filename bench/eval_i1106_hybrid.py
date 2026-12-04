@@ -28,8 +28,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8")
 
 TOPK = 3
 RRF_K = 60
@@ -428,5 +426,7 @@ def fmt(rep):
     return "\n".join(L)
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     rep = evaluate()
     print(json.dumps(rep, indent=1, ensure_ascii=False) if "--json" in sys.argv else fmt(rep))

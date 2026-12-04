@@ -404,7 +404,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     undated (age_days: None) rather than inventing an age from file mtime.
     Open tasks include active, waiting, and blocked tasks.
     """
-    from beyin_v3 import _is_closed_task
+    from beyin_v3 import _is_closed_task, _status_word
     from beyin_v3_index import dir_key
     from beyin_v3_sync import parse
     vault = Path(vault).resolve()
@@ -484,10 +484,6 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     scan_error(exc)
                     continue
 
-                status_val = _front_values(text[:4096], ('status', 'durum'), fold_values=True)
-                status = status_val.get('status') or status_val.get('durum') or 'open'
-                if not status:
-                    status = 'open'
                 # Closed by the core rule on the top-level metadata the sync parses (#761).
                 try:
                     front, body = parse(text)
@@ -495,11 +491,13 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     front, body = _front_values(text[:4096], ('status', 'durum'), fold_values=False), text
                 if not isinstance(front, dict):
                     front = {}
-                closed = _is_closed_task({'kind': 'task', 'status': front.get('status'), 'durum': front.get('durum')})
+                record = dict(front, kind='task')
+                status = _status_word(record) or 'open'
+                closed = _is_closed_task(record)
 
                 live_lines = list(_unfenced_thread_lines(text.splitlines()))
                 # A legacy `status:` line counts in the body only, never inside the frontmatter.
-                if not closed:
+                if not _status_word(record):
                     for line in _unfenced_thread_lines(body.splitlines()):
                         m = re.match(r'(?i)^status:\s*(.+)', line.strip())
                         if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
