@@ -194,6 +194,41 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(path.stat().st_ino, original.st_ino)
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
+    def test_darwin_exfat_style_stage_does_not_make_visible_note_hidden(self):
+        from types import SimpleNamespace
+        import beyin_v3_note_metadata as metadata
+
+        path = self.write('notes/normal.md')
+        real_fstat, real_mkstemp = os.fstat, tempfile.mkstemp
+        hidden, staged = getattr(stat, 'UF_HIDDEN', 0x8000), {}
+        attrs = SimpleNamespace(check_acl=lambda _fd: None, names=lambda _fd: set())
+
+        def tempfile_with_hidden_dot_names(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            stage = Path(name)
+            self.assertTrue(stage.parent.name.startswith('.beyin-note-'))
+            self.assertEqual(stage.parent.stat().st_mode & 0o077, 0)
+            staged[fd] = hidden if stage.name.startswith('.') else 0
+            return fd, name
+
+        def fstat_with_flags(fd):
+            info = real_fstat(fd)
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+            fields['st_flags'] = staged.get(fd, 0)
+            return SimpleNamespace(**fields)
+
+        # Model only exFAT's dot-name flag; use an actual staged write and rename.
+        with patch.object(metadata.sys, 'platform', 'darwin'), \
+                patch.object(metadata, '_DarwinAttributes', return_value=attrs), \
+                patch.object(metadata.tempfile, 'mkstemp', side_effect=tempfile_with_hidden_dot_names), \
+                patch.object(metadata.os, 'fstat', side_effect=fstat_with_flags):
+            with metadata.staged_note(path, b'visible replacement', expected_exists=True) as publish:
+                self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+                publish()
+        self.assertEqual(path.read_bytes(), b'visible replacement')
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX metadata')
     def test_failed_metadata_copy_preserves_source_and_cleans_stage(self):
         path = self.write()
