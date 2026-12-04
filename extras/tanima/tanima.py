@@ -62,6 +62,7 @@ def _runtime(vault):
             parse=modules['beyin_v3_sync'].parse, instant=modules['beyin_v3_projections']._receipt_instant,
             identity=observations._identity, open_private_new=observations.open_private_new,
             remote_allowed=modules['beyin_v3_jev'].remote_allowed, sensitive_source=core.sensitive_source,
+            untrusted=core._untrusted,
             redact=modules['beyin_v3_secrets'].redact, state=core.default_state(root))
     except (ImportError, AttributeError, TypeError):
         raise old from None
@@ -96,9 +97,7 @@ def _exportable(source, metadata, words, runtime):
     gates of retrieval, the sensitive folder rule, and the secret screen on the words that leave."""
     record = dict(metadata, source=source)
     if (metadata.get('remote_allowed') is not True or runtime.sensitive_source(source)
-            or not runtime.remote_allowed(record) or record.get('trust') == 'untrusted'
-            or record.get('trusted') is False or record.get('status') == 'untrusted'
-            or record.get('kind') == 'untrusted'):
+            or not runtime.remote_allowed(record) or runtime.untrusted(record)):
         return False
     try:
         return not any(runtime.redact(value, runtime.state)[1] for value in words)
