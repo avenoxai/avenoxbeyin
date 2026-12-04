@@ -1894,14 +1894,16 @@ def observations_block(store):
     if counts is None:
         return '', [], None, None
     approvals, pending = counts
-    sources, owned = [source for source, _ in approvals], dict(approvals)
+    sources = [source for source, _, _ in approvals]
+    owned = {source: (record_id, reading.strip()) for source, record_id, reading in approvals}
     texts = []
     if sources:
         snapshot = store.source_snapshot([Path(source).name for source in sources], source_directory=FOLDER,
                                          budget_chars=200000, text_transform=lambda name, text: _observation_line(text))
-        # Only the counted note's own record: another record of the same path supplies no line.
+        # Only the counted note's own record with the reading that was checked: another record of the
+        # same path, or a sync between the count and this read, supplies no line.
         shown = {record['source']: record['text'] for record in snapshot['records']
-                 if record.get('id') == owned.get(record['source'])}
+                 if (record.get('id'), record.get('text')) == owned.get(record['source'])}
         texts = [shown[source] for source in sources if shown.get(source)]
     approved = len(texts)
     count = f'Onay bekleyen gözlem: {pending} (`beyin.py observation list`).\n'

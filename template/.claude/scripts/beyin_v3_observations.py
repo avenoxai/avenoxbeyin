@@ -526,21 +526,27 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
             continue
         if not isinstance(record, dict) or record.get('kind') != 'inference' or record.get('observation_of') != ident:
             continue
+        text = record.get('text')
+        if not isinstance(text, str):
+            continue
+        # The body as _approved_note reads it (read_text: universal newlines); the index keeps the raw bytes.
+        body = text.replace('\r\n', '\n').replace('\r', '\n')
         # As _approved_note: the approval note of the row's own reading decides the row, whatever it says now.
-        decided[ident] = record
+        decided[ident] = record, body
         # The gates of MemoryStore.source_snapshot and _eligible, before any file is read.
         if (sensitive_source(source) or effective_visibility(record) not in ('public', 'internal')
                 or record.get('trust') == 'untrusted' or record.get('trusted') is False
                 or record.get('status') == 'untrusted' or _rejected_inference(record)):
             continue
-        row = local.get(ident)
-        if row is not None and (row['status'] == 'rejected' or not _carries(row, record, record.get('text'))):
-            continue  # this device's ledger says no, or the note is not the reading and words the user approved
+        # Without this device's row, the id itself binds the approved reading and quote (_identity).
+        row = local.get(ident) or _row_of(ident, record, body)
+        if row is None or row['status'] == 'rejected' or not _carries(row, record, body):
+            continue  # a no, or not the reading and words the user approved
         instant = _receipt_instant(record.get('approved_at'))
         if record.get('validity') == 'current' and instant is not None:
-            approved.append((instant, source, record_id))
+            approved.append((instant, source, record_id, row['text']))
     size = 0
-    for _, source, _ in approved:
+    for _, source, _, _ in approved:
         try:
             size += (store.vault_root / source).stat().st_size
         except (OSError, ValueError):
@@ -548,7 +554,21 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
     if size > max_bytes:
         return None  # the caller hashes each of these files
     approved.sort(reverse=True)
-    pending = sum(row['status'] == 'pending'
-                  and not (ident in decided and _carries(row, decided[ident], decided[ident].get('text')))
+    pending = sum(row['status'] == 'pending' and not (ident in decided and _carries(row, *decided[ident]))
                   for ident, row in local.items())
-    return [(source, record_id) for _, source, record_id in approved], pending
+    return [(source, record_id, reading) for _, source, record_id, reading in approved], pending
+
+
+def _row_of(ident, metadata, body):
+    """The approved row an approval note stands for when this device has no row: only when the id is
+    the one add gives its type, heading, session and quote, else None."""
+    evidence = metadata.get('evidence')
+    if not (isinstance(evidence, list) and len(evidence) == 1 and isinstance(evidence[0], dict)):
+        return None
+    heading = body.split('\n', 1)[0]
+    row = {'id': ident, 'session': evidence[0].get('session'), 'type': metadata.get('observation_type'),
+           'text': heading[2:], 'quote': evidence[0].get('quote'), 'status': 'approved'}
+    if (not heading.startswith('# ') or not all(isinstance(row[key], str) for key in IDENTITY)
+            or _identity(row['session'], row['type'], row['text'], row['quote']) != ident):
+        return None
+    return row
