@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.20.0** ile bir oturumda hangi notların yazıldığını görebilir, geri alma planını dosyalara dokunmadan inceleyebilirsin. [Sürüm notu](docs/v3/releases/3.20.0.md) · [Önceki sürüm](docs/v3/releases/3.19.0.md).
+> **V3.21.0** ile iki bilgisayardaki kasayı Git üzerinden tek komutla eşitleyebilir, Jev için sağlayıcıyı açıkça seçebilir ve taşınan kasanın kancalarını onarabilirsin. [Sürüm notu](docs/v3/releases/3.21.0.md) · [Önceki sürüm](docs/v3/releases/3.20.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
