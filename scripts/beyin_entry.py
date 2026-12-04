@@ -389,6 +389,8 @@ def companion_opening_lines(opening):
     counts = opening.get('observations')
     if isinstance(counts, dict):
         lines.append(f'Gözlemler (bilgi): onaylı {counts.get("approved", 0)}, onay bekleyen {counts.get("pending", 0)}.')
+    elif 'observations' in opening:
+        lines.append('Gözlemler (bilgi): açılış sınırını aşıyor (en çok 64 not ve 512 KiB), sayılmadı.')
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):

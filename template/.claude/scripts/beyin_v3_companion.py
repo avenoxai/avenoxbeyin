@@ -1875,7 +1875,6 @@ def person_sources(vault, target=None):
 
 
 OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
-OBSERVATION_BATCH = 64  # newest approvals read per opening; older ones are only counted
 
 
 def _observation_line(text):
@@ -1888,22 +1887,23 @@ def observations_block(store):
     """(block, approved sources, approved count, pending count) for the opening; read-only.
 
     The approved notes pass the same gates as every companion source (index, privacy, trust,
-    freshness); a pending observation is only a number, its words never reach the opening."""
+    freshness); a pending observation is only a number, its words never reach the opening.
+    Over the opening's budget (opening_counts) there is no block and both counts are None."""
     from beyin_v3_observations import FOLDER, opening_counts
-    approvals, pending = opening_counts(store)  # from the index: no note file is read to count
+    counts = opening_counts(store)  # from the index: no note file is read to count
+    if counts is None:
+        return '', [], None, None
+    approvals, pending = counts
     sources, owned = [source for source, _ in approvals], dict(approvals)
     texts = []
-    batch = sources[:OBSERVATION_BATCH]
-    if batch:
-        snapshot = store.source_snapshot([Path(source).name for source in batch], source_directory=FOLDER,
+    if sources:
+        snapshot = store.source_snapshot([Path(source).name for source in sources], source_directory=FOLDER,
                                          budget_chars=200000, text_transform=lambda name, text: _observation_line(text))
         # Only the counted note's own record: another record of the same path supplies no line.
         shown = {record['source']: record['text'] for record in snapshot['records']
                  if record.get('id') == owned.get(record['source'])}
-        texts = [shown[source] for source in batch if shown.get(source)]
-    # Only the newest batch is read: an older approval is counted, never shown, so a long
-    # history neither slows the opening nor empties the block.
-    approved = len(texts) + len(sources) - len(batch)
+        texts = [shown[source] for source in sources if shown.get(source)]
+    approved = len(texts)
     count = f'Onay bekleyen gözlem: {pending} (`beyin.py observation list`).\n'
     if not approved and not pending:
         return '', [], 0, 0
@@ -1915,7 +1915,7 @@ def observations_block(store):
         lines.append(line)
     more = approved - len(lines)
     head = f'\nKullanıcı hakkında onaylı gözlemler ({approved}):\n' + ''.join(lines) if approved else '\n'
-    return head + (f'(+{more})\n' if more else '') + count, batch, approved, pending
+    return head + (f'(+{more})\n' if more else '') + count, sources, approved, pending
 
 
 def observation_view(block, budget):
@@ -2093,7 +2093,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     try:
         block, observed, approved, pending = observations_block(store)
         if report is not None:
-            report['observations'] = {'approved': approved, 'pending': pending}
+            report['observations'] = None if approved is None else {'approved': approved, 'pending': pending}
     except Exception:
         pass  # Like the size check: observations must never cost the session its context.
     fixed = len(header) + len(notice) + sum(len(label) for label, _, _ in sections)
