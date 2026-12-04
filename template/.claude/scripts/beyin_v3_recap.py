@@ -483,7 +483,8 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     return items
 
 
-def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -> tuple[list[dict], bool]:
+def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
+                             *, max_projects: int = 50) -> tuple[list[dict], bool]:
     """Collect over-limit companion files and clipped Kurallar.md files fail-open."""
     items = []
     seen = set()
@@ -544,7 +545,9 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
                             'limit': int(rules.get('share') or budget),
                             'kind': 'rules',
                         })
-                for proj in companion.project_rules_opening(store, budget) or []:
+                opening_report = {}
+                for proj in companion.project_rules_opening(store, budget, max_projects=max_projects,
+                                                            report=opening_report) or []:
                     if proj.get('clipped') and not proj.get('stale') and allowed(proj.get('source') or ''):
                         label = plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md')
                         if label not in seen:
@@ -555,6 +558,10 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
                                 'limit': int(proj.get('share') or budget),
                                 'kind': 'rules',
                             })
+                if opening_report.get('checked', 0) < opening_report.get('total', 0):
+                    # The scan cut project rule files (checked < total): keep the
+                    # "lengths not fully checked" warning instead of a false clean result.
+                    incomplete = True
     except Exception:
         incomplete = True
 
