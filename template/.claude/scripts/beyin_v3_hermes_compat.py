@@ -21,6 +21,20 @@ DIGESTS = {
 ZERO = "0" * 40
 
 
+def unsupported_build(head):
+    """Explain what an unpackaged Hermes revision loses, so the failure is actionable."""
+    return (f"Unsupported Hermes commit {head}. "
+            f"Supported builds: {', '.join(RELEASES.values())}. "
+            "The packaged patch is hash-verified against these exact revisions, so it is not applied to any other build. "
+            "What can still work on an unsupported build: if the Beyin plugin is enabled in the active Hermes profile "
+            "and its plugin API is compatible, messaging channels such as Telegram and WhatsApp keep receiving per-turn "
+            "context. This command checks neither condition, so confirm the plugin setup first. "
+            "What does not work: the CLI and TUI get no per-message directory context, because they need the patched "
+            "frontend. "
+            "See docs/v3/HERMES.md for plugin setup and the restart steps, or check out one of the supported builds in the "
+            "Hermes checkout (for example `git checkout v0.23.5`) and rerun this command.")
+
+
 def git(root, *args, stdin=None):
     # Inherited git hook/worktree environment must not redirect an explicit checkout.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -79,7 +93,7 @@ def operate(action, checkout):
         raise ValueError("--checkout must name the Hermes repository root.")
     head = git(root, "rev-parse", "HEAD").decode().strip()
     if head not in RELEASES:
-        raise ValueError(f"Unsupported Hermes commit {head}. Supported builds: {', '.join(RELEASES.values())}.")
+        raise ValueError(unsupported_build(head))
     patch = ASSETS / f"hermes-agent-{RELEASES[head]}.patch"
     data = patch.read_bytes()
     if hashlib.sha256(data).hexdigest() != DIGESTS.get(RELEASES[head]):

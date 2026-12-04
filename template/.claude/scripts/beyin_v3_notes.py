@@ -746,42 +746,106 @@ def _rule_lines(text):
             yield line.strip()
 
 
-def _similar_rule(engine, source, original, updated):
-    """A hint about one newly appended rule, scoped to a retained rule in the same file."""
+def _replaced_rules(original, edits, removed, added):
+    """(old line, new line) pairs that one targeted edit replaced: the old line is in that edit's
+    matched lines and leaves the file, the new line is in what the same edit wrote."""
+    crlf = '\r\n' in original
+    pairs = set()
+    for edit in edits or ():
+        old, new = (edit.get('old'), edit.get('new')) if isinstance(edit, dict) else (None, None)
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            continue
+        matches = _anchor_matches(original, old, crlf)
+        if len(matches) != 1:
+            continue  # an anchor that only an earlier edit of the request made: no evidence
+        start, end = matches[0]
+        first = original.rfind('\n', 0, start) + 1
+        last = original.find('\n', end)
+        last = len(original) if last < 0 else last
+        before = {line.strip() for line in original[first:last].splitlines()}
+        after = {line.strip() for line in (original[first:start] + new + original[end:last]).splitlines()}
+        pairs.update((gone, line) for gone in before - after if gone in removed
+                     for line in after - before if line in added)
+    return pairs
+
+
+def _similar_rule(engine, source, original, updated, edits=None):
+    """Repeat counts for Kurallar.md and a hint about one newly added rule.
+
+    Word overlap cannot tell a repeat, a reversal and an independent rule apart, so similarity
+    is only a hint and changes no count. A count grows only for an exact repeat of a rule line,
+    and moves to a new wording only when one edit replaced the old line with it.
+    """
     from collections import Counter
     from beyin_v3 import _tokens
     from beyin_v3_companion import rule_scopes, SCOPE_TAG
     from beyin_v3_writelog import connect_log, source_key
     old = Counter(_rule_lines(original))
     new = Counter(_rule_lines(updated))
+    added = new - old
     # Bound diagnostics for huge rewrites without delaying the actual edit.
-    if len(old) > 1000 or sum((new - old).values()) > 20:
+    if len(old) > 1000 or sum(added.values()) > 20:
         return
-    retained = [(line, rule_scopes(line), _tokens(SCOPE_TAG.sub('', line))) for line in old if new[line]]
+
+    def similarity(line, existing):
+        if line == existing:
+            return 1.0
+        terms, old_terms = _tokens(SCOPE_TAG.sub('', line)), _tokens(SCOPE_TAG.sub('', existing))
+        common = terms & old_terms
+        if rule_scopes(line) != rule_scopes(existing) or len(common) < 2:
+            return None
+        score = len(common) / len(terms | old_terms)
+        return score if score >= 1 / 3 else None
+
+    repeats = [line for line in added if old[line]]
+    removed = {line for line in old if not new[line]}
+    moves = {}
+    for score, gone, line in sorted(((similarity(line, gone), gone, line) for gone, line
+                                     in _replaced_rules(original, edits, removed, set(added))
+                                     if similarity(line, gone)), reverse=True):
+        if gone not in moves and line not in moves.values():
+            moves[gone] = (line, score)
     best = None
-    for line in new - old:
-        terms = _tokens(SCOPE_TAG.sub('', line))
-        scope = rule_scopes(line)
-        for existing, old_scope, old_terms in retained:
-            common = terms & old_terms
-            if scope != old_scope or len(common) < 2:
-                continue
-            score = len(common) / len(terms | old_terms)
-            if score >= 1 / 3 and (best is None or score > best[0]):
-                best = (score, existing)
-    if best is None:
+    for line in added:
+        for existing in old:
+            score = similarity(line, existing) if new[existing] else None
+            if score and (best is None or score > best[0]):
+                best = (score, existing, line)
+    if not repeats and not moves and best is None:
         return
-    score, existing = best
-    key = hashlib.sha256(existing.encode()).hexdigest()
     source = source_key(source)
+    count_of = 'SELECT count FROM repeated_rules WHERE source=? AND rule=?'
+    hint = None
     with connect_log(engine.store, write=True) as db:
         db.execute('CREATE TABLE IF NOT EXISTS repeated_rules '
                    '(source TEXT, rule TEXT, count INTEGER, last_at REAL, PRIMARY KEY(source, rule))')
-        db.execute('INSERT INTO repeated_rules VALUES (?,?,2,?) ON CONFLICT(source,rule) '
-                   'DO UPDATE SET count=count+1,last_at=excluded.last_at', (source, key, time.time()))
-        count, = db.execute('SELECT count FROM repeated_rules WHERE source=? AND rule=?', (source, key)).fetchone()
-    return {'existing': existing, 'similarity': round(score, 3), 'count': count,
-            'suggestion': 'Koşulları ve istisnaları kontrol ederek benzer kuralları birleştirmeyi değerlendirin.'}
+        for line in repeats:
+            db.execute('INSERT INTO repeated_rules VALUES (?,?,2,?) ON CONFLICT(source,rule) '
+                       'DO UPDATE SET count=count+1,last_at=excluded.last_at',
+                       (source, hashlib.sha256(line.encode()).hexdigest(), time.time()))
+        for gone, (line, score) in moves.items():
+            old_key = hashlib.sha256(gone.encode()).hexdigest()
+            row = db.execute(count_of, (source, old_key)).fetchone()
+            if row is None:
+                continue  # nothing stored to move
+            key = hashlib.sha256(line.encode()).hexdigest()
+            db.execute('DELETE FROM repeated_rules WHERE source=? AND rule=?', (source, old_key))
+            db.execute('INSERT INTO repeated_rules VALUES (?,?,?,?) ON CONFLICT(source,rule) '
+                       'DO UPDATE SET count=max(count,excluded.count),last_at=excluded.last_at',
+                       (source, key, row[0], time.time()))
+            count, = db.execute(count_of, (source, key)).fetchone()
+            if hint is None or score > hint['similarity']:
+                hint = {'existing': gone, 'similarity': round(score, 3), 'count': count,
+                        'suggestion': 'Eski satır bu düzenlemede değiştirildi; tekrar sayısı yeni yazıma taşındı.'}
+        if hint is None and best is not None:
+            score, existing, line = best
+            row = db.execute(count_of, (source, hashlib.sha256(existing.encode()).hexdigest())).fetchone()
+            hint = {'existing': existing, 'similarity': round(score, 3), 'count': row[0] if row else 1,
+                    'suggestion': ('Aynı kural yeniden yazıldı; tekrar sayısı arttı.' if existing == line else
+                                   'Benzer bir kural var; sayı değişmedi. Yeni kural eskisini tersine '
+                                   'çeviriyorsa eskisini aynı düzenlemede yeni yazımla değiştirin; aynı '
+                                   'kuralın tekrarıysa ikisini birleştirin; ikisi de geçerliyse ikisini bırakın.')}
+    return hint
 
 
 def repeated_rules(store, vault, state):
@@ -981,7 +1045,7 @@ def _apply(engine, request, committed, finalize=None):
         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
         if raw is not None and Path(source).name == 'Kurallar.md':
             try:
-                similar = _similar_rule(engine, source, decode_utf8(raw), text)
+                similar = _similar_rule(engine, source, decode_utf8(raw), text, request.get('edits'))
             except Exception:
                 similar = None  # Optional local diagnostics cannot invalidate a committed write.
             if similar:

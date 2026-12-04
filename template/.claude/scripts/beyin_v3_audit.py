@@ -127,22 +127,16 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
     return meta, body
 
 
-# Fenced blocks (``` or ~~~, any fence length) and inline code spans quote links, they do not make them.
-# A closing fence may end in \r: notes written on Windows keep CRLF line endings.
-_CODE_RE = re.compile(r'(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[`~]*[ \t\r]*$|(`+)[^\n]*?\2')
-
-
 def _link_keys_from_body(body: str, rel_path: str) -> tuple[tuple[bool, str], ...]:
     """(is_wikilink, folded vault key) for each link in the note body outside code.
 
-    Parsing is the core's (`_link_keys`, the same reader `rejected_dependents` uses) so
+    Parsing and skipping code are the core's (`_link_keys`, the same reader `rejected_dependents` uses) so
     [[note|alias]], [[note#heading]], [[note^block]], .md suffixes, URL-encoded and
     folder-relative Markdown paths read the same everywhere; keys are NFC + casefold so an
     NFD (macOS/iCloud) file name still matches the link a person typed.
     """
-    text = _CODE_RE.sub(' ', body)
     keys = []
-    for raw, key in _link_keys({'text': text, 'source': rel_path}):
+    for raw, key in _link_keys({'text': body, 'source': rel_path}):
         folded = _link_fold(key)
         if folded:
             keys.append((raw.startswith('[['), folded))
@@ -425,7 +419,8 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
             dirs.remove(d)
 
         for f in files:
-            if not f.endswith('.md'):
+            # A hidden .note is skipped like the cap scan skips it.
+            if not f.lower().endswith('.md') or f.startswith('.'):
                 continue
             if fold(f) in SYSTEM_EXCLUDED_FILES:
                 continue

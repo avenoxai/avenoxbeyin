@@ -15,6 +15,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import types
 import unittest
@@ -374,6 +375,21 @@ class CopyTest(IndexedVault):
         with self.assertRaises(OSError):
             hatirla.copy(self.vault, self.state, self.result, clipboard=refuse)
         self.assertEqual([e['eylem'] for e in self.lines()], ['kopyalanamadi'])
+
+    def test_copy_waits_for_a_slow_log_writer(self):
+        waiting = threading.Event()
+
+        def reserve():
+            waiting.set()
+            return hatirla.reserve(self.state, self.result)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with hatirla._locked(hatirla.log_path(self.state)):
+                reservation = pool.submit(reserve)
+                self.assertTrue(waiting.wait(5))
+                time.sleep(6)
+            hatirla.settle(self.state, reservation.result(timeout=10), hatirla.COPIED)
+        self.assertEqual([entry['eylem'] for entry in self.lines()], ['panoya_kopyalandi'])
 
     def test_two_windows_keep_each_others_lines(self):
         errors = []

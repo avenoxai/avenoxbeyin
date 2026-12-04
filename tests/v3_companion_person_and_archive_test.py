@@ -170,6 +170,23 @@ class CompanionPersonAndArchiveTest(unittest.TestCase):
         sources = companion.person_sources(self.vault)
         self.assertEqual(len(sources), 2)
 
+    def test_upper_case_md_person_note_is_loaded_like_sync_reads_it(self):
+        # Sync indexes Ayse.MD (scan_skips_file folds the case); glob('*.md') found it only on
+        # case-insensitive file systems, so the person card was missing on Linux.
+        self.seed()
+        p_dir = self.vault / 'notes' / 'kisiler'
+        p_dir.mkdir(parents=True)
+        person_text = '---\nkind: person\ntitle: Ayşe\n---\n# Ayşe\n\n## Beyan\n- Kız kardeşim.\n'
+        (p_dir / 'Ayse.MD').write_text(person_text, encoding='utf-8')
+        (p_dir / 'notlar.txt').write_text('# Not a person note\n', encoding='utf-8')
+        self.store.ingest({
+            'id': 'ayse', 'kind': 'person', 'status': 'active', 'source': 'notes/kisiler/Ayse.MD',
+            'text': person_text, 'visibility': 'internal', 'updated_at': '2026-10-18T00:00:00Z'})
+        self.assertEqual([path.name for path in companion.person_sources(self.vault)], ['Ayse.MD'])
+        ctx = companion.context(self.store, 8000, 'session-1', 'claude')
+        self.assertIn('[notes/kisiler/Ayse.MD]', ctx)
+        self.assertIn('Kız kardeşim.', ctx)
+
     def test_excerpt_person_strips_empty_placeholders(self):
         sample = (
             "# Ayşe Yılmaz\n\n"

@@ -736,7 +736,7 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
     """
     vault = Path(vault).resolve()
     target = directory(vault) if target is None else target
-    configured, valid = read_limits(state) if state is not None else (dict(DEFAULT_LIMITS), True)
+    configured, valid = read_limits(state) if state is not None else (dict(LIMITS), True)
 
     def scan_dir(dir_path, dir_name):
         """Scan a single directory for companion files and limits."""
@@ -939,42 +939,35 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 files = report.get('files', {})
                 if name in files:
                     over.append(f'{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
-        # Project directories over-limit files
-        for proj in report.get('projects', []):
-            for name in proj.get('over_limit', []):
-                files = proj.get('files', {})
-                if name in files:
-                    over.append(f'{proj["directory"]}/{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
         if over:
             python = 'py -3' if sys.platform == 'win32' else 'python3'
-            if parallel and any('Last-Session.md' in o for o in over):
-                # Find the Last-Session.md that's over limit
-                chars = None
-                if 'Last-Session.md' in report.get('over_limit', []):
-                    chars = report['files']['Last-Session.md']['chars']
+            if parallel and 'Last-Session.md' in report.get('over_limit', []):
+                chars = report['files']['Last-Session.md']['chars']
+                suggested = ((chars + 999) // 1000) * 1000
+                if suggested <= LIMIT_RANGE[1]:
+                    advice = (f'If these cards are still needed, consider: {python} beyin.py preferences '
+                              f'--last-session-chars {suggested} (fits the current file, not future growth). ')
                 else:
-                    for proj in report.get('projects', []):
-                        if 'Last-Session.md' in proj.get('over_limit', []):
-                            chars = proj['files']['Last-Session.md']['chars']
-                            break
-                if chars is not None:
-                    suggested = ((chars + 999) // 1000) * 1000
-                    if suggested <= LIMIT_RANGE[1]:
-                        advice = (f'If these cards are still needed, consider: {python} beyin.py preferences '
-                                  f'--last-session-chars {suggested} (fits the current file, not future growth). ')
-                    else:
-                        advice = 'The file exceeds the supported limit; coordinate a handoff review before archiving. '
-                    lines.append('Memory hygiene: ' + '; '.join(over) + '. Parallel-session notices are enabled. '
-                                 "Do not compact other sessions' fresh cards just to clear this warning. " + advice +
-                                 'Only edit your own card; coordinate compaction after other sessions finish.\n')
-                else:
-                    lines.append('Memory hygiene: ' + '; '.join(over) + f'. Before other memory writes run: {python} beyin.py companion-compact '
-                                 '(moves old entries verbatim to a private archive, deletes nothing). Do not read the whole file; '
-                                 'afterwards rewrite in place, never append.\n')
+                    advice = 'The file exceeds the supported limit; coordinate a handoff review before archiving. '
+                lines.append('Memory hygiene: ' + '; '.join(over) + '. Parallel-session notices are enabled. '
+                             "Do not compact other sessions' fresh cards just to clear this warning. " + advice +
+                             'Only edit your own card; coordinate compaction after other sessions finish.\n')
             else:
                 lines.append('Memory hygiene: ' + '; '.join(over) + f'. Before other memory writes run: {python} beyin.py companion-compact '
                              '(moves old entries verbatim to a private archive, deletes nothing). Do not read the whole file; '
                              'afterwards rewrite in place, never append.\n')
+        for proj in report.get('projects', []):
+            files = proj.get('files', {})
+            for name in proj.get('over_limit', []):
+                if name not in files:
+                    continue
+                prefix = (f'Memory hygiene: {proj["directory"]}/{name} is {files[name]["chars"]} chars '
+                          f'(limit {files[name]["limit"]}). ')
+                if parallel and name == 'Last-Session.md':
+                    prefix += 'Only edit your own card. After other sessions finish, '
+                    lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
+                else:
+                    lines.append(prefix + 'Move old entries verbatim to a separate archive note.\n')
     if rules and rules.get('clipped'):
         share = rules.get('share', 0)
         chars = rules.get('chars', 0)
@@ -1868,8 +1861,9 @@ def person_sources(vault, target=None):
         try:
             resolved = lexical.resolve()
             if resolved.is_relative_to(vault) and resolved.is_dir() and not resolved.is_symlink():
-                for p_file in sorted(resolved.glob('*.md')):
-                    if (p_file.is_file() and not p_file.is_symlink() and
+                # glob('*.md') is case-sensitive on Linux; sync reads Ayse.MD as a note everywhere.
+                for p_file in sorted(resolved.iterdir()):
+                    if (p_file.name.casefold().endswith('.md') and p_file.is_file() and not p_file.is_symlink() and
                             not p_file.name.startswith('.') and p_file not in seen):
                         seen.add(p_file)
                         found.append(p_file)
@@ -2024,7 +2018,7 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None):
+            rules_project=None, loaded=None, *, ambient_snapshot=True):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2335,7 +2329,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100),
                                    exclude_folder=observation_folder)
     elif remaining > 200:
-        if not companion_clipped:
+        if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
                                             exclude_folder=observation_folder)
         else:

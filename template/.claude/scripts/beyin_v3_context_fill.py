@@ -125,7 +125,8 @@ def _usage_tokens(usage):
 
 def _has_optout_text(value):
     if isinstance(value, str):
-        return "[kaydetme]" in value.casefold()
+        from beyin_v3_hook import has_opt_out
+        return has_opt_out(value)
     if isinstance(value, list):
         return any(_has_optout_text(item.get("text") if isinstance(item, dict) else item) for item in value)
     return False
@@ -206,7 +207,7 @@ def _extract_context_tokens(payload, transcript_session=None):
                 content = row["message"].get("content")
                 texts = ([content] if isinstance(content, str) else
                          [part.get("text", "") for part in content if isinstance(part, dict)])
-                if any(isinstance(text, str) and "[kaydetme]" in text for text in texts):
+                if any(_has_optout_text(text) for text in texts):
                     return 0
                 break
             if not tokens and row.get("type") == "assistant" and not row.get("isApiErrorMessage"):
@@ -304,11 +305,11 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
 
         # Check for [kaydetme] opt-out in prompt (same as receipt_reminder)
         prompt = payload.get("prompt") or ""
-        if _has_optout_text(prompt) or (prompt and "[kaydetme]" in str(prompt).casefold()):
+        if _has_optout_text(prompt) or (prompt and _has_optout_text(str(prompt))):
             return None
         if harness == "antigravity":
             last_input = payload.get("lastUserInput") or ""
-            if _has_optout_text(last_input) or (last_input and "[kaydetme]" in str(last_input).casefold()):
+            if _has_optout_text(last_input) or (last_input and _has_optout_text(str(last_input))):
                 return None
 
         # Extract context tokens from the last model response

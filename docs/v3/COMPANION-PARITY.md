@@ -204,9 +204,12 @@ Düzeltme dört parçadır:
   klasöründeki `companion-limits.json` dosyasına yazılır. Eski sürümler bilinmeyen tercih
   alanını reddettiği için bu seçim rollback sonrasında hook'ları bozmaz; karşılığında ayar
   makineye özeldir. Bozuk bir sınır dosyası sessizce ezilmez, varsayılanlar kullanılır.
-- **Görünürlük.** Sınır aşılırsa companion bağlamının ilk satırı tek bir `Memory hygiene:`
-  uyarısıdır. Uyarı dosya adını, gerçek boyutu ve sınırı yazar, ajana dosyayı baştan sona
-  okumamasını ve `companion-compact` çalıştırmasını söyler. Uyarı bağlam bütçesinin
+- **Görünürlük.** Sınır aşılırsa companion bağlamı `Memory hygiene:` uyarısıyla başlar.
+  Uyarı dosya adını, gerçek boyutu ve sınırı yazar. Ana companion için
+  `companion-compact` önerir. Proje dosyaları için ayrı bir uyarı, eski kayıtları
+  olduğu gibi ayrı bir arşiv notuna taşımayı önerir. Paralel oturum bildirimi açıkken
+  proje `Last-Session.md` uyarısı arşivlemeyi diğer oturumlar bitene kadar erteler.
+  Uyarı bağlam bütçesinin
   içindedir. Paralel oturum bildirimi açıkken `Last-Session.md` sınırı aşılırsa uyarı,
   başka oturumların taze kartlarını sırf uyarıyı kaldırmak için arşivlememeyi söyler.
   Mevcut dosyayı sığdıran, 1.000 karaktere yuvarlanmış `--last-session-chars` önerisini

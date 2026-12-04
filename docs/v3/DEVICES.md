@@ -4,10 +4,9 @@ Beyin yerel önceliklidir ve varsayılan kurulum tek bilgisayar içindir. `beyin
 komutu, aynı vault'u birden çok cihazda kullanmak isteyenler için **isteğe bağlı ve kademeli**
 bir düzenin ilk adımıdır. Komutu hiç çalıştırmazsan hiçbir şey değişmez.
 
-Bu ilk adım git ve arka plan işi gerektirmeyen iki kademeyi kapsar. Git ile birden çok
-bilgisayar ve her zaman açık bir merkez makine [#205](https://github.com/avenoxai/avenoxbeyin/issues/205)
-altında ayrı değişiklikler olarak ele alınıyor; o zamana kadar git ile eşitleme kuralları
-[MULTI-MACHINE.md](MULTI-MACHINE.md) içindedir.
+Bu ilk adım git gerektirmeyen `solo`/`phone` kademeleriyle birlikte Git paylaşımı kullanan `computers`
+kademesini ve tek turluk güvenli `--sync-once` eşitlemesini kapsar. Merkezi sunucu ve arka plan
+zamanlayıcısı bu kapsamda değildir; git kuralları [MULTI-MACHINE.md](MULTI-MACHINE.md) içindedir.
 
 ## Kademeler
 
@@ -15,6 +14,7 @@ altında ayrı değişiklikler olarak ele alınıyor; o zamana kadar git ile eş
 |---|---|---|---|
 | `solo` | Tek bilgisayar. Varsayılan. | Yok | Yok |
 | `phone` | Bir bilgisayar + telefon/tablet. Telefonda notları Obsidian ile okur ve düzenlersin; Beyin bilgisayarda çalışır. | Bir dosya eşitleme servisi: iCloud, Obsidian Sync ya da başka biri | iCloud: ücretsiz kotaya sığarsa yok. Obsidian Sync: ücretli abonelik |
+| `computers` | Ortak Git uzak deposunu paylaşan birden çok bilgisayar. Tek turluk `--sync-once` ile güvenli fetch/rebase ve yerel indeks eşitlemesi yapar. | Git deposu, uzak depo (`remote`) ve izleyen dal (`upstream`) | Yok |
 
 `--apply --level solo` her zaman geri dönüş yoludur: `devices.json` bozuksa ya da bu sürümün
 tanımadığı bir ayar taşıyorsa (ör. daha yeni bir sürümden geri dönüldüyse) onu da varsayılana çevirir.
@@ -74,6 +74,18 @@ Obsidian ile klasörü açmak. Runtime state iCloud'a konmaz.
 python3 beyin.py devices --apply --level phone --phone-sync obsidian-sync
 ```
 
+### İki ya da daha çok bilgisayar, Git (`computers`)
+
+```sh
+python3 beyin.py devices --plan  --level computers
+python3 beyin.py devices --apply --level computers
+python3 beyin.py devices --sync-once          # fetch/rebase + yerel beyin sync
+python3 beyin.py devices --sync-once --push   # temizse yereli de uzak depoya gönder
+```
+
+- `--sync-once` arka plan işi kurmaz, kirli çalışma ağacını sessizce commit/stash etmez (`dirty_worktree`, çıkış `2`) ve rebase çakışmasını sessizce ezmez (`conflict`, çıkış `2` + elle çözüm adımları).
+- `--apply --level solo` ile her zaman varsayılana dönülebilir (`devices-sync-last.json` dahil makine-yerel özet temizlenir).
+
 ## Git deposu olan vault
 
 Plan iki durumu uyarı olarak yazar; komut git'e dokunmaz:
@@ -104,7 +116,8 @@ gerektirmez. Git dizinini eşitlenen klasörün dışında tut ya da bu vault'ta
 | `git init --separate-git-dir` ile kurulmuş kasada `.git` dosyası algılama ve uyarısı | Bu sürümle denendi |
 | iPhone'da Obsidian ile aynı iCloud klasörü | Denendi (bu sürüm vault'a yazmadığı için telefon tarafı değişmez) |
 | `obsidian-sync` ve `other` telefon seçenekleri | Denenmedi |
-| Windows ve Linux'ta `--detect` | Birim testleriyle sınandı, gerçek makinede denenmedi |
+| Windows 11 (Python 3.14): `computers` kademesi (`--detect`, `--plan`, `--apply`, `--sync-once`, `--sync-once --push`, `--apply --level solo`) iki ayrı yerel klon yolunda sentetik bare repo ile çevrimdışı yazım, makbuz/indeks senkronu ve çakışma kurtarma testleri | Bu sürümle sınandı |
+| Windows ve Linux'ta `phone --detect` | Birim testleriyle sınandı, gerçek makinede denenmedi |
 
 ## Bilinen sınırlar
 

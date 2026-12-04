@@ -218,10 +218,18 @@ def vendored_hint(sources, limit=5):
 
 def archive_hint(sources, records=None, limit=5):
     """Indexed notes under an archive-looking directory that lack a retired status.
-    Information for doctor; None when there is none."""
+    Information for doctor; None when there is none.
+
+    A record whose effective visibility is not public or internal is left out: it never reaches
+    automatic context, so retiring or excluding it fixes nothing. companion-compact writes its
+    monthly `Arşiv/` files this way. The engine's classifier is used, so an older index row that
+    still stores `visibility: internal` next to a privacy flag or tag counts as private too."""
     try:
-        from beyin_v3 import RETIRED_STATUSES, _status_word
+        from beyin_v3 import RETIRED_STATUSES, _status_word, effective_visibility
     except ImportError:
+        def effective_visibility(record):
+            return record.get("visibility", "internal") if isinstance(record, dict) else None
+
         RETIRED_STATUSES = frozenset(("superseded", "retired", "archived", "archive", "deprecated", "obsolete",
                                       "replaced", "arsiv", "arsivlendi", "eski", "emekli", "gecersiz"))
         def _status_word(record):
@@ -238,7 +246,8 @@ def archive_hint(sources, records=None, limit=5):
     for item in pool:
         if isinstance(item, dict):
             source = item.get("source") or ""
-            is_retired = _status_word(item) in RETIRED_STATUSES
+            is_retired = (_status_word(item) in RETIRED_STATUSES
+                          or effective_visibility(item) not in ("public", "internal"))
         elif isinstance(item, (list, tuple)):
             source = item[0] if item else ""
             is_retired = bool(item[1]) if len(item) > 1 else False
