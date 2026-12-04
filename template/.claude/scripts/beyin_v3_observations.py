@@ -71,7 +71,7 @@ def _valid(row):
             and (row.get('note') is None or isinstance(row['note'], str)))
 
 
-def _rows(state, ledger=LEDGER, valid=_valid, identity=IDENTITY):
+def _rows(state, ledger=LEDGER, valid=_valid, identity=IDENTITY, bound=None):
     """{id: last valid row}, in first-seen order.
 
     Each physical line is decoded on its own, so a torn line (also one cut inside a multibyte
@@ -85,7 +85,7 @@ def _rows(state, ledger=LEDGER, valid=_valid, identity=IDENTITY):
         data = path.read_bytes()
     except FileNotFoundError:
         return {}
-    return _folded(data.split(b'\n'), valid=valid, identity=identity)
+    return _folded(data.split(b'\n'), bound=bound, valid=valid, identity=identity)
 
 
 def _tail(state, max_rows, max_bytes, ledger=LEDGER, valid=_valid, identity=IDENTITY, bound=None):
@@ -673,17 +673,26 @@ def _instant(value):
 def _valid_question(row):
     return (isinstance(row, dict) and isinstance(row.get('id'), str) and bool(_QID.fullmatch(row['id']))
             and row.get('status') in QUESTION_STATUSES and _question_text(row.get('text'))
-            and _instant(row.get('created_at')) is not None
-            and (row.get('asked_at') is None or _instant(row['asked_at']) is not None)
-            and (row.get('answer') is None or (isinstance(row['answer'], str) and bool(_ID.fullmatch(row['answer'])))))
+            and _instant(row.get('created_at')) is not None and 'asked_at' in row and 'answer' in row
+            and (row['asked_at'] is None or _instant(row['asked_at']) is not None)
+            and (row['answer'] is None or (isinstance(row['answer'], str) and bool(_ID.fullmatch(row['answer'])))))
 
 
 def _questions(state):
-    """{id: last valid question row}; a later row never changes a question's words."""
-    return _rows(state, QUESTIONS, _valid_question, QUESTION_IDENTITY)
+    """{id: last valid question row}; a later row never changes a question's words.
+
+    Read as the opening's window reads it (opening_question): a row counts only when its id is the
+    id ask gives its text, so the newest row of an id is the question's state in both readers."""
+    return _rows(state, QUESTIONS, _valid_question, QUESTION_IDENTITY, _own_question_id)
 
 
-QUESTION_IDENTITY = ('text', 'created_at')
+# The id binds the text (_own_question_id), so the text is the whole identity.
+QUESTION_IDENTITY = ('text',)
+
+
+def _created(row):
+    """Oldest first by the instant, not by the spelling of the time; the id breaks a tie."""
+    return _instant(row['created_at']), row['id']
 
 
 def _question_id(text):
@@ -783,8 +792,7 @@ def _clean(state, row):
 def questions(state):
     """The open questions; one whose text the current secret rules refuse is listed without it."""
     from beyin_v3_projections import _local_zone, receipt_day
-    rows = sorted((row for row in _questions(state).values() if row['status'] == 'open'),
-                  key=lambda row: (row['created_at'], row['id']))
+    rows = sorted((row for row in _questions(state).values() if row['status'] == 'open'), key=_created)
     listed = []
     for row in rows:
         item = {'id': row['id'], 'date': receipt_day(row['created_at'], _local_zone()), 'asked_at': row['asked_at']}
@@ -797,17 +805,18 @@ def opening_question(state, now=None, max_rows=OPENING_MAX_NOTES, max_bytes=OPEN
     """(id, text, open count, cut) of the question the opening shows, or None; read-only.
 
     The open question never asked comes first (oldest first), else the one asked longest ago, and
-    only when that was at least 7 days ago. Every render and every session gets the same answer
-    until the agent records `asked`, `answer` or `drop`. Only the opening's window of the ledger is
+    only when that was at least 7 days ago. While the window holds the same rows, every render and
+    every session gets the same answer until the agent records `asked`, `answer` or `drop`. Only the opening's window of the ledger is
     read (_tail: the newest max_rows rows within its last max_bytes); a question's newest row is its
     state, so each question seen there is seen as it is now. cut: older rows were left out, so the
-    open count is a lower bound and an older open question can wait unseen (`questions` lists it)."""
+    open count is a lower bound and an older open question can wait unseen (`questions` lists it).
+    The count is of every open question in the window, also one the secret rules withhold."""
     now = now or datetime.now(timezone.utc)
     rows, cut = _tail(state, max_rows, max_bytes, QUESTIONS, _valid_question, QUESTION_IDENTITY, _own_question_id)
-    candidates = [row for row in rows.values() if row['status'] == 'open' and _clean(state, row)]
-    waiting = [(_instant(row['asked_at']), row) for row in candidates]
+    open_rows = [row for row in rows.values() if row['status'] == 'open']
+    waiting = [(_instant(row['asked_at']), row) for row in open_rows if _clean(state, row)]
     waiting = [(last, row) for last, row in waiting if last is None or now - last >= QUIET]
     if not waiting:
         return None
-    last, row = min(waiting, key=lambda item: (item[0] is not None, item[0] or now, item[1]['created_at'], item[1]['id']))
-    return row['id'], row['text'], len(candidates), cut
+    last, row = min(waiting, key=lambda item: (item[0] is not None, item[0] or now, _created(item[1])))
+    return row['id'], row['text'], len(open_rows), cut

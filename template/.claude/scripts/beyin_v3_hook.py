@@ -2053,6 +2053,13 @@ def main(*, grant_origin=None):
                 limit = opening_limit
                 # One open question about the user (#94); read-only: the agent records when it asks.
                 ask = event == 'SessionStart' and not folder_asked
+                if ask:
+                    # Read once per SessionStart: every render below (client re-budgets) shows the same.
+                    try:
+                        from beyin_v3_observations import opening_question
+                        ask = opening_question(state) or False
+                    except Exception:
+                        ask = False  # a question must never cost the session its context
 
                 def render_opening(budget):
                     report = {}

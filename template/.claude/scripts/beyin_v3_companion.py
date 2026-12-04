@@ -1875,6 +1875,7 @@ def person_sources(vault, target=None):
 
 
 OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
+QUESTION_LABEL = 'Açık soru ('
 
 
 def observations_block(store, ask=False):
@@ -1885,20 +1886,21 @@ def observations_block(store, ask=False):
     freshness); a pending observation is only a number, its words never reach the opening.
     The counts come from the opening's window (opening_counts): a cut count is shown as "en az N".
     With ask, the one open question waiting longest sits before the count line, so a tight
-    opening drops it first. Showing it records nothing: the agent records when it asks."""
+    opening drops it first. Showing it records nothing: the agent records when it asks.
+    ask is True (read the question here) or the opening_question result a caller read once."""
     from beyin_v3 import ReadBudgetExceeded
     from beyin_v3_observations import OPENING_MAX_BYTES, opening_counts, opening_question
     approvals, pending, at_least = opening_counts(store)  # from the index: no note file is read to count
     asked = ''
     if ask:
         try:
-            chosen = opening_question(store.state_dir)
+            chosen = opening_question(store.state_dir) if ask is True else ask
         except Exception:
             chosen = None  # a question must never cost the approved readings their place
         if chosen:
             ident, text, total, cut = chosen
             # From the ledger's window: when it cut older rows, the open count is a lower bound.
-            asked = f'Açık soru (1/{"en az " if cut else ""}{total}): {text} (`{ident}`)\n'
+            asked = f'{QUESTION_LABEL}1/{"en az " if cut else ""}{total}): {text} (`{ident}`)\n'
     records = [record for record, _ in approvals]
     sources = [record['source'] for record in records]
     fresh = set()
@@ -1934,10 +1936,15 @@ def observations_block(store, ask=False):
 
 
 def observation_view(block, budget):
-    """The whole block, else its last line (the pending count), else nothing: never a cut line."""
+    """The whole block, else the block without the open question (it yields first), else its last
+    line (the pending count), else nothing: never a cut line."""
     if len(block) <= budget:
         return block
-    count = '\n' + block.splitlines(keepends=True)[-1]
+    lines = block.splitlines(keepends=True)
+    readings = ''.join(line for line in lines if not line.startswith(QUESTION_LABEL))
+    if readings.strip() and len(readings) <= budget:
+        return readings
+    count = '\n' + lines[-1]
     return count if len(count) <= budget else ''
 
 
@@ -2310,7 +2317,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # so it can never cost Kurallar.md or a floor a line (#94).
         shown_block = observation_view(block, budget - len(text))
         text += shown_block
-        if shown_block != block:
+        if shown_block not in (block, ''.join(line for line in block.splitlines(keepends=True)
+                                              if not line.startswith(QUESTION_LABEL))):
             observed = []  # the readings are not shown: retrieval may show those notes as usual
     extra = ''
     related_records = []
