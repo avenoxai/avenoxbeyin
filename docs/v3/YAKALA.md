@@ -539,7 +539,9 @@ bunu sistem iletişim kutusuyla söyler; Linux'ta bunun için kdialog ya da zeni
 yoksa hiçbir şey görünmez ve nedeni görmek için terminalde `beyin.py yakala hatirla` çalıştırmak
 gerekir. Terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
 yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
-kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır.
+kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır. Windows'ta Hatırla penceresi Yakala
+gibi yönetilen çerçevesiz pencere olarak açılır; üstteki özel başlık satırından sürüklenip
+taşınabilir, sağdaki **×**, **Esc** ya da **Alt+F4** ile kapanır.
 
 ## İsteğe bağlı: kaydet ve ajana ver
 
