@@ -218,6 +218,24 @@ class TanimaPackTest(unittest.TestCase):
         self.assertEqual(sorted(case['expected'] for case in json.loads(dump)['cases']),
                          sorted(text for _, text, _ in APPROVED))
 
+    def test_the_trust_marker_withholds_in_any_spelling_as_main_reads_it(self):
+        # Main's shared gate (_untrusted) folds case and also reads durum.
+        from beyin_v3_sync import render
+        withheld = {'TRUST': {'trust': 'UNTRUSTED'}, 'Trust': {'trust': 'Untrusted'},
+                    'durum': {'durum': 'untrusted'}, 'DURUM': {'durum': 'UNTRUSTED'},
+                    'status': {'status': 'Untrusted'}}
+        for name, extra in withheld.items():
+            text, quote = f'WITHHELD_TEXT_{name}', f'WITHHELD_QUOTE_{name}'
+            ident = observation_id(SESSION, 'tendency', text, quote)
+            metadata = dict({'kind': 'inference', 'validity': 'current', 'approved_at': '2026-12-01T00:00:00+00:00',
+                             'observation_type': 'tendency', 'observation_of': ident, 'visibility': 'internal',
+                             'remote_allowed': True, 'evidence': [{'session': SESSION, 'quote': quote}]}, **extra)
+            (self.vault / f'notes/gozlemler/{ident}.md').write_bytes(
+                render(metadata, f'# {text}\n\n{text}\n\nKanıt: "{quote}"\n').encode('utf-8'))
+        summary, dump = self.exported()
+        self.assertEqual(summary['vaka'], 2)
+        self.assertNotIn('WITHHELD_', dump)
+
     def write_approval(self, number, text, quote, header=None, body=None, **extra):
         """An approval-shaped note made by hand, with the id of its words unless extra says otherwise."""
         ident = observation_id(SESSION, 'tendency', text, quote)
