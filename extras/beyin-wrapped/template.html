@@ -436,6 +436,80 @@
     .btn-ed.x { background: #000000; color: #ffffff; border: 1px solid rgba(234, 228, 215, 0.35); }
     .btn-ed.ghost { background: transparent; color: var(--paper); border: 1.5px solid rgba(234, 228, 215, 0.4); }
 
+    /* Quiz Slide */
+    .quiz-opts {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      width: 100%;
+      max-width: 460px;
+      margin-top: 24px;
+    }
+    .quiz-btn {
+      width: 100%;
+      text-align: left;
+      padding: 16px 20px;
+      background: rgba(21, 21, 24, 0.85);
+      color: var(--paper);
+      border: 2px solid rgba(234, 228, 215, 0.28);
+      border-radius: 10px;
+      font-family: var(--font-display);
+      font-size: 24px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+    }
+    .quiz-btn:hover { border-color: var(--mustard); transform: translateX(4px); }
+    .quiz-btn.correct { background: var(--olive); border-color: var(--paper); color: var(--paper); }
+    .quiz-btn.wrong { background: var(--crimson); border-color: var(--paper); color: var(--paper); opacity: 0.72; }
+
+    /* Thermal Receipt Slide (Avenox Paper Makbuz) */
+    .receipt-paper {
+      width: 100%;
+      max-width: 420px;
+      background: var(--paper);
+      color: var(--ink);
+      padding: 24px 26px;
+      border: 2.5px solid var(--ink);
+      box-shadow: 8px 8px 0 var(--ink);
+      font-family: var(--font-mono);
+      text-align: left;
+    }
+    .rcp-head {
+      text-align: center;
+      border-bottom: 2px dashed rgba(11, 11, 13, 0.35);
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+    }
+    .rcp-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      padding: 6px 0;
+    }
+    .rcp-total {
+      border-top: 2px dashed rgba(11, 11, 13, 0.35);
+      margin-top: 10px;
+      padding-top: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-weight: 700;
+    }
+    .swatch-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+    .swatch {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid rgba(234, 228, 215, 0.5);
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+    .swatch.active { border-color: #ffffff; transform: scale(1.2); }
+
     .brand-footer {
       position: relative;
       z-index: 25;
@@ -487,7 +561,81 @@
       .arrow-svg { transform: rotate(90deg); width: 38px; height: 26px; justify-self: start; }
       .daily-svg { height: 135px; }
       .dossier { grid-template-columns: 1fr; gap: 14px; padding: 16px 0; }
-      .brand-footer { padding: 8px 18px 14px; font-size: 10px; }
+      /* Quiz Slide */
+    .quiz-opts {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      width: 100%;
+      max-width: 460px;
+      margin-top: 24px;
+    }
+    .quiz-btn {
+      width: 100%;
+      text-align: left;
+      padding: 16px 20px;
+      background: rgba(21, 21, 24, 0.85);
+      color: var(--paper);
+      border: 2px solid rgba(234, 228, 215, 0.28);
+      border-radius: 10px;
+      font-family: var(--font-display);
+      font-size: 24px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+    }
+    .quiz-btn:hover { border-color: var(--mustard); transform: translateX(4px); }
+    .quiz-btn.correct { background: var(--olive); border-color: var(--paper); color: var(--paper); }
+    .quiz-btn.wrong { background: var(--crimson); border-color: var(--paper); color: var(--paper); opacity: 0.72; }
+
+    /* Thermal Receipt Slide (Avenox Paper Makbuz) */
+    .receipt-paper {
+      width: 100%;
+      max-width: 420px;
+      background: var(--paper);
+      color: var(--ink);
+      padding: 24px 26px;
+      border: 2.5px solid var(--ink);
+      box-shadow: 8px 8px 0 var(--ink);
+      font-family: var(--font-mono);
+      text-align: left;
+    }
+    .rcp-head {
+      text-align: center;
+      border-bottom: 2px dashed rgba(11, 11, 13, 0.35);
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+    }
+    .rcp-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      padding: 6px 0;
+    }
+    .rcp-total {
+      border-top: 2px dashed rgba(11, 11, 13, 0.35);
+      margin-top: 10px;
+      padding-top: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-weight: 700;
+    }
+    .swatch-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+    .swatch {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid rgba(234, 228, 215, 0.5);
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+    .swatch.active { border-color: #ffffff; transform: scale(1.2); }
+
+    .brand-footer { padding: 8px 18px 14px; font-size: 10px; }
       .tap-zone { display: block; position: absolute; top: 64px; bottom: 88px; z-index: 18; }
       .tap-left { left: 0; width: 25%; }
       .tap-right { right: 0; width: 32%; }
@@ -533,8 +681,18 @@
         </div>
       </article>
 
-      <!-- 2. HERO METRIC & TOKEN BREAKDOWN -->
-      <article class="slide" data-module="tokens" data-idx="1">
+      <!-- 2. INTERACTIVE QUIZ -->
+      <article class="slide" data-module="quiz" data-idx="1">
+        <div class="col-full" style="align-items:center; text-align:center;">
+          <div class="kicker anim d1">TAHMİN ET</div>
+          <h2 class="sec-title anim d2" id="quizQuestion" style="max-width:640px;">Sence bu dönem toplam kaç token yaktın?</h2>
+          <div class="quiz-opts anim d3" id="quizOpts"></div>
+          <div id="quizFeedback" style="margin-top:14px; font-family:var(--font-mono); font-size:12px; color:var(--mustard); min-height:18px;"></div>
+        </div>
+      </article>
+
+      <!-- 3. HERO METRIC & TOKEN BREAKDOWN -->
+      <article class="slide" data-module="tokens" data-idx="2">
         <div class="grid-2">
           <div>
             <div class="kicker anim d1" id="heroMetricLabel">YAZILAN KELİME</div>
@@ -546,8 +704,33 @@
         </div>
       </article>
 
-      <!-- 3. TOP THEMES -->
-      <article class="slide" data-module="themes" data-idx="2">
+      <!-- 4. THERMAL RECEIPT (API COST) -->
+      <article class="slide" data-module="receipt" data-idx="3">
+        <div class="grid-2">
+          <div>
+            <div class="kicker anim d1">API KARŞILIĞI</div>
+            <h2 class="sec-title anim d2">Makbuzunu <span class="hero-accent">keselim.</span></h2>
+            <p class="lead-copy anim d3" id="receiptNote">Standart API birim fiyatlarıyla aynı hacmin tahmini faturası ve önbellek tasarrufun.</p>
+          </div>
+          <div class="receipt-paper anim d3">
+            <div class="rcp-head">
+              <div style="font-weight:700; font-size:14px; letter-spacing:0.1em;">AVENOX BEYİN MAKBUZU</div>
+              <div style="font-size:11px; opacity:0.7; margin-top:3px;" id="rcpPeriod">2026 YILLIK ÖZET</div>
+            </div>
+            <div class="rcp-row"><span>GİRDİ TOKEN</span><span id="rcpIn">0</span></div>
+            <div class="rcp-row"><span>ÇIKTI TOKEN</span><span id="rcpOut">0</span></div>
+            <div class="rcp-row"><span>CACHE OKUMA</span><span id="rcpCache">0</span></div>
+            <div class="rcp-row" style="color:var(--olive); font-weight:700;"><span>CACHE TASARRUFU</span><span id="rcpSaved">$0</span></div>
+            <div class="rcp-total">
+              <span style="font-size:12px;">TAHMİNİ API DEĞERİ</span>
+              <span style="font-size:26px; color:var(--crimson);" id="rcpTotal">$0</span>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 5. TOP THEMES -->
+      <article class="slide" data-module="themes" data-idx="4">
         <div class="grid-2">
           <div>
             <div class="kicker anim d1">ODAĞIN MERKEZİ</div>
@@ -651,6 +834,13 @@
             <button class="btn-ed ghost" id="copyBtn" type="button">KOPYALA</button>
             <button class="btn-ed ghost" id="replayBtn" type="button">BAŞTAN İZLE</button>
           </div>
+          <div class="swatch-row anim d3" id="swatchRow">
+            <span style="font-family:var(--font-mono); font-size:10px; color:var(--muted); letter-spacing:0.1em;">KART RENGİ:</span>
+            <button class="swatch active" data-theme="dark" style="background:#151518;" type="button" aria-label="Antrasit"></button>
+            <button class="swatch" data-theme="paper" style="background:#eae4d7;" type="button" aria-label="Kağıt"></button>
+            <button class="swatch" data-theme="crimson" style="background:#c92a2a;" type="button" aria-label="Kırmızı"></button>
+            <button class="swatch" data-theme="mustard" style="background:#f5d033;" type="button" aria-label="Hardal"></button>
+          </div>
           <div id="shareToast" style="margin-top:10px; font-family:var(--font-mono); font-size:11px; color:var(--mustard); min-height:16px;"></div>
         </div>
       </article>
@@ -720,7 +910,8 @@
       function tick(now) {
         const dt = now - last;
         last = now;
-        if (!paused && current < total - 1) {
+        const curMod = slides[current] ? slides[current].dataset.module : "";
+        if (!paused && current < total - 1 && curMod !== "quiz") {
           elapsed += dt;
           segs[current].fill.style.width = Math.min(100, (elapsed / DURATION) * 100) + "%";
           if (elapsed >= DURATION) goTo(current + 1);
@@ -782,6 +973,40 @@
           if (p < 1) requestAnimationFrame(frame);
         }
         requestAnimationFrame(frame);
+      }
+
+      // Interactive Quiz Population
+      if (data.quiz && $("quizQuestion")) {
+        $("quizQuestion").textContent = data.quiz.question || "Tahminin ne?";
+        const qOpts = $("quizOpts");
+        (data.quiz.options || []).forEach((opt, i) => {
+          const btn = document.createElement("button");
+          btn.className = "quiz-btn";
+          btn.type = "button";
+          btn.innerHTML = `<span>${opt}</span><span style="font-family:var(--font-mono);font-size:12px;opacity:0.65;">0${i + 1}</span>`;
+          btn.addEventListener("click", () => {
+            const buttons = Array.from(qOpts.querySelectorAll(".quiz-btn"));
+            buttons.forEach((b, bi) => {
+              b.disabled = true;
+              if (bi === data.quiz.answer_index) b.classList.add("correct");
+              else if (bi === i) b.classList.add("wrong");
+            });
+            $("quizFeedback").textContent = i === data.quiz.answer_index ? "Tam isabet. Gerçek rakamlar geliyor..." : "Yaklaştın. İşte gerçek sonuçlar...";
+            setTimeout(() => goTo(current + 1), 1100);
+          });
+          qOpts.appendChild(btn);
+        });
+      }
+
+      // Thermal Receipt Population
+      if ($("rcpPeriod")) {
+        $("rcpPeriod").textContent = data.meta.period_label || "2026";
+        $("rcpIn").textContent = data.stats.tokens_in_label || "—";
+        $("rcpOut").textContent = data.stats.tokens_out_label || "—";
+        $("rcpCache").textContent = data.stats.tokens_cache_label || "—";
+        const fmtUsd = (v) => "$" + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        $("rcpSaved").textContent = fmtUsd(data.stats.cache_saved_usd);
+        $("rcpTotal").textContent = fmtUsd(data.stats.est_cost_usd);
       }
 
       // 1. Cover
@@ -854,7 +1079,10 @@
       // 4. Daily Activity Area Chart
       const daily = data.daily_activity || [];
       const peakDay = data.peak_day || { date: "—", count: 0 };
-      $("peakDayTitle").textContent = peakDay.count > 0 ? `${peakDay.date} · ${peakDay.count} aktivite` : "Son 14 Gün";
+      const streak = data.stats.longest_streak || 0;
+      $("peakDayTitle").textContent = peakDay.count > 0
+        ? `${peakDay.date} · ${peakDay.count} aktivite${streak > 1 ? ` · ${streak} gün seri` : ""}`
+        : "Son 14 Gün";
       $("chronotypeTitle").textContent = data.rhythm.chronotype || "Dengeli Üretici";
 
       const svg = $("dailySvg");
@@ -926,10 +1154,26 @@
       const tokenDetail = hasTokens ? `\nGirdi: ${data.stats.tokens_in_label} · Çıktı: ${data.stats.tokens_out_label} · Cache: ${data.stats.tokens_cache_label}` : "";
       const shareText = `${data.meta.period_label} · Beyin Wrapped\n\n${metricText}${tokenDetail}\nOturum: ${data.stats.sessions} · Not: ${data.stats.notes}\nBaş asistan: ${niceName(heroH.name)} (%${heroH.pct})\nEn yoğun: ${themes.slice(0, 3).map(t => t.name).join(", ")}\n\n#AvenoxBeyin`;
 
+      const CARD_THEMES = {
+        dark:    { bg: "#151518", border: "#f5d033", fg: "#eae4d7", accent: "#f5d033", muted: "#a69f94", box: "#c92a2a", boxFg: "#eae4d7" },
+        paper:   { bg: "#eae4d7", border: "#0b0b0d", fg: "#0b0b0d", accent: "#c92a2a", muted: "#55514a", box: "#151518", boxFg: "#eae4d7" },
+        crimson: { bg: "#c92a2a", border: "#0b0b0d", fg: "#eae4d7", accent: "#f5d033", muted: "#f5d033", box: "#151518", boxFg: "#eae4d7" },
+        mustard: { bg: "#f5d033", border: "#0b0b0d", fg: "#0b0b0d", accent: "#c92a2a", muted: "#262629", box: "#0b0b0d", boxFg: "#eae4d7" }
+      };
+      let activeCardTheme = "dark";
+      document.querySelectorAll(".swatch").forEach((sw) => {
+        sw.addEventListener("click", () => {
+          document.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+          sw.classList.add("active");
+          activeCardTheme = sw.dataset.theme || "dark";
+        });
+      });
+
       function drawPosterFrame(ctx, w, h, progress = 1) {
-        ctx.fillStyle = "#151518";
+        const T = CARD_THEMES[activeCardTheme] || CARD_THEMES.dark;
+        ctx.fillStyle = T.bg;
         ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = "#f5d033";
+        ctx.strokeStyle = T.border;
         ctx.lineWidth = 8;
         ctx.strokeRect(48, 48, w - 96, h - 96);
 
@@ -937,16 +1181,16 @@
         if (progress < 0.25) {
           const p = progress / 0.25;
           ctx.globalAlpha = Math.min(1, p * 2.5);
-          ctx.fillStyle = "#f5d033";
+          ctx.fillStyle = T.accent;
           ctx.font = "bold 30px monospace";
           ctx.fillText(`${(data.user.name || "YİĞİT").toUpperCase()} · ${data.meta.period_label}`, 96, 460);
-          ctx.fillStyle = "#eae4d7";
+          ctx.fillStyle = T.fg;
           ctx.font = "bold 124px sans-serif";
           ctx.fillText("BEYİN", 96, 610);
-          ctx.fillStyle = "#f5d033";
+          ctx.fillStyle = T.accent;
           ctx.fillText("WRAPPED.", 96, 740);
           ctx.globalAlpha = 1;
-          ctx.fillStyle = "#a69f94";
+          ctx.fillStyle = T.muted;
           ctx.font = "bold 24px monospace";
           ctx.fillText("AVENOX.IO/BEYİN", 96, 1230);
           return;
@@ -955,23 +1199,23 @@
         if (progress < 0.55) {
           const p = (progress - 0.25) / 0.30;
           ctx.globalAlpha = Math.min(1, p * 3);
-          ctx.fillStyle = "#f5d033";
+          ctx.fillStyle = T.accent;
           ctx.font = "bold 28px monospace";
           ctx.fillText(hasTokens ? "TOPLAM TOKEN" : "YAZILAN KELİME", 96, 360);
-          ctx.fillStyle = "#eae4d7";
+          ctx.fillStyle = T.fg;
           ctx.font = "bold 148px sans-serif";
           ctx.fillText(hasTokens ? data.stats.tokens_label : words.toLocaleString("tr-TR"), 96, 520);
-          ctx.fillStyle = "#a69f94";
+          ctx.fillStyle = T.muted;
           ctx.font = "bold 26px monospace";
           const sub = hasTokens
             ? `GİRDİ ${data.stats.tokens_in_label}  ·  ÇIKTI ${data.stats.tokens_out_label}  ·  CACHE ${data.stats.tokens_cache_label}`
             : `${data.stats.sessions} OTURUM  ·  ${data.stats.notes} NOT`;
           ctx.fillText(sub, 96, 610);
-          ctx.fillStyle = "#eae4d7";
+          ctx.fillStyle = T.fg;
           ctx.font = "bold 30px sans-serif";
           const comment = (data.narrative && data.narrative.token_comment) || "";
           ctx.fillText(comment.slice(0, 44), 96, 710);
-          ctx.fillStyle = "#a69f94";
+          ctx.fillStyle = T.muted;
           ctx.font = "bold 24px monospace";
           ctx.fillText("AVENOX.IO/BEYİN", 96, 1230);
           ctx.globalAlpha = 1;
@@ -981,20 +1225,20 @@
         if (progress < 0.80) {
           const p = (progress - 0.55) / 0.25;
           ctx.globalAlpha = Math.min(1, p * 3);
-          ctx.fillStyle = "#f5d033";
+          ctx.fillStyle = T.accent;
           ctx.font = "bold 28px monospace";
           ctx.fillText("BAŞ ASİSTAN & EN YOĞUN ALANLAR", 96, 220);
-          ctx.fillStyle = "#eae4d7";
+          ctx.fillStyle = T.fg;
           ctx.font = "bold 76px sans-serif";
           ctx.fillText(`${niceName(heroH.name)} · %${heroH.pct}`, 96, 330);
-          ctx.fillStyle = "#c92a2a";
+          ctx.fillStyle = T.box;
           ctx.fillRect(96, 420, w - 192, 420);
-          ctx.fillStyle = "#eae4d7";
+          ctx.fillStyle = T.boxFg;
           ctx.font = "bold 44px sans-serif";
           themes.slice(0, 4).forEach((t, i) => {
             ctx.fillText(`0${i + 1} · ${t.name} (${t.count})`, 136, 520 + i * 82);
           });
-          ctx.fillStyle = "#a69f94";
+          ctx.fillStyle = T.muted;
           ctx.font = "bold 24px monospace";
           ctx.fillText("AVENOX.IO/BEYİN", 96, 1230);
           ctx.globalAlpha = 1;
@@ -1002,37 +1246,37 @@
         }
 
         ctx.globalAlpha = 1;
-        ctx.fillStyle = "#f5d033";
+        ctx.fillStyle = T.accent;
         ctx.font = "bold 28px monospace";
         ctx.fillText(`${(data.user.name || "YİĞİT").toUpperCase()} · ${data.meta.period_label}`, 96, 130);
 
-        ctx.fillStyle = "#eae4d7";
+        ctx.fillStyle = T.fg;
         ctx.font = "bold 104px sans-serif";
         ctx.fillText("BEYİN", 96, 260);
-        ctx.fillStyle = "#f5d033";
+        ctx.fillStyle = T.accent;
         ctx.fillText("WRAPPED.", 96, 370);
 
-        ctx.fillStyle = "#eae4d7";
+        ctx.fillStyle = T.fg;
         ctx.fillRect(96, 430, w - 192, 3);
 
-        ctx.fillStyle = "#a69f94";
+        ctx.fillStyle = T.muted;
         ctx.font = "bold 24px monospace";
         ctx.fillText(hasTokens ? "TOPLAM TOKEN" : "YAZILAN KELİME", 96, 510);
 
-        ctx.fillStyle = "#eae4d7";
+        ctx.fillStyle = T.fg;
         ctx.font = "bold 124px sans-serif";
         ctx.fillText(hasTokens ? data.stats.tokens_label : words.toLocaleString("tr-TR"), 96, 635);
 
-        ctx.fillStyle = "#a69f94";
+        ctx.fillStyle = T.muted;
         ctx.font = "bold 24px monospace";
         const subStats = hasTokens
           ? `GİRDİ: ${data.stats.tokens_in_label}  ·  ÇIKTI: ${data.stats.tokens_out_label}  ·  CACHE: ${data.stats.tokens_cache_label}`
           : `${data.stats.sessions} OTURUM  ·  ${data.stats.notes} NOT  ·  ${niceName(heroH.name).toUpperCase()} (%${heroH.pct})`;
         ctx.fillText(subStats, 96, 710);
 
-        ctx.fillStyle = "#c92a2a";
+        ctx.fillStyle = T.box;
         ctx.fillRect(96, 770, w - 192, 280);
-        ctx.fillStyle = "#eae4d7";
+        ctx.fillStyle = T.boxFg;
         ctx.font = "bold 24px monospace";
         ctx.fillText(`EN YOĞUN ALANLAR · ${niceName(heroH.name).toUpperCase()} (%${heroH.pct})`, 132, 830);
         ctx.font = "bold 42px sans-serif";
@@ -1040,7 +1284,7 @@
           ctx.fillText(`0${i + 1} · ${t.name} (${t.count})`, 132, 900 + i * 56);
         });
 
-        ctx.fillStyle = "#eae4d7";
+        ctx.fillStyle = T.fg;
         ctx.font = "bold 26px monospace";
         ctx.fillText("AVENOX.IO/BEYİN", 96, 1230);
       }

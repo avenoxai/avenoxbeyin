@@ -545,12 +545,35 @@ def build_payload(vault: Path, days: int) -> dict[str, Any]:
         if s["dt"]:
             hours[s["dt"].hour] += 1
 
-    # Build last 14 days daily activity series
+    # Build last 14 days daily activity series + longest streak
     daily_series = []
     for offset in range(13, -1, -1):
         d = (now - dt.timedelta(days=offset)).strftime("%Y-%m-%d")
         daily_series.append({"date": d[5:], "full_date": d, "count": daily_counts.get(d, 0)})
     peak_day = max(daily_series, key=lambda x: x["count"]) if daily_series else {"date": now.strftime("%m-%d"), "count": 0}
+
+    sorted_days = sorted(active_dates | {k for k, v in daily_counts.items() if v > 0})
+    longest_streak = 0
+    cur_streak = 0
+    prev_d: dt.date | None = None
+    for ds in sorted_days:
+        try:
+            d_obj = dt.date.fromisoformat(ds)
+        except ValueError:
+            continue
+        if prev_d and (d_obj - prev_d).days == 1:
+            cur_streak += 1
+        else:
+            cur_streak = 1
+        longest_streak = max(longest_streak, cur_streak)
+        prev_d = d_obj
+
+    # Estimated API equivalent cost (standard $3/1M in, $15/1M out, $0.30/1M cache)
+    t_in = ide["tokens_in"]
+    t_out = ide["tokens_out"]
+    t_cache = ide["tokens_cache"]
+    est_cost_usd = round((t_in / 1e6) * 3.0 + (t_out / 1e6) * 15.0 + (t_cache / 1e6) * 0.30, 2)
+    cache_saved_usd = round((t_cache / 1e6) * (3.0 - 0.30), 2)
 
     chronotype_title, chronotype_sub = detect_chronotype(hours)
     hourly_series = [hours.get(h, 0) for h in range(24)]
@@ -606,7 +629,25 @@ def build_payload(vault: Path, days: int) -> dict[str, Any]:
 
     highlights = [short_label(s, "") for s in sessions[:3] if s]
 
-    active_modules = ["cover", "tokens", "themes", "daily", "journey", "ai_stack", "poster"]
+    active_modules = ["cover", "quiz", "tokens", "receipt", "themes", "daily", "journey", "ai_stack", "poster"]
+
+    # Build deterministic 3-option quiz for total tokens or sessions
+    if ide["tokens_total"] > 0:
+        real_ans = format_tokens(ide["tokens_total"])
+        low_opt = format_tokens(max(1000, ide["tokens_total"] // 4))
+        high_opt = format_tokens(ide["tokens_total"] * 3)
+        quiz_data = {
+            "question": "Sence bu dönem toplam kaç token yaktın?",
+            "options": [low_opt, real_ans, high_opt],
+            "answer_index": 1,
+        }
+    else:
+        real_ans = f"{total_sessions} oturum"
+        quiz_data = {
+            "question": "Sence bu dönem kaç oturum açtın?",
+            "options": [f"{max(1, total_sessions // 2)} oturum", real_ans, f"{total_sessions * 2} oturum"],
+            "answer_index": 1,
+        }
 
     return {
         "meta": {
@@ -617,6 +658,7 @@ def build_payload(vault: Path, days: int) -> dict[str, Any]:
             "low_data": low_data,
             "modules": active_modules,
         },
+        "quiz": quiz_data,
         "user": {
             "name": user_name,
             "top_harness": top_harness,
@@ -629,6 +671,7 @@ def build_payload(vault: Path, days: int) -> dict[str, Any]:
             "notes": notes["note_count"],
             "words": notes["word_count"],
             "active_days": len(active_dates),
+            "longest_streak": longest_streak,
             "knowledge_notes": notes["knowledge_count"],
             "tasks_done": notes["tasks_done"],
             "tasks_active": notes["tasks_active"],
@@ -641,6 +684,8 @@ def build_payload(vault: Path, days: int) -> dict[str, Any]:
             "tokens_out_label": format_tokens(ide["tokens_out"]),
             "tokens_cache_label": format_tokens(ide["tokens_cache"]),
             "tokens_label": format_tokens(ide["tokens_total"]),
+            "est_cost_usd": est_cost_usd,
+            "cache_saved_usd": cache_saved_usd,
         },
         "top_themes": top_folders,
         "highlights": highlights,
