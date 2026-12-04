@@ -34,6 +34,7 @@ import beyin_v3_companion as companion
 import beyin_v3_hook as hook
 import beyin_v3_observations as observations
 from beyin_v3_sync import SyncEngine
+import v3_companion_observations_test as opening_test  # its read counter (a module, so no test of it runs here)
 
 COMPANION = '🔮 850-Companion'
 QUESTIONS = 'observation-questions.jsonl'
@@ -618,6 +619,56 @@ class HookTest(QuestionCase):
         self.assertLessEqual(sum(reads['bytes']), 512 * 1024 + 1)
         self.assertLessEqual(len(reads['rows']), 64)
         self.assertIn(line(Q2, 'en az 1'), text)
+
+    def bisected_reads(self, smaller, session_id):
+        """A whole SessionStart, the first `smaller` client re-budgets forced one character smaller
+        (2 = the bisect path): (text, renders, reads of the observation block and its question).
+        Main's general-search decode of the whole index (_records) is left out."""
+        calls, general = [], []
+        rebudget, records = companion.client_rebudget, runtime.MemoryStore._records
+
+        def forced(harness, budget, text):
+            calls.append(budget)
+            return budget - 1 if len(calls) <= smaller else rebudget(harness, budget, text)
+
+        def all_records(store):
+            before = len(reads['payloads'])
+            try:
+                return records(store)
+            finally:
+                general.append(len(reads['payloads']) - before)
+
+        # A generous hook budget: the bisect runs all its renders on a slow machine too.
+        with patch.object(hook, 'HOOK_BUDGET', 600), patch.object(companion, 'client_rebudget', forced), \
+                patch.object(runtime.MemoryStore, '_records', all_records), counted_question_reads() as asked, \
+                opening_test.ObservationOpeningTest.counted_reads(self) as reads:
+            text = self.hook_start(session_id)
+        return text, len(calls), {'index payloads': len(reads['payloads']) - sum(general),
+                                  'ledger reads': len(reads['ledger_bytes']), 'ledger rows': len(reads['ledger_rows']),
+                                  'note files': sorted(reads['notes']),
+                                  'question reads': len(asked['bytes']), 'question rows': len(asked['rows'])}
+
+    def test_a_bisected_opening_with_the_question_reads_each_source_once(self):
+        """#1103 round 4 with the question line: on the client re-budget's bisect path a whole
+        SessionStart reads the question ledger, the observation ledger, the index payloads and the
+        note files once per hook run, as one render does, and shows the same lines."""
+        self.ask(Q1)
+        ident = self.observe()
+        confirm = {item['id']: item['confirm'] for item in observations.list_items(self.vault, self.state)}[ident]
+        observations.decide(self.engine, ident, 'approve', confirm=confirm)
+        self.observe('Prefers calls for urgent news', 'Call me when it is urgent')
+        names = [path.name for path in (self.vault / 'notes/gozlemler').iterdir()]
+        single, renders, once = self.bisected_reads(0, 'synthetic-question-single')
+        self.assertEqual(renders, 1)
+        self.assertEqual(once, {'index payloads': 1, 'ledger reads': 1, 'ledger rows': 3, 'note files': names,
+                                'question reads': 1, 'question rows': 1})
+        text, renders, reads = self.bisected_reads(2, 'synthetic-question-bisect')
+        self.assertGreaterEqual(renders, 10)  # re-budget, then the bisect
+        self.assertEqual(reads, once)  # each read once per hook run, as with one render
+        lines = '- Plans shipments on Tuesdays\n' + line(Q1, 1) + COUNT.format(1)
+        self.assertIn(lines, single)
+        self.assertIn(lines, text)  # the same lines
+        self.assertEqual(text.count(LABEL), 1)
 
     def test_a_folder_question_in_the_opening_means_no_second_question(self):
         self.ask(Q1)
