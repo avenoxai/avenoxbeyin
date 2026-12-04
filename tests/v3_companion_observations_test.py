@@ -201,6 +201,22 @@ class ObservationOpeningTest(unittest.TestCase):
             self.assertNotIn(canary, text)
         self.assertTrue(shown)
 
+    def test_a_note_the_trust_gate_hides_takes_no_room_in_any_spelling(self):
+        """The window's trust gate is main's (_untrusted): a hidden note whose file grew after the
+        last sync costs the shown approval no exact count, whatever the spelling of its marker."""
+        for marker in ({'trust': 'untrusted'}, {'trust': 'UNTRUSTED'}, {'status': 'Untrusted'}, {'durum': 'untrusted'}):
+            with self.subTest(marker=marker):
+                self.build(NOTES)
+                self.note('Shown reading', BASE)
+                hidden = self.vault / self.note('HIDDEN_CANARY reading', BASE + timedelta(hours=1), **marker)
+                self.assertEqual(self.engine.sync()['status'], 'succeeded')
+                hidden.write_bytes(hidden.read_bytes() + b'x' * (600 * 1024))
+                report = {}
+                text = self.opening(report=report)
+                self.assertEqual(report['observations'], {'approved': 1, 'pending': 0})
+                self.assertIn(block(['Shown reading'], 0), text)
+                self.assertNotIn('HIDDEN_CANARY', text)
+
     def test_budget_pressure_keeps_the_count_line_then_drops_the_block_never_the_rules_first(self):
         self.build(HEAVY)
         for i in range(4):
