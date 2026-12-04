@@ -838,7 +838,8 @@ class ObservationOpeningTest(unittest.TestCase):
                 patch.object(sys, 'stdout', output), \
                 patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True), \
                 patch.object(hook, 'HOOK_BUDGET', 600), patch.object(companion, 'client_rebudget', forced), \
-                patch.object(runtime.MemoryStore, '_records', all_records),                 patch.object(companion, 'opening_observations', one_read), self.counted_reads() as reads:
+                patch.object(runtime.MemoryStore, '_records', all_records), \
+                patch.object(companion, 'opening_observations', one_read), self.counted_reads() as reads:
             hook.main()
         text = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
         return text, len(calls), counts(), read
