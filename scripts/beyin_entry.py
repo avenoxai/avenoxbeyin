@@ -950,7 +950,9 @@ def human_result(result, command, installed_version=None):
                       'Anahtar: gerekmez' + (' (LAYA_API_KEY var)' if result.get('key_present') else '')]
         else:
             lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
-        lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali'),
+        lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali') +
+                  (' (yalniz bu kabuk: BEYIN_JEV_DISABLE=1 yalniz onu tasiyan surecleri durdurur)'
+                   if result.get('kill_switch_source') == 'env' else ''),
                   'Son 24 saat: ' + str(result.get('last_24h', {}).get('calls', 0)) + ' cagri']
         if not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
@@ -1225,7 +1227,11 @@ def human_result(result, command, installed_version=None):
                          '. Eski kopyayı güncelleyin veya kaldırın.')
         lines += lifecycle_lines(result)
         jev = result.get('jev') or {}
-        if jev.get('mode', 'off') == 'off':
+        if jev.get('kill_switch_source') == 'env' and jev.get('saved_mode', 'off') != 'off':
+            lines.append('Akıllı bağlam desteği (Jev): yalnız bu kabukta kapalı (BEYIN_JEV_DISABLE=1 yalnız onu '
+                         'taşıyan süreçleri durdurur); kayıtlı mod: ' +
+                         _doctor_jev_mode(jev.get('saved_mode'), jev.get('provider')) + '.')
+        elif jev.get('mode', 'off') == 'off':
             lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
             lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +

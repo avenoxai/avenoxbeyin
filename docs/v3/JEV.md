@@ -37,7 +37,7 @@ Kapalı bir özelliğin amacı çağrılırsa istemci anahtar okumadan ve ağa �
 
 ### Acil kapatma
 
-`BEYIN_JEV_DISABLE=1` ortam değişkeni veya state dizinindeki `jev.disabled` dosyası, kayıtlı modu değiştirmeden çağrıları durdurur. `status` bu durumda `mode: "off"`, eski değeriyle `saved_mode` ve `kill_switch: true` gösterir. Değişken kaldırılınca veya dosya silinince kayıtlı moda dönülür.
+`BEYIN_JEV_DISABLE=1` ortam değişkeni veya state dizinindeki `jev.disabled` dosyası, kayıtlı modu değiştirmeden çağrıları durdurur. `status` bu durumda `mode: "off"`, eski değeriyle `saved_mode` ve `kill_switch: true` gösterir; `kill_switch_source` dosya için `file`, değişken için `env` olur. Değişken yalnız onu taşıyan süreçleri durdurur; değişken olmadan başlamış bir istemci hook'u kendi ayarına göre çalışır. Değişken kaldırılınca veya dosya silinince kayıtlı moda dönülür.
 
 ### Çağrı kaydı
 

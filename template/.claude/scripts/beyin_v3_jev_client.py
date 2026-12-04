@@ -223,9 +223,16 @@ class _AnswerInvalid(ValueError):
         self.issue = issue
 
 
+def kill_source(vault):
+    """'file': jev.disabled stops every process of this state; 'env': BEYIN_JEV_DISABLE=1 stops
+    only the processes that inherit it (a hook started without it still calls); else None."""
+    if (Path(vault) / 'jev.disabled').exists(): return 'file'
+    return 'env' if os.environ.get('BEYIN_JEV_DISABLE') == '1' else None
+
+
 def killed(vault):
     """Session-level stop that leaves the saved mode alone: a stream, a sensitive task."""
-    return os.environ.get('BEYIN_JEV_DISABLE') == '1' or (Path(vault) / 'jev.disabled').exists()
+    return kill_source(vault) is not None
 
 
 def _supplied(vault):
@@ -239,7 +246,8 @@ def _supplied(vault):
     return supplied
 
 
-def load_config(vault):
+def load_config(vault, kill=None):
+    """kill: the kill switch already read for this request; None reads it here."""
     config = _validated(dict(DEFAULTS, **_supplied(vault)))
     if config['provider'] == 'laya':
         # The local server lives only in the laya block, so the top-level TypeSafe values
@@ -249,7 +257,7 @@ def load_config(vault):
     if config['provider'] in SHADOW_ONLY and config['mode'] == 'on':
         # A hand-edited `on` never applies a shadow-only provider's scores; status shows why.
         config['mode'] = 'shadow'
-    if killed(vault): config['mode'] = 'off'
+    if killed(vault) if kill is None else kill: config['mode'] = 'off'
     return config
 
 
@@ -676,10 +684,10 @@ def _recent(vault, seconds=86400):
     return summary
 
 
-def inspect_config(vault):
+def inspect_config(vault, kill=None):
     """Safe mode inspection, without credential reads or exception details."""
     try:
-        config=load_config(vault)
+        config=load_config(vault, kill)
         path = Path(vault) / 'jev.json'
         stat = path.stat() if path.exists() else None
         # Content + file generation: toggling off/on cannot revive the previous cache.
@@ -699,7 +707,8 @@ def inspect_config(vault):
 
 def status(vault):
     """What doctor and `jev status` show. Reports whether a key exists, never the key."""
-    info=inspect_config(vault)
+    source=kill_source(vault)  # read once: mode, kill_switch and its source must agree
+    info=inspect_config(vault, source is not None)
     features=info.get('features',[])
     provider=info.get('provider')
     laya=provider=='laya'
@@ -711,7 +720,7 @@ def status(vault):
     try: saved=_validated(dict(DEFAULTS,**_supplied(vault)))['mode']
     except Exception: saved='off'
     result=dict(mode=info['mode'],saved_mode=saved,config_valid=info['valid'],configured=(Path(vault)/'jev.json').exists(),
-                kill_switch=killed(vault),features={name:name in features for name in FEATURES},key_present=key_present,key_checked=key_checked,
+                kill_switch=source is not None,kill_switch_source=source,features={name:name in features for name in FEATURES},key_present=key_present,key_checked=key_checked,
                 automatic_model_calls=info['mode']!='off' and 'auto_context' in features,last_24h=_recent(vault))
     if provider:
         result['provider']=provider
