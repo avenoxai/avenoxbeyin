@@ -88,12 +88,12 @@ def _rows(state, ledger=LEDGER, valid=_valid, identity=IDENTITY):
     return _folded(data.split(b'\n'), valid=valid, identity=identity)
 
 
-def _tail(state, max_rows, max_bytes):
+def _tail(state, max_rows, max_bytes, ledger=LEDGER, valid=_valid, identity=IDENTITY, bound=None):
     """(rows, cut): the newest max_rows lines within the ledger's last max_bytes, folded as _rows
     folds the whole file; cut is True when older lines were left out. At most max_bytes + 1 bytes
     are read and max_rows lines decoded, whatever the ledger's size. Rows are only appended, so a
     decision is never older than its pending row: a row seen pending here is pending."""
-    path = Path(state) / LEDGER
+    path = Path(state) / ledger
     if path.is_symlink():
         return {}, False  # as _rows: a linked ledger is never followed
     try:
@@ -108,11 +108,16 @@ def _tail(state, max_rows, max_bytes):
     if start:
         data = data.partition(b'\n')[2]
     lines = [line for line in data.split(b'\n') if line]
-    # Without the id's first row, the id itself must be the one add gives the row's words.
-    return _folded(lines[-max_rows:], bound=True), bool(start) or len(lines) > max_rows
+    # Without the id's first row, the id itself must be the one add (or ask) gives the row's words.
+    return (_folded(lines[-max_rows:], bound=bound, valid=valid, identity=identity),
+            bool(start) or len(lines) > max_rows)
 
 
-def _folded(lines, bound=False, valid=_valid, identity=IDENTITY):
+def _own_id(row):
+    return _identity(row['session'], row['type'], row['text'], row['quote']) == row['id']
+
+
+def _folded(lines, bound=None, valid=_valid, identity=IDENTITY):
     rows = {}
     for line in lines:
         try:
@@ -121,7 +126,7 @@ def _folded(lines, bound=False, valid=_valid, identity=IDENTITY):
             continue
         if not valid(row):
             continue
-        if bound and _identity(row['session'], row['type'], row['text'], row['quote']) != row['id']:
+        if bound is not None and not bound(row):
             continue
         first = rows.get(row['id'])
         if first is None or all(first[key] == row[key] for key in identity):
@@ -542,7 +547,7 @@ def opening_counts(store, max_notes=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYT
     import sqlite3
     from beyin_v3 import _rejected_inference, effective_visibility, sensitive_source
     from beyin_v3_projections import _receipt_instant
-    local, ledger_cut = _tail(store.state_dir, max_notes, max_bytes)
+    local, ledger_cut = _tail(store.state_dir, max_notes, max_bytes, bound=_own_id)
     # As flagged_notes: octet_length (SQLite 3.43) takes the size from the record header.
     size = 'octet_length(r.payload)' if sqlite3.sqlite_version_info >= (3, 43) else 'length(CAST(r.payload AS BLOB))'
     with store._connect() as db:
@@ -675,7 +680,18 @@ def _valid_question(row):
 
 def _questions(state):
     """{id: last valid question row}; a later row never changes a question's words."""
-    return _rows(state, QUESTIONS, _valid_question, ('text', 'created_at'))
+    return _rows(state, QUESTIONS, _valid_question, QUESTION_IDENTITY)
+
+
+QUESTION_IDENTITY = ('text', 'created_at')
+
+
+def _question_id(text):
+    return 'q-' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]
+
+
+def _own_question_id(row):
+    return _question_id(row['text']) == row['id']
 
 
 def ask(state, text):
@@ -691,7 +707,7 @@ def ask(state, text):
         raise ValueError('question contains a secret') from None
     if not _question_text(text):
         raise ValueError(QUESTION_TEXT)
-    ident = 'q-' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]
+    ident = _question_id(text)
     with _lock(state):
         rows = _questions(state)
         if ident in rows:
@@ -777,17 +793,21 @@ def questions(state):
     return listed
 
 
-def opening_question(state, now=None):
-    """(id, text, open count) of the question the opening shows, or None; read-only.
+def opening_question(state, now=None, max_rows=OPENING_MAX_NOTES, max_bytes=OPENING_MAX_BYTES):
+    """(id, text, open count, cut) of the question the opening shows, or None; read-only.
 
     The open question never asked comes first (oldest first), else the one asked longest ago, and
     only when that was at least 7 days ago. Every render and every session gets the same answer
-    until the agent records `asked`, `answer` or `drop`."""
+    until the agent records `asked`, `answer` or `drop`. Only the opening's window of the ledger is
+    read (_tail: the newest max_rows rows within its last max_bytes); a question's newest row is its
+    state, so each question seen there is seen as it is now. cut: older rows were left out, so the
+    open count is a lower bound and an older open question can wait unseen (`questions` lists it)."""
     now = now or datetime.now(timezone.utc)
-    candidates = [row for row in _questions(state).values() if row['status'] == 'open' and _clean(state, row)]
+    rows, cut = _tail(state, max_rows, max_bytes, QUESTIONS, _valid_question, QUESTION_IDENTITY, _own_question_id)
+    candidates = [row for row in rows.values() if row['status'] == 'open' and _clean(state, row)]
     waiting = [(_instant(row['asked_at']), row) for row in candidates]
     waiting = [(last, row) for last, row in waiting if last is None or now - last >= QUIET]
     if not waiting:
         return None
     last, row = min(waiting, key=lambda item: (item[0] is not None, item[0] or now, item[1]['created_at'], item[1]['id']))
-    return row['id'], row['text'], len(candidates)
+    return row['id'], row['text'], len(candidates), cut

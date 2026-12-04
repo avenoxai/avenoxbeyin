@@ -1896,8 +1896,9 @@ def observations_block(store, ask=False):
         except Exception:
             chosen = None  # a question must never cost the approved readings their place
         if chosen:
-            ident, text, total = chosen
-            asked = f'Açık soru (1/{total}): {text} (`{ident}`)\n'
+            ident, text, total, cut = chosen
+            # From the ledger's window: when it cut older rows, the open count is a lower bound.
+            asked = f'Açık soru (1/{"en az " if cut else ""}{total}): {text} (`{ident}`)\n'
     records = [record for record, _ in approvals]
     sources = [record['source'] for record in records]
     fresh = set()

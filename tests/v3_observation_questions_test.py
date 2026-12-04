@@ -377,7 +377,7 @@ class OpeningTest(QuestionCase):
         self.assertNotIn(LABEL, self.opening())
         # The read-only selection takes the same clock: two hours later Q3 was asked 7 days ago.
         self.assertIsNone(observations.opening_question(self.state, now=now))
-        self.assertEqual(observations.opening_question(self.state, now=now + timedelta(hours=2)), (qid(Q3), Q3, 3))
+        self.assertEqual(observations.opening_question(self.state, now=now + timedelta(hours=2)), (qid(Q3), Q3, 3, False))
 
     def test_the_listing_and_the_opening_withhold_a_question_a_new_secret_rule_refuses(self):
         self.ask('Is the codeword violet harbor still in use?')

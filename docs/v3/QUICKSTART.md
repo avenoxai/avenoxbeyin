@@ -174,7 +174,10 @@ returns the same `q-` id; at most 20 are open. `observation questions` lists the
 question the current secret rules refuse is listed without its text). The SessionStart opening
 shows at most one inside the block above, as ``Açık soru (1/N): TEXT (`ID`)`` before the count
 line, so a tight opening drops it first: the open question never asked (oldest first), else the
-one asked longest ago, at least 7 days ago. No opening shows one when the hygiene folder
+one asked longest ago, at least 7 days ago. It reads only the same window of the question
+ledger (the newest 64 rows within its last 512 KiB); when older rows are outside it, the count
+is a lower bound (``Açık soru (1/en az N)``) and an older open question can wait unseen there,
+while `observation questions` still lists it. No opening shows one when the hygiene folder
 question is in it. The opening records nothing: `observation asked QID` records that the agent
 put the question to the user, and it then rests for 7 days. The answer is an observation:
 `observation add` with the user's words as the quote, then
