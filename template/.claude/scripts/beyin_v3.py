@@ -1583,8 +1583,10 @@ class MemoryStore:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
             # Stable across a supported vault move, distinct for a new index at the same path.
-            created = db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
-            if created.rowcount and os.path.lexists(self.state_dir / 'writes.sqlite3'):
+            # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
+            before = db.total_changes
+            db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
+            if db.total_changes != before and os.path.lexists(self.state_dir / 'writes.sqlite3'):
                 # A rebuilt index may sit beside a previous index's log. Keep that log intact,
                 # even if locked, and persist the new log choice before any writer can use it.
                 db.execute("INSERT OR REPLACE INTO metadata SELECT 'write_log_generation', value FROM metadata "
