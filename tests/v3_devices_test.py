@@ -620,7 +620,11 @@ class ComputersSyncTest(Base):
         self.assertTrue(any("Arşiv/*.md -text" in step for step in plan["manual_steps"]), plan["manual_steps"])
 
         (vault_a / ".gitattributes").write_text("**/Arşiv/*.md -text\n", encoding="utf-8")
-        git(vault_a, "rm", "-q", "--cached", "--", rel)
+        # -f: `git add` dosyanin mtime'i ile ayni saniyede yazildiginda index 'racy clean'
+        # sayilir; git bu durumda icerigi eol filtresini uygulamadan karsilastirir ve
+        # `rm --cached`'yi reddeder (Ubuntu git 2.43/2.56'te yeniden uretildi). --cached
+        # worktree dosyasina dokunmaz; -f yalniz index kaydini dusmeye zorlar.
+        git(vault_a, "rm", "-q", "-f", "--cached", "--", rel)
         git(vault_a, "add", "--", rel)
         blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
                                capture_output=True, env=env).stdout
