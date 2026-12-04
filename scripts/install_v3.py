@@ -873,34 +873,54 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     manifest_path = state / "v3-install.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"files": {}}
     if uninstall:
-        previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
-        restore, kept_user_text = {}, []
-        for name, item in manifest["files"].items():
-            path = vault / name
-            current = path.read_bytes() if path.exists() else None
-            if current is None or digest(current) != item["installed_hash"]:
-                baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
-                # Text added outside the managed part is the user's, as on reinstall; it stays below.
-                outside_only = name in USER_REGION_FILES and semantic_unchanged(
-                    name, baseline, current, previous, user_owned, manifest.get("excluded_components", []))
-                if not line_endings_only(baseline, current) and not outside_only:
-                    raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
-                                     " (" + conflict_case(current) + ")")
-            # Decided for every file before the first write, so a conflict still changes nothing.
-            restore[name] = uninstalled_content(name, item, current, previous, user_owned)
-            original = item.get("original")
-            if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
-                kept_user_text.append(name)
-        for name, content in restore.items():
-            path = vault / name
-            if content is None:
-                path.unlink()
-            else:
-                atomic(path, content)
-        manifest_path.unlink(missing_ok=True)
-        result = {"status": "uninstalled", "restored": len(manifest["files"])}
-        if kept_user_text:
-            result["kept_user_text"] = sorted(kept_user_text)
+        spec = importlib.util.spec_from_file_location("beyin_uninstall_transaction", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        journal_path = state / "update-journal.json"
+        if not manifest_path.exists() and not journal_path.exists():
+            return {"status": "uninstalled", "restored": 0}
+        # Read the record, plan and apply under the updater lock: a concurrent install cannot change
+        # the record in between, and a stopped uninstall is finished from its own journal.
+        with updater.locked(vault, state):
+            if journal_path.exists():
+                pending = json.loads(journal_path.read_text(encoding="utf-8"))
+                if pending.get("direction") != "uninstall":
+                    raise ValueError("Pending installation; run installed beyin.py recover or rollback first")
+                updater._recover_locked(vault, state)
+                return dict(pending.get("result") or {"status": "uninstalled"}, resumed=True)
+            if not manifest_path.exists():
+                return {"status": "uninstalled", "restored": 0}
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
+            restore, kept_user_text, currents = {}, [], {}
+            for name, item in manifest["files"].items():
+                path = vault / name
+                current = currents[name] = path.read_bytes() if path.exists() else None
+                if current is None or digest(current) != item["installed_hash"]:
+                    baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
+                    # Text added outside the managed part is the user's, as on reinstall; it stays below.
+                    outside_only = name in USER_REGION_FILES and semantic_unchanged(
+                        name, baseline, current, previous, user_owned, manifest.get("excluded_components", []))
+                    if not line_endings_only(baseline, current) and not outside_only:
+                        raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
+                                         " (" + conflict_case(current) + ")")
+                # Decided for every file before the first write, so a conflict still changes nothing.
+                restore[name] = uninstalled_content(name, item, current, previous, user_owned)
+                original = item.get("original")
+                if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
+                    kept_user_text.append(name)
+            result = {"status": "uninstalled", "restored": len(manifest["files"])}
+            if kept_user_text:
+                result["kept_user_text"] = sorted(kept_user_text)
+            # A journal like install's: a file that cannot be replaced or deleted stops the uninstall,
+            # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
+            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
+                          for name, content in restore.items()]
+            operations.append({"scope": "state", "name": "v3-install.json",
+                               "old": encode(manifest_path.read_bytes()), "new": None})
+            journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
+                       "result": result}
+            atomic(journal_path, jbytes(journal))
+            updater._apply(vault, state, journal)
         return result
     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
     # instead of reporting success over an index that still names the old folder (#593).
@@ -1390,8 +1410,11 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
     if (Path(state).resolve() / 'update-journal.json').exists():
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        pending = json.loads((Path(state).resolve() / 'update-journal.json').read_text(encoding='utf-8'))
         result = updater.recover(vault, state)
-        return dict(result, install_resumed=True)
+        if pending.get('direction') != 'uninstall':
+            return dict(result, install_resumed=True)
+        # A stopped uninstall is finished first; the install that was asked for runs below.
     sys.path.insert(0, str(directory))
     try:
         spec = importlib.util.spec_from_file_location('beyin_install_migration', directory / 'beyin_v3_migrate.py')

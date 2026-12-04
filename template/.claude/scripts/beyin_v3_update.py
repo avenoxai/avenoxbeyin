@@ -465,7 +465,8 @@ def _apply(vault, state, journal, migration=None):
     for index, operation in enumerate(journal['operations']):
         path = _destination(vault, state, operation)
         if operation['name'] == '.beyin-version':
-            _runtime_health(state)
+            if journal['direction'] != 'uninstall':  # an uninstall never needs a readable index
+                _runtime_health(state)
             for prior in journal['operations'][:index]:
                 target = _destination(vault, state, prior)
                 actual_prior = target.read_bytes() if target.exists() else None
@@ -735,6 +736,9 @@ def rollback(vault, state):
         if not backup.exists(): raise ValueError('no update backup available')
         original = json.loads(backup.read_text(encoding='utf-8'))
         if original.get('vault') != str(vault): raise ValueError('backup belongs to another vault')
+        if pending.exists() and original.get('direction') == 'uninstall':
+            raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
+                             'or run the installer to finish it and install again')
         # A pending rollback already contains the intended restore direction.
         # Reversing it again would restore the upgrade instead of finishing rollback.
         if pending.exists() and original.get('direction') == 'rollback':
