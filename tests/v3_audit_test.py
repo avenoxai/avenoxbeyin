@@ -263,6 +263,26 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(audit_module._link_keys_from_body(body, 'knowledge/ornek-plan.md'),
                          ((True, 'ornek-plan-detay'),))
 
+    def test_markdown_link_path_may_hold_one_level_of_parentheses(self):
+        """Obsidian writes [a](Toplant%C4%B1%20(eski).md) for a file named with parentheses."""
+        body = ('[a](Toplant%C4%B1%20(eski).md) [b](../arsiv/plan%20(v2).md#bolum "Baslik") '
+                '[c](<Not (taslak).md>) [d](yarim(.md) [e](a((b)).md)')
+        self.assertEqual(audit_module._link_keys_from_body(body, 'knowledge/ornek.md'),
+                         ((False, 'knowledge/toplantı (eski)'), (False, 'arsiv/plan (v2)'),
+                          (False, 'knowledge/not (taslak)')))
+
+    def test_escaped_bracket_is_text_not_a_markdown_link(self):
+        body = 'Duz metin \\[a](eski%20(v1).md) ve gercek [b](plan%20(v2).md) `[c](kod.md)`'
+        self.assertEqual(audit_module._link_keys_from_body(body, 'knowledge/ornek.md'),
+                         ((False, 'knowledge/plan (v2)'),))
+
+    def test_markdown_link_scan_stays_linear_on_adversarial_lines(self):
+        import time
+        for line in ('[a](' + '(' * 100000, '[a](' + 'x(' * 50000, '[a](' + '(x)' * 50000 + '('):
+            started = time.monotonic()
+            audit_module._link_keys_from_body(line, 'knowledge/ornek.md')
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_nfc_wikilink_matches_nfd_file_name(self):
         """A macOS/iCloud NFD file name still matches the composed [[Şube Özeti]] a person typed."""
         import unicodedata
