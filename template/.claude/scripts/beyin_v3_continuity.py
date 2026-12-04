@@ -140,7 +140,8 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
     # A source may cover several subjects. Only the delivered ranges establish
     # the active topic; words from an unseen section must not replace a current
     # query's local evidence with the previous passage.
-    vocabulary = set().union(*(_tokens(r.get('title', '') + ' ' + r['text']) for r in selected))
+    # Empty YAML `title:` stores None and numeric `title: 2026` stores int; coerce safely.
+    vocabulary = set().union(*(_tokens(str(r.get('title') or '') + ' ' + r['text']) for r in selected))
     familiar = vocabulary | ACTIONS | DEICTIC | GENERIC
     if terms - familiar:
         return local, False
