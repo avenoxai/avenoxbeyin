@@ -37,7 +37,7 @@ MOVED = 'typesafe/jev-1.15-20270115'
 PIN = {'only': ['typesafe/zdr'], 'zdr': True, 'allow_fallbacks': False}
 SECRET = 'sk-' + 'a' * 40
 # The keys `jev status` reported for a TypeSafe or Vercel setting before OpenRouter existed.
-MAIN_STATUS_KEYS = {'mode', 'saved_mode', 'config_valid', 'configured', 'kill_switch', 'features', 'key_present',
+MAIN_STATUS_KEYS = {'mode', 'saved_mode', 'config_valid', 'configured', 'kill_switch', 'kill_switch_source', 'features', 'key_present',
                     'key_checked', 'automatic_model_calls', 'last_24h', 'provider'}
 MAIN_RESULT_KEYS = {'mode', 'scores', 'facet_scores', 'relations', 'diagnostics', 'degraded', 'cache_hit', 'usage',
                     'latency_ms', 'request_hash', 'reported_model', 'network_requests', 'http_requests',
