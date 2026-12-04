@@ -343,3 +343,10 @@ Ekran kontrolü için geçici kasada ayarı açın. Claude Code ve Codex’te ay
 Kasa dışında yapılan işler için iş kaydına `--evidence none --reason "Dış hizmette inceleme"` verilir. Bu biçim not kaynağı istemez. Eski sürümlerin kaydı okuyabilmesi için dosyada kayıt kendi yoluna işaret eder. Bu bağlantı değişen not kanıtı sayılmaz. Gerekçe özette saklanır. Açılış, haftalık denetim ve günlük özet bu kayıtları “kasa dışı iş” diye ayırır. Karşılaştırma işin doğruluğunu değil, kaynak yazımı gözlemini gösterir.
 
 Kurallar.md içindeki yeni bir liste maddesi aynı kapsamdaki mevcut bir maddeye benziyorsa `note-edit` çıktısında `similar_rule` görünür. Yazım engellenmez. Doctor hâlâ görünür kurallar için tekrar sayısını bildirir. Açılış bütçesi daraldığında açık kullanıcı sabitlemeleri önce gelir, kalan yer içinde tekrar edilen kurallar korunur.
+
+
+### Aylık yolculuk
+
+`python3 beyin.py journey --months 3` doğrulanabilir kaynak ve tarihlerden aylık sayıları gösterir. `--details` açık arama gibi yalnız o anda okunabilen kaynaklardan kavram başlıklarını, açıkça tarihlenmiş konu açılışlarını ve bir projenin, etiketin veya receipt istemcisinin mevcut kayıtlarda ilk görüldüğü tarihi gösterir. Kural tekrarlarında yerel gözlemin son zamanı ve sayısı gösterilebilir. Silinmiş geçmişten veya doğrudan yapılan dosya düzenlemelerinden tekrar ya da aylık kural değişimi çıkarılmaz.
+
+`--write` sayıları kasada kalıcı bir Obsidian sayfasına yazar. `knowledge/v3/journey.md` ile onu bağlayan `knowledge/v3/MOC.md` özel ve üretilmiş dosyalardır. Bu iki dosya senkronize bir kasanın diğer cihazlarına da gidebilir. Başlık, kural, proje, etiket ve kaynak yolları sayfaya kopyalanmaz. Elle düzenlenmiş veya başka bir programa ait sayfa varsa iki dosya da korunur. Geniş görünürlükteki bir MOC'a özel sayfa bağlantısı eklenmez.

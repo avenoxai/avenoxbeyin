@@ -95,6 +95,9 @@ class NoteEditTest(unittest.TestCase):
         self.assertNotIn(first, ends(body, 240))
         self.assertIn(first, ends(body, 240, repeated={hashlib.sha256(first.encode()).hexdigest(): 2}))
         self.assertEqual(repeated_rules(self.engine.store, self.vault, self.state), [{'line': first, 'count': 2}])
+        observation, = repeated_rules(self.engine.store, self.vault, self.state, with_evidence=True)
+        self.assertEqual(observation['source'], source)
+        self.assertGreater(observation['last_at'], 0)
         other = self.engine.note_edit(self.request(second, second + '\n- [scope: X] ' + second[2:], source))
         self.assertNotIn('similar_rule', other)
 

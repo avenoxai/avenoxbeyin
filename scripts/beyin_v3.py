@@ -1466,6 +1466,8 @@ def parser(note_namespace=None, is_json=False):
     journey = sub.add_parser("journey", help="Read-only monthly counts of records with verifiable dates and sources")
     journey.add_argument("--months", type=int, default=None,
                          help="Optional number of recent local calendar months to include (1..120)")
+    journey.add_argument("--details", action="store_true", help="Show dated concept titles and first observed project/tag sources")
+    journey.add_argument("--write", action="store_true", help="Publish a private aggregate page and private MOC in knowledge/v3")
     journey.add_argument("--human", action="store_true",
                          help="Plain-language Turkish monthly summary table")
     triage = sub.add_parser("triage", help="Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary")
@@ -2829,7 +2831,8 @@ def main(argv=None, return_result=False, outside_check=True):
             _ensure_scripts_path()
             import beyin_v3_journey as journey_mod
             with store._connect() as db:
-                result = journey_mod.collect_journey(vault, state, store, db, months=args.months)
+                result = journey_mod.collect_journey(vault, state, store, db, months=args.months,
+                                                     details=args.details, publication=args.write)
             view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
             if view_conflicts:
                 result['view_conflicts'] = view_conflicts
@@ -2841,6 +2844,11 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['partial'] = True
                     result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
                                              'warning_count': len(warnings), 'truncated': len(warnings) > 20}
+            if args.write:
+                if result.get('partial'):
+                    raise ValueError('Journey publication requires a successful source sync')
+                result['publication'] = journey_mod.write_journey(vault, state, result)
+                result['read_only'] = False
         elif args.command == "triage":
             _ensure_scripts_path()
             import beyin_v3_triage as triage_module
