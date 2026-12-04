@@ -156,6 +156,33 @@ ledger after a fresh secret check). `observation reject ID --reason TEXT` only r
 in the local ledger: the words of a refused reading never enter the vault. The same decision
 again changes nothing; the other decision is refused. To withdraw an approval later, set
 `validity: rejected` with `note-edit` (the #91 fields); the note then leaves retrieval.
+Each session opening shows the approved notes' readings (newest approval first, at most 8
+lines and 800 characters, the rest as a count) and the number of pending observations, never
+their words; a withdrawn approval never appears. The block only uses the room the companion
+files leave, so it never costs `Kurallar.md` a line: when that room is short it keeps only the
+count line, then nothing. Both counts come from the index, and the approval notes are read from
+disk only for the freshness check of the lines shown. The opening reads only a window, whatever
+the number of notes and the size of the ledger: the 64 approval-note records the index changed
+last, within 512 KiB of index payload and 512 KiB of note files, and the newest 64 ledger rows
+within the ledger's last 512 KiB. When older records are outside that window, the count is shown
+as a lower bound (`en az N`), never as a total.
+`doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`, with `en az` and the window when
+a count may be cut.
+`observation ask TEXT` keeps a question about the user (one line, 1-200 characters, no secret)
+as an open row of the machine-local `state/observation-questions.jsonl`; the same text again
+returns the same `q-` id; at most 20 are open. `observation questions` lists the open ones (a
+question the current secret rules refuse is listed without its text). The SessionStart opening
+shows at most one inside the block above, as ``Açık soru (1/N): TEXT (`ID`)`` before the count
+line, so a tight opening drops it first: the open question never asked (oldest first), else the
+one asked longest ago, at least 7 days ago. It reads only the same window of the question
+ledger (the newest 64 rows within its last 512 KiB); when older rows are outside it, the count
+is a lower bound (``Açık soru (1/en az N)``) and an older open question can wait unseen there,
+while `observation questions` still lists it. No opening shows one when the hygiene folder
+question is in it. The opening records nothing: `observation asked QID` records that the agent
+put the question to the user, and it then rests for 7 days. The answer is an observation:
+`observation add` with the user's words as the quote, then
+`observation answer QID --observation ID` closes the question with that id (a rerun changes
+nothing); the reading still waits for the user's yes. `observation drop QID` closes it unanswered.
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments
