@@ -778,6 +778,37 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(text, self.state), (text, 0))
                 self.assertIsNone(_safe(store, {'statement': text}))
 
+    def test_curl_user_after_earlier_quoted_secret_is_still_redacted(self):
+        """An earlier quoted header, URL query or JSON body secret must not break curl -u redaction."""
+        sample_a = 'Synth3ticVal11aa'
+        sample_b = 'Synth3ticVal22bb'
+        sample_b_cf = 'Synth3tic\u200bVal22bb'
+        cred = 'admin:' + sample_b
+        cred_cf = 'admin:' + sample_b_cf
+        cases = (
+            (f'curl -H "X-Api-Key: {sample_a}" -u {cred} https://api.example.com', 2),
+            (f'curl -H "X-Api-Key: {sample_a}" --user "{cred}" https://api.example.com', 2),
+            (f'curl "https://api.example.com/?api_key={sample_a}" -u {cred}', 2),
+            (f'curl -d \'{{"api_key":"{sample_a}"}}\' -u {cred} https://api.example.com', 2),
+            (f'curl -H "X-Api-Key: {sample_a}"\u200b -u {cred_cf} https://api.example.com', 2),
+            (f'curl -u admin:password={sample_b} https://api.example.com', 1),
+        )
+        for text, expected_count in cases:
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertEqual(count, expected_count, filtered)
+                self.assertNotIn(sample_b, filtered)
+                self.assertNotIn(sample_b_cf, filtered)
+                self.assertNotIn(sample_a, filtered)
+                self.assertNotIn('admin:', filtered)
+                self.assertEqual(redact(filtered, self.state), (filtered, 0))
+        # A placeholder -u value still stays text even when an earlier quoted header is masked.
+        placeholder = f'curl -H "X-Api-Key: {sample_a}" -u user:pass https://api.example.com'
+        filtered, count = redact(placeholder, self.state)
+        self.assertEqual(count, 1)
+        self.assertNotIn(sample_a, filtered)
+        self.assertIn('-u user:pass', filtered)
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"
