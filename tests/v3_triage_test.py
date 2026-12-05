@@ -373,6 +373,18 @@ class TriageTest(unittest.TestCase):
     def test_timestamp_respects_explicit_offset(self):
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+03:00'), self.now)
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T12:00:00Z'), self.now)
+        # ISO 8601 basic offset, as `date +%FT%T%z` and Templater's ZZ token write it.
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+0300'), self.now)
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00+0300'), self.now)
+
+    def test_stale_task_with_compact_offset_is_dated(self):
+        tasks = self.vault / 'tasks'
+        tasks.mkdir(parents=True)
+        (tasks / 'old.md').write_text('---\ntitle: Ofsetli Gorev\nstatus: open\nupdated_at: 2026-09-17T12:00:00+0300\n---\nIs.\n',
+                                      encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual((report['open_count'], report['undated_count']), (1, 0))
+        self.assertEqual([task['title'] for task in report['stale_tasks']], ['Ofsetli Gorev'])
 
     def test_inbox_scanning_with_hygiene_report_and_sync_immunity(self):
         # 1. Emoji inbox folder matching generic INBOX_WORDS
