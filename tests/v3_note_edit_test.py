@@ -174,6 +174,43 @@ class NoteEditTest(unittest.TestCase):
         self.assertIn('değiştirin', res['similar_rule']['suggestion'])
         self.assertEqual(self.rule_counts(), {old: 2})
 
+    def test_a_typo_fix_reports_the_rule_change_and_still_hands_over_the_count(self):
+        # rule_change only informs: the write and the count move stay as they were.
+        source = 'companion/Kurallar.md'
+        old = '- Cevaplarda tablo kulanma.'
+        new = '- Cevaplarda tablo kullanma.'
+        self.write(source, (old + '\n').encode())
+        self.counted_once(source, old)
+        res = self.note_edit_cli(source, (old, new))
+        self.assertEqual(res['status'], 'written')
+        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
+        self.assertEqual(res['similar_rule']['count'], 2)
+        self.assertEqual(self.rule_counts(), {new: 2})
+
+    def test_a_reversed_rule_reports_the_rule_change_without_a_similarity_hint(self):
+        # Word overlap cannot see a reversal; the replaced pair is reported as it is, no count moves.
+        source = 'companion/Kurallar.md'
+        old = '- Cevaplar en fazla üç satır olsun.'
+        new = '- Cevaplar ayrıntılı olsun.'
+        self.write(source, (old + '\n').encode())
+        self.counted_once(source, old)
+        res = self.note_edit_cli(source, (old, new))
+        self.assertEqual(res['status'], 'written')
+        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
+        self.assertNotIn('similar_rule', res)
+        self.assertEqual(self.rule_counts(), {})
+        self.assertEqual((self.vault / source).read_text(encoding='utf-8'), new + '\n')
+
+    def test_an_append_or_a_trailing_space_reports_no_rule_change(self):
+        source = 'companion/Kurallar.md'
+        old = '- Cevaplar en fazla üç satır olsun.'
+        new = '- Cevaplar ayrıntılı olsun.'
+        self.write(source, (old + '\n').encode())
+        res = self.note_edit_cli(source, (old, old + '\n' + new))
+        self.assertNotIn('rule_change', res)
+        res = self.note_edit_cli(source, (new, new + '  '))
+        self.assertNotIn('rule_change', res)
+
     def test_each_exact_repeat_in_one_request_counts(self):
         source = 'companion/Kurallar.md'
         encrypt = '- Encrypt payroll exports'
