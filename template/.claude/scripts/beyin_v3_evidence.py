@@ -201,7 +201,9 @@ def card_excerpt(query, record, broader=None, ref=None, limit=600, *, project=No
         # the following body, rather than spending a card slot on a heading alone.
         for i, (_start, _end, offset) in enumerate(variant['spans']):
             before = 0 if i == 0 else variant['spans'][i - 1][2] + variant['spans'][i - 1][1] - variant['spans'][i - 1][0]
-            heading = variant['text'][before:offset].strip().strip('[…]').strip()
+            heading = variant['text'][before:offset].strip()
+            if i:
+                heading = '' if heading == '[…]' else heading.removeprefix('[…]\n\n').strip()
             if heading:
                 heading = _card_heading(heading, max(0, limit // len(chunks) // 3 - 2),
                                         lambda text: _score(text, terms, ignored))
