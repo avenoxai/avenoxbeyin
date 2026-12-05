@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import time
 
@@ -128,6 +129,52 @@ def remote_allowed(record):
 
 REMOTE_POLICY_FILE = '.beyin-remote.json'
 REMOTE_POLICY_KEYS = ('local_only_folders', 'local_only_files')
+REMOTE_POLICY_MAX_BYTES = 64 * 1024
+
+
+def _unique_keys(pairs):
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError('duplicate key')
+    return dict(pairs)
+
+
+def _policy_bytes(path):
+    """One handle, no link following, regular file only, bounded, unchanged while read."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        if os.path.lexists(path):  # a dangling link where O_NOFOLLOW is unavailable
+            raise ValueError('remote policy must be a regular vault-local file') from None
+        return None
+    except OSError as exc:  # permission, a link refused by O_NOFOLLOW, anything else: not absent
+        raise ValueError('remote policy file could not be read') from exc
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):  # a directory or FIFO is never read
+            raise ValueError('remote policy must be a regular vault-local file')
+        raw = b''
+        while len(raw) <= REMOTE_POLICY_MAX_BYTES:
+            chunk = os.read(fd, REMOTE_POLICY_MAX_BYTES + 1 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
+        after = os.fstat(fd)
+    except OSError as exc:
+        raise ValueError('remote policy file could not be read') from exc
+    finally:
+        os.close(fd)
+    if len(raw) > REMOTE_POLICY_MAX_BYTES:
+        raise ValueError('remote policy file is larger than 64 KB')
+    try:
+        # A link (where O_NOFOLLOW is unavailable) or a replaced file is not the file just read.
+        unchanged = (os.path.samestat(os.lstat(path), before) and
+                     (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns))
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        raise ValueError('remote policy file changed while it was read')
+    return raw
 
 
 def read_remote_policy(vault_root):
@@ -135,17 +182,16 @@ def read_remote_policy(vault_root):
 
     Entries follow the .beyin-projects.json path rules (vault-relative, NFC, case-insensitive,
     folder boundary). Unlike that file, one bad entry invalidates the whole policy: any
-    ValueError here means no remote request at all, never a partly applied policy.
+    ValueError here means no remote request at all, never a partly applied policy. Only a
+    missing file is absent; an unreadable one is invalid.
     """
-    path = Path(vault_root) / REMOTE_POLICY_FILE
-    if path.is_symlink():
-        raise ValueError('remote policy must be a regular vault-local file')
-    if not path.exists():
+    raw = _policy_bytes(Path(vault_root) / REMOTE_POLICY_FILE)
+    if raw is None:
         return None
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (ValueError, OSError) as exc:
-        raise ValueError('invalid remote policy file; expected JSON') from exc
+        data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
+    except ValueError as exc:
+        raise ValueError('invalid remote policy file; expected JSON without duplicate keys') from exc
     if not isinstance(data, dict) or set(data) - set(REMOTE_POLICY_KEYS):
         raise ValueError('remote policy accepts only local_only_folders and local_only_files')
     policy = {}

@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import unicodedata
@@ -27,6 +26,7 @@ POLICY = '.beyin-remote.json'
 TEXT = 'Quartz project prefers short notes.'
 AUTO_QUERY = 'how do we deploy the quartz site'
 AUTO_TEXT = 'Quartz deploy steps: push to main, the site server pulls.'
+MARKER = 'MARKERLOCALONLY'  # appears only in local-only note bodies
 
 
 class RemotePolicyTest(unittest.TestCase):
@@ -43,7 +43,7 @@ class RemotePolicyTest(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         self.note('open', 'Acik/open.md')
-        self.note('hidden', 'Yerel/hidden.md')
+        self.note('hidden', 'Yerel/hidden.md', TEXT + ' ' + MARKER + ' hidden.')
 
     def note(self, ident, source, text=None, **extra):
         # Distinct bodies: identical notes would be collapsed before any request.
@@ -77,6 +77,10 @@ class RemotePolicyTest(unittest.TestCase):
     def sent_ids(self):
         return {c['id'] for body in self.calls for c in body['state'].get('candidates', [])}
 
+    def payload(self):
+        """Everything the offline transport received, as one string."""
+        return json.dumps(self.calls, ensure_ascii=False)
+
     def sent_titles(self):
         return {n['title'] for body in self.calls for n in body['state'].get('notes', {}).values()}
 
@@ -102,12 +106,14 @@ class RemotePolicyTest(unittest.TestCase):
         self.config()
         self.manual()
         self.assertEqual(self.sent_ids(), {'open', 'hidden'})
+        self.assertIn(MARKER, self.payload())
 
     def test_manual_context_never_sends_a_listed_folder_but_keeps_it_local(self):
         self.policy({'local_only_folders': ['Yerel']})
         self.config()
         result = self.manual()
         self.assertEqual(self.sent_ids(), {'open'})
+        self.assertNotIn(MARKER, self.payload())
         self.assertNotIn('hidden', result['jev']['scores'])
         # Only remote sharing narrows: the local result still carries the note.
         self.assertIn('hidden', {r['id'] for r in result['records']})
@@ -167,16 +173,19 @@ class RemotePolicyTest(unittest.TestCase):
 
     def test_auto_context_never_sends_a_listed_folder(self):
         self.note('deploy', 'Acik/deploy.md', AUTO_TEXT)
-        self.note('deploy-private', 'Yerel/deploy.md', 'Quartz site deploy: the server pulls main after a push.')
-        self.note('loose-private', 'Yerel/loose.md', 'Undo a release: revert the previous commit, then deploy again.')
+        self.note('deploy-private', 'Yerel/deploy.md', 'Quartz site deploy: the server pulls main after a push. ' + MARKER)
+        self.note('loose-private', 'Yerel/loose.md', 'Undo a release: revert the previous commit, then deploy again. ' + MARKER)
         self.config('on')
         self.auto()
         self.assertIn('deploy-private', self.sent_titles())
+        self.assertIn(MARKER, self.payload())
+        # The earlier answer stays cached: the narrower card set is a new request, never that answer.
         self.calls.clear()
-        shutil.rmtree(self.state / '.cache', ignore_errors=True)
         self.policy({'local_only_folders': ['Yerel']})
         result = self.auto()
+        self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.sent_titles(), {'deploy'})
+        self.assertNotIn(MARKER, self.payload())
         # A local-only strict match is still delivered locally.
         self.assertIn('deploy-private', {r['id'] for r in result['records']})
 
@@ -187,6 +196,17 @@ class RemotePolicyTest(unittest.TestCase):
         self.config('on')
         self.auto()
         self.assertEqual(self.sent_titles(), {'deploy'})
+
+    def test_note_moved_into_a_listed_folder_before_sync_is_not_sent(self):
+        self.note('moved', 'Acik/moved.md', AUTO_TEXT + ' MARKERMOVED')
+        self.policy({'local_only_folders': ['Yerel']})
+        self.config('on', features=('context', 'auto_context'))
+        # The index still names the old, open path; the file now lives in the listed folder.
+        (self.vault / 'Acik/moved.md').rename(self.vault / 'Yerel/moved.md')
+        self.manual()
+        self.auto()
+        self.assertTrue(self.calls)
+        self.assertNotIn('MARKERMOVED', self.payload())
 
     # --- jev-review, jev-answer, jev-memory -----------------------------------------------
 
@@ -200,8 +220,13 @@ class RemotePolicyTest(unittest.TestCase):
         return review, answer, memory
 
     def test_review_answer_and_memory_refuse_a_listed_source(self):
-        self.policy({'local_only_files': ['Yerel/hidden.md']})
         self.config('on')
+        # Positive control: without the policy each of the three requests carries the source.
+        for index, result in enumerate(self.explicit_paths(self.refuse)):
+            with self.subTest(path=('review', 'answer', 'memory')[index]):
+                self.assertIn(MARKER, json.dumps(self.calls[index], ensure_ascii=False))
+        self.calls.clear()
+        self.policy({'local_only_files': ['Yerel/hidden.md']})
         review, answer, memory = self.explicit_paths(self.refuse)
         self.assertFalse(self.calls)
         self.assertEqual(review['jev']['diagnostics'], ['source_local_only'])
@@ -219,6 +244,8 @@ class RemotePolicyTest(unittest.TestCase):
         '{"local_only_folders": ["Yerel"], "local_only_files": ["../disari.md"]}',  # escapes the vault
         '{"local_only_folders": ["/Yerel"]}',         # absolute
         '{"local_only_folders": ["."]}',              # the whole vault is not a folder rule
+        '{"local_only_folders": ["Yerel"], "local_only_folders": []}',  # duplicate key
+        '{"local_only_files": [' + ', '.join(['"a.md"'] * 15000) + ']}',  # over 64 KB
     )
 
     def test_unusable_policy_makes_no_remote_request_on_any_path(self):
@@ -264,13 +291,40 @@ class RemotePolicyTest(unittest.TestCase):
         self.assertEqual(self.manual(transport=self.refuse)['jev']['diagnostics'], ['remote_policy_invalid'])
         self.assertFalse(self.calls)
 
+    def test_unreadable_policy_is_invalid_not_absent(self):
+        self.policy({'local_only_folders': []})
+        self.config()
+        real_open = os.open
+
+        def refused(path, *args, **kwargs):
+            if str(path).endswith(POLICY):
+                raise PermissionError(13, 'synthetic', str(path))
+            return real_open(path, *args, **kwargs)
+        with patch.object(advisor.os, 'open', refused):
+            result = self.manual(transport=self.refuse)
+            status = advisor.remote_policy_status(self.vault)
+        self.assertEqual(result['jev']['diagnostics'], ['remote_policy_invalid'])
+        self.assertEqual(status['status'], 'error')
+        self.assertFalse(self.calls)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'POSIX FIFO')
+    def test_fifo_policy_is_rejected_without_blocking(self):
+        os.mkfifo(self.vault / POLICY)
+        self.config()
+        self.assertEqual(self.manual(transport=self.refuse)['jev']['diagnostics'], ['remote_policy_invalid'])
+        self.assertFalse(self.calls)
+
     def test_jev_off_never_reads_the_policy(self):
         self.policy('{not json')
         local = self.store.retrieve('short notes', project='quartz')
-        result = self.manual(transport=self.refuse)
+        with patch.object(advisor, 'read_remote_policy', side_effect=AssertionError('read')) as reader:
+            result = self.manual(transport=self.refuse)
+            self.auto(transport=self.refuse)
+            self.explicit_paths(self.refuse)
+        reader.assert_not_called()
+        self.assertFalse(self.calls)
         self.assertEqual(result['records'], local['records'])
         self.assertEqual(result['jev']['mode'], 'off')
-        self.assertNotIn('remote_policy_invalid', result['jev']['diagnostics'])
 
     # --- status ---------------------------------------------------------------------------
 
