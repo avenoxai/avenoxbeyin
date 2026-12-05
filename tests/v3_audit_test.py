@@ -526,6 +526,32 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(report['notes_scanned'], 1)
         self.assertEqual(report['findings'], [])
 
+    def test_decorated_archive_and_template_folders_are_pruned_without_status_frontmatter(self):
+        """Official template folders (📦 900-Archive, 📋 Templates) stay out even when notes are active."""
+        self._public_twin()
+        skipped = (
+            '📦 900-Archive/eski.md',
+            '📦 900-Arşiv/eski-tr.md',
+            '📋 Templates/not.md',
+            '📋 Şablonlar/sablon-tr.md',
+            '2024_Arşivler/eski-yil.md',
+        )
+        for rel in skipped:
+            path = self.vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('---\nstatus: active\n---\n' + self.SHARED, encoding='utf-8')
+        report = audit_module.audit_memory(self.vault, state=self.state, min_shared=3)
+        self.assertEqual(report['notes_scanned'], 1)
+        self.assertEqual(report['findings'], [])
+
+        # Ordinary folders whose names merely start with archive/template remain auditable.
+        for rel in ('archive-tools/arac.md', 'template-notes/taslak.md'):
+            path = self.vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('---\nstatus: active\n---\n' + self.SHARED, encoding='utf-8')
+        paths = sorted(c['path'] for c in audit_module.scan_audit_candidates(self.vault, state=self.state))
+        self.assertEqual(paths, ['archive-tools/arac.md', 'knowledge/kuyruk.md', 'template-notes/taslak.md'])
+
     def test_supersedes_resolves_like_the_core(self):
         """A record id from note-create, an Obsidian list and a [[link]] all retire the old note."""
         (self.knowledge / 'deploy-v1.md').write_text(
