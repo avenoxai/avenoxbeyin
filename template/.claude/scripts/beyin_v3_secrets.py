@@ -228,6 +228,9 @@ def _prefixed(prefix, rest):
 
 
 BUILTIN_PATTERNS = (
+    # Run before query-param and _ASSIGNMENT patterns: those can consume a quoted
+    # argument's closing quote, leaving an unbalanced quote that breaks _CURL_USER.
+    _CURL_USER,
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop
@@ -235,7 +238,6 @@ BUILTIN_PATTERNS = (
     re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
     _XML_SECRET,
-    _CURL_USER,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
