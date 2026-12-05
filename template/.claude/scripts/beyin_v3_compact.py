@@ -69,6 +69,51 @@ LOCK_NAME = '.beyin-compact.lock'
 DECISIONS = 'Kararlar.md'
 DECISION = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:Karar(?:[ \t]+\d+)?(?:[ \t]+\([^*\n)]{1,40}\))?|Decision):[ \t]*\*\*', re.I)
 DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
+# Moved text is written for the companion folder, but the
+# archive sits one level deeper in Arşiv/. Relative Markdown link targets in a moved payload
+# get one '../' more so they still resolve; nothing else in the payload changes. Wikilinks,
+# URLs, vault-absolute ('/') and same-note ('#') targets, code spans and fences stay as they are.
+# Full/delta backup records stay byte-for-byte, because a restore puts them back in the live folder.
+_INLINE_LINK = re.compile(r'(\]\()(<[^<>\n]+>|[^\s()<>]+(?:\([^\s()]*\)[^\s()<>]*)*)')
+_REFERENCE_LINK = re.compile(r'^( {0,3}\[[^\]\n]+\]:[ \t]+)(<[^<>\n]+>|\S+)')
+_CODE_SPAN = re.compile(r'(`+)[^`]*?\1')
+_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:')
+
+
+def _relink_target(target):
+    bare = target[1:-1] if target.startswith('<') and target.endswith('>') else target
+    if not bare or bare[0] in '/#\\' or _SCHEME.match(bare):
+        return target
+    return target[0] + '../' + target[1:] if target.startswith('<') else '../' + target
+
+
+def _relink_text(segment):
+    segment = _INLINE_LINK.sub(lambda m: m[1] + _relink_target(m[2]), segment)
+    return _REFERENCE_LINK.sub(lambda m: m[1] + _relink_target(m[2]), segment)
+
+
+def relink_for_archive(text):
+    """`text` with relative Markdown links rewritten for the Arşiv/ subfolder (line endings kept)."""
+    out, fence = [], None
+    for line in LINE.findall(text):
+        if fence is not None:
+            if _close_fence(line.rstrip('\r\n'), fence):
+                fence = None
+            out.append(line)
+            continue
+        opened = _open_fence(line)
+        if opened:
+            fence = opened
+            out.append(line)
+            continue
+        pieces, cursor = [], 0
+        for span in _CODE_SPAN.finditer(line):
+            pieces.append(_relink_text(line[cursor:span.start()]))
+            pieces.append(span[0])
+            cursor = span.end()
+        pieces.append(_relink_text(line[cursor:]))
+        out.append(''.join(pieces))
+    return ''.join(out)
 
 ARCHIVE_RECORD = re.compile(r'<!-- beyin-compact-v1: (\{[^\n]+\}) -->\r?\n')
 RECORD_END = '<!-- /beyin-compact-v1 -->'
@@ -897,10 +942,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             # turn a retry into a new archive operation; changed payloads still differ.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
+            payload = relink_for_archive(result['archive'])
             replanned = ((plan(text, name, limit, POINTER.format(committed[1]), active_keys, protected_owners)
                           if protected_owners else
                           plan(text, name, limit, POINTER.format(committed[1]), active_keys))
-                         if committed is not None and committed[0] == result['archive'] else None)
+                         if committed is not None and committed[0] in (result['archive'], payload) else None)
             if replanned is not None and replanned['archive'] == result['archive']:
                 # A retry in another month must point at the actual committed
                 # archive, including a ledger not yet written before the crash.
@@ -911,7 +957,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 backup = None if report['within_limit_after'] else result['live']
             else:
                 added.append(newline + heading + str(result['moved_chars']) + ' karakter taşındı' + newline + newline
-                             + _record('move', source, identity, result['archive'], newline))
+                             + _record('move', source, identity, payload, newline))
         if backup is not None:
             previous_backup = _previous_backup(target, vault, name, now, backup, locations)
             if previous_backup is not None:
