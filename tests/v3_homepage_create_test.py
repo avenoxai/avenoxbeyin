@@ -388,6 +388,29 @@ class HomepageCreateTest(unittest.TestCase):
         self.rejected(req)
         self.assertEqual(before, self.snapshot())
 
+    def test_existing_crlf_notes_preserve_crlf_in_frontmatter(self):
+        body = '# Başvurularım\r\n\r\nGiriş: not.\r\n'
+        original = ('\ufeff---\r\nproject: kariyer\r\ntitle: Başvurularım\r\ncustom: sakla\r\n---\r\n' + body).encode('utf-8')
+        self.home().write_bytes(original)
+        request = self.request(expected_sha256=hashlib.sha256(original).hexdigest())
+        self.create(request)
+        attached = self.home().read_bytes()
+        self.assertTrue(attached.startswith(b'\xef\xbb\xbf'))
+        self.assertIn(b'\r\n', attached)
+        self.assertNotIn(b'\n', attached.replace(b'\r\n', b''))
+        self.assertNotIn(b'\r\r\n', attached)
+
+        plain_note = self.vault / 'notes/Duz CRLF.md'
+        plain_bytes = '# Başvurularım\r\n\r\nYalnız gövde.\r\n'.encode('utf-8')
+        plain_note.write_bytes(plain_bytes)
+        plain_request = self.request(source='notes/Duz CRLF.md',
+                                     expected_sha256=hashlib.sha256(plain_bytes).hexdigest())
+        self.create(plain_request)
+        attached_plain = plain_note.read_bytes()
+        self.assertIn(b'\r\n', attached_plain)
+        self.assertNotIn(b'\n', attached_plain.replace(b'\r\n', b''))
+        self.assertNotIn(b'\r\r\n', attached_plain)
+
 
 if __name__ == '__main__':
     unittest.main()
