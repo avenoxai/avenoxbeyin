@@ -334,7 +334,8 @@ def _filtered(text, limit, state, counts):
     from beyin_v3_secrets import redact
     # Only the start that can be shown is filtered, plus a margin so that a secret cut by the limit
     # still matches whole. A key block whose END lies past the margin is dropped from its header on.
-    text, keys = _without_private_keys(text[:limit + REDACT_MARGIN])
+    bounded = text[:limit + REDACT_MARGIN].encode('utf-8', 'replace').decode('utf-8')
+    text, keys = _without_private_keys(bounded)
     text, found = redact(text, state)
     text, emails = EMAIL.subn('[e-posta]', text)
     text, phones = _phones(text)
