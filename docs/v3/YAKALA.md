@@ -32,6 +32,11 @@ vault klasöründe `python3 beyin.py yakala kur` komutunu bir kez yeniden çalı
 yeni güvenilmeyen içerik ve rastgele sınır kurallarını alır. Yalnız şablon/skill kullanıyorsan
 `--kisayol-yok` ekle; kullanıcının kendi işaretsiz skill'i korunur.
 
+Etkileşimli kart işleme tercihleriniz için yönetilen skill'i değiştirmek yerine
+vault kökünde `.agents/skills-local/beyin-yakala.md` kullanabilirsiniz. Yenilenen
+skill, ilk kartı işlemeden önce bu eki okumayı ister. Bu, açılış bağlamını büyütmez
+ve kısıtlı arka plan ajanına ek dosya izni vermez.
+
 ### Linux
 
 Linux'ta arka planda dinleyen bir servis yok; kısayol masaüstünün kendi kısayol ayarına yazılır.
