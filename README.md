@@ -1,6 +1,9 @@
 # İkinci Beyin
 
 ![İkinci Beyin: farklı ajanlar aynı Markdown notlarına bağlanır.](docs/assets/readme/cover.png)
+## Topluluk Kaynakları
+
+- [İkinci Beyin Akademisi](https://github.com/enoxusss/avenox-ikinci-beyin-ogrenme-rehberi) — İkinci Beyin sistemini öğrenmek için hazırlanmış interaktif eğitim platformu.
 
 **AI istemcin değişse de notların, kararların ve görevlerin aynı yerde kalsın.**
 
