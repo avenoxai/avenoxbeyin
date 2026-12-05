@@ -1,5 +1,8 @@
+from contextlib import closing
 import importlib.util
 from pathlib import Path
+import shutil
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -151,5 +154,55 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual((self.vault/".agents/.skill-backups/.v3-skill-k2j3/SKILL.md").read_text(),"half copy")
         self.assertEqual((self.vault/".claude/.skill-backups/.gitignore").read_text(),"*\n")
         self.assertNotIn("relocated_backups",module().sync_skills(self.vault,self.state,mode="copy"))
+
+    def test_sync_prunes_state_after_full_removal_so_recreating_skill_syncs(self):
+        m = module()
+        self.write(".agents", "sample", "v1")
+        self.assertEqual(m.sync_skills(self.vault, self.state, mode="copy")["synced"], ["sample"])
+        for side in (".agents", ".claude", ".kiro"):
+            shutil.rmtree(self.vault / side / "skills" / "sample")
+        after_delete = m.sync_skills(self.vault, self.state, mode="copy")
+        self.assertEqual(after_delete["conflicts"], [])
+        self.assertEqual(after_delete["synced"], [])
+        with closing(sqlite3.connect(self.state / "skills.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT name FROM skills").fetchall(), [])
+
+        self.write(".agents", "sample", "v2")
+        recreated = m.sync_skills(self.vault, self.state, mode="copy")
+        self.assertEqual(recreated["conflicts"], [])
+        self.assertEqual(recreated["synced"], ["sample"])
+        for side in (".agents", ".claude", ".kiro"):
+            self.assertEqual((self.vault / side / "skills/sample/SKILL.md").read_text(), "v2")
+
+    def test_import_skill_after_full_removal_without_intermediate_sync_succeeds(self):
+        m = module()
+        src1 = Path(self.tmp.name) / "src-v1"
+        src1.mkdir()
+        (src1 / "SKILL.md").write_text("v1")
+        src2 = Path(self.tmp.name) / "src-v2"
+        src2.mkdir()
+        (src2 / "SKILL.md").write_text("v2")
+
+        first = m.import_skill(self.vault, self.state, src1, name="foo", mode="copy")
+        self.assertEqual(first["conflicts"], [])
+        self.assertEqual(first["synced"], ["foo"])
+        for side in (".agents", ".claude", ".kiro"):
+            shutil.rmtree(self.vault / side / "skills" / "foo")
+
+        second = m.import_skill(self.vault, self.state, src2, name="foo", mode="copy")
+        self.assertEqual(second["conflicts"], [])
+        self.assertEqual(second["synced"], ["foo"])
+        for side in (".agents", ".claude", ".kiro"):
+            self.assertEqual((self.vault / side / "skills/foo/SKILL.md").read_text(), "v2")
+
+    def test_one_sided_removal_still_reports_conflict(self):
+        m = module()
+        self.write(".agents", "sample", "v1")
+        self.assertEqual(m.sync_skills(self.vault, self.state, mode="copy")["synced"], ["sample"])
+        shutil.rmtree(self.vault / ".claude/skills/sample")
+        result = m.sync_skills(self.vault, self.state, mode="copy")
+        self.assertEqual(result["conflicts"], ["sample"])
+        self.assertEqual(result["synced"], [])
+        self.assertFalse((self.vault / ".claude/skills/sample").exists())
 
 if __name__ == "__main__":unittest.main()

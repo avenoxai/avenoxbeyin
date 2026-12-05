@@ -103,6 +103,10 @@ def sync_skills(vault, state, mode=None):
         if relocated:result['relocated_backups']=relocated
         existing=dict(db.execute('SELECT name, hash FROM skills').fetchall())
         names=sorted({p.name for root in roots for p in root.iterdir() if not p.name.startswith('.')})
+        gone=sorted(set(existing)-set(names))
+        if gone:
+            # Drop state only after a skill is gone from every root; one-sided removal stays a conflict.
+            db.executemany('DELETE FROM skills WHERE name=?',[(n,) for n in gone])
         for name in names:
             paths=[root/name for root in roots]
             try:
@@ -152,9 +156,24 @@ def sync_skills(vault, state, mode=None):
     return result
 
 
+def _forget_skill(state, name):
+    db_path = Path(state) / 'skills.sqlite3'
+    if not db_path.is_file() or db_path.is_symlink():
+        return
+    db = sqlite3.connect(db_path, timeout=10)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills'").fetchone():
+            db.execute('DELETE FROM skills WHERE name=?', (name,))
+        db.commit()
+    finally:
+        db.close()
+
+
 def import_skill(vault, state, source, name=None, mode=None):
     """Copy only an explicitly selected skill; never scan global skill stores."""
-    vault=Path(vault).resolve();source=Path(source).expanduser().resolve()
+    vault=Path(vault).resolve();state=Path(state).resolve();source=Path(source).expanduser().resolve()
+    if state.is_relative_to(vault):raise ValueError('skill state must be outside vault')
     name=name or source.name
     if not name or name.startswith('.') or '/' in name or '\\' in name or name in ('.','..'):
         raise ValueError('invalid skill name')
@@ -165,6 +184,8 @@ def import_skill(vault, state, source, name=None, mode=None):
     for root in ('.claude', '.kiro'):
         other=vault/root/'skills'/name
         if other.exists() or other.is_symlink():raise ValueError('skill name already exists in '+root)
+    # Every root lacks name; clear any stale state row so re-import does not trip one-sided removal.
+    _forget_skill(state, name)
     target.parent.mkdir(parents=True,exist_ok=True)
     _copy(source,target,None,vault,source_root=source)
     return sync_skills(vault,state,mode=mode)
