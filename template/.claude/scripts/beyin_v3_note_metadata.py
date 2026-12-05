@@ -112,6 +112,9 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
         if name.startswith(b'user.'):
             api.set(staged, name, api.get(source, name))
         elif name not in inherited:
+            if sys.platform == 'darwin' and name == b'com.apple.macl':
+                raise OSError('cannot safely transfer a non-user note extended attribute: '
+                              'com.apple.macl (macOS app access label); original note left unchanged')
             raise OSError('cannot safely transfer a non-user note extended attribute')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
