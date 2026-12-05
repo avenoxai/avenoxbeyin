@@ -769,6 +769,24 @@ def _replaced_rules(original, edits, removed, added):
     return pairs
 
 
+def _rule_change(original, updated, edits):
+    """Each rule line an edit of Kurallar.md replaced, as {'old', 'new'}, in file order.
+
+    Only informs: whether the new wording reverses the old one is not decided here, and nothing
+    is rejected. The pairs are the evidence _similar_rule moves a count on, before any similarity.
+    """
+    from collections import Counter
+    old = Counter(_rule_lines(original))
+    new = Counter(_rule_lines(updated))
+    added = new - old
+    if len(old) > 1000 or sum(added.values()) > 20:
+        return None  # the same bound as the repeat diagnostics
+    removed = {line for line in old if not new[line]}
+    pairs = _replaced_rules(original, edits, removed, set(added))
+    return [{'old': gone, 'new': line} for gone, line in
+            sorted(pairs, key=lambda pair: (original.find(pair[0]), updated.find(pair[1])))] or None
+
+
 def _similar_rule(engine, source, original, updated, edits=None):
     """Repeat counts for Kurallar.md and a hint about one newly added rule.
 
@@ -1050,6 +1068,12 @@ def _apply(engine, request, committed, finalize=None):
                 similar = None  # Optional local diagnostics cannot invalidate a committed write.
             if similar:
                 written_details['similar_rule'] = similar
+            try:
+                change = _rule_change(decode_utf8(raw), text, request.get('edits'))
+            except Exception:
+                change = None
+            if change:
+                written_details['rule_change'] = change
         if idempotency_file:
             _seal_idempotency(idempotency_file, written_details, fingerprint, written_details)
     if refs:
