@@ -426,6 +426,33 @@ class NoteEditTest(unittest.TestCase):
                 _apply_permissions_and_attributes(
                     api(_LinuxAttributes, {provenance: b'A'}, {provenance: b'B'}), 1, 2, 0o600)
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX staging')
+    def test_darwin_missing_app_access_label_explains_refusal_and_keeps_original(self):
+        import beyin_v3_note_metadata as metadata
+        from types import SimpleNamespace
+
+        path = self.write()
+        original = path.stat()
+
+        class SyntheticDarwinAttributes:
+            def names(self, fd):
+                return {b'com.apple.macl'} if os.fstat(fd).st_ino == original.st_ino else set()
+
+            def check_acl(self, fd):
+                pass
+
+            def set(self, *args):
+                raise AssertionError('must not copy an app access label')
+
+        # Real file and note transaction; only OS-dependent descriptor metadata is simulated.
+        with patch.object(metadata, 'sys', SimpleNamespace(platform='darwin')), \
+                patch.object(metadata, '_DarwinAttributes', SyntheticDarwinAttributes):
+            with self.assertRaisesRegex(OSError, r'non-user.*com\.apple\.macl.*left unchanged'):
+                self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(path.stat().st_ino, original.st_ino)
+        self.assertEqual([p for p in self.vault.glob('.beyin-note-*') if p.name != LOCAL_DIRECTORY], [])
+
     @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
     def test_note_edit_refuses_windows_named_stream(self):
         path = self.write()
