@@ -349,7 +349,7 @@ def _create_locked(engine, request):
                CREATION.pattern.replace('([0-9a-f]{64})', fingerprint) + '\n\n' + '\n'.join(blocks))
     if target['exists']:
         newline = '\r\n' if '\r\n' in target['content'] else '\n'
-        new_header = render(home, '')
+        new_header = render(home, '').replace('\n', newline)
         if target['content'].startswith('\ufeff'):
             new_header = '\ufeff' + new_header
             if body.startswith('\ufeff'):
@@ -424,7 +424,8 @@ def reconcile(engine, *, on_write=None):
                     metadata['facts'][field[6:]] = proposed
                     # Keep body and unrelated facts; use the existing CAS writer and backup.
                     header = current['content'][:-len(body)] if body else current['content']
-                    updated_header = render(metadata, '')
+                    newline = '\r\n' if '\r\n' in current['content'] else '\n'
+                    updated_header = render(metadata, '').replace('\n', newline)
                     if current['content'].startswith('\ufeff'):
                         updated_header = '\ufeff' + updated_header
                     written = _edit(engine, current, header, updated_header)
