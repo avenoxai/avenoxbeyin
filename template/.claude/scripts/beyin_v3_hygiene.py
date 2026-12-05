@@ -287,12 +287,12 @@ def companion_names(vault, state=None):
 
 def _words(text):
     """Whitespace word count without the frontmatter block."""
-    return len(FRONT.sub('', text, count=1).split())
+    return len(FRONT.sub('', text.lstrip('\ufeff'), count=1).split())
 
 
 def _front_header(text):
     lines = text.splitlines()
-    if not lines or lines[0].strip() != '---':
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return None, []
     end = next((index for index in range(1, len(lines)) if lines[index].strip() == '---'), None)
     if end is None:
@@ -447,7 +447,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     if any(skipped(part) for part in relative.split('/')[:-1]):
         return None
     try:
-        text = path.read_text(encoding='utf-8', errors='replace')
+        text = path.read_text(encoding='utf-8-sig', errors='replace')
     except (OSError, ValueError):
         return None
     if _archived_body(text):
@@ -484,7 +484,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             if _excluded(relative, companions):
                 continue
             try:
-                text = path.read_text(encoding='utf-8', errors='replace')
+                text = path.read_text(encoding='utf-8-sig', errors='replace')
             except (OSError, ValueError):
                 continue
             if _archived_body(text):
@@ -783,7 +783,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 modified = path.stat().st_mtime
                 if modified > cutoff:
                     continue
-                text = path.read_text(encoding='utf-8', errors='replace')
+                text = path.read_text(encoding='utf-8-sig', errors='replace')
             except (OSError, ValueError):
                 continue
             if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
@@ -816,7 +816,7 @@ def _capture_time(path):
     if fold(path.stem) in ('inbox', 'index', 'gelenkutusu'):
         return None
     modified = path.stat().st_mtime
-    with path.open(encoding='utf-8', errors='replace') as handle:
+    with path.open(encoding='utf-8-sig', errors='replace') as handle:
         head = handle.read(4096)
     values = _front_values(head, ('created', 'tur', 'durum', 'yakalandi', 'type', 'kind'))
     if values.get('type') == 'index' or values.get('kind') == 'index' or values.get('tur') == 'indeks':
