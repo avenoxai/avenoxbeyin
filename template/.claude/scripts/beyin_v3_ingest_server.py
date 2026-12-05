@@ -253,6 +253,9 @@ class IngestHandler(BaseHTTPRequestHandler):
                 data = json.loads(body)
             except json.JSONDecodeError:
                 data = body
+            if not isinstance(data, dict):
+                # "2026", [1, 2] or a quoted line is also JSON; without a JSON header it is the text itself.
+                data = body
 
         if not isinstance(data, (dict, str)):
             self._send_json(400, {"error": "invalid_payload"})

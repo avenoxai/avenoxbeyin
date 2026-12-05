@@ -438,6 +438,28 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn(b'201', response.split(b'\r\n')[0])
         self.assertEqual(len(list(self.vault.rglob('*.md'))), 1)
 
+    def test_plain_text_that_also_reads_as_json_is_saved_as_written(self):
+        server = ingest_server.create_server(self.vault, port=0)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(2)))
+        url = f'http://127.0.0.1:{server.server_address[1]}/ingest'
+        # A year, a list or a quoted line is valid JSON, but text/plain asks for the text itself.
+        for body in ('2026', '[1, 2, 3]', 'true', '"Hayal gücü bilgiden önemlidir"'):
+            with self.subTest(body=body):
+                request = urllib.request.Request(url, data=body.encode('utf-8'),
+                                                 headers={'Content-Type': 'text/plain; charset=utf-8'})
+                with urllib.request.urlopen(request) as response:
+                    self.assertEqual(response.status, 201)
+                    saved = self.vault / json.loads(response.read().decode('utf-8'))['file']
+                self.assertEqual(saved.read_text(encoding='utf-8').rstrip().splitlines()[-1], body)
+        # A JSON object keeps its fields whatever the header says, as before.
+        request = urllib.request.Request(url, data=json.dumps({'title': 'Başlık', 'text': 'gövde'}).encode('utf-8'),
+                                         headers={'Content-Type': 'text/plain'})
+        with urllib.request.urlopen(request) as response:
+            saved = self.vault / json.loads(response.read().decode('utf-8'))['file']
+        self.assertIn('# Başlık', saved.read_text(encoding='utf-8'))
+
     def test_windows_port_binding_collision_fails(self):
         server1 = ingest_server.create_server(self.vault, host="127.0.0.1", port=0)
         port = server1.server_address[1]
