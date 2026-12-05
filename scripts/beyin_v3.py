@@ -2897,7 +2897,7 @@ def main(argv=None, return_result=False, outside_check=True):
             try:  # information only: the opt-in multi-device layout
                 _ensure_scripts_path()
                 import beyin_v3_devices as devices_mod
-                result['devices'] = devices_mod.doctor(state)
+                result['devices'] = devices_mod.doctor(state, vault=vault)
             except Exception as exc:
                 result['devices'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['status'] = ('needs_attention' if effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts'] or result.get('instruction_conflicts') or result['hook-error.json'] or result['quarantined_hook_events'] or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error') or result['validity']['ignored_rejection_count'] or result['validity'].get('error') or result.get('project_scopes', {}).get('status') in ('error', 'warning') else 'pending' if result['pending_events'] else 'observed_metadata' if result['acknowledged_events'] else 'never_seen')

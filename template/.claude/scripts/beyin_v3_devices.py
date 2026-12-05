@@ -180,10 +180,14 @@ def status(vault, state):
         last_sync = _read_last_sync(state)
         if last_sync is not None:
             result['last_sync'] = last_sync
+        stash_count = _stash_count(vault)
+        if stash_count > 0:
+            result['stash_count'] = stash_count
+            result['warnings'] = [_stash_warning(stash_count)]
     return result
 
 
-def doctor(state):
+def doctor(state, vault=None):
     """Read-only line for doctor: only the switch while the feature is off."""
     settings, valid = read_settings(state)
     if valid and settings['level'] == 'solo':
@@ -194,6 +198,11 @@ def doctor(state):
         last_sync = _read_last_sync(state)
         if last_sync is not None:
             result['last_sync'] = last_sync
+        if vault is not None:
+            stash_count = _stash_count(vault)
+            if stash_count > 0:
+                result['stash_count'] = stash_count
+                result['warnings'] = [_stash_warning(stash_count)]
     return result
 
 
@@ -272,6 +281,21 @@ def _in_progress_conflict(vault):
     return bool(_unmerged_files(vault))
 
 
+def _stash_warning(count):
+    return (f'Git stash holds {count} pending entry(ies) (for example from an automatic pull stash). '
+            'Check `git stash list` before syncing or compacting so local notes are not left behind.')
+
+
+def _stash_count(vault, *, known_repo=False):
+    """Count pending Git stash entries in this vault without reading stash messages or paths."""
+    if not known_repo and not _git_facts(vault).get('repository'):
+        return 0
+    out = _git(vault, 'stash', 'list', '--format=%H')
+    if out.returncode != 0:
+        return 0
+    return sum(1 for line in out.stdout.splitlines() if line.strip())
+
+
 def _computers_readiness(vault):
     """Local read-only Git readiness inspection for `computers` level; makes no network call."""
     git_available = bool(shutil.which('git'))
@@ -287,6 +311,7 @@ def _computers_readiness(vault):
             'gitattributes': attrs,
             'in_progress_conflict': False,
             'dirty': False,
+            'stash_count': 0,
         }
     branch_out = _git(vault, 'symbolic-ref', '--short', 'HEAD')
     branch = branch_out.stdout.strip() if branch_out.returncode == 0 and branch_out.stdout.strip() else None
@@ -305,6 +330,7 @@ def _computers_readiness(vault):
         'gitattributes': attrs,
         'in_progress_conflict': _in_progress_conflict(vault),
         'dirty': dirty,
+        'stash_count': _stash_count(vault, known_repo=True),
     }
 
 
@@ -438,6 +464,8 @@ def _plan_computers(vault, location, manual, warnings):
                       'Last-Session.md, Journal.md, Arşiv/*.md; see docs/v3/MULTI-MACHINE.md).')
     if comp['in_progress_conflict']:
         warnings.append('An unresolved merge or rebase is currently in progress in this vault; resolve it before syncing.')
+    if comp['stash_count']:
+        warnings.append(_stash_warning(comp['stash_count']))
     manual.append('Run `beyin.py devices --sync-once` (or `--sync-once --push`) to sync commits and refresh the local index.')
 
 
@@ -683,5 +711,8 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     }
     if sync_summary is not None:
         result['sync'] = sync_summary
+    if comp['stash_count']:
+        result['stash_count'] = comp['stash_count']
+        result['warnings'] = [_stash_warning(comp['stash_count'])]
     _write_last_sync(state, result)
     return result

@@ -510,6 +510,8 @@ def doctor_attention_count(result):
     devices = result.get('devices') if isinstance(result.get('devices'), dict) else {}
     if devices.get('valid') is False:
         count += 1
+    if isinstance(devices.get('stash_count'), int) and not isinstance(devices.get('stash_count'), bool) and devices['stash_count'] > 0:
+        count += 1
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
         count += 1
@@ -1543,6 +1545,10 @@ def human_result(result, command, installed_version=None):
         elif devices.get('enabled'):
             lines.append('Çoklu cihaz: ' + plain_text(devices.get('level')) +
                          (' / ' + plain_text(devices['phone_sync']) if devices.get('phone_sync') else ''))
+            stash_count = devices.get('stash_count')
+            if isinstance(stash_count, int) and not isinstance(stash_count, bool) and stash_count > 0:
+                lines.append('Çoklu cihaz uyarısı: Git stash içinde bekleyen ' + str(stash_count) +
+                             ' kayıt var; senkron veya sıkıştırma öncesi `git stash list` ile kontrol edin.')
         index_scope = result.get('index_exclusions') or {}
         lines += index_exclusion_lines(index_scope)
         hint = index_scope.get('vendored_hint') or {}
