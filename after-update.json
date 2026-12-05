@@ -10,6 +10,11 @@
       "id": "local-skill-additions",
       "condition": "always",
       "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur."
+    },
+    {
+      "id": "restart-hermes-gateway",
+      "condition": "file_exists:.claude/hermes-plugin/plugin.yaml",
+      "text": "Hermes eklentisi kurulu: beyin.py update kasadaki modül dosyasını değiştirdi, ama çalışan Hermes gateway belleğindeki eski modülle hizmet veriyor. Gateway yeniden başlatılana kadar yeni kod devreye girmez (#1262)."
     }
   ]
 }
