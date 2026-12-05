@@ -4471,10 +4471,11 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             right -= badge_w + 14
         picture = source.get('image')
         thumb = _image_thumb(root, picture, (56, height - 16 if compact else 38)) if picture else None
-        extras = []
+        extras, thumb_item = [], None
         if thumb:
             picture['thumb'] = thumb
-            extras.append(canvas.create_image(right, middle, image=thumb, anchor='e'))
+            thumb_item = canvas.create_image(right, middle, image=thumb, anchor='e')
+            extras.append(thumb_item)
             right -= thumb.width() + 12
         # A link shows the address itself, so what will be saved can be checked before Enter.
         value = source['value'] if source['kind'] == 'url' else (source.get('title') or source['value'])
@@ -4515,6 +4516,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             canvas.tag_bind(item, '<Button-1>', toggle)
             canvas.tag_bind(item, '<Enter>', lambda _event, tile=tile: hover(True, tile))
             canvas.tag_bind(item, '<Leave>', lambda _event, tile=tile: hover(False, tile))
+        if thumb_item is not None and os.name == 'nt':
+            # The thumbnail is too small to read; a click on it opens the image large and leaves the selection.
+            def preview(_event=None, picture=picture):
+                _image_preview(root, picture, entry)
+                return 'break'
+            canvas.tag_bind(thumb_item, '<Button-1>', preview)
         if source['key']:
             shortcuts[source['key']] = toggle
         y += height + gap
@@ -4531,11 +4538,13 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     return y
 
 
-def _escape_scope(front, source, popup):
+def _escape_scope(front, source, popup, own=()):
     """What a global Esc does while the popup is open: None (Tk's own binding handles it, or no
     window), 'consume' (the source page is in front: close the popup, keep Esc from the page) or
-    'pass' (another window was clicked: close the popup and let that window see Esc too)."""
-    if not front or front == popup:
+    'pass' (another window was clicked: close the popup and let that window see Esc too).
+
+    `own` holds the popup's other windows (an image preview): their Esc is theirs, not the popup's."""
+    if not front or front == popup or front in own:
         return None
     return 'consume' if source and front == source else 'pass'
 
@@ -4597,7 +4606,7 @@ def _win_escape_guard(root, popup, source, dismiss):
             # LLKHF_ALTDOWN also protects an Alt held before this hook was installed.
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
-                scope = _escape_scope(user32.GetForegroundWindow(), source, popup)
+                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, getattr(root, '__dict__', {}).get('_preview_windows', ()))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
@@ -5316,6 +5325,220 @@ def _win_dwm(hwnd):
         dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 20, C.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
     except (AttributeError, OSError):
         pass
+
+
+def _win_resize_png(src, dst, width, height):
+    """Scale an image file to a PNG of width x height with GDI+ high-quality bicubic; False on any failure.
+
+    Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. GDI+ ships
+    with every Windows, so this adds no dependency.
+    """
+    import ctypes as C
+    import uuid
+    try:
+        g = C.WinDLL('gdiplus')
+    except (AttributeError, OSError):
+        return False
+
+    class StartupInput(C.Structure):
+        _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
+
+    class GUID(C.Structure):
+        _fields_ = [('raw', C.c_ubyte * 16)]
+    vp = C.c_void_p
+    g.GdiplusStartup.argtypes = [C.POINTER(C.c_size_t), C.POINTER(StartupInput), vp]
+    g.GdiplusShutdown.argtypes = [C.c_size_t]
+    g.GdipLoadImageFromFile.argtypes = [C.c_wchar_p, C.POINTER(vp)]
+    g.GdipCreateBitmapFromScan0.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, vp, C.POINTER(vp)]
+    g.GdipGetImageGraphicsContext.argtypes = [vp, C.POINTER(vp)]
+    g.GdipSetInterpolationMode.argtypes = [vp, C.c_int]
+    g.GdipSetPixelOffsetMode.argtypes = [vp, C.c_int]
+    g.GdipSetCompositingQuality.argtypes = [vp, C.c_int]
+    g.GdipCreateImageAttributes.argtypes = [C.POINTER(vp)]
+    g.GdipSetImageAttributesWrapMode.argtypes = [vp, C.c_int, C.c_uint32, C.c_int]
+    g.GdipGetImageWidth.argtypes = [vp, C.POINTER(C.c_uint)]
+    g.GdipGetImageHeight.argtypes = [vp, C.POINTER(C.c_uint)]
+    g.GdipDrawImageRectRectI.argtypes = [vp, vp] + [C.c_int] * 9 + [vp, vp, vp]
+    g.GdipSaveImageToFile.argtypes = [vp, C.c_wchar_p, C.POINTER(GUID), vp]
+    for name in ('GdipDeleteGraphics', 'GdipDisposeImage', 'GdipDisposeImageAttributes'):
+        getattr(g, name).argtypes = [vp]
+    token = C.c_size_t()
+    if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
+        return False
+    image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
+    try:
+        if g.GdipLoadImageFromFile(str(src), C.byref(image)):
+            return False
+        sw, sh = C.c_uint(), C.c_uint()
+        g.GdipGetImageWidth(image, C.byref(sw))
+        g.GdipGetImageHeight(image, C.byref(sh))
+        if g.GdipCreateBitmapFromScan0(int(width), int(height), 0, 0x26200A, None, C.byref(bitmap)):  # 32bppARGB
+            return False
+        g.GdipGetImageGraphicsContext(bitmap, C.byref(graphics))
+        g.GdipSetInterpolationMode(graphics, 7)   # HighQualityBicubic
+        g.GdipSetPixelOffsetMode(graphics, 4)     # Half: no half-pixel shift at the edges
+        g.GdipSetCompositingQuality(graphics, 2)  # HighQuality
+        g.GdipCreateImageAttributes(C.byref(attrs))
+        g.GdipSetImageAttributesWrapMode(attrs, 3, 0, 0)  # TileFlipXY: edge pixels stay opaque
+        if g.GdipDrawImageRectRectI(graphics, image, 0, 0, int(width), int(height), 0, 0, sw.value, sh.value,
+                                    2, attrs, None, None):  # 2 = UnitPixel
+            return False
+        png = GUID()
+        C.memmove(png.raw, uuid.UUID('557cf406-1a04-11d3-9a73-0000f81ef32e').bytes_le, 16)
+        return g.GdipSaveImageToFile(bitmap, str(dst), C.byref(png), None) == 0
+    except (AttributeError, OSError, ValueError):
+        return False
+    finally:
+        if attrs:
+            g.GdipDisposeImageAttributes(attrs)
+        if graphics:
+            g.GdipDeleteGraphics(graphics)
+        if bitmap:
+            g.GdipDisposeImage(bitmap)
+        if image:
+            g.GdipDisposeImage(image)
+        g.GdiplusShutdown(token)
+
+
+def _preview_fit(width, height, room_w, room_h):
+    """Scale for a width x height image inside room_w x room_h: small images double, large ones shrink."""
+    fit = min(room_w / max(width, 1), room_h / max(height, 1))
+    if fit >= 2 and width * height <= 2_000_000:
+        return 2.0
+    return min(fit, 1.0)
+
+
+def _preview_photo(root, picture, scale):
+    """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
+
+    Shrinking uses GDI+ on Windows straight from the file. Elsewhere, and when GDI+ fails, Tk's integer
+    zoom/subsample with the closest up/down ratio.
+    """
+    import tempfile
+    import tkinter as tk
+    cached = picture.get('preview')
+    if cached and cached[0] == scale:
+        return cached[1]
+    image = None
+    if scale < 1 and os.name == 'nt' and picture.get('width') and picture.get('height'):
+        width, height = max(1, int(picture['width'] * scale)), max(1, int(picture['height'] * scale))
+        fd, dst = tempfile.mkstemp(prefix='beyin-onizleme-', suffix='.png')
+        os.close(fd)
+        try:
+            if _win_resize_png(picture['path'], dst, width, height):
+                image = tk.PhotoImage(master=root, file=dst)
+        except (tk.TclError, KeyError):
+            image = None
+        finally:
+            try:
+                os.unlink(dst)
+            except OSError:
+                pass
+    if image is None:
+        try:
+            full = tk.PhotoImage(master=root, file=picture['path'])
+        except (tk.TclError, OSError, KeyError):
+            return None
+        fw, fh = full.width(), full.height()
+        if scale >= 2:
+            image = full.zoom(2)
+        elif scale >= 1:
+            image = full
+        else:
+            width, height = max(1, int(fw * scale)), max(1, int(fh * scale))
+            best = (1, max(2, -(-fw // width)))
+            for up in (2, 3):
+                if up * up * fw * fh > 16_000_000:  # keep the intermediate image's memory bounded
+                    break
+                down = max(-(-up * fw // width), -(-up * fh // height))
+                if up / down > best[0] / best[1]:
+                    best = (up, down)
+            up, down = best
+            image = (full.zoom(up) if up > 1 else full).subsample(down)
+    picture['preview'] = (scale, image)
+    return image
+
+
+def _image_preview(root, picture, entry=None):
+    """Show a captured image large before it is saved: the screen dims, the image sits in the middle.
+
+    A click or Esc closes it; the note draft, the selected sources and the keyboard focus stay as they were.
+    The preview windows are listed on `root._preview_windows` so the global Esc guard leaves them alone.
+    """
+    import tkinter as tk
+    P = PALETTE
+    work = None
+    if os.name == 'nt':
+        try:
+            work = _win_monitor(_win_hwnd(root))
+        except (AttributeError, OSError, tk.TclError):
+            work = None
+    L, T, R, B = work or (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+    MW, MH = R - L, B - T
+    width, height = picture.get('width') or 1, picture.get('height') or 1
+    scale = _preview_fit(width, height, int(MW * 0.75), int(MH * 0.75) - 30)
+    img = _preview_photo(root, picture, scale)
+    if img is None:
+        return None
+    dim, view = tk.Toplevel(root), tk.Toplevel(root)
+    for win in (dim, view):
+        win.overrideredirect(True)
+        try:
+            win.attributes('-topmost', True)
+        except tk.TclError:
+            pass
+    dim.configure(bg='#000000', cursor='hand2')
+    try:
+        dim.attributes('-alpha', 0.72)
+    except tk.TclError:
+        pass
+    view.configure(bg=P['bg'])
+    vw, vh = img.width(), img.height()
+    canvas = tk.Canvas(view, width=vw, height=vh, bg=P['bg'], highlightthickness=0, bd=0, cursor='hand2')
+    canvas.pack()
+    canvas.create_image(0, 0, image=img, anchor='nw')
+    tk.Label(view, text='Tıkla ya da Esc: kapat   ·   %d×%d   ·   %%%d' % (width, height, round(scale * 100)),
+             bg=P['bg'], fg=P['muted'], font=_font(11), height=1).pack(fill='x', ipady=5)
+    view.image = img  # Tk keeps no reference of its own
+    own = vars(root).setdefault('_preview_windows', set())
+    handles = []
+
+    def close(_event=None):
+        own.difference_update(handles)
+        for win in (view, dim):
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+        try:
+            root.focus_force()
+            if entry is not None:
+                entry.focus_set()
+        except tk.TclError:
+            pass
+        return 'break'
+    for win in (dim, view):
+        win.bind('<Escape>', close)
+    dim.bind('<Button-1>', close)
+    canvas.bind('<Button-1>', close)
+    view.update_idletasks()
+    total_h = view.winfo_reqheight()
+    x, y = L + (MW - vw) // 2, T + (MH - total_h) // 2
+    if os.name == 'nt':
+        try:
+            _win_place(dim, L, T, MW, MH)
+            _win_place(view, x, y, vw, total_h)
+            handles.extend(_win_hwnd(win) for win in (dim, view))
+            own.update(handles)
+            _win_dwm(handles[1])
+        except (AttributeError, OSError, tk.TclError):
+            pass
+    else:
+        dim.geometry('%dx%d+%d+%d' % (MW, MH, L, T))
+        view.geometry('%dx%d+%d+%d' % (vw, total_h, x, y))
+    view.lift(dim)
+    view.focus_force()
+    return close
 
 
 def _font(size, weight='normal'):
