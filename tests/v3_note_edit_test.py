@@ -416,11 +416,20 @@ class NoteEditTest(unittest.TestCase):
                 _apply_permissions_and_attributes(
                     api(_DarwinAttributes, {provenance: b'A', other: b'1'}, {provenance: b'B', other: b'2'}),
                     1, 2, 0o600)
-            # A missing or added stamp is still refused.
+            # The system decides who gets a stamp: a launchd job or git writes none.
+            _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
+            staged = {provenance: b'B'}
+            _apply_permissions_and_attributes(api(_DarwinAttributes, {b'user.tag': b'x'}, staged), 1, 2, 0o600)
+            self.assertEqual(staged, {provenance: b'B', b'user.tag': b'x'})
+            # Any other missing or added attribute is still refused beside it.
             with self.assertRaisesRegex(OSError, 'non-user'):
-                _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {other: b'1'}, {provenance: b'B'}), 1, 2, 0o600)
             with self.assertRaisesRegex(OSError, 'inherited different'):
-                _apply_permissions_and_attributes(api(_DarwinAttributes, {}, {provenance: b'B'}), 1, 2, 0o600)
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {other: b'1'}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api(_LinuxAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'inherited different'):
+                _apply_permissions_and_attributes(api(_LinuxAttributes, {}, {provenance: b'B'}), 1, 2, 0o600)
             # The exception is Darwin's alone.
             with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
                 _apply_permissions_and_attributes(
