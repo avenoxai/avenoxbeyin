@@ -67,6 +67,48 @@ class StrictIdentifierTest(unittest.TestCase):
         self.assertEqual(passage._identifier_tokens("bkz. D-68'i ve ADR-0007; 2026-11-17 tarihli"), {"d-68", "d68", "adr-0007", "adr0007"})
         self.assertEqual(passage._identifier_tokens("CVE-2026-109619 ve utf-8, gpt-4, e-posta"), {"cve-2026-109619", "cve2026109619"})
 
+    def _add_note(self, source, text):
+        (self.vault / source).write_text(text, encoding="utf-8")
+        self.store.ingest({"id": Path(source).stem, "source": source, "text": text, "facts": {}, "kind": "note",
+                           "status": "active", "visibility": "internal", "updated_at": "2026-10-11T10:00:00Z"})
+
+    def test_multi_letter_and_long_number_identifiers_match_catenated_notes(self):
+        self._add_note("knowledge/not_a.md", "Kayıt: ADR0007 kararı kuyruk sistemini sabitler.")
+        self._add_note("knowledge/not_b.md", "Mimari ADR listesinde ADR0007 kaydı yer alır.")
+        self._add_note("knowledge/not_c.md", "Genel ADR listesi: başka bir mimari not.")
+        self._add_note("knowledge/not_d.md", "Güvenlik bülteni: CVE2026109619 açığı kapatıldı.")
+        self._add_note("knowledge/not_e.md", "Kayıt: K100 numaralı test tamamlandı.")
+
+        for query in ("ADR-0007", "tamam ADR-0007 üzerinde ilerle", "ADR-0007 veya ADR0007"):
+            with self.subTest(query=query):
+                hits = self.sources(query)
+                self.assertIn("knowledge/not_a.md", hits)
+                self.assertIn("knowledge/not_b.md", hits)
+                self.assertNotIn("knowledge/not_c.md", hits)
+
+        for query in ("CVE-2026-109619", "CVE-2026-109619 yaması"):
+            with self.subTest(query=query):
+                self.assertIn("knowledge/not_d.md", self.sources(query))
+
+        self.assertIn("knowledge/not_e.md", self.sources("K-100"))
+
+    def test_catenated_match_of_multi_letter_identifier_clears_the_floor(self):
+        self._add_note("knowledge/uzun_not.md", "Uzun kayıt. " + LONG + " Karar ADR0007 burada kayıtlıdır. " + LONG)
+        (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 2.0}', encoding="utf-8")
+        self.assertIn("knowledge/uzun_not.md", self.sources("ADR-0007"))
+
+    def test_query_terms_rebinds_identifier_compounds_without_duplicating_colliding_joins(self):
+        _terms, compounds = passage._query_terms("ADR-0007", set())
+        self.assertEqual(compounds.get("adr-0007"), "adr0007")
+        self.assertNotIn("adr", compounds)
+
+        _terms2, compounds2 = passage._query_terms("ADR-0007 ve ADR-0008", set())
+        self.assertEqual(compounds2.get("adr-0007"), "adr0007")
+        self.assertEqual(compounds2.get("adr-0008"), "adr0008")
+
+        _terms3, compounds3 = passage._query_terms("A-10-20 ve A-1020", set())
+        self.assertEqual(list(compounds3.values()).count("a1020"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
