@@ -259,9 +259,15 @@ class Core:
 
     def receipts(self):
         store = self.store()
-        from beyin_v3_projections import recent_receipts  # withholds private and missing refs itself
+        from beyin_v3_projections import recent_receipts
+        from beyin_v3_recap import source_filter
+        try:
+            allowed = source_filter(self.vault, self.state)
+        except ValueError as exc:
+            raise WebError(503, str(exc))
         with store._connect() as db:
-            result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault)
+            result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
+                                     source_allowed=allowed)
         items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
                   'gizlenen': item.get('refs_withheld') or {}} for item in result.get('items', [])]

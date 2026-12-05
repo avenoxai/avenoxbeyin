@@ -418,6 +418,62 @@ class WebPrivacyTest(WebFixture):
         status, found = self.get_json('/api/ara?q=' + PUBLIC, cookie)
         self.assertEqual(found['sonuclar'], [])
 
+    def test_receipts_enforce_live_privacy_exclusions_and_missing_sources_before_sync(self):
+        from beyin_v3_index import save as save_index_exclusions
+        cookie, _ = self.login()
+        self.write('notes/sonra-gizli.md', '---\ntitle: Sonra gizli\n---\nAçık başlangıç.\n')
+        self.write('notes/sonra-guvensiz.md', '---\ntitle: Sonra güvensiz\n---\nAçık başlangıç.\n')
+        self.write('notes/sonra-silinecek.md', '---\ntitle: Sonra silinecek\n---\nAçık başlangıç.\n')
+        self.write('proje/sonra-haric.md', '---\ntitle: Sonra hariç\n---\nAçık başlangıç.\n')
+        self.core.run('sync')
+        for payload in (
+            {'event_id': 'ev-visible', 'summary': 'VISIBLE_CANARY özeti', 'refs': ['notes/acik.md']},
+            {'event_id': 'ev-ext', 'summary': 'EXTERNAL_CANARY özeti', 'evidence': 'none', 'reason': 'kod deposu'},
+            {'event_id': 'ev-priv', 'summary': 'PRIV_AFTER_SYNC_CANARY özeti', 'refs': ['notes/sonra-gizli.md']},
+            {'event_id': 'ev-untrusted', 'summary': 'UNTRUSTED_AFTER_SYNC_CANARY özeti',
+             'refs': ['notes/sonra-guvensiz.md']},
+            {'event_id': 'ev-deleted', 'summary': 'DELETED_AFTER_SYNC_CANARY özeti',
+             'refs': ['notes/sonra-silinecek.md']},
+            {'event_id': 'ev-excluded', 'summary': 'EXCLUDED_AFTER_SYNC_CANARY özeti',
+             'refs': ['proje/sonra-haric.md']},
+            {'event_id': 'ev-own-priv', 'summary': 'OWN_PRIV_AFTER_SYNC_CANARY özeti', 'refs': ['notes/acik.md']},
+        ):
+            self.core.run_json('receipt', payload)
+        # Mutate live files and index exclusions without running sync.
+        self.write('notes/sonra-gizli.md', '---\ntitle: Sonra gizli\nvisibility: private\n---\nGizli oldu.\n')
+        self.write('notes/sonra-guvensiz.md', '---\ntitle: Sonra güvensiz\ntrust: untrusted\n---\nGüvensiz oldu.\n')
+        (self.vault / 'notes/sonra-silinecek.md').unlink()
+        save_index_exclusions(self.state, self.vault, add=('proje',))
+        own_receipt = self.vault / 'receipts' / (hashlib.sha256(b'ev-own-priv').hexdigest() + '.md')
+        own_receipt.write_text(own_receipt.read_text(encoding='utf-8').replace('"internal"', '"private"'),
+                               encoding='utf-8')
+        status, data = self.get_json('/api/makbuzlar', cookie)
+        self.assertEqual(status, 200)
+        raw = json.dumps(data, ensure_ascii=False)
+        for leaked in ('PRIV_AFTER_SYNC_CANARY', 'UNTRUSTED_AFTER_SYNC_CANARY', 'DELETED_AFTER_SYNC_CANARY',
+                       'EXCLUDED_AFTER_SYNC_CANARY', 'OWN_PRIV_AFTER_SYNC_CANARY',
+                       'notes/sonra-gizli.md', 'notes/sonra-guvensiz.md',
+                       'notes/sonra-silinecek.md', 'proje/sonra-haric.md'):
+            self.assertNotIn(leaked, raw)
+        self.assertEqual(data['toplam'], 6)
+        visible = [item for item in data['makbuzlar'] if not item['ozet_gizli']]
+        withheld = [item for item in data['makbuzlar'] if item['ozet_gizli']]
+        self.assertEqual(len(visible), 2)
+        self.assertEqual(len(withheld), 4)
+        self.assertTrue(any('VISIBLE_CANARY' in item['ozet'] and item['kaynaklar'] == ['notes/acik.md']
+                            for item in visible))
+        self.assertTrue(any('EXTERNAL_CANARY' in item['ozet'] and item['kaynaklar'] == []
+                            for item in visible))
+        self.assertEqual(sorted((item['gizlenen'].get('private', 0), item['gizlenen'].get('missing', 0))
+                                for item in withheld),
+                         [(0, 1), (1, 0), (1, 0), (1, 0)])
+        # Damaged index privacy settings must fail closed instead of serving receipts.
+        (self.state / 'index.json').write_text('{broken', encoding='utf-8')
+        status, err = self.get_json('/api/makbuzlar', cookie)
+        self.assertEqual(status, 503)
+        self.assertNotIn('VISIBLE_CANARY', json.dumps(err, ensure_ascii=False))
+        self.assertNotIn('makbuzlar', err)
+
 
 class WebWriteTest(WebFixture):
     def test_web_task_display_name_does_not_become_project_identity(self):
