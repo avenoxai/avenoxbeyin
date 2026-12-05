@@ -128,15 +128,23 @@ def _query_terms(query, ignored):
     """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
     query = _clean_query_urls(query)
     terms, compounds = _query_compounds(query, _strict_terms(_particle_stripped_tokens(query) - ignored))
-    taken = set(compounds.values())
+    owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
         if "-" not in identifier:
             continue
         terms.add(identifier)
         joined = identifier.replace("-", "")
-        if joined not in taken and joined not in terms:
+        if joined in terms:
+            continue
+        # _query_compounds already attaches joined (e.g. adr0007) to a component part (adr, 100);
+        # rebind it to the identifier so search() matches it even when the part also appears alone.
+        previous = owner.get(joined)
+        if previous is not None and not _IDENTIFIER.fullmatch(previous):
+            del compounds[previous]
+            owner.pop(joined, None)
+        if joined not in owner:
             compounds[identifier] = joined
-            taken.add(joined)
+            owner[joined] = identifier
     return terms, compounds
 
 
@@ -518,7 +526,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     probes = [(term, " " + term + " ") for term in sorted(terms)]
     # One exact identifier (and its catenated spelling) is enough on its own: it names a thing.
     named = {term for term in terms if _IDENTIFIER.fullmatch(term)}
-    named |= {(compounds or {})[term] for term in named if term in (compounds or {})}
+    named |= {term.replace("-", "") for term in named}
     # A term may also match a shorter root; shared then holds the root, so its own idf weighs it.
     root_of = _query_roots(terms, lambda token: index.source_df.get(token, 0), ignored)
     roots = [(" " + term + " ", root, " " + root + " ") for term, root in sorted(root_of.items())]
