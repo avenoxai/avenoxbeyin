@@ -412,6 +412,35 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_ai_provider_and_registry_tokens_are_redacted(self):
+        """Groq, xAI, Replicate and NVIDIA API keys, Docker Hub and Supabase personal access
+        tokens and Google OAuth access tokens have a fixed prefix. Each one passed through
+        untouched when it stood alone, outside a NAME=value assignment."""
+        values = [
+            'gsk_' + 'a1B2c3D4'*6 + 'e5F6',
+            'xai-' + 'g7H8i9J0'*9 + 'k1L2_m3N',
+            'r8_' + 'o4P5q6R7'*4 + 's8T-_',
+            'nvapi-' + 'u9V0w1X2'*7 + 'y3Z4_-a5',
+            'dckr_pat_' + 'b6C7d8E9'*3 + 'f0-',
+            'sbp_' + 'c0ffee12'*5,
+            'ya29.' + 'a0AfH6SM'*12 + '_-x9',
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+        for text in ('gsk_ önekli Groq anahtarı', 'xai- ile başlayan anahtar', 'r8_ Replicate jetonu',
+                     'nvapi- anahtarı', 'dckr_pat_ erişim jetonu', 'sbp_ jetonu', 'ya29. erişim jetonu',
+                     'gsk_short1', 'xai-short1', 'r8_short1', 'nvapi-short1', 'dckr_pat_short1',
+                     'sbp_short1', 'ya29.short',
+                     'Model xai-grok-4 ve xai-grok-3-mini-fast-beta denendi; xai-org/grok-1 deposu açık.',
+                     'pip install xai-sdk sonra xai-sdk-python örneği',
+                     'ya29.example adresi bir jeton değil'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
                'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
