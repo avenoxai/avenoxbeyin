@@ -10,7 +10,8 @@ import time
 
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
-from beyin_v3 import PackedContext, effective_visibility, pack_context, pack_widened
+from beyin_v3 import (PackedContext, _scope_folder_exists, _scope_key, _scope_path, effective_visibility,
+                      pack_context, pack_widened)
 
 
 AUTO_CONTEXT_AUDIT_FILE = 'jev-auto-context-audit.json'
@@ -125,6 +126,79 @@ def remote_allowed(record):
             and record.get('sensitivity', 'internal') in ('public', 'internal', 'normal'))
 
 
+REMOTE_POLICY_FILE = '.beyin-remote.json'
+REMOTE_POLICY_KEYS = ('local_only_folders', 'local_only_files')
+
+
+def read_remote_policy(vault_root):
+    """Vault-root paths whose records never reach a remote advisor (#1206); None when absent.
+
+    Entries follow the .beyin-projects.json path rules (vault-relative, NFC, case-insensitive,
+    folder boundary). Unlike that file, one bad entry invalidates the whole policy: any
+    ValueError here means no remote request at all, never a partly applied policy.
+    """
+    path = Path(vault_root) / REMOTE_POLICY_FILE
+    if path.is_symlink():
+        raise ValueError('remote policy must be a regular vault-local file')
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (ValueError, OSError) as exc:
+        raise ValueError('invalid remote policy file; expected JSON') from exc
+    if not isinstance(data, dict) or set(data) - set(REMOTE_POLICY_KEYS):
+        raise ValueError('remote policy accepts only local_only_folders and local_only_files')
+    policy = {}
+    for key in REMOTE_POLICY_KEYS:
+        entries = data.get(key, [])
+        if not isinstance(entries, list):
+            raise ValueError(key + ' must be a list')
+        try:
+            policy[key] = [_scope_path(entry) for entry in entries]
+        except ValueError:
+            raise ValueError(key + ' entries must be vault-relative paths') from None
+    return policy
+
+
+def remote_gate(store):
+    """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
+
+    Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
+    auto_context) builds this once per call and filters with it right before cards are
+    made, so a record read from the index, the passage index or a cached request meets
+    the same decision. Matching is by path, so a note created later in a listed folder is
+    covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
+    Raises ValueError for an unusable policy; callers then make no remote request.
+    """
+    policy = read_remote_policy(store.vault_root)
+    if policy is None:
+        return remote_allowed
+    folders = tuple(_scope_key(folder) + '/' for folder in policy['local_only_folders'])
+    files = {_scope_key(name) for name in policy['local_only_files']}
+
+    def local_only(source):
+        key = _scope_key(str(source))
+        return key in files or key.startswith(folders)
+
+    def allowed(record):
+        # A workspace homepage carries text from its dependencies; any local-only one keeps it local.
+        sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
+        return remote_allowed(record) and not any(local_only(source) for source in sources)
+    return allowed
+
+
+def remote_policy_status(vault_root):
+    """For `jev status` and doctor: the configured paths only, never a note."""
+    try:
+        policy = read_remote_policy(vault_root)
+    except ValueError as exc:
+        return dict(status='error', error=str(exc), remote_requests='blocked')
+    if policy is None:
+        return dict(status='absent')
+    return dict(status='ok', **policy, missing_folders=[folder for folder in policy['local_only_folders']
+                                                         if not _scope_folder_exists(vault_root, folder)])
+
+
 def _signature(records):
     # Include index-only policy metadata as well as the source revision and hash.
     return {r['id']: hashlib.sha256(json.dumps({k: v for k, v in r.items() if k not in ('text', 'text_truncated')}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -212,13 +286,18 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         result['jev'] = dict(mode='off', degraded=not mode['valid'],
                              diagnostics=mode.get('diagnostics', []), scores={})
         return result
+    try:
+        sendable = remote_gate(store)
+    except ValueError:
+        result['jev'] = _clear({'mode': mode['mode']}, 'remote_policy_invalid')
+        return result
     records = store.candidates(query, **params, limit=MANUAL_POOL)
     before = _signature(records)
-    remote = [r for r in records if remote_allowed(r)]
+    remote = [r for r in records if sendable(r)]
     # A local-only note needs meaningful local evidence; common-word matches don't
     # gain unconditional admission merely because the provider cannot inspect them.
     local_only = [r for r in store.candidates(query, **params, strict=True, limit=MANUAL_POOL)
-                  if not remote_allowed(r)]
+                  if not sendable(r)]
     try:
         cards = [dict(id=r['id'], title=str(r.get('title') or '')[:160], statement=json.dumps(dict(text=card_excerpt(r, query, project, MANUAL_EXCERPT, fill=True),
                       excerpt_truncated=len(r['text']) > MANUAL_EXCERPT, project=r.get('project'), status=r.get('status'), updated_at=r.get('updated_at')), ensure_ascii=False),
@@ -379,6 +458,11 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     if (not mode['valid'] or mode['mode'] == 'off' or 'auto_context' not in mode['features']
             or not isinstance(query, str) or len(query.strip()) < AUTO_MIN_CHARS):
         return context
+    try:
+        allowed = remote_gate(store)
+    except ValueError:
+        client.log_event(store.state_dir, dict(event='auto_context', mode=mode['mode'], outcome='skipped_remote_policy'))
+        return context
     # Projection-level privacy still applies when packing chose an extension
     # and the unclipped source excerpt is a separate object.
     if any(r.get('visibility') == 'private' for r in context.get('records') or []):
@@ -404,7 +488,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         loose_ranking = lambda *args, **kwargs: []
 
     def sendable(record):
-        return str(record.get('text', '')).strip() and remote_allowed(record)
+        return str(record.get('text', '')).strip() and allowed(record)
 
     def loose_admissible(record):
         source = str(record.get('source', ''))
@@ -560,9 +644,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         wider.pop(ident, None)
         if broad is not None:
             wider[ident] = broad
-    ranked_remote = sorted([r for r in keep if remote_allowed(r)],
+    ranked_remote = sorted([r for r in keep if allowed(r)],
                            key=lambda r: (-by_record.get(r['id'], 0), r['id']))
-    ranked_local = [r for r in keep if not remote_allowed(r) and r['id'] in known]
+    ranked_local = [r for r in keep if not allowed(r) and r['id'] in known]
     packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars,
                           extensions=extensions)
     selected_ids = {r['id'] for r in packed['records']}
@@ -634,7 +718,13 @@ def review_candidate(store, proposal, *, project, transport=None):
     refs = _verified_evidence(store, evidence, project)
     mode = client.inspect_config(store.state_dir)
     enabled = mode['valid'] and mode['mode'] != 'off' and 'review' in mode.get('features', [])
-    if enabled and not all(remote_allowed(r) for r in refs):
+    if enabled:
+        try:
+            allowed = remote_gate(store)
+        except ValueError:
+            return dict(status='advisory_only', approved=False, memory_written=False,
+                        jev=_clear({'mode': mode['mode']}, 'remote_policy_invalid'))
+    if enabled and not all(allowed(r) for r in refs):
         return dict(status='advisory_only', approved=False, memory_written=False,
                     jev=_clear({'mode': mode['mode']}, 'source_local_only'))
     if enabled:
@@ -747,6 +837,10 @@ def verify_answer(store, claims, *, project, transport=None):
     enabled = mode['valid'] and mode['mode'] != 'off' and 'answer' in mode.get('features', [])
     if enabled:
         _safe(store, claims)
+        try:
+            allowed = remote_gate(store)
+        except ValueError:
+            allowed = None
     # Validate the whole request before any network call.
     for claim in claims:
         if (not isinstance(claim, dict) or set(claim) != {'text', 'citations'}
@@ -774,7 +868,10 @@ def verify_answer(store, claims, *, project, transport=None):
         if not enabled:
             item.update(verdict='uncertain', diagnostics=['semantic_off'])
             continue
-        if not all(remote_allowed(r) for r in refs):
+        if allowed is None:
+            item.update(verdict='uncertain', diagnostics=['remote_policy_invalid'])
+            continue
+        if not all(allowed(r) for r in refs):
             item.update(verdict='uncertain', diagnostics=['source_local_only'])
             continue
         try:
