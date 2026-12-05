@@ -498,7 +498,7 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
                         if hit is not None:
                             hits.append(hit[0])
                             if observed_paths is not None:
-                                observed_paths.add(concrete.resolve().relative_to(probe.root).as_posix())
+                                observed_paths.add(hit[0])
             if hits:
                 if first is None:
                     first = moment
