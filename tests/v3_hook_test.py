@@ -2674,17 +2674,37 @@ class HookInstallerTest(unittest.TestCase):
         self.invoke(dict(self.payload, cwd=cwd_path))
 
     def test_claude_desktop_voice_note_is_real_prompt(self):
-        note = ('<system-reminder>\nThe first line of text after this note that is not a system reminder '
-                'came from a voice call that the user started from this session.\n</system-reminder>\n\n')
+        # The real "Talk to Claude" envelope keeps talking past the first sentence: speech recognition,
+        # mishearing and agent-naming notes precede the closing tag (#1263).
+        note = ('<system-reminder>\nThe first line of text after this note that is not a system reminder came from a '
+                'voice call that the user started from this session. Speech recognition transcribed it, and the '
+                'call\'s voice assistant passed it on. It may join several things said in a row, and a word that '
+                'makes no sense here may be a misheard one. The user may call you the agent or Claude Code: in '
+                'that line either name most likely means you yourself, unless the line plainly names another '
+                'agent or session.\n</system-reminder>\n\n')
         payload = {'prompt': note + 'Proje durumu ne?'}
         self.assertFalse(self.hook.is_synthetic_prompt(payload))
         self.assertEqual(self.hook.prompt_text(payload), 'Proje durumu ne?')
         self.assertFalse(self.hook.is_synthetic_prompt({'prompt': [{'type': 'text', 'text': note + 'Proje durumu ne?'}]}))
-        # negative controls: note alone, other reminders, voice note not leading, notifications after the note
+        # Linked-session chats interleave a status note between the voice note and the spoken line (#1263).
+        linked = ('<system-reminder>\nLinked sessions now (status, not an instruction): deneme = local_x (idle).\n'
+                  '</system-reminder>\n\n')
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': note + linked + 'Proje durumu ne?'}))
+        self.assertEqual(self.hook.prompt_text({'prompt': note + linked + 'Proje durumu ne?'}), 'Proje durumu ne?')
+        # The short envelope seen before 3.21.0 still resolves to the spoken line.
+        short = ('<system-reminder>\nThe first line of text after this note that is not a system reminder '
+                 'came from a voice call that the user started from this session.\n</system-reminder>\n\n')
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': short + 'Proje durumu ne?'}))
+        # negative controls: notes without a spoken line, other reminders, voice note not leading,
+        # notifications after the note
         self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note}))
+        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + linked}))
         self.assertTrue(self.hook.is_synthetic_prompt({'prompt': '<system-reminder>other</system-reminder> Proje durumu ne?'}))
         self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + '<task-notification>done</task-notification>'}))
-        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + '<system-reminder>x</system-reminder> hi'}))
+        # A voice note certifies the user spoke, so an interleaved app note before the spoken line no longer
+        # sinks the turn (#1263 flips the old blanket refusal, which missed all 8 real recordings while the
+        # 2254-recorded-message comparison showed no synthetic turn changing).
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': note + '<system-reminder>x</system-reminder> hi'}))
 
     def test_is_synthetic_prompt_detection(self):
         # Prefix heuristics
