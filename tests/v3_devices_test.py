@@ -528,6 +528,58 @@ class ComputersSyncTest(Base):
         self.assertEqual(code, 2, err)
         self.assertEqual(json.loads(out)["status"], "busy")
 
+    def test_pending_git_stash_is_warned_in_devices_sync_and_doctor_without_leaking_message(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        code, _, err = self.run_cli(vault_a, state_a, "devices", "--apply", "--level", "computers")
+        self.assertEqual(code, 0, err)
+
+        # Negative control: clean repo with no stash reports no stash warning
+        code, st_clean, err = self.run_cli(vault_a, state_a, "devices")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stash_count", json.loads(st_clean))
+
+        # Create a stashed local change with a private message that must never appear in outputs
+        secret_msg = "PRIVATE-STASH-SECRET-98765"
+        (vault_a / "Last-Session.md").write_text("## 2026-12-05 23:00 · stashed · a1b2c3d4\n- work\n", encoding="utf-8")
+        git(vault_a, "stash", "push", "-m", secret_msg)
+
+        # devices status warns and reports stash_count without leaking the stash message
+        code, st_out, err = self.run_cli(vault_a, state_a, "devices")
+        self.assertEqual(code, 0, err)
+        st_data = json.loads(st_out)
+        self.assertEqual(st_data.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in st_data.get("warnings", [])))
+        self.assertNotIn(secret_msg, st_out)
+
+        # devices --plan warns too
+        code, pl_out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(any("git stash list" in w for w in json.loads(pl_out).get("warnings", [])))
+        self.assertNotIn(secret_msg, pl_out)
+
+        # devices --sync-once succeeds on clean worktree but warns about the pending stash
+        code, so_out, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 0, err)
+        so_data = json.loads(so_out)
+        self.assertEqual(so_data.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in so_data.get("warnings", [])))
+        self.assertNotIn(secret_msg, so_out)
+
+        # doctor reports stash_count and warning under devices (and never leaks stash message)
+        code, doc_out, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        doc_devices = json.loads(doc_out)["devices"]
+        self.assertEqual(doc_devices.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in doc_devices.get("warnings", [])))
+        self.assertNotIn(secret_msg, doc_out)
+
+        # Dropping the stash clears the warning in both status and doctor
+        git(vault_a, "stash", "drop")
+        code, doc_after, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stash_count", json.loads(doc_after)["devices"])
+        self.assertNotIn("warnings", json.loads(doc_after)["devices"])
+
 
 if __name__ == "__main__":
     unittest.main()
