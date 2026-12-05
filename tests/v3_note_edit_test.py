@@ -1099,6 +1099,53 @@ with locked(engine):
         self.assertEqual(list(self.vault.iterdir()), [])
         self.assertEqual(list(self.state.glob('markdown-journal/*')), [])
 
+    def test_nul_bytes_are_rejected_on_write_but_existing_corrupt_notes_can_be_repaired(self):
+        # 1. Creating via note-edit (content or text) or note-create (text or metadata) rejects NUL
+        for req, pattern in (
+            ({'source': 'new.md', 'expected_sha256': None, 'content': 'ok \x003_file.json\n'}, r'content .*NUL'),
+            ({'source': 'new.md', 'expected_sha256': None, 'text': 'ok \x003_file.json\n'}, r'text .*NUL'),
+        ):
+            with self.subTest(req=req):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    self.engine.note_edit(req)
+        with self.assertRaisesRegex(ValueError, r'text .*NUL'):
+            self.engine.note_create('notes/bad-nul.md', 'body \x00 end')
+        with self.assertRaisesRegex(ValueError, r'metadata\.title .*NUL'):
+            self.engine.note_create('notes/bad-nul.md', 'body', {'title': 'bad\x00title'})
+
+        # CLI path returns exit 1 with clean JSON error and no traceback
+        for args, payload in (
+            (('note-edit',), json.dumps({'source': 'new.md', 'expected_sha256': None, 'content': 'a\x00b'})),
+            (('note-create',), json.dumps({'source': 'notes/bad-nul.md', 'text': 'a\x00b'})),
+        ):
+            with self.subTest(cli=args):
+                done = self.run_raw(*args, data=payload.encode('utf-8'))
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                out = json.loads(done.stdout if args[0] == 'note-edit' else done.stderr)
+                self.assertEqual(out['error'], 'ValueError')
+                self.assertIn('NUL', out['message'])
+                self.assertNotIn(b'Traceback', done.stderr)
+        self.assertEqual(list(self.vault.iterdir()), [])
+        self.assertEqual(list(self.state.glob('markdown-journal/*')), [])
+
+        # 2. Editing an existing note with NUL in edits[].new is rejected without changing bytes
+        path = self.write(raw=b'alpha\nbeta\n')
+        with self.assertRaisesRegex(ValueError, r'edits\[0\]\.new .*NUL'):
+            self.engine.note_edit(self.request('alpha', 'alpha\x00'))
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
+        # 3. Repairing a previously corrupted note: NUL is allowed in edits[].old when new is clean
+        corrupt = self.write('corrupt.md', raw=b'before \x003_file.json\nafter\n')
+        read_back = self.engine.note_read('corrupt.md')
+        self.assertIn('\x00', read_back['content'])
+        repaired = self.engine.note_edit({
+            'source': 'corrupt.md',
+            'expected_sha256': read_back['sha256'],
+            'edits': [{'old': 'before \x003_file.json', 'new': 'before 03_file.json'}],
+        })
+        self.assertEqual(repaired['status'], 'written')
+        self.assertEqual(corrupt.read_bytes(), b'before 03_file.json\nafter\n')
+
     def test_invalid_timeouts_are_rejected(self):
         from beyin_v3_notes import locked
         cases = [float('nan'), float('inf'), float('-inf'), True, -1, -5.0, '15', None]
