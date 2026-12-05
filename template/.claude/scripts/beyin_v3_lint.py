@@ -670,39 +670,47 @@ def lint_vault(vault_root, folder=None, *, state=None):
 
 
 def extract_note_title(full_path):
-    """Extract human-readable title from markdown note (title: in frontmatter or # Heading or stem)."""
+    """Extract human-readable title from markdown note (frontmatter title, first # Heading, or stem)."""
+    from beyin_v3_sync import parse
+    path = Path(full_path)
     try:
-        content = Path(full_path).read_text(encoding="utf-8-sig")
+        content = path.read_text(encoding="utf-8-sig")
     except Exception:
-        return Path(full_path).stem
+        return path.stem
 
-    lines = content.splitlines()
-    in_fm = False
-    fm_title = None
-    first_heading = None
+    metadata, body = None, content
+    try:
+        metadata, body = parse(content)
+    except ValueError:
+        pass
 
-    for idx, line in enumerate(lines[:30]):
+    if isinstance(metadata, dict):
+        title = metadata.get("title")
+        if isinstance(title, str) and title.strip():
+            return title.strip()
+        if isinstance(title, (int, float)) and not isinstance(title, bool):
+            return str(title)
+
+    if metadata is None:
+        lines = content.splitlines()
+        if lines and lines[0].strip() == "---":
+            for idx, line in enumerate(lines[1:], 1):
+                stripped = line.strip()
+                if stripped == "---":
+                    body = "\n".join(lines[idx + 1:])
+                    break
+                if stripped.startswith("title:"):
+                    val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
+                    if val:
+                        return val
+
+    for _line_idx, line in _lines_outside_code(body, blank_inline_code=False):
         stripped = line.strip()
-        if idx == 0 and stripped == "---":
-            in_fm = True
-            continue
-        if in_fm:
-            if stripped == "---":
-                in_fm = False
-            elif stripped.startswith("title:"):
-                val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
-                if val:
-                    fm_title = val
-            continue
         if stripped.startswith("# ") and not stripped.startswith("## "):
-            first_heading = stripped[2:].strip()
-            break
-
-    if fm_title:
-        return fm_title
-    if first_heading:
-        return first_heading
-    return Path(full_path).stem
+            heading = stripped[2:].strip()
+            if heading:
+                return heading
+    return path.stem
 
 
 class MocConflict(ValueError):

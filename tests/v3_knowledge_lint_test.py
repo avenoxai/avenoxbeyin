@@ -1123,6 +1123,55 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual({link["target"] for link in result["broken_links"]}, {"yok.md", "../../outside.md"})
         self.assertTrue(all(link["type"] == "markdown" for link in result["broken_links"]))
 
+    def test_extract_note_title_and_moc_read_json_frontmatter_long_yaml_and_skip_code_fences(self):
+        import beyin_v3_sync as sync_mod
+        (self.vault / "knowledge").mkdir(exist_ok=True)
+        engine = sync_mod.SyncEngine(self.vault, self.state)
+        engine.note_create(
+            "knowledge/pg-wal.md",
+            "PostgreSQL WAL ayarları burada.\n",
+            {"id": "pg-wal", "title": "PostgreSQL WAL Rehberi"},
+        )
+        (self.vault / "knowledge/long-fm.md").write_text(
+            "---\n" + "".join(f"k{i}: v{i}\n" for i in range(32)) + "title: Uzun Frontmatter Başlığı\n---\nGövde.\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/long-fm-heading.md").write_text(
+            "---\n" + "".join(f"k{i}: v{i}\n" for i in range(32)) + "---\n# Uzun Başlık\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/code-first.md").write_text(
+            "```bash\n# kurulum yorumu\necho merhaba\n```\n\n# `beyin.py` Kılavuzu\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/empty-and-num.md").write_text(
+            "---\ntitle:\n---\n# Boş Title Sonrası\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/year-note.md").write_text(
+            "---\ntitle: 2026\n---\nYıllık özet.\n",
+            encoding="utf-8",
+        )
+
+        expected = {
+            "pg-wal.md": "PostgreSQL WAL Rehberi",
+            "long-fm.md": "Uzun Frontmatter Başlığı",
+            "long-fm-heading.md": "Uzun Başlık",
+            "code-first.md": "`beyin.py` Kılavuzu",
+            "empty-and-num.md": "Boş Title Sonrası",
+            "year-note.md": "2026",
+        }
+        for name, title in expected.items():
+            with self.subTest(note=name):
+                self.assertEqual(linter.extract_note_title(self.vault / "knowledge" / name), title)
+
+        linter.generate_moc(self.vault, "knowledge")
+        moc = (self.vault / "knowledge/MOC.md").read_text(encoding="utf-8")
+        self.assertIn("- [[knowledge/pg-wal.md|PostgreSQL WAL Rehberi]]", moc)
+        self.assertIn("- [[knowledge/long-fm.md|Uzun Frontmatter Başlığı]]", moc)
+        self.assertIn("- [[knowledge/code-first.md|`beyin.py` Kılavuzu]]", moc)
+        self.assertNotIn("kurulum yorumu", moc)
+
 
 if __name__ == "__main__":
     unittest.main()
