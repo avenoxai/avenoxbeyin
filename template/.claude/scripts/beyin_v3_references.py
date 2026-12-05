@@ -12,7 +12,6 @@ from urllib.parse import unquote
 
 # A fence closes only on a run of the same character at least as long; an unclosed one runs to the end.
 FENCE = re.compile(r'(?ms)^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)')
-INLINE = re.compile(r'(`+)[^\n]*?\1')
 COMMENT = re.compile(r'(?s)<!--.*?-->|%%.*?%%')
 WIKI = re.compile(r'!?\[\[([^\]\n]+)\]\]')
 LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\)')
@@ -98,9 +97,12 @@ def _note_index(vault):
 
 def _blank_code(text):
     """Blank code while keeping every newline, so reported line numbers stay true."""
+    from beyin_v3_lint import _blank_inline_code
+
     def lines(match):
         return '\n' * match.group(0).count('\n')
-    text = INLINE.sub(lambda match: ' ' * len(match.group(0)), FENCE.sub(lines, text))
+
+    text = '\n'.join(_blank_inline_code(line) for line in FENCE.sub(lines, text).split('\n'))
     return COMMENT.sub(lines, text)
 
 

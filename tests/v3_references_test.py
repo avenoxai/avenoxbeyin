@@ -133,6 +133,29 @@ class ReferencesTest(unittest.TestCase):
         report = references.check(self.vault)
         self.assertEqual((report['dead_count'], len(report['dead']), report['truncated']), (25, 20, True))
 
+    def test_escaped_and_mismatched_backticks_do_not_hide_dead_links(self):
+        self.write('.claude/skills/ornek/SKILL.md', '\n'.join([
+            r'\`[[Kacisli 1]]\`',
+            r'\`metin [yok](docs/yok.md) `kod`',
+            r'\\\`[[Kacisli 3]]\\\`',
+            r'\\`[[Gercek Kod]]`',
+            r'a ` b ``kod`` [yok2](docs/yok2.md) ``ek``',
+            r'metin ```kapanmamis [yok3](docs/yok3.md) `kod`',
+            r'`<!--` [[Yorum Disi]] `-->`',
+            r'[r](<draft.md) ve kapanmamis ` [[Tek Kapanmamis]]',
+            '',
+        ]))
+        self.assertEqual(self.dead(), [
+            ('.claude/skills/ornek/SKILL.md', 1, 'Kacisli 1'),
+            ('.claude/skills/ornek/SKILL.md', 2, 'docs/yok.md'),
+            ('.claude/skills/ornek/SKILL.md', 3, 'Kacisli 3'),
+            ('.claude/skills/ornek/SKILL.md', 5, 'docs/yok2.md'),
+            ('.claude/skills/ornek/SKILL.md', 6, 'docs/yok3.md'),
+            ('.claude/skills/ornek/SKILL.md', 7, 'Yorum Disi'),
+            ('.claude/skills/ornek/SKILL.md', 8, 'Tek Kapanmamis'),
+            ('.claude/skills/ornek/SKILL.md', 8, 'draft.md'),
+        ])
+
 
 class DoctorIntegrationTest(unittest.TestCase):
     def setUp(self):
