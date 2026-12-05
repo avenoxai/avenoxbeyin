@@ -343,6 +343,30 @@ class TriageTest(unittest.TestCase):
         self.assertIn('Undated', human.stdout)
         self.assertEqual(before, {p.relative_to(vault): p.read_bytes() for p in vault.rglob('*') if p.is_file()})
 
+    def test_installed_triage_reports_missing_hygiene_instead_of_a_healthy_inbox(self):
+        # Let earlier launcher dependencies load normally; simulate a broken import
+        # at the triage boundary, where the old fallback returned a healthy report.
+        launcher = """
+import builtins, runpy, sys
+original_import = builtins.__import__
+def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == 'beyin_v3_hygiene' and (globals or {}).get('__name__') == 'beyin_v3_triage':
+        raise ModuleNotFoundError("No module named 'beyin_v3_hygiene'", name=name)
+    return original_import(name, globals, locals, fromlist, level)
+builtins.__import__ = checked_import
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        command = [sys.executable, '-c', launcher, str(self.vault / 'beyin.py'), 'triage']
+        env = inherited_env(PYTHONPATH='', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        result = subprocess.run(command, cwd=self.vault, env=env, capture_output=True,
+                                text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn('inbox', result.stdout)
+        error = json.loads(result.stderr)
+        self.assertEqual(error['error'], 'ModuleNotFoundError')
+        self.assertIn('beyin_v3_hygiene', error['message'])
+
     def test_yakala_recommendation_requires_skill_file(self):
         inbox = self.vault / 'inbox'
         inbox.mkdir()
