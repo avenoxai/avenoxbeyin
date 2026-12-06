@@ -710,7 +710,7 @@ class WebLifecycleTest(unittest.TestCase):
                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
             thread.start()
             deadline = time.monotonic() + 30
-            while web.read_running(self.state) is None and time.monotonic() < deadline:
+            while thread.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
             running = web.read_running(self.state)
             self.assertIsNotNone(running)
@@ -748,7 +748,7 @@ class WebLifecycleTest(unittest.TestCase):
                                        kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
             serving.start()
             deadline = time.monotonic() + 30
-            while web.read_running(self.state) is None and time.monotonic() < deadline:
+            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
         running = web.read_running(self.state)
         self.assertTrue(web.alive(running))
@@ -812,7 +812,7 @@ class WebLifecycleTest(unittest.TestCase):
             serving.start()
             self.addCleanup(serving.join, 10)  # runs after tearDown has stopped the server
             deadline = time.monotonic() + 30
-            while web.read_running(self.state) is None and time.monotonic() < deadline:
+            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
         running = web.read_running(self.state)
         self.assertFalse(running['read_only'])
