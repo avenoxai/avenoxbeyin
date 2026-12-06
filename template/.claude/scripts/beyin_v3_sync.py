@@ -881,11 +881,13 @@ class SyncEngine:
                 # Pruned here, so an excluded tree is never listed, read or hashed.
                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions)
             siblings = {name.casefold(): name for name in files}
+            relative_directory = None
             for name in sorted(files):
                 if scan_skips_file(name):
                     continue
-                path = Path(directory) / name
-                relative = path.relative_to(self.root).as_posix()
+                if relative_directory is None:
+                    relative_directory = Path(directory).relative_to(self.root)
+                relative = (relative_directory / name).as_posix()
                 if stamped_copy(name):
                     warnings.append({'source': relative, 'reason': 'file sync conflict copy; compare it with the original, '
                                                                    'keep the right side and delete the other'})
