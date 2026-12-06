@@ -64,9 +64,11 @@ birbirini onaylamadan mesajlar görünmez.
    kabul etmesi mesajın temiz olduğu anlamına gelmez: adı, adresi, müşteriyi, parayı tanımaz.
 4. **Onay ve gönderim:** taslağı kullanıcıya göster. "Gönder" derse
    `python3 -I <paket>/hivemind.py gonder --kovan <kovan> --taslak <kimlik>`. Vazgeçerse aynı komuta
-   `--iptal` ekle. Gönderim hata verirse taslak durur ve hiçbir şey gitmemiştir; kullanıcıya söyle.
-   Komut hata vermeden yarıda kesilirse (zaman aşımı, kapanan oturum) aynı komutu hemen yeniden
-   çalıştırma: önce `oku --konu <konu> --hepsi` ile mesajın gidip gitmediğine bak.
+   `--iptal` ekle. Hata "kovanda değişiklik yok" diyorsa hiçbir şey gitmemiştir, taslak durur;
+   kullanıcıya söyle. Hata "sonucu doğrulanamadı" diyorsa ya da komut yarıda kesildiyse (zaman
+   aşımı, kapanan oturum) mesaj gitmiş olabilir: aynı metni `yaz` ile yeniden oluşturma, aynı
+   `gonder --taslak <kimlik>` komutunu yeniden çalıştır. Komut önce sonuca bakar, aynı mesajı
+   ikinci kez göndermez. Yine doğrulanamıyorsa kullanıcıya söyle ve bekle.
 5. **Bekleme (canlı tartışma):** `python3 -I <paket>/hivemind.py bekle --kovan <kovan> --konu <konu>`
    yeni mesaj gelince 0, süre dolunca 2 ile çıkar. Uzun sürerse arka planda çalıştır. Karşı taraf
    cevap vermiyorsa en çok iki kez bekle, sonra kullanıcıya dön.

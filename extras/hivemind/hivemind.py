@@ -24,6 +24,12 @@ Protokol 1:
 - Gönderim onayı: `yaz` hiçbir şey göndermez; mesajı yerelde taslak olarak saklar ve gösterir.
   `gonder --taslak <kimlik>` taslağı gönderir. Gönderim başarısız olursa taslak yerinde kalır,
   hiçbir komut onu kendiliğinden göndermez.
+- Bir taslak en çok bir mesaj olur. `gonder`, göndereceği commit'i push'tan önce taslağın yanına
+  kaydeder (`<kimlik>.gonderim`) ve sonucu uzak dalda doğrular. Uzak depo açıkça reddederse kayıt
+  silinir, kovan değişmemiştir. Yanıt gelmezse kayıt kalır: sonraki `gonder` önce o commit'in
+  uzak dalda olup olmadığına bakar; oradaysa taslağı kapatır, dal yerinde duruyorsa aynı commit'i
+  yeniden gönderir, dal başka yöne ilerlediyse (eski deneme artık kabul edilemez) yenisini kurar.
+  Aynı kovanda aynı anda tek `gonder` çalışır (`hivemind-gonder.kilit`, işletim sistemi kilidi).
 
 Okuma:
 - Yalnız yukarıdaki ada uyan düz dosyalar (git kipi 100644 ya da 100755) okunur. Bağlantı, alt
@@ -42,7 +48,7 @@ Yazma:
   biçimlerini ve 11 haneden uzun sayı dizilerini içeren mesaj reddedilir; değer ekrana
   yazılmaz, yalnız satır numarası söylenir. Liste tam değildir.
 - Yeni mesaj, yalnız yolu üstündeki klasörler yeniden yazılarak eklenir; var olan hiçbir girdinin
-  üstüne yazılmaz. Bir taslağı tek bir çağrı sahiplenir, aynı taslak iki kez gönderilemez.
+  üstüne yazılmaz.
 - Commit yazarı `<ad> <ad@hivemind.invalid>`, zamanı UTC olur; kişisel git adı, e-postası ve
   saat dilimi kovana girmez.
 
@@ -56,6 +62,7 @@ Kullanım:
   python3 -I hivemind.py bekle --kovan <klasör> [--konu <konu>] [--sure 540]
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -76,6 +83,8 @@ ISARET = "HIVEMIND.md"
 KONULAR = "konular"
 OKUNDU = "hivemind-okundu.json"
 TASLAKLAR = "hivemind-taslak"
+KILIT = "hivemind-gonder.kilit"
+KAYIT_EKI = ".gonderim"
 UZAK = "refs/hivemind/uzak"
 AD_DESENI = r"[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])"
 KONU_DESENI = r"[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?"
@@ -95,6 +104,9 @@ AGAC_SINIRI = 4_000_000      # bayt; kovandaki dosya listesinin en büyük boyu
 GOSTERIM_SINIRI = 20         # bir çağrıda en çok kaç mesaj yazdırılır
 GIT_SURESI = 90
 DENEME = 3
+KILIT_BEKLEME = 30           # saniye; süren başka bir gönderim en çok bu kadar beklenir
+BELIRSIZ = ("bu taslağın son gönderim denemesinin sonucu doğrulanamadı; mesaj kovana gitmiş olabilir. Taslak "
+            "bekliyor: 'gonder --taslak %s' yeniden çalışınca önce sonuca bakar, aynı mesajı ikinci kez göndermez")
 UYARI_DAL = "Uyarı: kovanın dalı uzak depoda artık yok. Kullanıcıya haber ver."
 UYARI_GECMIS = ("Uyarı: kovanın geçmişi uzak depoda yeniden yazılmış; eski mesajlar değişmiş ya da silinmiş "
                 "olabilir. Kullanıcıya haber ver.")
@@ -178,7 +190,8 @@ def git_komutu(kovan):
             "-c", "push.gpgSign=false", "-c", "push.recurseSubmodules=no", "-c", "core.bigFileThreshold=1m"]
 
 
-def git(kovan, *arg, izin=False, girdi=None, ortam=None):
+def git(kovan, *arg, izin=False, girdi=None, ortam=None, sure_dolunca_dur=True):
+    """`sure_dolunca_dur=False` ise zaman aşımı hata vermez, None döner; sonucu çağıran yorumlar."""
     try:
         sonuc = subprocess.run(git_komutu(kovan) + list(arg), capture_output=True, env=git_ortami(ortam),
                                timeout=GIT_SURESI,
@@ -186,6 +199,8 @@ def git(kovan, *arg, izin=False, girdi=None, ortam=None):
     except FileNotFoundError:
         raise Hata("git bulunamadı")
     except subprocess.TimeoutExpired:
+        if not sure_dolunca_dur:
+            return None
         raise Hata("git " + arg[0] + " " + str(GIT_SURESI) + " saniyede bitmedi")
     sonuc.stdout = sonuc.stdout.decode("utf-8", errors="replace")
     sonuc.stderr = sonuc.stderr.decode("utf-8", errors="replace")
@@ -345,26 +360,47 @@ def okundu_oku(kovan):
             "uyari": [u for u in (UYARI_DAL, UYARI_GECMIS) if u in bekleyen]}
 
 
-def okundu_yaz(kovan, veri):
-    veri = {k: v for k, v in veri.items() if k == "okunan" or v}
-    no, gecici = tempfile.mkstemp(prefix=OKUNDU + ".", dir=str(kovan))
+def sabirla(islem):
+    """Windows'ta dosyayı o an başka bir süreç (başka bir hivemind komutu, tarayıcı) tutuyorsa kısa süre bekler."""
+    for deneme in range(5):
+        try:
+            return islem()
+        except PermissionError:
+            if deneme == 4:
+                raise
+            time.sleep(0.2)
+
+
+def json_yaz(hedef, veri):
+    """Dosyayı tek adımda değiştirir; yarım yazılmış dosya hiçbir an görünmez."""
+    no, gecici = tempfile.mkstemp(prefix=hedef.name + ".", dir=str(hedef.parent))
     try:
         with os.fdopen(no, "w", encoding="utf-8") as cikti:
             json.dump(veri, cikti, ensure_ascii=False, indent=1, sort_keys=True)
-        for deneme in range(5):
-            try:
-                os.replace(gecici, kovan / OKUNDU)
-                break
-            except PermissionError:  # Windows: dosyayı o an başka bir hivemind komutu okuyor
-                if deneme == 4:
-                    raise
-                time.sleep(0.2)
+            cikti.flush()
+            os.fsync(cikti.fileno())
+        sabirla(lambda: os.replace(gecici, hedef))
     except BaseException:
         try:
             os.unlink(gecici)
         except OSError:
             pass
         raise
+
+
+def sil(yol):
+    """Dosyayı siler; silinemediyse False."""
+    try:
+        sabirla(lambda: os.unlink(yol))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def okundu_yaz(kovan, veri):
+    json_yaz(kovan / OKUNDU, {k: v for k, v in veri.items() if k == "okunan" or v})
 
 
 def anahtar(konu, numara, ad):
@@ -492,12 +528,86 @@ def blob_yaz(kovan, metin):
     return git(kovan, "hash-object", "-w", "--no-filters", "--stdin", girdi=metin.encode("utf-8")).stdout.strip()
 
 
-def yayinla(kovan, commit):
-    """Tek bir commit'i uzak dala gönderir; başarılıysa yerel görünümü de ilerletir."""
-    if git(kovan, "push", "-q", "origin", "%s:refs/heads/%s" % (commit, dal(kovan)), izin=True).returncode:
+def yayinla(kovan, commit, hedef):
+    """Tek bir commit'i uzak dala gönderir, yerelde hiçbir şeyi değiştirmez.
+
+    "tamam": uzak depo kabul etti. "red": açıkça reddetti, bu deneme dalı değiştirmedi.
+    "belirsiz": yanıt gelmedi ya da anlaşılmadı; uzak depo kabul etmiş de olabilir.
+    """
+    sonuc = git(kovan, "push", "--porcelain", "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
+                sure_dolunca_dur=False)
+    if sonuc is None:
+        return "belirsiz"
+    if not sonuc.returncode:
+        return "tamam"
+    for satir in sonuc.stdout.splitlines():
+        if satir.startswith("!\t") and satir.split("\t")[-1].startswith(("[rejected]", "[remote rejected]")):
+            return "red"
+    return "belirsiz"
+
+
+def yayinda_mi(kovan, commit, tip):
+    """Bu commit, az önce indirilen uzak dalın geçmişinde mi? Yanıt alınamazsa tahmin yürütmez, durur."""
+    if not tip:
         return False
-    git(kovan, "update-ref", UZAK, commit)
-    return True
+    if tip == commit:
+        return True
+    kod = git(kovan, "merge-base", "--is-ancestor", commit, tip, izin=True).returncode
+    if kod not in (0, 1):
+        raise Hata("gönderim denemesi yerelde doğrulanamadı; kullanıcıya haber ver")
+    return kod == 0
+
+
+def gonderim_kilidi(kovan):
+    """Bu kovanda aynı anda tek gönderim çalışır. Kilit işletim sistemindedir: süreç ölünce kendiliğinden kalkar."""
+    no = os.open(str(kovan / KILIT), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    bitis = time.monotonic() + KILIT_BEKLEME
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(no, 0, os.SEEK_SET)
+                msvcrt.locking(no, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(no, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return no
+        except OSError:
+            if time.monotonic() > bitis:
+                os.close(no)
+                raise Hata("bu kovanda başka bir gönderim sürüyor; bitince yeniden dene")
+            time.sleep(0.2)
+
+
+def taslak_oku(kaynak, kimlik):
+    try:
+        taslak = json.loads(sabirla(lambda: kaynak.read_text(encoding="utf-8")))
+        konu, metin = taslak["konu"], taslak["metin"]
+    except OSError as hata:
+        raise Hata("taslak dosyası açılamadı: %s (%s). Biraz sonra yeniden dene" % (kimlik, type(hata).__name__))
+    except (ValueError, KeyError, TypeError):
+        konu = metin = None
+    if (not isinstance(konu, str) or not KONU.fullmatch(konu) or not isinstance(metin, str) or not metin.strip()
+            or len(metin) > YAZMA_SINIRI or temizle(metin)[0] != metin):
+        raise Hata("taslak bozuk: %s. '--iptal' ile sil ve 'yaz' ile yeniden oluştur" % kimlik)
+    return konu, metin
+
+
+def kayit_oku(yol, kimlik):
+    """Yarıda kalmış bir gönderim denemesinin kaydı; yoksa None."""
+    if not os.path.lexists(yol):
+        return None
+    try:
+        if not duz_dosya(yol):
+            raise ValueError
+        veri = json.loads(sabirla(lambda: yol.read_text(encoding="utf-8")))
+        if not (all(SHA.fullmatch(veri[alan]) for alan in ("commit", "ust", "blob"))
+                and YOL.fullmatch(veri["yol"]) and re.fullmatch("[0-9a-f]{64}", veri["ozet"])):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Hata("bu taslağın gönderim kaydı okunamıyor; mesaj kovana gitmiş olabilir. 'oku --konu <konu> --hepsi' "
+                   "ile bak, sonra 'gonder --taslak %s --iptal' ile taslağı sil" % kimlik)
+    return veri
 
 
 def konu_dogrula(konu):
@@ -604,7 +714,9 @@ def komut_kur(a):
             ilk_commit = commit_olustur(kovan, tip, ISARET, blob_yaz(kovan, isaret_metni), "hivemind: kovan kuruldu", a.ad)
         except Cakisma:
             raise Hata("bu depo bir kovan değil (%s düz bir dosya değil); kovan için boş bir depo aç" % ISARET)
-        if yayinla(kovan, ilk_commit):
+        # Yanıt gelmezse döngü yeniden indirir; işaret dosyası oradaysa kurulum tamamdır.
+        if yayinla(kovan, ilk_commit, dal(kovan)) == "tamam":
+            git(kovan, "update-ref", UZAK, ilk_commit, izin=True, sure_dolunca_dur=False)
             break
     else:
         raise Hata("kovan kurulamadı: uzak depoya yazılamıyor (yazma yetkini kontrol et)")
@@ -733,79 +845,126 @@ def komut_gonder(a):
     ben = uye(kovan)
     if not TASLAK.fullmatch(a.taslak or ""):
         raise Hata("taslak kimliği sekiz haneli olmalı; 'yaz' çıktısındaki kimliği ver")
-    kaynak = taslak_klasoru(kovan) / (a.taslak + ".json")
-    isleniyor = kaynak.with_name(kaynak.name + ".gonderiliyor")
-    if a.iptal:
-        silinen = [yol for yol in (kaynak, isleniyor) if duz_dosya(yol)]
-        for yol in silinen:
-            os.unlink(yol)
-        if not silinen:
-            raise Hata("böyle bir taslak yok: " + a.taslak)
-        yaz_satir("Taslak silindi: %s. Bu komut hiçbir şey göndermedi." % a.taslak)
-        return
+    klasor = taslak_klasoru(kovan)
+    kaynak, kayit_yolu = klasor / (a.taslak + ".json"), klasor / (a.taslak + KAYIT_EKI)
+    kilit = gonderim_kilidi(kovan)  # aynı onay aynı anda iki kez çalıştırılsa da sırayla işlenir
     try:
-        os.rename(kaynak, isleniyor)  # tek bir çağrı taslağı sahiplenir; aynı onay iki kez gönderilemez
-    except OSError:
-        if duz_dosya(isleniyor):
-            raise Hata("bu taslak şu an gönderiliyor ya da önceki gönderim yarıda kaldı. Önce 'oku --konu <konu> "
-                       "--hepsi' ile mesajın gidip gitmediğine bak; gitmediyse '--iptal' ile sil ve yeniden yaz")
-        raise Hata("böyle bir taslak yok: " + a.taslak)
-    gonderildi = False
+        if a.iptal:
+            taslak_iptal(a.taslak, kaynak, kayit_yolu)
+        else:
+            taslak_gonder(kovan, ben, a.taslak, kaynak, kayit_yolu)
+    finally:
+        os.close(kilit)
+
+
+def taslak_iptal(kimlik, kaynak, kayit_yolu):
+    denendi = os.path.lexists(kayit_yolu)
+    if not duz_dosya(kaynak) and not denendi:
+        raise Hata("böyle bir taslak yok: " + kimlik)
+    if not (sil(kaynak) and sil(kayit_yolu)):
+        raise Hata("taslak silinemedi: %s. Biraz sonra yeniden dene" % kimlik)
+    yaz_satir("Taslak silindi: %s. Bu komut hiçbir şey göndermedi." % kimlik)
+    if denendi:
+        yaz_satir("Not: bu taslağın sonucu doğrulanamamış bir gönderim denemesi vardı; mesaj kovana gitmiş olabilir. "
+                  "'oku --konu <konu> --hepsi' ile bak ve kullanıcıya söyle.")
+
+
+def taslak_gonder(kovan, ben, kimlik, kaynak, kayit_yolu):
+    if not duz_dosya(kaynak):
+        if duz_dosya(kayit_yolu):
+            sil(kayit_yolu)  # mesaj gitmiş, taslak silinmiş, yalnız kaydın silinmesi yarıda kalmış
+        raise Hata("böyle bir taslak yok: %s (gönderilmiş ya da silinmiş olabilir)" % kimlik)
+    konu, metin = taslak_oku(kaynak, kimlik)
+    gizli_tara(metin)
+    ozet = hashlib.sha256(metin.encode("utf-8")).hexdigest()
+    hedef = dal(kovan)
+    # Diskte bir kayıt varsa önceki çağrı bir commit'i göndermeye başlamış ve sonucunu öğrenememiştir.
+    kayit = kayit_oku(kayit_yolu, kimlik)
+    if kayit and (kayit["ozet"] != ozet or YOL.fullmatch(kayit["yol"]).group(1, 3) != (konu, ben)):
+        raise Hata("taslak, yarıda kalan gönderim denemesinden sonra değişmiş; eski metin kovana gitmiş olabilir. "
+                   "'oku --konu %s --hepsi' ile bak, sonra 'gonder --taslak %s --iptal' ile sil" % (konu, kimlik))
+    supheli = bool(kayit)  # bu commit için sonucu bilinmeyen bir push var mı
     try:
-        try:
-            taslak = json.loads(isleniyor.read_text(encoding="utf-8"))
-            konu, metin = konu_dogrula(taslak["konu"]), taslak["metin"]
-        except (ValueError, KeyError, TypeError, OSError):
-            raise Hata("taslak okunamadı: " + a.taslak)
-        if not isinstance(metin, str) or not metin.strip() or len(metin) > YAZMA_SINIRI or temizle(metin)[0] != metin:
-            raise Hata("taslak okunamadı: " + a.taslak)
-        gizli_tara(metin)
-        for _ in range(DENEME):
+        for tur in range(DENEME + 1):
+            if tur == DENEME and not kayit:
+                break
             g = Gorunum(kovan, ben, konu)
             if not g.isaret:
                 raise Hata("uzak depo henüz bir kovan değil; önce 'kur' çalıştır")
-            numara = max([m[1] for m in g.mesajlar] or [0]) + 1
-            commit = None
-            for _kaydir in range(20):  # dosya adım kurala uymayan bir girdiyle tutulmuşsa sıradaki numara
-                if numara > 9999:
-                    raise Hata("bu konu doldu; yeni bir konu aç")
-                yol = "%s/%s/%04d-%s.md" % (KONULAR, konu, numara, ben)
-                zaman = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                baslik = ("---\nhivemind: %d\nkimden: %s\nkonu: %s\nno: %d\nzaman: %s\n---\n\n"
-                          % (PROTOKOL, ben, konu, numara, zaman))
-                blob = blob_yaz(kovan, baslik + metin + "\n")
-                try:
-                    commit = commit_olustur(kovan, g.tip, yol, blob, "hivemind: %s %04d-%s" % (konu, numara, ben), ben)
-                    break
-                except Cakisma as cakisma:
-                    if cakisma.yaprak:
-                        numara += 1
-                    elif cakisma.ad == KONULAR:
-                        raise Hata("kovandaki '%s' girdisi bir klasör değil; kovan bozulmuş. Kullanıcıya haber ver"
-                                   % KONULAR)
-                    else:
-                        raise Hata("bu konu adı kovanda başka bir girdi tarafından tutuluyor; başka bir konu adı seç")
-            if commit is None:
-                raise Hata("bu konuda senin dosya adların başka girdilerle tutulmuş; başka bir konu adı seç ve "
-                           "kullanıcıya haber ver")
-            if yayinla(kovan, commit):
-                gonderildi = True
-                durum = okundu_oku(kovan)
-                durum["okunan"][anahtar(konu, numara, ben)] = blob  # kendi mesajın sonradan değişirse görünür
-                okundu_yaz(kovan, durum)
-                yaz_satir("Gönderildi: %s (%d karakter)" % (yol, len(metin)))
-                return
-            time.sleep(0.3)
-        raise Hata("mesaj gönderilemedi, kovanda değişiklik yok. Taslak duruyor: yeniden denemek için "
-                   "'gonder --taslak %s', vazgeçmek için sonuna '--iptal' ekle" % a.taslak)
-    finally:
-        try:
-            if gonderildi:
-                os.unlink(isleniyor)  # gönderildi; taslak ikinci kez gönderilemez
+            if kayit and yayinda_mi(kovan, kayit["commit"], g.tip):
+                return gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, len(metin), supheli)
+            if kayit and g.tip != kayit["ust"]:
+                # Dal ilerlemiş ve içinde bu commit yok. Uzak depo dalı yalnız beklediği eski uçtan
+                # ilerlettiği için eski deneme artık kabul edilemez; yeni commit güvenle kurulur.
+                kayit, supheli = None, False
+            if tur == DENEME:
+                break
+            if not kayit:
+                kayit = dict(yeni_commit(kovan, ben, konu, metin, g), ozet=ozet)
+                json_yaz(kayit_yolu, kayit)  # push'tan önce kalıcı: süreç burada ölse de deneme bilinir
+            sonuc = yayinla(kovan, kayit["commit"], hedef)
+            if sonuc == "tamam":
+                git(kovan, "update-ref", UZAK, kayit["commit"], izin=True, sure_dolunca_dur=False)  # yalnız yerel görünüm
+                return gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, len(metin), False)
+            if sonuc == "red" and not supheli:
+                kayit = None  # bu commit'in tek push'u açıkça reddedildi: kovana girmedi, giremez
             else:
-                os.rename(isleniyor, kaynak)
-        except OSError:
-            pass
+                supheli = True
+            time.sleep(0.3)
+        if kayit:
+            raise Hata("uzak depodan yanıt alınamadı")
+        if not sil(kayit_yolu):
+            raise Hata("gönderim kaydı silinemedi; biraz sonra yeniden dene")
+        raise Hata("mesaj gönderilemedi, uzak depo kabul etmedi; kovanda değişiklik yok. Taslak duruyor: yeniden "
+                   "denemek için 'gonder --taslak %s', vazgeçmek için sonuna '--iptal' ekle" % kimlik)
+    except Hata:
+        if kayit and duz_dosya(kayit_yolu):
+            print("hivemind: " + BELIRSIZ % kimlik, file=sys.stderr)
+        raise
+
+
+def yeni_commit(kovan, ben, konu, metin, g):
+    """Mesajı `g.tip` üstüne ekleyen commit'i kurar; kovana hiçbir şey göndermez."""
+    numara = max([m[1] for m in g.mesajlar] or [0]) + 1
+    for _kaydir in range(20):  # dosya adım kurala uymayan bir girdiyle tutulmuşsa sıradaki numara
+        if numara > 9999:
+            raise Hata("bu konu doldu; yeni bir konu aç")
+        yol = "%s/%s/%04d-%s.md" % (KONULAR, konu, numara, ben)
+        zaman = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        baslik = ("---\nhivemind: %d\nkimden: %s\nkonu: %s\nno: %d\nzaman: %s\n---\n\n"
+                  % (PROTOKOL, ben, konu, numara, zaman))
+        blob = blob_yaz(kovan, baslik + metin + "\n")
+        try:
+            commit = commit_olustur(kovan, g.tip, yol, blob, "hivemind: %s %04d-%s" % (konu, numara, ben), ben)
+            return {"commit": commit, "ust": g.tip, "yol": yol, "blob": blob}
+        except Cakisma as cakisma:
+            if cakisma.yaprak:
+                numara += 1
+            elif cakisma.ad == KONULAR:
+                raise Hata("kovandaki '%s' girdisi bir klasör değil; kovan bozulmuş. Kullanıcıya haber ver" % KONULAR)
+            else:
+                raise Hata("bu konu adı kovanda başka bir girdi tarafından tutuluyor; başka bir konu adı seç")
+    raise Hata("bu konuda senin dosya adların başka girdilerle tutulmuş; başka bir konu adı seç ve "
+               "kullanıcıya haber ver")
+
+
+def gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, uzunluk, onceden):
+    """Mesajın uzak dalda olduğu kesinleşti: taslak kapanır. Buradan sonraki hiçbir hata mesajı yeniden göndermez."""
+    konu, numara, _ = YOL.fullmatch(kayit["yol"]).groups()
+    # Önce taslak, sonra kayıt: taslak silinemezse kayıt kalır ve sonraki 'gonder' mesajın gittiğini ondan görür.
+    kapandi = sil(kaynak) and sil(kayit_yolu)
+    try:
+        durum = okundu_oku(kovan)
+        durum["okunan"][anahtar(konu, int(numara), ben)] = kayit["blob"]  # kendi mesajın sonradan değişirse görünür
+        okundu_yaz(kovan, durum)
+    except OSError:
+        pass  # okundu kaydı yazılamazsa mesaj 'oku' çıktısında SENİN ADINLA diye bir kez görünür
+    yaz_satir("Gönderildi: %s (%d karakter)" % (kayit["yol"], uzunluk))
+    if onceden:
+        yaz_satir("Not: bu mesaj önceki denemede kovana ulaşmış; ikinci kez gönderilmedi.")
+    if not kapandi:
+        yaz_satir("Not: taslak dosyası silinemedi. 'gonder --taslak %s' yeniden çalışırsa mesajı ikinci kez "
+                  "göndermez, yalnız taslağı kapatır." % kimlik)
 
 
 def komut_bekle(a):

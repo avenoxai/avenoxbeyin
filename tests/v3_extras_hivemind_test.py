@@ -5,10 +5,14 @@ filters and hooks in the remote do nothing here. A message is shown only after t
 its author by name on their own machine, between per-run boundary lines, every body line prefixed.
 Unapproved names are counted, never printed. Writing is two steps: `yaz` stores a draft and reaches
 neither the hive nor the network, `gonder` is the only command that publishes a message, and no read
-command ever pushes. A message carrying a key, a credential or a long digit run is refused without
-echoing the value. The hive cannot live inside a vault.
+command ever pushes. A draft becomes at most one message: the commit is recorded before the push and
+the outcome is checked on the remote branch, so a push the remote accepted without the answer
+arriving is found again instead of being sent a second time. A message carrying a key, a credential
+or a long digit run is refused without echoing the value. The hive cannot live inside a vault.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +23,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from tests.v3_package_helpers import inherited_env
 
@@ -43,6 +48,10 @@ def links_supported():
 
 
 LINKS = links_supported()
+
+
+class Died(BaseException):
+    """The process stopped at this point: nothing after it ran, not even error handling."""
 
 
 @unittest.skipUnless(HAS_GIT, "git is required")
@@ -110,6 +119,27 @@ class HivemindPackTest(unittest.TestCase):
         self.git(other, "add", "-A")
         self.git(other, "-c", "user.name=elle", "-c", "user.email=elle@example.invalid", "commit", "-q", "-m", "elle")
         self.git(other, "push", "-q", "origin", "HEAD:refs/heads/main")
+
+    def inside(self, kovan, *args, push):
+        """Run one command in this process with the push step replaced; (exit code, stdout, stderr, the module)."""
+        module = load("hivemind_under_test", SCRIPT)
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err), mock.patch.object(module, "yayinla", push(module.yayinla)), \
+                mock.patch.object(module.time, "sleep", lambda seconds: None):
+            try:
+                module.main([args[0], "--kovan", str(kovan), *args[1:]])
+            except SystemExit as stop:
+                code = stop.code
+            except Died:
+                code = "died"
+        return code, out.getvalue(), err.getvalue()
+
+    def drafts(self, kovan):
+        return sorted(path.name for path in (kovan / "hivemind-taslak").iterdir())
+
+    def record(self, kovan, draft):
+        return json.loads((kovan / "hivemind-taslak" / (draft + ".gonderim")).read_text(encoding="utf-8"))
 
     def body_lines(self, output):
         return [line[2:] for line in output.splitlines() if line.startswith("| ")]
@@ -317,18 +347,14 @@ class HivemindPackTest(unittest.TestCase):
         self.assertIn("Yeni mesaj: 0.", self.hive(self.b, "oku").stdout)
 
     def test_read_commands_never_publish_after_a_failed_send(self):
-        hook = self.remote / "hooks/pre-receive"
-        hook.parent.mkdir(exist_ok=True)
-        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        hook.chmod(0o755)
-        if os.name == "nt":
-            self.skipTest("the rejecting hook needs a POSIX shell")
+        lock = self.remote / "refs/heads/main.lock"  # the remote refuses every update of the branch
+        lock.write_bytes(b"")
         draft = self.draft(self.a, "plan", "vazgeçeceğim mesaj")
         before = self.remote_head()
         failed = self.hive(self.a, "gonder", "--taslak", draft, ok=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("Taslak duruyor", failed.stderr)
-        hook.unlink()
+        lock.unlink()
         for command in (("konular",), ("oku",), ("oku", "--konu", "plan", "--hepsi"), ("bekle", "--sure", "0")):
             self.hive(self.a, *command, ok=False)
             self.assertEqual(self.remote_head(), before, command)
@@ -355,7 +381,172 @@ class HivemindPackTest(unittest.TestCase):
         self.assertEqual(sorted(r.returncode for r in results), [0, 1, 1, 1], [r.stderr for r in results])
         self.assertFalse(any("Traceback" in r.stderr for r in results))
         self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
-        self.assertEqual(list((self.a / "hivemind-taslak").iterdir()), [])
+        self.assertEqual(self.drafts(self.a), [])
+
+    def test_two_senders_at_once_send_one_message(self):
+        draft = self.draft(self.a, "plan", "iki gönderici")
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(self.hive(self.a, "gonder", "--taslak", draft, ok=False)))
+                   for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(r.returncode for r in results), [0, 1], [r.stderr for r in results])
+        self.assertFalse(any("Traceback" in r.stderr for r in results))
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
+        self.assertEqual(self.drafts(self.a), [])
+
+    def test_send_the_remote_refused_leaves_a_clean_draft(self):
+        lock = self.remote / "refs/heads/main.lock"
+        lock.write_bytes(b"")
+        draft, before = self.draft(self.a, "plan", "reddedilen"), self.remote_head()
+        refused = self.hive(self.a, "gonder", "--taslak", draft, ok=False)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("kovanda değişiklik yok", refused.stderr)
+        self.assertNotIn("doğrulanamadı", refused.stderr)
+        self.assertEqual(self.remote_head(), before)
+        self.assertEqual(self.drafts(self.a), [draft + ".json"])  # no pending attempt is left behind
+        lock.unlink()
+        self.assertIn("Gönderildi", self.hive(self.a, "gonder", "--taslak", draft).stdout)
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
+        self.assertEqual(self.drafts(self.a), [])
+
+    def test_accepted_push_whose_answer_never_came_is_found_on_the_remote(self):
+        draft = self.draft(self.a, "plan", "yanıtı gelmeyen")
+        pushes = []
+
+        def accepted_without_answer(real):
+            def push(kovan, commit, branch):
+                pushes.append(real(kovan, commit, branch))
+                return "belirsiz"
+            return push
+        code, out, err = self.inside(self.a, "gonder", "--taslak", draft, push=accepted_without_answer)
+        self.assertEqual((code, pushes), (0, ["tamam"]), err)  # found on the remote branch, not pushed again
+        self.assertIn("Gönderildi: konular/plan/0001-ayse.md", out)
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
+        self.assertEqual(self.drafts(self.a), [])
+        self.assertEqual(self.body_lines(self.hive(self.a, "oku").stdout), [])  # known as sent from here
+
+    def test_retry_after_a_send_cut_off_past_the_push_keeps_the_same_message(self):
+        draft = self.draft(self.a, "plan", "yarıda kesilen")
+
+        def dies_after_the_remote_accepted(real):
+            def push(kovan, commit, branch):
+                self.assertEqual(self.record(self.a, draft)["commit"], commit)  # recorded before the push
+                self.assertEqual(real(kovan, commit, branch), "tamam")
+                raise Died()
+            return push
+        code, _, _ = self.inside(self.a, "gonder", "--taslak", draft, push=dies_after_the_remote_accepted)
+        self.assertEqual(code, "died")
+        self.assertEqual(self.drafts(self.a), [draft + ".gonderim", draft + ".json"])
+        head = self.remote_head()
+        self.assertEqual(self.record(self.a, draft)["commit"], head)
+        again = self.hive(self.a, "gonder", "--taslak", draft)
+        self.assertIn("Gönderildi: konular/plan/0001-ayse.md", again.stdout)
+        self.assertIn("ikinci kez gönderilmedi", again.stdout)
+        self.assertEqual(self.remote_head(), head)  # the same commit, no second message
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
+        self.assertEqual(self.drafts(self.a), [])
+        self.assertEqual(self.hive(self.a, "gonder", "--taslak", draft, ok=False).returncode, 1)
+        self.assertEqual(self.remote_head(), head)
+
+    def test_send_that_cannot_be_checked_stays_closed_until_it_can(self):
+        draft = self.draft(self.a, "plan", "doğrulanamayan")
+        away = self.base / "uzak-yok.git"
+
+        def accepted_then_unreachable(real):
+            def push(kovan, commit, branch):
+                self.assertEqual(real(kovan, commit, branch), "tamam")
+                self.remote.rename(away)  # the answer is lost and the remote cannot be asked either
+                return "belirsiz"
+            return push
+        code, out, err = self.inside(self.a, "gonder", "--taslak", draft, push=accepted_then_unreachable)
+        self.assertEqual(code, 1)
+        self.assertIn("doğrulanamadı", err)
+        self.assertNotIn("Gönderildi", out)
+        self.assertNotIn("kovanda değişiklik yok", err)
+        for _ in range(2):  # still unreachable: nothing new is built, the draft stays tied to its attempt
+            unknown = self.hive(self.a, "gonder", "--taslak", draft, ok=False)
+            self.assertEqual(unknown.returncode, 1)
+            self.assertIn("doğrulanamadı", unknown.stderr)
+            self.assertEqual(self.drafts(self.a), [draft + ".gonderim", draft + ".json"])
+        away.rename(self.remote)
+        head = self.remote_head()
+        self.assertEqual(self.record(self.a, draft)["commit"], head)
+        self.assertIn("ikinci kez gönderilmedi", self.hive(self.a, "gonder", "--taslak", draft).stdout)
+        self.assertEqual(self.remote_head(), head)
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
+        self.assertEqual(self.drafts(self.a), [])
+
+    def test_unanswered_push_that_never_arrived_goes_out_as_the_same_commit(self):
+        draft, before = self.draft(self.a, "plan", "ulaşmayan"), self.remote_head()
+
+        def lost_on_the_way(real):
+            return lambda kovan, commit, branch: "belirsiz"
+        code, _, err = self.inside(self.a, "gonder", "--taslak", draft, push=lost_on_the_way)
+        self.assertEqual(code, 1)
+        self.assertIn("doğrulanamadı", err)
+        self.assertEqual(self.remote_head(), before)
+        commit = self.record(self.a, draft)["commit"]
+        self.hive(self.a, "gonder", "--taslak", draft)
+        self.assertEqual(self.remote_head(), commit)  # the commit of the first attempt, not a new one
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
+        self.assertEqual(self.drafts(self.a), [])
+
+    def test_unanswered_push_is_dropped_only_after_the_branch_moved_past_it(self):
+        draft = self.draft(self.a, "plan", "geride kalan")
+
+        def lost_on_the_way(real):
+            return lambda kovan, commit, branch: "belirsiz"
+        self.assertEqual(self.inside(self.a, "gonder", "--taslak", draft, push=lost_on_the_way)[0], 1)
+        stale = self.record(self.a, draft)["commit"]
+        self.send(self.b, "plan", "araya giren")  # the branch now ends elsewhere: the old push can no longer land
+        self.hive(self.a, "gonder", "--taslak", draft)
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-bora.md", "konular/plan/0002-ayse.md"])
+        self.assertNotEqual(self.git(self.remote, "merge-base", "--is-ancestor", stale, "refs/heads/main", ok=False).returncode, 0)
+        self.assertEqual(self.drafts(self.a), [])
+
+    def test_refusal_after_an_unanswered_push_does_not_reopen_the_draft(self):
+        draft = self.draft(self.a, "plan", "önce yanıtsız sonra ret")
+        answers = iter(["belirsiz", "red", "red"])
+
+        def unanswered_then_refused(real):
+            return lambda kovan, commit, branch: next(answers)
+        code, _, err = self.inside(self.a, "gonder", "--taslak", draft, push=unanswered_then_refused)
+        self.assertEqual(code, 1)
+        self.assertIn("doğrulanamadı", err)  # the first push may still land; a later refusal does not settle it
+        self.assertEqual(self.drafts(self.a), [draft + ".gonderim", draft + ".json"])
+
+    def test_cancelling_an_unresolved_send_says_the_message_may_be_out(self):
+        draft = self.draft(self.a, "plan", "vazgeçilen")
+
+        def lost_on_the_way(real):
+            return lambda kovan, commit, branch: "belirsiz"
+        self.inside(self.a, "gonder", "--taslak", draft, push=lost_on_the_way)
+        cancelled = self.hive(self.a, "gonder", "--taslak", draft, "--iptal").stdout
+        self.assertIn("Taslak silindi", cancelled)
+        self.assertIn("gitmiş olabilir", cancelled)
+        self.assertEqual(self.drafts(self.a), [])
+
+    def test_draft_changed_after_an_unresolved_send_is_not_sent(self):
+        draft, before = self.draft(self.a, "plan", "onaylanan metin"), self.remote_head()
+
+        def lost_on_the_way(real):
+            return lambda kovan, commit, branch: "belirsiz"
+        self.inside(self.a, "gonder", "--taslak", draft, push=lost_on_the_way)
+        path = self.a / "hivemind-taslak" / (draft + ".json")
+        path.write_text(json.dumps({"konu": "plan", "metin": "sonradan değişen metin"}), encoding="utf-8")
+        changed = self.hive(self.a, "gonder", "--taslak", draft, ok=False)
+        self.assertEqual(changed.returncode, 1)
+        self.assertIn("değişmiş", changed.stderr)
+        self.assertEqual(self.remote_head(), before)
+        record = self.a / "hivemind-taslak" / (draft + ".gonderim")
+        record.write_text("{bozuk", encoding="utf-8")
+        broken = self.hive(self.a, "gonder", "--taslak", draft, ok=False)
+        self.assertEqual(broken.returncode, 1)
+        self.assertNotIn("Traceback", broken.stderr)
+        self.assertEqual(self.remote_head(), before)
 
     def test_entries_squatting_on_my_path_do_not_stop_or_get_overwritten(self):
         self.by_hand("konular/plan/0001-ayse.md/icerde.txt", "klasör benim dosya adımda")
