@@ -182,12 +182,13 @@ class KnowledgeDistillationTest(unittest.TestCase):
                 self.assertEqual((value, freshness['last_distilled_at'] // 1, freshness['receipts_since']),
                                  (value, instant, 1))
 
-    def test_knowledge_freshness_uses_mtime_for_invalid_compact_offset(self):
+    def test_knowledge_freshness_uses_mtime_for_invalid_offsets(self):
         engine = SyncEngine(self.vault, self.state)
         note = self.vault / 'knowledge/concepts/wal.md'
         note.parent.mkdir(parents=True)
         fallback = datetime(2026, 9, 25, 9, tzinfo=timezone.utc).timestamp()
-        for value in ('2026-09-25T15:00:00+0360', '2026-09-25 15:00-2400'):
+        for value in ('2026-09-25T15:00:00+0360', '2026-09-25T15:00:00+03:60',
+                      '2026-09-25 15:00-2400', '2026-09-25 15:00-24:00'):
             with self.subTest(value=value):
                 note.write_text(f'---\nupdated: {value}\n---\nx\n', encoding='utf-8')
                 os.utime(note, (fallback, fallback))
