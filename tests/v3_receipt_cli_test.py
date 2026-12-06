@@ -240,6 +240,82 @@ class ReceiptCliTest(unittest.TestCase):
         self.assertNotIn(token.encode(), recap.stdout)
         self.assertEqual(json.loads(recap.stdout)['items'], [])
 
+    def test_json_payload_harness_is_honored_when_cli_flag_omitted(self):
+        receipt_json = self.root / 'antigravity-receipt.json'
+        for name, args, write_file in (
+            ('stdin-bare', (), False),
+            ('stdin-dash', ('--file', '-'), False),
+            ('file-path', ('--file', receipt_json), True),
+        ):
+            with self.subTest(mode=name):
+                event_id = 'json-harness-' + name
+                payload = {
+                    'event_id': event_id,
+                    'harness': 'antigravity',
+                    'summary': 'Doğrulandı.\nÖğrenilen: yok',
+                    'refs': ['notes/ilk.md'],
+                    'session': 'ag-session-1',
+                }
+                if write_file:
+                    receipt_json.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+                    res = self.submit(*args)
+                else:
+                    res = self.submit(*args, payload=payload)
+                saved = self.saved(event_id)
+                self.assertEqual(saved['harness'], 'antigravity')
+                self.assertEqual(saved['session'], 'ag-session-1')
+                self.assertIn('"harness": "antigravity"',
+                              (self.vault / res['source']).read_text(encoding='utf-8'))
+
+        # JSON harness also drives env_session lookup when session is omitted.
+        env_with_claude = dict(self.env, CLAUDE_CODE_SESSION_ID='claude-env-session-42')
+        payload = {
+            'event_id': 'json-harness-env-session',
+            'harness': 'claude',
+            'summary': 'Doğrulandı.\nÖğrenilen: yok',
+            'refs': ['notes/ilk.md'],
+        }
+        proc = run_python(self.vault / 'beyin.py', ['receipt', '--file', '-'],
+                          self.vault, env_with_claude, payload)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode('utf-8'))
+        saved = self.saved('json-harness-env-session')
+        self.assertEqual(saved['harness'], 'claude')
+        self.assertEqual(saved['session'],
+                         hashlib.sha256(b'claude-env-session-42').hexdigest()[:24])
+
+    def test_explicit_cli_harness_overrides_json_payload_harness(self):
+        payload = {
+            'event_id': 'cli-overrides-json',
+            'harness': 'antigravity',
+            'summary': 'Doğrulandı.\nÖğrenilen: yok',
+            'refs': ['notes/ilk.md'],
+        }
+        self.submit('--harness', 'claude', '--file', '-', payload=payload)
+        self.assertEqual(self.saved('cli-overrides-json')['harness'], 'claude')
+
+    def test_json_payload_without_harness_still_defaults_to_codex(self):
+        payload = {
+            'event_id': 'json-default-codex',
+            'summary': 'Doğrulandı.\nÖğrenilen: yok',
+            'refs': ['notes/ilk.md'],
+        }
+        self.submit('--file', '-', payload=payload)
+        self.assertEqual(self.saved('json-default-codex')['harness'], 'codex')
+
+    def test_json_payload_invalid_harness_is_refused_without_writing(self):
+        for bad in ('', None, 123, ['claude'], 'unknown-client', 'manual'):
+            with self.subTest(harness=bad):
+                before = snapshot(self.vault)
+                payload = {
+                    'event_id': 'json-bad-harness',
+                    'harness': bad,
+                    'summary': 'Doğrulandı.\nÖğrenilen: yok',
+                    'refs': ['notes/ilk.md'],
+                }
+                proc = self.cli('--file', '-', payload=payload)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(snapshot(self.vault), before)
+
 
 if __name__ == '__main__':
     unittest.main()
