@@ -1085,6 +1085,36 @@ class GrafKontrolTest(unittest.TestCase):
         self.assertNotIn("bir/karar.md", orphan_names)
         self.assertNotIn("iki/karar.md", orphan_names)
 
+    def test_code_fences_double_backticks_and_escaped_backticks_handled_cleanly(self) -> None:
+        for name in ("gercek-cift.md", "gercek-kacis.md", "sonraki-gercek.md", "bom-gercek.md"):
+            self.write(name, "hedef")
+
+        self.write(
+            "satirici.md",
+            "``a ` b`` [[gercek-cift]] `c` ve ``[[sahte-cift]] ` x``\n"
+            r"\`[[gercek-kacis]] \`" + "\n"
+            r"\\`[[sahte-cift-egik]]`" + "\n"
+            "```[[tek-satir-sahte]]``` [[sonraki-gercek]]\n",
+        )
+        self.write(
+            "cit.md",
+            "````md\n"
+            "```python\n"
+            "[[ic-cit-sahte]]\n"
+            "```\n"
+            "````\n"
+            "[[gercek-cift]]\n",
+        )
+        (self.vault / "bom.md").write_bytes(
+            "\ufeff```md\n[[bom-cit-sahte]]\n```\n[[bom-gercek]]\n".encode("utf-8")
+        )
+
+        _, broken, orphans = GRAF.tara(self.vault)
+        self.assertEqual(broken, [])
+        orphan_names = [str(item) for item in orphans]
+        for expected_linked in ("gercek-cift.md", "gercek-kacis.md", "sonraki-gercek.md", "bom-gercek.md"):
+            self.assertNotIn(expected_linked, orphan_names)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
