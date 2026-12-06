@@ -1315,6 +1315,41 @@ def _dictation_aliases(vault):
     return {_fold(key): _fold(value) for key, value in aliases.items()}
 
 
+TERM_DICTIONARY_SOURCE = 'knowledge/Sozluk.md'
+TERM_DICTIONARY_CAP = 8
+TERM_DICTIONARY_WEIGHT = 0.5
+
+
+def _term_dictionary(records):
+    """User term dictionary: lines like `- auth = kimlik dogrulama = login`, as stem sets.
+
+    Read from the eligible record, so visibility and exclusion rules apply to it like any note.
+    """
+    for record in records:
+        if record.get('source') == TERM_DICTIONARY_SOURCE:
+            break
+    else:
+        return []
+    lines = []
+    for line in str(record.get('text', '')).splitlines():
+        line = line.strip()
+        if line[:2] in ('- ', '* ') and '=' in line:
+            parts = [list(_tokens(part) - STOPWORDS) for part in line[2:].split('=')]
+            lines.append([part for part in parts if part])
+    return lines
+
+
+def _dictionary_expansion(dictionary, terms):
+    """Stems of the other terms on every dictionary line that holds a query term (capped per term)."""
+    expanded = set()
+    for parts in dictionary:
+        for part in parts:
+            if terms.issuperset(part):
+                others = list(dict.fromkeys(t for other in parts if other is not part for t in other))
+                expanded.update(others[:TERM_DICTIONARY_CAP])
+    return expanded - terms
+
+
 def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
     """Explain only unique expansions that scored a delivered record and are visible in it."""
     unique = {term: next(iter(words)) for term, words in typo_fixes.items()
@@ -2117,7 +2152,7 @@ class MemoryStore:
     CLOSED_TASK_PENALTY = 50.0
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None):
+                       factors=None, discount=None):
         """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
 
         A raw shared-term count favours whichever note has the largest vocabulary, so one long
@@ -2136,7 +2171,8 @@ class MemoryStore:
         for _, record in ranked:
             counts = term_counts[record["id"]]
             norm = self.BM25_K1 * (1 - self.BM25_B + self.BM25_B * (lengths[record["id"]] / average if average else 0))
-            weight = sum(math.log((total - frequency[term] + 0.5) / (frequency[term] + 0.5) + 1) *
+            weight = sum((discount.get(term, 1) if discount else 1) *
+                         math.log((total - frequency[term] + 0.5) / (frequency[term] + 0.5) + 1) *
                          counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
                          for term in terms if counts.get(term))
             if factors and record["id"] in factors:
@@ -2373,12 +2409,13 @@ class MemoryStore:
         if multi and today is None:
             today = date.today()
         dictation = _dictation_aliases(self.vault_root) if explicit and not strict else {}
+        dictionary = _term_dictionary(eligible) if not strict else []
         primary_query = query
         ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
-                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation)
+                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary)
         if multi:
             alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
-                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation)
+                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation, dictionary=dictionary)
             ranked, query, terms = _interleave_rankings((ranked, query, terms), (alternate, also, other_terms))
         if cache is not None and not self.read_only:
             cache.save()
@@ -2409,7 +2446,7 @@ class MemoryStore:
         return result
 
     def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
-                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None):
+                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None, dictionary=()):
         names = set()
         if explicit and (near_name or dictation):
             for record in scanned:
@@ -2506,13 +2543,14 @@ class MemoryStore:
                             typo_fixes[term], methods[term] = expansion
                 fixes.update(typo_fixes[term])
             fixes -= terms
-            if fixes:
-                terms = terms | fixes
-                seen = {record["id"] for _, record in ranked}
-                ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
-                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in eligible
-                           if record["id"] in vocabularies and record["id"] not in seen
-                           and terms & vocabularies[record["id"]]]
+        expanded = _dictionary_expansion(dictionary, query_terms) - fixes if dictionary and not strict else set()
+        if fixes or expanded:
+            terms = terms | fixes | expanded
+            seen = {record["id"] for _, record in ranked}
+            ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
+            ranked += [(len(terms & vocabularies[record["id"]]), record) for record in eligible
+                       if record["id"] in vocabularies and record["id"] not in seen
+                       and terms & vocabularies[record["id"]]]
         if strict and not snapshot:
             ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=name_scores,
                                        today=today, allowed_statuses=allowed_statuses)
@@ -2525,7 +2563,8 @@ class MemoryStore:
                                                            name_scores, min_shared, dominant_weight)
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
-                                         today=today, allowed_statuses=allowed_statuses, factors=factors)
+                                         today=today, allowed_statuses=allowed_statuses, factors=factors,
+                                         discount=dict.fromkeys(expanded, TERM_DICTIONARY_WEIGHT))
         if mapped:
             typo_fixes.update(mapped)
             for source, targets in mapped.items():
