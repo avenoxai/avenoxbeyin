@@ -1,4 +1,5 @@
 """Local skill customizations and read-only diagnostics on an installed vault."""
+import base64
 import json
 from pathlib import Path
 import tempfile
@@ -180,4 +181,44 @@ class CustomizationTest(unittest.TestCase):
                 claude.write_bytes(bad)
                 rows = {row['path']: row for row in self.doctor()['katman']['degisen_yonetilen']}
                 self.assertEqual(rows.get('CLAUDE.md', {}).get('reason'), 'content differs')
+
+    def test_claude_md_bom_import_removal_after_update_is_reported_and_refused(self):
+        pkg_one = build_package(self.vault.parent / 'bom-seq-1.zip', '9.9.9', self.env)
+        pkg_two = build_package(self.vault.parent / 'bom-seq-2.zip', '9.9.10', self.env)
+        cases = [
+            ('bom_dot_slash', b'\xef\xbb\xbf@./AGENTS.md\r\n', b'\xef\xbb\xbf@./AGENTS.md\n', b'\xef\xbb\xbf\r\n'),
+            ('bom_local_para', b'\xef\xbb\xbf@AGENTS.md\r\nYerel paragraf\r\n',
+             b'\xef\xbb\xbf@AGENTS.md\nYerel paragraf\n', b'\xef\xbb\xbfYerel paragraf\r\n'),
+        ]
+        for label, initial_bytes, expected_installed, removed_bytes in cases:
+            with self.subTest(case=label):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = Path(tmp.name).resolve()
+                vault, state = root / 'vault', root / 'state'
+                vault.mkdir()
+                env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1')
+                self.assertEqual(install(vault, state, env).returncode, 0)
+                claude = vault / 'CLAUDE.md'
+                claude.write_bytes(initial_bytes)
+
+                upd1 = run_python(vault / 'beyin.py', ['--json', 'update', '--package', pkg_one], vault, env)
+                self.assertEqual(upd1.returncode, 0, upd1.stderr)
+                self.assertEqual(json.loads(upd1.stdout)['status'], 'updated')
+
+                manifest = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))
+                recorded = base64.b64decode(manifest['files']['CLAUDE.md']['installed_content'])
+                self.assertEqual(recorded, expected_installed)
+
+                claude.write_bytes(removed_bytes)
+                doc = run_python(vault / 'beyin.py', ['doctor', '--json'], vault, env)
+                self.assertEqual(doc.returncode, 0, doc.stderr)
+                rows = {row['path']: row for row in json.loads(doc.stdout)['katman']['degisen_yonetilen']}
+                self.assertEqual(rows.get('CLAUDE.md', {}).get('reason'), 'content differs')
+
+                before = snapshot(vault), snapshot(state)
+                upd2 = run_python(vault / 'beyin.py', ['--json', 'update', '--package', pkg_two], vault, env)
+                self.assertNotEqual(upd2.returncode, 0)
+                self.assertIn('CLAUDE.md', upd2.stderr.decode('utf-8'))
+                self.assertEqual(before, (snapshot(vault), snapshot(state)))
 

@@ -62,15 +62,18 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
     try:
         if name in ("AGENTS.md", "CLAUDE.md"):
             pattern = re.escape(START) + r".*?" + re.escape(END)
-            blocks = re.findall(pattern, current.decode(), re.S)
+            current_text, baseline_text = current.decode(), baseline.decode()
+            blocks = re.findall(pattern, current_text, re.S)
             if "agents_block" in user_excluded and not blocks:
                 return True
-            imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current.decode()))
-            # An importing CLAUDE.md already receives the block through AGENTS.md; the import-only
-            # file the installer created owns its import line the way other routers own the block.
+            imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current_text))
+            baseline_blocks = re.findall(pattern, baseline_text, re.S)
+            baseline_imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(baseline_text))
+            # An importing CLAUDE.md already receives the block through AGENTS.md; a file
+            # managed through an import owns that import line the way other routers own the block.
             if imports and not blocks: return True
-            if name == "CLAUDE.md" and baseline.removeprefix(b"\xef\xbb\xbf") == CLAUDE_IMPORT and not imports: return False
-            return re.findall(pattern, baseline.decode(), re.S) == blocks
+            if baseline_imports and not baseline_blocks and not imports: return False
+            return baseline_blocks == blocks
         if name == ".beyin-runtime.json":
             # The installer pins a resolved absolute path. A pin that is not absolute here was
             # written by another OS through a synced vault (#249); it cannot name this machine's
