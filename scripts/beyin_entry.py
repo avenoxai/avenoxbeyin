@@ -382,7 +382,7 @@ def companion_opening_lines(opening):
                          'ya da açılış bütçesini (--companion-context-chars) gözden geçirin.')
         else:
             lines.append(f'{ident} açılışta çok kırpılıyor (uyarı): {ientry.get("chars", "?")} karakterin '
-                         f'yalnız {ientry.get("share", 0)} karakteri görünüyor '
+                         f'yalnız {ientry.get("source_chars", ientry.get("share", 0))} karakteri görünüyor '
                          f'(bütçe {opening.get("budget")} karakter). Açılış payını önce Kurallar.md, '
                          'Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı kısaltın veya açılış '
                          'bütçesini gözden geçirin.')
