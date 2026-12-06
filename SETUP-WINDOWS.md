@@ -1,5 +1,8 @@
 # SETUP-WINDOWS.md: Activate this second brain on native Windows
 
+> **V2 legacy runbook.** For the current V3 install use [SETUP-V3.md](SETUP-V3.md) or the agent
+> paste flow in [README.md](README.md). This file stays for V2-era upgrades only.
+
 > You are Claude Code or Google Antigravity, run from inside a freshly cloned `avenoxbeyin` repo on
 > **native Windows** — not WSL. The user wants their own AI second brain.
 > The scaffold lives in `./template/`; the mechanical work lives in
