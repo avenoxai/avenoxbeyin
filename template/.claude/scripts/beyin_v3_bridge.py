@@ -224,9 +224,8 @@ def review_notice(vault, state):
     """Return only a bounded, source-independent due-review summary for SessionStart."""
     try:
         from beyin_v3 import MemoryStore
-        from beyin_v3_sync import SyncEngine
-        review = SyncEngine.reader(MemoryStore(state, vault, read_only=True, busy_timeout=0.5)).review_health(
-            source_verified=True)
+        from beyin_v3_projections import review_health
+        review = review_health(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), source_verified=True)
         due = review.get('due') or []
         if review.get('due_count') and due:
             oldest = min(item['review_at'] for item in due if item.get('review_at'))
