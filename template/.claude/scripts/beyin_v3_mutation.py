@@ -643,7 +643,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     if (meta is not None and meta.get('id') and stored_meta.get('kind') == 'task' and
                             stored_meta.get('revision') == 1 and
                             all(stored_meta.get(k) == v for k, v in meta.items()) and
-                            stored_text.replace('\r\n', '\n') == text.replace('\r\n', '\n') + '\n'):
+                            stored_text.replace('\r\n', '\n') == (text + '\n').replace('\r\n', '\n')):
                         mut.update(status='applied', idempotent=True)
                         applied_count += 1
                     else:

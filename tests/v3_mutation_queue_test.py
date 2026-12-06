@@ -1373,6 +1373,33 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(len(list((self.vault / 'tasks').glob('t-conflict.sync-conflict-*.md'))), 1)
         self.assertEqual(conflict_note.read_bytes(), b'Different note\r\n')
 
+    def test_installed_replay_reconciles_task_create_ending_with_cr(self):
+        from v3_package_helpers import install, isolated_env
+
+        env = isolated_env(self.tmp / 'home')
+        installed = install(self.vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+
+        meta = {'id': 't-trailing-cr', 'title': 'Trailing CR Task', 'status': 'active', 'owner': 'dev'}
+        text = 'Task line 1\nTask line 2\r'
+        mutation.enqueue_mutation(self.state, 'task_create', 'tasks/t-trailing-cr.md',
+                                  {'text': text, 'metadata': meta})
+        self.sync.task_create('tasks/t-trailing-cr.md', text, dict(meta))
+        task_path = self.vault / 'tasks/t-trailing-cr.md'
+        before_bytes = task_path.read_bytes()
+        self.assertTrue(before_bytes.endswith(b'\r\n'))
+
+        proc = subprocess.run(
+            [sys.executable, str(self.vault / 'beyin.py'), 'mutation-queue', '--replay', '--json'],
+            cwd=self.vault, env=env, text=True, encoding='utf-8', capture_output=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual((res['applied'], res['conflicts'], res['failed']), (1, 0, 0), res)
+        self.assertTrue(res['mutations'][0]['idempotent'])
+        self.assertEqual(task_path.read_bytes(), before_bytes)
+        self.assertEqual(list((self.vault / 'tasks').glob('t-trailing-cr.sync-conflict-*.md')), [])
+
 
 if __name__ == "__main__":
     unittest.main()
