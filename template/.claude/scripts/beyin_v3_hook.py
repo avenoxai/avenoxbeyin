@@ -394,10 +394,6 @@ def _get_session_receipt(database, harness, session, since):
     return None
 
 
-def _has_receipt(database, harness, session, since):
-    return _get_session_receipt(database, harness, session, since) is not None
-
-
 def _tr_fold(text):
     # str.lower() turns İ into i + U+0307 and keeps ı; fold both so İ, I, ı and i compare equal.
     return text.replace("\u0130", "i").replace("I", "i").lower().replace("\u0307", "").replace("ı", "i")
@@ -1684,7 +1680,11 @@ def main(*, grant_origin=None):
         if event == 'SessionStart' and not args.metadata_only and (state / 'yakala.json').is_file():
             # Opt-in capture queue (beyin.py yakala kur): one directory listing, never a model call.
             try:
-                from beyin_v3_yakala import session_notice
+                try:
+                    from beyin_v3_yakala_notice import session_notice
+                except ImportError:
+                    # A mixed install can still use the standalone reader.
+                    from beyin_v3_yakala import session_notice
                 notice += session_notice(vault, state)
             except Exception:
                 pass
