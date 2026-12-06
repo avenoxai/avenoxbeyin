@@ -464,6 +464,39 @@ class ContextFillTest(unittest.TestCase):
         self.assertEqual(res['decision'], 'continue')
         self.assertIn('160.000', res['reason'])
 
+    def test_inline_transcript_scans_past_empty_assistant_respecting_turn_and_optout(self):
+        same_turn = {
+            'transcript': [
+                {'role': 'user', 'content': 'analyze this'},
+                {'role': 'assistant', 'usage': {'input_tokens': 100000, 'cache_read_input_tokens': 60000}},
+                {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]},
+                {'role': 'assistant', 'usage': {'input_tokens': 999999}, 'isApiErrorMessage': True},
+                {'role': 'assistant', 'content': 'done'},
+            ]
+        }
+        self.assertEqual(cf._extract_context_tokens(same_turn), 160000)
+
+        new_turn = {
+            'transcript': [
+                {'role': 'user', 'content': 'old turn'},
+                {'role': 'assistant', 'usage': {'input_tokens': 160000}},
+                {'role': 'user', 'content': 'new turn'},
+                {'role': 'assistant', 'content': 'no usage yet'},
+            ]
+        }
+        self.assertEqual(cf._extract_context_tokens(new_turn), 0)
+
+        for optout_content in ('[Kaydetme] please', [{'type': 'text', 'text': 'ignore [kaydetme]'}]):
+            with self.subTest(optout=optout_content):
+                optout_payload = {
+                    'transcript': [
+                        {'role': 'user', 'content': optout_content},
+                        {'role': 'assistant', 'usage': {'input_tokens': 250000}},
+                    ],
+                    'usage': {'input_tokens': 300000},
+                }
+                self.assertEqual(cf._extract_context_tokens(optout_payload), 0)
+
 
 if __name__ == '__main__':
     unittest.main()
