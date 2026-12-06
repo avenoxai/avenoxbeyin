@@ -1922,6 +1922,19 @@ class SyncEngine:
                     sync_health['receipt_view_conflicts'] = previous['receipt_view_conflicts']
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                        (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
+            committed_igen = get_index_gen(db) if records_mutated else cur_igen
+        if records_mutated:
+            try:
+                if _MODULE_DIR not in sys.path:
+                    sys.path.insert(0, _MODULE_DIR)
+                from beyin_v3_search_index import sync_existing_search_index
+                with self.store._connect() as db:
+                    sync_existing_search_index(
+                        self.store, db, prev_gen=cur_igen, new_gen=committed_igen,
+                        deleted_ids=deleted_ids, upserted_records=upserted_records,
+                    )
+            except ImportError:
+                pass
         for entry in completed:
             entry.unlink(missing_ok=True)
         result = {'status': sync_status, 'indexed': indexed_count, 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}

@@ -3452,6 +3452,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
                 if source_conflicts:
                     raise RuntimeError('Context blocked: source sync '+str(refreshed.get('status', 'failed'))+'. Run sync with the same vault/state to inspect and reconcile source issues, then retry context.')
+                # Only trust fresh sync when sync explicitly succeeded with zero conflicts;
+                # delivered records are still individually SHA-256 + privacy verified.
+                if refreshed.get('status') == 'succeeded' and not refreshed.get('conflicts'):
+                    sync.store._trust_fresh_sync = True
                 # Harness selection deliberately does not change retrieval semantics.
                 if args.jev:
                     from beyin_v3_jev import advise_context

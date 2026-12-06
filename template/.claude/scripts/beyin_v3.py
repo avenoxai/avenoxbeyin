@@ -2395,6 +2395,20 @@ class MemoryStore:
         if also is not None and (not explicit or strict or snapshot or candidate_only
                                  or not isinstance(also, str) or not also.strip()):
             raise ValueError("also requires a nonempty alternate for explicit local context")
+        try:
+            if _MODULE_DIR not in sys.path:
+                sys.path.insert(0, _MODULE_DIR)
+            from beyin_v3_search_index import retrieve_docs_fast
+            fast = retrieve_docs_fast(
+                self, query, project=project, audience=audience, statuses=statuses,
+                limit=limit, budget_chars=budget_chars, snapshot=snapshot, strict=strict,
+                candidate_only=candidate_only, today=today, explicit=explicit, share=share,
+                list_mode=list_mode, also=also, near_name=near_name,
+            )
+            if fast is not None:
+                return fast
+        except (ImportError, sqlite3.Error, OSError):
+            pass
         records = self._records()
         eligible, stale_count = self._eligible(audience, project, records=records)
         superseded = self._superseded_ids(records)
