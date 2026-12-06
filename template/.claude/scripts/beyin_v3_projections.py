@@ -38,7 +38,7 @@ def _record_excluded_dirs(engine, db):
     is committed together with the record deletions (or re-indexing) the list caused, so it
     always describes the records the same reader sees. A release without the row ignores it.
     """
-    _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
+    return _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
 
 
 def _record_unreadable_sources(engine, db):
@@ -48,19 +48,23 @@ def _record_unreadable_sources(engine, db):
     whose frontmatter breaks loses its record on the next sync. The receipt readers withhold
     these paths like private ones until a sync indexes them again.
     """
-    _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
+    return _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
 
 
 def _record_names(db, key, names):
     if names is None:
-        return  # no scan ran on this engine; the stored row still describes the index
+        return False  # no scan ran on this engine; the stored row still describes the index
     stored = db.execute('SELECT value FROM metadata WHERE key=?', (key,)).fetchone()
     value = json.dumps(sorted(names), ensure_ascii=False) if names else None
     if value is None:
         if stored:
             db.execute('DELETE FROM metadata WHERE key=?', (key,))
-    elif not stored or stored[0] != value:
+            return True
+        return False
+    if not stored or stored[0] != value:
         db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (key, value))
+        return True
+    return False
 
 
 def _stored_names(db, key):
@@ -703,14 +707,21 @@ def refresh_gaps(engine, db):
                 gap_item.update(project=row[4], project_id=row[5])
             gaps.append(gap_item)
     coverage = receipt_coverage(db, now=time.time(), state=engine.state)
-    atomic(engine.state/'receipt-gaps.json', json.dumps({
+    payload_text = json.dumps({
         'potential_missing_receipts': len(gaps),
         'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
         'receipt_coverage': coverage,
         'checkpoints': gaps,
         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
         'meaning': 'Checkpoint without a matching structured receipt; may be trivial or deliberately omitted. No summary inferred.'
-    }))
+    })
+    gaps_path = engine.state/'receipt-gaps.json'
+    try:
+        if not gaps_path.is_symlink() and gaps_path.is_file() and gaps_path.read_text(encoding='utf-8') == payload_text:
+            return
+    except OSError:
+        pass
+    atomic(gaps_path, payload_text)
 
 
 def _local_zone():

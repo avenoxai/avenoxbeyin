@@ -1113,10 +1113,25 @@ _WORD_END = re.compile("[a-z0-9]+\\Z")
 _COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 
+_FOLD_TR = str.maketrans({
+    "ç": "c", "Ç": "c", "ğ": "g", "Ğ": "g",
+    "ı": "i", "İ": "i", "I": "i",
+    "ö": "o", "Ö": "o", "ş": "s", "Ş": "s",
+    "ü": "u", "Ü": "u", "â": "a", "Â": "a",
+    "î": "i", "Î": "i", "û": "u", "Û": "u",
+})
+
+
 def _fold(text):
     """The casefolded, accent-free text that _token_counts reads words from."""
-    text = unicodedata.normalize("NFKD", str(text).casefold())
-    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i")
+    s = str(text)
+    if s.isascii():
+        return s.lower()
+    t = s.translate(_FOLD_TR)
+    if t.isascii():
+        return t.lower()
+    t = unicodedata.normalize("NFKD", s.casefold())
+    return "".join(c for c in t if not unicodedata.combining(c)).replace("ı", "i")
 
 
 def _compounds(text):

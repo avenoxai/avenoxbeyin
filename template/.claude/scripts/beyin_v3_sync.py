@@ -522,6 +522,18 @@ class SyncEngine:
     # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
     # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
     secret_policy = None
+    _source_ids = None
+
+    @property
+    def source_ids(self):
+        if self._source_ids is None:
+            with self.store._connect() as db:
+                self._source_ids = {row[0]: row[1] for row in db.execute('SELECT source, id FROM markdown_sources')}
+        return self._source_ids
+
+    @source_ids.setter
+    def source_ids(self, value):
+        self._source_ids = value
 
     def projection_helpers(self):
         return _hash, atomic, render
@@ -1088,16 +1100,40 @@ class SyncEngine:
             # Every new source, local or synced from another device, is a new directory entry and
             # changes this signature; a fresh state has none stored. Warm syncs stop at one stat,
             # while --full rescans every file even when an in-place change left the directory mtime intact.
-            stat = receipts_dir.stat()
-            signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
+            dir_stat = receipts_dir.stat()
+            signature = f'{dir_stat.st_dev}:{dir_stat.st_ino}:{dir_stat.st_mtime_ns}'
             if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
                 return [], []
-            names = sorted(os.listdir(receipts_dir))
+            entries = []
+            with os.scandir(receipts_dir) as listing:
+                for entry in listing:
+                    try:
+                        est = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        est = None
+                    entries.append((entry.name, entry.path, est))
+            entries.sort(key=lambda item: item[0])
         except (ValueError, OSError) as exc:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts = [], []
-        known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
-        for name in names:
+        known_ids = {_hash(row[0]) + '.md': row[0] for row in db.execute('SELECT id FROM receipts')}
+        known_payloads = None
+        # Per-file settled signature cache (with inode) so a cleared receipt_scan_signature does not
+        # re-read every unchanged historical receipt while --full still re-verifies all files.
+        reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+        sig_table_exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_file_sigs'").fetchone() is not None
+        file_sigs = (
+            {
+                r[0]: r[1:]
+                for r in db.execute('SELECT name, size, mtime_ns, ctime_ns, ino, seen_ns, settled FROM receipt_file_sigs')
+            }
+            if sig_table_exists
+            else {}
+        )
+        now_ns = time.time_ns()
+        kept_sigs = {}
+        changed_sigs = []
+        for name, entry_path, est in entries:
             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
                 # receipt() writes only <hash>.md; that name with anything more is a sync service's
                 # copy of an append-only receipt, never indexed, always shown. Other names were
@@ -1106,23 +1142,66 @@ class SyncEngine:
                     warnings.append({'source': 'receipts/' + name, 'reason': 'file sync copy of a receipt; '
                                      'receipts are append-only, compare it with the original and delete the copy'})
                 continue
+            redirected = (
+                est is None
+                or stat.S_ISLNK(est.st_mode)
+                or bool(getattr(est, 'st_reparse_tag', 0))
+                or bool(reparse and (getattr(est, 'st_file_attributes', 0) & reparse))
+            )
+            sig_st = None
+            if not redirected and stat.S_ISREG(est.st_mode):
+                if est.st_ino == 0 and os.name == 'nt':
+                    try:
+                        sig_st = os.stat(entry_path, follow_symlinks=False)
+                    except OSError:
+                        sig_st = None
+                else:
+                    sig_st = est
+            if not full and name in known_ids and sig_st is not None:
+                prev_sig = file_sigs.get(name)
+                if prev_sig is not None and prev_sig[5] == 1 and prev_sig[:4] == (sig_st.st_size, sig_st.st_mtime_ns, sig_st.st_ctime_ns, str(sig_st.st_ino)):
+                    kept_sigs[name] = prev_sig
+                    continue
             rel = 'receipts/' + name
             try:
-                event = self._receipt_event(rel, known.get(name, {}).get('summary'))
-                if name in known:
+                if known_payloads is None:
+                    known_payloads = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
+                event = self._receipt_event(rel, known_payloads.get(name, {}).get('summary'))
+                if name in known_payloads:
                     # Indexed receipts stay authoritative, but a source that no longer matches them means
                     # another device wrote the same event_id and a merge kept its file (#205).
-                    old = known[name]
+                    old = known_payloads[name]
                     if (_receipt_lf(old['summary']), old['refs'], old.get('links')) != (_receipt_lf(event['summary']), event['refs'], event.get('links')):
                         conflicts.append({'source': rel, 'kind': 'receipt_divergence',
                                           'reason': 'receipt source differs from indexed receipt; event_id reused on another device'})
-                    continue
-                db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
+                        continue
+                else:
+                    db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
+                    known_ids[name] = event['event_id']
+                if sig_st is not None:
+                    prev_sig = file_sigs.get(name)
+                    sig_tuple = (sig_st.st_size, sig_st.st_mtime_ns, sig_st.st_ctime_ns, str(sig_st.st_ino))
+                    seen_ns = prev_sig[4] if (prev_sig is not None and prev_sig[:4] == sig_tuple and prev_sig[4] <= now_ns) else now_ns
+                    settled = 1 if (seen_ns <= now_ns - RACY_WINDOW_NS and max(sig_st.st_mtime_ns, sig_st.st_ctime_ns) < now_ns - RACY_WINDOW_NS) else 0
+                    new_row = (*sig_tuple, seen_ns, settled)
+                    kept_sigs[name] = new_row
+                    if prev_sig != new_row:
+                        changed_sigs.append((name, *new_row))
             except (ValueError, OSError, UnicodeError) as exc:
                 warnings.append({'source': rel, 'reason': str(exc)})
+        stale_sigs = [n for n in file_sigs if n not in kept_sigs]
+        if changed_sigs or stale_sigs:
+            if not sig_table_exists:
+                db.execute('CREATE TABLE IF NOT EXISTS receipt_file_sigs(name TEXT PRIMARY KEY, size INTEGER NOT NULL, '
+                           'mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, ino TEXT NOT NULL, '
+                           'seen_ns INTEGER NOT NULL, settled INTEGER NOT NULL)')
+            if stale_sigs:
+                db.executemany('DELETE FROM receipt_file_sigs WHERE name=?', [(n,) for n in stale_sigs])
+            if changed_sigs:
+                db.executemany('INSERT OR REPLACE INTO receipt_file_sigs VALUES (?,?,?,?,?,?,?)', changed_sigs)
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
-        if not warnings and time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
+        if not warnings and time.time_ns() - dir_stat.st_mtime_ns > 2_000_000_000:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         return warnings, conflicts
 
@@ -1259,6 +1338,7 @@ class SyncEngine:
             warnings.extend(issue for issue in receipt_warnings if issue not in warnings)
             conflicts.extend(recovery_conflicts + receipt_conflicts)
             deleted = 0
+            records_mutated = False
             for id in old_owned - records.keys():
                 previous_payload = old_payloads.get(id)
                 if previous_payload is not None:
@@ -1269,8 +1349,10 @@ class SyncEngine:
                                    'DO UPDATE SET revision=max(revision,excluded.revision)', (_hash(id), old['revision']))
                     db.execute('DELETE FROM records WHERE id=?', (id,))
                     deleted += 1
+                    records_mutated = True
                 db.execute('DELETE FROM markdown_sources WHERE id=?', (id,))
             indexed = {}
+            rec_batch, ev_batch, src_batch = [], [], []
             for id, record in records.items():
                 if record is None:
                     # A signature cache hit: the indexed payload itself, owned by this source.
@@ -1299,37 +1381,52 @@ class SyncEngine:
                     continue
                 if previous_payload != payload:
                     event_type = 'update' if previous_payload is not None else 'ingest'
-                    db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
-                    db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
+                    rec_batch.append((id, payload))
+                    ev_batch.append((event_type, id, record['revision'], payload))
+                    records_mutated = True
                 if old_sources.get(id) != record['source']:
-                    db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
+                    src_batch.append((id, record['source']))
                 indexed[id] = payload
+            if rec_batch:
+                db.executemany('INSERT OR REPLACE INTO records VALUES (?,?)', rec_batch)
+                db.executemany('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', ev_batch)
+            if src_batch:
+                db.executemany('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', src_batch)
             cache.save(indexed)
             # Rebind surviving aliases after a rename and retire a path once
             # it points at a genuinely different file. The canonical path is
             # governed by desired/tracked projection ownership instead.
-            db.execute('DELETE FROM receipt_view_aliases')
-            for source in sorted(self.receipt_view_sources - canonical_view_paths):
-                try:
-                    _, resolved = self._scan_path(source)
-                    db.execute('INSERT INTO receipt_view_aliases VALUES (?,?)',
-                               (source, _json({'identity': self._source_identity(resolved),
-                                               'sha256': _hash(resolved.read_bytes())})))
-                except (ValueError, OSError):
-                    continue
+            new_alias_sources = sorted(self.receipt_view_sources - canonical_view_paths)
+            if previous_aliases or new_alias_sources:
+                db.execute('DELETE FROM receipt_view_aliases')
+                for source in new_alias_sources:
+                    try:
+                        _, resolved = self._scan_path(source)
+                        db.execute('INSERT INTO receipt_view_aliases VALUES (?,?)',
+                                   (source, _json({'identity': self._source_identity(resolved),
+                                                   'sha256': _hash(resolved.read_bytes())})))
+                    except (ValueError, OSError):
+                        continue
             # Include the deletion event just written, and already-deleted snapshots
             # at these proven paths. Audit payloads remain immutable.
             provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings, persist=not index_only)
             if layout_issue:
                 warnings.append(layout_issue)
-            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
-                       (RECEIPT_VIEW_SOURCES_ROW, _json(sorted(self.receipt_view_sources))))
+            rv_json = _json(sorted(self.receipt_view_sources))
+            stored_rv = db.execute('SELECT value FROM metadata WHERE key=?', (RECEIPT_VIEW_SOURCES_ROW,)).fetchone()
+            rv_changed = stored_rv is None or stored_rv[0] != rv_json
+            if rv_changed:
+                db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (RECEIPT_VIEW_SOURCES_ROW, rv_json))
             recovered_views = [] if recover_views else None
             # The scan can remove a formerly private record. Record its current
             # exclusion/unreadable evidence before rendering from the new index.
-            _record_excluded_dirs(self, db)
-            _record_unreadable_sources(self, db)
-            if not index_only and not layout_issue:
+            excl_changed = bool(_record_excluded_dirs(self, db))
+            unreadable_changed = bool(_record_unreadable_sources(self, db))
+            if not index_only and not layout_issue and (
+                records_mutated or src_batch or completed or receipt_warnings or receipt_conflicts
+                or rv_changed or excl_changed or unreadable_changed or recover_views
+                or previous_aliases or new_alias_sources
+            ):
                 # Render again from the records this scan indexed, for the same paths: whether a
                 # summary refers to a private source is decided by this sync, not the previous one.
                 rendered = _receipt_view_contents(self, db)
@@ -1348,7 +1445,8 @@ class SyncEngine:
             if conflicts or view_issues:
                 # A receipt hidden by a directory mtime that did not move surfaces as a view
                 # conflict; the next sync then rescans receipts/ in full.
-                db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+                if db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature'").fetchone():
+                    db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
             # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
             # informational (the source is safely indexed as private); they don't degrade the sync status.
             degraded_warnings = [w for w in warnings if not is_informational_sync_warning(w)]
