@@ -123,6 +123,45 @@ def _hidden_ref_sources(db, refs, vault=None):
     if excluded:
         hidden.update(ref for ref in refs
                       if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
+    use_meta = False
+    try:
+        import sys as _sys
+        _mdir = str(Path(__file__).resolve().parent)
+        if _mdir not in _sys.path:
+            _sys.path.insert(0, _mdir)
+        from beyin_v3_record_meta import record_meta_ready
+        use_meta = record_meta_ready(db)
+    except (ImportError, sqlite3.Error):
+        use_meta = False
+
+    if use_meta:
+        for start in range(0, len(refs), 500):
+            chunk = refs[start:start + 500]
+            rows = db.execute(
+                'SELECT source, visibility, untrusted FROM record_meta WHERE source IN ('
+                + ','.join('?' * len(chunk)) + ')', chunk
+            ).fetchall()
+            exact_found = set()
+            for source, vis, untrusted in rows:
+                exact_found.add(source)
+                if vis not in ('public', 'internal') or untrusted:
+                    hidden.add(source)
+            aliases = defaultdict(set)
+            for ref in set(chunk) - exact_found - hidden:
+                aliases[ref_key(ref)].add(ref)
+            if aliases:
+                folded_keys = list(aliases.keys())
+                for begin in range(0, len(folded_keys), 500):
+                    part = folded_keys[begin:begin + 500]
+                    folded = db.execute(
+                        'SELECT source_folded, visibility, untrusted FROM record_meta WHERE source_folded IN ('
+                        + ','.join('?' * len(part)) + ')', part
+                    ).fetchall()
+                    for sf, vis, untrusted in folded:
+                        if vis not in ('public', 'internal') or untrusted:
+                            hidden.update(aliases[sf])
+        return hidden
+
     for start in range(0, len(refs), 500):
         chunk = refs[start:start + 500]
         try:

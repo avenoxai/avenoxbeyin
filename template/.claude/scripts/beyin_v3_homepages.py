@@ -371,6 +371,17 @@ def _edit(engine, snapshot, old, new):
 def reconcile(engine, *, on_write=None):
     """Re-read live files for every cell; report only divergent fields for choice."""
     with engine.store._connect() as db:
+        try:
+            import sys as _sys
+            from pathlib import Path as _Path
+            _mdir = str(_Path(__file__).resolve().parent)
+            if _mdir not in _sys.path:
+                _sys.path.insert(0, _mdir)
+            from beyin_v3_record_meta import has_homepage_projections
+            if not has_homepage_projections(db):
+                return dict(updated=0, conflicts=[], warnings=[])
+        except ImportError:
+            pass
         if db.execute(
             "SELECT 1 FROM records WHERE instr(payload, '\"workspace_homepage\"') > 0 LIMIT 1"
         ).fetchone() is None:
