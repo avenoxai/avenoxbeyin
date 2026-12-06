@@ -204,7 +204,7 @@ def touch(state, harness, session_id, now=None, vault=None):
             pown = pfolder / f"{session_key}.json"
             psaved = None if pown.is_symlink() else _load_presence(pown)
             # Throttle writes to at most once per 300 seconds if file exists and is recent
-            if psaved is None or (now - psaved.get('last_at', 0)) >= 300:
+            if psaved is None or not 0 <= (now - psaved.get('last_at', 0)) < 300:
                 pmarker = {
                     'schema': 1,
                     'session': session_key,
