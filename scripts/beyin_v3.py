@@ -1885,6 +1885,7 @@ def parser(note_namespace=None, is_json=False):
     devices.add_argument("--phone-sync", choices=["icloud", "obsidian-sync", "other"], help="How the phone sees the vault")
     devices.add_argument("--push", action="store_true", help="With --sync-once: push local commits after a clean rebase and local sync")
     context = sub.add_parser("context", help="Retrieve source-backed shared context")
+    context.add_argument("--compact-json", action="store_true", help="Use compact UTF-8 when displaying the result as JSON")
     context.add_argument("query", nargs="?", help="Query; alternatively use --file")
     context.add_argument("--near-name", action="store_true", help="Expand a missing word to a unique nearby title or alias in local context")
     context.add_argument("--also", action="append", metavar="QUERY",
@@ -2049,13 +2050,13 @@ def utf8_output():
                 pass  # the stream keeps its encoding; print_error still writes valid JSON
 
 
-def readable_json(value):
+def readable_json(value, *, separators=None):
     """JSON with real characters (#587). Characters a terminal acts on, hides or reorders (control
     characters such as DEL and the C1 range, bidi and other format controls, line separators) and
     lone surrogates stay escaped, as ensure_ascii wrote them."""
     import unicodedata
     return "".join(json.dumps(ch)[1:-1] if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") else ch
-                   for ch in json.dumps(value, ensure_ascii=False))
+                   for ch in json.dumps(value, ensure_ascii=False, separators=separators))
 
 
 def writes_utf8(stream):
@@ -3631,7 +3632,12 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_journey as journey_mod
             journey_mod.write_human_output(journey_mod.format_human(result), stream=sys.stdout)
             return exit_code
-        if args.command == "context" and args.list_mode:
+        if args.command == "context" and args.compact_json:
+            utf8_output()
+            separators = (",", ":")
+            print(readable_json(result, separators=separators) if writes_utf8(sys.stdout)
+                  else json.dumps(result, ensure_ascii=True, separators=separators))
+        elif args.command == "context" and args.list_mode:
             print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
         else:
             print(json.dumps(result, ensure_ascii=True, indent=2))
