@@ -2313,6 +2313,21 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertIn('beyne-at.desktop', self.entry('kaldir')['kaldirilan'])
         self.assertFalse(entry.exists() or runner.exists())
 
+    def test_foreground_skill_routes_to_local_addendum_before_processing(self):
+        relative = '.agents/skills-local/beyin-yakala.md'
+        local = self.vault / relative
+        local.parent.mkdir(parents=True, exist_ok=True)
+        original = 'İlk kart bitmeden diğerine geçme.\n'.encode('utf-8')
+        local.write_bytes(original)
+        self.entry('kur', '--kisayol-yok')
+        for root in ('.agents', '.claude'):
+            path = self.vault / root / 'skills/beyin-yakala/SKILL.md'
+            text = path.read_text(encoding='utf-8')
+            foreground = text.split('## Akış', 1)[1].split('## Kurallar', 1)[0]
+            self.assertLess(foreground.index(relative), foreground.index('yakala isle'))
+        self.entry('kaldir')
+        self.assertEqual(local.read_bytes(), original)
+
     def test_user_skill_with_same_name_is_kept(self):
         own = self.vault / '.agents/skills/beyin-yakala/SKILL.md'
         own.parent.mkdir(parents=True)

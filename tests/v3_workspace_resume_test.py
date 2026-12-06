@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from urllib.parse import unquote
 
-from v3_package_helpers import inherited_env, install, isolated_env
+from v3_package_helpers import inherited_env, install, isolated_env, warm_installed_runtime
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
@@ -27,6 +27,9 @@ class WorkspaceResumeTest(unittest.TestCase):
             env = isolated_env(base / 'home')
             setup = install(vault, state, env)
             self.assertEqual(setup.returncode, 0, setup.stderr.decode(errors='replace'))
+
+            if not os.environ.get('WORKSPACE_RESUME_OUTPUT'):
+                warm_installed_runtime(vault)
 
             document = vault / 'notes/belgeler/Pompa Bakım Formu.txt'
             document.parent.mkdir(parents=True)
