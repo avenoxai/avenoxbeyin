@@ -156,3 +156,28 @@ class CustomizationTest(unittest.TestCase):
         self.assertIn('.agents/skills-local/<beceri-adı>.md', text)
         self.assertNotIn('Reinstall conflict', text)
         self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+
+    def test_claude_md_with_utf8_bom_import_is_not_reported_as_drift(self):
+        claude = self.vault / 'CLAUDE.md'
+        claude.write_bytes(b'\xef\xbb\xbf@AGENTS.md\r\n')
+        self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
+
+        package = build_package(self.vault.parent / 'bom-update.zip', '9.9.9', self.env)
+        updated = run_python(self.vault / 'beyin.py', ['--json', 'update', '--package', package], self.vault, self.env)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(json.loads(updated.stdout)['status'], 'updated')
+        self.assertNotIn('<!-- beyin-v3:start -->', claude.read_text(encoding='utf-8'))
+
+        claude.write_bytes(b'\xef\xbb\xbf@./AGENTS.md\r\nYerel not\r\n')
+        self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
+
+        for bad in (
+            b'\xef\xbb\xbf\xef\xbb\xbf@AGENTS.md\n',
+            b'# Yerel\n\xef\xbb\xbf@AGENTS.md\n',
+            b'\xef\xbb\xbf# removed import\n',
+        ):
+            with self.subTest(payload=bad):
+                claude.write_bytes(bad)
+                rows = {row['path']: row for row in self.doctor()['katman']['degisen_yonetilen']}
+                self.assertEqual(rows.get('CLAUDE.md', {}).get('reason'), 'content differs')
+

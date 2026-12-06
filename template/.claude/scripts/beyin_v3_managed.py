@@ -8,7 +8,7 @@ import re
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 # By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
-AGENTS_IMPORT = re.compile(r"(?m)^@(?:\./)?AGENTS\.md\s*$")
+AGENTS_IMPORT = re.compile(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
 SKILL_ROOTS = (".agents", ".claude", ".kiro")
 
@@ -69,7 +69,7 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
             # An importing CLAUDE.md already receives the block through AGENTS.md; the import-only
             # file the installer created owns its import line the way other routers own the block.
             if imports and not blocks: return True
-            if name == "CLAUDE.md" and baseline == CLAUDE_IMPORT and not imports: return False
+            if name == "CLAUDE.md" and baseline.removeprefix(b"\xef\xbb\xbf") == CLAUDE_IMPORT and not imports: return False
             return re.findall(pattern, baseline.decode(), re.S) == blocks
         if name == ".beyin-runtime.json":
             # The installer pins a resolved absolute path. A pin that is not absolute here was
