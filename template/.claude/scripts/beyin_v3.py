@@ -401,6 +401,11 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _in_folder(record, folder):
+    """True when folder is given and the record's source sits directly in it."""
+    return folder is not None and Path(str(record.get("source") or "")).parent.as_posix() == folder
+
+
 def _rejected_inference(record):
     """A rejected personal inference is history, not current context.
 
@@ -1891,10 +1896,11 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
+    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, exclude_folder=None):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
         return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name)
+                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
+                              exclude_folder=exclude_folder)
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
         """Bounded eligible candidates before any final context packing.
@@ -1907,12 +1913,13 @@ class MemoryStore:
         return self._retrieve(query, project, audience, statuses, limit, 0,
                               strict=strict, candidate_only=True, today=today)
 
-    def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None):
+    def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None, exclude_folder=None):
         """Explicit bounded current-state snapshot; normal empty queries abstain."""
         return self._retrieve("", project=project, audience=audience, statuses=("active", "waiting", "inbox"),
-                              limit=limit, budget_chars=budget_chars, snapshot=True, today=today)
+                              limit=limit, budget_chars=budget_chars, snapshot=True, today=today,
+                              exclude_folder=exclude_folder)
 
-    def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None):
+    def due_tasks_context(self, audience="internal", budget_chars=1500, limit=5, project=None, today=None, exclude_folder=None):
         """Bounded due task snapshot when ambient snapshot is skipped."""
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -1920,7 +1927,8 @@ class MemoryStore:
         with self._connect() as db:
             rows = db.execute("SELECT payload FROM records WHERE payload LIKE '%\"due_at\"%' ORDER BY id")
             records = [json.loads(row[0]) for row in rows]
-        records = [record for record in records if is_due_task(record, today_iso)]
+        records = [record for record in records if is_due_task(record, today_iso)
+                   and not _in_folder(record, exclude_folder)]
         # Most openings have no due task: do not decode the whole index on that path.
         # When tasks exist, supersession must still see every trusted record, including
         # non-task and private replacements that the delivery audience cannot see.
@@ -2327,7 +2335,7 @@ class MemoryStore:
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         return resolve_supersedes(self._records() if records is None else records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
+    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, exclude_folder=None):
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
         if (not isinstance(query, str) or type(limit) is not int or limit < 0
@@ -2339,7 +2347,10 @@ class MemoryStore:
                                  or not isinstance(also, str) or not also.strip()):
             raise ValueError("also requires a nonempty alternate for explicit local context")
         records = self._records()
-        eligible, stale_count = self._eligible(audience, project, records=records)
+        # A caller that shows a folder in its own way (the opening's observations) leaves it out
+        # before the freshness check reads any of its files.
+        eligible, stale_count = self._eligible(
+            audience, project, records=[r for r in records if not _in_folder(r, exclude_folder)])
         superseded = self._superseded_ids(records)
         allowed_statuses = _allowed_statuses(statuses)
         if strict:

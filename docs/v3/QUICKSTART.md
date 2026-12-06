@@ -156,6 +156,18 @@ ledger after a fresh secret check). `observation reject ID --reason TEXT` only r
 in the local ledger: the words of a refused reading never enter the vault. The same decision
 again changes nothing; the other decision is refused. To withdraw an approval later, set
 `validity: rejected` with `note-edit` (the #91 fields); the note then leaves retrieval.
+Each session opening shows the approved notes' readings (newest approval first, at most 8
+lines and 800 characters, the rest as a count) and the number of pending observations, never
+their words; a withdrawn approval never appears. The block only uses the room the companion
+files leave, so it never costs `Kurallar.md` a line: when that room is short it keeps only the
+count line, then nothing. Both counts come from the index, and the approval notes are read from
+disk only for the freshness check of the lines shown. The opening reads only a window, whatever
+the number of notes and the size of the ledger: the 64 approval-note records the index changed
+last, within 512 KiB of index payload and 512 KiB of note files, and the newest 64 ledger rows
+within the ledger's last 512 KiB. When older records are outside that window, the count is shown
+as a lower bound (`en az N`), never as a total.
+`doctor` shows `Gözlemler (bilgi): onaylı N, onay bekleyen M.`, with `en az` and the window when
+a count may be cut.
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments
