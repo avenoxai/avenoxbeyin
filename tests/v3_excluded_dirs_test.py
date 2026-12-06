@@ -488,6 +488,28 @@ class ArchiveHintTest(unittest.TestCase):
             (state / 'index.json').write_bytes(json.dumps({'excluded_dirs': ['📦 900-Archive', 'archive']}).encode('utf-8'))
             self.assertNotIn('archive_hint', index_settings.doctor(state, None, records=records))
 
+    def test_doctor_excludes_tuple_records_and_handles_missing_dict_source(self):
+        with tempfile.TemporaryDirectory(prefix='beyin-index-tuple-') as tmp:
+            state = Path(tmp)
+            records = [
+                ('📦 900-Archive/not1.md', False),
+                ('archive/not2.md', False),
+                ('archive/retired.md', True),
+            ]
+            report = index_settings.doctor(state, None, records=records)
+            self.assertEqual(report['archive_hint']['names'], ['archive', '📦 900-Archive'])
+            self.assertEqual(report['archive_hint']['notes'], 2)
+
+            (state / 'index.json').write_bytes(json.dumps({'excluded_dirs': ['📦 900-Archive']}).encode('utf-8'))
+            report = index_settings.doctor(state, None, records=[*records, ()])
+            self.assertEqual(report['archive_hint']['names'], ['archive'])
+            self.assertEqual(report['archive_hint']['notes'], 1)
+
+            (state / 'index.json').write_bytes(json.dumps({'excluded_dirs': ['📦 900-Archive', 'archive']}).encode('utf-8'))
+            self.assertNotIn('archive_hint', index_settings.doctor(
+                state, None, records=[('📦 900-Archive/not1.md', False), ['archive/not2.md', False], {'source': None}],
+            ))
+
     def test_doctor_human_formatting_includes_archive_hint(self):
         entry = load_file('beyin_entry_archive_probe', ROOT / 'scripts/beyin_entry.py')
         result = {
