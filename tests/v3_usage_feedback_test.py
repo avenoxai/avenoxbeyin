@@ -157,6 +157,31 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertNotIn("[Hafıza geri bildirimi]", self.hook("session-a", "a3", ""))
         self.assertNotIn("[Hafıza geri bildirimi]", self.hook("session-a", "a4", "yanlış"))
 
+    def test_replayed_empty_turn_preserves_later_feedback_target(self):
+        self.note("knowledge/Artemis.md", "artemis", "Artemis calibration owner")
+        self.note("knowledge/Zephyr.md", "zephyr", "Zephyr propulsion engineer")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        session = "feedback-replay"
+        self.assertIn("artemis", self.hook(session, "first", "Artemis calibration owner"))
+        self.hook(session, "empty-1", "")
+        self.hook(session, "empty-2", "")
+        self.assertIn("zephyr", self.hook(session, "latest", "Zephyr propulsion engineer"))
+        self.hook(session, "empty-2", "")
+        self.assertIn("knowledge/Zephyr.md", self.hook(session, "hint", "yanlış"))
+
+        result = self.cli("feedback", "zephyr", "ok", CLAUDE_CODE_SESSION_ID=session)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["feedback"]["ok"], 1)
+
+        database = self.state_path / beyin_v3_usage.DATABASE
+        counts = "SELECT (SELECT COUNT(*) FROM turns), (SELECT COUNT(*) FROM deliveries)"
+        with closing(sqlite3.connect(database)) as db:
+            before_counts = db.execute(counts).fetchone()
+            before_bytes = database.read_bytes()
+            self.hook("untracked-session", "u-empty", "")
+            self.assertEqual(db.execute(counts).fetchone(), before_counts)
+            self.assertEqual(database.read_bytes(), before_bytes)
+
     def test_feedback_auto_resolves_antigravity_conversation_id(self):
         artemis = "knowledge/Artemis Guide.md"
         self.note(artemis, "artemis", "Artemis calibration owner: synthetic antigravity note")
