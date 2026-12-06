@@ -1,5 +1,8 @@
 # Antigravity ile Avenox Beyin v2.3 kurulumu
 
+> **V2 dönemi rehberi.** Güncel V3 kurulumu için [SETUP-V3.md](SETUP-V3.md) ve [README.md](README.md)
+> geçerlidir; bu dosya yalnızca V2 dönemi kurulumları içindir.
+
 Bu dosyayı Google Antigravity içinde, klonlanmış `avenoxbeyin` deposunun kökünde uygula.
 Ana kurulum sözleşmesi `SETUP.md` dosyasındadır; onu baştan sona oku ve aynen uygula, yalnızca
 aşağıdaki Antigravity farklarını kullan.
