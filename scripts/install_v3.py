@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install or exactly roll back project-local V3 adapters. No global settings."""
 import argparse
+import ast
 import base64
 from contextlib import closing
 import hashlib
@@ -543,6 +544,153 @@ def commands(argv):
     return posix, windows
 
 
+# The single quotes commands() doubles inside a PowerShell literal (#1148 reads them back only).
+PS_QUOTES = "'‘’‚‛"
+
+
+def command_argv(command):
+    """The argv a stock `commands()` string runs, in its POSIX or its PowerShell form; None when the
+    string is not exactly what `commands()` writes for that argv."""
+    command = str(command)
+    marker = " -NoProfile -NonInteractive -EncodedCommand "
+    if marker in command:
+        launcher, script = command.split(marker, 1)[0], encoded_script(command)
+        if not script or not re.fullmatch(r'"?[^"\r\n]*powershell\.exe"?', launcher):
+            return None
+        quotes = re.escape(PS_QUOTES)
+        argv = [re.sub("([" + quotes + r"])\1", r"\1", match.group(1))
+                for match in re.finditer("'((?:[^" + quotes + "]|([" + quotes + r"])\2)*)'", script)]
+        # Rebuilding the script with commands() itself is the check: any byte the quoting above did
+        # not account for differs.
+        try:
+            rebuilt = encoded_script(commands(argv)[1]) if argv else ""
+        except ValueError:
+            return None
+        return argv if rebuilt and rebuilt == script else None
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    return argv if argv and shlex.join(argv) == command else None
+
+
+def _line_field(pattern, loads):
+    return re.compile("(?m)^" + pattern + "$"), loads
+
+
+_JSON_STRING = r'("(?:[^"\\\r\n]|\\.)*")'
+_PYTHON_STRING = r"""('(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*")"""
+_JS_PYTHON = _line_field(r"const PYTHON = process\.env\.BEYIN_PYTHON \|\| " + _JSON_STRING, json.loads)
+# Generated files that pin this machine's interpreter, vault or state path, and the one line each
+# pin sits on. Nothing else in these files may differ from what this installer writes (#1148).
+MACHINE_LINE_FIELDS = {
+    ".claude/hermes-plugin/__init__.py": (
+        _line_field(r"VAULT = Path\(os\.environ\.get\('BEYIN_VAULT'\) or " + _PYTHON_STRING + r"\)", ast.literal_eval),),
+    ".opencode/plugins/beyin-v3.js": (_JS_PYTHON,),
+    ".omp/hooks/pre/beyin-v3.ts": (
+        _JS_PYTHON, _line_field(r"const VAULT = process\.env\.BEYIN_VAULT \|\| " + _JSON_STRING, json.loads)),
+    ".pi/extensions/beyin-v3.ts": (_JS_PYTHON, _line_field(r"const VAULT = " + _JSON_STRING, json.loads)),
+    "Beyni Güncelle.desktop": (_line_field(r'Exec=/bin/sh ("(?:[^"\\\r\n]|\\.)*")', lambda text: text[1:-1]),),
+}
+MACHINE_FILES = (*MACHINE_LINE_FIELDS, ".beyin-runtime.json", ".kiro/hooks/beyin-v3.json",
+                 "Beyni Güncelle.command", "Beyni Güncelle.sh", "Beyni Guncelle.cmd")
+_MASK = "<machine path>"
+
+
+def _machine_path(value):
+    return isinstance(value, str) and bool(value) and not any(char in value for char in "\r\n\x00")
+
+
+def _masked_machine_file(name, data):
+    """`data` with its pinned machine paths replaced by a marker, or None when it is not the stock
+    shape this installer writes at `name`. Two stock files of one release differ only in the marker."""
+    try:
+        text = data.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        return None
+    if name in MACHINE_LINE_FIELDS:
+        for pattern, loads in MACHINE_LINE_FIELDS[name]:
+            matches = list(pattern.finditer(text))
+            if len(matches) != 1:
+                return None
+            try:
+                value = loads(matches[0].group(1))
+            except (ValueError, SyntaxError):
+                return None
+            if not _machine_path(value):
+                return None
+            text = text[:matches[0].start(1)] + _MASK + text[matches[0].end(1):]
+        return text
+    if name in ("Beyni Güncelle.command", "Beyni Güncelle.sh", "Beyni Guncelle.cmd"):
+        lines = text.split("\n")
+        index = 2 if name.endswith(".cmd") else 1
+        if len(lines) <= index:
+            return None
+        argv = command_argv(lines[index])
+        if (argv is None or len(argv) != 3 or argv[2] != "update" or not all(map(_machine_path, argv))
+                or Path(argv[1].replace("\\", "/")).name != "beyin.py"):
+            return None
+        lines[index] = _MASK
+        return "\n".join(lines)
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    # Stock JSON is written by jbytes; a reformatted or reordered file is someone's edit.
+    if not line_endings_only(jbytes(value), data):
+        return None
+    if name == ".beyin-runtime.json":
+        if not isinstance(value, dict) or set(value) != {"state", "schema"} or not _machine_path(value["state"]):
+            return None
+        return json.dumps(dict(value, state=_MASK), sort_keys=True)
+    if name == ".kiro/hooks/beyin-v3.json":
+        hooks = value.get("hooks") if isinstance(value, dict) else None
+        if not isinstance(hooks, list):
+            return None
+        for entry in hooks:
+            action = entry.get("action") if isinstance(entry, dict) else None
+            argv = command_argv(action.get("command")) if isinstance(action, dict) else None
+            if (argv is None or len(argv) != 8 or [argv[2], argv[4], argv[6]] != ["--vault", "--state", "--event"]
+                    or not all(map(_machine_path, argv))
+                    or argv[1].replace("\\", "/") != argv[3].replace("\\", "/").rstrip("/") + "/.claude/scripts/beyin_v3_kiro.py"):
+                return None
+            action["command"] = _MASK + " --event " + argv[7]
+        return json.dumps(value, sort_keys=True)
+    return None
+
+
+_RUNTIME_NOTES = []
+
+
+def linked_machine_file(vault, name):
+    """Whether the file at `name`, or a folder between it and the vault, is a symlink or a junction.
+    The runtime's own `_unlinked` check decides (lstat and st_reparse_tag, so a junction is seen on
+    Python 3.11 too); it never follows the link, so it runs before any byte of the file is read."""
+    if not _RUNTIME_NOTES:
+        spec = importlib.util.spec_from_file_location('beyin_install_notes', ROOT / 'template/.claude/scripts/beyin_v3_notes.py')
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        _RUNTIME_NOTES.append(module)
+    path = vault / name
+    while path != vault and vault in path.parents:
+        try:
+            _RUNTIME_NOTES[0]._unlinked(path)
+        except ValueError:
+            return True
+        path = path.parent
+    return False
+
+
+def foreign_machine_file(name, planned, current):
+    """True when the unrecorded file at `name` is this release's own stock output written on another
+    machine or at another vault path: byte for byte the planned file except for the pinned paths.
+    A user line, another release's layout or an unknown file is never one. The caller has already
+    refused a link on the way (linked_machine_file) before reading `current`."""
+    if name not in MACHINE_FILES or planned is None or current is None:
+        return False
+    expected = _masked_machine_file(name, planned)
+    return expected is not None and _masked_machine_file(name, current) == expected
+
+
 def conflict_case(current):
     return "deleted" if current is None else "content differs"
 
@@ -919,7 +1067,8 @@ def repair_bound_logs(state, vault):
 
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
-             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False):
+             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
+             adopt_foreign=False):
     vault, state = vault.resolve(), state.resolve()
     if not vault.is_dir() or state == vault or vault in state.parents:
         raise ValueError("Existing vault and state outside vault required")
@@ -1292,10 +1441,17 @@ On an empty local context search, use a configured note-language hint to retry w
                     continue
             text = re.sub(re.escape(START) + r".*?" + re.escape(END), lambda _: block, text, flags=re.S) if START in text else text.rstrip() + "\n\n" + block + "\n"
             add(name, text.encode())
-    conflicts = []
+    conflicts, foreign = [], []
     for name in planned:
         item = manifest["files"].get(name)
         path = vault / name
+        # #1148: an unrecorded generated file is checked for a link before its bytes are read. A
+        # linked one is never classified as adoptable; with the flag it is refused unread, and
+        # without it the checks below are the same as before.
+        linked = not item and name in MACHINE_FILES and linked_machine_file(vault, name)
+        if linked and adopt_foreign:
+            conflicts.append("Unmanaged file conflict " + name + " (symlink or junction path rejected)")
+            continue
         current = path.read_bytes() if path.exists() else None
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
@@ -1311,9 +1467,19 @@ On an empty local context search, use a configured note-language hint to retry w
             legacy = (digest(current) in legacy_skill_hashes.get(name, []) or
                       stock_legacy_runner(name, digest(current), legacy_hashes.get(name)))
             if not semantic and not legacy:
+                # Refused by default (#1148): this machine has no record of the file, so replacing
+                # another machine's stock output is the user's explicit choice, never the installer's.
+                if not linked and foreign_machine_file(name, planned[name], current):
+                    foreign.append(name)
+                    if adopt_foreign:
+                        continue
                 conflicts.append("Unmanaged file conflict " + name)
     if conflicts:
         message = "; ".join(conflicts)
+        if foreign and not adopt_foreign:
+            message += (". Nothing was changed. These are this release's own files written on another "
+                        "machine or vault path and differ only in the pinned paths: " + ", ".join(sorted(foreign)) +
+                        ". Review them with --plan --adopt-foreign-machine-files")
         if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):
             # The first update to this release renders through the older CLI, so the next step
             # has to travel inside the error itself (#995).
@@ -1374,7 +1540,21 @@ On an empty local context search, use a configured note-language hint to retry w
         plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed, "preserved_excluded": preserved_excluded}
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
+        if adopt_foreign:
+            plan["adopted"] = sorted(foreign)
         return plan
+
+    def refuse_linked_adoption():
+        # The link check again at apply time: before anything is changed or the journal reads the
+        # adopted files' old bytes, and once more under the install lock right before they are
+        # replaced (#1148).
+        linked = [name for name in foreign if linked_machine_file(vault, name)]
+        if linked:
+            raise ValueError("Unmanaged file conflict " + ", ".join(sorted(linked)) +
+                             " (symlink or junction path rejected). Nothing was changed")
+    if adopt_foreign:
+        refuse_linked_adoption()
+
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
     rebound, repaired = None, []
@@ -1409,6 +1589,8 @@ On an empty local context search, use a configured note-language hint to retry w
     with updater.locked(vault,state):
         if (state/'update-journal.json').exists():
             raise ValueError('Pending installation; run installed beyin.py recover or rollback first')
+        if adopt_foreign:
+            refuse_linked_adoption()
         atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
     if sorted(user_excluded) != stored_excluded:
@@ -1430,6 +1612,10 @@ On an empty local context search, use a configured note-language hint to retry w
         result['rebound'] = rebound
     if repaired:
         result['rebind_repaired'] = repaired
+    if adopt_foreign and foreign:
+        # Their previous bytes are the manifest's `original` (restored by --uninstall) and the
+        # journal's `old` (restored by rollback).
+        result['adopted_machine_files'] = sorted(foreign)
     # V2 flush sentinels whose writer provably died: the cutover went ahead, and the summaries
     # they were writing most likely never reached daily/.
     if migration_plan and migration_plan.get('orphaned_legacy_state'):
@@ -1499,7 +1685,7 @@ def skill_mirror_links(vault, files):
 
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
-            exclude_components=(), include_components=(), rebind_state=False):
+            exclude_components=(), include_components=(), rebind_state=False, adopt_foreign=False):
     package = package_defaults()
     if package is not None:
         if version is not None and version != package['version']:
@@ -1519,7 +1705,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         return _install(vault, state, uninstall, plan_only, version, legacy_hashes, legacy_skill_hashes,
                         accept_customized=accept_customized, keep_customized=keep_customized,
                         exclude_components=exclude_components, include_components=include_components,
-                        rebind_state=rebind_state)
+                        rebind_state=rebind_state, adopt_foreign=adopt_foreign)
     directory = ROOT / 'template/.claude/scripts'
     if (Path(state).resolve() / 'update-journal.json').exists():
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
@@ -1538,7 +1724,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
                             legacy_skill_hashes=legacy_skill_hashes, migration=module, migration_plan=plan,
                             accept_customized=accept_customized, keep_customized=keep_customized,
                             exclude_components=exclude_components, include_components=include_components,
-                            rebind_state=rebind_state)
+                            rebind_state=rebind_state, adopt_foreign=adopt_foreign)
     finally:
         sys.path.remove(str(directory))
 
@@ -1554,7 +1740,8 @@ def plan_report(plan):
             "excluded": sorted(plan["manifest"].get("excluded_components", [])),
             "removed": sorted(plan.get("removed", [])),
             "preserved_excluded": sorted(plan.get("preserved_excluded", [])),
-            **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
+            **({"rebind": plan["rebind"]} if plan.get("rebind") else {}),
+            **({"adopt": plan["adopted"]} if "adopted" in plan else {})}
 
 
 def main():
@@ -1577,7 +1764,13 @@ def main():
     parser.add_argument("--rebind-state", action="store_true",
                         help="this vault was moved or renamed: bind the --state index to its new path "
                              "(refused while the old path still exists; the index is backed up first)")
+    parser.add_argument("--adopt-foreign-machine-files", action="store_true",
+                        help="this machine has no install record: replace this release's own generated files "
+                             "that another machine or vault path wrote and that differ only in their pinned "
+                             "paths; with --plan, list them and change nothing")
     args = parser.parse_args()
+    if args.adopt_foreign_machine_files and (args.uninstall or args.reconcile_hooks):
+        parser.error("--adopt-foreign-machine-files applies to an install only")
     if args.rebind_state and (args.uninstall or args.reconcile_hooks):
         parser.error("--rebind-state applies to an install only")
     if args.rebind_state and args.state is None:
@@ -1607,7 +1800,8 @@ def main():
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
                          exclude_components=excluded,
-                         include_components=included, rebind_state=args.rebind_state)
+                         include_components=included, rebind_state=args.rebind_state,
+                         adopt_foreign=args.adopt_foreign_machine_files)
         print(json.dumps(plan_report(result) if args.plan else result))
     except Exception as exc:
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
