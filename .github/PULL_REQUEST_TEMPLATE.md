@@ -5,6 +5,8 @@ Değişikliği tek bir amaçla sınırlayın; ilgisiz düzenlemeleri ayrı tutun
 
 İlgili kayıt: <!-- Tam çözülen hata için Fixes #N; kısmi çalışma için Refs #N. -->
 Taban commit: <!-- git merge-base HEAD origin/main -->
+Depends-on: <!-- Önce girmesi gereken PR varsa #N; yoksa yok yazın. -->
+Korunan davranış: <!-- Bu değişiklikten sonra aynı kalması gereken çıktı, dosya biçimi veya sözleşme; hangi test bunu gösteriyor. -->
 <!-- Büyük işlerde bağlı PR'ları, bağımlılık sırasını ve varsa RFC/ADR veya tasarım issue'sunu ilişkilendirin. -->
 
 ## Doğrulama
