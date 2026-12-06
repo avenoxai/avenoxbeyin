@@ -344,7 +344,7 @@ def receipt_context(vault, state):
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
-        from beyin_v3_sync import render_receipt
+        from beyin_v3_projections import render_receipt
         try:
             expected = render_receipt(indexed)[:budget + 1]
         except (KeyError, TypeError, ValueError):
@@ -842,11 +842,9 @@ def _editor_writes(vault, state, payload):
         from beyin_v3 import _path_redirected
         from beyin_v3_hygiene import edited_paths, sensitive_excluded
         from beyin_v3_index import applied_keys, dir_key, exclusions
-        from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file
+        from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file, stamped_copy
         root = Path(vault).resolve()
         paths = edited_paths(payload, limit=20)
-        if paths:
-            from beyin_v3_sync import stamped_copy
         excluded = applied_keys(exclusions(state, root)[0], EXCLUDED_DIRS) if paths else frozenset()
     except Exception:
         return []
@@ -959,7 +957,7 @@ def drain_queue(vault, state, maintenance=False):
         record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in events.items()])
         if quarantined:
             result['quarantined_hook_events'] = quarantined
-        from beyin_v3_secrets import health as secret_filter_health
+        from beyin_v3_secret_health import health as secret_filter_health
         result['secrets_redacted'] = secret_filter_health(state)['total']
         gap_path = state/'receipt-gaps.json'
         if gap_path.exists():
@@ -1898,8 +1896,8 @@ def main(*, grant_origin=None):
             review_notice = ''
             if event == 'SessionStart':
                 try:
-                    from beyin_v3_sync import SyncEngine
-                    review = SyncEngine.reader(store).review_health(source_verified=True)
+                    from beyin_v3_projections import review_health
+                    review = review_health(store, source_verified=True)
                     if review.get('due_count'):
                         oldest = min(item['review_at'] for item in review.get('due', [])
                                      if item.get('review_at'))
@@ -2246,4 +2244,6 @@ def main(*, grant_origin=None):
 
 
 if __name__ == "__main__":
+    # Helpers import this adapter by name while a client runs it as a script.
+    sys.modules.setdefault("beyin_v3_hook", sys.modules[__name__])
     main()
