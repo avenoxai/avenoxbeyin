@@ -338,5 +338,18 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertIn("skils", json.loads(doctor.stdout)["exclusions_error"])
         self.assertNotEqual(self.cli().returncode, 0)
 
+    def test_exclusions_file_with_utf8_bom_is_accepted(self):
+        self.assertEqual(self.cli().returncode, 0)
+        (self.vault / ".beyin-exclusions.json").write_bytes(b'\xef\xbb\xbf{"excluded_components": ["skills"]}')
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manifest().get("excluded_components"), ["skills"])
+        self.assertFalse((self.vault / ".claude/skills/beyin/SKILL.md").exists())
+        doctor = subprocess.run([sys.executable, str(self.vault / "beyin.py"), "doctor", "--json"], cwd=self.vault,
+                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        doctor_data = json.loads(doctor.stdout)
+        self.assertFalse(doctor_data.get("exclusions_error"), doctor_data)
+
 if __name__ == "__main__":
     unittest.main()
