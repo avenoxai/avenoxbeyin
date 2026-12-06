@@ -135,7 +135,7 @@ export default function (pi) {
     const prompt = typeof event?.prompt === "string" ? event.prompt : ""
     let text = await send(state, "UserPromptSubmit", { prompt, session_id: session })
     if (pinned && !firstPromptSeen) {
-      text = pinned + (text ? "\n\n" + text : "")
+      if (pinned !== text) text = pinned + (text ? "\n\n" + text : "")
       firstPromptSeen = true
     }
     if (!text) return
