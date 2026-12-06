@@ -355,6 +355,7 @@ Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilit
   istemcilerde yeni otomatik bağlam verilmez. Elle arama için kasada
   `python3 beyin.py context "konu" --harness hermes` çalıştırabilirsin. Mevcut indeksten
   okumak için `--no-sync` ekle. Makbuz için `beyin.py receipt --harness hermes` kullanılır.
+  İstersen aşağıdaki isteğe bağlı oturum dizini ayarını açabilirsin.
 - **`api_server` ve `msgraph_webhook`** bağlam almaz. Hermes bunları mesajlaşma kanalı saymaz;
   `api_server`'ı herhangi bir klasördeki yerel bir araç çağırabilir. Kimin kullandığını biliyorsan
   tanıt: `python3 beyin.py preferences --hermes-unattended-platform api_server`.
@@ -369,6 +370,39 @@ Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilit
 Telegram, Discord, Slack, Mattermost ve Hermes'in diğer yerleşik kanalları, `a2a`, `cron`,
 `webhook` ve `hermes-platforms.json` içindeki kanallar eskisi gibi vault bağlamını alır. Bir kanal
 sohbeti için Hermes vault dışında bir dizin bildirse bile bağlam alması da eskisi gibidir.
+
+#### İsteğe bağlı: oturum dizini ile yerel bağlam
+
+Uyarlamanın desteklemediği bir Hermes sürümünde ya da Desktop'ta (Bots sohbetleri dahil) yerel
+turlara bağlam vermek için makineye özgü bir ayar açılabilir ([#1178](https://github.com/avenoxai/avenoxbeyin/issues/1178)):
+
+```sh
+python3 beyin.py preferences --hermes-session-cwd on    # kapatmak için: off
+```
+
+Ayar varsayılan olarak kapalıdır ve runtime klasöründeki `hermes-session-cwd.json` dosyasında
+durur; `.beyin-preferences.json` şemasına girmez, rollback güvenlidir. Açıkken yalnız şu turlar
+bağlam alır:
+
+- Hermes `submission_cwd` sağlamıyor. Uyarlama kuruluysa yukarıdaki sıkı kural geçerli kalır ve
+  bu ayar hiçbir şey eklemez.
+- Callback'in `platform` değeri yerel bir yüzey (`cli`, `tui`, `desktop`, ...).
+- `ctx.session_cwd()` mutlak, var olan ve çözüldükten sonra vault kökünde ya da altında bir dizin.
+
+Bu dizin, oturumun kayıtlı çalışma alanıdır; çalışma alanı seçmemiş oturumda profilin
+`terminal.cwd` değeridir. Ayarı açmak bu yüzden bir güven kararıdır:
+
+- Vault'ta başlamış bir oturum başka bir terminalden ya da uzaktan bağlanan bir istemciden
+  sürdürülürse bağlam almaya devam eder. Hermes bu farkı eklentiye bildirmez.
+- Profilin `terminal.cwd` değeri vault ise, çalışma alanı seçmeden açılan her yerel oturum
+  bağlam alır. Desktop'ta Bots sohbetlerinin bağlam alması için kullanılan yol budur.
+- Uzak bir terminal backend'inde (SSH, konteyner) aynı yazılışta yerel bir dizin varsa ayrım
+  yapılamaz. Ayarı yalnız yerel terminal backend'iyle aç.
+
+Yerel turlar tur sayacına girmez: makbuz hatırlatması gelmez ve eklenti `SessionEnd` yazmaz.
+Adaptör her kabul edilen turu kaydettiği için `doctor` bu oturumları kapanış sinyali eksik
+oturum olarak sayabilir; bu bir gözlem boşluğudur, eksik makbuz değildir. Ayar açıkken
+`doctor` desteklenmeyen sürüm için yerel bağlamın kapalı olduğu uyarısını göstermez.
 
 #### Bilinen sınır: geçmişten tekrar
 
