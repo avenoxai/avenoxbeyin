@@ -29,7 +29,6 @@ if hasattr(sys.stdout, "reconfigure") and sys.stdout.encoding.lower() != "utf-8"
         pass
 
 DEFAULT_FIXTURE = ROOT / "tests/fixtures/v3/search_benchmark.json"
-DEFAULT_DIGEST = ROOT / "tests/fixtures/v3/search_benchmark.sha256"
 
 
 def read_fixture(fixture_path: Optional[Path] = None) -> Tuple[Dict[str, Any], str]:
