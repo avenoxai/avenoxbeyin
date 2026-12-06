@@ -422,9 +422,10 @@ def decide(engine, ident, decision, reason=None, confirm=None):
             _refuse_secret(engine.state, reason)
         except ValueError:
             raise ValueError('reason contains a secret') from None
-    if not isinstance(ident, str) or not _ID.fullmatch(ident) or ident not in _rows(engine.state):
+    rows = _rows(engine.state)
+    if not isinstance(ident, str) or not _ID.fullmatch(ident) or ident not in rows:
         raise ValueError(UNKNOWN)  # Before the writer lock leaves its folder in the vault.
-    if decision == 'approve' and confirm != confirmation(_rows(engine.state)[ident]):
+    if decision == 'approve' and confirm != confirmation(rows[ident]):
         raise ValueError(NO_CONFIRM)  # The code binds the id, reading and quote, which a row never changes.
     wanted = 'approved' if decision == 'approve' else 'rejected'
     # One writer at a time decides and writes: a parallel approve and reject leave one decision.
