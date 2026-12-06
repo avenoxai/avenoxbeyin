@@ -56,9 +56,10 @@ _CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan|Kapal[ıi])
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
 _POINTER_LINE = re.compile(r'^(?:Ar[şs]iv(?:lenen metin)?|Archive(?:d text)?):', re.IGNORECASE)
 _ISO_DAY_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
+# The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
 _ISO_STAMP_RE = re.compile(
     r'\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?'
-    r'(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?'
+    r'(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?'
 )
 _SLASH_YMD_RE = re.compile(r'(\d{4})/(\d{2})/(\d{2})')
 _DAY_FIRST_RE = re.compile(r'(\d{2})([-/.])(\d{2})\2(\d{4})')
