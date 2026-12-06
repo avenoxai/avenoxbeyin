@@ -4,7 +4,7 @@
 Kullanım:
     python on-kontrol.py            # insan okunur tablo
     python on-kontrol.py --json     # ajan/otomasyon için
-    python on-kontrol.py --vault "<kasa yolu>"   # defter klasörüne yazma iznini de dene
+    python on-kontrol.py --vault "<kasa yolu>"   # kasa köküne yazma iznini de dene
 
 Çıkış kodu: zorunlu bir araç eksikse 1, hepsi hazırsa 0. Uyarılar çıkış kodunu değiştirmez.
 
@@ -172,7 +172,7 @@ def print_human(report, summary):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Video motoru ön kontrolü")
     parser.add_argument("--json", action="store_true", help="makine okunur çıktı")
-    parser.add_argument("--vault", default="", help="kasa kökü; verilirse Video-Motoru klasörüne yazma denenir")
+    parser.add_argument("--vault", default="", help="kasa kökü; verilirse kasa köküne yazma denenir")
     args = parser.parse_args(argv)
 
     report = []
