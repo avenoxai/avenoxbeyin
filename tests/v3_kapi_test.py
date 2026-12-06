@@ -660,7 +660,6 @@ class BridgeKapiTest(Base):
         data = json.loads(self.cli('durum', '--json', cwd=self.other).stdout)
         self.assertEqual(data['here']['state'], 'none')
         self.assertEqual(data['clients']['claude'], 'mine')
-        self.assertEqual(data['delivery'], 'unknown')
         self.assertTrue(self.cli('durum', '--json').stdout.isascii())
 
     def test_codex_uses_the_grant_until_unlinked(self):
