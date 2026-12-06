@@ -576,6 +576,40 @@ class InstalledTraceTest(unittest.TestCase):
                               cwd=self.vault, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
 
+    def test_kaydetme_said_while_trace_was_off_still_holds_after_it_is_turned_on(self):
+        # The receipt reminder hook marks [kaydetme] even while chat trace is off; backfill
+        # already honours that marker, so the live hint and write must not bypass it.
+        self.hook(1, prompt='Bu konuşmayı [kaydetme]')
+        self.hook(1, session_id='synthetic-quiet', prompt='Bunu da [kaydetme]')
+        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.optout'))), 2)
+        (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
+        for turn in range(2, 12):
+            self.assertNotIn(NOTICE, json.dumps(self.hook(turn)))
+        # The hinted session, and one whose summary is written without any further prompt.
+        for raw in (b'synthetic-chat', b'synthetic-quiet'):
+            session = hashlib.sha256(raw).hexdigest()[:24]
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'),
+                                   'chat-trace', 'write', '--harness', 'claude', '--session', session,
+                                   '--text', 'Bu oturum kaydedilmemeliydi.'],
+                                  capture_output=True, text=True, encoding='utf-8', env=self.env,
+                                  cwd=self.vault, timeout=30)
+            self.assertNotEqual(done.returncode, 0, done.stdout)
+            self.assertIn('suppressed', done.stderr + done.stdout)
+        self.assertFalse((self.vault / 'knowledge/conversations').exists())
+        # Another session is untouched.
+        self.hook(1, session_id='synthetic-open')
+        self.assertIn(NOTICE, json.dumps(self.hook(2, session_id='synthetic-open')))
+
+    def test_unreadable_opt_out_markers_refuse_the_write_without_blaming_kaydetme(self):
+        import beyin_v3_chat_trace as trace
+        (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
+        (self.state / 'receipt-reminders').mkdir(exist_ok=True)
+        session = hashlib.sha256(b'synthetic-chat').hexdigest()[:24]
+        with patch.object(trace.os, 'scandir', side_effect=PermissionError('denied')):
+            with self.assertRaisesRegex(ValueError, 'cannot be read'):
+                trace.write(self.vault, self.state, 'claude', session, 'Sentetik özet.')
+        self.assertFalse((self.vault / 'knowledge/conversations').exists())
+
     def test_metadata_only_and_disabled_configuration_keep_output_unchanged(self):
         baseline = self.hook(1)
         (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":false}', encoding='utf-8')
