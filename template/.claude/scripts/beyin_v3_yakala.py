@@ -2321,25 +2321,28 @@ def listing(vault, status=None, state=None):
 
 
 def session_notice(vault, state=None):
-    count = pending(vault, state)
-    notices = []
-    if count:
-        folder = find_inbox(vault, state)
-        notices.append('Yakalanan ' + str(count) + ' kaynak bekliyor (' + folder +
-                       '). Kullanici isterse beyin-yakala skill\'iyle isle; kendiliginden baslama.')
     # Read only card heads: no worker spawn, network, or polling from SessionStart.
-    active = approval = 0
-    folder = inbox(vault, state)
+    count = active = approval = 0
+    relative = find_inbox(vault, state)
+    folder = Path(vault) / relative
     if folder.is_dir():
         for path in folder.glob('*.md'):
             try:
                 with path.open(encoding='utf-8', errors='ignore') as stream:
                     head = stream.read(600)
                 status = _card_head_status(head)
+                # pending() counts only regular files with the literal .md suffix;
+                # glob also finds .MD on Windows for the other two notices.
+                if status == 'bekliyor' and path.name.endswith('.md') and path.is_file():
+                    count += 1
                 active += status == 'ajanda'
                 approval += status == 'onay-bekliyor'
             except OSError:
                 pass
+    notices = []
+    if count:
+        notices.append('Yakalanan ' + str(count) + ' kaynak bekliyor (' + relative +
+                       '). Kullanici isterse beyin-yakala skill\'iyle isle; kendiliginden baslama.')
     if active:
         notices.append(str(active) + ' Yakala karti ajana ayrildi; ikinci kez isleme.')
     if approval:
