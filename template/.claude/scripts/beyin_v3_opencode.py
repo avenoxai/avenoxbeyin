@@ -97,7 +97,7 @@ function lifecycle(state, infoOf) {
     // SessionStart context stays for the whole session, the latest prompt context for its turn.
     context(id) {
       const info = tracked(id)
-      return info ? [info.start, info.turn].filter((text) => text) : []
+      return info ? [...new Set([info.start, info.turn].filter((text) => text))] : []
     },
     async tool(id, tool) {
       if (tracked(id) && WRITE_TOOLS.has(tool)) await send("PostToolUse", id)
