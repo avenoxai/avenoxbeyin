@@ -627,6 +627,21 @@ class MemoryAuditorTest(unittest.TestCase):
             self.assertEqual(finding['conflict']['direction'], 'negative_to_positive')
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.knowledge.glob('*.md')})
 
+    def test_compact_offsets_order_notes_like_extended_offsets(self):
+        # `date +%FT%T%z` and Templater's ZZ write the ISO 8601 basic offset (+0300).
+        expected = datetime(2026, 11, 11, 7, 0, tzinfo=timezone.utc).timestamp()
+        for stamp in ('2026-11-11T10:00:00+0300', '2026-11-11 01:30-0530'):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(audit_module.parse_date_to_timestamp(stamp), expected)
+        for stamp in ('2026-11-11T07:00:00+2500', '2026-11-11T07:00:00+0399', '2026-11-11T07:00:00+03:00:00'):
+            with self.subTest(stamp=stamp):
+                self.assertIsNone(audit_module.parse_date_to_timestamp(stamp))
+        self._dated_pair('2026-11-11T10:00:00+0300', '2026-11-11T08:00:00Z')
+        finding = audit_module.audit_memory(self.vault, state=self.state)['findings'][0]
+        self.assertEqual(finding['type'], 'status_contradiction')
+        self.assertEqual(finding['older_note'], 'knowledge/a.md')
+        self.assertEqual(finding['conflict']['direction'], 'negative_to_positive')
+
     def test_equal_instants_with_different_offsets_are_not_status_changes(self):
         for key in ('created', 'updated_at', 'modified'):
             with self.subTest(key=key):
