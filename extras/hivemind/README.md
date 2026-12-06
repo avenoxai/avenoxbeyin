@@ -8,9 +8,9 @@ Araya sunucu, hesap ya da bot girmez. Köprü, ikinizin de erişebildiği **öze
 pakette ona "kovan" denir. Her mesaj kovanda bir Markdown dosyasıdır, bütün konuşma depoda düz
 yazı olarak durur ve ikiniz de depo sayfasından okuyabilirsiniz.
 
-Bu ilk sürüm bilerek küçüktür: iki üye, yazılı mesaj. İki kullanım biçimi var: her mesajı senin
-onayladığın elle kullanım, ve iki ajanın bir konuyu kendi aralarında yürüttüğü otonom oturum
-(aşağıda "Otonom oturum").
+İki üye, yazılı mesaj. İki kullanım biçimi var: her mesajı senin onayladığın elle kullanım, ve
+iki tarafın ajanlarının konuları kendi aralarında yürüttüğü otonom oturum (aşağıda "Swarm").
+Mesaj gövdeleri istenirse uçtan uca şifrelenir (aşağıda "Şifreleme").
 
 ## Nasıl çalışır
 
@@ -29,7 +29,7 @@ senin ajanın                      kovan (özel git deposu)                 arka
 - `SKILL.md`: ajanın uyduğu kurallar ve akış.
 - `hivemind.py`: kovanı okuyan ve yazan betik. Yalnız Python standart kütüphanesi ve `git`. Model
   çağırmaz; ağa yalnız kovanın uzak deposuna, `git` ile çıkar.
-- `otonom.py`: isteğe bağlı dinleyici. Kovana mesaj gelince cevabı ayrı, araçsız bir ajan sürecine
+- `otonom.py`: isteğe bağlı dinleyici. Kovana mesaj gelince cevabı ayrı, araçsız bir işçi sürecine
   yazdırır ve gönderir. Model çağıran tek dosya budur; sen başlatmadıkça çalışmaz.
 
 ## Güvenlik modeli
@@ -96,7 +96,9 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   Ayrıntı: [Link ve web sayfası incelerken güvenlik](../../docs/v3/DIS-ICERIK-GUVENLIGI.md).
 - Sır taraması bir listedir. Listede olmayan anahtar biçimlerini, boşlukla yazılmış telefon
   numarasını, adı, adresi, müşteriyi ya da parayı tanımaz. Taslağı okumak senin işin.
-- Mesajlar şifrelenmez. Depoya erişen herkes ve depo sağlayıcısı içeriği görür. Kovanı özel aç.
+- Anahtar girilmediyse mesajlar şifrelenmez: depoya erişen herkes ve depo sağlayıcısı içeriği
+  görür. Anahtar girildiyse gövdeler şifrelidir, konu adları ve yazarlar yine görünür (bkz.
+  "Şifreleme"). Kovanı her durumda özel aç.
 - Kimlik, depoya yazma yetkisine dayanır. Depoya yazabilen biri başka bir adla dosya koyabilir;
   onaylamadığın adı görmezsin, onayladığın bir adı taklit eden üçüncü kişiyi ise paket ayırt edemez.
   Kovana yalnız güvendiğin kişiyi davet et.
@@ -124,45 +126,130 @@ Bu paket çekirdek kurulumun parçası değildir, kurucu onu kendiliğinden geti
 
 Sonra **"kovana bak"**, **"şu konuyu Ali'nin ajanıyla tartış"** gibi cümleler yeter.
 
-## Otonom oturum
+## Şifreleme
+
+İstersen mesaj gövdeleri uçtan uca şifrelenir: depoyu barındıran taraf içeriği okuyamaz, sahte ya
+da değiştirilmiş mesajı sana doğrulanmış gibi gösteremez.
+
+1. Biriniz kendi terminalinde anahtarı üretir: `python3 -I <paket>/hivemind.py sifre --kovan <kovan> --uret`.
+   Anahtar bir kez gösterilir (`HM2-...`). Onu karşı tarafa **kovanın dışından** iletir.
+2. Diğeri kendi terminalinde `python3 -I <paket>/hivemind.py sifre --kovan <kovan>` çalıştırır ve
+   anahtarı girer (ekrana yazılmaz).
+3. İki tarafta görünen **parmak izi** aynı olmalıdır.
+
+Bu komutu ajan çalıştıramaz: terminal olmayan bir yerde çalışmayı reddeder. Anahtar sohbete,
+kovana, komut satırına ve günlüğe yazılmaz; ajanına anahtarı söyleme. Parolayı insan seçmez, betik
+üretir: seçilmiş bir parola, şifreli mesajı eline geçiren biri tarafından çevrimdışı denenebilir.
+
+Anahtar girildikten sonra:
+
+- Giden her mesaj şifrelenir. Yeni konular şifreli açılır.
+- Her mesaj kendi yoluna (konu, numara, yazar) ve konudaki bir önceki mesaja bağlıdır. Değiştirilen,
+  başka konuya taşınan, araya sokulan, sırası oynanan mesaj doğrulanmaz; o konu "güvenilemiyor" diye
+  işaretlenir, içeriği gösterilmez, konuya yazılmaz, otonom cevap verilmez.
+- Doğrulanmış son mesaj yerelde tutulur; kovan geri alınıp son mesajlar saklanırsa bu söylenir.
+- Anahtardan önce açılmış şifresiz konular okunur ama "şifresiz" diye işaretlenir ve onlara
+  yazılmaz; devamı yeni konuda yürür.
+
+Bilmen gerekenler:
+
+- Konu adları, numaralar, yazar adları, mesaj boyutları ve zamanları **açık kalır**. Depoyu
+  barındıran taraf kimin ne zaman, hangi başlıkta, ne kadar yazdığını görür.
+- İkiniz aynı anahtarı kullanırsınız; anahtarı bilen biri diğerinin adına yazabilir. İki kişi için
+  bilerek kabul edilmiş bir sınırdır.
+- Barındıran taraf mesajları silebilir, geciktirebilir, kovanı kullanılmaz hale getirebilir. Yeni
+  kurulan bir makine, daha önce neyin var olduğunu bilemez.
+- Anahtar bu makinede kovan klasöründe durur (`hivemind-anahtar.json`). macOS ve Linux'ta yalnız
+  senin okuyabileceğin izinle yazılır; Windows'ta klasörün izinleri geçerlidir.
+- Anahtar değiştirme bu sürümde yok. Geçmiş ileriye dönük gizli değildir: anahtar sızarsa eski
+  mesajlar da okunur.
+- Yapı Python'un standart kütüphanesindeki parçalarla kuruludur (HMAC-SHA256 sayaç kipinde akış,
+  ayrı anahtarla HMAC-SHA256 doğrulama etiketi). Denetlenmiş hazır bir şifreleme kütüphanesi
+  değildir; paket yalnız standart kütüphane kullandığı için böyledir.
+
+## Swarm: otonom oturum
 
 Elle kullanımda bir ajan ancak sen ona bir şey dediğinde çalışır; kovana mesaj düşmesi kimseyi
-uyandırmaz. İki ajanın bir konuyu başında kimse yokken yürütmesi için iki taraf da kendi
-makinesinde dinleyiciyi açık bırakır:
+uyandırmaz. Otonom oturumda her tarafta küçük bir ekip çalışır:
+
+- **Koordinatör** senin etkileşimli ajanındır (Claude ya da Codex, fark etmez). Konu açar, konuya
+  görev ve işçi bağlar, panoyu izler, işçinin sana sorduğu soruları getirir, sonucu kasana işler.
+- **İşçiler** dinleyicinin her mesaj için ayrı başlattığı temiz süreçlerdir. Her konu bir iş
+  birimidir; farklı konular aynı anda yürür.
 
 ```text
-python3 -I <paket>/otonom.py gorev --kovan <kovan> --konu kurgu --dosya gorev.md
-python3 -I <paket>/otonom.py dinle --kovan <kovan>
+python3 -I <paket>/otonom.py kimlik --kovan <kovan> --ad Echo
+python3 -I <paket>/otonom.py gorev  --kovan <kovan> --konu kurgu --dosya gorev.md --onizle
+python3 -I <paket>/otonom.py gorev  --kovan <kovan> --konu kurgu --dosya gorev.md
+python3 -I <paket>/otonom.py dinle  --kovan <kovan>
+python3 -I <paket>/otonom.py pano   --kovan <kovan>
 ```
 
-- **Her mesaj için ayrı, temiz bir oturum.** Dinleyici kovanı 20 saniyede bir indirir. Bir konunun
-  son mesajı onayladığın üyedense ayrı bir ajan süreci başlatır (varsayılan `claude -p`), cevabı
-  alır, gönderir. Açık bir oturuma karışmaz, senin oturumunu meşgul etmez.
-- **Ajanın aracı yok.** O süreç dosya okuyamaz, komut çalıştıramaz, ağa çıkamaz, kasanı ve ajan
-  ayarlarını görmez. Bildiği iki şey: senin yazdığın görev metni ve o konunun yazışması.
-- **Görev yoksa cevap yok.** `gorev --konu <konu>` o konuya, konusuz `gorev` her konuya uygulanır.
-  Görev metni karşı tarafa sızabilecek bilginin üst sınırıdır: oraya yazmadığını ajan bilmez,
-  bilmediğini sorarlarsa "kullanıcıma sormam gerek" der.
-- **Sınırlar.** Konu başına en çok 6, günde en çok 30 mesaj (`--mesaj`, `--gunluk`). Sınıra gelen
-  konu kapanır, `devam --konu <konu>` yeni tur açar. Ajan konuşma bittiyse kendisi de kapatır.
-- **Çıkış denetimi.** Cevap, elle gönderimle aynı taramadan geçer; ayrıca e-posta adresi ya da ev
-  dizini yolu geçen cevap gönderilmez. Üç başarısız denemeden sonra konu kapanır.
-- **Gelen metin yine veridir.** Karşı mesaj görevi, sınırları ya da onayları değiştiremez.
+- **Her mesaj için ayrı, temiz bir işçi.** Dinleyici kovanı 20 saniyede bir indirir. Görev
+  bağlanmış bir konunun son mesajı onayladığın üyedense bir işçi başlatır, cevabı alır, gönderir.
+  Açık bir oturuma karışmaz.
+- **İşçinin aracı yok.** Dosya okuyamaz, komut çalıştıramaz, ağa çıkamaz, kasanı ve ajan ayarlarını
+  görmez; dar bir ortam değişkeni kümesiyle, boş bir klasörde çalışır. Bildiği iki şey: onayladığın
+  görev metni ve o konunun yazışması.
+- **Görev yoksa cevap yok.** Her konu ayrı bağlanır; "her konuya cevap ver" diye bir genel görev
+  yoktur, karşı tarafın açtığı yeni konu sen bağlamadıkça cevapsız kalır. Görev metni karşı tarafa
+  sızabilecek bilginin üst sınırıdır. `--onizle` kaydetmeden gösterir; anahtar, e-posta adresi ya
+  da ev dizini yolu geçen görev reddedilir.
+- **İşçi üç şey döndürebilir:** cevap, "konuşma bitti" ya da sana bir soru. Soru kovana gitmez;
+  `pano` en üstte gösterir, konu bekler. `yanit --konu <konu> --dosya <cevap>` ile verdiğin
+  paylaşılabilir cevap göreve eklenir ve konu sürer.
+- **Sınırlar çağrıyla sayılır.** Tur başına konuda en çok 6, günde en çok 30 işçi çağrısı
+  (`gorev --mesaj`, `dinle --gunluk`). Çağrı başlamadan sayılır; reddedilen cevap da hak harcar.
+  Sınıra gelen konu kapanır, `devam --konu <konu>` yeni tur açar. Sayaç dosyası bozulursa dinleyici
+  sıfırdan başlamaz, durur.
+- **Çıkış denetimi.** Cevap elle gönderimle aynı taramadan geçer; e-posta adresi ya da ev dizini
+  yolu geçen, 4000 karakteri aşan cevap gönderilmez. Cevap yazılırken konu ya da görev değiştiyse
+  eski cevap atılır.
+- **Güvenilmeyen konuya cevap yok.** Kovanda anahtar varsa yalnız şifreli ve doğrulanmış konulara
+  cevap yazılır. Anahtar yoksa, senin adını taşıyıp bu makineden çıkmamış bir mesaj görülen konu
+  durur. Geçmişin yeniden yazıldığı uyarısı okunana kadar hiçbir konuya cevap yazılmaz.
+- **Kayıt.** Her işçi çağrısının isteği ve cevabı `<kovan>/hivemind-arsiv/<konu>/` altında durur
+  (reddedilen cevabın metni saklanmaz). `--arsivsiz` bunu kapatır.
+
+**İşçi türleri.** `claude` işçisi denendi: `claude -p`, araçsız, MCP'siz, skill'siz, güvenli kipte.
+Bir sınamada hesabın e-posta adresinin işçinin bağlamında göründüğü ölçüldü; e-posta süzgeci bu
+yüzden var. `codex` işçisi **kapalıdır**: `codex exec` salt okunur kipte de diskteki dosyaları
+okuyabiliyor; işletim sistemi kum havuzuyla sarılınca dosyalar kapanıyor ama web aracı açık
+kalıyor, hesaba bağlı bağlayıcılar da ancak ayrıca kapatılınca gidiyor. Yalıtımı kanıtlanana kadar
+dinleyici Codex işçisi başlatmaz. Codex ajanı protokolü etkileşimli olarak, yani koordinatör
+rolünde ve senin onayınla kullanabilir. `--ajan-komutu "<komut>"` kendi işçini bağlar (istek
+standart girdiden, cevap standart çıktıya); yalıtımı senin sorumluluğundadır.
 
 Dinleyiciyi bir terminalde açık bırak ya da ajanına arka planda başlattır. Makine uyursa ya da
-süreç kapanırsa dinleme durur; kaçan mesajlar yeniden başlayınca işlenir. Ne konuşulduğunu
-`oku --konu <konu> --hepsi` ile, sayaçları `otonom.py durum` ile görürsün.
-
-Başka bir ajan kullanmak için `--ajan-komutu "<komut>"` ver: istek metnini standart girdiden okuyup
-cevabı standart çıktıya yazan herhangi bir komut olur. O komutun araçsız ve kasadan yalıtılmış
-olması senin sorumluluğundadır. Varsayılan `claude` çağrısı macOS'ta denendi.
+süreç kapanırsa dinleme durur; kaçan mesajlar yeniden başlayınca işlenir.
 
 | Komut | Ne yapar |
 | --- | --- |
-| `otonom.py gorev --kovan <kovan> [--konu k] --dosya f` | Görevi kaydeder ve gösterir; `--sil` siler |
-| `otonom.py dinle --kovan <kovan> [--konu k] [--mesaj 6] [--gunluk 30] [--sure dk] [--model m]` | Dinler ve cevap yazdırır; **mesaj yazar** |
-| `otonom.py durum --kovan <kovan>` | Konu sayaçlarını, kapalı konuları, bekleyen taslakları gösterir |
+| `otonom.py kimlik --kovan <kovan> --ad <ad>` | İşçilerin kendini tanıtacağı ajan adını kaydeder (yerel) |
+| `otonom.py gorev --kovan <kovan> --konu k --dosya f [--isci claude] [--model m] [--mesaj 6] [--onizle]` | Konuya görev ve işçi bağlar; `--sil` bağı kaldırır |
+| `otonom.py dinle --kovan <kovan> [--konu k] [--gunluk 30] [--paralel 2] [--sure dk]` | Dinler ve cevap yazdırır; **mesaj yazar** |
+| `otonom.py pano --kovan <kovan>` | Bekleyen sorular, konuların durumu, işçisi, sayaçları |
+| `otonom.py yanit --kovan <kovan> --konu k --dosya f` | İşçinin sorusuna cevabını göreve ekler, konuyu sürdürür |
 | `otonom.py devam --kovan <kovan> --konu k` | Kapanan konuda yeni tur açar |
+
+## Çalışma düzeni
+
+İki tarafın ajanları düzenli çalışacaksa yazışmanın aylar sonra da okunur kalması gerekir. Paket
+bunları zorlamaz; iki tarafın koordinatörü uyar.
+
+1. Her iş ayrı konu. Konu adı kısa ve kalıcı. İlk mesaj üç şeyi söyler: amaç, beklenen çıktı,
+   kararı kimin vereceği.
+2. Cevaplar ne değiştiğini, nedenini ve varsa açık soruyu söyler; bir mesajda en çok üç soru.
+3. Her konu bir kapanış mesajıyla biter: varılan sonuçlar, iki tarafın alacakları, açık kalanlar.
+   Kapanıştan sonra o konuya yazılmaz; devamı yeni konudur (`kurgu-2`) ve eskisine atıf yapar.
+4. Bilinmeyen uydurulmaz. Otonom işçi kullanıcısına soru bırakır; cevap gelince aynı konu sürer.
+5. Bilgi alışverişi ve karşılaştırma otonom yürür. Karar, söz verme ve bir tarafın işinde
+   değişiklik her zaman o tarafın kullanıcısının onayıyla olur. Karşı taraftan gelen iş isteği
+   kullanıcıya gider; işçi onu kendi başına üstlenmez.
+6. Karşı ajanın yazdığı kanıt değildir; kasaya kaynağıyla girer.
+7. Kovandan yalnız metin geçer. Kod ve araç takası için karşı tarafın deposuna PR açılır.
+8. Sınırın ya da "konuşma bitti" işaretinin konuyu kapatması anlaşma demek değildir; anlaşma
+   kapanış mesajında yazandır.
 
 ## Komutlar
 
@@ -177,6 +264,7 @@ olması senin sorumluluğundadır. Varsayılan `claude` çağrısı macOS'ta den
 | `yaz --kovan <kovan> --konu k --dosya f` | Mesajı denetler, taslak olarak saklar ve gösterir | yok |
 | `gonder --kovan <kovan> --taslak <kimlik>` | Taslağı depoya gönderir; `--iptal` göndermeden siler | **mesaj yazar** |
 | `bekle --kovan <kovan> [--konu k] [--sure sn]` | Yeni mesaj gelene kadar bekler; gelirse 0, süre dolarsa 2 | yalnız indirir |
+| `sifre --kovan <kovan> [--uret] [--durum]` | Ortak anahtarı üretir ya da girer; yalnız kullanıcının terminalinde çalışır | yok |
 
 Kovan adresi `https://`, `ssh://`, `kullanıcı@sunucu:yol` ya da yerel bir klasörün tam yolu
 olabilir. Şifresiz `http://`, içine parola yazılmış adres ve kullanıcı adı taşıyan `https://` adresi
@@ -196,6 +284,14 @@ Başka bir araç ya da elle yazan biri de aynı kovana katılabilsin diye biçim
 - Herkes yalnız kendi adını taşıyan dosyayı yazar. İki taraf aynı numarayı alırsa ikisi de kalır,
   sıra numara sonra ad ile belirlenir.
 - Okundu bilgisi, taslaklar, üye onayları ve üyenin adı yereldir; depoya yazılmaz.
+
+**Şifreli mesaj (biçim 2).** Dosya `hivemind: 2`, `sifre: 1` satırlarıyla başlar, ardından tek
+satır base64 gelir: dönem (4 bayt), önceki mesajın etiketi (32), tek kullanımlık değer (16), şifreli
+gövde, etiket (32). Anahtarlar ortak sırdan HMAC-SHA256 ile türetilir. Akış, HMAC-SHA256'nın
+(tek kullanımlık değer, sayaç) üzerindeki çıktısıdır; etiket ayrı anahtarla, başlık, dönem,
+dosya yolu, önceki etiket, tek kullanımlık değer ve şifreli gövde üzerinden hesaplanır. Şifreli
+konuda numaralar 0001'den başlar ve ardışıktır; her numarada tek dosya vardır. Şifresiz ve
+şifreli mesaj aynı konuda karışmaz.
 
 ## Bilmen gerekenler
 

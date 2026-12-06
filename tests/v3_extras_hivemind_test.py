@@ -9,6 +9,9 @@ command ever pushes. A draft becomes at most one message: the commit is recorded
 the outcome is checked on the remote branch, so a push the remote accepted without the answer
 arriving is found again instead of being sent a second time. A message carrying a key, a credential
 or a long digit run is refused without echoing the value. The hive cannot live inside a vault.
+With a shared key the message bodies are encrypted and chained: the git host cannot read, change,
+move, insert or roll back a message without the reader being told, and a topic that cannot be
+verified is neither written to nor shown.
 """
 import contextlib
 import importlib.util
@@ -140,6 +143,14 @@ class HivemindPackTest(unittest.TestCase):
 
     def record(self, kovan, draft):
         return json.loads((kovan / "hivemind-taslak" / (draft + ".gonderim")).read_text(encoding="utf-8"))
+
+    def key(self, *hives, secret=b"k" * 20):
+        module = load("hivemind_keys", SCRIPT)
+        return [module.anahtar_kaydet(kovan, secret) for kovan in hives]
+
+    def raw(self, path):
+        return subprocess.run(["git", "-C", str(self.remote), "show", "refs/heads/main:" + path], capture_output=True,
+                              env=self.env).stdout
 
     def body_lines(self, output):
         return [line[2:] for line in output.splitlines() if line.startswith("| ")]
@@ -548,6 +559,131 @@ class HivemindPackTest(unittest.TestCase):
         self.assertNotIn("Traceback", broken.stderr)
         self.assertEqual(self.remote_head(), before)
 
+    # --- encryption ---
+
+    def test_encrypted_bodies_are_unreadable_in_the_repo_and_read_back_with_the_key(self):
+        self.assertEqual(len(set(self.key(self.a, self.b))), 1)  # same key, same fingerprint on both sides
+        text = "Gizli plan: çğıöşü " + "ş" * 19_900  # a full-size message survives the base64 expansion
+        self.send(self.a, "plan", text)
+        self.send(self.b, "plan", "Anlaşıldı.")
+        first = self.raw("konular/plan/0001-ayse.md")
+        self.assertTrue(first.startswith(b"hivemind: 2\nsifre: 1\n"))
+        self.assertNotIn("Gizli plan".encode("utf-8"), first)
+        self.assertNotIn(b"kimden", first)  # the inner header is encrypted too
+        out = self.hive(self.a, "oku", "--konu", "plan", "--hepsi").stdout
+        self.assertEqual(self.body_lines(out), [text, "Anlaşıldı."])
+        self.assertEqual(out.count("sifre=DOĞRULANDI"), 2)
+        self.assertIn("açık", self.hive(self.a, "sifre", "--durum").stdout)
+        third = self.base / "c"
+        self.hive(third, "kur", "--ad", "ayse", "--adres", str(self.remote))  # same member, a machine without the key
+        self.hive(third, "onayla", "--uye", "bora")
+        locked = self.hive(third, "oku", "--konu", "plan", "--hepsi").stdout
+        self.assertEqual(self.body_lines(locked), [])
+        self.assertIn("sifre=ANAHTAR-YOK", locked)
+        refused = self.hive(third, "gonder", "--taslak", self.draft(third, "plan", "anahtarsız"), ok=False)
+        self.assertEqual(refused.returncode, 1)
+
+    def test_encryption_matches_a_fixed_vector(self):
+        module = load("hivemind_vector", SCRIPT)
+        root = module.hmac.new(b"hivemind-anahtar-2", bytes(range(20)), module.hashlib.sha256).digest()
+        self.assertEqual(module.parmak_izi(root), "8c015-c227b")
+        with mock.patch.object(module.secrets, "token_bytes", lambda n: bytes(range(100, 100 + n))):
+            blob, sent_tag = module.sifrele(root, "konular/plan/0001-ayse.md", bytes(32), "merhaba dünya".encode("utf-8"))
+        self.assertEqual(module.hashlib.sha256(blob).hexdigest(),
+                         "622ffbe6f22a409da11f6246112b81ecb39771ae9eb2f9177e366b7abf51056b")
+        plain, tag = module.sifre_coz(root, "konular/plan/0001-ayse.md", bytes(32), blob)
+        self.assertEqual(plain.decode("utf-8"), "merhaba dünya")
+        self.assertEqual(tag, sent_tag)
+        for path, previous in (("konular/plan/0002-ayse.md", bytes(32)), ("konular/baska/0001-ayse.md", bytes(32)),
+                               ("konular/plan/0001-bora.md", bytes(32)), ("konular/plan/0001-ayse.md", tag)):
+            with self.assertRaises(module.SifreHatasi):
+                module.sifre_coz(root, path, previous, blob)
+        other = module.hmac.new(b"hivemind-anahtar-2", bytes(20), module.hashlib.sha256).digest()
+        with self.assertRaises(module.SifreHatasi):
+            module.sifre_coz(other, "konular/plan/0001-ayse.md", bytes(32), blob)
+        self.assertEqual(module.anahtar_coz(module.anahtar_yaz(bytes(range(20))).lower().replace("-", " ")), bytes(range(20)))
+
+    def test_changed_moved_or_inserted_messages_stop_the_topic(self):
+        self.key(self.a, self.b)
+        self.send(self.a, "plan", "birinci")
+        self.send(self.b, "plan", "ikinci")
+        self.assertEqual(self.body_lines(self.hive(self.a, "oku").stdout), ["ikinci"])
+        second = self.raw("konular/plan/0002-bora.md")
+        flipped = second[:-10] + (b"A" if second[-10:-9] != b"A" else b"B") + second[-9:]
+        self.by_hand("konular/plan/0002-bora.md", flipped)  # one character of the ciphertext changed
+        out = self.hive(self.a, "oku", "--konu", "plan", "--hepsi").stdout
+        self.assertEqual(self.body_lines(out), ["birinci"])
+        self.assertIn("sifre=DOĞRULANAMADI", out)
+        self.assertIn("güvenilemiyor", out)
+        self.assertEqual(self.hive(self.a, "gonder", "--taslak", self.draft(self.a, "plan", "üçüncü"), ok=False).returncode, 1)
+        self.by_hand("konular/plan/0002-bora.md", second)
+        self.by_hand("konular/yeni/0001-bora.md", second)  # a valid message replayed under another topic
+        self.assertIn("sifre=DOĞRULANAMADI", self.hive(self.a, "oku", "--konu", "yeni", "--hepsi").stdout)
+        self.by_hand("konular/plan/0003-bora.md", "Şifresiz araya giren mesaj.")  # plaintext inside an encrypted topic
+        out = self.hive(self.a, "oku", "--konu", "plan", "--hepsi").stdout
+        self.assertEqual(self.body_lines(out), ["birinci", "ikinci"])
+        self.assertIn("güvenilemiyor", out)
+
+    def test_rolled_back_topic_is_reported(self):
+        self.key(self.a, self.b)
+        self.send(self.a, "plan", "birinci")
+        first = self.remote_head()
+        self.send(self.b, "plan", "ikinci")
+        self.hive(self.a, "oku")
+        self.git(self.remote, "update-ref", "refs/heads/main", first)  # the host hides the last message again
+        out = self.hive(self.a, "oku", "--konu", "plan", "--hepsi").stdout
+        self.assertIn("geri alınmış", out)
+        self.assertEqual(self.hive(self.a, "gonder", "--taslak", self.draft(self.a, "plan", "üçüncü"), ok=False).returncode, 1)
+
+    def test_emptied_topic_cannot_be_started_over(self):
+        self.key(self.a, self.b)
+        self.send(self.a, "plan", "birinci")
+        self.send(self.b, "plan", "ikinci")
+        self.hive(self.a, "oku")
+        self.by_hand("konular/plan/0001-ayse.md", remove=True)
+        self.by_hand("konular/plan/0002-bora.md", remove=True)  # the host shows the topic as if it never existed
+        refused = self.hive(self.a, "gonder", "--taslak", self.draft(self.a, "plan", "baştan"), ok=False)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("geri alınmış", refused.stderr)
+        self.by_hand("konular/plan/0001-bora.md", "Şifresiz yeni başlangıç.")  # nor as a plaintext topic
+        self.assertEqual(self.body_lines(self.hive(self.a, "oku", "--konu", "plan", "--hepsi").stdout), [])
+
+    def test_my_own_sent_message_is_pinned(self):
+        self.key(self.a, self.b)
+        self.send(self.a, "plan", "birinci")
+        self.by_hand("konular/plan/0001-ayse.md", remove=True)  # removed before anyone read it back
+        refused = self.hive(self.a, "gonder", "--taslak", self.draft(self.a, "plan", "yerine"), ok=False)
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md"])
+
+    def test_wrong_key_reads_nothing(self):
+        self.key(self.a)
+        self.key(self.b, secret=b"z" * 20)
+        self.send(self.a, "plan", "yanlış anahtarla okunmamalı")
+        out = self.hive(self.b, "oku").stdout
+        self.assertEqual(self.body_lines(out), [])
+        self.assertIn("sifre=DOĞRULANAMADI", out)
+
+    def test_old_plain_topics_stay_readable_but_closed_once_a_key_is_set(self):
+        self.send(self.a, "eski", "anahtardan önce")
+        self.key(self.a, self.b)
+        out = self.hive(self.b, "oku").stdout
+        self.assertEqual(self.body_lines(out), ["anahtardan önce"])
+        self.assertIn("şifresiz", out)
+        refused = self.hive(self.b, "gonder", "--taslak", self.draft(self.b, "eski", "eski konuya cevap"), ok=False)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("yeni bir konu", refused.stderr)
+        self.send(self.b, "eski-2", "devamı şifreli")
+        self.assertTrue(self.raw("konular/eski-2/0001-bora.md").startswith(b"hivemind: 2\n"))
+
+    def test_the_key_is_entered_only_at_a_terminal(self):
+        for args in (("--uret",), ()):
+            refused = self.hive(self.a, "sifre", *args, ok=False, stdin="HM2-AAAA")
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("kendi terminalinde", refused.stderr)
+        self.assertIn("kapalı", self.hive(self.a, "sifre", "--durum").stdout)
+        self.assertFalse((self.a / "hivemind-anahtar.json").exists())
+
     def test_entries_squatting_on_my_path_do_not_stop_or_get_overwritten(self):
         self.by_hand("konular/plan/0001-ayse.md/icerde.txt", "klasör benim dosya adımda")
         self.assertIn("konular/plan/0002-ayse.md", self.send(self.a, "plan", "sıradaki numara").stdout)
@@ -752,7 +888,7 @@ class HivemindPackTest(unittest.TestCase):
         self.hive(self.b, "oku")
         self.draft(self.b, "plan", "bekleyen taslak")
         self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/plan/0001-ayse.md"])
-        self.assertEqual(json.loads((self.b / "hivemind-okundu.json").read_text(encoding="utf-8")).keys(), {"okunan"})
+        self.assertEqual(json.loads((self.b / "hivemind-okundu.json").read_text(encoding="utf-8")).keys(), {"okunan", "gonderilen"})
         self.assertFalse((self.b / "konular").exists())  # nothing is checked out
         self.assertFalse(any(p.name.startswith("hivemind-index-") for p in self.a.iterdir()))
 
