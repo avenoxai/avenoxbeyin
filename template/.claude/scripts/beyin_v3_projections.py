@@ -132,33 +132,78 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
         hidden.update(ref for ref in refs
                       if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
     indexed = set()
-    for start in range(0, len(refs), 500):
-        chunk = refs[start:start + 500]
-        try:
-            rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
-                              ','.join('?' * len(chunk)) + ')', chunk).fetchall()
-        except sqlite3.OperationalError:  # a bare receipts-only database has no source index
-            break
-        # Old receipts may spell the same file differently. Keep exact matches on the
-        # existing SQL path; only unresolved refs need the Unicode casefold lookup.
-        aliases = defaultdict(set)
-        for ref in set(chunk) - {source for source, _ in rows} - hidden:
-            aliases[ref_key(ref)].add(ref)
-        if aliases:
-            # Folded in Python, not with a registered SQL function: SQLite refuses to create
-            # one while a caller still has a statement open on this connection.
-            matched = [source for (source,) in db.execute('SELECT source FROM markdown_sources')
-                       if ref_key(source) in aliases]
-            for begin in range(0, len(matched), 500):
-                part = matched[begin:begin + 500]
-                folded = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
-                                    'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
-                rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
-        for source, payload in rows:
-            indexed.add(source)
-            record = json.loads(payload)
-            if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
-                hidden.add(source)
+    use_meta = False
+    try:
+        import sys as _sys
+        _mdir = str(Path(__file__).resolve().parent)
+        if _mdir not in _sys.path:
+            _sys.path.insert(0, _mdir)
+        from beyin_v3_record_meta import record_meta_ready
+        use_meta = record_meta_ready(db)
+    except (ImportError, sqlite3.Error):
+        use_meta = False
+
+    if use_meta:
+        for start in range(0, len(refs), 500):
+            chunk = refs[start:start + 500]
+            try:
+                rows = db.execute(
+                    'SELECT rm.source, rm.visibility, rm.untrusted FROM record_meta rm '
+                    'JOIN markdown_sources m ON m.id = rm.id AND m.source = rm.source '
+                    'WHERE rm.source IN (' + ','.join('?' * len(chunk)) + ')', chunk
+                ).fetchall()
+            except sqlite3.OperationalError:  # a bare receipts-only database has no source index
+                break
+            exact_found = set()
+            for source, vis, untrusted in rows:
+                exact_found.add(source)
+                indexed.add(source)
+                if vis not in ('public', 'internal') or untrusted:
+                    hidden.add(source)
+            aliases = defaultdict(set)
+            for ref in set(chunk) - exact_found - hidden:
+                aliases[ref_key(ref)].add(ref)
+            if aliases:
+                folded_keys = list(aliases.keys())
+                for begin in range(0, len(folded_keys), 500):
+                    part = folded_keys[begin:begin + 500]
+                    folded = db.execute(
+                        'SELECT rm.source_folded, rm.visibility, rm.untrusted FROM record_meta rm '
+                        'JOIN markdown_sources m ON m.id = rm.id AND m.source = rm.source '
+                        'WHERE rm.source_folded IN (' + ','.join('?' * len(part)) + ')', part
+                    ).fetchall()
+                    for sf, vis, untrusted in folded:
+                        indexed.update(aliases[sf])
+                        if vis not in ('public', 'internal') or untrusted:
+                            hidden.update(aliases[sf])
+    else:
+        for start in range(0, len(refs), 500):
+            chunk = refs[start:start + 500]
+            try:
+                rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
+                                  ','.join('?' * len(chunk)) + ')', chunk).fetchall()
+            except sqlite3.OperationalError:  # a bare receipts-only database has no source index
+                break
+            # Old receipts may spell the same file differently. Keep exact matches on the
+            # existing SQL path; only unresolved refs need the Unicode casefold lookup.
+            aliases = defaultdict(set)
+            for ref in set(chunk) - {source for source, _ in rows} - hidden:
+                aliases[ref_key(ref)].add(ref)
+            if aliases:
+                # Folded in Python, not with a registered SQL function: SQLite refuses to create
+                # one while a caller still has a statement open on this connection.
+                matched = [source for (source,) in db.execute('SELECT source FROM markdown_sources')
+                           if ref_key(source) in aliases]
+                for begin in range(0, len(matched), 500):
+                    part = matched[begin:begin + 500]
+                    folded = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
+                                        'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
+                    rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
+            for source, payload in rows:
+                indexed.add(source)
+                record = json.loads(payload)
+                if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
+                    hidden.add(source)
     if vault is not None:
         # Only refs the checks above let through; those already resolved inside the vault.
         gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing

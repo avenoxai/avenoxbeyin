@@ -1942,7 +1942,11 @@ def main(*, grant_origin=None):
                     print(json.dumps(output_context(args.harness, event, notice + msg)))
                     return
             else:
-                store = MemoryStore(state, vault)
+                try:
+                    store = MemoryStore(state, vault, read_only=True,
+                                        busy_timeout=max(0.1, HOOK_BUDGET - 1.0 - (time.monotonic() - started)))
+                except ValueError:
+                    store = MemoryStore(state, vault)
             review_notice = ''
             if event == 'SessionStart':
                 try:
