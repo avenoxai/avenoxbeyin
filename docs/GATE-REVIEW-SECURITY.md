@@ -1,5 +1,9 @@
 # Security + Upgrade Gate Review: Re-derived Findings 1–3
 
+> **Historical v2 note:** this review targets the old `v2` branch HEAD stamped below and is kept
+> as a record of that era. The NO-GO verdict does not apply to the current V3 tree; see `docs/v3/`
+> for the current state.
+
 **Target:** branch `v2`, HEAD `0da8e234d5db89e23e6739b1b3afa82fefdbf5fc`; final line references include a concurrent uncommitted PHASE M edit in `SETUP.md` that did not alter Mode B  
 **Verdict:** **NO-GO**. All three findings are release blockers.  
 **Method:** current-code trace, the repository's 10 Python and 12 hook tests, local Claude CLI 2.1.240 help, and temp-only reproductions. This review changed no source file.
