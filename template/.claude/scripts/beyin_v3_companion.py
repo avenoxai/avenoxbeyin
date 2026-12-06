@@ -1874,6 +1874,96 @@ def person_sources(vault, target=None):
     return found
 
 
+OBSERVATION_LINES, OBSERVATION_CHARS = 8, 800
+QUESTION_LABEL = 'Açık soru ('
+
+
+def opening_observations(store):
+    """Every read of the opening's observation block, done once: (readings, approved sources,
+    pending, at_least). A caller that renders the opening more than once (the hook's client
+    re-budget) reads this once and gives it to each render (observations_block).
+
+    The approved notes pass the same gates as every companion source (index, privacy, trust,
+    freshness); a pending observation is only a number, its words never reach the opening.
+    The counts come from the opening's window (opening_counts): a cut count is shown as "en az N"."""
+    from beyin_v3 import ReadBudgetExceeded
+    from beyin_v3_observations import OPENING_MAX_BYTES, opening_counts
+    # From the index: no note file is read to count.
+    approvals, pending, at_least = opening_counts(store)
+    records = [record for record, _ in approvals]
+    sources = [record['source'] for record in records]
+    fresh = set()
+    if records:
+        # As flagged_notes: the records that were checked, through the shared gates and a bounded
+        # freshness read. A note that changed since (also by a sync after the count) gives no line.
+        try:
+            if store._homepage_dependent(records):
+                raise ReadBudgetExceeded  # its policy reads the whole index
+            fresh = {id(record) for record in store._eligible('internal', records=records,
+                                                              max_read=OPENING_MAX_BYTES)[0]}
+        except ReadBudgetExceeded:
+            at_least = sorted({*at_least, 'approved'})  # a file grew after the count: unread lines
+    texts = [reading.strip() for record, reading in approvals if id(record) in fresh and reading.strip()]
+    return texts, sources, pending, at_least
+
+
+def observations_block(store, ask=False, observations=None):
+    """(block, approved sources, counts) for the opening; read-only. counts: {'approved': N,
+    'pending': M}, with 'at_least' naming each count the opening's window may have cut.
+    observations is None (read here) or the opening_observations result (or its error) a caller
+    read once: then this render reads no file, index or ledger.
+    With ask, the one open question waiting longest sits before the count line, so a tight
+    opening drops it first. Showing it records nothing: the agent records when it asks.
+    ask is True (read the question here) or the opening_question result a caller read once."""
+    from beyin_v3_observations import opening_question
+    if observations is None:
+        observations = opening_observations(store)
+    if isinstance(observations, Exception):
+        raise observations  # the caller's one read failed: as a failed read here
+    texts, sources, pending, at_least = observations
+    asked = ''
+    if ask:
+        try:
+            chosen = opening_question(store.state_dir) if ask is True else ask
+        except Exception:
+            chosen = None  # a question must never cost the approved readings their place
+        if chosen:
+            ident, text, total, cut = chosen
+            # From the ledger's window: when it cut older rows, the open count is a lower bound.
+            asked = f'{QUESTION_LABEL}1/{"en az " if cut else ""}{total}): {text} (`{ident}`)\n'
+    approved = len(texts)
+    counts = {'approved': approved, 'pending': pending}
+    if at_least:
+        counts['at_least'] = at_least
+    words = {name: f'en az {counts[name]}' if name in at_least else f'{counts[name]}' for name in ('approved', 'pending')}
+    count = f'Onay bekleyen gözlem: {words["pending"]} (`beyin.py observation list`).\n'
+    if not approved and not pending:
+        return ('\n' + asked if asked else ''), [], counts
+    lines = []
+    for text in texts:
+        line = f'- {text}\n'
+        if len(lines) == OBSERVATION_LINES or sum(map(len, lines)) + len(line) > OBSERVATION_CHARS:
+            break
+        lines.append(line)
+    more = approved - len(lines)
+    rest = f'(+en az {more})\n' if 'approved' in at_least else f'(+{more})\n'
+    head = f'\nKullanıcı hakkında onaylı gözlemler ({words["approved"]}):\n' + ''.join(lines) if approved else '\n'
+    return head + (rest if more else '') + asked + count, sources, counts
+
+
+def observation_view(block, budget):
+    """The whole block, else the block without the open question (it yields first), else its last
+    line (the pending count), else nothing: never a cut line."""
+    if len(block) <= budget:
+        return block
+    lines = block.splitlines(keepends=True)
+    readings = ''.join(line for line in lines if not line.startswith(QUESTION_LABEL))
+    if readings.strip() and len(readings) <= budget:
+        return readings
+    count = '\n' + lines[-1]
+    return count if len(count) <= budget else ''
+
+
 # Optional routing card (#595): an author-written INDEKS.md that says, row by row, what each
 # note is and when to open it. When knowledge/ has one, the opening carries it in place of the
 # article list in knowledge/index.md; without one nothing changes. The Turkish spellings are
@@ -1966,14 +2056,16 @@ def project_rule_record(store, rules_project, budget=200000):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, ask=False, observations=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
     records included in the opening. project scopes rules and retrieval;
     rules_project, the project found from the working directory, scopes the rules alone (#288).
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
-    do not establish client delivery, so every source keeps its normal gates and budget."""
+    do not establish client delivery, so every source keeps its normal gates and budget.
+    ask (the hook's SessionStart only) adds the open question waiting longest (#94).
+    observations: the observation block's reads, made once by a caller for all its renders (opening_observations)."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2037,6 +2129,13 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     person_count += 1
         except (ValueError, OSError):
             pass
+    block, observed = '', []
+    try:
+        block, observed, counts = observations_block(store, ask, observations)
+        if report is not None:
+            report['observations'] = counts
+    except Exception:
+        pass  # Like the size check: observations must never cost the session its context.
     fixed = len(header) + len(notice) + sum(len(label) for label, _, _ in sections)
     if fixed > budget:
         if report is not None:
@@ -2230,6 +2329,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     available = max(0, max(int(budget * .83), core_size if core_size <= budget else 0) - fixed)
     companion_clipped = needed > available
     text, rules, project_rules, opening_files = companion(available)
+    if block:
+        # After the companion sources took their shares: the block only uses what is left,
+        # so it can never cost Kurallar.md or a floor a line (#94).
+        shown_block = observation_view(block, budget - len(text))
+        text += shown_block
+        if shown_block not in (block, ''.join(line for line in block.splitlines(keepends=True)
+                                              if not line.startswith(QUESTION_LABEL))):
+            observed = []  # the readings are not shown: retrieval may show those notes as usual
     extra = ''
     related_records = []
     index = knowledge_map(store)
@@ -2255,16 +2362,22 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # At SessionStart without a query, an unqueried snapshot must never starve clipped companion
     # sources: an ambient note yields its budget so active threads and rules stay whole.
     retrieval_share = max(0, budget - int(budget * .83) - len(extra))
+    # The approved observations open the session only as the block above: their notes (with the
+    # user's quotes) stay out of the related sources, before any of their files is read (#94).
+    from beyin_v3_observations import FOLDER as observation_folder
     if query:
         retrieval_budget = min(remaining, retrieval_share) if companion_clipped else remaining
-        ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100))
+        ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100),
+                                   exclude_folder=observation_folder)
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
-            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+            ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+                                            exclude_folder=observation_folder)
         else:
             due_fn = getattr(store, 'due_tasks_context', None)
             if due_fn is not None:
-                ranked = due_fn(project=project, budget_chars=min(1500, max(0, remaining - 100)))
+                ranked = due_fn(project=project, budget_chars=min(1500, max(0, remaining - 100)),
+                                exclude_folder=observation_folder)
             else:
                 ranked = {'records': []}
     else:
@@ -2283,6 +2396,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                         for p in all_persons)
         except (ValueError, OSError):
             pass
+        used.update(observed)  # nor the approved observations, with their quotes
     retrieval_used = 0
     retrieval_cap = retrieval_share if companion_clipped else remaining
     for record in ranked.get('records', []):
@@ -2391,6 +2505,8 @@ def opening_report(store, budget, receipt=''):
         'identity_warn_share': IDENTITY_WARN_SHARE,
         'files': files,
     }
+    if 'observations' in report:
+        opening['observations'] = report['observations']
     return rules, opening
 
 
