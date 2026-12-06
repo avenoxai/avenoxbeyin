@@ -1370,7 +1370,9 @@ _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
 _FRONTMATTER_GENERATED = re.compile(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
 _FRONTMATTER_UPDATED = re.compile(_FRONTMATTER_KEY % '(?:updated|modified)' +
                                   r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
-                                  r'(?:Z|[+-][0-9]{2}:[0-9]{2})?)?)', re.M)
+                                  r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
+                                  # Don't salvage a shorter date/time prefix from an invalid timestamp.
+                                  r'(?![0-9T:.+\-]| [0-9])', re.M)
 
 
 # Agent concepts live in knowledge/; the official template keeps human-curated notes in 500-Knowledge/.
