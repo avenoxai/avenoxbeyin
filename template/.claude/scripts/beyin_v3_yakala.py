@@ -16,6 +16,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,8 @@ STARTER, CARDS = DEFAULT_INBOX.split('/')
 RAW = '.ham'
 FILES = 'dosyalar'
 STATE_FILE = 'yakala.json'
+RECALL_SIDE_STATE_FILE = 'yakala-hatirla.json'
+RECALL_SIDE_SCHEMA = 1
 DEFUDDLE = 'defuddle@0.19.4'  # pinned: npx runs exactly this release
 LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
@@ -4474,10 +4477,11 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             right -= badge_w + 14
         picture = source.get('image')
         thumb = _image_thumb(root, picture, (56, height - 16 if compact else 38)) if picture else None
-        extras = []
+        extras, thumb_item = [], None
         if thumb:
             picture['thumb'] = thumb
-            extras.append(canvas.create_image(right, middle, image=thumb, anchor='e'))
+            thumb_item = canvas.create_image(right, middle, image=thumb, anchor='e')
+            extras.append(thumb_item)
             right -= thumb.width() + 12
         # A link shows the address itself, so what will be saved can be checked before Enter.
         value = source['value'] if source['kind'] == 'url' else (source.get('title') or source['value'])
@@ -4518,6 +4522,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             canvas.tag_bind(item, '<Button-1>', toggle)
             canvas.tag_bind(item, '<Enter>', lambda _event, tile=tile: hover(True, tile))
             canvas.tag_bind(item, '<Leave>', lambda _event, tile=tile: hover(False, tile))
+        if thumb_item is not None and os.name == 'nt':
+            # The thumbnail is too small to read; a click on it opens the image large and leaves the selection.
+            def preview(_event=None, picture=picture):
+                _image_preview(root, picture, entry)
+                return 'break'
+            canvas.tag_bind(thumb_item, '<Button-1>', preview)
         if source['key']:
             shortcuts[source['key']] = toggle
         y += height + gap
@@ -4534,13 +4544,123 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     return y
 
 
-def _escape_scope(front, source, popup):
+def _escape_scope(front, source, popup, own=()):
     """What a global Esc does while the popup is open: None (Tk's own binding handles it, or no
     window), 'consume' (the source page is in front: close the popup, keep Esc from the page) or
-    'pass' (another window was clicked: close the popup and let that window see Esc too)."""
-    if not front or front == popup:
+    'pass' (another window was clicked: close the popup and let that window see Esc too).
+
+    `own` holds the popup's other windows (an image preview, a Hatırla window opened beside it):
+    their Esc is theirs, not the popup's."""
+    if not front or front == popup or front in own:
         return None
     return 'consume' if source and front == source else 'pass'
+
+
+def _recall_process_alive(proc):
+    """Whether a launched Hatırla child process is still running."""
+    poll = getattr(proc, 'poll', None)
+    if not callable(poll):
+        return False
+    try:
+        return poll() is None
+    except OSError:
+        return False
+
+
+def _find_recall_window(pid, user32=None, *, configure=True):
+    """Return the HWND of our visible Hatırla Tk window owned by `pid` on Windows, or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        import ctypes
+        if user32 is None:
+            user32 = ctypes.WinDLL('user32')
+        find_ex = getattr(user32, 'FindWindowExW', None)
+        is_visible = getattr(user32, 'IsWindowVisible', None)
+        get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+        if find_ex is None or is_visible is None or get_pid is None:
+            return None
+        if configure:
+            handle = ctypes.c_void_p
+            find_ex.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
+            find_ex.restype = handle
+            is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+            get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
+        prev, seen = None, set()
+        for _ in range(64):
+            hwnd = find_ex(None, prev, 'TkTopLevel', 'Hatırla')
+            if type(hwnd) is not int or not hwnd or hwnd in seen:
+                return None
+            seen.add(hwnd)
+            prev = hwnd
+            if not is_visible(hwnd):
+                continue
+            actual = ctypes.c_uint32()
+            get_pid(hwnd, ctypes.byref(actual))
+            if actual.value == pid:
+                return hwnd
+        return None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _focus_existing_recall(pid):
+    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL('user32')
+        hwnd = _find_recall_window(pid, user32)
+        if not hwnd:
+            return None
+        is_iconic = getattr(user32, 'IsIconic', None)
+        if is_iconic is not None:
+            is_iconic.argtypes, is_iconic.restype = [ctypes.c_void_p], ctypes.c_int
+            if is_iconic(hwnd):
+                user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
+        if not user32.SetForegroundWindow(hwnd):
+            return None
+        return hwnd
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _escape_own_windows(root, user32=None, *, configure=True):
+    """Companion window HWNDs whose Esc belongs to them, not the capture popup."""
+    data = getattr(root, '__dict__', {})
+    handles = set(data.get('_preview_windows') or ())
+    if data.get('_recall_side_active'):
+        pid = data.get('_recall_pid')
+        recall = _find_recall_window(pid, user32, configure=configure) if type(pid) is int and pid > 0 else None
+        if recall:
+            handles.add(recall)
+    return handles
+
+
+def _recall_side_env(root, tcl_error=()):
+    """Geometry, window handle and PID of the open capture popup for a side-by-side Hatırla window."""
+    env = {}
+    errors = (AttributeError, OSError, TypeError, ValueError) + (
+        (tcl_error,) if isinstance(tcl_error, type) else tuple(tcl_error))
+    try:
+        vals = (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
+        if all(type(v) is int for v in vals) and vals[2] > 0 and vals[3] > 0:
+            env['BEYIN_HATIRLA_YANINDA'] = '%d,%d,%d,%d' % vals
+    except errors:
+        pass
+    try:
+        hwnd = _win_hwnd(root)
+        if type(hwnd) is int and hwnd > 0:
+            env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
+            pid = os.getpid()
+            if type(pid) is int and pid > 0:
+                env['BEYIN_HATIRLA_YAKALA_PID'] = str(pid)
+    except errors:
+        pass
+    return env
 
 
 def _win_escape_modified(event):
@@ -4576,6 +4696,15 @@ def _win_escape_guard(root, popup, source, dismiss):
     user32.UnhookWindowsHookEx.argtypes = [handle]
     user32.GetForegroundWindow.restype = handle
     user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
+    find_ex = getattr(user32, 'FindWindowExW', None)
+    if find_ex is not None:
+        find_ex.argtypes, find_ex.restype = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p], handle
+    is_visible = getattr(user32, 'IsWindowVisible', None)
+    if is_visible is not None:
+        is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+    get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+    if get_pid is not None:
+        get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
     pressed, hook = threading.Event(), None
     active = {'on': True}
     modifiers = set()
@@ -4600,7 +4729,8 @@ def _win_escape_guard(root, popup, source, dismiss):
             # LLKHF_ALTDOWN also protects an Alt held before this hook was installed.
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
-                scope = _escape_scope(user32.GetForegroundWindow(), source, popup)
+                scope = _escape_scope(user32.GetForegroundWindow(), source, popup,
+                                      _escape_own_windows(root, user32, configure=False))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
@@ -5319,6 +5449,220 @@ def _win_dwm(hwnd):
         dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 20, C.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
     except (AttributeError, OSError):
         pass
+
+
+def _win_resize_png(src, dst, width, height):
+    """Scale an image file to a PNG of width x height with GDI+ high-quality bicubic; False on any failure.
+
+    Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. GDI+ ships
+    with every Windows, so this adds no dependency.
+    """
+    import ctypes as C
+    import uuid
+    try:
+        g = C.WinDLL('gdiplus')
+    except (AttributeError, OSError):
+        return False
+
+    class StartupInput(C.Structure):
+        _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
+
+    class GUID(C.Structure):
+        _fields_ = [('raw', C.c_ubyte * 16)]
+    vp = C.c_void_p
+    g.GdiplusStartup.argtypes = [C.POINTER(C.c_size_t), C.POINTER(StartupInput), vp]
+    g.GdiplusShutdown.argtypes = [C.c_size_t]
+    g.GdipLoadImageFromFile.argtypes = [C.c_wchar_p, C.POINTER(vp)]
+    g.GdipCreateBitmapFromScan0.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, vp, C.POINTER(vp)]
+    g.GdipGetImageGraphicsContext.argtypes = [vp, C.POINTER(vp)]
+    g.GdipSetInterpolationMode.argtypes = [vp, C.c_int]
+    g.GdipSetPixelOffsetMode.argtypes = [vp, C.c_int]
+    g.GdipSetCompositingQuality.argtypes = [vp, C.c_int]
+    g.GdipCreateImageAttributes.argtypes = [C.POINTER(vp)]
+    g.GdipSetImageAttributesWrapMode.argtypes = [vp, C.c_int, C.c_uint32, C.c_int]
+    g.GdipGetImageWidth.argtypes = [vp, C.POINTER(C.c_uint)]
+    g.GdipGetImageHeight.argtypes = [vp, C.POINTER(C.c_uint)]
+    g.GdipDrawImageRectRectI.argtypes = [vp, vp] + [C.c_int] * 9 + [vp, vp, vp]
+    g.GdipSaveImageToFile.argtypes = [vp, C.c_wchar_p, C.POINTER(GUID), vp]
+    for name in ('GdipDeleteGraphics', 'GdipDisposeImage', 'GdipDisposeImageAttributes'):
+        getattr(g, name).argtypes = [vp]
+    token = C.c_size_t()
+    if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
+        return False
+    image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
+    try:
+        if g.GdipLoadImageFromFile(str(src), C.byref(image)):
+            return False
+        sw, sh = C.c_uint(), C.c_uint()
+        g.GdipGetImageWidth(image, C.byref(sw))
+        g.GdipGetImageHeight(image, C.byref(sh))
+        if g.GdipCreateBitmapFromScan0(int(width), int(height), 0, 0x26200A, None, C.byref(bitmap)):  # 32bppARGB
+            return False
+        g.GdipGetImageGraphicsContext(bitmap, C.byref(graphics))
+        g.GdipSetInterpolationMode(graphics, 7)   # HighQualityBicubic
+        g.GdipSetPixelOffsetMode(graphics, 4)     # Half: no half-pixel shift at the edges
+        g.GdipSetCompositingQuality(graphics, 2)  # HighQuality
+        g.GdipCreateImageAttributes(C.byref(attrs))
+        g.GdipSetImageAttributesWrapMode(attrs, 3, 0, 0)  # TileFlipXY: edge pixels stay opaque
+        if g.GdipDrawImageRectRectI(graphics, image, 0, 0, int(width), int(height), 0, 0, sw.value, sh.value,
+                                    2, attrs, None, None):  # 2 = UnitPixel
+            return False
+        png = GUID()
+        C.memmove(png.raw, uuid.UUID('557cf406-1a04-11d3-9a73-0000f81ef32e').bytes_le, 16)
+        return g.GdipSaveImageToFile(bitmap, str(dst), C.byref(png), None) == 0
+    except (AttributeError, OSError, ValueError):
+        return False
+    finally:
+        if attrs:
+            g.GdipDisposeImageAttributes(attrs)
+        if graphics:
+            g.GdipDeleteGraphics(graphics)
+        if bitmap:
+            g.GdipDisposeImage(bitmap)
+        if image:
+            g.GdipDisposeImage(image)
+        g.GdiplusShutdown(token)
+
+
+def _preview_fit(width, height, room_w, room_h):
+    """Scale for a width x height image inside room_w x room_h: small images double, large ones shrink."""
+    fit = min(room_w / max(width, 1), room_h / max(height, 1))
+    if fit >= 2 and width * height <= 2_000_000:
+        return 2.0
+    return min(fit, 1.0)
+
+
+def _preview_photo(root, picture, scale):
+    """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
+
+    Shrinking uses GDI+ on Windows straight from the file. Elsewhere, and when GDI+ fails, Tk's integer
+    zoom/subsample with the closest up/down ratio.
+    """
+    import tempfile
+    import tkinter as tk
+    cached = picture.get('preview')
+    if cached and cached[0] == scale:
+        return cached[1]
+    image = None
+    if scale < 1 and os.name == 'nt' and picture.get('width') and picture.get('height'):
+        width, height = max(1, int(picture['width'] * scale)), max(1, int(picture['height'] * scale))
+        fd, dst = tempfile.mkstemp(prefix='beyin-onizleme-', suffix='.png')
+        os.close(fd)
+        try:
+            if _win_resize_png(picture['path'], dst, width, height):
+                image = tk.PhotoImage(master=root, file=dst)
+        except (tk.TclError, KeyError):
+            image = None
+        finally:
+            try:
+                os.unlink(dst)
+            except OSError:
+                pass
+    if image is None:
+        try:
+            full = tk.PhotoImage(master=root, file=picture['path'])
+        except (tk.TclError, OSError, KeyError):
+            return None
+        fw, fh = full.width(), full.height()
+        if scale >= 2:
+            image = full.zoom(2)
+        elif scale >= 1:
+            image = full
+        else:
+            width, height = max(1, int(fw * scale)), max(1, int(fh * scale))
+            best = (1, max(2, -(-fw // width)))
+            for up in (2, 3):
+                if up * up * fw * fh > 16_000_000:  # keep the intermediate image's memory bounded
+                    break
+                down = max(-(-up * fw // width), -(-up * fh // height))
+                if up / down > best[0] / best[1]:
+                    best = (up, down)
+            up, down = best
+            image = (full.zoom(up) if up > 1 else full).subsample(down)
+    picture['preview'] = (scale, image)
+    return image
+
+
+def _image_preview(root, picture, entry=None):
+    """Show a captured image large before it is saved: the screen dims, the image sits in the middle.
+
+    A click or Esc closes it; the note draft, the selected sources and the keyboard focus stay as they were.
+    The preview windows are listed on `root._preview_windows` so the global Esc guard leaves them alone.
+    """
+    import tkinter as tk
+    P = PALETTE
+    work = None
+    if os.name == 'nt':
+        try:
+            work = _win_monitor(_win_hwnd(root))
+        except (AttributeError, OSError, tk.TclError):
+            work = None
+    L, T, R, B = work or (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+    MW, MH = R - L, B - T
+    width, height = picture.get('width') or 1, picture.get('height') or 1
+    scale = _preview_fit(width, height, int(MW * 0.75), int(MH * 0.75) - 30)
+    img = _preview_photo(root, picture, scale)
+    if img is None:
+        return None
+    dim, view = tk.Toplevel(root), tk.Toplevel(root)
+    for win in (dim, view):
+        win.overrideredirect(True)
+        try:
+            win.attributes('-topmost', True)
+        except tk.TclError:
+            pass
+    dim.configure(bg='#000000', cursor='hand2')
+    try:
+        dim.attributes('-alpha', 0.72)
+    except tk.TclError:
+        pass
+    view.configure(bg=P['bg'])
+    vw, vh = img.width(), img.height()
+    canvas = tk.Canvas(view, width=vw, height=vh, bg=P['bg'], highlightthickness=0, bd=0, cursor='hand2')
+    canvas.pack()
+    canvas.create_image(0, 0, image=img, anchor='nw')
+    tk.Label(view, text='Tıkla ya da Esc: kapat   ·   %d×%d   ·   %%%d' % (width, height, round(scale * 100)),
+             bg=P['bg'], fg=P['muted'], font=_font(11), height=1).pack(fill='x', ipady=5)
+    view.image = img  # Tk keeps no reference of its own
+    own = vars(root).setdefault('_preview_windows', set())
+    handles = []
+
+    def close(_event=None):
+        own.difference_update(handles)
+        for win in (view, dim):
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+        try:
+            root.focus_force()
+            if entry is not None:
+                entry.focus_set()
+        except tk.TclError:
+            pass
+        return 'break'
+    for win in (dim, view):
+        win.bind('<Escape>', close)
+    dim.bind('<Button-1>', close)
+    canvas.bind('<Button-1>', close)
+    view.update_idletasks()
+    total_h = view.winfo_reqheight()
+    x, y = L + (MW - vw) // 2, T + (MH - total_h) // 2
+    if os.name == 'nt':
+        try:
+            _win_place(dim, L, T, MW, MH)
+            _win_place(view, x, y, vw, total_h)
+            handles.extend(_win_hwnd(win) for win in (dim, view))
+            own.update(handles)
+            _win_dwm(handles[1])
+        except (AttributeError, OSError, tk.TclError):
+            pass
+    else:
+        dim.geometry('%dx%d+%d+%d' % (MW, MH, L, T))
+        view.geometry('%dx%d+%d+%d' % (vw, total_h, x, y))
+    view.lift(dim)
+    view.focus_force()
+    return close
 
 
 def _font(size, weight='normal'):
@@ -6202,17 +6546,57 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Control-Return>', send_agent)
     root.bind('<Control-KP_Enter>', send_agent)
 
+    recall_activate_bound = {'on': False}
+
+    def enable_recall_side_focus():
+        vars(root)['_recall_side_active'] = True
+        if not recall_activate_bound['on']:
+            recall_activate_bound['on'] = True
+
+            def restore_entry_focus(event):
+                if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
+                    try:
+                        entry.focus_set()
+                    except tk.TclError:
+                        pass
+            root.bind('<Activate>', restore_entry_focus, add='+')
+
     def recall(_event=None):
-        # Hatırla runs as its own process; this window then closes exactly as on Esc.
+        # Hatırla runs as its own process; by default this window closes as on Esc.
         if saving['on'] or result:
             return 'break'
+        active_state = state or resolve_state(vault)
+        side_by_side = windows and read_recall_side(active_state)
+        if side_by_side:
+            proc = vars(root).get('_recall_process')
+            pid = vars(root).get('_recall_pid')
+            if pid and _focus_existing_recall(pid):
+                enable_recall_side_focus()
+                return 'break'
+            if _recall_process_alive(proc):
+                enable_recall_side_focus()
+                return 'break'
+            vars(root).pop('_recall_process', None)
+            vars(root).pop('_recall_pid', None)
+        launch_env = _recall_side_env(root, tk.TclError) if side_by_side else None
         try:
             import beyin_v3_hatirla as hatirla
-            opened = hatirla.launch(vault, state or resolve_state(vault))
+            if side_by_side:
+                opened = (hatirla.launch(vault, active_state, env=launch_env, return_process=True) if launch_env
+                          else hatirla.launch(vault, active_state, return_process=True))
+            else:
+                opened = hatirla.launch(vault, active_state)
         except ImportError:  # a listener copy without the vault's modules
             opened = False
         if not opened:
             canvas.itemconfigure(status, text='Hatırla açılamadı', fill=P['accent'])
+            return 'break'
+        if side_by_side:
+            vars(root)['_recall_process'] = opened
+            pid = getattr(opened, 'pid', None)
+            if type(pid) is int and pid > 0:
+                vars(root)['_recall_pid'] = pid
+            enable_recall_side_focus()
             return 'break'
         result['status'] = 'hatirla'
         if windows:
@@ -6336,6 +6720,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
             root.mainloop()
     finally:
         stop_escape()
+        if windows:
+            for key in ('_recall_side_active', '_recall_process', '_recall_pid'):
+                vars(root).pop(key, None)
         if session:
             session.focus = session.dismiss = None
         _image_done(image)
@@ -8090,6 +8477,44 @@ def _state_path(state):
     return Path(state) / STATE_FILE
 
 
+def _recall_side_path(state):
+    return Path(state) / RECALL_SIDE_STATE_FILE
+
+
+def read_recall_side(state):
+    """Whether Ctrl+F keeps Yakala open and opens Hatırla beside it (Windows-only setting).
+
+    Missing, unreadable, malformed or non-boolean values fall back to False (default off).
+    """
+    if state is None:
+        return False
+    path = _recall_side_path(state)
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return False
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(data, dict) and type(data.get('schema')) is int
+            and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True)
+
+
+def configure_recall_side(state, mode=None):
+    """Show or update state/yakala-hatirla.json without touching yakala.json or the listener."""
+    state = Path(state).resolve()
+    if mode is not None:
+        if mode not in ('acik', 'kapali'):
+            raise ValueError('Gecersiz deger: acik ya da kapali beklenir.')
+        enabled = mode == 'acik'
+        state.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled}, ensure_ascii=False) + '\n'
+        _atomic_text(_recall_side_path(state), payload, prefix='.yakala-hatirla-')
+        return {'status': 'kaydedildi', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled, 'etkili': os.name == 'nt'}
+    return {'status': 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': read_recall_side(state),
+            'etkili': os.name == 'nt'}
+
+
 def _mac_path():
     """Predictable, sanitized PATH for LaunchAgent: active Python dir, Homebrew, and POSIX system bins."""
     ordered = []
@@ -8651,7 +9076,10 @@ def uninstall(vault, state):
     if owns_state and _state_path(state).exists():
         _state_path(state).unlink()
         removed.append(STATE_FILE)
-    if not owns_state and _state_path(state).exists():
+    if owns_state and _recall_side_path(state).exists():
+        _recall_side_path(state).unlink()
+        removed.append(RECALL_SIDE_STATE_FILE)
+    if not owns_state and (_state_path(state).exists() or _recall_side_path(state).exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
     return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
@@ -13732,6 +14160,8 @@ def main(argv=None, vault=None, state=None):
     add.add_argument('--arac', default='komut')
     recall = command_parser('hatirla', help='Hatirla penceresi: kaydettigini ara, tek alintiyi panoya kopyala')
     recall.add_argument('--grafik', action='store_true', help=argparse.SUPPRESS)  # started from a window, not a terminal
+    recall_side = command_parser('hatirla-yaninda', help='Ctrl+F\'de Yakala penceresini acik tut (yalniz Windows)')
+    recall_side.add_argument('mode', nargs='?', choices=('acik', 'kapali'))
     window = command_parser('pencere', help='Yakalama penceresini ac')
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
@@ -13845,6 +14275,8 @@ def main(argv=None, vault=None, state=None):
     elif command == 'hatirla':
         import beyin_v3_hatirla as hatirla
         result = hatirla.window(vault, state, sys.modules[__name__], graphical=args.grafik)
+    elif command == 'hatirla-yaninda':
+        result = configure_recall_side(state, args.mode)
     elif command == 'pencere':
         if argv is None and sys.platform.startswith('linux'):
             _hand_over(vault, state)  # started by the hotkey from the state copy
@@ -13910,7 +14342,7 @@ def main(argv=None, vault=None, state=None):
         result = clipper_template(find_inbox(vault, state))
     if sys.stdout is None:
         return 0
-    if as_json or command == 'sablon':
+    if as_json or command in ('sablon', 'hatirla-yaninda'):
         # Keep the stream check: literal characters only for a UTF-8 stream, ASCII escapes for a
         # legacy code page, where printing them raw fails the command after it did its work (#268).
         print(_json_text(result, sys.stdout))
