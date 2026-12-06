@@ -497,6 +497,57 @@ class ContextFillTest(unittest.TestCase):
                 }
                 self.assertEqual(cf._extract_context_tokens(optout_payload), 0)
 
+    def test_inline_transcript_turn_or_assistant_blocks_top_level_usage_fallback(self):
+        cf.save_config(self.state, {'enabled': True, 'first_threshold': 150000, 'repeat_threshold': 75000})
+
+        blocked_cases = [
+            ('new_turn_empty_assistant', [
+                {'role': 'user', 'content': 'old'},
+                {'role': 'assistant', 'usage': {'input_tokens': 180000}},
+                {'role': 'user', 'content': 'new'},
+                {'role': 'assistant', 'content': 'no usage'},
+            ]),
+            ('empty_assistant_only', [{'role': 'assistant', 'content': 'no usage'}]),
+            ('user_boundary_only', [{'role': 'user', 'content': 'new'}]),
+        ]
+        for label, transcript in blocked_cases:
+            with self.subTest(case=label):
+                payload = {
+                    'session_id': f'inline-{label}',
+                    'stop_hook_active': False,
+                    'transcript': transcript,
+                    'usage': {'input_tokens': 250000},
+                }
+                self.assertEqual(cf._extract_context_tokens(payload), 0)
+                self.assertIsNone(cf.context_fill_reminder(payload, self.state, 'claude', 'Stop'))
+
+        # Legacy callers with only top-level usage (no inline turn/assistant) keep reminding.
+        for label, extra in (('absent_transcript', {}), ('empty_transcript', {'transcript': []})):
+            with self.subTest(legacy=label):
+                legacy_payload = {'session_id': f'inline-{label}', 'stop_hook_active': False,
+                                  'usage': {'input_tokens': 200000}, **extra}
+                self.assertEqual(cf._extract_context_tokens(legacy_payload), 200000)
+                res = cf.context_fill_reminder(legacy_payload, self.state, 'claude', 'Stop')
+                self.assertIsNotNone(res)
+                self.assertEqual(res['decision'], 'block')
+
+        # Same-turn search uses the last valid assistant usage in the turn rather than top-level usage.
+        same_turn_payload = {
+            'session_id': 'inline-same-turn',
+            'stop_hook_active': False,
+            'transcript': [
+                {'role': 'user', 'content': 'go'},
+                {'role': 'assistant', 'usage': {'input_tokens': 160000}},
+                {'role': 'assistant', 'content': 'trailing'},
+            ],
+            'usage': {'input_tokens': 250000},
+        }
+        self.assertEqual(cf._extract_context_tokens(same_turn_payload), 160000)
+        res_same = cf.context_fill_reminder(same_turn_payload, self.state, 'claude', 'Stop')
+        self.assertIsNotNone(res_same)
+        self.assertEqual(res_same['decision'], 'block')
+        self.assertIn('160.000', res_same['reason'])
+
 
 if __name__ == '__main__':
     unittest.main()

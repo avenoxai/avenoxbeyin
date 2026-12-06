@@ -218,10 +218,12 @@ def _extract_context_tokens(payload, transcript_session=None):
     transcript = payload.get("transcript")
     if isinstance(transcript, list):
         tokens = 0
+        seen_turn = False
         for row in reversed(transcript):
             if not isinstance(row, dict) or row.get("isSidechain"):
                 continue
             if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+                seen_turn = True
                 break
             role = row.get("role")
             if role == "user":
@@ -237,10 +239,13 @@ def _extract_context_tokens(payload, transcript_session=None):
                          if isinstance(content, list) else [])
                 if any(_has_optout_text(text) for text in texts):
                     return 0
+                seen_turn = True
                 break
-            if not tokens and role == "assistant" and not row.get("isApiErrorMessage"):
-                tokens = _usage_tokens(row.get("usage"))
-        if tokens:
+            if role == "assistant":
+                seen_turn = True
+                if not tokens and not row.get("isApiErrorMessage"):
+                    tokens = _usage_tokens(row.get("usage"))
+        if tokens or seen_turn:
             return tokens
     return _usage_tokens(payload.get("usage"))
 
