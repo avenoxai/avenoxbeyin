@@ -1,5 +1,8 @@
 # SETUP.md v2.3: Activate this second brain (Claude Code or Codex runbook)
 
+> **V2 legacy runbook.** For the current V3 install use [SETUP-V3.md](SETUP-V3.md) or the agent
+> paste flow in [README.md](README.md). This file stays for V2-era upgrades only.
+
 > You are Claude Code or Codex, run from inside a freshly cloned `avenoxbeyin` repo. The user wants their
 > own AI second brain, or wants to upgrade the one they already have. The scaffold lives in
 > `./template/`. Your job: decide the mode, interview the user, install or upgrade, verify.

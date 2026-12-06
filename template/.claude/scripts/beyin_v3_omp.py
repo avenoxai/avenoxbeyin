@@ -146,7 +146,7 @@ export default function (pi) {
     const opening = pinned.get(session)
     if (opening !== undefined) {
       pinned.delete(session)
-      if (opening) text = opening + (text ? "\n\n" + text : "")
+      if (opening && opening !== text) text = opening + (text ? "\n\n" + text : "")
     }
     if (!text) return
     return {
