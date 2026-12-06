@@ -6,7 +6,8 @@ mesajlar git nesnelerinden doğrudan okunur, yeni mesaj doğrudan nesne olarak y
 depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar ve dosya adı oyunları
 bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz.
 
-Model çağırmaz. Ağa yalnız kovanın uzak deposuna çıkar: `kur`, `konular`, `oku` ve `bekle`
+Bu betik model çağırmaz (model çağıran tek dosya, isteğe bağlı `otonom.py` dinleyicisidir).
+Ağa yalnız kovanın uzak deposuna çıkar: `kur`, `konular`, `oku` ve `bekle`
 yalnız indirir (`git fetch`, `git ls-remote`); mesaj gönderen tek komut `gonder` komutudur.
 `kur` yalnız boş bir depoda, bir kez, `HIVEMIND.md` dosyasını yazar.
 
@@ -558,10 +559,10 @@ def yayinda_mi(kovan, commit, tip):
     return kod == 0
 
 
-def gonderim_kilidi(kovan):
-    """Bu kovanda aynı anda tek gönderim çalışır. Kilit işletim sistemindedir: süreç ölünce kendiliğinden kalkar."""
-    no = os.open(str(kovan / KILIT), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    bitis = time.monotonic() + KILIT_BEKLEME
+def kilit_al(kovan, ad, bekleme, dolu_mesaji):
+    """Kovan klasöründe işletim sistemi kilidi: süreç ölünce kendiliğinden kalkar. Kapatmak için os.close."""
+    no = os.open(str(kovan / ad), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    bitis = time.monotonic() + bekleme
     while True:
         try:
             if os.name == "nt":
@@ -575,8 +576,13 @@ def gonderim_kilidi(kovan):
         except OSError:
             if time.monotonic() > bitis:
                 os.close(no)
-                raise Hata("bu kovanda başka bir gönderim sürüyor; bitince yeniden dene")
+                raise Hata(dolu_mesaji)
             time.sleep(0.2)
+
+
+def gonderim_kilidi(kovan):
+    """Bu kovanda aynı anda tek gönderim çalışır."""
+    return kilit_al(kovan, KILIT, KILIT_BEKLEME, "bu kovanda başka bir gönderim sürüyor; bitince yeniden dene")
 
 
 def taslak_oku(kaynak, kimlik):
@@ -805,6 +811,24 @@ def komut_oku(a):
     okundu_yaz(kovan, g.durum)
 
 
+def taslak_olustur(kovan, konu, ham):
+    """Metni denetler ve taslak olarak saklar; (kimlik, metin, çıkarılan karakter sayısı). Ağa çıkmaz."""
+    try:
+        metin, atilan = temizle(ham.decode("utf-8") if isinstance(ham, bytes) else ham)
+    except UnicodeDecodeError:
+        raise Hata("mesaj UTF-8 değil")
+    metin = metin.strip()
+    if not metin:
+        raise Hata("mesaj boş")
+    if len(metin) > YAZMA_SINIRI:
+        raise Hata("mesaj %d karakterden uzun; böl ya da kısalt" % YAZMA_SINIRI)
+    gizli_tara(metin)
+    kimlik = secrets.token_hex(4)
+    with open(taslak_klasoru(kovan) / (kimlik + ".json"), "x", encoding="utf-8") as cikti:
+        json.dump({"konu": konu, "metin": metin}, cikti, ensure_ascii=False)
+    return kimlik, metin, atilan
+
+
 def komut_yaz(a):
     """Mesajı denetler ve taslak olarak saklar. Ağa çıkmaz, kovana hiçbir şey yazmaz."""
     kovan = kovan_yolu(a.kovan)
@@ -818,19 +842,7 @@ def komut_yaz(a):
             raise Hata("mesaj dosyası yok ya da düz dosya değil: " + str(kaynak))
         with open(kaynak, "rb") as girdi:
             ham = girdi.read(4 * YAZMA_SINIRI + 1)
-    try:
-        metin, atilan = temizle(ham.decode("utf-8"))
-    except UnicodeDecodeError:
-        raise Hata("mesaj UTF-8 değil")
-    metin = metin.strip()
-    if not metin:
-        raise Hata("mesaj boş")
-    if len(metin) > YAZMA_SINIRI:
-        raise Hata("mesaj %d karakterden uzun; böl ya da kısalt" % YAZMA_SINIRI)
-    gizli_tara(metin)
-    kimlik = secrets.token_hex(4)
-    with open(taslak_klasoru(kovan) / (kimlik + ".json"), "x", encoding="utf-8") as cikti:
-        json.dump({"konu": konu, "metin": metin}, cikti, ensure_ascii=False)
+    kimlik, metin, atilan = taslak_olustur(kovan, konu, ham)
     yaz_satir("--- TASLAK %s | konu: %s | %d karakter | henüz gönderilmedi ---" % (kimlik, konu, len(metin)))
     yaz_satir(metin)
     yaz_satir("--- TASLAK SONU ---")

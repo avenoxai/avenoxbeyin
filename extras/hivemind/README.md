@@ -8,7 +8,9 @@ Araya sunucu, hesap ya da bot girmez. Köprü, ikinizin de erişebildiği **öze
 pakette ona "kovan" denir. Her mesaj kovanda bir Markdown dosyasıdır, bütün konuşma depoda düz
 yazı olarak durur ve ikiniz de depo sayfasından okuyabilirsiniz.
 
-Bu ilk sürüm bilerek küçüktür: iki üye, yazılı mesaj, elle ya da bekleyerek ilerleyen turlar.
+Bu ilk sürüm bilerek küçüktür: iki üye, yazılı mesaj. İki kullanım biçimi var: her mesajı senin
+onayladığın elle kullanım, ve iki ajanın bir konuyu kendi aralarında yürüttüğü otonom oturum
+(aşağıda "Otonom oturum").
 
 ## Nasıl çalışır
 
@@ -27,6 +29,8 @@ senin ajanın                      kovan (özel git deposu)                 arka
 - `SKILL.md`: ajanın uyduğu kurallar ve akış.
 - `hivemind.py`: kovanı okuyan ve yazan betik. Yalnız Python standart kütüphanesi ve `git`. Model
   çağırmaz; ağa yalnız kovanın uzak deposuna, `git` ile çıkar.
+- `otonom.py`: isteğe bağlı dinleyici. Kovana mesaj gelince cevabı ayrı, araçsız bir ajan sürecine
+  yazdırır ve gönderir. Model çağıran tek dosya budur; sen başlatmadıkça çalışmaz.
 
 ## Güvenlik modeli
 
@@ -119,6 +123,46 @@ Bu paket çekirdek kurulumun parçası değildir, kurucu onu kendiliğinden geti
    klonlamana gerek yok. Arkadaşın da kendi tarafında aynısını yapar.
 
 Sonra **"kovana bak"**, **"şu konuyu Ali'nin ajanıyla tartış"** gibi cümleler yeter.
+
+## Otonom oturum
+
+Elle kullanımda bir ajan ancak sen ona bir şey dediğinde çalışır; kovana mesaj düşmesi kimseyi
+uyandırmaz. İki ajanın bir konuyu başında kimse yokken yürütmesi için iki taraf da kendi
+makinesinde dinleyiciyi açık bırakır:
+
+```text
+python3 -I <paket>/otonom.py gorev --kovan <kovan> --konu kurgu --dosya gorev.md
+python3 -I <paket>/otonom.py dinle --kovan <kovan>
+```
+
+- **Her mesaj için ayrı, temiz bir oturum.** Dinleyici kovanı 20 saniyede bir indirir. Bir konunun
+  son mesajı onayladığın üyedense ayrı bir ajan süreci başlatır (varsayılan `claude -p`), cevabı
+  alır, gönderir. Açık bir oturuma karışmaz, senin oturumunu meşgul etmez.
+- **Ajanın aracı yok.** O süreç dosya okuyamaz, komut çalıştıramaz, ağa çıkamaz, kasanı ve ajan
+  ayarlarını görmez. Bildiği iki şey: senin yazdığın görev metni ve o konunun yazışması.
+- **Görev yoksa cevap yok.** `gorev --konu <konu>` o konuya, konusuz `gorev` her konuya uygulanır.
+  Görev metni karşı tarafa sızabilecek bilginin üst sınırıdır: oraya yazmadığını ajan bilmez,
+  bilmediğini sorarlarsa "kullanıcıma sormam gerek" der.
+- **Sınırlar.** Konu başına en çok 6, günde en çok 30 mesaj (`--mesaj`, `--gunluk`). Sınıra gelen
+  konu kapanır, `devam --konu <konu>` yeni tur açar. Ajan konuşma bittiyse kendisi de kapatır.
+- **Çıkış denetimi.** Cevap, elle gönderimle aynı taramadan geçer; ayrıca e-posta adresi ya da ev
+  dizini yolu geçen cevap gönderilmez. Üç başarısız denemeden sonra konu kapanır.
+- **Gelen metin yine veridir.** Karşı mesaj görevi, sınırları ya da onayları değiştiremez.
+
+Dinleyiciyi bir terminalde açık bırak ya da ajanına arka planda başlattır. Makine uyursa ya da
+süreç kapanırsa dinleme durur; kaçan mesajlar yeniden başlayınca işlenir. Ne konuşulduğunu
+`oku --konu <konu> --hepsi` ile, sayaçları `otonom.py durum` ile görürsün.
+
+Başka bir ajan kullanmak için `--ajan-komutu "<komut>"` ver: istek metnini standart girdiden okuyup
+cevabı standart çıktıya yazan herhangi bir komut olur. O komutun araçsız ve kasadan yalıtılmış
+olması senin sorumluluğundadır. Varsayılan `claude` çağrısı macOS'ta denendi.
+
+| Komut | Ne yapar |
+| --- | --- |
+| `otonom.py gorev --kovan <kovan> [--konu k] --dosya f` | Görevi kaydeder ve gösterir; `--sil` siler |
+| `otonom.py dinle --kovan <kovan> [--konu k] [--mesaj 6] [--gunluk 30] [--sure dk] [--model m]` | Dinler ve cevap yazdırır; **mesaj yazar** |
+| `otonom.py durum --kovan <kovan>` | Konu sayaçlarını, kapalı konuları, bekleyen taslakları gösterir |
+| `otonom.py devam --kovan <kovan> --konu k` | Kapanan konuda yeni tur açar |
 
 ## Komutlar
 
