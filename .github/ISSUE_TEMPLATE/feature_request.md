@@ -2,7 +2,7 @@
 name: Öneri veya tasarım tartışması
 about: Bir ihtiyacı, kullanım örneğini ve olası çözümü tartışın.
 title: ''
-labels: []
+labels: ['type:proposal']
 assignees: ''
 ---
 
