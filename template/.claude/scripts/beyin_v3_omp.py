@@ -100,8 +100,10 @@ function send(state, event, payload) {
   })
 }
 
-// OMP lifecycle mapping (same six events as the other adapters):
-//   session_start          -> SessionStart (context pinned, injected on the first prompt)
+// OMP lifecycle mapping (six Beyin adapter events; AgentSession.newSession() emits
+// session_switch with reason "new" instead of a second session_start):
+//   session_start          -> SessionStart (context pinned per session, injected on first prompt)
+//   session_switch (new)   -> SessionStart (context pinned for the newly started session)
 //   before_agent_start     -> UserPromptSubmit (first prompt carries the SessionStart context)
 //   tool_result (writes)   -> PostToolUse
 //   session_stop           -> Stop
@@ -123,9 +125,17 @@ export default function (pi) {
     return subagents.get(session) ? null : session
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  const startSession = async (ctx) => {
     const session = inVaultOf(ctx)
     if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session }))
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    await startSession(ctx)
+  })
+
+  pi.on("session_switch", async (event, ctx) => {
+    if (event?.reason === "new") await startSession(ctx)
   })
 
   pi.on("before_agent_start", async (event, ctx) => {
