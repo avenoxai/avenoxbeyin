@@ -174,7 +174,7 @@ APP_JS = r"""
     if (sonuclar[1].status === 'fulfilled') {
       const sayim = {};
       sonuclar[1].value.gorevler.forEach(function (g) { sayim[g.durum] = (sayim[g.durum] || 0) + 1; });
-      const acik = (sayim.inbox || 0) + (sayim.active || 0) + (sayim.waiting || 0) + (sayim.blocked || 0);
+      const acik = sonuclar[1].value.gorevler.filter(function (g) { return g.acik; }).length;
       alan.append(kart('Açık görev', String(acik), el('span', { class: 'rozet', text: (sayim.active || 0) + ' aktif · ' + (sayim.blocked || 0) + ' engellenmiş' })));
     }
     const liste = bosalt($('kokpit-makbuzlar'));
@@ -191,6 +191,10 @@ APP_JS = r"""
   let gorevVerisi = null;
   function durumSecici(secili, durumlar) {
     const secim = el('select', { 'aria-label': 'Durum', disabled: SALT_OKUNUR });
+    if (durumlar.indexOf(secili) < 0) {
+      // A hand-written status the board has no column for: shown as is, until a column is chosen.
+      secim.append(el('option', { value: '', text: secili || 'durum yok', selected: true, disabled: true }));
+    }
     durumlar.forEach(function (d) { secim.append(el('option', { value: d, text: DURUM[d] || d, selected: d === secili })); });
     return secim;
   }
@@ -216,12 +220,18 @@ APP_JS = r"""
     if (!gorevVerisi) { return; }
     const filtre = $('proje-filtre').value;
     const pano = bosalt($('gorev-pano'));
-    gorevVerisi.durumlar.forEach(function (d) {
-      const kartlar = gorevVerisi.gorevler.filter(function (g) { return g.durum === d && (!filtre || g.proje === filtre); });
-      const sutun = el('div', { class: 'sutun' }, el('h3', {}, el('span', { text: DURUM[d] || d }), el('span', { text: String(kartlar.length) })));
-      kartlar.forEach(function (g) { sutun.append(gorevKarti(g, gorevVerisi.durumlar)); });
+    const durumlar = gorevVerisi.durumlar;
+    function sutunCiz(baslik, kartlar) {
+      const sutun = el('div', { class: 'sutun' }, el('h3', {}, el('span', { text: baslik }), el('span', { text: String(kartlar.length) })));
+      kartlar.forEach(function (g) { sutun.append(gorevKarti(g, durumlar)); });
       pano.append(sutun);
+    }
+    const gorunen = gorevVerisi.gorevler.filter(function (g) { return !filtre || g.proje === filtre; });
+    durumlar.forEach(function (d) {
+      sutunCiz(DURUM[d] || d, gorunen.filter(function (g) { return g.durum === d; }));
     });
+    const diger = gorunen.filter(function (g) { return durumlar.indexOf(g.durum) < 0; });
+    if (diger.length) { sutunCiz('Diğer', diger); }
   }
   async function gorevler() {
     try { gorevVerisi = await api('/api/gorevler'); }

@@ -130,9 +130,16 @@ def _text(value):
 
 
 def task_view(record):
+    # Read the status as the core does (`durum` alias, case and Turkish letters folded): a hand-written
+    # `Active` sits in its column, and `acik` counts an unknown word (`todo`) as open like triage does.
+    from beyin_v3 import _is_closed_task, _status_value, _status_word
+    from beyin_v3_sync import TASK_STATUSES
+    word = _status_word(record)
     priority = record.get('priority')
     return {
-        'id': record['id'], 'baslik': _title(record), 'durum': _text(record.get('status')),
+        'id': record['id'], 'baslik': _title(record),
+        'durum': word if word in TASK_STATUSES else _text(_status_value(record)),
+        'acik': not _is_closed_task(record),
         'proje': _text(record.get('project')), 'sorumlu': _text(record.get('owner')),
         'oncelik': None if priority is None or isinstance(priority, (dict, list)) else str(priority)[:40],
         'bitis': _text(record.get('due_at')), 'revizyon': record.get('revision'),
@@ -231,9 +238,11 @@ class Core:
         superseded = store._superseded_ids(records)
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
         eligible, stale = store._eligible('internal', records=tasks)
+        from beyin_v3 import _is_closed_task, _status_word
         order = {status: index for index, status in enumerate(self.statuses)}
-        eligible.sort(key=lambda r: (order.get(r.get('status'), len(order)), str(r.get('due_at') or '9999'),
-                                     _title(r).casefold()))
+        # Open tasks first, so the MAX_TASKS cut never drops an open task with an unknown status word.
+        eligible.sort(key=lambda r: (_is_closed_task(r), order.get(_status_word(r), len(order)),
+                                     str(r.get('due_at') or '9999'), _title(r).casefold()))
         return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
                 'kisaltildi': len(eligible) > MAX_TASKS, 'eski': stale, 'durumlar': list(self.statuses)}
 

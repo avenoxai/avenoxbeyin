@@ -462,6 +462,31 @@ class WebWriteTest(WebFixture):
             self.assertEqual(response.status, 400, bad)
         self.assertFalse(list((self.state / 'web').glob('istek-*')))  # request files never linger
 
+    def test_hand_written_task_statuses_reach_the_board_as_the_core_reads_them(self):
+        # task-create always writes a canonical status; a task file written by hand or by another tool
+        # may use any case, the Turkish `durum` alias, or a word the board has no column for.
+        for name, fields in (('buyuk-harf', {'status': 'Active'}), ('turkce', {'durum': 'blocked'}),
+                             ('bilinmeyen', {'status': 'todo'}), ('kapali', {'status': 'Done'})):
+            meta = dict({'id': 'el-' + name, 'kind': 'task', 'title': 'El ' + name, 'revision': 1}, **fields)
+            self.write(f'tasks/el-{name}.md', '---\n' + json.dumps(meta) + '\n---\nElle yazılmış görev.\n')
+        self.core.run('sync')
+        cookie, csrf = self.login()
+        status, data = self.get_json('/api/gorevler', cookie)
+        self.assertEqual(status, 200)
+        durum = {g['id']: g['durum'] for g in data['gorevler']}
+        self.assertEqual([durum[i] for i in ('el-buyuk-harf', 'el-turkce', 'el-bilinmeyen', 'el-kapali', 'acik-gorev')],
+                         ['active', 'blocked', 'todo', 'done', 'active'])
+        acik = {g['id'] for g in data['gorevler'] if g.get('acik')}
+        self.assertEqual(acik, {'el-buyuk-harf', 'el-turkce', 'el-bilinmeyen', 'acik-gorev'})  # todo: open, as triage
+        # Open tasks come before closed ones, so the MAX_TASKS cut drops a closed task first.
+        order = [g['id'] for g in data['gorevler']]
+        self.assertLess(order.index('el-bilinmeyen'), order.index('el-kapali'))
+        # The board can move a task that only had the alias into a column of its own.
+        response, body = self.request('POST', '/api/gorev/durum', self.write_headers(cookie, csrf),
+                                      {'id': 'el-turkce', 'revizyon': 1, 'durum': 'active'})
+        self.assertEqual(response.status, 200, body)
+        self.assertEqual(json.loads(body)['gorev']['durum'], 'active')
+
     def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
         # Started from a Claude Code Bash tool, the server inherits that session's id (#212).
         cookie, csrf = self.login()
@@ -1039,6 +1064,15 @@ class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_board_and_cockpit_show_every_task_the_server_sends(self):
+        script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=15,

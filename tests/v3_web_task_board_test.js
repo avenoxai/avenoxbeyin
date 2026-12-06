@@ -1,0 +1,86 @@
+// Run via WebTaskBoardTest; stdin is the real /app.js source.
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+class Element {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.textContent = '';
+    this.value = '';
+    this.className = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.selected = false;
+    this.title = '';
+    this.classList = { add() {}, toggle() {} };
+  }
+  get firstChild() { return this.children[0]; }
+  get options() { return this.children; }
+  append(...children) { this.children.push(...children); }
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+  setAttribute() {}
+  addEventListener() {}
+  all() { return [this, ...this.children.flatMap(child => (child.all ? child.all() : []))]; }
+}
+
+// What /api/gorevler sends for hand-written tasks: `durum` as the core reads it, `acik` from the core.
+const gorevler = {
+  durumlar: ['inbox', 'active', 'waiting', 'blocked', 'done', 'cancelled'],
+  toplam: 4, kisaltildi: false, eski: 0,
+  gorevler: [
+    { id: 'a', baslik: 'Aktif', durum: 'active', acik: true },
+    { id: 'b', baslik: 'Engelli', durum: 'blocked', acik: true },
+    { id: 't', baslik: 'Yapilacak', durum: 'todo', acik: true },
+    { id: 'd', baslik: 'Bitmis', durum: 'done', acik: false },
+  ],
+};
+const nodes = new Map();
+const get = id => {
+  if (!nodes.has(id)) { nodes.set(id, new Element(id)); }
+  return nodes.get(id);
+};
+const window = { location: { hash: '#gorevler' }, addEventListener(name, handler) { this[name] = handler; } };
+const document = {
+  querySelector: () => ({ content: '1' }),
+  querySelectorAll: () => [],
+  getElementById: get,
+  createElement: tag => new Element(tag),
+  createTextNode: text => Object.assign(new Element('#text'), { textContent: text }),
+  addEventListener(name, handler) { this[name] = handler; },
+  body: new Element('body'),
+};
+const answers = {
+  '/api/gorevler': gorevler, '/api/durum': { kasa: 'sentetik' }, '/api/doktor': { durum: 'observed_metadata' },
+  '/api/makbuzlar': { makbuzlar: [], gun: 7 },
+};
+const fetch = url => Promise.resolve({ ok: true, status: 200, json: async () => answers[url] });
+vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout });
+document.DOMContentLoaded();
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+(async () => {
+  await settle();
+  const columns = get('gorev-pano').children;
+  const cards = column => column.all().filter(node => node.className === 'gorev').map(node => node.children[0].textContent);
+  const titled = name => columns.find(column => column.children[0].children[0].textContent === name);
+  // Every task the server sent is on the board; a word without a column of its own goes to "Diğer".
+  assert.deepEqual(columns.flatMap(cards).sort(), ['Aktif', 'Bitmis', 'Engelli', 'Yapilacak']);
+  assert.deepEqual(cards(titled('Diğer')), ['Yapilacak']);
+  const select = titled('Diğer').all().find(node => node.tag === 'select');
+  assert.equal(select.options[0].textContent, 'todo');
+  assert.equal(select.options[0].disabled, true);
+  assert.equal(select.options.length, gorevler.durumlar.length + 1);
+  // One column per known status, and the one extra column.
+  assert.equal(columns.length, gorevler.durumlar.length + 1);
+
+  window.location.hash = '#kokpit';
+  window.hashchange();
+  await settle();
+  const open = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
+  assert.equal(open.children[1].textContent, '3');
+})().catch(error => { console.error(error); process.exit(1); });
