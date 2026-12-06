@@ -1328,6 +1328,51 @@ class MutationQueueTest(unittest.TestCase):
             self.assertIn(path.relative_to(self.vault).as_posix(), indexed)
             self.assertEqual(path.read_bytes(), written)
 
+    def test_note_and_task_create_replay_reconcile_crlf_files(self):
+        (self.vault / 'notes').mkdir(exist_ok=True)
+        mutation.enqueue_mutation(self.state, 'note_create', 'notes/crlf-create.md',
+                                  {'text': 'Line 1\nLine 2', 'metadata': {'kind': 'note'}})
+        self.sync.note_create('notes/crlf-create.md', 'Line 1\nLine 2', {'kind': 'note'})
+        note_path = self.vault / 'notes/crlf-create.md'
+        crlf_note = note_path.read_bytes().replace(b'\n', b'\r\n')
+        note_path.write_bytes(crlf_note)
+        res_note = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((res_note['applied'], res_note['conflicts'], res_note['failed']), (1, 0, 0), res_note)
+        self.assertTrue(res_note['mutations'][0]['idempotent'])
+        self.assertEqual(note_path.read_bytes(), crlf_note)
+        self.assertFalse(list((self.vault / 'notes').glob('*.sync-conflict-*.md')))
+
+        meta = {'id': 't-crlf', 'title': 'CRLF Task', 'status': 'active', 'owner': 'dev'}
+        mutation.enqueue_mutation(self.state, 'task_create', 'tasks/t-crlf.md',
+                                  {'text': 'Task line 1\nTask line 2', 'metadata': meta})
+        self.sync.task_create('tasks/t-crlf.md', 'Task line 1\nTask line 2', dict(meta))
+        task_path = self.vault / 'tasks/t-crlf.md'
+        crlf_task = task_path.read_bytes().replace(b'\n', b'\r\n')
+        task_path.write_bytes(crlf_task)
+        res_task = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((res_task['applied'], res_task['conflicts'], res_task['failed']), (1, 0, 0), res_task)
+        self.assertTrue(res_task['mutations'][0]['idempotent'])
+        self.assertEqual(task_path.read_bytes(), crlf_task)
+        self.assertFalse(list((self.vault / 'tasks').glob('*.sync-conflict-*.md')))
+
+        conflict_note = self.vault / 'notes/crlf-conflict.md'
+        conflict_note.write_bytes(b'Different note\r\n')
+        mutation.enqueue_mutation(self.state, 'note_create', 'notes/crlf-conflict.md',
+                                  {'text': 'Line 1\nLine 2', 'metadata': {'kind': 'note'}})
+        conflict_task = self.vault / 'tasks/t-conflict.md'
+        conflict_task.write_bytes(
+            b'---\n{"id": "t-conflict", "kind": "task", "revision": 1, "status": "active", "title": "Other"}\n---\n'
+            b'Different body\r\n')
+        mutation.enqueue_mutation(self.state, 'task_create', 'tasks/t-conflict.md',
+                                  {'text': 'Expected body\nLine 2',
+                                   'metadata': {'id': 't-conflict', 'title': 'Other', 'status': 'active', 'owner': 'dev'}})
+        res_conflict = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((res_conflict['applied'], res_conflict['conflicts'], res_conflict['failed']), (0, 2, 0),
+                         res_conflict)
+        self.assertEqual(len(list((self.vault / 'notes').glob('crlf-conflict.sync-conflict-*.md'))), 1)
+        self.assertEqual(len(list((self.vault / 'tasks').glob('t-conflict.sync-conflict-*.md'))), 1)
+        self.assertEqual(conflict_note.read_bytes(), b'Different note\r\n')
+
 
 if __name__ == "__main__":
     unittest.main()
