@@ -26,10 +26,12 @@ def scan_skips_file(name):
 # File-sync services keep both sides of a clash as two files (#205). Some name the copy with
 # their own stamp; nothing a person types looks like it, so such a copy is left out of the
 # index with a warning, and never moved: the user decides which side is right.
+# The stamp may hold one level of parentheses: a Mac renamed "MacBook Pro (2)" names the copy, and
+# Dropbox numbers a repeated clash "(… conflicted copy 2026-10-06 (1))".
+_IN_STAMP = r'(?:[^()]|\([^()]*\))*'
 _STAMPED_COPY = re.compile(
-    r'.*\((?:[^()]*\bconflicted copy\b[^()]*|[^()]*\bcase conflict\b[^()]*'
-    r'|[^()]*\bçakışan kopya\b[^()]*|[^()]*\bcakisan kopya\b[^()]*'
-    r'|[^()]*\btekrarlanan kopya\b[^()]*|[^()]*\bçakışma kopyası\b[^()]*|[^()]*\bcakisma kopyasi\b[^()]*)\)\.md'
+    r'.*\(' + _IN_STAMP + r'\b(?:conflicted copy|case conflict|çakışan kopya|cakisan kopya'
+    r'|tekrarlanan kopya|çakışma kopyası|cakisma kopyasi)\b' + _IN_STAMP + r'\)\.md'
     r'|.*\.sync-conflict-\d{8}(?:-\d{6})?-[0-9A-Za-z]+\.md'
     r'|.*_conflict-\d{8}-\d{6}\.md', re.IGNORECASE)
 
