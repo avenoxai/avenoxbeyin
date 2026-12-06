@@ -374,8 +374,9 @@ def _passages(record):
     out = []
     for head, start, end in split_blocks(text):
         body = _passage_tokens(text[start:end])
-        out.append([head, start, end, " ".join(sorted(_passage_tokens(head + " " + text[start:end]) | meta)),
-                    " ".join(sorted((_passage_tokens(head) | meta) - body))])
+        heading = _passage_tokens(head) | meta
+        out.append([head, start, end, " ".join(sorted(heading | body)),
+                    " ".join(sorted(heading - body))])
     meta = " ".join(sorted(meta))
     return out or [["", 0, 0, meta, meta]]  # a title/facts-only record stays findable
 
