@@ -11,7 +11,8 @@ import time
 import tempfile
 import math
 
-from beyin_v3 import _receipt_lf, _untrusted, effective_visibility, inside_nested_checkout
+from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
+                      _status_word, _untrusted, effective_visibility, inside_nested_checkout)
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -161,6 +162,104 @@ def _withheld_view_receipts(db):
     return set()
 
 
+def render(metadata, body):
+    return '---\n' + json.dumps(metadata, ensure_ascii=False, indent=2) + '\n---\n' + body
+
+
+def _receipt_harness(event):
+    """Receipt source fields naming the client; RECEIPT_CLIENTS persist as manual + client (#385).
+
+    Released 3.12.0 and older reject an unknown `harness` in a receipt source, so a receipt
+    written here would degrade their sync after a rollback or on another device that shares the
+    vault. They ignore `client`. The runtime index keeps the client name as the harness, so the
+    receipt still closes that client's checkpoint and Stop reminder.
+    """
+    harness = event['harness']
+    if harness in RECEIPT_CLIENTS:
+        return {'harness': 'manual', 'client': harness}
+    fields = {'harness': harness}
+    if isinstance(event.get('client'), str):
+        fields['client'] = event['client']
+    return fields
+
+
+EXTERNAL_REASON_PREFIX = 'Kasa dışı iş gerekçesi: '
+
+
+def external_work_reason(event):
+    """Portable external declaration: the sole legacy ref is this receipt itself."""
+    ident, summary = event.get('event_id'), event.get('summary')
+    if (not isinstance(ident, str) or not isinstance(summary, str)
+            or event.get('refs') != ['receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md']):
+        return None
+    first, separator, _ = summary.partition('\n\n')
+    if separator and first.startswith(EXTERNAL_REASON_PREFIX):
+        return first[len(EXTERNAL_REASON_PREFIX):].strip() or None
+    return None
+
+
+def render_receipt(event):
+    """A receipt source as receipt() writes it; SessionStart compares an indexed event with it."""
+    metadata = {'kind': 'receipt', 'event_id': event['event_id'], **_receipt_harness(event),
+                'refs': event['refs'], 'visibility': 'internal'}
+    for field in ('links', 'created_at', 'session'):
+        if event.get(field):
+            metadata[field] = event[field]
+    return render(metadata, event['summary'] + '\n')
+
+
+def review_health(store, today=None, source_verified=False):
+    """Notes whose own `review_at` date has come: an idea to revisit, not a task to do.
+
+    Only notes that set `review_at` are decoded (the payload is prefiltered in SQLite, so a
+    vault without the field pays no whole-index read); a retired note (by status or by another
+    note's supersedes) or a rejected one is not listed. A date in the rejected_at/due_at grammar
+    (time and offset ignored) on or before today (local) is due, oldest first; any other value
+    is listed apart instead of being guessed. An empty property (`review_at:` left by Obsidian)
+    or a Templater placeholder is not a date yet and is skipped. Information only.
+    """
+    today = today or datetime.now().date()
+    with store._connect() as db:
+        # _json() writes compact keys, so every record that sets the field contains this text.
+        records = [json.loads(row[0]) for row in db.execute(
+            'SELECT payload FROM records WHERE instr(payload, ?) > 0 ORDER BY id', ('"review_at":',))]
+    # Triage is a source-facing read without sync: never advertise stale/private
+    # indexed metadata. Doctor retains its existing diagnostic index view.
+    stale_count = 0
+    if source_verified:
+        records, stale_count = store._eligible(records=records)
+    candidates = []
+    for record in records:
+        value = record.get('review_at')
+        if ('review_at' not in record or value is None or (isinstance(value, str) and (
+                not value.strip() or re.fullmatch(r'\{\{[^{}\n]*\}\}', value.strip()))) or
+                _rejected_inference(record) or _status_word(record) in RETIRED_STATUSES):
+            continue
+        candidates.append(record)
+    superseded = store._superseded_ids() if candidates else set()
+    due, invalid = [], []
+    for record in candidates:
+        if record.get('id') in superseded:
+            continue
+        value = record['review_at']
+        try:
+            when = (datetime.strptime(value[:10], '%Y-%m-%d').date()
+                    if isinstance(value, str) and REJECTED_AT.fullmatch(value) else None)
+        except ValueError:
+            when = None
+        if when is None:
+            invalid.append({'id': record.get('id'), 'source': record.get('source'), 'review_at': value})
+        elif when <= today:
+            due.append({'id': record.get('id'), 'source': record.get('source'), 'review_at': when.isoformat(),
+                        'days_overdue': (today - when).days})
+    due.sort(key=lambda entry: (-entry['days_overdue'], entry['source'] or ''))
+    invalid.sort(key=lambda entry: entry['source'] or '')
+    result = {'due_count': len(due), 'due': due[:20], 'invalid_count': len(invalid), 'invalid': invalid[:20],
+              'truncated': len(due) > 20 or len(invalid) > 20}
+    if source_verified:
+        result['stale_count'] = stale_count
+    return result
+
 def latest_receipts(db, vault, sessions=None):
     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
 
@@ -300,7 +399,6 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
               if isinstance(event.get('refs'), list) else []) for stamp, _, source, event, day in matches[:limit]]
     hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault) if vault is not None else set()
     items = []
-    from beyin_v3_sync import external_work_reason
     for stamp, source, event, day, refs in shown:
         if external_work_reason(event):
             refs = []  # The compatibility self-reference is never evidence of a changed note.
@@ -1272,7 +1370,9 @@ _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
 _FRONTMATTER_GENERATED = re.compile(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
 _FRONTMATTER_UPDATED = re.compile(_FRONTMATTER_KEY % '(?:updated|modified)' +
                                   r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
-                                  r'(?:Z|[+-][0-9]{2}:[0-9]{2})?)?)', re.M)
+                                  r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
+                                  # Don't salvage a shorter date/time prefix from an invalid timestamp.
+                                  r'(?![0-9T:.+\-]| [0-9])', re.M)
 
 
 # Agent concepts live in knowledge/; the official template keeps human-curated notes in 500-Knowledge/.
