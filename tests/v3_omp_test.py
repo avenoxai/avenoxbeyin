@@ -1,4 +1,5 @@
 """OMP harness contract: same adapter, same context, real hook handler shapes."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -71,6 +72,38 @@ for (const ctx of [top, sub]) {
   await handlers.session_stop({}, ctx)
 }
 console.log(JSON.stringify(calls))
+"""
+
+MULTI_SESSION_DRIVER = """
+import { pathToFileURL } from "node:url"
+const handlers = {}
+const pi = { on: (name, fn) => { handlers[name] = fn } }
+const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href)
+mod.default(pi)
+const mk = (id, entries = [{ type: "message" }]) => ({
+  cwd: process.env.OMP_CWD,
+  sessionManager: { getSessionId: () => id, getEntries: () => entries },
+})
+const s1 = mk("omp-s1")
+await handlers.session_start({}, s1)
+const s1First = (await handlers.before_agent_start({ prompt: "merhaba" }, s1))?.message?.content ?? null
+const s1Second = (await handlers.before_agent_start({ prompt: "klima kargo DHL" }, s1))?.message?.content ?? null
+await handlers.session_shutdown({}, s1)
+
+const s2 = mk("omp-s2")
+await handlers.session_start({}, s2)
+const sub = mk("omp-sub", [{ type: "session_init", task: "t" }])
+await handlers.session_start({}, sub)
+const s2First = (await handlers.before_agent_start({ prompt: "merhaba" }, s2))?.message?.content ?? null
+const s2Second = (await handlers.before_agent_start({ prompt: "klima kargo DHL" }, s2))?.message?.content ?? null
+await handlers.session_shutdown({}, s2)
+
+const s3 = mk("omp-s3")
+await handlers.session_start({}, s3)
+await handlers.session_shutdown({}, s3)
+const s3AfterShutdown = (await handlers.before_agent_start({ prompt: "merhaba" }, s3))?.message?.content ?? null
+
+console.log(JSON.stringify({ s1First, s1Second, s2First, s2Second, s3AfterShutdown }))
 """
 
 def load(path, name):
@@ -267,6 +300,23 @@ class OMPHarnessTest(unittest.TestCase):
         self.assertEqual(result.get('workerSuppressed'), '1', 'the real child must retain fixture worker isolation')
         self.assertEqual(result['top'], 2, 'top-level session decided again after its shutdown')
         self.assertEqual(result['sub'], 2, 'sub-agent session decided again after its shutdown')
+
+    @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
+    def test_second_session_in_same_process_receives_opening_context(self):
+        self.driver.write_text(MULTI_SESSION_DRIVER, encoding='utf-8')
+        result = self.drive()
+        s1_key = hashlib.sha256(b'omp-s1').hexdigest()[:24]
+        s2_key = hashlib.sha256(b'omp-s2').hexdigest()[:24]
+        self.assertNotEqual(s1_key, s2_key)
+        self.assertIn('OMP köprüsü kuruldu', result['s1First'] or '')
+        self.assertIn('Receipt session=' + s1_key, result['s1First'] or '')
+        self.assertIn('OMP köprüsü kuruldu', result['s2First'] or '')
+        self.assertIn('Receipt session=' + s2_key, result['s2First'] or '')
+        self.assertNotIn('OMP köprüsü kuruldu', result['s1Second'] or '')
+        self.assertIn('notes/klima.md', result['s1Second'] or '')
+        self.assertNotIn('OMP köprüsü kuruldu', result['s2Second'] or '')
+        self.assertIn('notes/klima.md', result['s2Second'] or '')
+        self.assertNotIn('OMP köprüsü kuruldu', result['s3AfterShutdown'] or '')
 
 
 if __name__ == '__main__':
