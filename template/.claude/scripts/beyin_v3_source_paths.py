@@ -1,5 +1,8 @@
 """Shared source inventory rules for sync, migration and cooperative note writes."""
 
+import re
+
+
 EXCLUDED_FILES = {'agents.md', 'claude.md', 'gemini.md', 'skill.md', 'hooks.md', 'config.md', 'settings.md', 'instructions.md', 'codex.md', 'setup.md', 'install.md'}
 EXCLUDED_DIRS = {'node_modules', 'receipts', '__pycache__'}
 # User-chosen directory names (<state>/index.json) are pruned on top of these; see beyin_v3_index.
@@ -18,3 +21,19 @@ def scan_skips_file(name):
     """True when the sync scan never reads a file of this name."""
     folded = name.casefold()
     return name.startswith('.') or not folded.endswith('.md') or folded in EXCLUDED_FILES or folded.startswith('setup-')
+
+
+# File-sync services keep both sides of a clash as two files (#205). Some name the copy with
+# their own stamp; nothing a person types looks like it, so such a copy is left out of the
+# index with a warning, and never moved: the user decides which side is right.
+_STAMPED_COPY = re.compile(
+    r'.*\((?:[^()]*\bconflicted copy\b[^()]*|[^()]*\bcase conflict\b[^()]*'
+    r'|[^()]*\bçakışan kopya\b[^()]*|[^()]*\bcakisan kopya\b[^()]*'
+    r'|[^()]*\btekrarlanan kopya\b[^()]*|[^()]*\bçakışma kopyası\b[^()]*|[^()]*\bcakisma kopyasi\b[^()]*)\)\.md'
+    r'|.*\.sync-conflict-\d{8}(?:-\d{6})?-[0-9A-Za-z]+\.md'
+    r'|.*_conflict-\d{8}-\d{6}\.md', re.IGNORECASE)
+
+
+def stamped_copy(name):
+    """True when a file-sync service named this file as the other side of a clash."""
+    return _STAMPED_COPY.fullmatch(name) is not None
