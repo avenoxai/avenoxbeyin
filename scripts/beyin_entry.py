@@ -1909,6 +1909,12 @@ def _extract_command(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['sessiz']:
+        # Quiet runner: the wrapped command keeps its own flags (even --json), so it skips the option scan.
+        vault = Path(__file__).resolve().parent
+        sys.path.insert(0, str(vault / '.claude/scripts'))
+        import beyin_v3_sessiz as sessiz
+        return sessiz.main(argv[1:], vault)
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
