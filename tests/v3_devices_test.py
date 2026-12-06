@@ -528,6 +528,108 @@ class ComputersSyncTest(Base):
         self.assertEqual(code, 2, err)
         self.assertEqual(json.loads(out)["status"], "busy")
 
+    def test_gitattributes_accepts_multimachine_rules_and_warns_on_archive_union(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Arşiv/*.md -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(attrs["receipts_no_text"])
+        self.assertTrue(attrs["archive_no_text"])
+        self.assertFalse(attrs["archive_union_conflict"])
+        self.assertEqual(attrs["missing_union_rules"], [])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        planned = json.loads(out)
+        self.assertEqual(planned["warnings"], [])
+        self.assertFalse(any(".gitattributes" in step for step in planned["manual_steps"]), planned["manual_steps"])
+
+        # Negative / legacy check: archive merge=union triggers explicit warning and Kararlar.md missing rule
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Arşiv/*.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        legacy_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertFalse(legacy_attrs["archive_no_text"])
+        self.assertTrue(legacy_attrs["archive_union_conflict"])
+        self.assertEqual(legacy_attrs["missing_union_rules"], ["**/Kararlar.md merge=union"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        legacy_plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md merge=union" in w for w in legacy_plan["warnings"]), legacy_plan["warnings"])
+        self.assertTrue(any("Kararlar.md" in s and "Arşiv/*.md -text" in s for s in legacy_plan["manual_steps"]),
+                        legacy_plan["manual_steps"])
+
+        # UTF-8 BOM on first line + combined "-text merge=union" still triggers warning
+        (vault_a / ".gitattributes").write_text(
+            "\ufeffreceipts/** -text\n"
+            "**/Arşiv/*.md -text merge=union\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        bom_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(bom_attrs["receipts_no_text"])
+        self.assertTrue(bom_attrs["archive_no_text"])
+        self.assertTrue(bom_attrs["archive_union_conflict"])
+        self.assertEqual(bom_attrs["missing_union_rules"], [])
+
+    def test_gitattributes_archive_rule_requires_text_for_byte_preservation(self):
+        # PR incelemesinden regresyon: yalniz `eol=lf` ile `git add` CRLF arsiv baytlarini
+        # LF'ye cevirir; `-text` baytlari korur. Kanonik arsiv dogrulamasu `eol=lf`'yi
+        # tek basina yeterli saymamali ve plan `-text` istemeli.
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        archive = vault_a / "Projeler" / "ornek" / "Arşiv" / "2026-12-04.md"
+        archive.parent.mkdir(parents=True)
+        crlf = b"## 2026-12-04\r\n- ornek kayit\r\n<!-- /beyin-compact-v1 -->\r\n"
+        archive.write_bytes(crlf)
+        rel = str(archive.relative_to(vault_a)).replace("\\", "/")
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md eol=lf\n", encoding="utf-8")
+        git(vault_a, "add", "--", rel)
+        env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                               capture_output=True, env=env).stdout
+        self.assertNotEqual(blob, crlf)
+        self.assertNotIn(b"\r", blob)
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["computers"]["gitattributes"]["archive_no_text"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md -text" in step for step in plan["manual_steps"]), plan["manual_steps"])
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md -text\n", encoding="utf-8")
+        # -f: `git add` dosyanin mtime'i ile ayni saniyede yazildiginda index 'racy clean'
+        # sayilir; git bu durumda icerigi eol filtresini uygulamadan karsilastirir ve
+        # `rm --cached`'yi reddeder (Ubuntu git 2.43/2.56'te yeniden uretildi). --cached
+        # worktree dosyasina dokunmaz; -f yalniz index kaydini dusmeye zorlar.
+        git(vault_a, "rm", "-q", "-f", "--cached", "--", rel)
+        git(vault_a, "add", "--", rel)
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                               capture_output=True, env=env).stdout
+        self.assertEqual(blob, crlf)
+
 
 if __name__ == "__main__":
     unittest.main()
