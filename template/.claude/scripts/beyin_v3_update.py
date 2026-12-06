@@ -490,6 +490,7 @@ def _unlink_skill_mirrors(vault, journal):
 
 
 def _apply(vault, state, journal, migration=None):
+    finalized_bytes = None
     if journal['direction'] == 'uninstall':
         _unlink_skill_mirrors(vault, journal)
     if journal['direction'] == 'rollback':
@@ -508,7 +509,8 @@ def _apply(vault, state, journal, migration=None):
                 migration[0].finalize_migration(vault, state, migration[1])
                 marker = state / 'v2-migration.json'
                 journal['migration_result'] = encode(marker.read_bytes()) if marker.exists() else None
-                atomic(state / 'update-journal.json', jbytes(journal))
+                finalized_bytes = jbytes(journal)
+                atomic(state / 'update-journal.json', finalized_bytes)
         before, after = decode(operation['old']), decode(operation['new'])
         actual = path.read_bytes() if path.exists() else None
         if actual != after:
@@ -537,7 +539,7 @@ def _apply(vault, state, journal, migration=None):
         transaction_hook('after_replace', index)
     _prune_emptied_skill_folders(vault, state, journal)
     if journal['direction'] == 'update':
-        atomic(state / 'last-update.json', jbytes(journal))
+        atomic(state / 'last-update.json', finalized_bytes if finalized_bytes is not None else jbytes(journal))
     else:
         (state / 'last-update.json').unlink(missing_ok=True)
     (state / 'update-journal.json').unlink(missing_ok=True)
