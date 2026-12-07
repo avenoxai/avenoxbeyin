@@ -1051,6 +1051,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Hermes platform ayarlari: ' + '; '.join(h_parts))
         if result.get('hermes_platforms_notice'):
             lines.append(result['hermes_platforms_notice'])
+        if result.get('hermes_session_cwd_notice'):
+            lines.append(result['hermes_session_cwd_notice'])
         if result.get('excluded_components'):
             lines.append('Haric tutulan bilesenler: ' + ', '.join(result['excluded_components']))
         if result.get('exclusion_notice'):

@@ -262,7 +262,7 @@ kanalları (`telegram`, `discord`, `slack`, `mattermost`, `matrix`, `signal`, `w
 kanallar. Yerel bir etiket (`cli/tui/gui/desktop/acp/tool/oneshot/local`) ayarla da kanal
 yapılamaz.
 
-Mesajın gönderen dizinini vermeyen bir yerel istemci ek bağlam almaz. Desktop'ta çalışma alanı olarak kasanın seçilmesi veya oturumun kasada oluşturulmuş olması bu dizinin kanıtı sayılmaz.
+Varsayılan ayarda, mesajın gönderen dizinini vermeyen bir yerel istemci ek bağlam almaz. Desktop'ta çalışma alanı olarak kasanın seçilmesi veya oturumun kasada oluşturulmuş olması bu dizinin kanıtı sayılmaz.
 
 Uyarlama kurulmadan önceki davranış Hermes `22063fc` üzerinde incelendi. Bu sürümde klasik CLI ve `chat -q` turlarını da gateway yürütür.
 `PluginContext.session_cwd()` hem açıkça seçilen dizini hem varsayılan dizini aynı biçimde
@@ -281,7 +281,7 @@ gösterebilir. Yamasız Hermes `prompt.submit` isteğinde gönderen terminalin d
 kabul etmez. İlk mesajı da sonradan bağlanan bir istemci gönderebilir.
 Dolayısıyla standart CLI ve TUI'de klasöre göre otomatik bağlam verebilmek için
 Hermes'in **her mesajı gönderen istemcinin yerel çalışma dizinini** o turla
-birlikte eklentiye iletmesi gerekir. Bu bilgi sağlanana kadar yerel tura bağlam verilmez.
+birlikte eklentiye iletmesi gerekir. Varsayılan ayarda bu bilgi sağlanana kadar yerel tura bağlam verilmez.
 [Oturumu sürdürme](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/hermes_cli/gateway_chat.py#L127-L134),
 [mesaj kabul alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_controls.py#L680-L699),
 [oturum dizininin tura bağlanması](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_policy.py#L888-L912).
@@ -413,7 +413,7 @@ ve sonraki isteklerde konuşma geçmişinin parçası olarak modele yeniden gön
 Eklenti yalnız yeni turun bağlamına karar verir; Hermes'in sakladığı geçmişi değiştirmez. Bu
 yüzden:
 
-- Bir mesajlaşma kanalında vault bağlamı almış bir sohbet CLI veya Desktop'ta yerel etiketle
+- Oturum dizini ayarı kapalıyken, bir mesajlaşma kanalında vault bağlamı almış bir sohbet CLI veya Desktop'ta yerel etiketle
   devam ettirilirse yeni turda Beyin bağlam eklemez. Önceki turların saklanan vault metni
   geçmişle birlikte yine modele gidebilir.
 - Bu güncellemeden önce vault dışındaki bir klasörde başlamış yerel bir sohbet devam ettirilirse

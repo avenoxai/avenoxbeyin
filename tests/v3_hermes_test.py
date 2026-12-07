@@ -750,13 +750,14 @@ class HermesHarnessTest(unittest.TestCase):
         hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(self.vault))
         for damaged in ('{bozuk', '[]', '{"enabled": "on"}', '{"schema": 1}'):
             with self.subTest(content=damaged):
-                setting.write_text(damaged, encoding='utf-8')
+                setting.write_text(damaged, encoding='utf-8', newline='\n')
                 self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
                 self.assertIsNone(hooks['pre_llm_call'](session_id='bozuk', user_message='merhaba',
                                                         is_first_turn=True, platform='desktop'))
                 shown = json.loads(self.cli('preferences').stdout)
                 self.assertEqual(shown['hermes_session_cwd'], 'off')
                 self.assertIn('hermes_session_cwd_notice', shown)
+                self.assertIn('hermes-session-cwd.json', self.cli('preferences', '--human').stdout)
                 self.assertEqual(setting.read_text(encoding='utf-8'), damaged, 'Reading never rewrites the file')
         self.opt_in('on')
         doctor = json.loads(self.cli('doctor').stdout)
@@ -768,6 +769,25 @@ class HermesHarnessTest(unittest.TestCase):
                          and 'session' in (self.vault / '.beyin-preferences.json').read_text(encoding='utf-8'),
                          'The opt-in is machine-local state, never a shared preference')
 
+    def test_session_cwd_setting_requires_a_small_regular_versioned_file(self):
+        setting = self.state / self.module.SESSION_CWD_FILE
+        valid = '{"schema": 1, "enabled": true}'
+        for invalid in ('{"enabled": true}', '{"schema": 2, "enabled": true}',
+                        '{"schema": true, "enabled": true}', '{"schema": 1, "enabled": true, "extra": 1}',
+                        '[' * 2000 + ']' * 2000, valid + ' ' * 4096):
+            with self.subTest(invalid=invalid[:55]):
+                setting.write_text(invalid, encoding='utf-8', newline='\n')
+                self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
+        setting.unlink()
+        setting.mkdir()
+        self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
+
+    def test_session_cwd_fallback_ignores_non_string_platform(self):
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(self.vault))
+        for platform in ([], {}):
+            with self.subTest(platform=platform):
+                self.assertIsNone(hooks['pre_llm_call'](session_id='gecersiz-platform', user_message='merhaba',
+                                                        is_first_turn=True, platform=platform))
 
 if __name__ == '__main__':
     unittest.main()

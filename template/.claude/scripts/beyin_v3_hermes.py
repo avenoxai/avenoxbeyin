@@ -34,6 +34,7 @@ import math
 import logging
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import threading
@@ -63,6 +64,7 @@ VAULT_SETTINGS_FILE = ".beyin-hermes.json"
 # Opt-in, machine-local: on a Hermes without the per-submission directory API, accept a local
 # session's own recorded directory (``ctx.session_cwd()``) as its vault membership. Off by default.
 SESSION_CWD_FILE = "hermes-session-cwd.json"
+SESSION_CWD_MAX_BYTES = 4096
 # Same cadence as the V2 nudge: remind a long interactive session to write a receipt.
 REMINDER_EVERY = 15
 REMINDER = "[Hafıza] {n}. mesaj. Anlamlı iş bittiyse `beyin.py receipt --harness hermes` ile kaynak bağlantılı makbuz yaz."
@@ -193,15 +195,23 @@ def read_session_cwd(state):
     if not state:
         return False, True
     path = Path(state) / SESSION_CWD_FILE
-    if path.is_symlink():
-        return False, False
-    if not path.exists():
-        return False, True
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0)
+                or info.st_size > SESSION_CWD_MAX_BYTES):
+            return False, False
+        with path.open("rb") as handle:
+            raw = handle.read(SESSION_CWD_MAX_BYTES + 1)
+        if len(raw) > SESSION_CWD_MAX_BYTES:
+            return False, False
+        data = json.loads(raw.decode("utf-8"))
+    except FileNotFoundError:
+        return False, True
+    except (ValueError, OSError, RecursionError):
         return False, False
-    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+    if (not isinstance(data, dict) or data.keys() != {"schema", "enabled"}
+            or type(data["schema"]) is not int or data["schema"] != 1
+            or type(data["enabled"]) is not bool):
         return False, False
     return data["enabled"], True
 
@@ -549,7 +559,8 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
         """
         if is_viewer_submission is not None or submission_cwd is not None:
             return None
-        if kw.get("platform") not in LOCAL_PLATFORMS or not callable(session_cwd):
+        platform = kw.get("platform")
+        if not isinstance(platform, str) or platform not in LOCAL_PLATFORMS or not callable(session_cwd):
             return None
         enabled, _ = read_session_cwd(state)
         if not enabled:
