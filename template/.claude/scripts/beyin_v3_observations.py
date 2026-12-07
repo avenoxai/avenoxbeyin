@@ -422,16 +422,21 @@ def decide(engine, ident, decision, reason=None, confirm=None):
             _refuse_secret(engine.state, reason)
         except ValueError:
             raise ValueError('reason contains a secret') from None
-    rows = _rows(engine.state)
-    if not isinstance(ident, str) or not _ID.fullmatch(ident) or ident not in rows:
-        raise ValueError(UNKNOWN)  # Before the writer lock leaves its folder in the vault.
-    if decision == 'approve' and confirm != confirmation(rows[ident]):
+    # Reject invalid IDs before reading the ledger and unknown IDs before taking the writer lock.
+    if not isinstance(ident, str) or not _ID.fullmatch(ident):
+        raise ValueError(UNKNOWN)
+    row = _rows(engine.state).get(ident)
+    if row is None:
+        raise ValueError(UNKNOWN)
+    if decision == 'approve' and confirm != confirmation(row):
         raise ValueError(NO_CONFIRM)  # The code binds the id, reading and quote, which a row never changes.
     wanted = 'approved' if decision == 'approve' else 'rejected'
     # One writer at a time decides and writes: a parallel approve and reject leave one decision.
     with locked(engine):
         with _lock(engine.state):
-            row = _reconciled(engine.root, engine.state)[ident]
+            row = _reconciled(engine.root, engine.state).get(ident)
+            if row is None:
+                raise ValueError(UNKNOWN)
             if row['status'] == 'pending' and decision == 'reject':
                 _record(engine.state, dict(row, status='rejected', note=None, reason=reason.strip()))
                 return {'status': 'recorded', 'decision': 'rejected', 'id': ident}
