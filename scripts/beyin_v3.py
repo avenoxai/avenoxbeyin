@@ -2169,10 +2169,10 @@ def main(argv=None, return_result=False, outside_check=True):
 
         if args.command == "receipt":
             harness = args.harness or "codex"
-            if not receipt_flags:
+            if args.harness is None and not receipt_flags:
                 # Reject an invalid JSON harness before opening the writable index.
                 payload = request_json(args.file if args.file is not None else "-")
-                if args.harness is None and isinstance(payload, dict) and "harness" in payload:
+                if isinstance(payload, dict) and "harness" in payload:
                     raw_harness = payload["harness"]
                     if not isinstance(raw_harness, str) or raw_harness not in RECEIPT_HARNESSES:
                         raise ValueError("invalid receipt harness")
@@ -3532,6 +3532,9 @@ def main(argv=None, return_result=False, outside_check=True):
                     payload["session"] = args.session
                 if args.link:
                     payload["links"] = args.link
+            elif args.harness is not None:
+                # An explicit harness needs no preflight read for client selection.
+                payload = request_json(args.file if args.file is not None else "-")
             _ensure_scripts_path()
             explicit = payload.get('session')
             log_key = write_log_session(vault, harness, explicit, state)

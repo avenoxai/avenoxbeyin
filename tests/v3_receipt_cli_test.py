@@ -329,6 +329,16 @@ class ReceiptCliTest(unittest.TestCase):
         self.assertFalse(state.exists())
         self.assertEqual(snapshot(self.vault), before)
 
+    def test_explicit_harness_reports_state_failure_before_reading_json(self):
+        state = self.root / 'blocked-state'
+        state.write_bytes(b'not a directory')
+        missing_input = self.root / 'missing-receipt.json'
+        proc = run_python(self.vault / 'beyin.py',
+                          ['--state', state, 'receipt', '--harness', 'claude', '--file', missing_input],
+                          self.vault, self.env)
+        self.assertEqual(proc.returncode, 1, proc.stderr.decode('utf-8'))
+        self.assertEqual(json.loads(proc.stderr)['error'], 'FileExistsError')
+
 
 if __name__ == '__main__':
     unittest.main()
