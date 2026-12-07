@@ -17,6 +17,7 @@ import re
 import socket
 import socketserver
 import sqlite3
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -388,7 +389,7 @@ def scan_ide_usage(cutoff: dt.datetime | None) -> dict[str, Any]:
     oc_db = home / ".local" / "share" / "opencode" / "opencode.db"
     if oc_db.is_file():
         try:
-            con = sqlite3.connect(f"file:{oc_db}?mode=ro", uri=True)
+            con = sqlite3.connect(f"{oc_db.as_uri()}?mode=ro", uri=True)
             for table in ("session_v2", "session"):
                 try:
                     rows = con.execute(
@@ -422,7 +423,7 @@ def scan_ide_usage(cutoff: dt.datetime | None) -> dict[str, Any]:
     omp_db = home / ".omp" / "agent" / "agent.db"
     if omp_db.is_file():
         try:
-            con = sqlite3.connect(f"file:{omp_db}?mode=ro", uri=True)
+            con = sqlite3.connect(f"{omp_db.as_uri()}?mode=ro", uri=True)
             try:
                 rows = con.execute(
                     "SELECT model, requests, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, recorded_at FROM client_usage"
@@ -823,4 +824,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())
