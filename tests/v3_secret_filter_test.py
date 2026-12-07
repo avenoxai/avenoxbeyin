@@ -844,6 +844,23 @@ class SecretFilterTest(unittest.TestCase):
         expected = 'curl -H "X-[REDACTED] -u [REDACTED] https://api.example.com'
         self.assertEqual(redact(command, self.state), (expected, 2))
 
+    def test_curl_without_user_option_skips_early_scan(self):
+        from unittest.mock import patch
+        import beyin_v3_secrets as secrets
+
+        for command in ('curl -usage example.test', 'cu\u200brl --username example.test'):
+            with (
+                self.subTest(command=command),
+                patch.object(secrets, '_redact', wraps=secrets._redact) as scan,
+            ):
+                self.assertEqual(redact(command, self.state), (command, 0))
+                self.assertEqual(scan.call_count, 1)
+
+    def test_curl_user_option_split_by_format_character(self):
+        command = 'cu\u200brl -H "X-Api-Key: SampleKey42" -\u200bu ops:SamplePassword63'
+        expected = 'cu\u200brl -H "X-[REDACTED] -\u200bu [REDACTED]'
+        self.assertEqual(redact(command, self.state), (expected, 2))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"

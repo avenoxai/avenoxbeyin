@@ -567,8 +567,11 @@ def redact(text, state, *, preserve_status=False):
     preserve_status = preserve_status and ': ' in text and '.' in text
     early_curl = []
     # Find curl credentials before another mask can consume an argument's quote.
-    if 'curl' in text.lower() or (not text.isascii() and any(
-            unicodedata.category(c) == 'Cf' for c in text)):
+    # Both the command and a user option must survive format-character removal.
+    probe = text
+    if not text.isascii() and any(unicodedata.category(c) == 'Cf' for c in text):
+        probe = _without_format(probe)
+    if 'curl' in probe.lower() and re.search(r'(?i)[ \t]-(?:u[ \t]|-user[ \t=])', probe):
         _redact(text, (_CURL_USER,), collect=early_curl.extend)
     if not early_curl:
         return _redact_secrets(text, state, preserve_status)
