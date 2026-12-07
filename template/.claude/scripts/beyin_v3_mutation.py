@@ -590,8 +590,9 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                 target_path = source_path(sync_engine, source)
             if action == "note_create":
                 if target_path.is_file():
-                    stored_bytes = target_path.read_bytes()
                     expected_bytes = _created_note(sync_engine, payload)
+                    # A source that disappeared after is_file() must fail even if the payload cannot match.
+                    stored_bytes = target_path.read_bytes()
                     if (expected_bytes is not None and
                             stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
                         mut["status"] = "applied"

@@ -1379,7 +1379,7 @@ class MutationQueueTest(unittest.TestCase):
         from unittest.mock import patch
 
         source = 'notes/disappearing.md'
-        path = self.vault.resolve() / source
+        path = (self.vault / source).resolve()
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b'Existing note\n')
         mutation.enqueue_mutation(self.state, 'note_create', source,
@@ -1388,7 +1388,7 @@ class MutationQueueTest(unittest.TestCase):
 
         def remove_after_check(candidate):
             exists = is_file(candidate)
-            if exists and candidate == path:
+            if exists and candidate.resolve() == path:
                 candidate.unlink()
             return exists
 
@@ -1397,6 +1397,27 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual((result['applied'], result['conflicts'], result['failed']), (0, 0, 1), result)
         self.assertTrue(result['mutations'][0]['error'].startswith('FileNotFoundError:'))
         self.assertFalse(list(path.parent.glob('disappearing.sync-conflict-*.md')))
+
+    def test_note_create_replay_checks_source_after_rendering_expected_bytes(self):
+        from unittest.mock import patch
+
+        source = 'notes/intervening-edit.md'
+        text = 'First line\nSecond line'
+        self.sync.note_create(source, text)
+        path = self.vault / source
+        path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        mutation.enqueue_mutation(self.state, 'note_create', source, {'text': text})
+        created_note = mutation._created_note
+
+        def render_during_external_edit(*args):
+            expected = created_note(*args)
+            path.write_bytes(b'Edited externally\r\n')
+            return expected
+
+        with patch.object(mutation, '_created_note', render_during_external_edit):
+            result = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((result['applied'], result['conflicts'], result['failed']), (0, 1, 0), result)
+        self.assertEqual(path.read_bytes(), b'Edited externally\r\n')
 
     def test_installed_replay_reconciles_task_create_ending_with_cr(self):
         from v3_package_helpers import install, isolated_env
@@ -1415,8 +1436,7 @@ class MutationQueueTest(unittest.TestCase):
         self.assertTrue(before_bytes.endswith(b'\r\n'))
 
         proc = subprocess.run(
-            [sys.executable, str(self.vault / 'beyin.py'), '--state', str(self.state),
-             'mutation-queue', '--replay', '--json'],
+            [sys.executable, str(self.vault / 'beyin.py'), 'mutation-queue', '--replay', '--json'],
             cwd=self.vault, env=env, text=True, encoding='utf-8', capture_output=True, timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
