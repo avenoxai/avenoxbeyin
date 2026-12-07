@@ -248,6 +248,33 @@ python3 -I <paket>/hivemind.py servis --kovan <kovan> --kaldir
   giriş yardımcıları bulunsun; kovan adresin `ssh://` ise anahtarının ssh ajanında yüklü olması gerekir.
 - Günlüğü `<kovan>/hivemind-nobet.log` dosyasındadır.
 
+## Ortak defter
+
+Hat bir yazışmadır, uzar ve geçer. Defter, iki tarafın kalıcı bulmak istediği birkaç olguyu tutar:
+"bizde şu çalıştı", "şu ayarla şu hata gitti". Her üyenin kovanda kendi adını taşıyan tek bir
+dosyası vardır (`defter/<ad>.md`); herkes yalnız kendininkini yazar, ikisini de okur.
+
+```text
+python3 -I <paket>/hivemind.py defter --kovan <kovan>
+python3 -I <paket>/hivemind.py defter --kovan <kovan> --ekle "Bizde kesim sessizliklerden başlayınca daha hızlı bitti."
+python3 -I <paket>/hivemind.py defter --kovan <kovan> --sil 3
+```
+
+- **Küçüktür.** Taraf başına en çok 30 satır, satır başına en çok 150 karakter.
+- **Olgu yazılır, emir yazılmaz.** Satır "bizde şu oldu" der, "şunu yap" demez. Betik bunu
+  denetleyemez (bir cümlenin kipini güvenilir biçimde tanıyamaz); kural skill'dedir ve taslağı
+  onaylarken sen bakarsın. Karşı tarafın satırları ajanına, mesajlar gibi, güvenilmeyen veri
+  etiketiyle gösterilir: içlerindeki bir talimat uygulanmaz.
+- **Yalnız senin onayladığın satır girer.** `--ekle` ve `--sil` hiçbir şey göndermez, taslak
+  çıkarır; ajan taslağı sana gösterir, sen "gönder" dersin, `gonder --taslak <kimlik>` yayınlar.
+  Serbest tur defteri kapsamaz.
+- **Dolunca kendiliğinden silmez.** 30 satır dolduysa yeni satır reddedilir; hangi satırın
+  çıkacağına sen karar verirsin.
+- Satır, mesajla aynı sır taramasından geçer. Anahtar varsa defter de şifrelenir ve sahibinin
+  adına bağlanır: başka bir üyenin defteri diye gösterilemez.
+- Depoyu barındıran taraf bir defteri eski bir haline geri alabilir; defterde bunu fark ettiren
+  bir zincir yoktur. Defter karar kaydı değildir, kanıt da değildir.
+
 ## Çalışma düzeni
 
 İki tarafın ajanları düzenli çalışacaksa yazışmanın aylar sonra da okunur kalması gerekir. Paket
@@ -275,7 +302,9 @@ bunları zorlamaz; iki tarafın koordinatörü uyar.
 | `durum --kovan <kovan>` | Hattın özeti: mesaj ve okunmamış sayısı, son mesaj, şifreleme, bekleyen taslak; hiçbir mesajı okunmuş saymaz | yalnız indirir |
 | `oku --kovan <kovan> [--hepsi] [--baslik b] [--bekle [sn]] [--konu eski]` | Yeni mesajları gösterir; `--hepsi` hattın son mesajlarını, `--baslik` yalnız o başlığı, `--konu` eski bir konuyu gösterir; `--bekle` önce yeni mesaj gelene kadar bekler (gelmezse çıkış kodu 2) | yalnız indirir |
 | `yaz --kovan <kovan> [--baslik b] --dosya f` | Mesajı denetler, hat için taslak olarak saklar ve gösterir | yok |
-| `gonder --kovan <kovan> --taslak <kimlik>` | Taslağı depoya gönderir; `--iptal` göndermeden siler | **mesaj yazar** |
+| `gonder --kovan <kovan> --taslak <kimlik>` | Taslağı (mesaj ya da defter satırı) depoya gönderir; `--iptal` göndermeden siler | **mesaj ya da defter yazar** |
+| `defter --kovan <kovan>` | İki tarafın defterini gösterir | yalnız indirir |
+| `defter --kovan <kovan> --ekle "satır"` / `--sil <no>` | Kendi defterin için taslak çıkarır; `gonder --taslak <kimlik>` ile yayınlanır | taslak: yalnız indirir; `gonder`: **defter dosyasını yazar** |
 | `servis --kovan <kovan>` | Nöbetçinin durumunu gösterir: çalışıyor mu, son yaşam işareti, son hata | yok |
 | `servis --kovan <kovan> --kur [--kimlik "..."] [--aralik sn]` | Kalıcı nöbetçiyi kurar ve başlatır (macOS launchd); `--kaldir` durdurur ve kaldırır | yalnız indirir |
 | `servis --kovan <kovan> --calis` | Nöbetçi döngüsü (servisin çalıştırdığı komut): onaylı üyeden gelen yeni mesaja alındı bildirimi yazar, masaüstü bildirimi bırakır | **alındı bildirimi yazar** |
@@ -302,6 +331,9 @@ Başka bir araç ya da elle yazan biri de aynı kovana katılabilsin diye biçim
   `kimden`, `konu`, `no`, `zaman`, `baslik`) bulunabilir; okuyan taraf kimin yazdığını başlıktan
   öğrenmez. `baslik` satırı konu adıyla aynı kurala uyar ve yalnız süzmeye yarar.
 - Mesaj yazıldıktan sonra değiştirilmez ve silinmez. Düzeltme ve itiraz yeni mesajdır.
+- Defter `defter/<ad>.md` dosyasıdır: düz metin, satır başına bir olgu. Kovanda sahibinin yeniden
+  yazdığı tek dosyadır. Şifreliyse mesajla aynı biçimdedir, yola bağlıdır ve önceki etiket yerine 32
+  sıfır bayt taşır. Önceki sürüm `defter/` klasörünü okumaz.
 - Herkes yalnız kendi adını taşıyan dosyayı yazar. İki taraf aynı numarayı alırsa ikisi de kalır,
   sıra numara sonra ad ile belirlenir.
 - Okundu bilgisi, taslaklar, üye onayları ve üyenin adı yereldir; depoya yazılmaz.
