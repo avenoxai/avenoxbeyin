@@ -1359,19 +1359,44 @@ class MutationQueueTest(unittest.TestCase):
         conflict_note.write_bytes(b'Different note\r\n')
         mutation.enqueue_mutation(self.state, 'note_create', 'notes/crlf-conflict.md',
                                   {'text': 'Line 1\nLine 2', 'metadata': {'kind': 'note'}})
-        conflict_task = self.vault / 'tasks/t-conflict.md'
-        conflict_task.write_bytes(
-            b'---\n{"id": "t-conflict", "kind": "task", "revision": 1, "status": "active", "title": "Other"}\n---\n'
-            b'Different body\r\n')
-        mutation.enqueue_mutation(self.state, 'task_create', 'tasks/t-conflict.md',
-                                  {'text': 'Expected body\nLine 2',
-                                   'metadata': {'id': 't-conflict', 'title': 'Other', 'status': 'active', 'owner': 'dev'}})
+        conflict_source = 'tasks/t-conflict.md'
+        conflict_meta = dict(meta, id='t-conflict')
+        self.sync.task_create(conflict_source, 'Different body\nLine 2', conflict_meta)
+        conflict_task = self.vault / conflict_source
+        conflict_task_bytes = conflict_task.read_bytes().replace(b'\n', b'\r\n')
+        conflict_task.write_bytes(conflict_task_bytes)
+        mutation.enqueue_mutation(self.state, 'task_create', conflict_source,
+                                  {'text': 'Expected body\nLine 2', 'metadata': conflict_meta})
         res_conflict = mutation.replay_mutations(self.vault, self.state, self.sync)
         self.assertEqual((res_conflict['applied'], res_conflict['conflicts'], res_conflict['failed']), (0, 2, 0),
                          res_conflict)
         self.assertEqual(len(list((self.vault / 'notes').glob('crlf-conflict.sync-conflict-*.md'))), 1)
         self.assertEqual(len(list((self.vault / 'tasks').glob('t-conflict.sync-conflict-*.md'))), 1)
         self.assertEqual(conflict_note.read_bytes(), b'Different note\r\n')
+        self.assertEqual(conflict_task.read_bytes(), conflict_task_bytes)
+
+    def test_note_create_replay_reports_source_disappearing_before_read(self):
+        from unittest.mock import patch
+
+        source = 'notes/disappearing.md'
+        path = self.vault.resolve() / source
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'Existing note\n')
+        mutation.enqueue_mutation(self.state, 'note_create', source,
+                                  {'text': 'Queued note', 'metadata': {'evidence_refs': 'invalid'}})
+        is_file = Path.is_file
+
+        def remove_after_check(candidate):
+            exists = is_file(candidate)
+            if exists and candidate == path:
+                candidate.unlink()
+            return exists
+
+        with patch.object(Path, 'is_file', remove_after_check):
+            result = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((result['applied'], result['conflicts'], result['failed']), (0, 0, 1), result)
+        self.assertTrue(result['mutations'][0]['error'].startswith('FileNotFoundError:'))
+        self.assertFalse(list(path.parent.glob('disappearing.sync-conflict-*.md')))
 
     def test_installed_replay_reconciles_task_create_ending_with_cr(self):
         from v3_package_helpers import install, isolated_env
@@ -1390,7 +1415,8 @@ class MutationQueueTest(unittest.TestCase):
         self.assertTrue(before_bytes.endswith(b'\r\n'))
 
         proc = subprocess.run(
-            [sys.executable, str(self.vault / 'beyin.py'), 'mutation-queue', '--replay', '--json'],
+            [sys.executable, str(self.vault / 'beyin.py'), '--state', str(self.state),
+             'mutation-queue', '--replay', '--json'],
             cwd=self.vault, env=env, text=True, encoding='utf-8', capture_output=True, timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
