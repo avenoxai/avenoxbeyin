@@ -85,6 +85,10 @@ Komut `--session` verilmezse geçerli istemci sürecinin oturum kimliğini kulla
 Oturum belirsizse veya hedef o oturumda sunulan notlardan biriyle tekil olarak
 eşleşmiyorsa komut hata verir. Geri bildirim notu düzenlemez, yerel sayacı artırır.
 
+Kimliği kullanım veritabanında kayıtlı bir boş turun tekrarı, daha yeni bir turun
+geri bildirim hedefini silmez. Güncelleme, önceki sürümün kaydetmediği boş tur
+kimliklerini geriye dönük eklemez.
+
 SessionStart, `wrong` ve `stale` sayısının toplamı `ok` sayısından büyük olan notları
 sayar ve tek satır ekler: `Notes marked wrong or stale more often than ok: N. List them with beyin.py feedback --list.`
 Salt okunur `python3 beyin.py feedback --list` aynı notları kimlik, yol ve sayılarla listeler.
