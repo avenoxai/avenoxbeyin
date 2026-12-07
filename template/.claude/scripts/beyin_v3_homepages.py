@@ -371,8 +371,12 @@ def _edit(engine, snapshot, old, new):
 def reconcile(engine, *, on_write=None):
     """Re-read live files for every cell; report only divergent fields for choice."""
     with engine.store._connect() as db:
-        records = (json.loads(row[0]) for row in db.execute(
-            "SELECT payload FROM records WHERE instr(payload, '\"workspace_homepage\"') > 0"))
+        if db.execute(
+            "SELECT 1 FROM records WHERE instr(payload, '\"workspace_homepage\"') > 0 LIMIT 1"
+        ).fetchone() is None:
+            return dict(updated=0, conflicts=[], warnings=[])
+        records = (json.loads(row[1]) for row in db.execute(
+            "SELECT id, payload FROM records WHERE instr(payload, '\"workspace_homepage\"') > 0"))
         pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
         if not pages:
             return dict(updated=0, conflicts=[], warnings=[])
