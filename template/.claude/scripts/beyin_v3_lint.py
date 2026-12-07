@@ -251,6 +251,8 @@ def extract_markdown_links(text):
                 file_target = raw_target
                 heading_part = None
 
+            # Strip the URI query before unquoting so %3F remains part of the filename.
+            file_target = file_target.partition("?")[0]
             if not file_target:
                 continue
 
