@@ -164,13 +164,13 @@ class TraceTest(unittest.TestCase):
 
     def test_unreadable_receipt_marker_keeps_trace_silent_and_refuses_the_write(self):
         self.enable()
-        folder = self.state / 'receipt-reminders'
+        folder = (self.state / 'receipt-reminders').resolve()
         folder.mkdir()
         lstat = os.lstat
         blocked = set()
 
         def unreadable_marker(path, *args, **kwargs):
-            if path in blocked:
+            if isinstance(path, Path) and path.parent.resolve() / path.name in blocked:
                 raise PermissionError('synthetic marker access denied')
             return lstat(path, *args, **kwargs)
 
@@ -196,6 +196,19 @@ class TraceTest(unittest.TestCase):
         with patch.object(os, 'lstat', side_effect=unreadable_marker):
             self.assertEqual(self.hint(1), '')
             self.assertIn(NOTICE, self.hint(2))
+            self.assertEqual(self.write()['status'], 'written')
+
+    def test_receipt_optout_follows_filesystem_case_matching(self):
+        self.enable()
+        folder = self.state / 'receipt-reminders'
+        folder.mkdir()
+        digest = hashlib.sha256(b'synthetic-chat').hexdigest()
+        (folder / (digest.upper() + '.OPTOUT')).touch()
+        if (folder / (digest + '.optout')).is_file():
+            with self.assertRaisesRegex(ValueError, 'suppressed'):
+                self.write()
+            self.assertFalse((self.vault / 'knowledge/conversations').exists())
+        else:
             self.assertEqual(self.write()['status'], 'written')
 
     def test_written_checkpoint_resets_gap_but_not_lifetime_notice_limit(self):
@@ -639,13 +652,13 @@ class InstalledTraceTest(unittest.TestCase):
     def test_unreadable_opt_out_markers_refuse_the_write_without_blaming_kaydetme(self):
         import beyin_v3_chat_trace as trace
         (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
-        folder = self.state / 'receipt-reminders'
+        folder = (self.state / 'receipt-reminders').resolve()
         folder.mkdir(exist_ok=True)
         session = hashlib.sha256(b'synthetic-chat').hexdigest()[:24]
         scandir = os.scandir
 
         def unreadable_folder(path):
-            if path == folder:
+            if isinstance(path, (str, os.PathLike)) and Path(path).resolve() == folder:
                 raise PermissionError('synthetic folder access denied')
             return scandir(path)
 

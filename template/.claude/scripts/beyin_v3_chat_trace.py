@@ -241,10 +241,12 @@ def _reminder_opt_out(state, session):
         with listing:
             for entry in listing:
                 name = entry.name
-                if name.startswith(session) and re.fullmatch(r'[0-9a-f]{64}\..+', name):
-                    if name[64:] == '.optout':
+                candidate = name.lower()
+                if candidate.startswith(session) and re.fullmatch(r'[0-9a-f]{64}\..+', candidate):
+                    if name == candidate and name[64:] == '.optout':
                         return True  # The listing already proves the explicit marker exists.
-                    digests.add(name[:64])
+                    # Let lstat resolve case variants according to the filesystem.
+                    digests.add(candidate[:64])
         return any(reminder_opt_out(folder, digest, strict=True) for digest in digests)
     except OSError:
         raise ValueError('receipt reminder opt-out markers cannot be read; chat trace write refused') from None
