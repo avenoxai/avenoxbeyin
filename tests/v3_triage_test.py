@@ -100,6 +100,20 @@ class TriageTest(unittest.TestCase):
             (self.state / 'companion-bootstrap.json').write_text(json.dumps({'directory': directory}), encoding='utf-8')
         return source
 
+    def test_thread_report_survives_a_date_outside_local_timestamp_range(self):
+        self.thread_source('# Threads\n## Active Threads\n### Topic\n1900-01-01 and 2026-09-01\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+        self.assertEqual(report['open_count'], 1)
+        self.assertEqual([row['last_date'] for row in report['stale_threads']], ['2026-09-01'])
+
+    def test_unsupported_local_timestamps_are_ignored_in_each_date_format(self):
+        from unittest.mock import patch
+        with patch.object(triage_module, 'datetime') as dates:
+            dates.return_value.timestamp.side_effect = OSError('outside platform range')
+            for value in ('1900-01-01', '01.01.1900', '1900/01/01'):
+                with self.subTest(value=value):
+                    self.assertIsNone(triage_module._parse_timestamp(value))
+
     def test_thread_dates_are_latest_valid_iso_mentions_never_mtime(self):
         source = self.thread_source('# Threads\n## Active Threads\n'
             '### Old topic (2026-09-01)\nUpdated 2026-09-27. Invalid 2026-99-01.\n'
