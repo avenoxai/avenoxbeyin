@@ -318,7 +318,7 @@ def _discover(root):
             yield path, session, project, agent_id, agent_type
 
 
-def ingest(state, progress=None, projects_dir=None):
+def ingest(state, projects_dir=None):
     """Değişen transkriptleri ambara yazar. Silinmiş dosyaların satırları kalır."""
     if not _lock.acquire(blocking=False):
         return {'durum': 'zaten_calisiyor'}
@@ -361,8 +361,6 @@ def ingest(state, progress=None, projects_dir=None):
                 con.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?,?)',
                             (f, st.st_mtime, st.st_size, session, project, agent_id, agent_type, time.time()))
             changed += 1
-            if progress:
-                progress(scanned, changed)
         con.execute("INSERT OR REPLACE INTO meta VALUES('last_ingest', ?)",
                     (datetime.now().astimezone().isoformat(timespec='seconds'),))
         con.commit()

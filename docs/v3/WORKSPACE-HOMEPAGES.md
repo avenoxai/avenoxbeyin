@@ -152,7 +152,9 @@ kayıt, değişmiş kimlik ve indeks dışı hedef yazılmaz. `trust:untrusted`,
 oluşturma, tekrar ve eşitlemede reddedilir. Salt okunur hücrenin elle
 değiştirilmesi kaynak yazımı doğurmaz. Normal not yazımı, esas kayda geri yazarken
 frontmatter'ı mevcut JSON biçimine çevirebilir; gövde ve diğer bilgilerin
-içeriği korunur. Eşitleme olmayan salt dosya açma olayı tetikleyici değildir.
+içeriği korunur. Mevcut bir nota seçim eklenirken ve ana sayfadan esas kayda geri
+yazılırken CRLF satır sonlu notların frontmatter'ı CRLF olarak yazılır.
+Eşitleme olmayan salt dosya açma olayı tetikleyici değildir.
 Obsidian'da değiştirme sonrası olağan eşitleme gerekir. Gerçek editörün eşzamanlı
 yazımı mevcut `note-edit` SHA kontrolünün sınırlarına tabidir; çok dosyalı atomik
 bir işlem iddiası yoktur.
