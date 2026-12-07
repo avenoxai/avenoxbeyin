@@ -61,7 +61,8 @@ class TanimaPackTest(unittest.TestCase):
         self.vault.mkdir()
         self.state = self.base / 'state'
         # An installed vault: the pack uses the vault's own privacy gates and owner-only writer.
-        installed = install(self.vault, self.state, isolated_env(self.base / 'home'))
+        self.env = isolated_env(self.base / 'home')
+        installed = install(self.vault, self.state, self.env)
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', 'replace'))
         self.vault = self.vault.resolve()
         (self.vault / 'notes').mkdir(exist_ok=True)
@@ -103,7 +104,7 @@ class TanimaPackTest(unittest.TestCase):
 
     def run_script(self, *args, ok=True):
         result = subprocess.run([sys.executable, '-I', str(PACK / 'tanima.py'), *args], capture_output=True,
-                                text=True, encoding='utf-8', env=inherited_env(), timeout=60)
+                                text=True, encoding='utf-8', env=inherited_env(**self.env), timeout=60)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
         return result
@@ -236,6 +237,20 @@ class TanimaPackTest(unittest.TestCase):
         self.assertEqual(summary['vaka'], 2)
         self.assertNotIn('WITHHELD_', dump)
 
+    def test_pinned_state_secret_rules_are_used(self):
+        text, quote = 'Prefers to sign test reports', 'Use ExamplePrivateMarker9072 for signing'
+        self.write_approval(0, text, quote)
+        (self.state / 'secret-patterns.txt').write_text('ExamplePrivateMarker9072\n', encoding='utf-8')
+        summary, dump = self.exported()
+        self.assertEqual((summary['vaka'], summary['disa_aktarilmayan']), (2, 1))
+        self.assertNotIn('ExamplePrivateMarker9072', dump)
+
+    def test_cases_respect_the_vault_index_exclusion(self):
+        (self.state / 'index.json').write_text('{"excluded_dirs": ["GOZLEMLER"]}', encoding='utf-8')
+        summary, dump = self.exported()
+        self.assertEqual(summary['vaka'], 0)
+        self.assertEqual(json.loads(dump)['cases'], [])
+
     def write_approval(self, number, text, quote, header=None, body=None, **extra):
         """An approval-shaped note made by hand, with the id of its words unless extra says otherwise."""
         ident = observation_id(SESSION, 'tendency', text, quote)
@@ -344,6 +359,16 @@ class TanimaPackTest(unittest.TestCase):
         for bad in (rows[:1], rows + rows[:1], rows + [{'id': 'notes/gozlemler/other.md', 'situation': 'x'}]):
             path = self.write('situations.json', bad)
             self.assertEqual(self.run_script('check', '--cases', str(out), '--situations', str(path), ok=False).returncode, 2)
+
+    def test_situation_cannot_repeat_turkish_words_in_another_case(self):
+        for reading, rewritten in (('Şifre', 'şifre'), ('Müşteri', 'MÜŞTERİ'), ('Arşiv', 'ARŞİV'),
+                                   ('KALDIK', 'kaldık'), ('İptal', 'iptal'), ('ILIK', 'ılık')):
+            with self.subTest(reading=reading):
+                ident = 'notes/gozlemler/o-000000000000.md'
+                cases = self.write('cases.json', {'cases': [{'id': ident, 'expected': reading, 'quotes': []}]})
+                situation = self.write('situation.json', [{'id': ident, 'situation': f'  {rewritten}  '}])
+                self.assertEqual(self.run_script('check', '--cases', str(cases), '--situations', str(situation),
+                                                 ok=False).returncode, 2)
 
     # --- score ---
 

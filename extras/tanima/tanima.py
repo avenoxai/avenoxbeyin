@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 FOLDER = 'notes/gozlemler'
 TYPES = ('tendency', 'reaction', 'correction')
@@ -36,8 +37,8 @@ class Refused(Exception):
 
 
 # The runtime modules the pack takes its rules and writer from, all from the vault's own scripts.
-RUNTIME = ('beyin_v3', 'beyin_v3_jev', 'beyin_v3_observations', 'beyin_v3_projections', 'beyin_v3_secrets',
-           'beyin_v3_sync')
+RUNTIME = ('beyin_v3', 'beyin_v3_index', 'beyin_v3_jev', 'beyin_v3_observations', 'beyin_v3_projections',
+           'beyin_v3_secrets', 'beyin_v3_sync')
 
 
 def _runtime(vault):
@@ -58,13 +59,22 @@ def _runtime(vault):
         if any(Path(module.__file__).resolve().parent != home for module in modules.values()):
             raise old
         core, observations = modules['beyin_v3'], modules['beyin_v3_observations']
+        index, sync = modules['beyin_v3_index'], modules['beyin_v3_sync']
+        config = root / '.beyin-runtime.json'
+        if not sync._is_regular_local_file(config):
+            raise old
+        raw_state = json.loads(config.read_text(encoding='utf-8')).get('state')
+        pinned = Path(raw_state).expanduser() if isinstance(raw_state, str) else None
+        state = core.resolve_state(root, pinned) if pinned is not None and pinned.is_absolute() else core.default_state(root)
+        excluded, _ = index.exclusions(state, root)
         return SimpleNamespace(
-            parse=modules['beyin_v3_sync'].parse, instant=modules['beyin_v3_projections']._receipt_instant,
+            parse=sync.parse, instant=modules['beyin_v3_projections']._receipt_instant,
             identity=observations._identity, open_private_new=observations.open_private_new,
             remote_allowed=modules['beyin_v3_jev'].remote_allowed, sensitive_source=core.sensitive_source,
             untrusted=core._untrusted,
-            redact=modules['beyin_v3_secrets'].redact, state=core.default_state(root))
-    except (ImportError, AttributeError, TypeError):
+            redact=modules['beyin_v3_secrets'].redact, state=state,
+            folder_excluded=any(index.dir_key(part) in excluded for part in Path(FOLDER).parts))
+    except (ImportError, AttributeError, TypeError, OSError, ValueError):
         raise old from None
 
 
@@ -110,7 +120,7 @@ def cases(vault, runtime):
     folder = root / FOLDER
     real_root = root.resolve()
     found, unreadable, withheld = [], 0, 0
-    if folder.is_dir():
+    if not runtime.folder_excluded and folder.is_dir():
         for path in sorted(folder.glob('*.md')):
             source = path.relative_to(root).as_posix()
             try:
@@ -185,7 +195,8 @@ def _rows(cases_file, rows_file, field, allowed=None):
 
 
 def _plain(value):
-    return ' '.join(value.casefold().split())
+    folded = unicodedata.normalize('NFC', value).casefold().replace('i\u0307', 'i').replace('ı', 'i')
+    return ' '.join(folded.split())
 
 
 def check(cases_file, situations_file):
