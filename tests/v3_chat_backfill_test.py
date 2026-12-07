@@ -666,6 +666,23 @@ class BackfillTest(unittest.TestCase):
         for msg in digest['messages']:
             self.assertFalse(any(0xD800 <= ord(ch) <= 0xDFFF for ch in msg['text']))
 
+    def test_show_masks_url_credentials_before_replacing_lone_surrogates(self):
+        sid = '77777777-aaaa-4aaa-8aaa-000000000007'
+        day = '2026-10-03'
+        transcript = Transcript(sid, self.vault, day)
+        transcript.raw(json.dumps({
+            'type': 'user', 'cwd': str(self.vault), 'sessionId': sid, 'timestamp': stamp(day),
+            'message': {'role': 'user',
+                        'content': 'Bağlantı: postgres://tester:Sentetik\ud800Değer42@127.0.0.1/db'},
+        }, ensure_ascii=True))
+        transcript.save(self.folder, self.base + 500)
+        self.enable()
+
+        digest = self.backfill.show(self.vault, self.state, h(sid))
+
+        self.assertEqual(digest['messages'][0]['text'], 'Bağlantı: postgres://[REDACTED]@127.0.0.1/db')
+        self.assertEqual(digest['redacted'], 1)
+
 
 class InstalledBackfillTest(unittest.TestCase):
     def setUp(self):
