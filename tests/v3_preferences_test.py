@@ -590,6 +590,23 @@ class PreferencesTest(unittest.TestCase):
                         read(self.vault)
                     self.assertIn(name, str(caught.exception))
 
+    def test_deeply_nested_settings_are_reported_as_invalid(self):
+        self.state.mkdir()
+        nested = b'[' * 1200  # Malformed even on interpreters with a deeper JSON decoder.
+        cases = (('.beyin-preferences.json', prefs.read),
+                 ('.beyin-daily-layout.json', prefs.read_daily_layout))
+        for prefix in (b'', b'\xef\xbb\xbf'):
+            raw = prefix + nested
+            for name, read in cases:
+                with self.subTest(name=name, prefix=prefix):
+                    (self.vault / name).write_bytes(raw)
+                    with self.assertRaises(json.JSONDecodeError) as caught:
+                        read(self.vault)
+                    self.assertIn(name, str(caught.exception))
+            with self.subTest(name='context-share.json', prefix=prefix):
+                (self.state / 'context-share.json').write_bytes(raw)
+                self.assertEqual(prefs.read_context_share(self.state), ('top', False))
+
 
 class EnvOverrideAllowlistTest(unittest.TestCase):
     """#961: doctor and preferences name every BEYIN_V3_* toggle the runtime reads, and only those."""

@@ -49,12 +49,16 @@ def _load(path):
     try:
         # Decode first so an incomplete BOM still raises UnicodeDecodeError.
         text = path.read_text(encoding='utf-8')
-        return json.loads(text.removeprefix('\ufeff'))
-    except json.JSONDecodeError as exc:
-        raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
     except UnicodeDecodeError as exc:
         raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
                                  exc.reason + ' (' + path.name + ' is not UTF-8)') from None
+    text = text.removeprefix('\ufeff')
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+    except RecursionError:
+        raise json.JSONDecodeError(path.name + ' is not valid JSON: nesting is too deep', text, 0) from None
 
 
 def read(vault):
@@ -224,7 +228,7 @@ def read_context_share(state):
                 data.get('context_share') not in CONTEXT_SHARE_MODES):
             return 'top', False
         return data['context_share'], True
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return 'top', False
 
 
