@@ -577,6 +577,19 @@ class PreferencesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prefs.read_person_template(self.vault)
 
+    def test_truncated_utf8_bom_preserves_decode_error(self):
+        cases = (('.beyin-preferences.json', prefs.read),
+                 ('.beyin-daily-layout.json', prefs.read_daily_layout),
+                 ('.beyin-note-language.json', prefs.read_note_language))
+        for name, read in cases:
+            path = self.vault / name
+            for raw in (b'\xef', b'\xef\xbb'):
+                with self.subTest(name=name, raw=raw):
+                    path.write_bytes(raw)
+                    with self.assertRaises(UnicodeDecodeError) as caught:
+                        read(self.vault)
+                    self.assertIn(name, str(caught.exception))
+
 
 class EnvOverrideAllowlistTest(unittest.TestCase):
     """#961: doctor and preferences name every BEYIN_V3_* toggle the runtime reads, and only those."""

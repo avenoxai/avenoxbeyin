@@ -47,8 +47,9 @@ def preferences_path(vault):
 def _load(path):
     """A settings file that does not parse names itself (#587); the exception type is kept."""
     try:
-        # utf-8-sig: Windows PowerShell 5.1 and Notepad write a BOM.
-        return json.loads(path.read_text(encoding='utf-8-sig'))
+        # Decode first so an incomplete BOM still raises UnicodeDecodeError.
+        text = path.read_text(encoding='utf-8')
+        return json.loads(text.removeprefix('\ufeff'))
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
     except UnicodeDecodeError as exc:
