@@ -360,6 +360,10 @@ Shared skills live in `.agents/skills`; Claude and Kiro see project-local mirror
 POSIX defaults to symlinks and Windows to tracked copies. Copy reconciliation
 preserves simultaneous conflicting changes and reports them. `skill-import`
 imports only the explicitly selected directory; no global skill scan occurs.
+After a skill is removed from all three roots, `skill-sync` clears its recorded
+state so the same name can be recreated, and `skill-import` can reuse the name
+without an intervening sync. Removing only the canonical or Claude copy of a
+managed skill still requires conflict review.
 Uninstall preserves canonical skills and skill mirror state as user content.
 Entries beside the skills that are not skill directories, such as a license file
 or a shared helper folder, are never owned: `doctor` lists them under

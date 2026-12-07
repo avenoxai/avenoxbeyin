@@ -19,7 +19,7 @@ class SkillsTest(unittest.TestCase):
         self.vault = Path(self.tmp.name)/"vault"; self.vault.mkdir()
         self.state = Path(self.tmp.name)/"state"; self.state.mkdir()
     def write(self,side,name,text):
-        p=self.vault/side/"skills"/name/"SKILL.md";p.parent.mkdir(parents=True,exist_ok=True);p.write_text(text);return p
+        p=self.vault/side/"skills"/name/"SKILL.md";p.parent.mkdir(parents=True,exist_ok=True);p.write_text(text,encoding="utf-8",newline="\n");return p
     def test_import_and_copy_roundtrip(self):
         old=self.write(".claude","sample","original")
         m=module();self.assertEqual(m.sync_skills(self.vault,self.state,mode="copy")["conflicts"],[])
@@ -172,16 +172,16 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(recreated["conflicts"], [])
         self.assertEqual(recreated["synced"], ["sample"])
         for side in (".agents", ".claude", ".kiro"):
-            self.assertEqual((self.vault / side / "skills/sample/SKILL.md").read_text(), "v2")
+            self.assertEqual((self.vault / side / "skills/sample/SKILL.md").read_text(encoding="utf-8"), "v2")
 
     def test_import_skill_after_full_removal_without_intermediate_sync_succeeds(self):
         m = module()
         src1 = Path(self.tmp.name) / "src-v1"
         src1.mkdir()
-        (src1 / "SKILL.md").write_text("v1")
+        (src1 / "SKILL.md").write_text("v1", encoding="utf-8", newline="\n")
         src2 = Path(self.tmp.name) / "src-v2"
         src2.mkdir()
-        (src2 / "SKILL.md").write_text("v2")
+        (src2 / "SKILL.md").write_text("v2", encoding="utf-8", newline="\n")
 
         first = m.import_skill(self.vault, self.state, src1, name="foo", mode="copy")
         self.assertEqual(first["conflicts"], [])
@@ -193,7 +193,7 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(second["conflicts"], [])
         self.assertEqual(second["synced"], ["foo"])
         for side in (".agents", ".claude", ".kiro"):
-            self.assertEqual((self.vault / side / "skills/foo/SKILL.md").read_text(), "v2")
+            self.assertEqual((self.vault / side / "skills/foo/SKILL.md").read_text(encoding="utf-8"), "v2")
 
     def test_one_sided_removal_still_reports_conflict(self):
         m = module()
@@ -204,5 +204,83 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(result["conflicts"], ["sample"])
         self.assertEqual(result["synced"], [])
         self.assertFalse((self.vault / ".claude/skills/sample").exists())
+
+    def test_failed_reimport_preserves_the_previous_state_row(self):
+        m = module()
+        source = Path(self.tmp.name) / "source"
+        source.mkdir()
+        (source / "SKILL.md").write_text("skill", encoding="utf-8", newline="\n")
+        m.import_skill(self.vault, self.state, source, mode="copy")
+        for side in (".agents", ".claude", ".kiro"):
+            shutil.rmtree(self.vault / side / "skills/source")
+
+        db_path = self.state / "skills.sqlite3"
+        with closing(sqlite3.connect(db_path)) as db:
+            before = db.execute("SELECT name, hash FROM skills").fetchall()
+        with patch.object(m, "_copy", side_effect=OSError("simulated copy failure")):
+            with self.assertRaisesRegex(OSError, "simulated copy failure"):
+                m.import_skill(self.vault, self.state, source, mode="copy")
+        self.assertFalse((self.vault / ".agents/skills/source").exists())
+        with closing(sqlite3.connect(db_path)) as db:
+            self.assertEqual(db.execute("SELECT name, hash FROM skills").fetchall(), before)
+
+    def test_competing_import_cannot_erase_the_winners_state(self):
+        m = module()
+        source = Path(self.tmp.name) / "source"
+        source.mkdir()
+        (source / "SKILL.md").write_text("skill", encoding="utf-8", newline="\n")
+        m.import_skill(self.vault, self.state, source, mode="copy")
+        for side in (".agents", ".claude", ".kiro"):
+            shutil.rmtree(self.vault / side / "skills/source")
+
+        connect = sqlite3.connect
+        winner = []
+
+        def connect_after_winner(*args, **kwargs):
+            with patch.object(sqlite3, "connect", connect):
+                winner.append(m.import_skill(self.vault, self.state, source, mode="copy"))
+            return connect(*args, **kwargs)
+
+        with patch.object(sqlite3, "connect", side_effect=connect_after_winner):
+            with self.assertRaises(ValueError):
+                m.import_skill(self.vault, self.state, source, mode="copy")
+        self.assertEqual(winner[0]["synced"], ["source"])
+        shutil.rmtree(self.vault / ".claude/skills/source")
+        self.assertEqual(m.sync_skills(self.vault, self.state, mode="copy")["conflicts"], ["source"])
+
+    def test_sync_keeps_state_when_a_case_alias_still_resolves(self):
+        self.write(".agents", "sample", "skill")
+        root = self.vault / ".agents/skills"
+        if not (root / "SAMPLE").is_dir():
+            self.skipTest("requires a case-insensitive filesystem")
+        m = module()
+        m.sync_skills(self.vault, self.state, mode="copy")
+        (root / "sample").rename(root / "intermediate")
+        (root / "intermediate").rename(root / "SAMPLE")
+        (root / "SAMPLE/SKILL.md").unlink()
+        for side in (".claude", ".kiro"):
+            shutil.rmtree(self.vault / side / "skills/sample")
+
+        m.sync_skills(self.vault, self.state, mode="copy")
+        with closing(sqlite3.connect(self.state / "skills.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT name FROM skills").fetchall(), [("sample",)])
+
+    def test_sync_refuses_linked_state_database_before_pruning(self):
+        m = module()
+        self.write(".agents", "sample", "skill")
+        m.sync_skills(self.vault, self.state, mode="copy")
+        db_path = self.state / "skills.sqlite3"
+        outside = db_path.replace(Path(self.tmp.name) / "outside.sqlite3")
+        try:
+            db_path.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlink unavailable on host")
+        for side in (".agents", ".claude", ".kiro"):
+            shutil.rmtree(self.vault / side / "skills/sample")
+
+        with self.assertRaisesRegex(ValueError, "skill state database must not be a symlink"):
+            m.sync_skills(self.vault, self.state, mode="copy")
+        with closing(sqlite3.connect(outside)) as db:
+            self.assertEqual(db.execute("SELECT name FROM skills").fetchall(), [("sample",)])
 
 if __name__ == "__main__":unittest.main()

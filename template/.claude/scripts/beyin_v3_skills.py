@@ -83,27 +83,51 @@ def _copy(source, target, expected, vault, source_root=None):
         if stage.exists():shutil.rmtree(stage)
 
 
+def _missing(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def sync_skills(vault, state, mode=None):
+    return _sync_skills(vault, state, mode)
+
+
+def _sync_skills(vault, state, mode, *, skill_import=None):
     vault=Path(vault).resolve();state=Path(state).resolve()
     if state.is_relative_to(vault):raise ValueError('skill state must be outside vault')
     mode=mode or ('copy' if os.name=='nt' else 'symlink')
     if mode not in ('copy','symlink'):raise ValueError('invalid skill mode')
+    db_path=state/'skills.sqlite3'
+    if db_path.is_symlink():raise ValueError('skill state database must not be a symlink')
     state.mkdir(parents=True,exist_ok=True)
     roots=(vault/'.agents/skills',vault/'.claude/skills',vault/'.kiro/skills')
     for p in roots:
         if not p.resolve().is_relative_to(vault):raise ValueError('skill root escapes vault')
         p.mkdir(parents=True,exist_ok=True)
-    db=sqlite3.connect(state/'skills.sqlite3',timeout=10)
+    db=sqlite3.connect(db_path,timeout=10)
     result={'synced':[],'conflicts':[],'unmanaged':[],'mode':mode}
     try:
         db.execute('CREATE TABLE IF NOT EXISTS skills(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
+        if skill_import is not None:
+            source,name=skill_import
+            for root,harness in zip(roots,('.agents','.claude','.kiro')):
+                if not _missing(root/name):
+                    suffix='' if harness=='.agents' else ' in '+harness
+                    raise ValueError('skill name already exists'+suffix)
+            _copy(source,roots[0]/name,None,vault,source_root=source)
+            # Only an accepted import can replace the stale baseline.
+            db.execute('DELETE FROM skills WHERE name=?',(name,))
         # Under the lock, so two syncs never race for the same parked folder.
         relocated=[name for root in roots for name in _relocate_parked(root)]
         if relocated:result['relocated_backups']=relocated
         existing=dict(db.execute('SELECT name, hash FROM skills').fetchall())
         names=sorted({p.name for root in roots for p in root.iterdir() if not p.name.startswith('.')})
-        gone=sorted(set(existing)-set(names))
+        # Check the paths too: a case alias can still resolve on some filesystems.
+        gone=sorted(name for name in existing.keys()-set(names) if all(_missing(root/name) for root in roots))
         if gone:
             # Drop state only after a skill is gone from every root; one-sided removal stays a conflict.
             db.executemany('DELETE FROM skills WHERE name=?',[(n,) for n in gone])
@@ -156,20 +180,6 @@ def sync_skills(vault, state, mode=None):
     return result
 
 
-def _forget_skill(state, name):
-    db_path = Path(state) / 'skills.sqlite3'
-    if not db_path.is_file() or db_path.is_symlink():
-        return
-    db = sqlite3.connect(db_path, timeout=10)
-    try:
-        db.execute('BEGIN IMMEDIATE')
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills'").fetchone():
-            db.execute('DELETE FROM skills WHERE name=?', (name,))
-        db.commit()
-    finally:
-        db.close()
-
-
 def import_skill(vault, state, source, name=None, mode=None):
     """Copy only an explicitly selected skill; never scan global skill stores."""
     vault=Path(vault).resolve();state=Path(state).resolve();source=Path(source).expanduser().resolve()
@@ -178,14 +188,4 @@ def import_skill(vault, state, source, name=None, mode=None):
     if not name or name.startswith('.') or '/' in name or '\\' in name or name in ('.','..'):
         raise ValueError('invalid skill name')
     _tree(source,source)  # Reject all nested symlinks before importing assets.
-    target=vault/'.agents/skills'/name
-    if not target.parent.resolve().is_relative_to(vault):raise ValueError('skill root escapes vault')
-    if target.exists() or target.is_symlink():raise ValueError('skill name already exists')
-    for root in ('.claude', '.kiro'):
-        other=vault/root/'skills'/name
-        if other.exists() or other.is_symlink():raise ValueError('skill name already exists in '+root)
-    # Every root lacks name; clear any stale state row so re-import does not trip one-sided removal.
-    _forget_skill(state, name)
-    target.parent.mkdir(parents=True,exist_ok=True)
-    _copy(source,target,None,vault,source_root=source)
-    return sync_skills(vault,state,mode=mode)
+    return _sync_skills(vault,state,mode,skill_import=(source,name))
