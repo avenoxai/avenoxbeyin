@@ -28,6 +28,7 @@ python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --days 0   # tüm geçm
 - Kırılımlar: tür (`SessionStart` / `UserPromptSubmit`), sıra (1., 2., 3., 4+. kaynak), tam basılan ve kırpılan companion dosyaları ayrı satırda, bilgi haritası ve son receipt ayrı satırda.
 - Ters yön: V3 bağlamı olan bir transkriptte, o ana kadar hiçbir enjeksiyonda geçmediği halde açılan vault notları (`.md`, nokta ile başlayan klasörler hariç). Ajanın işin gereği açtığı dosyalar da buraya düşer; bu sayı da üst sınırdır.
 - Sentetik turlar kancanın kendi sınıflayıcısıyla (`beyin_v3_hook.is_synthetic_prompt`, kopya değil import) ayrılır ve ana oranlara karışmaz. Alt ajan transkriptleri ayrı bölümde sayılır.
+  Claude Desktop'ta sesli görüşme notunun ve araya giren durum notlarının ardından gelen konuşma metni kullanıcı istemi olarak değerlendirilir.
 - Transkript biçimi belgelenmemiştir ve sürümle değişebilir. Tanınmayan kayıtlar atlanır ve `skipped` altında sayılır; sayı büyükse rapora güvenmeden önce biçimi kontrol edin.
 
 ## Yorumlama sınırı

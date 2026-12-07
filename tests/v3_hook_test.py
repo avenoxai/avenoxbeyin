@@ -2706,6 +2706,18 @@ class HookInstallerTest(unittest.TestCase):
         # 2254-recorded-message comparison showed no synthetic turn changing).
         self.assertFalse(self.hook.is_synthetic_prompt({'prompt': note + '<system-reminder>x</system-reminder> hi'}))
 
+    def test_claude_desktop_voice_note_preserves_malformed_reminders(self):
+        voice = ('<system-reminder>The first line of text after this note that is not a system reminder '
+                 'came from a voice call that the user started from this session.</system-reminder>\n')
+        opening = '<system-reminder>Linked session reported:\n'
+        inner = '<system-reminder>Queued job finished.</system-reminder>\n'
+        for remainder in (opening + inner + 'End of status.</system-reminder>',
+                          opening + inner + 'Proje durumu ne?'):
+            with self.subTest(remainder=remainder):
+                payload = {'prompt': voice + remainder}
+                self.assertTrue(self.hook.is_synthetic_prompt(payload))
+                self.assertEqual(self.hook.prompt_text(payload), remainder)
+
     def test_is_synthetic_prompt_detection(self):
         # Prefix heuristics
         for prefix in (
