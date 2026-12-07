@@ -209,12 +209,11 @@ class LearningListErrorsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(result.stdout, b'')
                 if prefix == ['--human']:
-                    self.assertIn(b'learning candidate listing failed', result.stderr)
+                    self.assertEqual(result.stderr.decode('utf-8').splitlines(),
+                                     ['Islem tamamlanamadi: learning candidate listing failed'])
                 else:
                     self.assertEqual(json.loads(result.stderr),
                                      {'error': 'OSError', 'message': 'learning candidate listing failed'})
-                for canary in (str(self.root), str(self.root.resolve()), self.record['candidate'], 'Traceback'):
-                    self.assertNotIn(canary, (result.stdout + result.stderr).decode())
         self.assertEqual(self.ledger.read_bytes(), corrupt)
 
 
