@@ -93,10 +93,11 @@ The vault-wide scan skips archive and template folders, including numbered or de
 names such as `📦 900-Archive` and `📋 Templates`.
 
 Chronology comes from each note's own creation/update metadata, never file mtime.
-ISO dates and timezone-free timestamps use UTC; timestamps with `Z` or a signed
-`HH:MM` offset are compared as instants, retaining fractional seconds. Equal or
-unknown dates do not establish a status change. Invalid date values, including
-unrecognized trailing text, do not establish chronology.
+ISO dates and timezone-free timestamps use UTC. Timestamps with `Z` or a signed
+`HH:MM` or `HHMM` offset (such as `+03:00` or `+0300`) are compared as instants,
+retaining fractional seconds. Equal or unknown dates do not establish a status
+change. Invalid date values, including unrecognized trailing text, do not
+establish chronology.
 
 ## JSON input and retrieval
 

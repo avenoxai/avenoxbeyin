@@ -378,11 +378,12 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
 
 def parse_date_to_timestamp(val: str | None) -> float | None:
     """Compare whole ISO dates/timestamps; timezone-free values retain the UTC default."""
+    # The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
     if not isinstance(val, str):
         return None
     val_str = val.strip()
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}'
-                        r'(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?', val_str):
+                        r'(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?', val_str):
         return None
     try:
         dt = datetime.fromisoformat(val_str.replace('Z', '+00:00'))
