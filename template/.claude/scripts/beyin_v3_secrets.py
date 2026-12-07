@@ -530,8 +530,15 @@ def _restore_original(text, spans):
 
 
 def _token_spans(text, positions, patterns):
-    return [(positions[match.start()], positions[match.end() - 1] + 1, '[REDACTED]')
-            for pattern in patterns for match in pattern.finditer(text)]
+    spans = []
+    for pattern in patterns:
+        offset = 0
+        while (match := pattern.search(text, offset)) is not None:
+            start, stop = match.span()
+            spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+            # Another token of the same family can start inside this match.
+            offset = start + 1
+    return spans
 
 
 def _redact(text, patterns, preserve_status=False, *, provider_patterns=()):

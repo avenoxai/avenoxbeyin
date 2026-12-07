@@ -454,6 +454,13 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(f'Before ({value}), after.', self.state),
                                  ('Before ([REDACTED]), after.', 1))
 
+    def test_overlapping_matches_of_the_same_provider_pattern(self):
+        token = 'ya29.' + 'h7m3'*4 + '-ya29.' + 'n4Z2'*5
+        for value in (token, token.replace('ya29.', 'ya\u200b29.')):
+            with self.subTest(normalized=value != token):
+                self.assertEqual(redact(f'Before ({value}), after.', self.state),
+                                 ('Before ([REDACTED]), after.', 1))
+
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
                'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
