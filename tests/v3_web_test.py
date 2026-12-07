@@ -475,6 +475,39 @@ class WebPrivacyTest(WebFixture):
         self.assertNotIn('makbuzlar', err)
 
 
+class WebReceiptsCoreTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+        (self.vault / 'acik.md').write_text('Açık not.\n', encoding='utf-8', newline='\n')
+        environment = patch.dict(os.environ, isolated_env(root / 'home'), clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.core = web.Core(self.vault, self.state, CLI)
+        self.core.run('sync')
+        self.core.run_json('receipt', {'event_id': 'ev-builtin-skip', 'summary': 'Açık makbuz',
+                                       'refs': ['acik.md']})
+
+    def test_receipts_keep_builtin_index_exclusions_as_noops(self):
+        from beyin_v3_index import save as save_index_exclusions
+
+        visible = self.core.receipts()
+        self.assertEqual(visible['toplam'], 1)
+        self.assertEqual(visible['makbuzlar'][0]['ozet'], 'Açık makbuz')
+        save_index_exclusions(self.state, self.vault, add=('RECEIPTS',))
+        self.assertEqual(self.core.receipts(), visible)
+
+    def test_receipts_return_503_if_index_settings_are_nested_too_deeply(self):
+        nested = '[' * 10000 + '0' + ']' * 10000
+        (self.state / 'index.json').write_text(nested, encoding='utf-8')
+        with self.assertRaises(web.WebError) as raised:
+            self.core.receipts()
+        self.assertEqual(raised.exception.status, 503)
+
+
 class WebWriteTest(WebFixture):
     def test_web_task_display_name_does_not_become_project_identity(self):
         self.core.create_task({'baslik': 'identity test', 'proje': 'Same Name', 'sorumlu': 'user'})

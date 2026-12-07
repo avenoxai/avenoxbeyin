@@ -124,10 +124,10 @@ def _ensure_period(sentence: str) -> str:
     return text + '.'
 
 
-def source_filter(vault: Path, state: Path | None):
-    """Authorize live evidence against the current vault and index exclusions."""
+def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
+    """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
     from beyin_v3 import sensitive_source
-    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_index import applied_keys, dir_key, exclusions
     from beyin_v3_triage import _scan_allowed
 
     # Resolve the trusted root once, leaving each candidate component for lstat.
@@ -135,6 +135,7 @@ def source_filter(vault: Path, state: Path | None):
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
     if report and report.get('error'):
         raise ValueError('Dizin gizlilik ayarları okunamadı.')
+    keys = applied_keys(keys, index_walk_skips)
 
     def allowed(source, *, reference=False):
         relative = Path(source)

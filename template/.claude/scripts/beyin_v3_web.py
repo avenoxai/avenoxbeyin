@@ -261,10 +261,11 @@ class Core:
         store = self.store()
         from beyin_v3_projections import recent_receipts
         from beyin_v3_recap import source_filter
+        from beyin_v3_source_paths import EXCLUDED_DIRS
         try:
-            allowed = source_filter(self.vault, self.state)
-        except ValueError as exc:
-            raise WebError(503, str(exc))
+            allowed = source_filter(self.vault, self.state, index_walk_skips=EXCLUDED_DIRS)
+        except (ValueError, RecursionError) as exc:
+            raise WebError(503, 'Dizin gizlilik ayarları okunamadı.') from exc
         with store._connect() as db:
             result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
                                      source_allowed=allowed)
