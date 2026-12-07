@@ -31,6 +31,9 @@ reddeder ve kapanır; yeni sürümle `beyin.py web ac` ile yeniden açılır.
 | Receipt'ler | son 14 günün receipt'leri | yok |
 | Hafıza | `companion-compact --dry-run` planı | `companion-compact` (eski girdileri arşive aynen taşır, silmez) |
 
+Görevler panosu, standart sütunlara uymayan durumları **Diğer** sütununda gösterir.
+Pano 500 görevle sınırlansa da Kokpit, görünmeye uygun açık görevlerin tamamını sayar.
+
 Üst köşedeki **Eşitle** düğmesi `beyin.py sync` ile aynı işi yapar. Web görünümü vault'a kendi
 başına dosya yazmaz: her yazma, CLI komutunun kendisi aynı süreçte çalıştırılarak yapılır; revizyon
 denetimi, kilitler, sır süzgeci ve projeksiyon doğrulaması CLI'dakiyle aynıdır. Eşzamanlı bir
