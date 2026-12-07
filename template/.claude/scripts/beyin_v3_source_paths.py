@@ -29,9 +29,14 @@ def scan_skips_file(name):
 # The stamp may hold one level of parentheses: a Mac renamed "MacBook Pro (2)" names the copy, and
 # Dropbox numbers a repeated clash "(… conflicted copy 2026-10-06 (1))".
 _IN_STAMP = r'(?:[^()]|\([^()]*\))*'
+_STAMP_WORDS = (r'\b(?:conflicted copy|case conflict|çakışan kopya|cakisan kopya'
+                r'|tekrarlanan kopya|çakışma kopyası|cakisma kopyasi)\b')
+# Keep flat stamps as before. Check their ending before trying each possible stamp word.
+# A nested title needs a service date and, if present, a numeric repeat suffix.
+_FLAT_STAMP = r'(?=[^()]*\)\.md\Z)[^()]*' + _STAMP_WORDS + r'[^()]*'
+_DATED_STAMP = _IN_STAMP + _STAMP_WORDS + r' \d{4}-\d{2}-\d{2}(?: \(\d+\))?'
 _STAMPED_COPY = re.compile(
-    r'.*\(' + _IN_STAMP + r'\b(?:conflicted copy|case conflict|çakışan kopya|cakisan kopya'
-    r'|tekrarlanan kopya|çakışma kopyası|cakisma kopyasi)\b' + _IN_STAMP + r'\)\.md'
+    r'.*\((?:' + _FLAT_STAMP + r'|' + _DATED_STAMP + r')\)\.md'
     r'|.*\.sync-conflict-\d{8}(?:-\d{6})?-[0-9A-Za-z]+\.md'
     r'|.*_conflict-\d{8}-\d{6}\.md', re.IGNORECASE)
 

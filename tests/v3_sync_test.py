@@ -284,6 +284,16 @@ class SourceSyncTest(unittest.TestCase):
         for name in ('notes/plan (draft (2)).md', 'notes/notes about (conflicted copy) handling.md'):
             self.assertFalse(self.module.stamped_copy(name.rsplit('/', 1)[1]), name)
 
+    def test_conflict_copy_words_in_nested_note_titles_do_not_hide_notes(self):
+        names = ('notes/plan (handling conflicted copy reports (draft)).md',
+                 'notes/plan (conflicted copy 2026-10-06 (draft)).md')
+        for index, name in enumerate(names):
+            self.write(name=name, id=f'guide-{index}')
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'succeeded')
+        self.assertEqual(report['warnings'], [])
+        self.assertEqual({record['source'] for record in self.records()}, set(names))
+
     def test_turkish_and_nextcloud_sync_copies_are_reported_and_left_out_of_index(self):
         # #205: Turkish locale Dropbox/OneDrive clash and Nextcloud conflict patterns
         self.write()

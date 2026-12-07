@@ -275,6 +275,8 @@ göre sıralar, en yenisini korur.
   - Servisin kendi damgasını taşıyan kopya (`Not (… conflicted copy …).md`, `Not (Case Conflict).md`,
     `Not.sync-conflict-20261006-120000-ABCDEF7.md`) indekse alınmaz; `file sync conflict copy`
     uyarısıyla `degraded` döner. Asıl not normal indekslenir.
+    Tarihli damgada cihaz adındaki `MacBook Pro (2)` gibi bir parantez veya tarihten sonraki `(1)`
+    gibi bir tekrar numarası da tanınır.
   - Numaralı ad (`Not 2.md`, `Not (1).md`) aynı klasörde `Not.md` varken yalnız listelenir:
     `sync_copy_candidates` alanında iki dosya ve içeriklerinin aynı olup olmadığı (`same_content`)
     görünür, ikisi de indekste kalır ve sync durumu değişmez. Böyle adlandırılmış gerçek bir not
