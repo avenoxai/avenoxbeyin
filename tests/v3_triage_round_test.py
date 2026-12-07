@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import random
 import subprocess
@@ -176,6 +177,11 @@ class LaneRuleTest(unittest.TestCase):
     def test_documentation_about_test_discovery_is_fast(self):
         patch = '@@ -0,0 +1 @@\n+The runner uses TestLoader to discover tests.\n'
         self.assertEqual(classify(pr(1, [f('docs/testing.md', 1, 0, patch)])), ('fast', [], []))
+
+    def test_github_code_can_change_test_discovery(self):
+        path = '.github/check.py'
+        patch = '@@ -0,0 +1 @@\n+loader = TestLoader()\n'
+        self.assertEqual(classify(pr(1, [f(path, patch=patch)]))[1], [f'test-discovery:{path}'])
 
     def test_unicode_separator_in_context_is_not_a_diff_line(self):
         patch = '@@ -1 +1,2 @@\n  label = "first\u2028+redact(note)"\n+enabled = True\n'
@@ -388,6 +394,40 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((code, out), (2, ''))
         self.assertFalse(any(call[1:3] == ['pr', 'edit'] for call in calls), calls)
 
+    def test_duplicate_files_from_live_pages_cannot_label_pulls(self):
+        file = self.files[7][0]
+        runner, calls = gh_runner([dict(self.pulls[0], changedFiles=2)], {7: [file, file]})
+        self.assertEqual(self.run_main(['--repo', 'example/repo', '--apply-labels'], runner), (2, ''))
+        self.assertFalse(any(call[1:3] == ['pr', 'edit'] for call in calls), calls)
+
+    def test_incomplete_snake_case_snapshot_cannot_label_pulls(self):
+        path = self.saved_input()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['pulls'][0]['changed_files'] = 3
+        path.write_text(json.dumps(data), encoding='utf-8', newline='\n')
+        runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+        self.assertEqual(self.run_main(['--from-json', str(path), '--apply-labels'], runner), (2, ''))
+        runner.assert_not_called()
+
+    def test_save_cannot_reassign_a_snapshot_to_another_repo(self):
+        path = self.saved_input()
+        output = self.root / 'output.json'
+        runner = mock.Mock()
+        args = ['--from-json', str(path), '--repo', 'other/repo', '--save-input', str(output)]
+        self.assertEqual(self.run_main(args, runner), (2, ''))
+        self.assertFalse(output.exists())
+        runner.assert_not_called()
+
+    def test_snapshot_repository_must_be_a_string(self):
+        path = self.saved_input()
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['repo'] = {'name': 'example/repo'}
+        path.write_text(json.dumps(data), encoding='utf-8', newline='\n')
+        runner = mock.Mock()
+        args = ['--from-json', str(path), '--repo', 'example/repo', '--apply-labels']
+        self.assertEqual(self.run_main(args, runner), (2, ''))
+        runner.assert_not_called()
+
     def test_save_failure_preserves_the_previous_snapshot(self):
         path = self.root / 'output.json'
         original = b'{"pulls": []}\n'
@@ -398,6 +438,20 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((code, out), (2, ''))
         self.assertEqual(path.read_bytes(), original)
         self.assertEqual(sorted(entry.name for entry in self.root.iterdir()), ['input.json', 'output.json'])
+        runner.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX file permissions')
+    def test_save_does_not_broaden_private_snapshot_permissions(self):
+        path = self.root / 'output.json'
+        path.touch(mode=0o600)
+        runner = mock.Mock()
+        previous_umask = os.umask(0o022)
+        try:
+            code, _ = self.run_main(['--from-json', str(self.saved_input()), '--save-input', str(path)], runner)
+        finally:
+            os.umask(previous_umask)
+        self.assertEqual(code, 0)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         runner.assert_not_called()
 
     def test_output_is_stable_for_any_input_order(self):

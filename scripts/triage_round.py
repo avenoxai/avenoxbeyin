@@ -116,9 +116,14 @@ def normalize_pull(raw):
     """Accept `gh pr list --json` field names (headRefOid, createdAt, ...) or the snake_case ones."""
     author = raw.get('author')
     raw_files = raw.get('files')
-    if not isinstance(raw_files, list) or raw.get('changedFiles', len(raw_files)) != len(raw_files):
+    if not isinstance(raw_files, list):
+        raise ValueError(f"#{raw['number']}: incomplete file list")
+    changed_files = raw.get('changedFiles', raw.get('changed_files', len(raw_files)))
+    if changed_files != len(raw_files):
         raise ValueError(f"#{raw['number']}: incomplete file list")
     files = [normalize_file(item) for item in raw_files]
+    if len({item['filename'] for item in files}) != len(files):
+        raise ValueError(f"#{raw['number']}: duplicate file entries")
     additions = raw.get('additions')
     deletions = raw.get('deletions')
     return {
@@ -222,7 +227,8 @@ def file_content_reasons(item):
             reasons.append(f'privacy-call:{path}')
         if any(MANIFEST_OR_HASH.search(line) for line in changed):
             reasons.append(f'manifest-or-hash:{path}')
-    if (is_runtime_code(path) or is_test_file(path)) and any(DISCOVERY_CALL.search(line) for line in changed):
+    if (PurePosixPath(path).suffix in CODE_SUFFIXES and not path.startswith('tests/fixtures/')
+            and any(DISCOVERY_CALL.search(line) for line in changed)):
         reasons.append(f'test-discovery:{path}')
     if is_test_file(path):
         if item['patch'] is None and item['status'] != 'added' and (item['additions'] or item['deletions']):
@@ -450,7 +456,7 @@ def resolve_repo(runner=subprocess.run):
 
 
 def apply_labels(report, repo=None, runner=subprocess.run):
-    """Add each PR's lane label when it is missing. Never removes a label. Returns failures."""
+    """Add missing lane labels and return failures. Stop with RateLimited on a rate limit."""
     repo_args = ['--repo', repo] if repo else []
     failures = []
     for record in report['pulls']:
@@ -472,16 +478,20 @@ def load_input(path):
     data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     if isinstance(data, list):
         return None, data
-    return data.get('repo'), data['pulls']
+    if not isinstance(data, dict):
+        raise ValueError('input must be a PR list or an object with pulls')
+    repo = data.get('repo')
+    if repo is not None and not isinstance(repo, str):
+        raise ValueError('the repository in the input file must be a string')
+    return repo, data['pulls']
 
 
 def save_input(path, repo, pulls):
     path = Path(path)
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-        staged = Path(directory) / 'input.json'
-        staged.write_text(json.dumps({'repo': repo, 'pulls': pulls}, ensure_ascii=False, indent=1),
-                          encoding='utf-8', newline='\n')
-        staged.replace(path)
+        with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False, encoding='utf-8', newline='\n') as staged:
+            json.dump({'repo': repo, 'pulls': pulls}, staged, ensure_ascii=False, indent=1)
+        Path(staged.name).replace(path)
 
 
 def main(argv=None, runner=subprocess.run):
@@ -503,7 +513,7 @@ def main(argv=None, runner=subprocess.run):
     try:
         if args.from_json:
             repo, raw = load_input(args.from_json)
-            if args.apply_labels and repo and args.repo and repo.casefold() != args.repo.casefold():
+            if (args.apply_labels or args.save_input) and repo and args.repo and repo.casefold() != args.repo.casefold():
                 raise ValueError('--repo does not match the repository in the input file')
             repo = args.repo or repo
             if args.apply_labels and not repo:
