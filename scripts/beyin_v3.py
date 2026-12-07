@@ -2088,6 +2088,10 @@ def main(argv=None, return_result=False, outside_check=True):
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
+    if not return_result and ("-h" in args_list or "--help" in args_list):
+        # argparse prints the help inside parse_args, before any output path reaches utf8_output();
+        # the help text carries non-ASCII characters (a path with an emoji, Turkish letters).
+        utf8_output()
     args = argparse.Namespace()
     argument_parser = parser(note_namespace=args, is_json="--json" in args_list)
     try:

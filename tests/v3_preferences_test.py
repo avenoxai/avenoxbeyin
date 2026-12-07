@@ -487,6 +487,16 @@ class PreferencesTest(unittest.TestCase):
                 self.assertNotIn('BEYIN_V3_SESSION_ID', res.stdout)
                 self.assertNotIn('BEYIN_INGEST_TOKEN', res.stdout)
 
+    def test_help_is_written_as_utf8_on_a_legacy_code_page(self):
+        # The help of a piped Windows console used the ANSI code page: the emoji in the
+        # --person-template help raised UnicodeEncodeError (cp1252, cp1254).
+        for encoding in ("cp1252", "cp1254"):
+            with self.subTest(encoding=encoding):
+                res = subprocess.run([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", "--help"],
+                                     capture_output=True, env=inherited_env(PYTHONIOENCODING=encoding), timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+                self.assertIn("📋", res.stdout.decode("utf-8"))
+
     def test_preferences_reports_env_overrides_only_when_active(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
