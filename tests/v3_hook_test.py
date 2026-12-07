@@ -2691,6 +2691,8 @@ class HookInstallerTest(unittest.TestCase):
                   '</system-reminder>\n\n')
         self.assertFalse(self.hook.is_synthetic_prompt({'prompt': note + linked + 'Proje durumu ne?'}))
         self.assertEqual(self.hook.prompt_text({'prompt': note + linked + 'Proje durumu ne?'}), 'Proje durumu ne?')
+        markup = '<system-reminder><b>idle</b></system-reminder>\r\n'
+        self.assertEqual(self.hook.prompt_text({'prompt': note + linked + markup + 'Şimdi?'}), 'Şimdi?')
         # The short envelope seen before 3.21.0 still resolves to the spoken line.
         short = ('<system-reminder>\nThe first line of text after this note that is not a system reminder '
                  'came from a voice call that the user started from this session.\n</system-reminder>\n\n')
@@ -2711,8 +2713,14 @@ class HookInstallerTest(unittest.TestCase):
                  'came from a voice call that the user started from this session.</system-reminder>\n')
         opening = '<system-reminder>Linked session reported:\n'
         inner = '<system-reminder>Queued job finished.</system-reminder>\n'
-        for remainder in (opening + inner + 'End of status.</system-reminder>',
-                          opening + inner + 'Proje durumu ne?'):
+        closing = '</system-reminder>'
+        for remainder in (
+            opening + inner + 'End of status.' + closing,
+            opening + inner + 'Proje durumu ne?',
+            opening + inner.replace('<system-reminder>', '<SYSTEM-REMINDER>') + 'End of status.' + closing,
+            opening + inner.replace('<system-reminder>', '<system-reminder id="linked">') + 'End of status.' + closing,
+            inner + closing,
+        ):
             with self.subTest(remainder=remainder):
                 payload = {'prompt': voice + remainder}
                 self.assertTrue(self.hook.is_synthetic_prompt(payload))

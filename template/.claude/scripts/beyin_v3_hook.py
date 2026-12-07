@@ -271,8 +271,11 @@ _VOICE_NOTE = re.compile(
 # A matched voice note certifies the user spoke; linked-session chats may interleave further status notes
 # between the voice note and the spoken line (#1263). Without a voice note every leading reminder stays a
 # notification.
-# A nested reminder opener makes the status boundary ambiguous.
-_LEADING_NOTE = re.compile(r"<system-reminder>[^<]*(?:<(?!/?system-reminder>)[^<]*)*</system-reminder>\s*")
+# A reminder-like tag inside the note makes the status boundary ambiguous.
+_LEADING_NOTE = re.compile(
+    r"<system-reminder>[^<]*(?:<(?!/?(?i:system-reminder)[\s/>])[^<]*)*</system-reminder>\s*"
+)
+_REMINDER_CLOSE = re.compile(r"</system-reminder(?=[\s/>]|$)", re.I)
 
 
 def _strip_voice_note(text):
@@ -281,6 +284,9 @@ def _strip_voice_note(text):
         return text
     start = voice.end()
     while note := _LEADING_NOTE.match(text, start):
+        # A second closing tag may belong to the same reminder.
+        if _REMINDER_CLOSE.match(text, note.end()):
+            break
         start = note.end()
     rest = text[start:]
     return rest if rest.strip() else text
