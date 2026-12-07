@@ -2157,8 +2157,9 @@ def main(argv=None, return_result=False, outside_check=True):
         if context_selftest and args.add_question:
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
+        read_only_questions = args.command == "observation" and args.action == "questions"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
+        if context_selftest or read_only_context or read_only_doctor or read_only_questions or args.command in ("triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -2193,10 +2194,10 @@ def main(argv=None, return_result=False, outside_check=True):
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
             engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
             database = state / "memory.sqlite3"
-            doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
-            if engine and not doctor_without_index:
+            read_without_index = (read_only_doctor or read_only_questions) and not (database.exists() or database.is_symlink())
+            if engine and not read_without_index:
                 try:
-                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor)
+                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor or read_only_questions)
                 except ValueError as exc:
                     # A database file that exists but was never initialized is reported like a
                     # missing index; doctor must not create the schema to answer.
@@ -3567,7 +3568,7 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.action == "ask":
                 result = observations.ask(state, args.id)
             elif args.action == "questions":
-                result = {"questions": observations.questions(state)}
+                result = {"questions": observations.questions(state) if store is not None else []}
             elif args.action == "answer":
                 result = observations.answer(vault, state, args.id, args.observation)
             elif args.action == "drop":

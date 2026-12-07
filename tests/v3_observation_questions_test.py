@@ -465,6 +465,14 @@ class OpeningTest(QuestionCase):
         self.assertIn('Kurallar', text)
         self.assertEqual([item['id'] for item in observations.questions(self.state)], [qid(Q1)])
 
+    def test_an_over_nested_row_does_not_hide_valid_questions(self):
+        self.ask(Q1)
+        depth = sys.getrecursionlimit() + 1
+        with (self.state / QUESTIONS).open('ab') as handle:
+            handle.write(b'[' * depth + b'0' + b']' * depth + b'\n')
+        self.assertIn(line(Q1, 1), self.hook_start())
+        self.assertEqual([item['id'] for item in observations.questions(self.state)], [qid(Q1)])
+
     @unittest.skipUnless(LINKS, 'symlinks need extra rights on this system')
     def test_a_linked_ledger_is_never_followed(self):
         target = self.state.parent / 'elsewhere.jsonl'
@@ -474,6 +482,17 @@ class OpeningTest(QuestionCase):
         with self.assertRaises(OSError):
             self.ask(Q1)
         self.assertEqual(target.read_bytes(), b'')
+        self.assertEqual(observations.questions(self.state), [])
+
+    def test_a_hardlinked_ledger_is_not_read(self):
+        self.ask(Q1)
+        ledger = self.state / QUESTIONS
+        other = self.state.parent / 'other-ledger.jsonl'
+        try:
+            os.link(ledger, other)
+        except OSError as error:
+            self.skipTest(f'Hard links unavailable in temporary directory: {error}')
+        self.assertNotIn(line(Q1, 1), self.hook_start())
         self.assertEqual(observations.questions(self.state), [])
 
     def test_budget_pressure_drops_the_question_before_the_count_never_the_rules_first(self):
@@ -749,6 +768,11 @@ class CliTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.cli(*args).returncode, 2)
         self.assertEqual(snapshot(self.vault), before)
+
+    def test_questions_does_not_initialize_an_empty_state_directory(self):
+        unused = self.root / 'unused-state'
+        self.assertEqual(self.json('--state', unused, 'observation', 'questions'), {'questions': []})
+        self.assertFalse(unused.exists())
 
     def test_usage_errors_and_secrets_never_echo_the_question(self):
         marker = 'MARKERQUESTION5137'

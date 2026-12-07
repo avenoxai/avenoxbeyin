@@ -71,6 +71,32 @@ def _valid(row):
             and (row.get('note') is None or isinstance(row['note'], str)))
 
 
+def _question_ledger_reader(path, flags):
+    """Open only a regular single-link file, without blocking on a swapped-in pipe."""
+    info = os.lstat(path)
+    reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, 'st_file_attributes', 0) & reparse):
+        raise FileNotFoundError('no regular observation ledger')
+    fd = os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    try:
+        opened = os.fstat(fd)
+        if not os.path.samestat(info, opened) or opened.st_nlink != 1 or not stat.S_ISREG(opened.st_mode):
+            raise FileNotFoundError('observation ledger changed before reading')
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_ledger_for_read(path):
+    if path.name == QUESTIONS:
+        return open(path, 'rb', buffering=0, opener=_question_ledger_reader)
+    if path.is_symlink():
+        raise FileNotFoundError('linked observation ledger')
+    return path.open('rb')
+
+
 def _rows(state, ledger=LEDGER, valid=_valid, identity=IDENTITY, bound=None):
     """{id: last valid row}, in first-seen order.
 
@@ -79,10 +105,9 @@ def _rows(state, ledger=LEDGER, valid=_valid, identity=IDENTITY, bound=None):
     when it carries the first row's identity; it never replaces the observation with other words.
     """
     path = Path(state) / ledger
-    if path.is_symlink():
-        return {}  # a linked ledger could be any file; like the lock file, it is never followed
     try:
-        data = path.read_bytes()
+        with _open_ledger_for_read(path) as handle:
+            data = handle.read()
     except FileNotFoundError:
         return {}
     return _folded(data.split(b'\n'), bound=bound, valid=valid, identity=identity)
@@ -94,10 +119,8 @@ def _tail(state, max_rows, max_bytes, ledger=LEDGER, valid=_valid, identity=IDEN
     are read and max_rows lines decoded, whatever the ledger's size. Rows are only appended, so a
     decision is never older than its pending row: a row seen pending here is pending."""
     path = Path(state) / ledger
-    if path.is_symlink():
-        return {}, False  # as _rows: a linked ledger is never followed
     try:
-        with path.open('rb') as ledger:
+        with _open_ledger_for_read(path) as ledger:
             size = ledger.seek(0, os.SEEK_END)
             start = max(0, size - max_bytes)
             # One byte before the window tells whether its first line is whole (as chat_trace's tail).
@@ -122,7 +145,7 @@ def _folded(lines, bound=None, valid=_valid, identity=IDENTITY):
     for line in lines:
         try:
             row = json.loads(line.decode('utf-8'))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not valid(row):
             continue
