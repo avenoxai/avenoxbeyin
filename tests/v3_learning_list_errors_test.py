@@ -213,7 +213,7 @@ class LearningListErrorsTest(unittest.TestCase):
                 else:
                     self.assertEqual(json.loads(result.stderr),
                                      {'error': 'OSError', 'message': 'learning candidate listing failed'})
-                for canary in (str(self.root), self.record['candidate'], 'Traceback'):
+                for canary in (str(self.root), str(self.root.resolve()), self.record['candidate'], 'Traceback'):
                     self.assertNotIn(canary, (result.stdout + result.stderr).decode())
         self.assertEqual(self.ledger.read_bytes(), corrupt)
 
