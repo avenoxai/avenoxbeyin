@@ -4556,6 +4556,10 @@ def _escape_scope(front, source, popup, own=()):
     return 'consume' if source and front == source else 'pass'
 
 
+RECALL_STARTUP_GRACE = 10.0  # seconds a launched Hatırla may take to show its window before Ctrl+F opens another
+RECALL_WATCH_MS = 200
+
+
 def _recall_process_alive(proc):
     """Whether a launched Hatırla child process is still running."""
     poll = getattr(proc, 'poll', None)
@@ -4565,6 +4569,20 @@ def _recall_process_alive(proc):
         return poll() is None
     except OSError:
         return False
+
+
+def _recall_starting(data, now=None):
+    """Whether the side-by-side Hatırla launched last is still coming up: alive, window never seen, in grace.
+
+    The window's life, not the process's, decides a second Ctrl+F. Hatırla's Esc destroys the window while
+    the process may still finish a sync; once its window was seen and is gone, Ctrl+F opens a new one.
+    """
+    started = data.get('_recall_started')
+    if data.get('_recall_seen') or not isinstance(started, (int, float)):
+        return False
+    if not _recall_process_alive(data.get('_recall_process')):
+        return False
+    return (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE
 
 
 def _find_recall_window(pid, user32=None, *, configure=True):
@@ -6561,6 +6579,26 @@ def popup(vault, context=None, state=None, root=None, session=None):
                         pass
             root.bind('<Activate>', restore_entry_focus, add='+')
 
+    def watch_recall_window(proc, pid):
+        """Note once the launched Hatırla's window is visible, so its later closing is told from startup."""
+        deadline = time.monotonic() + RECALL_STARTUP_GRACE
+
+        def check():
+            data = vars(root)
+            if data.get('_recall_process') is not proc or data.get('_recall_seen'):
+                return
+            if _find_recall_window(pid):
+                data['_recall_seen'] = True
+            elif _recall_process_alive(proc) and time.monotonic() < deadline:
+                try:
+                    root.after(RECALL_WATCH_MS, check)
+                except tk.TclError:
+                    pass
+        try:
+            root.after(RECALL_WATCH_MS, check)
+        except tk.TclError:
+            pass
+
     def recall(_event=None):
         # Hatırla runs as its own process; by default this window closes as on Esc.
         if saving['on'] or result:
@@ -6568,16 +6606,18 @@ def popup(vault, context=None, state=None, root=None, session=None):
         active_state = state or resolve_state(vault)
         side_by_side = windows and read_recall_side(active_state)
         if side_by_side:
-            proc = vars(root).get('_recall_process')
             pid = vars(root).get('_recall_pid')
             if pid and _focus_existing_recall(pid):
+                vars(root)['_recall_seen'] = True
                 enable_recall_side_focus()
                 return 'break'
-            if _recall_process_alive(proc):
+            if _recall_starting(vars(root)):
                 enable_recall_side_focus()
                 return 'break'
-            vars(root).pop('_recall_process', None)
-            vars(root).pop('_recall_pid', None)
+            # No window: closed (its process may still be finishing a sync) or never came up. A new one opens;
+            # the old process ends on its own.
+            for key in ('_recall_process', '_recall_pid', '_recall_seen', '_recall_started'):
+                vars(root).pop(key, None)
         launch_env = _recall_side_env(root, tk.TclError) if side_by_side else None
         try:
             import beyin_v3_hatirla as hatirla
@@ -6593,9 +6633,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
             return 'break'
         if side_by_side:
             vars(root)['_recall_process'] = opened
+            vars(root)['_recall_started'] = time.monotonic()
             pid = getattr(opened, 'pid', None)
             if type(pid) is int and pid > 0:
                 vars(root)['_recall_pid'] = pid
+                watch_recall_window(opened, pid)
             enable_recall_side_focus()
             return 'break'
         result['status'] = 'hatirla'

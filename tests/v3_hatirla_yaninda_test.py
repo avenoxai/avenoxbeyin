@@ -373,6 +373,64 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         self.assertEqual(launch.call_count, 2)
         self.assertEqual(result, {'status': 'vazgecildi'})
 
+    def test_ctrl_f_after_hatirla_closed_while_its_sync_runs_opens_a_new_window(self):
+        yakala.configure_recall_side(self.state, 'acik')
+        syncing = Mock(pid=4321)
+        syncing.poll.return_value = None  # Esc destroyed the window; the process still finishes its sync
+        fresh = Mock(pid=5432)
+        fresh.poll.return_value = None
+
+        def window_comes_up(root, _focus):
+            while root.timers:
+                handler, args = root.timers.pop(0)
+                handler(*args)
+        with patch.object(yakala, '_focus_existing_recall', return_value=None) as refocus, \
+                patch.object(yakala, '_find_recall_window', return_value=888) as find, \
+                patch.object(hatirla, 'launch', side_effect=[syncing, fresh]) as launch:
+            result, root, _ = self.run_popup([
+                ('key', '<Control-f>'),
+                ('call', window_comes_up),  # the watcher sees the first window
+                ('key', '<Control-f>'),     # window gone, process alive: a new Hatırla opens
+                ('look', None),
+                ('key', '<Escape>'),
+            ], windows=True)
+        find.assert_called_with(4321)
+        refocus.assert_called_once_with(4321)
+        self.assertEqual(launch.call_count, 2)
+        self.assertEqual(result, {'status': 'vazgecildi'})
+
+    def test_watcher_stops_once_the_window_is_seen_or_the_process_ends(self):
+        yakala.configure_recall_side(self.state, 'acik')
+        proc = Mock(pid=4321)
+        proc.poll.return_value = 0  # exited before showing a window
+        checks = []
+
+        def watchers(root):
+            return [timer for timer in root.timers if getattr(timer[0], '__name__', '') == 'check']
+
+        def run_once(root, _focus):
+            checks.append(len(watchers(root)))
+            timer = watchers(root)[0]
+            root.timers.remove(timer)
+            timer[0](*timer[1])
+            checks.append(len(watchers(root)))
+        with patch.object(yakala, '_focus_existing_recall', return_value=None), \
+                patch.object(yakala, '_find_recall_window', return_value=None), \
+                patch.object(hatirla, 'launch', return_value=proc):
+            self.run_popup([('key', '<Control-f>'), ('call', run_once), ('key', '<Escape>')], windows=True)
+        self.assertEqual(checks, [1, 0])  # no window and no process: nothing is rescheduled
+
+    def test_recall_starting_is_bounded_by_the_window_and_the_grace(self):
+        alive, ended = Mock(), Mock()
+        alive.poll.return_value, ended.poll.return_value = None, 0
+        grace = yakala.RECALL_STARTUP_GRACE
+        self.assertTrue(yakala._recall_starting({'_recall_process': alive, '_recall_started': 100.0}, now=101.0))
+        self.assertFalse(yakala._recall_starting({'_recall_process': alive, '_recall_started': 100.0}, now=100.0 + grace))
+        self.assertFalse(yakala._recall_starting(
+            {'_recall_process': alive, '_recall_started': 100.0, '_recall_seen': True}, now=101.0))
+        self.assertFalse(yakala._recall_starting({'_recall_process': ended, '_recall_started': 100.0}, now=101.0))
+        self.assertFalse(yakala._recall_starting({'_recall_process': alive}, now=101.0))
+
     def test_focus_existing_recall_verifies_pid_visibility_and_restores_minimized(self):
         user = Mock()
         # Z-order has: 700 (foreign PID), 701 (hidden/withdrawn our PID), 888 (visible our PID), then 0.
