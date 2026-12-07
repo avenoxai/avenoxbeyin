@@ -48,9 +48,9 @@ hariç tutulan klasörler ve kaynağı dizinden sonra değişmiş notlar arama s
 listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez.
 Receipt listesi eşitlemeyi beklemeden güncel gizlilik ve dizin dışlama ayarlarını uygular,
 gizli, güvenilmeyen, dışlanan veya silinen kaynakların yollarını ve ilgili özetleri gizler.
-Receipt dosyasının kendisi gizliyse listeden çıkar, dizin gizlilik ayarları okunamıyorsa liste
-geçici olarak kullanılamaz. Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki
-bir kaydın kimliğiyle açılır.
+Kaynaklar için son eşitlemede kayda geçmiş kısıtlamalar da geçerliliğini korur. Receipt dosyasının
+kendisi gizliyse listeden çıkar, dizin gizlilik ayarları okunamıyorsa liste geçici olarak kullanılamaz.
+Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kaydın kimliğiyle açılır.
 
 ## Güvenlik
 

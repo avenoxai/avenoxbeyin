@@ -500,6 +500,29 @@ class WebReceiptsCoreTest(unittest.TestCase):
         save_index_exclusions(self.state, self.vault, add=('RECEIPTS',))
         self.assertEqual(self.core.receipts(), visible)
 
+    def test_receipts_honor_exclusions_for_non_builtin_directory_spellings(self):
+        from beyin_v3_index import save as save_index_exclusions
+
+        note = self.vault / 'nested' / 'receıpts' / 'not.md'
+        note.parent.mkdir(parents=True)
+        note.write_text('Açık not.\n', encoding='utf-8', newline='\n')
+        self.core.run_json('receipt', {'event_id': 'ev-local-dir', 'summary': 'Yerel makbuz',
+                                       'refs': ['nested/receıpts/not.md']})
+        self.assertTrue(all(not item['ozet_gizli'] for item in self.core.receipts()['makbuzlar']))
+        save_index_exclusions(self.state, self.vault, add=('RECEIPTS',))
+        result = self.core.receipts()
+        self.assertEqual(result['toplam'], 2)
+        self.assertEqual([item['ozet'] for item in result['makbuzlar'] if not item['ozet_gizli']], ['Açık makbuz'])
+        self.assertNotIn('nested/receıpts/not.md', json.dumps(result, ensure_ascii=False))
+
+    def test_receipts_withhold_notes_marked_untrusted_by_live_turkish_status(self):
+        note = self.vault / 'acik.md'
+        note.write_text('---\ndurum: Untrusted\n---\nNot.\n', encoding='utf-8', newline='\n')
+        result = self.core.receipts()
+        self.assertEqual(result['toplam'], 1)
+        self.assertTrue(result['makbuzlar'][0]['ozet_gizli'])
+        self.assertEqual(result['makbuzlar'][0]['kaynaklar'], [])
+
     def test_receipts_return_503_if_index_settings_are_nested_too_deeply(self):
         nested = '[' * 10000 + '0' + ']' * 10000
         (self.state / 'index.json').write_text(nested, encoding='utf-8')

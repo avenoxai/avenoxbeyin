@@ -127,7 +127,7 @@ def _ensure_period(sentence: str) -> str:
 def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
     from beyin_v3 import sensitive_source
-    from beyin_v3_index import applied_keys, dir_key, exclusions
+    from beyin_v3_index import dir_key, exclusions
     from beyin_v3_triage import _scan_allowed
 
     # Resolve the trusted root once, leaving each candidate component for lstat.
@@ -135,7 +135,6 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
     if report and report.get('error'):
         raise ValueError('Dizin gizlilik ayarları okunamadı.')
-    keys = applied_keys(keys, index_walk_skips)
 
     def allowed(source, *, reference=False):
         relative = Path(source)
@@ -147,7 +146,8 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
         # Its own public header alone cannot authorize a second-hand claim.
         if reference and dir_key(relative.parts[0]) == 'receipts':
             return False
-        return _safe_regular_file(vault / relative, vault) and _scan_allowed(vault / relative, vault, keys)
+        path = vault / relative
+        return _safe_regular_file(path, vault) and _scan_allowed(path, vault, keys, index_walk_skips=index_walk_skips)
 
     return allowed
 

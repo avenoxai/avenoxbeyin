@@ -368,15 +368,17 @@ def _scan_front_values(path, keys):
     return None
 
 
-def _scan_allowed(path, vault, excluded, onerror=None):
+def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=()):
     from beyin_v3_index import dir_key
     try:
         parts = path.relative_to(vault).parts[:-1]
-        if any(sensitive_excluded(part) or dir_key(part) in excluded for part in parts):
+        # The index walk casefolds built-in names, while configured exclusions also fold Turkish i.
+        if any(sensitive_excluded(part) or (dir_key(part) in excluded and part.casefold() not in index_walk_skips)
+               for part in parts):
             return False
         if not _is_safe_file(path, onerror=onerror):
             return False
-        values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'kind'))
+        values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'))
         if values is None:
             return False
         # Missing visibility keeps the internal default. Anything else must be public or internal:
