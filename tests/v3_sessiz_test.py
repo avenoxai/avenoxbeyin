@@ -204,6 +204,26 @@ class SessizTest(unittest.TestCase):
         self.assertTrue(all(len(line) <= 240 for line in lines[1:]))
         self.assertLess(time.monotonic() - started, 30)
 
+    def test_ctrl_c_stops_the_command_and_keeps_the_partial_log(self):
+        # Review of #1356: Ctrl+C was a traceback and the output so far was thrown away.
+        wait, calls = subprocess.Popen.wait, []
+
+        def interrupted(process, timeout=None):
+            if not calls:
+                calls.append(process)
+                raise KeyboardInterrupt
+            return wait(process, timeout)
+
+        child = 'import time; print("ERROR partial", flush=True); time.sleep(120)'
+        started = time.monotonic()
+        with patch.object(subprocess.Popen, 'wait', interrupted):
+            code, lines, _ = self.run_sessiz(['c', '--'] + py(child))
+        self.assertEqual(code, 128 + signal.SIGINT)
+        self.assertRegex(lines[0], r'^FAIL c rc=130  ')
+        self.assertIsNotNone(calls[0].returncode)  # the command was stopped and reaped
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertEqual([p.name for p in self.log('c').parent.iterdir()], ['c.log'])  # no temp log left
+
 
 class SessizInstalledTest(unittest.TestCase):
     """The real installed `beyin.py sessiz`, not the module alone."""
@@ -267,6 +287,38 @@ class SessizInstalledTest(unittest.TestCase):
         self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
         self.assertRegex(result.stdout, r'^FAIL killed rc=137  ')
         self.assertEqual(result.stdout.splitlines()[1:], ['ERROR x'])
+
+    @unittest.skipUnless(hasattr(signal, 'SIGKILL'), 'POSIX signals')
+    def test_sigterm_stops_the_command_and_keeps_the_partial_log(self):
+        # Review of #1356: SIGTERM to the runner (a client timeout) left the command running,
+        # the previous log in place and the raw output in a temp file.
+        marker = self.root / 'child.pid'
+        child = ('import os, time; print("ERROR partial", flush=True); '
+                 f'open({str(marker)!r}, "w").write(str(os.getpid())); time.sleep(120)')
+        runner = subprocess.Popen([sys.executable, str(self.vault / 'beyin.py'), 'sessiz', 'stopped', '--', *py(child)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.project, env=self.env)
+        self.addCleanup(runner.kill)
+        deadline = time.monotonic() + 60
+        while not (marker.is_file() and marker.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        pid = int(marker.read_text())
+
+        def stop_child():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+        self.addCleanup(stop_child)
+        runner.send_signal(signal.SIGTERM)
+        out, err = runner.communicate(timeout=60)
+        self.assertEqual(runner.returncode, 128 + signal.SIGTERM, err)
+        self.assertRegex(out.decode('utf-8'), r'^FAIL stopped rc=143  ')
+        self.assertEqual(out.decode('utf-8').splitlines()[1:], ['ERROR partial'])
+        self.assertEqual(self.log('stopped').read_text(encoding='utf-8').strip(), 'ERROR partial')
+        self.assertEqual([p.name for p in self.log('stopped').parent.glob('.*')], [])  # no temp log left
+        with self.assertRaises(ProcessLookupError):  # the command was stopped and reaped, not orphaned
+            os.kill(pid, 0)
 
 
 if __name__ == '__main__':

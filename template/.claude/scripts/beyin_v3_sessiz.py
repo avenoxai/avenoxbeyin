@@ -7,11 +7,14 @@ never share a log. The log is written to a fresh private temp file that replaces
 planted symlink, junction or hardlink at the log name is replaced, never followed or truncated, and a
 link as a log folder is refused. Screen gets one status line; a failure adds at most 20 error lines
 from the last MAX_SCAN bytes of the log, each passed through the secret filter. The exit code is the
-command's; a command ended by a signal reports 128 + signal, like a shell. No network. Stdlib only.
+command's; a command ended by a signal reports 128 + signal, like a shell. A stop request to the runner
+(Ctrl+C, SIGTERM, SIGHUP, Ctrl+Break) stops the command too, keeps its partial log and reports 128 + signal.
+No timeout: the caller's applies. No network. Stdlib only.
 """
 import hashlib
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -30,6 +33,8 @@ MAX_SCAN = 4 * 1024 * 1024  # preview reads at most this many trailing bytes of 
 MAX_LINE = 4096  # characters of one line that are filtered and shown
 WITHHELD = '[preview withheld: secret filter unavailable]'
 USAGE = 'Kullanim: beyin.py sessiz <ad> -- <komut...>'
+GRACE = 5  # seconds a stopped command gets to exit before it is killed
+STOP_SIGNALS = tuple(getattr(signal, name) for name in ('SIGTERM', 'SIGHUP', 'SIGBREAK') if hasattr(signal, name))
 
 
 def project_root():
@@ -60,6 +65,53 @@ def _private_folder(path):
             pass
         if _is_link(level) or not level.is_dir():
             raise OSError(f'{level} is a link or not a folder')
+
+
+class _Stopped(Exception):
+    """A stop signal reached the runner."""
+
+
+def _stop(number, frame):
+    raise _Stopped(number)
+
+
+def _run(command, out):
+    """The command's exit status; 128 + N when signal N ended it or stopped the runner. OSError: not started."""
+    handled = [number for number in STOP_SIGNALS if signal.getsignal(number) is not signal.SIG_IGN]  # nohup keeps its say
+    previous = {}
+    process = None
+    try:
+        try:
+            for number in handled:
+                previous[number] = signal.signal(number, _stop)
+        except ValueError:  # not the main thread: signals keep their current handling
+            pass
+        process = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        code = process.wait()
+    except (_Stopped, KeyboardInterrupt) as stop:
+        interrupt = None
+        try:  # one stop is enough: finish the log within GRACE seconds (finally restores the others)
+            for number in previous:
+                signal.signal(number, signal.SIG_IGN)
+            interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except ValueError:
+            pass
+        code = -(stop.args[0] if isinstance(stop, _Stopped) else signal.SIGINT)
+        try:  # the direct child; a process group signal (Ctrl+C, most timeouts) reaches its own children
+            if process is not None:
+                process.terminate()
+                process.wait(timeout=GRACE)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        except OSError:  # already gone
+            pass
+        if interrupt is not None:
+            signal.signal(signal.SIGINT, interrupt)
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    return 128 - code if code < 0 else code
 
 
 def _preview(out, state, format_line):
@@ -110,9 +162,7 @@ def main(argv, vault, *, state, format_line=str):
     try:
         with os.fdopen(fd, 'w+b') as out:
             try:
-                code = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
-                if code < 0:  # ended by signal N (POSIX): 128 + N like a shell, not a negative or wrapped status
-                    code = 128 - code
+                code = _run(command, out)
             except OSError as exc:
                 out.write(('beyin sessiz: komut baslatilamadi: ' + str(exc) + '\n').encode('utf-8'))
                 code = 127
