@@ -83,6 +83,7 @@ class TestRunnerCli(unittest.TestCase):
         with patch.object(tempfile, 'TemporaryDirectory', side_effect=OSError('no timing storage')):
             code, output = self.invoke()
         self.assertEqual(code, 0, output)
+        self.assertEqual(output.splitlines()[0], 'Running 1 test modules with up to 1 workers')
         self.assertIn('Ran 1 test', output)
 
     def test_timings_preserve_unittest_default_warnings(self):
@@ -135,3 +136,26 @@ class TestRunnerCli(unittest.TestCase):
                 self.assertIn('Ran 1 test', output)
                 self.assertIn('report read failed', output)
                 self.assertIn('Failed: v3_sample_test.py', output)
+
+    def test_malformed_timings_keep_test_output_and_failure_summary(self):
+        reports = ('', 'null', '{}', '[[0.1, "ok"], ["slow", "bad"]]', '[[NaN, "bad"]]',
+                   '[' * 1500 + ']' * 1500)
+        for report in reports:
+            with self.subTest(report=report[:60]):
+                # Only the fixture process replaces the report writer.
+                self.make_test('v3_sample_test.py', 'import json\n'
+                               f'json.dump = lambda rows, stream: stream.write({report!r})')
+                code, output = self.invoke('--timings')
+                self.assertEqual(code, 1, output)
+                self.assertIn('Ran 1 test', output)
+                self.assertIn('Could not read timings for v3_sample_test.py', output)
+                self.assertIn('Failed: v3_sample_test.py', output)
+                self.assertFalse(any(line.startswith('test ') for line in output.splitlines()), output)
+
+    def test_timings_escape_test_ids_unencodable_on_stdout(self):
+        self.make_test('v3_ılık_test.py', "self.id = lambda: 'İ ı Ş KALDIK ILIK \\ud800'")
+        code, output = self.invoke('--timings', output_encoding='ascii')
+        self.assertEqual(code, 0, output)
+        self.assertIn(r'[v3_\u0131l\u0131k_test.py]', output)
+        self.assertTrue(any(line.startswith('test ') and line.endswith(
+            r'\u0130 \u0131 \u015e KALDIK ILIK \ud800') for line in output.splitlines()), output)

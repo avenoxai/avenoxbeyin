@@ -5,6 +5,7 @@ import compileall
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 import json
+import math
 import os
 from pathlib import Path
 import py_compile
@@ -59,12 +60,19 @@ def run_tests(filename, report):
     return result, time.perf_counter() - started
 
 
+def stdout_text(text):
+    encoding = sys.stdout.encoding
+    if encoding:
+        return text.encode(encoding, errors='backslashreplace').decode(encoding)
+    return text
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-j', '--jobs', type=int, default=8,
                         help='maximum concurrent test modules (default: up to 8, capped at the CPU count)')
     parser.add_argument('--shard', nargs=2, type=int, metavar=('INDEX', 'COUNT'),
-                        default=(1, 1), help='run part INDEX of COUNT (one-based)')
+                        help='run part INDEX of COUNT (one-based)')
     parser.add_argument('--timings', action='store_true',
                         help='report the ten slowest test cases and modules')
     parser.add_argument('--profile-module', nargs=2, help=argparse.SUPPRESS)
@@ -94,7 +102,7 @@ def main():
     # their test files are short. Starting them late leaves other cores idle.
     install_matrices = {'v3_line_endings_test.py', 'v3_update_test.py', 'v3_homepage_policy_test.py'}
     order = sorted(sizes, key=lambda name: (name in install_matrices, sizes[name]), reverse=True)
-    index, count = args.shard
+    index, count = args.shard or (1, 1)
     if not 1 <= index <= count <= len(order):
         parser.error('--shard requires 1 <= INDEX <= COUNT <= number of modules')
     # Membership depends only on basenames, irrespective of checkout line endings.
@@ -103,15 +111,15 @@ def main():
     jobs = min(args.jobs, os.cpu_count() or 1, len(order))
     started = time.monotonic()
     failed = []
-    print(f'Running {len(order)} of {len(sizes)} test modules (shard {index}/{count}) with up to {jobs} workers', flush=True)
+    selection = f'{len(order)} test modules'
+    if args.shard:
+        selection = f'{len(order)} of {len(sizes)} test modules (shard {index}/{count})'
+    print(f'Running {selection} with up to {jobs} workers', flush=True)
     module_times = []
     test_times = []
     if args.timings:
-        temp = tempfile.gettempdir()
-        if sys.stdout.encoding:
-            temp = temp.encode(sys.stdout.encoding, errors='backslashreplace').decode(sys.stdout.encoding)
         print(f'Python {sys.version.split()[0]}, CPUs={os.cpu_count()}, '
-              f'temp={temp}', flush=True)
+              f'temp={stdout_text(tempfile.gettempdir())}', flush=True)
     report_dir = tempfile.TemporaryDirectory() if args.timings else nullcontext()
     with report_dir as tmp, ThreadPoolExecutor(max_workers=jobs) as pool:
         reports = {name: Path(tmp) / (name + '.json') if args.timings else None for name in order}
@@ -121,15 +129,23 @@ def main():
                 name = pending[future]
                 result, elapsed = future.result()
                 failed_module = result.returncode != 0
-                print(f'\n[{name}]', flush=True)
+                print(f'\n[{stdout_text(name)}]', flush=True)
                 sys.stdout.buffer.write(result.stdout)
                 sys.stdout.buffer.flush()
                 if args.timings:
                     module_times.append((elapsed, name))
                     report = reports[name]
                     try:
-                        test_times.extend(json.loads(report.read_text(encoding='utf-8')))
-                    except (OSError, ValueError) as exc:
+                        timings = json.loads(report.read_text(encoding='utf-8'))
+                        if not isinstance(timings, list) or any(
+                            not isinstance(row, list) or len(row) != 2
+                            or type(row[0]) not in (int, float) or not math.isfinite(row[0]) or row[0] < 0
+                            or not isinstance(row[1], str)
+                            for row in timings
+                        ):
+                            raise ValueError('expected a list of duration and test ID pairs')
+                        test_times.extend(timings)
+                    except (OSError, ValueError, OverflowError, RecursionError) as exc:
                         print(f'Could not read timings for {name}: {exc}', file=sys.stderr, flush=True)
                         failed_module = True
                 if failed_module:
@@ -141,11 +157,11 @@ def main():
     if args.timings:
         for label, timings in [('module', module_times), ('test', test_times)]:
             for seconds, name in sorted(timings, reverse=True)[:10]:
-                print(f'{label} {seconds:7.2f}s {name}')
+                print(f'{label} {seconds:7.2f}s {stdout_text(name)}')
         print(f'Tests over 10s: {sum(seconds > 10 for seconds, _ in test_times)}')
     print(f'\n{len(order)} test modules, {len(failed)} failed in {time.monotonic() - started:.1f}s')
     if failed:
-        print('Failed: ' + ', '.join(sorted(failed)))
+        print('Failed: ' + stdout_text(', '.join(sorted(failed))))
     return int(bool(failed))
 
 
