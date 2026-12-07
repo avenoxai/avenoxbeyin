@@ -79,10 +79,13 @@ def _stems(words):
 
 _STATUS_STEMS = [(_stems(positive), _stems(negative)) for positive, negative in STATUS_ANTIPAIRS]
 
-SYSTEM_EXCLUDED_DIRS = {
+_ARCHIVE_TEMPLATE_DIRS = {'templates', 'sablon', 'sablonlar', 'archive', 'archives', 'arsiv', 'arsivler'}
+SYSTEM_EXCLUDED_DIRS = _ARCHIVE_TEMPLATE_DIRS | {
     '.obsidian', '.git', '.claude', '.agents', '.kiro', 'node_modules', '.venv', 'venv', '__pycache__',
-    'templates', 'sablon', 'sablonlar', 'archive', 'archives', 'arsiv', 'arsivler', 'raw', 'receipts', 'daily'
+    'raw', 'receipts', 'daily'
 }
+# The official template numbers and decorates its folders: "📦 900-Archive", "📋 Templates".
+_LEADING_NON_LETTERS = re.compile(r'^[\W\d_]+')
 
 SYSTEM_EXCLUDED_FILES = {
     'claude.md', 'agents.md', 'readme.md', 'core.md', 'soul.md', 'kurallar.md', 'last-session.md',
@@ -413,7 +416,9 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
         pruned_dirs = []
         for d in dirs:
             dfold = fold(d)
-            if d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS or sensitive_excluded(d) or is_index_excluded(d):
+            if (d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS
+                    or _LEADING_NON_LETTERS.sub('', dfold) in _ARCHIVE_TEMPLATE_DIRS
+                    or sensitive_excluded(d) or is_index_excluded(d)):
                 pruned_dirs.append(d)
         for d in pruned_dirs:
             dirs.remove(d)

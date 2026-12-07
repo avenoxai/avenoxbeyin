@@ -89,6 +89,8 @@ with tempfile.TemporaryDirectory(prefix="beyin-v3-smoke-") as temporary:
 `python3 beyin.py audit --human` compares eligible notes for overlap and possible
 status contradictions without editing them. `audit knowledge/note.md` limits the
 comparison to one note. Findings are advice, not independently verified facts.
+The vault-wide scan skips archive and template folders, including numbered or decorated
+names such as `📦 900-Archive` and `📋 Templates`.
 
 Chronology comes from each note's own creation/update metadata, never file mtime.
 ISO dates and timezone-free timestamps use UTC; timestamps with `Z` or a signed
