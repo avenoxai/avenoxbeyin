@@ -1,4 +1,5 @@
 """Unit tests for mobile / external ingest server (Issue #288 Item 4)."""
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -459,6 +460,21 @@ class IngestServerTest(unittest.TestCase):
         with urllib.request.urlopen(request) as response:
             saved = self.vault / json.loads(response.read().decode('utf-8'))['file']
         self.assertIn('# Başlık', saved.read_text(encoding='utf-8'))
+
+    def test_long_plain_text_number_is_saved_without_json_conversion(self):
+        body = b'7' * 5000
+        handler = object.__new__(ingest_server.IngestHandler)
+        handler.path = '/ingest'
+        handler.vault = self.vault
+        handler.headers = {'Content-Type': 'text/plain', 'Content-Length': str(len(body))}
+        handler._send_json = Mock()
+        with BytesIO(body) as handler.rfile:
+            handler.do_POST()
+
+        handler._send_json.assert_called_once()
+        status, response = handler._send_json.call_args.args
+        self.assertEqual(status, 201)
+        self.assertTrue((self.vault / response['file']).read_bytes().endswith(body + b'\n'))
 
     def test_windows_port_binding_collision_fails(self):
         server1 = ingest_server.create_server(self.vault, host="127.0.0.1", port=0)

@@ -248,14 +248,14 @@ class IngestHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self._send_json(400, {"error": "invalid_json", "message": "Malformed JSON payload"})
                 return
-        else:
+        elif body.lstrip().startswith("{"):
+            # Only JSON objects use structured fields without a JSON header.
             try:
                 data = json.loads(body)
             except json.JSONDecodeError:
                 data = body
-            if not isinstance(data, dict):
-                # "2026", [1, 2] or a quoted line is also JSON; without a JSON header it is the text itself.
-                data = body
+        else:
+            data = body
 
         if not isinstance(data, (dict, str)):
             self._send_json(400, {"error": "invalid_payload"})

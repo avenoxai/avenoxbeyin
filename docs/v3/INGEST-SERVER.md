@@ -74,6 +74,7 @@ Gelen kutusuna yeni bir not fırlatır.
 ```
 
 Düz metin (raw text) gönderildiğinde de otomatik olarak ayrıştırılıp ilk satırı başlık yapılarak gelen kutusuna kaydedilir.
+JSON sözdizimine uyan sayılar, diziler, mantıksal değerler ve tırnaklı alıntılar düz metin olarak kaydedilir. Geçerli bir JSON nesnesi ise `text/plain` başlığıyla da başlık, metin ve diğer alanlarıyla işlenir.
 
 ---
 
