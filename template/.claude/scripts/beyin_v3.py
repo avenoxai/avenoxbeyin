@@ -2072,7 +2072,7 @@ class MemoryStore:
         """(weight, shared_count, record) for every candidate; see the strict comment for the formula."""
         frequency = {}
         for vocabulary in vocabularies.values():
-            for token in vocabulary:
+            for token in terms & vocabulary:
                 frequency[token] = frequency.get(token, 0) + 1
         total = max(1, len(vocabularies))
         idf_max = math.log((total + 1) / 2) + 1

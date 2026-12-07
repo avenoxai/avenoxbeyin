@@ -10,6 +10,7 @@ Hata bildirimleri, dokümantasyon düzeltmeleri, testler, kod incelemeleri ve ye
 - Hata düzeltmesinde sorunun nasıl tekrarlandığını, özellik önerisinde hangi ihtiyacın karşılandığını açıklayın.
 - Yeni bağımlılık, büyük mimari değişiklik ve kapsamlı özellikler için **önce issue üzerinde görüş alışverişi yapın**. Aynı konuda koordinasyonsuz paralel PR'lardan kaçının.
 - **Tek PR, tek konu:** İlgisiz refactor veya biçimlendirme değişikliklerini aynı PR'a karıştırmayın. Küçük belge ve test düzeltmeleri için önceden issue açmak şart değildir. Büyük işi bağımlılıkları belirtilmiş, kendi başına doğrulanabilen küçük PR'lara bölün; birbirini bekleyen PR'ları ve çakışan paralel çalışmaları ilgili issue'da ilişkilendirin.
+- **Aynı hata ailesi, tek kayıt:** Aynı kusur birden çok modülde tekrarlanıyorsa (örnek: birkaç dosya okuyucusunda aynı kodlama desteği) PR'ları tek issue altında toplayın ve ortak girdi tablosunu orada paylaşın. Böylece inceleme bir kez yapılır, PR'lar birbirini beklemez.
 
 ## 2. Projenin temel ilkeleri
 
@@ -101,6 +102,15 @@ Review geri bildirimlerini değerlendirin. **Yeşil CI tek başına merge onayı
 Bu bölüm, katkıcıya ek zorunluluk koymak yerine PR'ların nasıl değerlendirildiğini açıklar:
 
 - Açık PR ve issue'lar bakım turlarında incelenir. Her PR ayrı `git worktree` üzerinde değerlendirilir; iddialar güncel `main` üzerinde gerçek kurulum, dosya veya veritabanı satırıyla doğrulanır. Mock veri tek başına kanıt değildir; regresyonun `RED` aşaması da kontrol edilir.
+- Her PR gerçek diff'ine göre bir şeride ayrılır ve etiketlenir. Şerit bir kalite notu değildir; yalnız incelemenin derinliğini ve sırasını belirler:
+
+  | Etiket | Ne zaman | Nasıl ilerler |
+  | --- | --- | --- |
+  | `lane:fast` | Belge, ek kapsam getiren test, yalıtılmış küçük düzeltme | Tek inceleme, benzer PR'larla birlikte toplu doğrulama |
+  | `lane:deep` | Hook, kurulum, güncelleme, eşitleme, gizlilik veya paket yolları; 5 ve üzeri dosya; 128 ve üzeri satır; aynı dosyaya dokunan 3 ve üzeri açık PR; regresyon testi olmayan davranış değişikliği | İkinci bağımsız inceleme ve etkilenen sınırın gerçek kurulumda kanıtı; ayrı doğrulanır, hızlı şeridi bekletmez |
+  | `lane:owner` | Workflow dosyası, ürün yönü, yayın veya repo ayarı | Teknik inceleme tamamlanır, karar repo sahibine kalır |
+
+  Bekletilen PR kapatılmaz; `state:parked` etiketiyle birlikte engeli, eksik kanıtı, sorumluyu ve yeniden bakılacak tarihi içeren bir not alır.
 - Katkıcı commit'leri yeniden yazılmaz (rebase/squash/force-push yapılmaz). Gerekli küçük maintainer düzeltmeleri ayrı commit olarak eklenir ve PR'da açıklanır. PR'lar **merge commit** ile alınır, yazarlık korunur.
 - Birden fazla PR aynı turda birleşik ağaçta denenir; çakışmalar çözülür, Python **3.11 ve 3.14** testleri ile `scripts/evaluate_v3.py` çalıştırılır. PR'lar sırayla merge edilir ve son `main` test edilen ağaçla karşılaştırılır.
 - CI Linux, macOS ve Windows'ta çalışır; ilk kez katkı verenlerin fork kaynaklı CI koşuları onaydan sonra başlar. PR'sı olmayan yeniden üretilebilir hatalar maintainer tarafından düzeltilebilir ve raporlayan `Reported-by` ile anılabilir. Tasarım ve öneri issue'larına durum notu yazılır. Ürün yönü, merge ve yayın kararları maintainer'a aittir.
