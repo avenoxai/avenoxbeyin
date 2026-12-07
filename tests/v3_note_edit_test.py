@@ -408,7 +408,7 @@ class NoteEditTest(unittest.TestCase):
             return Fake()
 
         provenance, other = b'com.apple.provenance', b'com.apple.quarantine'
-        with patch.object(os, 'fchmod', create=True):
+        with patch.object(os, 'fchmod', create=True) as fchmod:
             # Another application created the note: only the system's own stamp differs.
             _apply_permissions_and_attributes(
                 api(_DarwinAttributes, {provenance: b'A', b'user.tag': b'x'}, {provenance: b'B'}), 1, 2, 0o600)
@@ -422,7 +422,7 @@ class NoteEditTest(unittest.TestCase):
                 _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
             with self.assertRaisesRegex(OSError, 'inherited different'):
                 _apply_permissions_and_attributes(api(_DarwinAttributes, {}, {provenance: b'B'}), 1, 2, 0o600)
-            # macOS re-stamps com.apple.macl on the replaced file: the staged copy may lack it or differ.
+            # An existing macOS access label may be absent or differ on the staged copy.
             macl = b'com.apple.macl'
             _apply_permissions_and_attributes(
                 api(_DarwinAttributes, {provenance: b'A', macl: b'L'}, {provenance: b'B'}), 1, 2, 0o600)
@@ -439,6 +439,14 @@ class NoteEditTest(unittest.TestCase):
             with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
                 _apply_permissions_and_attributes(
                     api(_LinuxAttributes, {provenance: b'A'}, {provenance: b'B'}), 1, 2, 0o600)
+            with self.subTest(macl='added while applying permissions'):
+                staged = {provenance: b'B'}
+                fchmod.side_effect = lambda *_: staged.update({macl: b'M'})
+                with self.assertRaises(OSError) as refused:
+                    _apply_permissions_and_attributes(
+                        api(_DarwinAttributes, {provenance: b'A'}, staged), 1, 2, 0o600)
+                self.assertEqual(str(refused.exception),
+                                 'could not verify note extended attributes after applying permissions')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
     def test_note_edit_refuses_windows_named_stream(self):

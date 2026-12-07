@@ -34,11 +34,11 @@ def _stamp(info):
 class _DarwinAttributes:
     """Python does not expose Darwin's descriptor-based extended attribute API."""
 
-    # macOS stamps this on a file for the application that created it and does
-    # not let another writer copy the value, so a staged note can differ here.
+    # macOS sets provenance for the application that created the file and
+    # manages its access label. The values on the staged note can differ.
     system_managed = frozenset({b'com.apple.provenance', b'com.apple.macl'})
-    # macOS adds this access label to files in iCloud/Obsidian folders and stamps it again
-    # on the replaced file itself, so a freshly staged note may not carry it yet.
+    # A staged note may lack the original access label. macOS may reapply it
+    # after replacement, depending on the destination.
     system_restamped = frozenset({b'com.apple.macl'})
 
     def __init__(self):
@@ -111,7 +111,7 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
     if b'com.apple.decmpfs' in names - inherited:
         # Compression metadata can describe the old contents; never transplant it.
         raise OSError('cannot safely transfer a non-user note extended attribute: com.apple.decmpfs')
-    restamped = getattr(api, 'system_restamped', frozenset())
+    restamped = names & getattr(api, 'system_restamped', frozenset())
     for name in names:
         if name.startswith(b'user.'):
             api.set(staged, name, api.get(source, name))
@@ -119,7 +119,7 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
             raise OSError('cannot safely transfer a non-user note extended attribute')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
-    if api.names(staged) - restamped != names - restamped:
+    if api.names(staged) | restamped != names:
         raise OSError('could not verify note extended attributes after applying permissions')
     system_managed = getattr(api, 'system_managed', frozenset())
     changed = sorted(n for n in names - system_managed - restamped if api.get(source, n) != api.get(staged, n))
