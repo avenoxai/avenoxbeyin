@@ -32,8 +32,8 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, exte
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
                                   _receipt_view_contents, receipt_view_rows,
-                                  _record_excluded_dirs, _record_unreadable_sources,
-                                  LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW)
+                                  _record_excluded_dirs, _record_unreadable_sources, _stored_names,
+                                  LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
 from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
@@ -517,6 +517,7 @@ class SyncEngine:
     # Sources that scan could not read or parse, so it indexed no record and no visibility for
     # them; None until a scan has run on this engine.
     unreadable_sources = None
+    unreadable_dirs = ()
     # None: the secret_filter preference decides at each write (base). A CLI write run outside
     # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
     # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
@@ -865,7 +866,17 @@ class SyncEngine:
         # project_receipts in this sync's transaction, so the receipt readers withhold exactly
         # what the list took out of the index.
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
-        for directory, dirs, files in os.walk(self.root, followlinks=False):
+        # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
+        unreadable_dirs = self.unreadable_dirs = []
+
+        def unlisted(error):
+            try:
+                relative = Path(error.filename).relative_to(self.root).as_posix()
+            except (TypeError, ValueError):
+                return
+            unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__))
+
+        for directory, dirs, files in os.walk(self.root, followlinks=False, onerror=unlisted):
             if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
                 dirs.clear()
                 continue
@@ -1217,6 +1228,19 @@ class SyncEngine:
             old_payloads = dict(db.execute('SELECT id, payload FROM records'))
             cache = _SignatureCache(db, old_sources, old_payloads, full=full)
             records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
+            if self.unreadable_dirs:
+                # A directory that cannot be listed hides its notes from the walk, so their records
+                # are removed below as if the files were deleted (#1367). Say so, and keep them on
+                # the unreadable list (carried over while the directory stays closed): otherwise a
+                # private note there would stop withholding the receipts that describe it.
+                known = set(old_sources.values()) | _stored_names(db, UNREADABLE_SOURCES_ROW)
+                for directory, error in self.unreadable_dirs:
+                    lost = {source for source in known if source.startswith(directory + '/' if directory else '')}
+                    if lost:
+                        self.unreadable_sources.update(lost)
+                        warnings.append({'source': directory or '.', 'reason': (
+                            f'directory could not be read ({error}); its indexed notes are out of the '
+                            'index until it is readable again')})
             # A page's own signature cannot authorize copies from changed sources.
             # Recompute its effective policy even when its Markdown was a cache hit.
             if _MODULE_DIR not in sys.path:
