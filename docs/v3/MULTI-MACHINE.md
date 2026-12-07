@@ -584,6 +584,7 @@ Replay kuralları:
   (`sync` bunu uyarı olarak gösterir, indekslemez). Verilmeyen metadata korunur
   (`visibility`, `project` dahil). Açık sır süzgeci hem güncellemeye hem kopyaya uygulanır.
 - `note_create` ve `task_create` aynı içerik zaten diskteyse yeniden yazmaz, uygulanmış sayar.
+  Karşılaştırmada CRLF ve LF satır sonları eşdeğerdir. Diskteki satır sonları korunur.
   `receipt` aynı `event_id` için motorun kendi idempotens kuralına uyar.
 - `task_update` çakışmasında kopya açılmaz; kayıt `conflict` olarak incelemeye kalır.
 
