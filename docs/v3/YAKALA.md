@@ -1593,6 +1593,8 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
 | DOCX dosyası | Metin ve tablo hücreleri yerel olarak okunur; görsel, ek içerik veya metinsiz belge ajan incelemesine bırakılır, eksik kalan kısım kartın `uyari` alanında yazar |
 
+Yalnızca boşluk, sekme, sayfa sonu veya satır sonu içeren DOCX paragrafları yok sayılır. Kartın tek eki metin çıkarılamayan bir DOCX ise Yakala kartı `ajan-okusun` olarak işaretler.
+
 Metin ekleri UTF-8 olarak okunur; BOM çıkarılır. Kodlaması bozuk ek ham metne alınmaz, dosya adı kartta uyarı olarak gösterilir.
 
 Ham metin kart klasörünün içinde `.ham/` altında durur. Nokta ile başlayan klasör olduğu için

@@ -995,6 +995,19 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["broken_links_count"], 0)
 
+    def test_markdown_link_query_is_not_part_of_the_filename(self):
+        self._write_notes(self.vault, {
+            'notes/source.md': '[note](target.md?view=1#Details)\n'
+                               '[same](?view=1) [unfinished](<draft.md?view=1)\n'
+                               '[missing](missing.md?view=1)\n'
+                               '[encoded](missing%3Fname.md?view=1)\n'
+                               '[section](<target.md?view=1#Missing>)\n',
+            'notes/target.md': '# Target\n## Details\n',
+        })
+        broken = self._lint_cli()['broken_links']
+        self.assertEqual([(link['line'], link['target']) for link in broken],
+                         [(3, 'missing.md'), (4, 'missing?name.md'), (5, 'target.md')])
+
     def test_markdown_link_target_may_hold_parentheses(self):
         # CommonMark keeps balanced parentheses in a destination, and <...> may hold any; Obsidian
         # writes [a](Toplantı%20(eski).md) for such a file. The target was cut at the first ")".
@@ -1122,6 +1135,141 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result["broken_links_count"], 2)
         self.assertEqual({link["target"] for link in result["broken_links"]}, {"yok.md", "../../outside.md"})
         self.assertTrue(all(link["type"] == "markdown" for link in result["broken_links"]))
+
+    def test_extract_note_title_and_moc_read_json_frontmatter_long_yaml_and_skip_code_fences(self):
+        import beyin_v3_sync as sync_mod
+        (self.vault / "knowledge").mkdir(exist_ok=True)
+        engine = sync_mod.SyncEngine(self.vault, self.state)
+        engine.note_create(
+            "knowledge/pg-wal.md",
+            "PostgreSQL WAL ayarları burada.\n",
+            {"id": "pg-wal", "title": "PostgreSQL WAL Rehberi"},
+        )
+        (self.vault / "knowledge/long-fm.md").write_text(
+            "---\n" + "".join(f"k{i}: v{i}\n" for i in range(32)) + "title: Uzun Frontmatter Başlığı\n---\nGövde.\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/long-fm-heading.md").write_text(
+            "---\n" + "".join(f"k{i}: v{i}\n" for i in range(32)) + "---\n# Uzun Başlık\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/code-first.md").write_text(
+            "```bash\n# kurulum yorumu\necho merhaba\n```\n\n# `beyin.py` Kılavuzu\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/empty-and-num.md").write_text(
+            "---\ntitle:\n---\n# Boş Title Sonrası\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/year-note.md").write_text(
+            "---\ntitle: 2026\n---\nYıllık özet.\n",
+            encoding="utf-8",
+        )
+
+        expected = {
+            "pg-wal.md": "PostgreSQL WAL Rehberi",
+            "long-fm.md": "Uzun Frontmatter Başlığı",
+            "long-fm-heading.md": "Uzun Başlık",
+            "code-first.md": "`beyin.py` Kılavuzu",
+            "empty-and-num.md": "Boş Title Sonrası",
+            "year-note.md": "2026",
+        }
+        for name, title in expected.items():
+            with self.subTest(note=name):
+                self.assertEqual(linter.extract_note_title(self.vault / "knowledge" / name), title)
+
+        linter.generate_moc(self.vault, "knowledge")
+        moc = (self.vault / "knowledge/MOC.md").read_text(encoding="utf-8")
+        self.assertIn("- [[knowledge/pg-wal.md|PostgreSQL WAL Rehberi]]", moc)
+        self.assertIn("- [[knowledge/long-fm.md|Uzun Frontmatter Başlığı]]", moc)
+        self.assertIn("- [[knowledge/code-first.md|`beyin.py` Kılavuzu]]", moc)
+        self.assertNotIn("kurulum yorumu", moc)
+
+    def test_moc_title_uses_the_same_snapshot_as_visibility(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "snapshot.md"
+        note.write_text('---\n{"title": "Ortak Başlık"}\n---\n', encoding="utf-8")
+        private_source = '---\n{"visibility": "private", "title": "Gizli Başlık"}\n---\n'
+        original_skip_reason = linter._moc_skip_reason
+
+        def change_after_check(metadata, relative, *args):
+            reason = original_skip_reason(metadata, relative, *args)
+            if relative == "knowledge/snapshot.md":
+                note.write_text(private_source, encoding="utf-8")
+            return reason
+
+        with patch.object(linter, "_moc_skip_reason", side_effect=change_after_check):
+            linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("[[knowledge/snapshot.md|Ortak Başlık]]", moc)
+        self.assertNotIn("Gizli Başlık", moc)
+
+    def test_moc_title_falls_back_when_json_decodes_to_a_lone_surrogate(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "unicode.md"
+        note.write_text('---\n{"title": "\\ud800"}\n---\n# Geçerli Başlık\n', encoding="utf-8")
+        linter.generate_moc(self.vault)
+        self.assertIn("[[knowledge/unicode.md|Geçerli Başlık]]",
+                      (folder / "MOC.md").read_text(encoding="utf-8"))
+        self.assertEqual(linter.extract_note_title(note), "Geçerli Başlık")
+
+    def test_moc_title_preserves_yaml_number_spelling(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        for name, title in (("exponent", "1e3"), ("decimal", "1.20"), ("zero", "-0")):
+            note = folder / f"{name}.md"
+            note.write_text(f"---\ntitle: {title}\n---\n", encoding="utf-8")
+            with self.subTest(title=title):
+                self.assertEqual(linter.extract_note_title(note), title)
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("[[knowledge/exponent.md|1e3]]", moc)
+        self.assertIn("[[knowledge/decimal.md|1.20]]", moc)
+        self.assertIn("[[knowledge/zero.md|-0]]", moc)
+
+    def test_moc_title_preserves_legacy_yaml_labels(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        cases = (
+            ("separator", "---\u2028title: 1.20\n---\n", "1.20"),
+            ("number-comment", "---\ntitle: 1.20 # sürüm\n---\n", "1.20 # sürüm"),
+            ("text-comment", "---\ntitle: Kılavuz # etiket\n---\n", "Kılavuz # etiket"),
+            ("boolean", "---\ntitle: false\n---\n", "false"),
+            ("null", "---\ntitle: null\n---\n", "null"),
+        )
+        for name, frontmatter, _ in cases:
+            (folder / f"{name}.md").write_text(frontmatter + "# Başka\n", encoding="utf-8", newline="\n")
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        for name, _, label in cases:
+            with self.subTest(note=name):
+                self.assertIn(f"[[knowledge/{name}.md|{label}]]", moc)
+
+    def test_moc_title_discards_unusable_labels_and_keeps_markers_unique(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        for name, unsafe in (("marker", "<!--\t beyin-moc:end -->"), ("delimiters", "[[|]]")):
+            source = "---\n" + json.dumps({"title": unsafe}) + "\n---\n#\tGeçerli\n"
+            (folder / f"{name}.md").write_text(source, encoding="utf-8", newline="\n")
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertEqual(moc.count(linter.MOC_END_MARKER), 1)
+        self.assertIn("[[knowledge/marker.md|Geçerli]]", moc)
+        self.assertIn("[[knowledge/delimiters.md|Geçerli]]", moc)
+        self.assertEqual(linter.generate_moc(self.vault)["status"], "unchanged")
+
+    def test_moc_title_handles_unparseably_deep_frontmatter(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "deep.md"
+        source = '---\n{"title":[[0]]}\n---\n# Başlık\n'
+        note.write_text(source, encoding="utf-8", newline="\n")
+        # The decoder's nesting limit depends on the Python version and platform.
+        with patch("beyin_v3_sync.parse", side_effect=RecursionError):
+            self.assertEqual(linter.extract_note_title(note), "Başlık")
+            self.assertEqual(linter.generate_moc(self.vault)["indexed_notes_count"], 0)
 
 
 if __name__ == "__main__":

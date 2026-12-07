@@ -160,6 +160,37 @@ class V3SelftestTest(unittest.TestCase):
 
         self.assertEqual(alpha_path.read_text(encoding="utf-8"), content_before)
 
+    def test_utf8_bom_questions_and_last_state_files_are_supported(self):
+        q_file = self.vault / "knowledge/v3/selftest.json"
+        q_file.parent.mkdir(parents=True, exist_ok=True)
+        q_file.write_bytes(
+            b"\xef\xbb\xbf"
+            + json.dumps(
+                {"questions": [{"query": "Project Alpha", "source": "projects/alpha.md"}], "controls": []}
+            ).encode("utf-8")
+        )
+
+        res1 = selftest.run_selftest(self.vault, self.state)
+        self.assertEqual(res1.get("status"), "ok", res1)
+        self.assertEqual(res1["total"], 1)
+        self.assertEqual(res1["passed"], 1)
+        self.assertIsNone(res1["previous"])
+
+        last_file = self.state / "selftest-last.json"
+        last_file.write_bytes(b"\xef\xbb\xbf" + last_file.read_bytes())
+
+        add_res = selftest.add_question(
+            self.vault, None, "Project Alpha OMEGA-99", "projects/alpha.md", sentence="Secret code is OMEGA-99"
+        )
+        self.assertEqual(add_res.get("status"), "ok", add_res)
+
+        res2 = selftest.run_selftest(self.vault, self.state)
+        self.assertEqual(res2.get("status"), "ok", res2)
+        self.assertEqual(res2["total"], 2)
+        self.assertEqual(res2["passed"], 2)
+        self.assertIsNotNone(res2["previous"])
+        self.assertEqual(res2["previous"]["passed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
