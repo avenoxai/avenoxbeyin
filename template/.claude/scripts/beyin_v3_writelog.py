@@ -412,7 +412,7 @@ def remember_receipt(store, event, session, cutoff):
 def snapshot_status(store, event):
     """Read the local submission verdict only for the exact, already audience-filtered event."""
     from beyin_v3 import _json
-    from beyin_v3_sync import external_work_reason
+    from beyin_v3_projections import external_work_reason
     if external_work_reason(event):
         return 'external'
     fingerprint = hashlib.sha256(_json(event).encode('utf-8')).hexdigest()
@@ -451,7 +451,7 @@ def receipt_evidence(store, vault, event, audience='internal'):
             or not (_receipt_same_summary(accepted['summary'], event['summary'])
                     or _receipt_same_summary(event['summary'], accepted['summary']))):
         return dict(result, reason='not available')
-    from beyin_v3_sync import external_work_reason
+    from beyin_v3_projections import external_work_reason
     reason = external_work_reason(event)
     if reason:
         return {'status': 'external', 'reason': reason, 'limits': 'Agent-declared outside-vault work.'}

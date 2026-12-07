@@ -136,6 +136,21 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertFalse((vault / 'daily').exists())
         self.assertEqual(snapshot(vault), before_vault)
 
+    def test_compact_timezone_offset_is_a_verifiable_date(self):
+        """`date +%FT%T%z` and Templater's ZZ write the ISO 8601 basic offset (+0300)."""
+        _, vault, _, env = self._make_vault()
+        (vault / 'notes').mkdir(parents=True, exist_ok=True)
+        (vault / 'notes/temel-ofset.md').write_text(
+            '---\ncreated: 2026-08-10T12:00:00+0300\n---\n# Temel ofset\n\nAğustos notu.\n', encoding='utf-8')
+        (vault / 'notes/gecersiz-ofset.md').write_text(
+            '---\ncreated: 2026-08-10T12:00:00+2500\n---\n# Geçersiz ofset\n\nTarih doğrulanamaz.\n',
+            encoding='utf-8')
+
+        res = self._run_entry(vault, ['journey', '--json'], env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        payload = json.loads(res.stdout.decode('utf-8'))
+        self.assertEqual([(row['month'], row['notes']) for row in payload['months']], [('2026-08', 1)])
+
     def test_excludes_rules_history_mtime_fallback_undated_and_disallows_write(self):
         """Rule history, filesystem mtime, invalid/template dates, and --write are excluded/rejected."""
         _, vault, state, env = self._make_vault()
