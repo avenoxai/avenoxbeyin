@@ -316,8 +316,9 @@ reads AGENTS.md only when no CLAUDE.md exists, so a missing CLAUDE.md is created
 a single `@AGENTS.md` import, a CLAUDE.md that already imports AGENTS.md gets no
 second copy, and any other CLAUDE.md receives the same block.
 A UTF-8 BOM directly before the import at the start of `CLAUDE.md` is accepted.
-With `agents_block` enabled, removing that import from a file managed through it
-is reported by `doctor` and blocks the next update.
+With `agents_block` enabled, `doctor` reports drift if a recorded BOM-prefixed
+import is removed and no valid import remains. Update stops on that drift unless
+`CLAUDE.md` already matches the update plan.
 Recognized legacy adapters are retired to prevent duplicate writes. An exact
 pre-install backup and installed hashes live in the external runtime directory.
 Repeating installation is idempotent; edits to managed files require reconciliation.

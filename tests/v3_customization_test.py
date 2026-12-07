@@ -254,3 +254,20 @@ class CustomizationTest(unittest.TestCase):
             claude.write_bytes(b'Local rules\n')
             (self.vault / '.beyin-exclusions.json').write_text('["agents_block"]', encoding='utf-8')
             self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
+
+    def test_claude_md_recorded_bom_import_survives_mixed_line_endings(self):
+        claude = self.vault / 'CLAUDE.md'
+        bom = b'\xef\xbb\xbf'
+        claude.write_bytes(bom + b'@./AGENTS.md\nLocal rules\n')
+        recorded = install(self.vault, self.state, self.env)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+
+        for prefix in (bom, b''):
+            with self.subTest(bom=bool(prefix)):
+                claude.write_bytes(prefix + b'@./AGENTS.md\rLocal rules\r\nMore rules\n')
+                self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
+
+        package = build_package(self.vault.parent / 'mixed-line-endings.zip', '9.9.9', self.env)
+        updated = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault, self.env)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertEqual(claude.read_bytes(), b'@./AGENTS.md\nLocal rules\nMore rules\n')

@@ -57,25 +57,34 @@ def line_endings_only(baseline, current):
     return baseline.replace(b"\r\n", b"\n") == current.replace(b"\r\n", b"\n")
 
 
+def _leading_bom_import(text):
+    return text.startswith("\ufeff") and AGENTS_IMPORT.match(text.replace("\r", "\n")) is not None
+
+
 def owned_text_unchanged(name, baseline, current, user_excluded):
     """Compare normalized router text or the machine-local state pin."""
     try:
         if name in ("AGENTS.md", "CLAUDE.md"):
             pattern = re.escape(START) + r".*?" + re.escape(END)
-            current_text = current.decode()
+            current_text = current.decode("utf-8")
             blocks = re.findall(pattern, current_text, re.S)
             if "agents_block" in user_excluded and not blocks:
                 return True
-            imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current_text))
+            imports = name == "CLAUDE.md" and (
+                AGENTS_IMPORT.search(current_text) is not None or _leading_bom_import(current_text)
+            )
             # An importing CLAUDE.md already receives the block through AGENTS.md.
             if imports and not blocks: return True
-            baseline_text = baseline.decode()
+            baseline_text = baseline.decode("utf-8")
             baseline_blocks = re.findall(pattern, baseline_text, re.S)
             # Protect the stock import and the import recognized directly after a leading BOM.
             if name == "CLAUDE.md" and not baseline_blocks and not imports:
-                bom_import = baseline_text.startswith("\ufeff") and AGENTS_IMPORT.match(baseline_text)
-                if baseline == CLAUDE_IMPORT or bom_import:
+                if baseline == CLAUDE_IMPORT:
                     return False
+                if _leading_bom_import(baseline_text):
+                    # The planner reads with universal newlines. The retained import may omit the BOM.
+                    return (not blocks and "\r" in current_text
+                            and AGENTS_IMPORT.search(current_text.replace("\r", "\n")) is not None)
             return baseline_blocks == blocks
         if name == ".beyin-runtime.json":
             # The installer pins a resolved absolute path. A pin that is not absolute here was
