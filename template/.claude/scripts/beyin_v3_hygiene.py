@@ -308,7 +308,8 @@ def _front_values(text, keys):
     if header.startswith('{'):
         try:
             data = json.loads(header)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # One pathologically nested header must not take the whole report down.
             return {}
         return {key: fold(data[key]).strip() for key in keys if isinstance(data, dict) and isinstance(data.get(key), str)}
     found = {}

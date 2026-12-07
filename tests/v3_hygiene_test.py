@@ -495,6 +495,13 @@ class RealLayoutTest(unittest.TestCase):
         self.assertEqual(hygiene._front_values('\ufeff---\ncreated: 2020-01-01\n---\nbody', ('created',)),
                          {'created': '2020-01-01'})
 
+    def test_deeply_nested_json_frontmatter_is_ignored_with_and_without_bom(self):
+        header = '{"durum": ' + '[' * 20000 + ']' * 20000 + '}'
+        for prefix in ('', '\ufeff'):
+            with self.subTest(bom=bool(prefix)):
+                text = f'{prefix}---\n{header}\n---\ngövde\n'
+                self.assertEqual(hygiene._front_values(text, ('durum', 'status')), {})
+
     def test_incomplete_utf8_bom_prefix_counts_as_replacement_character(self):
         note = self.vault / 'Makaleler' / 'partial-bom.md'
         for fragment in (b'\xef', b'\xef\xbb'):
