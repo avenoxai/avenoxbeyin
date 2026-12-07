@@ -10,7 +10,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -461,20 +461,44 @@ class IngestServerTest(unittest.TestCase):
             saved = self.vault / json.loads(response.read().decode('utf-8'))['file']
         self.assertIn('# Başlık', saved.read_text(encoding='utf-8'))
 
-    def test_long_plain_text_number_is_saved_without_json_conversion(self):
-        body = b'7' * 5000
+    def post_in_memory(self, body, content_type):
         handler = object.__new__(ingest_server.IngestHandler)
         handler.path = '/ingest'
         handler.vault = self.vault
-        handler.headers = {'Content-Type': 'text/plain', 'Content-Length': str(len(body))}
+        handler.headers = {'Content-Type': content_type, 'Content-Length': str(len(body))}
         handler._send_json = Mock()
         with BytesIO(body) as handler.rfile:
             handler.do_POST()
 
         handler._send_json.assert_called_once()
-        status, response = handler._send_json.call_args.args
+        return handler._send_json.call_args.args
+
+    def test_long_plain_text_number_is_saved_without_json_conversion(self):
+        body = b'7' * 5000
+        status, response = self.post_in_memory(body, 'text/plain')
         self.assertEqual(status, 201)
         self.assertTrue((self.vault / response['file']).read_bytes().endswith(body + b'\n'))
+
+    def test_ingest_content_type_uses_media_type_only(self):
+        for content_type, expected in (
+            ('Application/JSON; charset=utf-8', b'capture'),
+            ('text/plain; profile="application/json"', b'"capture"'),
+        ):
+            with self.subTest(content_type=content_type):
+                status, response = self.post_in_memory(b'"capture"', content_type)
+                self.assertEqual(status, 201)
+                self.assertEqual((self.vault / response['file']).read_bytes().splitlines()[-1], expected)
+
+    def test_ingest_decode_limits_follow_content_type(self):
+        body = b'{"text":"capture"}'
+        for error in (ValueError, RecursionError):
+            with self.subTest(error=error), patch.object(ingest_server.json, 'loads', side_effect=error):
+                status, response = self.post_in_memory(body, 'application/json')
+                self.assertEqual(status, 400)
+                self.assertEqual(response['error'], 'invalid_json')
+                status, response = self.post_in_memory(body, 'text/plain')
+                self.assertEqual(status, 201)
+                self.assertEqual((self.vault / response['file']).read_bytes().splitlines()[-1], body)
 
     def test_windows_port_binding_collision_fails(self):
         server1 = ingest_server.create_server(self.vault, host="127.0.0.1", port=0)

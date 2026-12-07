@@ -240,11 +240,11 @@ class IngestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "bad_request", "message": str(exc)})
             return
 
-        content_type = self.headers.get("Content-Type", "")
-        if "application/json" in content_type:
+        media_type = self.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+        if media_type == "application/json":
             try:
                 data = json.loads(body)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 self.close_connection = True
                 self._send_json(400, {"error": "invalid_json", "message": "Malformed JSON payload"})
                 return
@@ -252,7 +252,7 @@ class IngestHandler(BaseHTTPRequestHandler):
             # Only JSON objects use structured fields without a JSON header.
             try:
                 data = json.loads(body)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 data = body
         else:
             data = body
