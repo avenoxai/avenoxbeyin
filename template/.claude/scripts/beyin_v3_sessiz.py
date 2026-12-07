@@ -31,6 +31,7 @@ MAX_LINES = 20
 MAX_WIDTH = 240
 MAX_SCAN = 4 * 1024 * 1024  # preview reads at most this many trailing bytes of a log
 MAX_LINE = 4096  # characters of one line that are filtered and shown
+CUT_GUARD = 256  # characters before the MAX_LINE cut that are never shown: a secret cut in half is not masked
 WITHHELD = '[preview withheld: secret filter unavailable]'
 USAGE = 'Kullanim: beyin.py sessiz <ad> -- <komut...>'
 GRACE = 5  # seconds a stopped command gets to exit before it is killed
@@ -125,20 +126,23 @@ def _preview(out, state, format_line):
     redact = None
     lines = []
     for raw in iter(lambda: out.readline(MAX_LINE * 4), b''):
-        piece = raw
+        piece, cut = raw, False
         while piece and not piece.endswith(b'\n'):  # a longer line: only its head is used, the rest is skipped
             piece = out.readline(MAX_LINE * 4)
-        line = raw.decode('utf-8', errors='replace')
+            cut = cut or bool(piece)
+        line = raw.decode('utf-8', errors='replace').strip()
         if not ERROR_LINE.search(line):
             continue
         try:
             if redact is None:
                 sys.path.insert(0, str(Path(__file__).resolve().parent))
                 from beyin_v3_secrets import redact
-            line = redact(line[:MAX_LINE], state)[0]
+            shown = redact(line[:MAX_LINE], state)[0]
         except (ImportError, OSError, ValueError):
             return [WITHHELD]
-        lines.append(format_line(line.strip()[:MAX_WIDTH]))
+        if cut or len(line) > MAX_LINE:  # the filter cannot recognize a secret halved by the cut: hide its end
+            shown = shown[:-CUT_GUARD].strip() or '[REDACTED]'
+        lines.append(format_line(shown.strip()[:MAX_WIDTH]))
         if len(lines) == MAX_LINES:
             break
     return lines

@@ -362,7 +362,8 @@ that may hold secrets to another machine; overwritten each run) and prints one l
 folder with `.git` above the current directory, else the current directory), so two projects
 never share a log. On failure it prints `FAIL <name> rc=N ...` and at most 20 lines matching
 error, fail, fatal, traceback or exception from the last 4 MiB of the log, each passed
-through the secret filter and cut to 240 characters (the log file itself stays unmasked);
+through the secret filter and cut to 240 characters (the log file itself stays unmasked; a line
+over 4096 characters is filtered only up to there and its last 256 filtered characters are not shown);
 if the filter cannot run, the preview is withheld. The exit code is the command's; a command ended
 by a signal reports 128 + signal, as a shell does. Ctrl+C, SIGTERM or SIGHUP to the runner stops
 the command (its own child processes only when the signal went to the whole process group, as

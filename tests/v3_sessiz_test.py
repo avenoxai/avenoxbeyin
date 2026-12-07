@@ -204,6 +204,20 @@ class SessizTest(unittest.TestCase):
         self.assertTrue(all(len(line) <= 240 for line in lines[1:]))
         self.assertLess(time.monotonic() - started, 30)
 
+    def test_secret_cut_by_the_line_limit_is_not_shown(self):
+        # Review of #1356: the line was cut before masking, so the head of a token crossing the cut was shown.
+        padded = f'import sys; print(" " * {sessiz.MAX_LINE - 24} + "ERROR key {FAKE_TOKEN}"); sys.exit(1)'
+        shrunk = ('import sys; print("ERROR password=" + "P" * %d + " key %s"); sys.exit(1)'
+                  % (sessiz.MAX_LINE - 33, FAKE_TOKEN))  # masking shortens the head, the cut token moves into view
+        for name, child in (('padded', padded), ('shrunk', shrunk)):
+            with self.subTest(name=name):
+                code, lines, _ = self.run_sessiz([name, '--'] + py(child))
+                self.assertEqual(code, 1)
+                self.assertEqual(len(lines), 2)
+                self.assertNotIn(FAKE_TOKEN[3:11], lines[1])
+                self.assertIn('[REDACTED]', lines[1])
+                self.assertIn(FAKE_TOKEN, self.log(name).read_text(encoding='utf-8'))  # the log stays complete
+
     def test_ctrl_c_stops_the_command_and_keeps_the_partial_log(self):
         # Review of #1356: Ctrl+C was a traceback and the output so far was thrown away.
         wait, calls = subprocess.Popen.wait, []
