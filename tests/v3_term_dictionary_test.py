@@ -219,6 +219,22 @@ class TermDictionaryTest(unittest.TestCase):
         self.assertEqual(self.module._dictionary_expansion(parsed, {self.module._stem('root')}),
                          set(stems[:self.module.TERM_DICTIONARY_CAP]))
 
+    def test_unscoped_admission_also_gates_synonym_candidates(self):
+        # Opt-in "unscoped_min_shared": 2 (retrieval.json): a multiword query needs two of its words.
+        # A synonym counts for the word it stands for, like a typo fix, never as a second word.
+        (Path(self.store.state_dir) / 'retrieval.json').write_text(json.dumps({'unscoped_min_shared': 2}),
+                                                                   encoding='utf-8')
+        self.ingest('both', 'Auth sunucu kurulumu adimlari.', 'notes/both.md')
+        self.ingest('synonym-and-word', 'Kimlik dogrulama sunucu ayarlari.', 'notes/synsun.md')
+        self.ingest('synonym-only', 'Kimlik karti yenileme randevusu.', 'notes/kart.md')
+        self.ingest('word-and-its-synonym', 'Auth ve kimlik ayni sey.', 'notes/ayni.md')
+        before = self.ids('auth sunucu kurulum', limit=32)
+        self.assertEqual(sorted(before), ['both', 'direct'])  # knowledge/auth.md: a full name match
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        self.assertEqual(self.ids('auth sunucu kurulum', limit=32), before + ['synonym-and-word'])
+        # One-word queries keep their single shared word, as without the dictionary.
+        self.assertIn('note', self.ids('login', limit=32))
+
     def test_cli_context_expands_and_orders_after_direct(self):
         vault, state = self.root / 'cli-vault', self.root / 'cli-state'
         (vault / 'knowledge').mkdir(parents=True)

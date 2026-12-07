@@ -1352,11 +1352,12 @@ def _term_dictionary(records, superseded=frozenset()):
     return lines
 
 
-def _dictionary_expansion(dictionary, terms):
+def _dictionary_expansion(dictionary, terms, by_term=None):
     """Stems of the other terms on every dictionary line that holds a query term.
 
     Each matched dictionary term adds at most TERM_DICTIONARY_CAP words over all its lines
     together, and one query at most TERM_DICTIONARY_TOTAL_CAP, in dictionary order.
+    by_term, when given, receives the kept words per query word they stand for.
     """
     taken = {}
     for parts in dictionary:
@@ -1370,7 +1371,12 @@ def _dictionary_expansion(dictionary, terms):
                         if len(words) < TERM_DICTIONARY_CAP and token not in terms:
                             words[token] = None
     expanded = dict.fromkeys(token for words in taken.values() for token in words)
-    return set(list(expanded)[:TERM_DICTIONARY_TOTAL_CAP])
+    kept = set(list(expanded)[:TERM_DICTIONARY_TOTAL_CAP])
+    if by_term is not None:
+        for part, words in taken.items():
+            for term in part:
+                by_term.setdefault(term, set()).update(kept.intersection(words))
+    return kept
 
 
 def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
@@ -2570,7 +2576,8 @@ class MemoryStore:
                             typo_fixes[term], methods[term] = expansion
                 fixes.update(typo_fixes[term])
             fixes -= terms
-        expanded = _dictionary_expansion(dictionary, query_terms) - fixes if dictionary else set()
+        synonyms = {}
+        expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
         if fixes:
             terms = terms | fixes
             seen = {record["id"] for _, record in ranked}
@@ -2583,6 +2590,7 @@ class MemoryStore:
                                        today=today, allowed_statuses=allowed_statuses)
         else:
             factors = None
+            min_shared = 1
             if explicit and project is None and not snapshot and not strict and query_terms:
                 min_shared, dominant_weight = self._unscoped_settings()
                 if min_shared > 1 or dominant_weight < 1:
@@ -2597,6 +2605,13 @@ class MemoryStore:
                 extra = [(len(expanded & vocabularies[record["id"]]), record) for record in scanned
                          if record["id"] not in direct and record.get("source") != TERM_DICTIONARY_SOURCE
                          and expanded & vocabularies[record["id"]]]
+                if min_shared > 1:
+                    # The opt-in admission holds here too: a synonym counts once, for the query
+                    # word it stands for, like a typo fix, never as a second shared word.
+                    stands_for = {term: typo_fixes.get(term, set()) | synonyms.get(term, set())
+                                  for term in query_terms}
+                    extra, _ = self._unscoped_rules(extra, query_terms, stands_for, vocabularies, eligible,
+                                                    name_scores, min_shared, 1.0)
                 extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
                                             allowed_statuses=allowed_statuses)
                 # Strictly below the last direct score, so no later tie-break can move one ahead of it.
