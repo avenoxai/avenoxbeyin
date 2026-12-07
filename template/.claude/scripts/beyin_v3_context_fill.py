@@ -236,7 +236,10 @@ def _extract_context_tokens(payload, transcript_session=None):
                     isinstance(part, dict) and part.get("type") == "tool_result" for part in content
                 ):
                     continue
-                if _has_optout_text(content):
+                texts = (content,) if isinstance(content, str) else (
+                    part.get("text") if isinstance(part, dict) else part for part in content
+                )
+                if any(isinstance(text, str) and _has_optout_text(text) for text in texts):
                     return 0
                 seen_turn = True
                 break

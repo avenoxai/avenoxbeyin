@@ -573,6 +573,22 @@ class ContextFillTest(unittest.TestCase):
                     self.assertEqual(result['decision'], 'block')
                     self.assertIn(expected, result['reason'])
 
+    def test_inline_transcript_opt_out_ignores_nested_non_text(self):
+        cf.save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        nested = '[kaydetme]'
+        for _ in range(850):
+            nested = [nested]
+        for index, part in enumerate((nested, {'type': 'text', 'text': nested}, ['[kaydetme]'])):
+            with self.subTest(case=index):
+                payload = {'session_id': f'inline-nested-{index}', 'transcript': [
+                    {'role': 'user', 'content': [part, 'devam et']},
+                    {'role': 'assistant', 'usage': {'input_tokens': 175000}},
+                ]}
+                result = cf.context_fill_reminder(payload, self.state, 'claude', 'Stop')
+                self.assertIsNotNone(result)
+                self.assertEqual(result['decision'], 'block')
+                self.assertIn('175.000', result['reason'])
+
 
 if __name__ == '__main__':
     unittest.main()
