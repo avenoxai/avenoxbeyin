@@ -260,17 +260,35 @@ def has_opt_out(text):
     return any(tag in folded for tag in OPT_OUT_TAGS)
 
 
-# Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). Only this
-# exact voice note is removed; any other leading system-reminder stays a notification.
+# Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). The real
+# envelope keeps talking past the first sentence — speech recognition, mishearing and agent-naming notes —
+# before the closing tag (#1263), so only the opening anchors the match and the note body may continue.
 _VOICE_NOTE = re.compile(
     r"\A\s*<system-reminder>\s*The first line of text after this note that is not a system reminder"
-    r"\s+came from a voice call that the user started from this session\.\s*</system-reminder>\s*",
+    r"\s+came from a voice call that the user started from this session\.[^<]*</system-reminder>\s*",
     re.I,
 )
+# A matched voice note certifies the user spoke; linked-session chats may interleave further status notes
+# between the voice note and the spoken line (#1263). Without a voice note every leading reminder stays a
+# notification.
+# A reminder-like tag inside the note makes the status boundary ambiguous.
+_LEADING_NOTE = re.compile(
+    r"<system-reminder>[^<]*(?:<(?!/?(?i:system-reminder)[\s/>])[^<]*)*</system-reminder>\s*"
+)
+_REMINDER_CLOSE = re.compile(r"</system-reminder(?=[\s/>]|$)", re.I)
 
 
 def _strip_voice_note(text):
-    rest = _VOICE_NOTE.sub("", text, count=1)
+    voice = _VOICE_NOTE.match(text)
+    if not voice:
+        return text
+    start = voice.end()
+    while note := _LEADING_NOTE.match(text, start):
+        # A second closing tag may belong to the same reminder.
+        if _REMINDER_CLOSE.match(text, note.end()):
+            break
+        start = note.end()
+    rest = text[start:]
     return rest if rest.strip() else text
 
 
