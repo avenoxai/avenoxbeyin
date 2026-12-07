@@ -341,6 +341,8 @@ Açık bir `learn --resolve distilled|discarded` isteğinde aday defterinin varl
 
 Açık `learn --list` isteği de mevcut aday defterinin denetimi veya okunması G/Ç hatasıyla başarısız olduğunda çıkış 1 ve özel yol/içerik içermeyen sabit `learning candidate listing failed` mesajı verir. Bulunmayan veya normal dosya olmayan defter boş liste olarak kalır. Bozuk satırlar atlanır; hook aday kontrolleri en iyi çaba olarak kalır.
 
+Defter geçersiz UTF-8 içeriyorsa `learn --list` ve `learn --resolve` aynı sabit hata mesajlarıyla çıkış 1 verir. Hook ve receipt işlemleri bu okuma hatasına rağmen devam eder ve defterin baytları korunur.
+
 `learn --list --session SESSION`, `learn --resolve … --session SESSION` ile aynı oturum eşleşmesini kullanır: başka oturumların veya oturumsuz CLI adaylarının satırları bu listeye girmez. Oturumsuz adayları ayrı görmek için `learn --list --session cli`, tüm oturumları görmek için oturum filtresiz `learn --list` ya da `learn --list --all` kullanın. `--scope` listeyi ayrıca daraltabilir. Oturum filtresi belirtilmeyen `--resolve` varsayılan oturumu kullanmaya devam eder; bütün oturumlarda sonuçlandırmak için açıkça `--all` gerekir. Bu listeleme değişikliği receipt'in otomatik sonuçlandırma ve Stop hatırlatma kurallarını değiştirmez.
 
 ## Memory audit read errors

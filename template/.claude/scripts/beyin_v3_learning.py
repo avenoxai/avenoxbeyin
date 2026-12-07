@@ -276,7 +276,7 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
                 except Exception:
                     continue
                 yield item
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise _LedgerReadError('learning candidate listing failed') from exc
 
 
@@ -354,7 +354,7 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(temp, ledger)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         if strict:
             # Exception messages can contain private paths or ledger contents.
             raise OSError('learning candidate resolution failed') from exc
