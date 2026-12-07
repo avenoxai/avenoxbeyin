@@ -86,6 +86,13 @@ def _strip_inline_code(line: str) -> str:
                 else:
                     cursor += 1
             if matched_end is not None:
+                # Keep brackets separated when a code span lies between them.
+                if (
+                    out
+                    and matched_end < length
+                    and out[-1] + line[matched_end] in ("[[", "]]")
+                ):
+                    out.append(" ")
                 index = matched_end
                 continue
             out.append(line[index : index + run])
@@ -115,7 +122,7 @@ def _wikilink_metni(text: str) -> str:
             elif (
                 character == fence_character
                 and len(marker) >= fence_length
-                and not trailing.strip()
+                and not trailing.strip(" \t")
             ):
                 fence_character = None
                 fence_length = 0

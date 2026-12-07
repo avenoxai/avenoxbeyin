@@ -1115,6 +1115,27 @@ class GrafKontrolTest(unittest.TestCase):
         for expected_linked in ("gercek-cift.md", "gercek-kacis.md", "sonraki-gercek.md", "bom-gercek.md"):
             self.assertNotIn(expected_linked, orphan_names)
 
+    def test_inline_code_does_not_join_wikilink_delimiters(self) -> None:
+        self.write(
+            "hub.md",
+            "[`` örnek ` metin ``[sahte-açılış]]\n"
+            "[[sahte-kapanış]`` örnek ` metin ``]\n"
+            "[[hedef|`etiket`]]\n",
+        )
+        self.write("hedef.md", "gövde")
+
+        _, broken, orphans = GRAF.tara(self.vault)
+        self.assertEqual(broken, [])
+        self.assertEqual(orphans, [Path("hub.md")])
+
+    def test_fence_closes_only_with_spaces_or_tabs_after_marker(self) -> None:
+        self.write("hub.md", "```md\n```\u00a0\n[[sahte]]\n``` \t\n[[hedef]]\n")
+        self.write("hedef.md", "gövde")
+
+        _, broken, orphans = GRAF.tara(self.vault)
+        self.assertEqual(broken, [])
+        self.assertEqual(orphans, [Path("hub.md")])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
