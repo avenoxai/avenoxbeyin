@@ -33,6 +33,7 @@ def default_state(vault: Path) -> Path:
 
 SOURCE_WRITE_COMMANDS = ("note-create", "note-edit", "homepage-create", "task-create", "task-update")
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
+RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 # Commands that add caller-supplied content to the vault. Run from a folder outside the vault
 # while secret_filter is off, such a request is refused before anything is read from state or
 # written if any string in it holds a recognized secret (refuse_outside_secret). Nothing is
@@ -1935,7 +1936,7 @@ def parser(note_namespace=None, is_json=False):
     selector.add_argument("--hash", help="64-digit SHA-256 receipt filename stem")
     receipt = sub.add_parser("receipt", help="Submit an idempotent source-linked receipt")
     receipt.add_argument("--file", help="JSON input path, or - for stdin (default without receipt flags)")
-    receipt.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot"), default="codex")
+    receipt.add_argument("--harness", choices=RECEIPT_HARNESSES, default=None)
     receipt.add_argument("--event-id", help="Required receipt event identifier in flag mode")
     receipt.add_argument("--summary", help="Receipt summary text, preserving literal newlines")
     receipt.add_argument("--summary-file", type=Path, metavar="PATH", help="Read the receipt summary from a UTF-8 file")
@@ -2165,6 +2166,17 @@ def main(argv=None, return_result=False, outside_check=True):
 
         def request_json(filename):
             return inputs.pop("--file") if "--file" in inputs else read_json(filename)
+
+        if args.command == "receipt":
+            harness = args.harness or "codex"
+            if args.harness is None and not receipt_flags:
+                # Reject an invalid JSON harness before opening the writable index.
+                payload = request_json(args.file if args.file is not None else "-")
+                if isinstance(payload, dict) and "harness" in payload:
+                    raw_harness = payload["harness"]
+                    if not isinstance(raw_harness, str) or raw_harness not in RECEIPT_HARNESSES:
+                        raise ValueError("invalid receipt harness")
+                    harness = raw_harness
         if read_only_context and args.jev:
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:
@@ -3513,15 +3525,16 @@ def main(argv=None, return_result=False, outside_check=True):
                     payload["session"] = args.session
                 if args.link:
                     payload["links"] = args.link
-            else:
+            elif args.harness is not None:
+                # An explicit harness needs no preflight read for client selection.
                 payload = request_json(args.file if args.file is not None else "-")
             _ensure_scripts_path()
             explicit = payload.get('session')
-            log_key = write_log_session(vault, args.harness, explicit, state)
-            if 'session' not in payload and env_session(args.harness):
-                payload['session'] = env_session(args.harness)
+            log_key = write_log_session(vault, harness, explicit, state)
+            if 'session' not in payload and env_session(harness):
+                payload['session'] = env_session(harness)
             result = sync.receipt(payload["event_id"], payload["summary"],
-                                  payload.get('refs'), args.harness, session=payload.get('session'),
+                                  payload.get('refs'), harness, session=payload.get('session'),
                                   links=payload.get('links'), write_session=log_key,
                                   evidence=payload.get('evidence'), reason=payload.get('reason'))
             import beyin_v3_writelog as write_log
