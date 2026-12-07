@@ -161,6 +161,12 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertEqual([(link['file_target'], link['display']) for link in links],
                          [('knowledge/plan.md', 'Taslak Plan v2')])
 
+    def test_atx_heading_links_accept_up_to_three_leading_spaces(self):
+        (self.vault / 'b.md').write_text(' ## One\n\n   ## Two Words\n\n    ## Code\n   ##Broken\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#One]] [Two](b.md#two-words) [[b#Code]] [[b#Broken]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Code]]', '[[b#Broken]]'})
+
     def test_heading_link_needs_the_heading_on_one_line(self):
         (self.vault / 'b.md').write_text('#\nMissing\n## Var Olan\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#Missing]] [[b#Var Olan]]', encoding='utf-8')

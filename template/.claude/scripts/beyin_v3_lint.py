@@ -37,7 +37,7 @@ MOC_START_MARKER = "<!-- beyin-moc:start -->"
 MOC_END_MARKER = "<!-- beyin-moc:end -->"
 
 # A heading line; [ \t] instead of \s so a lone "#" never joins the next line into a heading.
-HEADING_PATTERN = re.compile(r"#{1,6}[ \t]+(.+)")
+HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
