@@ -489,6 +489,9 @@ fallback headings. An example `status: done` cannot hide an open task, and an
 example heading cannot replace its title. Frontmatter and unfenced legacy status
 lines keep their existing behavior.
 
+Task and knowledge-note timestamps accept both `+0300` and `+03:00` as UTC offsets.
+Tasks with no valid frontmatter date remain undated, including dates with invalid offsets such as `+0360` or `+03:60`.
+
 For each topic, `last_date` is the newest valid `YYYY-MM-DD` mention in its heading
 or body. This is a freshness hint, **not evidence that its status was verified**:
 a quoted historical date or future plan is still a date mention. Future dates
