@@ -327,10 +327,17 @@ class _Probe:
         self.state = state
         self.stats = 0
         self.views = None
+        self.listings = {}
 
     @staticmethod
     def _key(path):
         return unicodedata.normalize('NFC', str(path)).replace('\\', '/').casefold().rstrip('/')
+
+    def _same_root(self, resolved):
+        """The vault folder itself, told by directory identity rather than spelling (#1295):
+        on a case-sensitive disk `/x/vault` beside `/x/Vault` is another folder."""
+        anchor = Path(*resolved.parts[:len(self.root.parts)])
+        return anchor == self.root or os.path.samefile(anchor, self.root)
 
     def relative(self, path):
         """The vault-relative Markdown source this path names, or None (outside, link, dot folder)."""
@@ -340,10 +347,10 @@ class _Probe:
             if path.is_symlink():
                 return None
             resolved = path.resolve()
+            key = self._key(resolved)
+            if not key.startswith(self.key + '/') or not self._same_root(resolved):
+                return None
         except (OSError, RuntimeError, ValueError):
-            return None
-        key = self._key(resolved)
-        if not key.startswith(self.key + '/'):
             return None
         parts = resolved.parts[len(self.root.parts):]
         if not parts or any(part.startswith('.') for part in parts) or not parts[-1].casefold().endswith('.md'):
@@ -425,10 +432,42 @@ class _Probe:
                 return None
             if path.is_symlink():
                 return None
-            key = self._key(path.resolve())
+            resolved = path.resolve()
+            key = self._key(resolved)
+            if (key == self.key or key.startswith(self.key + '/')) and self._same_root(resolved):
+                return key
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return None
+
+    def listed(self, path):
+        """The vault-relative spelling the directory listing gives a changed file, or None.
+
+        The editor rows and the write log key a note by this spelling, so the Stop counter sees
+        one file once whichever NFC/NFD or case spelling the command used (#1295). Called only
+        for changed files; each folder is listed at most once per Stop.
+        """
+        try:
+            parts = path.resolve().parts[len(self.root.parts):]
         except (OSError, RuntimeError, ValueError):
             return None
-        return key if key == self.key or key.startswith(self.key + '/') else None
+        folder, names = self.root, []
+        for part in parts:
+            if folder not in self.listings:
+                try:
+                    with os.scandir(folder) as entries:
+                        self.listings[folder] = {entry.name for entry in entries}
+                except (OSError, ValueError):
+                    return None
+            listing = self.listings[folder]
+            if part not in listing:
+                matches = [name for name in listing if self._key(name) == self._key(part)]
+                if len(matches) != 1:
+                    return None
+                part = matches[0]
+            names.append(part)
+            folder = folder / part
+        return '/'.join(names) or None
 
 
 def _paths(token, bases, powershell=False):
@@ -498,7 +537,9 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
                         if hit is not None:
                             hits.append(hit[0])
                             if observed_paths is not None:
-                                observed_paths.add(hit[0])
+                                spelling = probe.listed(concrete)
+                                if spelling is not None:
+                                    observed_paths.add(spelling)
             if hits:
                 if first is None:
                     first = moment

@@ -148,6 +148,35 @@ class ShellEditReminderTest(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(CANARY.encode(), path.read_bytes())
 
+    def test_notice_counts_an_nfd_note_once_across_editor_and_shell(self):
+        # #1295 review: an editor row keys a note by the spelling its folder lists, so a command
+        # naming the same NFD file in NFC is that one file.
+        from beyin_v3_preferences import receipt_notice
+        self.engine().sync()
+        receipt_notice(self.state, 'on')
+        nfd = unicodedata.normalize('NFD', 'notes/örnek.md')
+        self.prompt('nfd', 'notu düzenle')
+        self.write(nfd, 'editor edit\n')
+        self.hook('PostToolUse', 'nfd', tool_input={'file_path': str(self.vault / nfd)})
+        self.shell('nfd', 'echo x >> ' + unicodedata.normalize('NFC', nfd),
+                   lambda: self.write(nfd, 'shell edit\n', append=True))
+        self.assertIn('1 dosyada', self.stop('nfd')['systemMessage'])
+
+    def test_sibling_folder_spelled_like_the_vault_is_not_the_vault(self):
+        # #1295 review: vault membership is the folder's identity, not a case-folded prefix.
+        from beyin_v3_preferences import receipt_notice
+        self.engine().sync()
+        receipt_notice(self.state, 'on')
+        sibling = self.root / self.vault.name.casefold()
+        (sibling / 'notes').mkdir(parents=True, exist_ok=True)
+        if os.path.samefile(sibling, self.vault):
+            self.skipTest('case-insensitive volume: the sibling spelling is the vault itself')
+        outside = sibling / 'notes/b.md'
+        self.prompt('sibling', 'notu düzenle')
+        self.shell('sibling', 'echo x >> "%s"' % outside, lambda: outside.write_text('x\n', encoding='utf-8'))
+        self.assertEqual(self.stop('sibling'), {})
+        self.assertFalse(self.marker('sibling').exists())
+
     def test_named_paths_in_heredocs_quotes_globs_and_powershell(self):
         absolute = self.vault / 'notes/b.md'
         cases = {
@@ -1059,7 +1088,8 @@ class ShellEditUnitTest(unittest.TestCase):
                 result = self.module.shell_edit({'transcript_path': nfd_log, 'cwd': str(vault)},
                                                 vault, None, harness='claude', observed_paths=observed)
                 self.assertIsNotNone(result)
-                self.assertEqual(observed, {nfc_rel})
+                # The spelling the folder lists, as the editor rows and the write log key it (#1295 review).
+                self.assertEqual(observed, {'notes/' + nfd_name})
 
             plain_file = vault / 'notes' / 'a.md'
             plain_file.write_text('# a\n', encoding='utf-8')
