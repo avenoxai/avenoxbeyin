@@ -279,9 +279,9 @@ Aynı CLI oturumu vault dışında başka bir terminalden `--resume` ile açıld
 `active_policy().cwd` ve `session_cwd()` hâlâ oturumun oluşturulduğu vault'u
 gösterebilir. Yamasız Hermes `prompt.submit` isteğinde gönderen terminalin dizinini
 kabul etmez. İlk mesajı da sonradan bağlanan bir istemci gönderebilir.
-Dolayısıyla standart CLI ve TUI'de klasöre göre otomatik bağlam verebilmek için
+Varsayılan ayarda standart CLI ve TUI'de klasöre göre otomatik bağlam verebilmek için
 Hermes'in **her mesajı gönderen istemcinin yerel çalışma dizinini** o turla
-birlikte eklentiye iletmesi gerekir. Varsayılan ayarda bu bilgi sağlanana kadar yerel tura bağlam verilmez.
+birlikte eklentiye iletmesi gerekir.
 [Oturumu sürdürme](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/hermes_cli/gateway_chat.py#L127-L134),
 [mesaj kabul alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_controls.py#L680-L699),
 [oturum dizininin tura bağlanması](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_policy.py#L888-L912).
@@ -352,7 +352,7 @@ Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilit
   terminal otomatik bağlam alır. Aynı konuşmaya dışarıdan yeniden bağlanırsan o terminalin
   yeni mesajına Beyin bağlamı eklenmez.
 - **Gönderen dizini bulunmayan yerel turlar.** Uyarlamasız CLI/TUI, Desktop ve ACP gibi
-  istemcilerde yeni otomatik bağlam verilmez. Elle arama için kasada
+  istemcilerde varsayılan ayarda yeni otomatik bağlam verilmez. Elle arama için kasada
   `python3 beyin.py context "konu" --harness hermes` çalıştırabilirsin. Mevcut indeksten
   okumak için `--no-sync` ekle. Makbuz için `beyin.py receipt --harness hermes` kullanılır.
   İstersen aşağıdaki isteğe bağlı oturum dizini ayarını açabilirsin.
@@ -413,8 +413,9 @@ ve sonraki isteklerde konuşma geçmişinin parçası olarak modele yeniden gön
 Eklenti yalnız yeni turun bağlamına karar verir; Hermes'in sakladığı geçmişi değiştirmez. Bu
 yüzden:
 
-- Oturum dizini ayarı kapalıyken, bir mesajlaşma kanalında vault bağlamı almış bir sohbet CLI veya Desktop'ta yerel etiketle
-  devam ettirilirse yeni turda Beyin bağlam eklemez. Önceki turların saklanan vault metni
+- Oturum dizini ayarı kapalıyken, bir mesajlaşma kanalında vault bağlamı almış bir sohbet CLI
+  veya Desktop'ta yerel etiketle devam ettirilirse Beyin yeni tura ancak gönderim dizini vault
+  içinde doğrulanırsa bağlam ekler. Önceki turların saklanan vault metni
   geçmişle birlikte yine modele gidebilir.
 - Bu güncellemeden önce vault dışındaki bir klasörde başlamış yerel bir sohbet devam ettirilirse
   eski sürümün eklediği bağlam da aynı şekilde geçmişte kalır.

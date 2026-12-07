@@ -774,6 +774,7 @@ class HermesHarnessTest(unittest.TestCase):
         valid = '{"schema": 1, "enabled": true}'
         for invalid in ('{"enabled": true}', '{"schema": 2, "enabled": true}',
                         '{"schema": true, "enabled": true}', '{"schema": 1, "enabled": true, "extra": 1}',
+                        '{"schema": 1, "enabled": false, "enabled": true}',
                         '[' * 2000 + ']' * 2000, valid + ' ' * 4096):
             with self.subTest(invalid=invalid[:55]):
                 setting.write_text(invalid, encoding='utf-8', newline='\n')
@@ -781,6 +782,15 @@ class HermesHarnessTest(unittest.TestCase):
         setting.unlink()
         setting.mkdir()
         self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
+
+    def test_session_cwd_setting_checks_the_opened_file(self):
+        setting = self.state / self.module.SESSION_CWD_FILE
+        setting.write_text('{"schema": 1, "enabled": true}', encoding='utf-8')
+        other = self.state / 'other.json'
+        other.write_bytes(setting.read_bytes())
+        other_info = other.stat()
+        with patch.object(Path, 'lstat', return_value=other_info):
+            self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
 
     def test_session_cwd_fallback_ignores_non_string_platform(self):
         hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(self.vault))

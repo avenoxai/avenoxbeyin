@@ -200,16 +200,25 @@ def read_session_cwd(state):
         if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0)
                 or info.st_size > SESSION_CWD_MAX_BYTES):
             return False, False
-        with path.open("rb") as handle:
+        flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with open(path, "rb", opener=lambda name, mode: os.open(name, mode | flags)) as handle:
+            opened = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened)
+                    or opened.st_size > SESSION_CWD_MAX_BYTES):
+                return False, False
             raw = handle.read(SESSION_CWD_MAX_BYTES + 1)
         if len(raw) > SESSION_CWD_MAX_BYTES:
             return False, False
-        data = json.loads(raw.decode("utf-8"))
+        # Preserve duplicate keys until the exact two-field shape has been checked.
+        pairs = json.loads(raw.decode("utf-8"), object_pairs_hook=tuple)
     except FileNotFoundError:
         return False, True
     except (ValueError, OSError, RecursionError):
         return False, False
-    if (not isinstance(data, dict) or data.keys() != {"schema", "enabled"}
+    if not isinstance(pairs, tuple) or len(pairs) != 2:
+        return False, False
+    data = dict(pairs)
+    if (data.keys() != {"schema", "enabled"}
             or type(data["schema"]) is not int or data["schema"] != 1
             or type(data["enabled"]) is not bool):
         return False, False
