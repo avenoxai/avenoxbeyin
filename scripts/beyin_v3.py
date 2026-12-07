@@ -1481,7 +1481,7 @@ def _outside_inputs(args, receipt_flags):
     if command == "mutation-queue":
         return {"--file": "json"} if args.enqueue else None
     if command == "observation":
-        return {} if args.action in ("add", "reject") else None  # flags only; approve copies the ledger row
+        return {} if args.action in ("add", "reject", "ask") else None  # flags only; approve copies the ledger row
     if command == "receipt":
         if receipt_flags:
             return {} if args.summary_file is None else {"--summary-file": "text"}
@@ -1671,7 +1671,8 @@ class ArgumentParsingError(Exception):
 
 
 OBSERVATION_USAGE = ("observation usage: add --type tendency|reaction|correction --text TEXT --quote QUOTE "
-                     "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID --confirm CODE | reject ID --reason TEXT")
+                     "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID --confirm CODE | reject ID --reason TEXT"
+                     " | ask TEXT | questions | asked QID | answer QID --observation ID | drop QID")
 
 
 def parser(note_namespace=None, is_json=False):
@@ -1997,8 +1998,10 @@ def parser(note_namespace=None, is_json=False):
     bridge.add_argument("--context-chars", type=int, default=1500)
     bridge.add_argument("--replace", action="store_true", help="Overwrite an existing global bridge owned by another vault")
     observation = sub.add_parser("observation", help="Keep what the user showed in a session, or write the user's decision on it as a note")
-    observation.add_argument("action", choices=("add", "list", "approve", "reject"))
-    observation.add_argument("id", nargs="?", help="approve/reject: the observation id that list shows")
+    observation.add_argument("action", choices=("add", "list", "approve", "reject", "ask", "questions", "asked", "answer", "drop"))
+    observation.add_argument("id", nargs="?", help="approve/reject: the observation id that list shows; "
+                             "ask: the question (1-200 characters); asked/answer/drop: the question id")
+    observation.add_argument("--observation", help="answer: the id that observation add gave for the user's answer")
     observation.add_argument("--session", help="add: the Receipt session value of the hook, or the client session ID")
     observation.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot"), help="add without --session: this client's session from the environment")
     observation.add_argument("--type", dest="observation_type", choices=("tendency", "reaction", "correction"))
@@ -2113,8 +2116,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 argument_parser.error("--ref is required in flag mode (at least one)")
         if args.command == "observation":
             adding = args.action == "add"
-            if ((args.id is None) != (args.action in ("add", "list"))
+            if ((args.id is None) != (args.action in ("add", "list", "questions"))
                     or (args.reason is not None) != (args.action == "reject")
+                    or (args.observation is not None) != (args.action == "answer")
                     or (args.confirm is not None) != (args.action == "approve")
                     or (args.all and args.action != "list")
                     or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
@@ -2153,8 +2157,9 @@ def main(argv=None, return_result=False, outside_check=True):
         if context_selftest and args.add_question:
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
+        read_only_questions = args.command == "observation" and args.action == "questions"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command in ("triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
+        if context_selftest or read_only_context or read_only_doctor or read_only_questions or args.command in ("triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -2189,10 +2194,10 @@ def main(argv=None, return_result=False, outside_check=True):
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
             engine = load_engine() if not context_selftest and args.command not in ("jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
             database = state / "memory.sqlite3"
-            doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
-            if engine and not doctor_without_index:
+            read_without_index = (read_only_doctor or read_only_questions) and not (database.exists() or database.is_symlink())
+            if engine and not read_without_index:
                 try:
-                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor)
+                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor or read_only_questions)
                 except ValueError as exc:
                     # A database file that exists but was never initialized is reported like a
                     # missing index; doctor must not create the schema to answer.
@@ -3560,6 +3565,16 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = observations.add(vault, state, session, args.observation_type, args.text, args.quote)
             elif args.action == "list":
                 result = {"observations": observations.list_items(vault, state, include_decided=args.all)}
+            elif args.action == "ask":
+                result = observations.ask(state, args.id)
+            elif args.action == "questions":
+                result = {"questions": observations.questions(state) if store is not None else []}
+            elif args.action == "answer":
+                result = observations.answer(vault, state, args.id, args.observation)
+            elif args.action == "drop":
+                result = observations.drop(state, args.id)
+            elif args.action == "asked":
+                result = observations.asked(state, args.id)
             else:
                 result = observations.decide(sync, args.id, args.action, reason=args.reason, confirm=args.confirm)
         elif args.command == "learn":

@@ -386,6 +386,13 @@ def companion_opening_lines(opening):
                          f'(bütçe {opening.get("budget")} karakter). Açılış payını önce Kurallar.md, '
                          'Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı kısaltın veya açılış '
                          'bütçesini gözden geçirin.')
+    counts = opening.get('observations')
+    if isinstance(counts, dict):
+        # A count the opening's window may have cut is a lower bound (en az), never a total.
+        cut = counts.get('at_least') or []
+        words = {name: f'{"en az " if name in cut else ""}{counts.get(name, 0)}' for name in ('approved', 'pending')}
+        lines.append(f'Gözlemler (bilgi): onaylı {words["approved"]}, onay bekleyen {words["pending"]}'
+                     + (' (açılış yalnız en yeni 64 kaydı ve 512 KiB okur).' if cut else '.'))
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):
