@@ -73,6 +73,9 @@ class ContinuityTopicTest(unittest.TestCase):
             ('empty-yaml-title', '---\ntitle:\n---\n\n', None),
             ('numeric-yaml-title', '---\ntitle: 2026\n---\n\n', 2026),
             ('json-null-title', '---\n{"title": null}\n---\n\n', None),
+            ('zero-yaml-title', '---\ntitle: 0\n---\n\n', 0),
+            ('zero-json-title', '---\n{"title": 0.0}\n---\n\n', 0.0),
+            ('false-yaml-title', '---\ntitle: false\n---\n\n', False),
         ]
         for label, header, expected_title in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory(prefix='v3-cont-title-') as tmp:
@@ -86,7 +89,7 @@ class ContinuityTopicTest(unittest.TestCase):
                 self.assertEqual(synced['status'], 'succeeded')
                 self.assertEqual(synced['warnings'], [])
                 stored = next(r for r in engine.store._records() if r['source'] == 'guide.md')
-                self.assertEqual(stored.get('title'), expected_title)
+                self.assertEqual(stored['title'], expected_title)
 
                 query = 'quartz rollback switch'
                 context = engine.store.context_for('claude', query, strict=True, budget_chars=5000)
@@ -115,11 +118,11 @@ class ContinuityTopicTest(unittest.TestCase):
                     self.assertFalse(none_inherited)
                     self.assertIs(none_res, empty)
                 else:
-                    year_res, year_inherited = continuity.resolve(
-                        engine.store, 'claude', 'session', '2026 detaylandır',
+                    title_res, title_inherited = continuity.resolve(
+                        engine.store, 'claude', 'session', f'{expected_title} detaylandır',
                         runtime.pack_context([]), budget_chars=5000, now=103)
-                    self.assertTrue(year_inherited)
-                    self.assertIn(self.rollback, runtime.render_context(year_res, 5000)[0])
+                    self.assertTrue(title_inherited)
+                    self.assertIn(self.rollback, runtime.render_context(title_res, 5000)[0])
 
     def test_hook_followup_does_not_crash_when_anchored_note_has_empty_yaml_title(self):
         with tempfile.TemporaryDirectory(prefix='v3-cont-hook-') as tmp:
@@ -152,6 +155,7 @@ class ContinuityTopicTest(unittest.TestCase):
 
             turn2 = submit('bunu detaylandır')
             self.assertEqual(turn2.returncode, 0, turn2.stderr)
+            self.assertIn(self.rollback, turn2.stdout)
             self.assertNotIn('V3 source sync failed or conflicted', turn2.stdout)
             self.assertFalse((state / 'hook-error.json').exists())
 

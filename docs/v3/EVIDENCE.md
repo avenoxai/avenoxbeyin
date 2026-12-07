@@ -43,6 +43,7 @@ denetlenir. Başlık yolu güncel ve hash'i doğrulanmış kaynaktan yeniden ür
 Yalnız gösterilen metin korunur; daha büyük devam bütçesi görünmemiş metni açmaz.
 Belirsiz devamın konu sözlüğü kaydın başlığından ve doğrulanıp geri kurulan
 teslim aralıklarından çıkarılır; notun gösterilmemiş gövdesi bu sözlüğe katılmaz.
+Boş veya `null` başlık terim eklemez. Sayısal başlıklar (`0` dahil) metin olarak eşleştirilir.
 `ACTIONS`, `DEICTIC` ve `GENERIC` kümelerindeki genel eylem ve devam sözcükleri
 de tanıdık kabul edilir. İstekte bu birleşik sözlük dışında yeni bir konu terimi
 varsa o turun yerel arama sonucu korunur. Kontrol, yalnız başlıkta, gösterilmiş
