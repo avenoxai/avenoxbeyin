@@ -83,12 +83,12 @@ def _copy(source, target, expected, vault, source_root=None):
         if stage.exists():shutil.rmtree(stage)
 
 
-def _missing(path):
+def _entry_identity(path):
     try:
-        path.lstat()
+        entry = path.lstat()
     except FileNotFoundError:
-        return True
-    return False
+        return None
+    return entry.st_dev, entry.st_ino
 
 
 def sync_skills(vault, state, mode=None):
@@ -115,7 +115,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         if skill_import is not None:
             source,name=skill_import
             for root,harness in zip(roots,('.agents','.claude','.kiro')):
-                if not _missing(root/name):
+                if _entry_identity(root/name) is not None:
                     suffix='' if harness=='.agents' else ' in '+harness
                     raise ValueError('skill name already exists'+suffix)
             _copy(source,roots[0]/name,None,vault,source_root=source)
@@ -125,14 +125,31 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         relocated=[name for root in roots for name in _relocate_parked(root)]
         if relocated:result['relocated_backups']=relocated
         existing=dict(db.execute('SELECT name, hash FROM skills').fetchall())
-        names=sorted({p.name for root in roots for p in root.iterdir() if not p.name.startswith('.')})
-        # Check the paths too: a case alias can still resolve on some filesystems.
-        gone=sorted(name for name in existing.keys()-set(names) if all(_missing(root/name) for root in roots))
+        root_names = [{p.name for p in root.iterdir() if not p.name.startswith('.')} for root in roots]
+        names = set().union(*root_names)
+        present = names.copy()
+        aliases = {}
+        disk_names = {}
+        # Reconcile case aliases against their recorded baseline without following symlinks.
+        for root, entries in zip(roots, root_names):
+            candidates = {}
+            for name in sorted(existing.keys() - entries):
+                if (identity := _entry_identity(root / name)) is not None:
+                    candidates.setdefault(identity, name)
+                    present.add(name)
+            if candidates:
+                for name in entries - existing.keys():
+                    if (identity := _entry_identity(root / name)) in candidates:
+                        recorded_name = candidates[identity]
+                        aliases[name] = recorded_name
+                        disk_names[root, recorded_name] = name
+        names = sorted({aliases.get(name, name) for name in names})
+        gone = sorted(existing.keys() - present)
         if gone:
             # Drop state only after a skill is gone from every root; one-sided removal stays a conflict.
             db.executemany('DELETE FROM skills WHERE name=?',[(n,) for n in gone])
         for name in names:
-            paths=[root/name for root in roots]
+            paths=[root / disk_names.get((root, name), name) for root in roots]
             try:
                 present=[p.exists() or p.is_symlink() for p in paths]
                 external=[exists and not p.resolve().is_relative_to(vault) for p,exists in zip(paths,present)]

@@ -261,7 +261,52 @@ class SkillsTest(unittest.TestCase):
         for side in (".claude", ".kiro"):
             shutil.rmtree(self.vault / side / "skills/sample")
 
+        result = m.sync_skills(self.vault, self.state, mode="copy")
+        self.assertEqual(result["conflicts"], ["sample"])
+        self.assertEqual(result["unmanaged"], [])
+        with closing(sqlite3.connect(self.state / "skills.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT name FROM skills").fetchall(), [("sample",)])
+
+    def test_case_rename_cannot_recreate_a_removed_claude_mirror(self):
+        self.write(".agents", "sample", "skill")
+        if not (self.vault / ".agents/skills/SAMPLE").is_dir():
+            self.skipTest("requires a case-insensitive filesystem")
+        m = module()
         m.sync_skills(self.vault, self.state, mode="copy")
+        claude = self.vault / ".claude/skills/sample"
+        shutil.rmtree(claude)
+        for side in (".agents", ".kiro"):
+            root = self.vault / side / "skills"
+            (root / "sample").rename(root / "intermediate")
+            (root / "intermediate").rename(root / "SAMPLE")
+
+        result = m.sync_skills(self.vault, self.state, mode="copy")
+        self.assertEqual(result["conflicts"], ["sample"])
+        self.assertEqual(result["synced"], [])
+        self.assertFalse(claude.exists())
+        with closing(sqlite3.connect(self.state / "skills.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT name FROM skills").fetchall(), [("sample",)])
+
+    def test_case_rename_of_all_copies_keeps_one_state_row(self):
+        self.write(".agents", "sample", "skill")
+        if not (self.vault / ".agents/skills/SAMPLE").is_dir():
+            self.skipTest("requires a case-insensitive filesystem")
+        m = module()
+        m.sync_skills(self.vault, self.state, mode="copy")
+        for side in (".agents", ".claude", ".kiro"):
+            root = self.vault / side / "skills"
+            (root / "sample").rename(root / "intermediate")
+            (root / "intermediate").rename(root / "SAMPLE")
+        edited = self.vault / ".claude/skills/SAMPLE/SKILL.md"
+        edited.write_text("edited", encoding="utf-8", newline="\n")
+
+        result = m.sync_skills(self.vault, self.state, mode="copy")
+        self.assertEqual(result["conflicts"], [])
+        self.assertEqual(result["synced"], ["sample"])
+        for side in (".agents", ".claude", ".kiro"):
+            root = self.vault / side / "skills"
+            self.assertEqual([path.name for path in root.iterdir()], ["SAMPLE"])
+            self.assertEqual((root / "SAMPLE/SKILL.md").read_text(encoding="utf-8"), "edited")
         with closing(sqlite3.connect(self.state / "skills.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT name FROM skills").fetchall(), [("sample",)])
 
