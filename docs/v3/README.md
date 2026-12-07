@@ -54,6 +54,8 @@ Geçersiz UTF-8 içeren kaynaklar ve dosya yerindeki dizinler okunamayanlar
 arasında listelenir.
 Bulunmayan isteğe bağlı dosyalar hata sayılmaz. Triage çıkış kodu değişmez;
 çıktı, hata metnini ve dosyanın içeriğini kopyalamaz.
+Zorunlu `beyin_v3_hygiene` modülü yüklenemezse triage, yükleme hatasını standart hata
+akışına yazar ve `1` çıkış koduyla sonlanır.
 
 ## V2 geçişi
 

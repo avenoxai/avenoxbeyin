@@ -37,9 +37,10 @@ SYNC_LOCK_FILE = 'devices-sync.lock'
 LEVELS = ('solo', 'phone', 'computers')
 PHONE_SYNCS = ('icloud', 'obsidian-sync', 'other')
 GIT_TIMEOUT = 20
+STASH_PROBE_TIMEOUT = 0.5
 SYNC_TIMEOUT = 60
 DOC = 'docs/v3/DEVICES.md'
-SYNC_ATTENTION_STATUSES = ('conflict', 'dirty_worktree', 'busy', 'push_rejected', 'sync_degraded')
+
 _UNION_RULES = (
     '**/Last-Session.md merge=union',
     '**/Journal.md merge=union',
@@ -180,10 +181,14 @@ def status(vault, state):
         last_sync = _read_last_sync(state)
         if last_sync is not None:
             result['last_sync'] = last_sync
+        stash_count = _stash_count(vault)
+        if stash_count > 0:
+            result['stash_count'] = stash_count
+            result['warnings'] = [_stash_warning(stash_count)]
     return result
 
 
-def doctor(state):
+def doctor(state, vault=None):
     """Read-only line for doctor: only the switch while the feature is off."""
     settings, valid = read_settings(state)
     if valid and settings['level'] == 'solo':
@@ -194,6 +199,11 @@ def doctor(state):
         last_sync = _read_last_sync(state)
         if last_sync is not None:
             result['last_sync'] = last_sync
+        if vault is not None:
+            stash_count = _stash_count(vault)
+            if stash_count > 0:
+                result['stash_count'] = stash_count
+                result['warnings'] = [_stash_warning(stash_count)]
     return result
 
 
@@ -210,12 +220,14 @@ _GIT_REPO_ENV = frozenset({
 })
 
 
-def _git(vault, *args, timeout=GIT_TIMEOUT):
+def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False):
     exe = shutil.which('git')
     if not exe:
         return subprocess.CompletedProcess(args, 127, '', 'git not found')
     env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
     env.update({'GIT_TERMINAL_PROMPT': '0', 'LC_ALL': 'C', 'LANGUAGE': 'C'})
+    if local_only:
+        env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     try:
         return subprocess.run([exe, '-C', str(vault), '-c', 'core.quotePath=false', *args],
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -224,17 +236,17 @@ def _git(vault, *args, timeout=GIT_TIMEOUT):
         return subprocess.CompletedProcess(args, 124, '', 'timeout after ' + str(timeout) + 's')
 
 
-def _git_facts(vault):
+def _git_facts(vault, *, timeout=GIT_TIMEOUT):
     """Whether the vault is a git work tree and where its git directory lives. Local commands
     only; remotes are not read."""
     vault = Path(vault).resolve()
-    top = _git(vault, 'rev-parse', '--show-toplevel')
+    top = _git(vault, 'rev-parse', '--show-toplevel', timeout=timeout)
     try:
         if top.returncode != 0 or Path(top.stdout.strip()).resolve() != vault:
             return {'repository': False}
     except OSError:
         return {'repository': False}
-    done = _git(vault, 'rev-parse', '--absolute-git-dir')
+    done = _git(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout)
     git_dir = Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
     return {'repository': True,
             'git_dir_inside_vault': bool(git_dir and (git_dir == vault / '.git' or vault in git_dir.parents)),
@@ -296,6 +308,26 @@ def _in_progress_conflict(vault):
         if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply', 'MERGE_HEAD')):
             return True
     return bool(_unmerged_files(vault))
+
+
+def _stash_warning(count):
+    return (f'Git stash holds {count} pending entry(ies) (for example from an automatic pull stash). '
+            'Check `git stash list` before syncing or compacting so local notes are not left behind.')
+
+
+def _stash_count(vault, *, known_repo=False):
+    """Count pending Git stash entries in this vault without reading stash messages or paths."""
+    try:
+        if not known_repo and not _git_facts(vault, timeout=STASH_PROBE_TIMEOUT).get('repository'):
+            return 0
+        out = _git(vault, 'stash', 'list', '--format=%H', '--no-show-signature',
+                   timeout=STASH_PROBE_TIMEOUT, local_only=True)
+    except OSError:
+        # An unavailable Git probe must not prevent reporting the sync result.
+        return 0
+    if out.returncode != 0:
+        return 0
+    return sum(1 for line in out.stdout.splitlines() if line.strip())
 
 
 def _computers_readiness(vault):
@@ -386,6 +418,11 @@ def _eligibility(found):
         phone['icloud'].append('move the vault under iCloud Drive/Obsidian (see ' + DOC + ')')
     if not found['obsidian']['sync_plugin']:
         phone['obsidian-sync'].append('an Obsidian Sync subscription and the Sync core plugin turned on in this vault')
+    else:
+        # The core plugin can be on without a subscription, and core-plugins.json often travels
+        # with the vault to machines that never used Sync, so it is not proof of one.
+        phone['obsidian-sync'].append('an Obsidian Sync subscription (the Sync core plugin is on; '
+                                      'Beyin cannot see whether a subscription is active)')
 
     comp = found.get('computers') or {}
     computers_needs = []
@@ -406,9 +443,11 @@ def _eligibility(found):
 
 
 def _current_fit(found):
-    """What the environment already looks like, as a starting suggestion and nothing more."""
+    """What the environment already looks like, as a starting suggestion and nothing more.
+
+    The Sync core plugin flag alone does not pick obsidian-sync: it is not proof of a subscription
+    (see _eligibility), so it stays a need to confirm instead of a suggestion."""
     phone = ('icloud' if found['vault_in_obsidian_ios_folder'] else
-             'obsidian-sync' if found['obsidian']['sync_plugin'] else
              'other' if found['vault_sync_service'] or found['obsidian']['syncthing'] else None)
     if phone:
         return {'level': 'phone', 'phone_sync': phone}
@@ -470,7 +509,11 @@ def _plan_computers(vault, location, manual, warnings):
                       'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). ' + scope)
     if comp['in_progress_conflict']:
         warnings.append('An unresolved merge or rebase is currently in progress in this vault; resolve it before syncing.')
+    stash_count = _stash_count(vault, known_repo=True) if comp['repository'] else 0
+    if stash_count:
+        warnings.append(_stash_warning(stash_count))
     manual.append('Run `beyin.py devices --sync-once` (or `--sync-once --push`) to sync commits and refresh the local index.')
+    return stash_count
 
 
 def plan(vault, state, options):
@@ -479,13 +522,14 @@ def plan(vault, state, options):
     settings = normalize(options, state)
     stored, valid = read_settings(state)
     manual, warnings = [], []
+    stash_count = 0
     location = sync_location(vault)
     if sync_location(state)['service']:
         warnings.append('The runtime state is inside a file sync folder. Keep it outside: a synced SQLite index gets corrupted.')
 
     choice = settings['phone_sync']
     if settings['level'] == 'computers':
-        _plan_computers(vault, location, manual, warnings)
+        stash_count = _plan_computers(vault, location, manual, warnings)
     elif choice == 'icloud':
         if sys.platform != 'darwin':
             warnings.append('The iCloud bridge is built for a Mac. On other systems iCloud Drive may be missing or keep '
@@ -517,8 +561,11 @@ def plan(vault, state, options):
     elif facts.get('git_file_in_vault'):
         warnings.append('The vault holds a .git file that points to this machine\'s git directory by absolute path. '
                         'A file sync service carries it to other devices, where that path is wrong (see ' + DOC + ').')
-    return {'level': settings['level'], 'phone_sync': choice, 'manual_steps': manual, 'warnings': warnings,
-            'settings': settings, 'changes_settings': not valid or settings != stored}
+    result = {'level': settings['level'], 'phone_sync': choice, 'manual_steps': manual, 'warnings': warnings,
+              'settings': settings, 'changes_settings': not valid or settings != stored}
+    if stash_count:
+        result['stash_count'] = stash_count
+    return result
 
 
 def public_plan(result):
@@ -577,9 +624,15 @@ def sync_once(vault, state, *, push=False, sync_callback=None):
                            'beyin.py devices --apply --level computers')
     try:
         with _sync_lock(state):
-            return _run_sync_once(vault, state, push=push, sync_callback=sync_callback)
+            result = _run_sync_once(vault, state, push=push, sync_callback=sync_callback)
+            stash_count = _stash_count(vault, known_repo=True)
     except _BusyLockError as exc:
-        return {'status': 'busy', 'pushed': False, 'rebased': False, 'message': str(exc)}
+        result = {'status': 'busy', 'pushed': False, 'rebased': False, 'message': str(exc)}
+        stash_count = _stash_count(vault)
+    if stash_count:
+        result['stash_count'] = stash_count
+        result.setdefault('warnings', []).append(_stash_warning(stash_count))
+    return result
 
 
 def _run_sync_once(vault, state, *, push, sync_callback):

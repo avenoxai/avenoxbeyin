@@ -135,11 +135,25 @@ class DetectTest(Base):
     def test_current_fit_suggests_the_phone_option_already_in_use(self):
         vault, state = self.machine()
         (vault / ".obsidian").mkdir()
-        (vault / ".obsidian/core-plugins.json").write_text('{"sync": true}', encoding="utf-8")
-        self.assertEqual(devices.detect(vault, state)["current_fit"], {"level": "phone", "phone_sync": "obsidian-sync"})
-        (vault / ".obsidian/core-plugins.json").unlink()
         (vault / ".stfolder").mkdir()
         self.assertEqual(devices.detect(vault, state)["current_fit"], {"level": "phone", "phone_sync": "other"})
+
+    def test_sync_core_plugin_alone_is_not_taken_as_an_obsidian_sync_subscription(self):
+        # core-plugins.json travels with the vault (git, iCloud), so a server or a second
+        # computer sees the flag although Sync was never set up there.
+        vault, state = self.machine()
+        (vault / ".obsidian").mkdir()
+        (vault / ".obsidian/core-plugins.json").write_text('{"sync": true}', encoding="utf-8")
+        found = devices.detect(vault, state)
+        self.assertTrue(found["obsidian"]["sync_plugin"])
+        self.assertEqual(found["current_fit"], {"level": "solo", "phone_sync": None})
+        needs = found["levels"]["phone"]["needs_per_option"]["obsidian-sync"]
+        self.assertEqual(len(needs), 1)
+        self.assertIn("subscription", needs[0])
+        self.assertIn("cannot see", needs[0])
+        (vault / ".obsidian/core-plugins.json").write_text('{"sync": false}', encoding="utf-8")
+        needs = devices.detect(vault, state)["levels"]["phone"]["needs_per_option"]["obsidian-sync"]
+        self.assertIn("core plugin turned on", needs[0])
 
     @unittest.skipUnless(GIT, "git required")
     def test_detect_reports_the_git_directory_also_through_a_symlink(self):
@@ -296,6 +310,32 @@ class CliTest(Base):
         devices.apply(vault, state, {"level": "phone", "phone_sync": "icloud"})
         shown = doctor()["devices"]
         self.assertEqual((shown["enabled"], shown["level"], shown["phone_sync"]), (True, "phone", "icloud"))
+
+    def test_sync_once_leaves_store_ownership_to_the_engine(self):
+        vault, state = self.machine()
+        spec = importlib.util.spec_from_file_location("devices_cli_test", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        engine = mock.Mock(spec_set=["sync"])
+        expected = {"status": "succeeded", "indexed": 1}
+        engine.sync.return_value = expected
+        store = mock.PropertyMock(side_effect=AttributeError("store"))
+
+        def run_locally(vault, state, *, push, sync_callback):
+            return sync_callback()
+
+        with (
+            mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+            mock.patch.object(type(engine), "store", store, create=True),
+            mock.patch.object(cli, "load_sync", return_value=mock.Mock(return_value=engine)),
+            mock.patch.object(devices, "sync_once", side_effect=run_locally),
+        ):
+            result = cli.main(["--vault", str(vault), "--state", str(state), "devices", "--sync-once"],
+                              return_result=True)
+
+        self.assertEqual(result, (expected, 0))
+        engine.sync.assert_called_once_with()
+        store.assert_not_called()
 
 
 @unittest.skipUnless(GIT, "git required")
@@ -684,6 +724,160 @@ class ComputersSyncTest(Base):
         blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
                               capture_output=True, check=True, timeout=20, env=env).stdout
         self.assertEqual(blob, crlf)
+
+    def test_pending_git_stash_is_warned_in_devices_sync_and_doctor_without_leaking_message(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        code, _, err = self.run_cli(vault_a, state_a, "devices", "--apply", "--level", "computers")
+        self.assertEqual(code, 0, err)
+
+        # Negative control: clean repo with no stash reports no stash warning
+        code, st_clean, err = self.run_cli(vault_a, state_a, "devices")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stash_count", json.loads(st_clean))
+
+        # Create a stashed local change with a private message that must never appear in outputs
+        secret_msg = "PRIVATE-STASH-SECRET-98765"
+        (vault_a / "Last-Session.md").write_text("## 2026-12-05 23:00 · stashed · a1b2c3d4\n- work\n", encoding="utf-8")
+        git(vault_a, "stash", "push", "-m", secret_msg)
+
+        # devices status warns and reports stash_count without leaking the stash message
+        code, st_out, err = self.run_cli(vault_a, state_a, "devices")
+        self.assertEqual(code, 0, err)
+        st_data = json.loads(st_out)
+        self.assertEqual(st_data.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in st_data.get("warnings", [])))
+        self.assertNotIn(secret_msg, st_out)
+
+        # devices --plan warns too
+        code, pl_out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(any("git stash list" in w for w in json.loads(pl_out).get("warnings", [])))
+        self.assertNotIn(secret_msg, pl_out)
+
+        # devices --sync-once succeeds on clean worktree but warns about the pending stash
+        code, so_out, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 0, err)
+        so_data = json.loads(so_out)
+        self.assertEqual(so_data.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in so_data.get("warnings", [])))
+        self.assertNotIn(secret_msg, so_out)
+
+        # doctor reports stash_count and warning under devices (and never leaks stash message)
+        code, doc_out, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        doc_devices = json.loads(doc_out)["devices"]
+        self.assertEqual(doc_devices.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in doc_devices.get("warnings", [])))
+        self.assertNotIn(secret_msg, doc_out)
+
+        # Dropping the stash clears the warning in both status and doctor
+        git(vault_a, "stash", "drop")
+        code, doc_after, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stash_count", json.loads(doc_after)["devices"])
+        self.assertNotIn("warnings", json.loads(doc_after)["devices"])
+
+    def test_stash_count_ignores_git_log_signature_verification(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        (vault / "Last-Session.md").write_text("# Stashed work\n", encoding="utf-8", newline="\n")
+        git(vault, "stash", "push", "-m", "ordinary stash")
+
+        headers, message = git(vault, "cat-file", "commit", "refs/stash").split("\n\n", 1)
+        signed = self.tmp / "signed-commit"
+        signed.write_text(
+            headers + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n dGVzdA==\n"
+            " -----END PGP SIGNATURE-----\n\n" + message + "\n",
+            encoding="utf-8", newline="\n",
+        )
+        sha = git(vault, "hash-object", "-w", "-t", "commit", str(signed))
+        git(vault, "stash", "store", "-m", "signed stash fixture", sha)
+        git(vault, "config", "log.showSignature", "true")
+        git(vault, "config", "gpg.program", sys.executable)
+
+        self.assertEqual(devices.status(vault, state).get("stash_count"), 2)
+
+    def test_stash_probe_spawn_error_does_not_hide_sync_result(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        real_git = devices._git
+
+        def git_without_stash_probe(path, *args, **kwargs):
+            if args[:2] == ("stash", "list"):
+                raise FileNotFoundError("Git executable disappeared")
+            return real_git(path, *args, **kwargs)
+
+        with mock.patch.object(devices, "_git", side_effect=git_without_stash_probe):
+            result = devices.sync_once(vault, state)
+        self.assertEqual(result["status"], "up_to_date")
+        self.assertNotIn("stash_count", result)
+
+    def test_pending_stash_plan_and_early_sync_results_preserve_detect_shape(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        detect_before = devices.detect(vault, state)
+        with self.subTest("detect without stash"):
+            self.assertNotIn("stash_count", detect_before["computers"])
+
+        (vault / "Last-Session.md").write_text("# Work to revisit\n", encoding="utf-8", newline="\n")
+        git(vault, "stash", "push", "-m", "private work to revisit")
+        with self.subTest("detect with stash"):
+            self.assertEqual(devices.detect(vault, state), detect_before)
+        with self.subTest("plan counts stash"):
+            code, out, err = self.run_cli(vault, state, "devices", "--plan", "--level", "computers")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out).get("stash_count"), 1)
+
+        (vault / "new.md").write_text("# Unstashed work\n", encoding="utf-8", newline="\n")
+        with self.subTest("dirty worktree"):
+            code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+            self.assertEqual(code, 2, err)
+            result = json.loads(out)
+            self.assertEqual(result["status"], "dirty_worktree")
+            self.assertEqual(result.get("stash_count"), 1)
+            self.assertTrue(any("git stash list" in warning for warning in result["warnings"]))
+
+        with self.subTest("sync lock held"), devices._sync_lock(state):
+            code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+            self.assertEqual(code, 2, err)
+            result = json.loads(out)
+            self.assertEqual(result["status"], "busy")
+            self.assertEqual(result.get("stash_count"), 1)
+            self.assertTrue(any("git stash list" in warning for warning in result["warnings"]))
+
+    def test_busy_sync_uses_short_timeouts_for_optional_stash_checks(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        real_run = subprocess.run
+
+        for stalled_command in (("rev-parse", "--show-toplevel"), ("stash", "list")):
+            def run_with_stall(args, *, timeout, **kwargs):
+                if tuple(args[5:7]) == stalled_command:
+                    self.assertLess(timeout, 1, stalled_command)
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return real_run(args, timeout=timeout, **kwargs)
+
+            with self.subTest(command=stalled_command), devices._sync_lock(state):
+                with mock.patch.object(devices.subprocess, "run", side_effect=run_with_stall):
+                    result = devices.sync_once(vault, state)
+                self.assertEqual(result["status"], "busy")
+                self.assertNotIn("stash_count", result)
+
+    def test_stash_probe_disables_lazy_fetch_and_transport(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        (vault / "Last-Session.md").write_bytes(b"# Pending work\n")
+        git(vault, "stash", "push", "-m", "pending work")
+        real_run = subprocess.run
+
+        def check_stash_env(args, *, env, **kwargs):
+            if args[5:7] == ["stash", "list"]:
+                self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
+                self.assertEqual(env.get("GIT_ALLOW_PROTOCOL"), "")
+            return real_run(args, env=env, **kwargs)
+
+        with mock.patch.object(devices.subprocess, "run", side_effect=check_stash_env):
+            self.assertEqual(devices.status(vault, state).get("stash_count"), 1)
 
 
 if __name__ == "__main__":

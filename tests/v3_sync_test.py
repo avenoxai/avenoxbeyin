@@ -267,6 +267,37 @@ class SourceSyncTest(unittest.TestCase):
             (self.vault / name).unlink()
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
 
+    def test_a_stamped_copy_with_parentheses_inside_its_stamp_keeps_the_original_indexed(self):
+        # macOS renames a Mac whose name is taken to "MacBook Pro (2)", and Dropbox numbers a repeated
+        # clash "(… conflicted copy 2026-10-06 (1))". Such a copy carries the original's own id.
+        self.write()
+        copies = ['notes/task (Synthetic MacBook Pro (2)\'s conflicted copy 2026-10-06).md',
+                  'notes/task (Synthetic Laptop\'s conflicted copy 2026-10-06 (1)).md',
+                  'notes/task (Synthetic MacBook Pro (2)’s conflicted copy 2024-02-29 (1)).md']
+        for name in copies:
+            self.write(name=name, body='Nebula calibration moved to owner Synthetic Auditor.\n')
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'degraded')
+        self.assertEqual(sorted(w['source'] for w in report['warnings']), sorted(copies))
+        self.assertTrue(all('file sync conflict copy' in w['reason'] for w in report['warnings']))
+        self.assertEqual([r['id'] for r in self.records()], ['nebula-task'], 'the original stays in the index')
+        # A name a person writes with nested parentheses is still an ordinary note.
+        for name in ('notes/plan (draft (2)).md', 'notes/notes about (conflicted copy) handling.md'):
+            self.assertFalse(self.module.stamped_copy(name.rsplit('/', 1)[1]), name)
+
+    def test_conflict_copy_words_in_nested_note_titles_do_not_hide_notes(self):
+        names = ('notes/plan (handling conflicted copy reports (draft)).md',
+                 'notes/plan (conflicted copy 2026-10-06 (draft)).md',
+                 'notes/plan (handling conflicted copy 2026-10-06 (2)).md',
+                 'notes/plan (Windows (NTFS) case conflict 2026-10-06).md',
+                 'notes/plan (Mac (2)\'s conflicted copy 2026-02-29).md')
+        for index, name in enumerate(names):
+            self.write(name=name, id=f'guide-{index}')
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'succeeded')
+        self.assertEqual(report['warnings'], [])
+        self.assertEqual({record['source'] for record in self.records()}, set(names))
+
     def test_turkish_and_nextcloud_sync_copies_are_reported_and_left_out_of_index(self):
         # #205: Turkish locale Dropbox/OneDrive clash and Nextcloud conflict patterns
         self.write()

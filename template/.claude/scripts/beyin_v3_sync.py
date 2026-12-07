@@ -1508,12 +1508,21 @@ class SyncEngine:
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
         previous = getattr(self, '_homepage_busy', False)
+        notice = ''
         def finish(result, checkpoint):
+            nonlocal notice
             self._homepage_busy = False
             try:
                 self._refresh_homepages(result, on_write=checkpoint)
-                if result['sha256'] != self.note_read(request['source'])['sha256']:
+                snapshot = self.note_read(request['source'])
+                if result['sha256'] != snapshot['sha256']:
                     raise NoteConflict('external edit detected during homepage refresh; reread source')
+                if result['status'] == 'written':
+                    try:
+                        from beyin_v3_companion import note_edit_limit_notice
+                        notice = note_edit_limit_notice(self.root, self.state, snapshot['source'], snapshot['content'])
+                    except Exception:
+                        pass  # An optional diagnostic cannot invalidate a verified write.
             finally:
                 self._homepage_busy = True
         self._homepage_busy = True
@@ -1521,6 +1530,9 @@ class SyncEngine:
             result = note_apply_edits(self, request, finalize=finish if not previous else None)
         finally:
             self._homepage_busy = previous
+        if notice:
+            # Keep advice tied to current limits, outside the idempotency journal.
+            result['hygiene_notice'] = notice
         return result
 
     def _check_note_create_path(self, source):

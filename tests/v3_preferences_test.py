@@ -515,6 +515,98 @@ class PreferencesTest(unittest.TestCase):
         self.assertIn('ABSTAIN_COVERAGE=0.6', human)
         self.assertNotIn('should-not-appear', human)
 
+    def test_utf8_bom_settings_files_are_accepted_and_invalid_bom_files_still_fail(self):
+        bom = b'\xef\xbb\xbf'
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.vault / '.beyin-preferences.json').write_bytes(
+            bom + b'{"auto_sync": false, "context_chars": 3000}\n')
+        (self.vault / '.beyin-daily-layout.json').write_bytes(
+            bom + b'{"schema": 1, "daily_layout": "flat"}\n')
+        (self.vault / '.beyin-note-language.json').write_bytes(bom + b'"en"\n')
+        (self.vault / '.beyin-person-template.json').write_bytes(
+            bom + b'{"schema": 1, "person_template": "off"}\n')
+        (self.state / 'context-share.json').write_bytes(
+            bom + b'{"schema": 1, "context_share": "balanced"}\n')
+
+        self.assertFalse(prefs.read(self.vault)['auto_sync'])
+        self.assertEqual(prefs.read(self.vault)['context_chars'], 3000)
+        self.assertEqual(prefs.read_daily_layout(self.vault), 'flat')
+        self.assertEqual(prefs.read_note_language(self.vault), 'en')
+        self.assertEqual(prefs.read_person_template(self.vault), 'off')
+        self.assertEqual(prefs.read_context_share(self.state), ('balanced', True))
+
+        cli_result = self.cli('preferences')
+        self.assertFalse(cli_result['preferences']['auto_sync'])
+        self.assertEqual(cli_result['preferences']['context_chars'], 3000)
+        self.assertEqual(cli_result['daily_layout'], 'flat')
+        self.assertEqual(cli_result['note_language'], 'en')
+        self.assertEqual(cli_result['person_template'], 'off')
+        self.assertEqual(cli_result['context_share'], 'balanced')
+        self.assertNotIn('context_share_notice', cli_result)
+
+        saved = prefs.save(self.vault, {'interval_minutes': 10})
+        self.assertEqual(saved['interval_minutes'], 10)
+        self.assertEqual(prefs.read(self.vault)['context_chars'], 3000)
+        self.assertFalse((self.vault / '.beyin-preferences.json').read_bytes().startswith(bom))
+
+        # Malformed JSON after a single BOM keeps the filename in JSONDecodeError and stays untouched.
+        broken_bom = bom + b'{"auto_sync": }'
+        (self.vault / '.beyin-preferences.json').write_bytes(broken_bom)
+        with self.assertRaises(json.JSONDecodeError) as caught:
+            prefs.read(self.vault)
+        self.assertIn('.beyin-preferences.json', str(caught.exception))
+        self.assertEqual((self.vault / '.beyin-preferences.json').read_bytes(), broken_bom)
+
+        # Double BOM must still be rejected across readers.
+        (self.vault / '.beyin-preferences.json').write_bytes(bom + bom + b'{"auto_sync": false}\n')
+        with self.assertRaises(json.JSONDecodeError):
+            prefs.read(self.vault)
+        (self.vault / '.beyin-person-template.json').write_bytes(
+            bom + bom + b'{"schema": 1, "person_template": "off"}\n')
+        with self.assertRaises(ValueError):
+            prefs.read_person_template(self.vault)
+        (self.state / 'context-share.json').write_bytes(
+            bom + bom + b'{"schema": 1, "context_share": "balanced"}\n')
+        self.assertEqual(prefs.read_context_share(self.state), ('top', False))
+
+        # Invalid non-UTF-8 bytes keep failing with their expected exception types.
+        (self.vault / '.beyin-preferences.json').write_bytes(b'\xff\xfe{')
+        with self.assertRaises(UnicodeDecodeError):
+            prefs.read(self.vault)
+        (self.vault / '.beyin-person-template.json').write_bytes(b'\xff\xfe{')
+        with self.assertRaises(ValueError):
+            prefs.read_person_template(self.vault)
+
+    def test_truncated_utf8_bom_preserves_decode_error(self):
+        cases = (('.beyin-preferences.json', prefs.read),
+                 ('.beyin-daily-layout.json', prefs.read_daily_layout),
+                 ('.beyin-note-language.json', prefs.read_note_language))
+        for name, read in cases:
+            path = self.vault / name
+            for raw in (b'\xef', b'\xef\xbb'):
+                with self.subTest(name=name, raw=raw):
+                    path.write_bytes(raw)
+                    with self.assertRaises(UnicodeDecodeError) as caught:
+                        read(self.vault)
+                    self.assertIn(name, str(caught.exception))
+
+    def test_deeply_nested_settings_are_reported_as_invalid(self):
+        self.state.mkdir()
+        nested = b'[' * 1200  # Malformed even on interpreters with a deeper JSON decoder.
+        cases = (('.beyin-preferences.json', prefs.read),
+                 ('.beyin-daily-layout.json', prefs.read_daily_layout))
+        for prefix in (b'', b'\xef\xbb\xbf'):
+            raw = prefix + nested
+            for name, read in cases:
+                with self.subTest(name=name, prefix=prefix):
+                    (self.vault / name).write_bytes(raw)
+                    with self.assertRaises(json.JSONDecodeError) as caught:
+                        read(self.vault)
+                    self.assertIn(name, str(caught.exception))
+            with self.subTest(name='context-share.json', prefix=prefix):
+                (self.state / 'context-share.json').write_bytes(raw)
+                self.assertEqual(prefs.read_context_share(self.state), ('top', False))
+
 
 class EnvOverrideAllowlistTest(unittest.TestCase):
     """#961: doctor and preferences name every BEYIN_V3_* toggle the runtime reads, and only those."""

@@ -124,8 +124,8 @@ def _ensure_period(sentence: str) -> str:
     return text + '.'
 
 
-def source_filter(vault: Path, state: Path | None):
-    """Authorize live evidence against the current vault and index exclusions."""
+def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
+    """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
     from beyin_v3 import sensitive_source
     from beyin_v3_index import dir_key, exclusions
     from beyin_v3_triage import _scan_allowed
@@ -146,7 +146,8 @@ def source_filter(vault: Path, state: Path | None):
         # Its own public header alone cannot authorize a second-hand claim.
         if reference and dir_key(relative.parts[0]) == 'receipts':
             return False
-        return _safe_regular_file(vault / relative, vault) and _scan_allowed(vault / relative, vault, keys)
+        path = vault / relative
+        return _safe_regular_file(path, vault) and _scan_allowed(path, vault, keys, index_walk_skips=index_walk_skips)
 
     return allowed
 

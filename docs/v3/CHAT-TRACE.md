@@ -62,7 +62,9 @@ Claude `cli` kökenindeki gerçek insan oturumları da bu ihtiyatlı pilotta ses
 Canlı Windows köken ölçümü yapılmadan bütün istemciler için destek iddiası yoktur.
 
 `[kaydetme]` bu özelliğin oturum ipuçlarını susturur; o oturumun açık iz yazımı da
-reddedilir. Mevcut aramayı/Jev'i kapatmaz, daha önce yazılmış kaydı silmez ve ürün
+reddedilir. İz kapalıyken bırakılan vazgeçme işareti iz açılınca da geçerlidir.
+İşaretin durumu okunamıyorsa ipucu gösterilmez ve iz yazımı durdurulur.
+Mevcut aramayı/Jev'i kapatmaz, daha önce yazılmış kaydı silmez ve ürün
 genelinde bir gizlilik modu değildir. `--metadata-only`, `no_memory`, devre dışı
 otomatik senkronizasyon ve mevcut skip kapıları sessiz kalır.
 
@@ -96,7 +98,9 @@ Defterde `written` veya `skipped` olan Claude Code oturumu, SessionStart'taki ka
   mesajı 700 karakterde kırpılır. Sayfa, CLI'nin bastığı girintili JSON biçiminde ve Claude
   Code'un saydığı gibi UTF-16 birimiyle ölçülür: mesajlar en çok 20.000 birim, sayfanın tamamı
   30.000 karakterlik araç çıktısı sınırının altında kalır (`--page`). Bir oturumun dökümü en çok
-  800.000 karakterdir; fazlası `truncated` olarak bildirilir.
+  800.000 karakterdir; fazlası `truncated` olarak bildirilir. Dökümdeki eşleşmemiş UTF-16
+  vekil karakterleri, gizli değerler maskelendikten sonra `?` ile değiştirilir. Değişen
+  metin gizli değer kalıpları için tekrar denetlenir.
 - Dökümde bilinen gizli değer kalıpları ve state'teki özel değerler `[REDACTED]`, e-posta
   adresleri `[e-posta]`, yaygın telefon biçimleri (`+` ile uluslararası numara ve Türkiye
   numaraları) `[telefon]` olur. Gizli değer kırpma sınırının 8.192 karakter ötesine kadar aranır;

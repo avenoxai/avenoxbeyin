@@ -125,8 +125,9 @@ Retrieval JSON accepts `query`, `project`, `audience`, `statuses`, `limit`, and
 `budget_chars`. JSON fields override corresponding command-line retrieval
 options. `audience` accepts only `internal` and `public`; any other value is
 rejected. Command-line `--status` can be repeated. `--limit` defaults to 5 and
-`--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`;
-choose its harness using `--harness`. Reuse an event ID only for the same outcome.
+`--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`.
+The `--harness` option takes precedence over the JSON `harness` field, and omitting
+both uses `codex`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
 `--summary` or `--summary-file PATH` (UTF-8), and at least one repeatable `--ref`.
 `--session` is optional. `--link URL` (JSON `links`) names an external result such as
@@ -323,6 +324,10 @@ and adds a bounded managed instruction block to AGENTS.md. Claude Code by defaul
 reads AGENTS.md only when no CLAUDE.md exists, so a missing CLAUDE.md is created as
 a single `@AGENTS.md` import, a CLAUDE.md that already imports AGENTS.md gets no
 second copy, and any other CLAUDE.md receives the same block.
+A UTF-8 BOM directly before the import at the start of `CLAUDE.md` is accepted.
+With `agents_block` enabled, `doctor` reports drift if a recorded BOM-prefixed
+import is removed and no valid import remains. Update stops on that drift unless
+`CLAUDE.md` already matches the update plan.
 Recognized legacy adapters are retired to prevent duplicate writes. An exact
 pre-install backup and installed hashes live in the external runtime directory.
 Repeating installation is idempotent; edits to managed files require reconciliation.
@@ -478,6 +483,8 @@ guessed to be pending from file mtime; readable counts remain available. Human o
 labels these counts incomplete and shows the error code.
 Other triage sections still run, and the command retains its normal exit behavior.
 Healthy inbox JSON is unchanged. Neither settings nor notes are repaired or rewritten.
+If the required `beyin_v3_hygiene` module fails to import, triage exits with code `1`
+and reports the import error on stderr.
 
 The additive `threads` section reports stale and undated `###` topics in the
 configured/discovered companion `Threads.md`, alongside the existing task report.
@@ -502,6 +509,9 @@ Task triage ignores fenced examples when reading body-level `status:` lines and
 fallback headings. An example `status: done` cannot hide an open task, and an
 example heading cannot replace its title. Frontmatter and unfenced legacy status
 lines keep their existing behavior.
+
+Task and knowledge-note timestamps accept both `+0300` and `+03:00` as UTC offsets.
+Tasks with no valid frontmatter date remain undated, including dates with invalid offsets such as `+0360` or `+03:60`.
 
 For each topic, `last_date` is the newest valid `YYYY-MM-DD` mention in its heading
 or body. This is a freshness hint, **not evidence that its status was verified**:
