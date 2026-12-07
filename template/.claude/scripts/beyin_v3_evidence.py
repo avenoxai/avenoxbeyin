@@ -5,7 +5,10 @@ PackedContext attributes, never in the model envelope or the remote card schema.
 """
 
 
-def render_spans(record, spans):
+_GAP_MARKER = '[…]'
+
+
+def render_spans(record, spans, *, gap_starts=None):
     """Render (heading, start, end) spans; map copied source text to output offsets."""
     pieces, mapped, last_head, last_end, length = [], [], None, None, 0
 
@@ -29,7 +32,9 @@ def render_spans(record, spans):
             last_end = max(end, last_end)
             continue
         if last_end is not None and record['text'][last_end:start].strip():
-            append('[…]')
+            append(_GAP_MARKER)
+            if gap_starts is not None:
+                gap_starts.append(start)
         if head and head != last_head:
             append(head)
         offset = append(record['text'][start:end])
@@ -39,10 +44,11 @@ def render_spans(record, spans):
 
 
 def reference(record, spans, channel):
-    text, mapped = render_spans(record, spans)
+    gap_starts = []
+    text, mapped = render_spans(record, spans, gap_starts=gap_starts)
     return dict(id=record['id'], source_sha256=record['source_sha256'],
                 revision=record['revision'], channel=channel,
-                variants=[dict(text=text, spans=mapped)])
+                variants=[dict(text=text, spans=mapped, gap_starts=gap_starts)])
 
 
 def delivered_ranges(ref, record):
@@ -195,15 +201,16 @@ def card_excerpt(query, record, broader=None, ref=None, limit=600, *, project=No
     # Each original passage gets represented, even if the first one fills the card.
     if ref:
         variant = ref['variants'][-1]
+        gap_starts = set(variant.get('gap_starts', ()))
         chunks = [variant['text'][offset:offset + end - start]
                   for start, end, offset in variant['spans']]
         # Heading paths are already in the exact selected excerpt. Keep them with
         # the following body, rather than spending a card slot on a heading alone.
-        for i, (_start, _end, offset) in enumerate(variant['spans']):
+        for i, (start, _end, offset) in enumerate(variant['spans']):
             before = 0 if i == 0 else variant['spans'][i - 1][2] + variant['spans'][i - 1][1] - variant['spans'][i - 1][0]
             heading = variant['text'][before:offset].strip()
-            if i:
-                heading = '' if heading == '[…]' else heading.removeprefix('[…]\n\n').strip()
+            if start in gap_starts:
+                heading = heading.removeprefix(_GAP_MARKER).strip()
             if heading:
                 heading = _card_heading(heading, max(0, limit // len(chunks) // 3 - 2),
                                         lambda text: _score(text, terms, ignored))
@@ -213,7 +220,7 @@ def card_excerpt(query, record, broader=None, ref=None, limit=600, *, project=No
     chunks = [c for c in chunks if c.strip()]
     if not chunks:
         return selected['text'][:limit]
-    separator = '\n[…]\n'
+    separator = f'\n{_GAP_MARKER}\n'
     room = max(0, limit - len(separator) * (len(chunks) - 1))
     allocations = [min(len(chunk), room // len(chunks)) for chunk in chunks]
     spare = room - sum(allocations)

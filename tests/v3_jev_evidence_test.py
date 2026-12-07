@@ -190,6 +190,26 @@ class JevEvidenceTest(EvidenceFixture):
             '[taslak\n\nGamma.\n[…]\ntaslak]\n\nDelta.\n[…]\nÖzet…\n\nEpsilon.\n[…]\nZeta.',
         )
 
+    def test_card_excerpt_distinguishes_literal_heading_from_gap_marker(self):
+        from beyin_v3_evidence import card_excerpt, reference
+
+        first, second = 'Intake ready.', 'Handoff complete.'
+        for skipped, heading, expected_heading in (
+            ('', '[…]', '[…]\n\n'),
+            ('Skipped paragraph.\n\n', '', ''),
+            ('Skipped paragraph.\n\n', '[…]', '[…]\n\n'),
+        ):
+            with self.subTest(skipped=skipped, heading=heading):
+                text = first + '\n\n' + skipped + second
+                record = dict(id='intake', source_sha256='0' * 64, revision=1, text=text)
+                start = text.index(second)
+                ref = reference(record, [('Intake', 0, len(first)),
+                                         (heading, start, len(text))], 'strict')
+                self.assertEqual(
+                    card_excerpt('intake handoff', record, ref=ref),
+                    'Intake\n\n' + first + '\n[…]\n' + expected_heading + second,
+                )
+
     def test_jev_card_preserves_bracketed_headings_end_to_end(self):
         marker = 'Quartz rollback switch is amber.'
         filler = 'Unrelated filler context. ' * 20

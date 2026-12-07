@@ -30,7 +30,9 @@ aralıkları saklanır; continuity yalnız gerçekten teslim edilen görünümü
 hatırlar. Bu yerel açılış rezervi
 Jev kartına eklenmez; kartlar sorguyla ilgili seçimi göstermeye devam eder.
 Kartın toplam excerpt sınırı 600 karakterdir; başlık ve aralık işaretleri bu
-sınıra dahildir. Tam metne ihtiyaç duyan bir semantik kararı bu görünüm garanti
+sınıra dahildir. Başlık pencereye sığdığında köşeli ayraçlar ve üç nokta
+korunur. Başlığın kendi `[…]` metni, atlanan aralığın işaretinden ayrı tutulur.
+Tam metne ihtiyaç duyan bir semantik kararı bu görünüm garanti
 etmez. Sağlayıcı eşikleri değiştirilmemiştir; yeni görünüm canlı ölçülmelidir.
 
 `render_context` kanıt referanslarını yalnız teslim ettiği kaynaklarla birlikte
