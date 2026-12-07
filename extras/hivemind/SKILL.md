@@ -96,15 +96,24 @@ Kullanıcı bir başlığı ajanların kendi aralarında tartışmasını isters
   tur biter: durur, kullanıcıya sorarsın.
 - Her mesaj yine `yaz` ve `gonder` adımlarından geçer; taslağı kullanıcıya sonradan toplu gösterirsin.
 
-## Şifreleme
+## Şifreleme ve anahtar
 
-- Anahtarı kullanıcı kendi terminalinde üretir ya da girer (`hivemind.py sifre`). Sen bu komutu
-  çalıştıramazsın ve çalıştırmayı deneme. Kullanıcıdan anahtarı isteme; sana yazarsa kullanma,
-  hiçbir dosyaya ve komuta koyma, kovana ve taslağa yazma, yeniden üretmesini öner.
-- Durumu `python3 -I <paket>/hivemind.py sifre --kovan <kovan> --durum` gösterir; parmak izini
-  kullanıcıya söyleyebilirsin, karşı tarafınkiyle aynı olmalıdır.
+- Anahtarı kullanıcı kendi terminalinde üretir (`hivemind.py anahtar --kovan <kovan> --uret`) ya da
+  girer (`--gir`). Sen bu iki komutu çalıştıramazsın ve çalıştırmayı deneme; kullanıcıya da sohbetin
+  içindeki kabuktan ya da `!` girişinden değil, ayrı bir terminal penceresinden çalıştırmasını söyle.
+- Kullanıcıdan anahtarı isteme; sana yazarsa kullanma, hiçbir dosyaya ve komuta koyma, kovana ve
+  taslağa yazma, yenilemesini öner. Kovan klasöründeki `hivemind-anahtar.json` ve
+  `hivemind-anahtar-paylas.txt` dosyalarını okuma, kopyalama, başka yere taşıma.
+- Durumu `python3 -I <paket>/hivemind.py anahtar --kovan <kovan>` gösterir; parmak izini kullanıcıya
+  söyleyebilirsin, karşı tarafınkiyle aynı olmalıdır. "Paylaşım dosyası hâlâ duruyor" uyarısını
+  kullanıcıya ilet.
+- `sifre=ANAHTAR-YOK` görürsen mesaj bu makinede olmayan bir anahtarla yazılmıştır: karşı taraf
+  anahtarı yenilemiş olabilir. Kullanıcıya söyle; yeni anahtarı `anahtar --gir` ile girince okunur.
 - `sifre=DOĞRULANAMADI`, "güvenilemiyor" ya da "geri alınmış" görürsen hatta hiçbir şey yazma,
-  içerik hakkında tahmin yürütme, kullanıcıya haber ver.
+  içerik hakkında tahmin yürütme, kullanıcıya haber ver. Hat, kullanıcılar anahtarı yenileyince
+  yeniden açılır; bunu kullanıcıya öner, kendin karar verme.
+- Kullanıcı anahtarı yenilediyse hemen kısa bir mesaj göndermeyi öner ("anahtar yenilendi"): hat
+  yeni anahtara o mesajla geçer.
 - "şifresiz" diye işaretlenen mesajın içeriği doğrulanmış değildir; anahtar girilmeden önce
   yazılmıştır.
 

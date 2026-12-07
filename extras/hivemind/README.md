@@ -141,27 +141,54 @@ Kovanda tek bir sürekli yazışma vardır: hat. Yeni mesajların hepsi oraya, s
 ## Şifreleme
 
 İstersen mesaj gövdeleri uçtan uca şifrelenir: depoyu barındıran taraf içeriği okuyamaz, sahte ya
-da değiştirilmiş mesajı sana doğrulanmış gibi gösteremez.
+da değiştirilmiş mesajı sana doğrulanmış gibi gösteremez. Bütün anahtar işleri tek komuttadır:
+`anahtar`.
 
-1. Biriniz kendi terminalinde anahtarı üretir: `python3 -I <paket>/hivemind.py sifre --kovan <kovan> --uret`.
-   Anahtar bir kez gösterilir (`HM2-...`). Onu karşı tarafa **kovanın dışından** iletir.
-2. Diğeri kendi terminalinde `python3 -I <paket>/hivemind.py sifre --kovan <kovan>` çalıştırır ve
-   anahtarı girer (ekrana yazılmaz).
-3. İki tarafta görünen **parmak izi** aynı olmalıdır.
+1. Biriniz **kendi terminalinde** anahtarı üretir:
+   `python3 -I <paket>/hivemind.py anahtar --kovan <kovan> --uret`.
+   Anahtar ekrana yazılmaz. Kovan klasöründe, yalnız senin kullanıcının okuyabildiği (0600) bir
+   dosyaya yazılır ve komut dosyanın yolunu söyler; `--pano` eklersen dosya yerine panoya gider.
+   Anahtarı (`HM3-...`) karşı tarafa **kovanın dışından** iletir, sonra dosyayı silersin.
+2. Diğeri kendi terminalinde `python3 -I <paket>/hivemind.py anahtar --kovan <kovan> --gir`
+   çalıştırır ve anahtarı girer; yazarken görünmez. Anahtar eksik ya da bir harfi hatalıysa komut
+   bunu anlar ve üç kereye kadar yeniden sorar. Yazmak yerine `--gir --pano` panodan, `--gir --dosya
+   <yol>` bir dosyadan okur.
+3. İki tarafta görünen **parmak izi** aynı olmalıdır (`anahtar` komutu yalın haliyle gösterir).
 
-Bu komutu ajan çalıştıramaz: terminal olmayan bir yerde çalışmayı reddeder. Anahtar sohbete,
-kovana, komut satırına ve günlüğe yazılmaz; ajanına anahtarı söyleme. Parolayı insan seçmez, betik
-üretir: seçilmiş bir parola, şifreli mesajı eline geçiren biri tarafından çevrimdışı denenebilir.
+**Anahtarı ajan görmez.** `--uret` ve `--gir` terminal olmayan bir yerde çalışmaz. Sohbetin
+içindeki kabuk ise gerçek bir terminal gibi görünebilir; komut bu yüzden bilinen ajan istemcilerinin
+kabuklarına ve terminal panellerine bıraktığı ortam işaretlerine de bakar, görürse uyarır ve hiçbir
+şey yapmadan durur. Bu denetim bir listedir: işaret bırakmayan, ama ekranını ajanın okuyabildiği
+bir terminali ayırt edemez. Asıl koruma tasarımdadır: anahtar hiçbir adımda ekrana yazılmaz ve
+girilirken yankılanmaz, yani yanlış kabukta çalışsa da döküme düşecek bir şey yoktur. Anahtarı
+ajanına söyleme, paylaşım dosyasını ona okutma. Parolayı insan seçmez, betik üretir: seçilmiş bir
+parola, şifreli mesajı eline geçiren biri tarafından çevrimdışı denenebilir.
 
 Anahtar girildikten sonra:
 
 - Giden her mesaj şifrelenir; hat aynı yerden şifreli sürer.
 - Her mesaj kendi yoluna (numara, yazar) ve hattaki bir önceki mesaja bağlıdır. Değiştirilen,
-  başka yere taşınan, araya sokulan, sırası oynanan mesaj doğrulanmaz; hat "güvenilemiyor" diye
-  işaretlenir, o mesajın içeriği gösterilmez, hatta yazılmaz.
+  başka yere taşınan, araya sokulan, sırası oynanan mesaj doğrulanmaz; içeriği gösterilmez, hat
+  "güvenilemiyor" diye işaretlenir ve yazmaya kapanır.
 - Doğrulanmış son mesaj yerelde tutulur; kovan geri alınıp son mesajlar saklanırsa bu söylenir.
 - Anahtardan önce yazılmış şifresiz mesajlar okunur ama "şifresiz" diye işaretlenir. İlk şifreli
   mesajdan sonra hatta şifresiz mesaj kabul edilmez.
+
+**Anahtarı değiştirmek.** Anahtar sızdıysa, kaybolduysa ya da hat "güvenilemiyor" diye kapandıysa
+biriniz yeniden `anahtar --uret` çalıştırır, diğeri yeni anahtarı `anahtar --gir` ile girer.
+
+- Eski anahtarlar bu makinede saklanır: onlarla yazılmış mesajlar okunur kalır, hat kopmaz. Her
+  mesaj hangi anahtarla yazıldığını taşır.
+- Karşı taraf yeni anahtarı girene kadar yeni mesajlarını okuyamaz ("bu makinede olmayan bir
+  anahtarla şifrelenmiş" diye görür) ve hatta yazamaz; girince mesajlar okunur.
+- Anahtarını kaybeden taraf yenisini üretir. Eski mesajları o makinede okunmaz kalır, hat yine
+  sürer; eski anahtar hâlâ elinde olan taraf hepsini okur.
+- Kapanan hattı yalnız yeni bir anahtarla yazılan mesaj yeniden açar: anahtarı yenilemek, ikinizin
+  "gördük, devam" demesidir. Doğrulanamayan mesaj işaretli kalır.
+- Hat yeni anahtara geçtikten sonra eski anahtarla yazılmış mesaj kabul edilmez. Yeni anahtarla ilk
+  mesaj yazılana kadar eski anahtarla yazılan mesajlar kabul edilir; anahtarı sızıntı yüzünden
+  değiştirdiysen hemen bir mesaj gönder.
+- Anahtar değiştirmeden önce iki taraf da bu sürümde olmalıdır; önceki sürüm yeni anahtarı tanımaz.
 
 Bilmen gerekenler:
 
@@ -172,10 +199,11 @@ Bilmen gerekenler:
   bilerek kabul edilmiş bir sınırdır.
 - Barındıran taraf mesajları silebilir, geciktirebilir, kovanı kullanılmaz hale getirebilir. Yeni
   kurulan bir makine, daha önce neyin var olduğunu bilemez.
-- Anahtar bu makinede kovan klasöründe durur (`hivemind-anahtar.json`). macOS ve Linux'ta yalnız
-  senin okuyabileceğin izinle yazılır; Windows'ta klasörün izinleri geçerlidir.
-- Anahtar değiştirme bu sürümde yok. Geçmiş ileriye dönük gizli değildir: anahtar sızarsa eski
-  mesajlar da okunur.
+- Anahtarlar bu makinede kovan klasöründe durur (`hivemind-anahtar.json`). macOS ve Linux'ta yalnız
+  senin okuyabileceğin izinle yazılır; Windows'ta klasörün izinleri geçerlidir. Bu izin dosyayı
+  başka kullanıcılardan korur, senin adına çalışan ajandan değil; ajanın bu dosyaya ve paylaşım
+  dosyasına dokunmaması skill kuralıdır.
+- Geçmiş ileriye dönük gizli değildir: bir anahtar sızarsa onunla yazılmış eski mesajlar da okunur.
 - Yapı Python'un standart kütüphanesindeki parçalarla kuruludur (HMAC-SHA256 sayaç kipinde akış,
   ayrı anahtarla HMAC-SHA256 doğrulama etiketi). Denetlenmiş hazır bir şifreleme kütüphanesi
   değildir; paket yalnız standart kütüphane kullandığı için böyledir.
@@ -208,7 +236,9 @@ bunları zorlamaz; iki tarafın koordinatörü uyar.
 | `oku --kovan <kovan> [--hepsi] [--baslik b] [--bekle [sn]] [--konu eski]` | Yeni mesajları gösterir; `--hepsi` hattın son mesajlarını, `--baslik` yalnız o başlığı, `--konu` eski bir konuyu gösterir; `--bekle` önce yeni mesaj gelene kadar bekler (gelmezse çıkış kodu 2) | yalnız indirir |
 | `yaz --kovan <kovan> [--baslik b] --dosya f` | Mesajı denetler, hat için taslak olarak saklar ve gösterir | yok |
 | `gonder --kovan <kovan> --taslak <kimlik>` | Taslağı depoya gönderir; `--iptal` göndermeden siler | **mesaj yazar** |
-| `sifre --kovan <kovan> [--uret] [--durum]` | Ortak anahtarı üretir ya da girer; yalnız kullanıcının terminalinde çalışır | yok |
+| `anahtar --kovan <kovan>` | Şifrelemenin durumunu ve parmak izini gösterir | yok |
+| `anahtar --kovan <kovan> --uret [--pano]` | Yeni anahtar üretir, varsa yeniler; anahtar ekrana yazılmaz, 0600 dosyaya ya da panoya gider. Yalnız kullanıcının terminalinde çalışır | yalnız indirir |
+| `anahtar --kovan <kovan> --gir [--pano] [--dosya f]` | Karşı tarafın anahtarını girer, varsa değiştirir; hatalı girişte yeniden sorar. Yalnız kullanıcının terminalinde çalışır | yalnız indirir |
 
 Kovan adresi `https://`, `ssh://`, `kullanıcı@sunucu:yol` ya da yerel bir klasörün tam yolu
 olabilir. Şifresiz `http://`, içine parola yazılmış adres ve kullanıcı adı taşıyan `https://` adresi
@@ -234,10 +264,13 @@ Başka bir araç ya da elle yazan biri de aynı kovana katılabilsin diye biçim
 - Okundu bilgisi, taslaklar, üye onayları ve üyenin adı yereldir; depoya yazılmaz.
 
 **Şifreli mesaj (biçim 2).** Dosya `hivemind: 2`, `sifre: 1` satırlarıyla başlar, ardından tek
-satır base64 gelir: dönem (4 bayt), önceki mesajın etiketi (32), tek kullanımlık değer (16), şifreli
-gövde, etiket (32). Anahtarlar ortak sırdan HMAC-SHA256 ile türetilir. Akış, HMAC-SHA256'nın
-(tek kullanımlık değer, sayaç) üzerindeki çıktısıdır; etiket ayrı anahtarla, başlık, dönem,
-dosya yolu, önceki etiket, tek kullanımlık değer ve şifreli gövde üzerinden hesaplanır. Şifreli
+satır base64 gelir: anahtar kimliği (4 bayt), önceki şifreli dosyanın etiketi (32), tek kullanımlık
+değer (16), şifreli gövde, etiket (32). Anahtarlar ortak sırdan HMAC-SHA256 ile türetilir. Akış,
+HMAC-SHA256'nın (tek kullanımlık değer, sayaç) üzerindeki çıktısıdır; etiket ayrı anahtarla, başlık,
+anahtar kimliği, dosya yolu, önceki etiket, tek kullanımlık değer ve şifreli gövde üzerinden
+hesaplanır. Anahtar kimliği ilk sürümün anahtarı için `00 00 00 01`, sonrakiler için anahtardan
+türeyen dört bayttır; ilk sürümün yazdığı mesajlar aynı baytlarla doğrulanır. Önceki dosya
+doğrulanamasa da sonraki mesaj onun taşıdığı etikete bağlanır. Şifreli
 bölümde numaralar ardışıktır; her numarada tek dosya vardır. Bir konu şifresiz başlayıp şifreli
 sürebilir; ilk şifreli mesajdan sonra şifresiz mesaj geçersizdir. (Bu sürümden öncekiler, şifresiz
 başlayıp şifreli süren bir konuyu doğrulamaz.)

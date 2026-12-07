@@ -48,11 +48,16 @@ Okuma:
 - 1 MB'tan büyük dosya hiç okunmaz. Bir çağrıda en çok 20 mesaj, 30 eski konu yazdırılır.
 
 Şifreleme (isteğe bağlı, mesaj biçimi 2):
-- `sifre` komutuyla iki üye aynı ortak anahtarı girerse mesaj gövdeleri şifrelenir ve birbirine
+- `anahtar` komutuyla iki üye aynı ortak anahtarı girerse mesaj gövdeleri şifrelenir ve birbirine
   zincirlenir. Depoyu barındıran taraf gövdeyi okuyamaz; değiştirilen, taşınan, araya sokulan ya da
   geri alınan mesaj doğrulanmaz, gösterilmez ve hatta yazılmaz. Numaralar, yazar adları, boyutlar
-  ve zamanlar açık kalır; başlık gövdeyle birlikte şifrelenir. Anahtarı kullanıcı kendi terminalinde girer;
-  komut terminal dışında çalışmaz. Ayrıntı ve sınırlar README'de.
+  ve zamanlar açık kalır; başlık gövdeyle birlikte şifrelenir.
+- Anahtarı kullanıcı kendi terminalinde üretir ya da girer; komut terminal dışında ve bilinen ajan
+  kabuklarında çalışmaz. Üretilen anahtar ekrana yazılmaz: yalnız sahibinin okuyabildiği bir dosyaya
+  ya da panoya gider. Girilen anahtar yankılanmaz, hatalıysa yeniden sorulur.
+- Anahtar değişebilir (`anahtar --uret` yeniler, `anahtar --gir` yenisini girer). Eski anahtarlar bu
+  makinede saklanır, onlarla yazılmış mesajlar okunur kalır ve hat kopmaz. Doğrulanamayan bir
+  mesajdan sonra hat yazmaya kapanır; yeni bir anahtarla yeniden açılır. Ayrıntı ve sınırlar README'de.
 
 Yazma:
 - Sık görülen anahtar ve kimlik bilgisi biçimlerini, özel anahtar bloklarını, kart ve IBAN
@@ -70,7 +75,7 @@ Kullanım:
   python3 -I hivemind.py oku --kovan <klasör> [--hepsi] [--baslik <başlık>] [--bekle [sn]] [--konu <eski konu>]
   python3 -I hivemind.py yaz --kovan <klasör> [--baslik <başlık>] --dosya <mesaj.md>
   python3 -I hivemind.py gonder --kovan <klasör> --taslak <kimlik> [--iptal]
-  python3 -I hivemind.py sifre --kovan <klasör> [--uret] [--durum]
+  python3 -I hivemind.py anahtar --kovan <klasör> [--uret | --gir] [--pano] [--dosya <anahtar dosyası>]
 """
 import argparse
 import base64
@@ -103,7 +108,13 @@ KILIT = "hivemind-gonder.kilit"
 ANAHTAR_DOSYASI = "hivemind-anahtar.json"
 ZINCIR = "hivemind-zincir.json"
 SIFRE_BASLIGI = b"hivemind: 2\nsifre: 1\n"   # şifreli mesaj dosyasının ilk iki satırı
-DONEM = 1                    # anahtar dönemi; anahtar değişimi ileride bunu artırır
+ESKI_KIMLIK = struct.pack(">I", 1)   # ilk sürümün tek anahtarının kimliği; o mesajlar bayt bayt aynı doğrulanır
+PAYLAS = "hivemind-anahtar-paylas.txt"   # üretilen anahtarın karşı tarafa iletilmek üzere yazıldığı dosya
+# Bilinen ajan istemcilerinin kendi kabuklarına ve ajanın okuyabildiği terminal panellerine koyduğu
+# ortam değişkenleri. Liste tam değildir.
+AJAN_ISARETLERI = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+                   "CLAUDE_AGENT_SDK_VERSION", "AI_AGENT", "CODEX_SANDBOX", "CODEX_THREAD_ID", "GEMINI_CLI",
+                   "CURSOR_AGENT")
 SIFIR = bytes(32)
 KAYIT_EKI = ".gonderim"
 UZAK = "refs/hivemind/uzak"
@@ -423,23 +434,27 @@ def duz_govde(ham):
 
 # --- şifreleme (mesaj biçimi 2) ---
 #
-# İki üye, kovanın dışında paylaştıkları tek bir ortak anahtarı kullanır. Depoyu barındıran taraf mesaj
-# gövdesini okuyamaz, değiştiremez, başka bir yola taşıyamaz ve araya mesaj ekleyemez; konu adlarını,
-# numaraları, yazar adlarını, boyutları ve zamanları ise görür. Yapı: HMAC-SHA256 sayaç kipinde akış,
-# ayrı anahtarla HMAC-SHA256 etiketi (önce şifrele, sonra doğrula). Her mesaj, konudaki bir önceki
-# mesajın etiketine bağlıdır. Ortak anahtarı bilen iki üye birbirinin adına yazabilir; bu iki kişi
-# için bilerek kabul edilmiştir.
+# İki üye, kovanın dışında paylaştıkları ortak bir anahtarı kullanır. Depoyu barındıran taraf mesaj
+# gövdesini okuyamaz, değiştiremez, başka bir yola taşıyamaz ve araya mesaj ekleyemez; numaraları,
+# yazar adlarını, boyutları ve zamanları ise görür. Yapı: HMAC-SHA256 sayaç kipinde akış, ayrı
+# anahtarla HMAC-SHA256 etiketi (önce şifrele, sonra doğrula). Her mesaj, hattaki bir önceki şifreli
+# dosyanın taşıdığı etikete bağlıdır. Ortak anahtarı bilen iki üye birbirinin adına yazabilir; bu iki
+# kişi için bilerek kabul edilmiştir.
+#
+# Anahtar değişebilir. Her mesaj hangi anahtarla yazıldığını dört baytlık bir kimlikle taşır; kimlik
+# anahtardan türer, iki taraf anlaşmadan aynı kimliği bulur. Bu makinedeki anahtarlık eski anahtarları
+# da saklar: onlarla yazılmış mesajlar okunur kalır. Geçerli anahtar anahtarlığın sonuncusudur.
 
 class SifreHatasi(Exception):
     """Mesaj doğrulanamadı: anahtar yanlış, mesaj değişmiş, yeri ya da sırası oynanmış."""
 
 
-def alt_anahtar(kok, etiket):
-    return hmac.new(kok, SIFRE_BASLIGI + struct.pack(">I", DONEM) + etiket + b"\x01", hashlib.sha256).digest()
+def alt_anahtar(kok, etiket, kimlik=ESKI_KIMLIK):
+    return hmac.new(kok, SIFRE_BASLIGI + kimlik + etiket + b"\x01", hashlib.sha256).digest()
 
 
-def parmak_izi(kok):
-    iz = alt_anahtar(kok, b"parmak-izi")[:5].hex()
+def parmak_izi(kok, kimlik=ESKI_KIMLIK):
+    iz = alt_anahtar(kok, b"parmak-izi", kimlik)[:5].hex()
     return iz[:5] + "-" + iz[5:]
 
 
@@ -450,21 +465,23 @@ def _akis(anahtar_, tek, uzunluk):
     return b"".join(parcalar)[:uzunluk]
 
 
-def _bagli_veri(yol, onceki):
+def _bagli_veri(yol, onceki, kimlik):
     yol = yol.encode("ascii")
-    return SIFRE_BASLIGI + struct.pack(">I", DONEM) + struct.pack(">H", len(yol)) + yol + onceki
+    return SIFRE_BASLIGI + kimlik + struct.pack(">H", len(yol)) + yol + onceki
 
 
-def sifrele(kok, yol, onceki, duz):
-    """`duz` baytlarını `yol` ve konudaki önceki mesajın etiketine bağlayarak şifreler; (dosya içeriği, etiket)."""
+def sifrele(kok, yol, onceki, duz, kimlik=ESKI_KIMLIK):
+    """`duz` baytlarını `yol` ve önceki şifreli dosyanın etiketine bağlayarak şifreler; (dosya içeriği, etiket)."""
     tek = secrets.token_bytes(16)  # her şifrelemede yeni; aynı commit yeniden gönderilirse yeniden şifrelenmez
-    gizli = bytes(a ^ b for a, b in zip(duz, _akis(alt_anahtar(kok, b"sifre"), tek, len(duz))))
-    etiket = hmac.new(alt_anahtar(kok, b"dogrula"), _bagli_veri(yol, onceki) + tek + gizli, hashlib.sha256).digest()
-    return SIFRE_BASLIGI + base64.b64encode(struct.pack(">I", DONEM) + onceki + tek + gizli + etiket) + b"\n", etiket
+    gizli = bytes(a ^ b for a, b in zip(duz, _akis(alt_anahtar(kok, b"sifre", kimlik), tek, len(duz))))
+    etiket = hmac.new(alt_anahtar(kok, b"dogrula", kimlik), _bagli_veri(yol, onceki, kimlik) + tek + gizli,
+                      hashlib.sha256).digest()
+    return SIFRE_BASLIGI + base64.b64encode(kimlik + onceki + tek + gizli + etiket) + b"\n", etiket
 
 
-def sifre_dogrula(kok, yol, onceki, ham):
-    """Şifreli dosyayı çözmeden doğrular; (tek kullanımlık değer, şifreli gövde, etiket). Doğrulanamazsa SifreHatasi."""
+def sifre_ayir(ham):
+    """Şifreli dosyanın parçaları: (anahtar kimliği, önceki etiket, tek kullanımlık değer, şifreli gövde, etiket).
+    Hiçbir şey doğrulanmaz; biçim bozuksa SifreHatasi."""
     if not ham.startswith(SIFRE_BASLIGI) or not ham.endswith(b"\n"):
         raise SifreHatasi
     govde = ham[len(SIFRE_BASLIGI):-1]
@@ -474,72 +491,116 @@ def sifre_dogrula(kok, yol, onceki, ham):
         raise SifreHatasi
     if base64.b64encode(veri) != govde or len(veri) < 4 + 32 + 16 + 32:
         raise SifreHatasi
-    donem, zincir, tek, gizli, etiket = veri[:4], veri[4:36], veri[36:52], veri[52:-32], veri[-32:]
-    beklenen = hmac.new(alt_anahtar(kok, b"dogrula"), _bagli_veri(yol, onceki) + tek + gizli, hashlib.sha256).digest()
+    return veri[:4], veri[4:36], veri[36:52], veri[52:-32], veri[-32:]
+
+
+def sifre_dogrula(kok, yol, onceki, parca):
+    """`sifre_ayir` çıktısını çözmeden doğrular; doğrulanamazsa SifreHatasi."""
+    kimlik, zincir, tek, gizli, etiket = parca
+    beklenen = hmac.new(alt_anahtar(kok, b"dogrula", kimlik), _bagli_veri(yol, onceki, kimlik) + tek + gizli,
+                        hashlib.sha256).digest()
     # Tek karşılaştırma: yanlış anahtar, değişmiş mesaj ve oynanmış sıra dışarıdan ayırt edilemez.
-    if not hmac.compare_digest(donem + zincir + etiket, struct.pack(">I", DONEM) + onceki + beklenen):
+    if not hmac.compare_digest(zincir + etiket, onceki + beklenen):
         raise SifreHatasi
-    return tek, gizli, etiket
 
 
-def sifre_ac(kok, tek, gizli):
+def sifre_ac(kok, parca):
     """Doğrulanmış bir mesajın gövdesini çözer."""
-    return bytes(a ^ b for a, b in zip(gizli, _akis(alt_anahtar(kok, b"sifre"), tek, len(gizli))))
+    kimlik, _, tek, gizli, _ = parca
+    return bytes(a ^ b for a, b in zip(gizli, _akis(alt_anahtar(kok, b"sifre", kimlik), tek, len(gizli))))
 
 
-def sifre_coz(kok, yol, onceki, ham):
+def sifre_coz(kok, yol, onceki, ham, kimlik=ESKI_KIMLIK):
     """Şifreli dosyayı doğrular ve çözer; (düz baytlar, etiket). Doğrulanamazsa SifreHatasi."""
-    tek, gizli, etiket = sifre_dogrula(kok, yol, onceki, ham)
-    return sifre_ac(kok, tek, gizli), etiket
+    parca = sifre_ayir(ham)
+    if parca[0] != kimlik:
+        raise SifreHatasi
+    sifre_dogrula(kok, yol, onceki, parca)
+    return sifre_ac(kok, parca), parca[4]
 
 
 def anahtar_oku(kovan):
-    """Bu makinede kayıtlı ortak anahtarın kökü (32 bayt); anahtar girilmemişse None."""
+    """Bu makinedeki anahtarlık: eskiden yeniye [{"kimlik", "kok", "hat"}]; anahtar girilmemişse boş.
+
+    "kimlik" dört bayt, "kok" 32 bayt, "hat" anahtar bu makineye girildiğinde hattın son numarasıdır.
+    İlk sürümün dosyası ({"donem": 1, "kok"}) tek anahtarlı bir anahtarlık olarak okunur.
+    """
     yol = kovan / ANAHTAR_DOSYASI
     if not os.path.lexists(yol):
-        return None
+        return []
     try:
         if not duz_dosya(yol):
             raise ValueError
         veri = json.loads(sabirla(lambda: yol.read_text(encoding="utf-8")))
-        kok = base64.b64decode(veri["kok"], validate=True)
-        if veri.get("donem") != DONEM or len(kok) != 32:
+        if "anahtarlar" in veri:
+            halka = [{"kimlik": bytes.fromhex(a["kimlik"]), "kok": base64.b64decode(a["kok"], validate=True),
+                      "hat": a.get("hat", 0)} for a in veri["anahtarlar"]]
+        elif veri.get("donem") == 1:
+            halka = [{"kimlik": ESKI_KIMLIK, "kok": base64.b64decode(veri["kok"], validate=True), "hat": 0}]
+        else:
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError):
+        if (not halka or any(len(a["kimlik"]) != 4 or len(a["kok"]) != 32 or not isinstance(a["hat"], int) for a in halka)
+                or len({a["kimlik"] for a in halka}) != len(halka)):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Hata("bu kovanın anahtar dosyası okunamıyor; şifresiz devam edilmedi. Kullanıcıya haber ver")
-    return kok
+    return halka
 
 
-def anahtar_kaydet(kovan, gizli):
-    """Ortak anahtarı (20 bayt) bu makineye kaydeder; parmak izini döner. Var olan anahtarın üstüne yazmaz."""
+def anahtar_kaydet(kovan, gizli, eski=False, hat=0):
+    """Ortak anahtarı (20 bayt) anahtarlığın sonuna ekler ve geçerli anahtar yapar; parmak izini döner.
+
+    Önceki anahtarlar silinmez: onlarla yazılmış mesajlar okunur kalır. `eski`, ilk sürümün biçimiyle
+    (HM2-) girilmiş anahtardır; kimliği sabittir ve anahtarlıkta bir tane olabilir.
+    """
     kok = hmac.new(b"hivemind-anahtar-2", gizli, hashlib.sha256).digest()
+    kimlik = ESKI_KIMLIK if eski else hmac.new(kok, b"hivemind-anahtar-kimligi", hashlib.sha256).digest()[:4]
+    kilit = kilit_al(kovan, ANAHTAR_DOSYASI + ".kilit", 15, "anahtar dosyası meşgul; yeniden dene")
     try:
-        no = os.open(str(kovan / ANAHTAR_DOSYASI), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise Hata("bu kovanda bir anahtar zaten kayıtlı")
-    with os.fdopen(no, "w", encoding="utf-8") as cikti:
-        json.dump({"donem": DONEM, "kok": base64.b64encode(kok).decode("ascii")}, cikti)
-    return parmak_izi(kok)
+        halka = anahtar_oku(kovan)
+        if any(a["kok"] == kok for a in halka):
+            raise Hata("bu anahtar bu kovanda zaten kayıtlı (parmak izi %s)" % parmak_izi(kok, kimlik))
+        if any(a["kimlik"] == kimlik for a in halka):
+            raise Hata("bu kovanda eski biçimli (HM2-) bir anahtar zaten var; ikincisi eklenemez. Yeni anahtarı "
+                       "'anahtar --uret' ile üret" if eski else "bu anahtar anahtarlıktaki bir başkasıyla çakışıyor; "
+                       "'anahtar --uret' ile yenisini üret")
+        halka.append({"kimlik": kimlik, "kok": kok, "hat": hat})
+        b64 = lambda veri: base64.b64encode(veri).decode("ascii")
+        if len(halka) == 1 and eski:
+            kayit = {"donem": 1, "kok": b64(kok)}  # ilk sürümün okuyabildiği biçim
+        else:
+            kayit = {"anahtarlar": [{"kimlik": a["kimlik"].hex(), "kok": b64(a["kok"]), "hat": a["hat"]} for a in halka]}
+        json_yaz(kovan / ANAHTAR_DOSYASI, kayit)  # geçici dosya yalnız sahibinin okuyabileceği izinle açılır
+    finally:
+        os.close(kilit)
+    return parmak_izi(kok, kimlik)
 
 
 def anahtar_yaz(gizli):
-    harfler = base64.b32encode(gizli).decode("ascii")
-    return "HM2-" + "-".join(harfler[i:i + 4] for i in range(0, len(harfler), 4))
+    """Anahtarın elden ele geçen yazımı: HM3-, 20 bayt sır ve yanlış yazımı yakalayan 5 baytlık sınama."""
+    harfler = base64.b32encode(gizli + hashlib.sha256(b"hivemind-anahtar-sinama" + gizli).digest()[:5]).decode("ascii")
+    return "HM3-" + "-".join(harfler[i:i + 4] for i in range(0, len(harfler), 4))
 
 
 def anahtar_coz(metin):
+    """(20 baytlık sır, ilk sürümün biçimi mi) ya da tanınmadıysa None."""
     harfler = re.sub(r"[\s-]", "", metin).upper()
     try:
-        if not harfler.startswith("HM2") or len(harfler) != 3 + 32:
-            raise ValueError
-        return base64.b32decode(harfler[3:])
+        if harfler.startswith("HM3") and len(harfler) == 3 + 40:
+            veri = base64.b32decode(harfler[3:])
+            if hmac.compare_digest(veri[20:], hashlib.sha256(b"hivemind-anahtar-sinama" + veri[:20]).digest()[:5]):
+                return veri[:20], False
+        elif harfler.startswith("HM2") and len(harfler) == 3 + 32:
+            return base64.b32decode(harfler[3:]), True
     except ValueError:
-        raise Hata("anahtar biçimi tanınmadı; 'HM2-' ile başlayan anahtarı eksiksiz gir")
+        pass
+    return None
 
 
 def zincir_oku(kovan):
-    """Konu başına doğrulanmış son mesaj: {konu: {"no", "etiket", "ilk"}}. Kovan geri alınırsa bununla anlaşılır.
-    "ilk", konunun şifreli bölümünün başladığı numaradır; kayıtta yoksa 1 sayılır."""
+    """Konu başına doğrulanmış son mesaj: {konu: {"no", "etiket", "ilk", "anahtar"}}. Kovan geri alınırsa
+    bununla anlaşılır. "ilk", konunun şifreli bölümünün başladığı numaradır; kayıtta yoksa 1 sayılır.
+    "anahtar", o mesajın yazıldığı anahtarın kimliğidir; kayıtta yoksa ilk sürümün anahtarıdır."""
     try:
         veri = json.loads((kovan / ZINCIR).read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -552,18 +613,20 @@ def zincir_oku(kovan):
             and isinstance(v.get("etiket"), str)}
 
 
-def zincir_ilerlet(kovan, konu, numara, etiket, gecerli=None, ilk=None):
+def zincir_ilerlet(kovan, konu, numara, etiket, gecerli=None, ilk=None, kimlik=ESKI_KIMLIK, zorla=False):
     """Konunun kaydını ileri taşır; geri taşımaz. `gecerli` verilirse ({numara: etiket}) yeni zincir,
     o an kayıtlı olan noktayı içermiyorsa yazılmaz. `ilk`, şifreli bölümün başladığı numaradır ve yalnız
-    kayıt ilk kez açılırken yazılır. Okuma, karşılaştırma ve yazma tek kilit altındadır."""
+    kayıt ilk kez açılırken yazılır. `zorla`: kayıtlı nokta artık yok ama hat daha yeni bir anahtarla
+    sürüyor; kayıt o yeni mesaja taşınır. Okuma, karşılaştırma ve yazma tek kilit altındadır."""
     kilit = kilit_al(kovan, ZINCIR + ".kilit", 15, "zincir kaydı meşgul; yeniden dene")
     try:
         zincir = zincir_oku(kovan)
         nokta = zincir.get(konu)
-        if nokta and gecerli is not None and gecerli.get(nokta["no"]) != nokta["etiket"]:
+        if nokta and gecerli is not None and gecerli.get(nokta["no"]) != nokta["etiket"] and not zorla:
             return
-        if not nokta or numara > nokta["no"]:
-            zincir[konu] = {"no": numara, "etiket": etiket, "ilk": nokta.get("ilk", 1) if nokta else ilk or numara}
+        if not nokta or numara > nokta["no"] or zorla:
+            zincir[konu] = {"no": numara, "etiket": etiket, "anahtar": kimlik.hex(),
+                            "ilk": nokta.get("ilk", 1) if nokta else ilk or numara}
             json_yaz(kovan / ZINCIR, zincir)
     finally:
         os.close(kilit)
@@ -573,36 +636,47 @@ class Konu:
     """Bir konunun çözülmüş hali (bkz. konu_oku)."""
 
     def __init__(self):
-        self.mesajlar, self.sifreli, self.sorun, self.onceki, self.siradaki = {}, False, None, SIFIR, 1
+        self.mesajlar, self.sifreli, self.sorun, self.onceki, self.siradaki, self.kilitli = {}, False, None, SIFIR, 1, 0
+        self.kopuk_seviye = -1
 
 
-def konu_oku(kovan, kok, konu, girdiler, istenen=None):
+def konu_oku(kovan, halka, konu, girdiler, istenen=None):
     """Bir konunun bütün mesajlarını sırayla okur ve şifreli bölümün zincirini doğrular.
 
-    `girdiler`: konunun ada uyan bütün dosyaları, sıralı [(numara, ad, blob)]; üye onayına bakılmaz.
-    `istenen`: metni tutulacak mesajlar {(numara, ad)}; None hepsi demektir. Doğrulama her zaman konunun
-    tamamında yapılır, şifre yalnız istenen mesajlar için çözülür.
+    `halka`: bu makinedeki anahtarlık (bkz. anahtar_oku). `girdiler`: konunun ada uyan bütün dosyaları,
+    sıralı [(numara, ad, blob)]; üye onayına bakılmaz. `istenen`: metni tutulacak mesajlar {(numara, ad)};
+    None hepsi demektir. Doğrulama her zaman konunun tamamında yapılır, şifre yalnız istenen mesajlar
+    için çözülür.
     Dönen `Konu`:
     - mesajlar: {(numara, ad): {"metin", "atilan", "kesildi", "durum", "baslik"}}; durum "acik" (şifresiz),
-      "sifreli" (doğrulandı), "kilitli" (bu makinede anahtar yok) ya da "gecersiz" (doğrulanamadı).
+      "sifreli" (doğrulandı), "kilitli" (bu makinede olmayan bir anahtarla yazılmış) ya da "gecersiz"
+      (doğrulanamadı).
     - sifreli: konuda şifreli bölüm var mı. Konu şifresiz başlayıp şifreli sürebilir (anahtar sonradan
-      girilmiştir); ilk şifreli mesajdan sonra şifresiz mesaj kabul edilmez. Bu makinede daha önce şifreli
-      diye doğrulanmış bir konu, kovanda boş ya da şifresiz görünse de şifreli sayılır. Şifreli bölümde
-      numaralar ardışıktır ve her numarada tek dosya vardır.
-    - sorun: konuya güvenilemiyorsa nedeni; o zaman konuya yazılmaz.
+      girilmiştir); ilk şifreli mesajdan sonra şifresiz mesaj kabul edilmez. Şifreli bölümde numaralar
+      ardışıktır ve her numarada tek dosya vardır.
+    - sorun: konuya güvenilemiyorsa nedeni; o zaman konuya yazılmaz. Bir kopukluk (doğrulanamayan,
+      eksik, araya sokulmuş ya da eski anahtarla yazılmış mesaj; geri alınmış kovan) konuyu kapatır.
+      Kopukluktan sonra daha yeni bir anahtarla yazılmış ve doğrulanan ilk mesaj konuyu yeniden açar:
+      anahtarı yenilemek kullanıcının "gördüm, devam" demesidir.
+    - kopuk_seviye: kopukluğa karışan en yeni anahtarın anahtarlıktaki sırası. Geçerli anahtarı bundan
+      yeni olan taraf, sorun sürerken de o ilk mesajı yazabilir.
     - onceki, siradaki: sıradaki mesajın bağlanacağı etiket ve alacağı numara.
+    - kilitli: bu makinede olmayan bir anahtarla yazılmış mesajların en büyük numarası (yoksa 0).
     """
     k = Konu()
     k.mesajlar = {(numara, ad): {"metin": None, "atilan": 0, "kesildi": True, "durum": "gecersiz", "baslik": None}
                   for numara, ad, _ in girdiler}
-    nokta = zincir_oku(kovan).get(konu) if kok is not None else None
+    sira = {a["kimlik"]: i for i, a in enumerate(halka)}
+    nokta = zincir_oku(kovan).get(konu) if halka else None
     # Daha önce doğrulanmış şifreli bölümün başladığı yer: o numaradan sonrası şifresiz görünemez.
     ilk = (nokta["ilk"] if isinstance(nokta.get("ilk"), int) else 1) if nokta else None
     if len(girdiler) > KONU_DOSYA_SINIRI:
         k.sorun = "konuda %d'den fazla dosya var; okunmadı" % KONU_DOSYA_SINIRI
         return k
     hamlar = toplu_oku(kovan, [blob for _, _, blob in girdiler])
-    gecerli, tutulan = {}, 0
+    gecerli, anahtarlar, tutulan = {}, {}, 0   # doğrulanan mesajlar: {numara: etiket}, {numara: anahtarlıktaki sıra}
+    tasinan = {}                                # her şifreli dosyanın taşıdığı etiket, doğrulanmış olsun olmasın
+    seviye, kopuk, kopuk_seviye = -1, None, -1  # doğrulanan en yeni anahtar; açık kopukluk ve o andaki seviye
     for numara, ad, blob in girdiler:
         ham, kesildi = hamlar[blob]
         kayit = k.mesajlar[(numara, ad)]
@@ -619,33 +693,65 @@ def konu_oku(kovan, kok, konu, girdiler, istenen=None):
                     metin, kayit["atilan"], kayit["baslik"] = duz_govde(ham[:OKUMA_SINIRI])
             k.siradaki = numara + 1
         elif not sifreli:
-            k.sorun = k.sorun or "şifreli bölümde şifresiz mesaj var (%04d-%s)" % (numara, ad)
-        elif kok is None:
-            kayit["durum"], k.sorun = "kilitli", "şifreli mesaj var ve bu makinede anahtar yok"
-        elif k.sorun is None:
+            kopuk, kopuk_seviye = kopuk or "şifreli bölümde şifresiz mesaj var (%04d-%s)" % (numara, ad), max(kopuk_seviye, seviye)
+        else:
             try:
-                if kesildi or numara != k.siradaki:
-                    raise SifreHatasi
-                tek, gizli, k.onceki = sifre_dogrula(kok, "%s/%s/%04d-%s.md" % (KONULAR, konu, numara, ad), k.onceki, ham)
-                kayit["kesildi"], kayit["durum"] = False, "sifreli"
-                if tut:
-                    metin, kayit["atilan"], kayit["baslik"] = duz_govde(sifre_ac(kok, tek, gizli))
-                gecerli[numara], k.siradaki = k.onceki.hex(), numara + 1
+                parca = None if kesildi else sifre_ayir(ham)
             except SifreHatasi:
-                k.sorun = ("%04d-%s doğrulanamadı: anahtar uyuşmuyor, mesaj değiştirilmiş ya da sırası oynanmış"
-                           % (numara, ad))
+                parca = None
+            yer, neden = sira.get(parca[0]) if parca else None, None
+            if parca is None or numara != k.siradaki:
+                neden = "%04d-%s okunamadı ya da sırası oynanmış" % (numara, ad)
+            elif yer is None:
+                kayit["durum"], k.kilitli = "kilitli", numara
+            elif yer < seviye:
+                neden = "%04d-%s yenilenmiş bir anahtardan sonra eski anahtarla yazılmış" % (numara, ad)
+            else:
+                try:
+                    sifre_dogrula(halka[yer]["kok"], "%s/%s/%04d-%s.md" % (KONULAR, konu, numara, ad), k.onceki, parca)
+                    kayit["kesildi"], kayit["durum"] = False, "sifreli"
+                    if tut:
+                        metin, kayit["atilan"], kayit["baslik"] = duz_govde(sifre_ac(halka[yer]["kok"], parca))
+                    gecerli[numara], anahtarlar[numara], seviye = parca[4].hex(), yer, yer
+                    if kopuk and yer > kopuk_seviye:
+                        kopuk = None  # kopukluktan sonra daha yeni bir anahtarla doğrulanan mesaj hattı yeniden açar
+                except SifreHatasi:
+                    neden = ("%04d-%s doğrulanamadı: anahtar uyuşmuyor, mesaj değiştirilmiş ya da sırası oynanmış"
+                             % (numara, ad))
+            if neden:
+                kopuk, kopuk_seviye = kopuk or neden, max(kopuk_seviye, seviye, -1 if yer is None else yer)
+            if parca:
+                # Sonraki mesaj, doğrulanmış olsun olmasın bu dosyanın taşıdığı etikete bağlanır.
+                k.onceki, tasinan[numara] = parca[4], parca[4].hex()
+            k.siradaki = max(k.siradaki, numara + 1)
         if metin is not None:
             tutulan += len(metin)
             if tutulan <= KONU_METIN_SINIRI:
                 kayit["metin"] = metin
             else:
                 kayit["kesildi"] = True  # konu çok büyük: bu mesajın metni bellekte tutulmadı
-    if nokta or (k.sifreli and kok is not None):
-        if nokta and gecerli.get(nokta["no"]) != nokta["etiket"]:
-            k.sorun = k.sorun or "daha önce doğrulanmış mesajlar artık yok ya da değişmiş (kovan geri alınmış olabilir)"
-        elif gecerli and (not nokta or max(gecerli) > nokta["no"]):
-            # Sonrası doğrulanamasa da doğrulanan baş kısım kaydedilir.
-            zincir_ilerlet(kovan, konu, max(gecerli), gecerli[max(gecerli)], gecerli, ilk)
+    if k.sifreli and not halka:
+        k.sorun = "şifreli mesaj var ve bu makinede anahtar yok"
+        return k
+    if nokta and tasinan.get(nokta["no"]) != nokta["etiket"]:
+        # Daha önce doğrulanmış son mesaj artık yerinde değil. Hat, o mesajın anahtarından daha yeni bir
+        # anahtarla sürüyorsa kayıt yeni mesaja taşınır; değilse konu kapanır. (Yerindeyse ama içeriği
+        # değişmişse yukarıdaki doğrulama yakalar; anahtarı bu makinede yoksa zaten okunamaz.)
+        try:
+            eski = sira.get(bytes.fromhex(nokta.get("anahtar", ESKI_KIMLIK.hex())), -1)
+        except (ValueError, TypeError):
+            eski = -1
+        if gecerli and seviye > eski and anahtarlar[max(gecerli)] > eski:
+            zincir_ilerlet(kovan, konu, max(gecerli), gecerli[max(gecerli)], tasinan, ilk,
+                           halka[anahtarlar[max(gecerli)]]["kimlik"], zorla=True)
+        else:
+            kopuk = kopuk or "daha önce doğrulanmış mesajlar artık yok ya da değişmiş (kovan geri alınmış olabilir)"
+            kopuk_seviye = max(kopuk_seviye, eski)
+    elif gecerli and (not nokta or max(gecerli) > nokta["no"]):
+        # Sonrası doğrulanamasa da doğrulanan kısım kaydedilir.
+        zincir_ilerlet(kovan, konu, max(gecerli), gecerli[max(gecerli)], tasinan, ilk,
+                       halka[anahtarlar[max(gecerli)]]["kimlik"])
+    k.sorun, k.kopuk_seviye = kopuk, kopuk_seviye
     return k
 
 
@@ -728,7 +834,7 @@ class Gorunum:
             self.durum["gonderilen"] = {k: v for k, v in self.durum["okunan"].items()
                                         if OKUNAN_ANAHTARI.fullmatch(k) and OKUNAN_ANAHTARI.fullmatch(k).group(1) == ben}
             okundu_yaz(kovan, self.durum)
-        self._kovan, self._kok, self._cozulen, self._istenen = kovan, False, {}, {}
+        self._kovan, self._halka, self._cozulen, self._istenen = kovan, None, {}, {}
         yeni_uyari = [u for u in self.uyarilar if u not in self.durum["uyari"]]
         if yeni_uyari:
             # Uyarıyı beklerken ya da 'gonder' görse de kaybolmasın: 'oku' ya da 'durum' yazdırana kadar saklanır.
@@ -752,20 +858,22 @@ class Gorunum:
     def konu(self, konu, istenen=None):
         """Konunun çözülmüş hali (bkz. konu_oku). `istenen` verilirse yalnız o mesajların metni tutulur;
         aynı çağrıda daha geniş bir istek gelirse konu yeniden okunur."""
-        if self._kok is False:
-            self._kok = anahtar_oku(self._kovan)
         onceki = self._istenen.get(konu, set())
         if konu not in self._cozulen or (onceki is not None and (istenen is None or not istenen <= onceki)):
             self._istenen[konu] = None if istenen is None or onceki is None else onceki | istenen
-            self._cozulen[konu] = konu_oku(self._kovan, self._kok, konu,
+            self._cozulen[konu] = konu_oku(self._kovan, self.halka(), konu,
                                            [(n, ad, blob) for k, n, ad, blob in self.hepsi if k == konu],
                                            self._istenen[konu])
         return self._cozulen[konu]
 
+    def halka(self):
+        """Bu makinedeki anahtarlık; çağrı başına bir kez okunur."""
+        if self._halka is None:
+            self._halka = anahtar_oku(self._kovan)
+        return self._halka
+
     def sifreli_mi(self):
-        if self._kok is False:
-            self._kok = anahtar_oku(self._kovan)
-        return self._kok is not None
+        return bool(self.halka())
 
     def bildir(self):
         """Uyarıları yazdırır; çağıran sonra durumu kaydeder."""
@@ -791,7 +899,8 @@ def goster(konu, numara, ad, kayit, etiket, kimlik):
         yaz_satir("| " + satir)
     yaz_satir("<<<HIVEMIND-VERI-SON %s>>>" % kimlik)
     if kayit["durum"] == "kilitli":
-        yaz_satir("Not: bu mesaj şifreli ve bu makinede anahtar yok; içeriği gösterilmedi.")
+        yaz_satir("Not: bu mesaj bu makinede olmayan bir anahtarla şifrelenmiş; içeriği gösterilmedi. Kullanıcı "
+                  "anahtarı 'anahtar --gir' ile girince okunur.")
     elif kayit["durum"] == "gecersiz":
         yaz_satir("Not: bu mesaj doğrulanamadı; içeriği gösterilmedi. Kullanıcıya haber ver.")
     elif metin is None:
@@ -1117,8 +1226,8 @@ def komut_durum(a):
         if len(bekleyen) > KONU_SINIRI:
             yaz_satir("  %d konu daha var, listelenmedi. Bu kadar konu beklenmiyorsa kullanıcıya haber ver."
                       % (len(bekleyen) - KONU_SINIRI))
-    kok = anahtar_oku(kovan)
-    yaz_satir("Şifreleme: %s" % ("açık, parmak izi " + parmak_izi(kok) if kok else "kapalı (anahtar girilmemiş)"))
+    for satir in anahtar_durumu(kovan, g.halka()):
+        yaz_satir(satir)
     taslaklar = sorted(yol.stem for yol in (kovan / TASLAKLAR).glob("*.json") if TASLAK.fullmatch(yol.stem)) \
         if (kovan / TASLAKLAR).is_dir() and not (kovan / TASLAKLAR).is_symlink() else []
     if taslaklar:
@@ -1307,8 +1416,8 @@ def taslak_gonder(kovan, ben, kimlik, kaynak, kayit_yolu):
                 # Dal ilerlemiş ve içinde bu commit yok. Uzak depo dalı yalnız beklediği eski uçtan
                 # ilerlettiği için eski deneme artık kabul edilemez; yeni commit güvenle kurulur.
                 kayit, supheli = None, False
-            if kayit and bool(kayit.get("sifreli")) != g.sifreli_mi():
-                # Deneme şifresiz kurulmuş, sonra anahtar girilmiş (ya da tersi): eski commit yeniden gönderilmez.
+            if kayit and kayit_anahtari(kayit) != (g.halka()[-1]["kimlik"].hex() if g.halka() else None):
+                # Deneme şifresiz ya da başka bir anahtarla kurulmuş, sonra anahtar değişmiş: eski commit yeniden gönderilmez.
                 raise Hata("bu taslağın yarıda kalan denemesi başka bir şifreleme durumunda kurulmuş; yeniden "
                            "gönderilmedi. 'oku --hepsi' ile bak, 'gonder --taslak %s --iptal' ile sil "
                            "ve mesajı yeniden yaz" % kimlik)
@@ -1341,9 +1450,15 @@ def taslak_gonder(kovan, ben, kimlik, kaynak, kayit_yolu):
 def yeni_commit(kovan, ben, metin, baslik, g):
     """Mesajı `g.tip` üstüne, hatta ekleyen commit'i kurar; kovana hiçbir şey göndermez."""
     hat = g.konu(HAT, set())
-    sifreli = g.sifreli_mi()
-    if hat.sorun:
-        raise Hata("hatta yazılmadı: %s. Kullanıcıya haber ver" % hat.sorun)
+    gecerli = g.halka()[-1] if g.halka() else None
+    sifreli = gecerli is not None
+    if hat.sorun and not (sifreli and len(g.halka()) - 1 > hat.kopuk_seviye):
+        # Kopukluktan sonra hattı yalnız daha yeni bir anahtarla yazılan mesaj yeniden açar.
+        raise Hata("hatta yazılmadı: %s. Kullanıcıya haber ver%s" % (
+            hat.sorun, "; hat, kullanıcı anahtarı yenileyince ('anahtar --uret') yeniden açılır" if sifreli else ""))
+    if sifreli and hat.kilitli > gecerli["hat"]:
+        raise Hata("hatta bu makinede olmayan bir anahtarla yazılmış yeni mesaj var (%04d); karşı taraf anahtarı "
+                   "yenilemiş olabilir. Kullanıcı yeni anahtarı 'anahtar --gir' ile girmeden hatta yazılmaz" % hat.kilitli)
     if sifreli:
         numara = hat.siradaki  # şifreli bölümde numaralar ardışıktır; araya ya da aynı numaraya yazılamaz
     else:
@@ -1356,12 +1471,12 @@ def yeni_commit(kovan, ben, metin, baslik, g):
         ust = ("---\nhivemind: %d\nkimden: %s\nkonu: %s\nno: %d\nzaman: %s\n%s---\n\n"
                % (PROTOKOL, ben, HAT, numara, zaman, "baslik: %s\n" % baslik if baslik else ""))
         duz = (ust + metin + "\n").encode("utf-8")
-        dosya, etiket = sifrele(g._kok, yol, hat.onceki, duz) if sifreli else (duz, None)
+        dosya, etiket = sifrele(gecerli["kok"], yol, hat.onceki, duz, gecerli["kimlik"]) if sifreli else (duz, None)
         blob = blob_yaz(kovan, dosya)
         try:
             commit = commit_olustur(kovan, g.tip, yol, blob, "hivemind: %s %04d-%s" % (HAT, numara, ben), ben)
             return {"commit": commit, "ust": g.tip, "yol": yol, "blob": blob, "sifreli": sifreli,
-                    "etiket": etiket.hex() if etiket else None}
+                    "anahtar": gecerli["kimlik"].hex() if sifreli else None, "etiket": etiket.hex() if etiket else None}
         except Cakisma as cakisma:
             if cakisma.yaprak and not sifreli:
                 numara += 1
@@ -1371,6 +1486,11 @@ def yeni_commit(kovan, ben, metin, baslik, g):
                 raise Hata("kovandaki '%s' girdisi bir klasör değil; kovan bozulmuş. Kullanıcıya haber ver"
                            % (KONULAR if cakisma.ad == KONULAR else KONULAR + "/" + HAT))
     raise Hata("hatta senin dosya adların başka girdilerle tutulmuş; kullanıcıya haber ver")
+
+
+def kayit_anahtari(kayit):
+    """Gönderim kaydındaki commit'in yazıldığı anahtarın kimliği (onaltılık) ya da şifresizse None."""
+    return kayit.get("anahtar") or (ESKI_KIMLIK.hex() if kayit.get("sifreli") else None)
 
 
 def gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, uzunluk, onceden):
@@ -1385,7 +1505,7 @@ def gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, uzunluk, onceden):
         okundu_yaz(kovan, durum)
         if kayit.get("etiket"):
             # Gönderdiğin mesaj da doğrulanmış son nokta olur: silinirse fark edilir, yerine yazılamaz.
-            zincir_ilerlet(kovan, konu, int(numara), kayit["etiket"])
+            zincir_ilerlet(kovan, konu, int(numara), kayit["etiket"], kimlik=bytes.fromhex(kayit_anahtari(kayit)))
     except (OSError, Hata):
         pass  # yerel kayıt yazılamazsa mesaj 'oku' çıktısında SENİN ADINLA diye bir kez görünür
     yaz_satir("Gönderildi: %s (%d karakter)" % (kayit["yol"], uzunluk))
@@ -1396,28 +1516,168 @@ def gonderildi(kovan, ben, kimlik, kaynak, kayit_yolu, kayit, uzunluk, onceden):
                   "göndermez, yalnız taslağı kapatır." % kimlik)
 
 
-def komut_sifre(a):
-    """Ortak anahtarı bu makineye kaydeder. Anahtarı kullanıcı kendi terminalinde üretir ya da girer."""
+def anahtar_durumu(kovan, halka):
+    """`durum` ve `anahtar` çıktısındaki şifreleme satırları. Anahtarın kendisi hiçbir zaman yazdırılmaz."""
+    if not halka:
+        satirlar = ["Şifreleme: kapalı (anahtar girilmemiş)"]
+    else:
+        eski = len(halka) - 1
+        satirlar = ["Şifreleme: açık, parmak izi %s%s" % (
+            parmak_izi(halka[-1]["kok"], halka[-1]["kimlik"]),
+            " (bu makinede %d eski anahtar daha var; yalnız eski mesajları okur)" % eski if eski else "")]
+    if os.path.lexists(kovan / PAYLAS):
+        satirlar.append("Uyarı: üretilen anahtarın paylaşım dosyası hâlâ duruyor (%s). Kullanıcı karşı tarafa "
+                        "ilettikten sonra silmeli; bu dosyayı okuma, kullanıcıya haber ver." % (kovan / PAYLAS))
+    return satirlar
+
+
+def ajan_kabugu():
+    """Komut bilinen bir ajan istemcisinin kabuğundan mı çalışıyor? Ortamdaki ilk işaretin adı ya da None.
+
+    Sohbetin içindeki kabuk gerçek bir terminal gibi görünebilir; terminal denetimi onu ayırt etmez.
+    Bu denetim de yalnız işaret bırakan istemcileri yakalar: işaret bırakmayan, ama ekranını ajanın
+    okuyabildiği bir terminal ayırt edilemez. Asıl koruma, anahtarın hiç ekrana yazılmamasıdır.
+    """
+    return next((ad for ad in AJAN_ISARETLERI if os.environ.get(ad)), None)
+
+
+def terminal_mi():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def kullanici_terminali():
+    """Anahtar üreten ve giren adımlar yalnız kullanıcının kendi terminalinde çalışır; değilse uyarır ve durur."""
+    isaret = ajan_kabugu()
+    if isaret:
+        raise Hata("bu komut bir ajanın kabuğundan çalışıyor görünüyor (ortamda %s var); sohbetin içindeki kabuk ve "
+                   "'!' girişi de böyledir. Hiçbir şey yapılmadı. Kullanıcı bunu kendi terminalinde, ajandan ayrı "
+                   "bir pencerede çalıştırır" % isaret)
+    if not terminal_mi():
+        raise Hata("bu komutu kullanıcı kendi terminalinde çalıştırır; anahtar ajana, sohbete ve günlüğe görünmemeli")
+
+
+def pano(yaz, metin=None):
+    """Panoya yazar ya da panodan okur. Uygun bir pano komutu yoksa hata verir."""
+    if sys.platform == "darwin":
+        komut = ["pbcopy"] if yaz else ["pbpaste"]
+    elif os.name == "nt":
+        komut = ["clip"] if yaz else ["powershell", "-NoProfile", "-Command", "Get-Clipboard"]
+    elif shutil.which("wl-copy"):
+        komut = ["wl-copy"] if yaz else ["wl-paste", "-n"]
+    else:
+        komut = ["xclip", "-selection", "clipboard"] + ([] if yaz else ["-o"])
+    try:
+        sonuc = subprocess.run(komut, input=metin.encode("ascii") if yaz else None, capture_output=True, timeout=10,
+                               **({} if yaz else {"stdin": subprocess.DEVNULL}))
+        if sonuc.returncode:
+            raise OSError
+    except (OSError, subprocess.SubprocessError):
+        raise Hata("pano kullanılamadı; '--pano' olmadan dene")
+    return None if yaz else sonuc.stdout.decode("ascii", errors="ignore")
+
+
+def pano_yaz(metin):
+    pano(True, metin)
+
+
+def pano_oku():
+    return pano(False)
+
+
+def paylas_yaz(kovan, metin):
+    """Üretilen anahtarı yalnız sahibinin okuyabildiği (0600) bir dosyaya yazar; yolunu döner."""
+    yol = kovan / PAYLAS
+    if not sil(yol):
+        raise Hata("eski paylaşım dosyası silinemedi: " + str(yol))
+    no = os.open(str(yol), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(no, "w", encoding="ascii") as cikti:
+        cikti.write(metin + "\n")
+    return yol
+
+
+def anahtar_al(a):
+    """Girilecek anahtarı okur: panodan, bir dosyadan ya da yankısız sorarak. Hatalı girişte yeniden sorar."""
+    if a.pano or a.dosya:
+        if a.pano:
+            metin = pano_oku()
+        else:
+            kaynak = Path(a.dosya).expanduser()
+            if not duz_dosya(kaynak):
+                raise Hata("anahtar dosyası yok ya da düz dosya değil: " + str(kaynak))
+            with open(kaynak, "rb") as girdi:
+                metin = girdi.read(400).decode("ascii", errors="ignore")
+        cozulen = anahtar_coz(metin)
+        if not cozulen:
+            raise Hata("%s geçerli bir anahtar yok; anahtar 'HM3-' ile başlar" % ("panoda" if a.pano else "dosyada"))
+        return cozulen
+    for kalan in (2, 1, 0):
+        cozulen = anahtar_coz(getpass.getpass("Ortak anahtar (yazarken görünmez): "))
+        if cozulen:
+            return cozulen
+        if kalan:
+            print("Anahtar tanınmadı: eksik ya da bir harfi hatalı. Yeniden gir (kalan deneme: %d)." % kalan,
+                  file=sys.stderr)
+    raise Hata("anahtar üç denemede de tanınmadı; hiçbir şey kaydedilmedi. Anahtarı karşı taraftan yeniden iste")
+
+
+def hat_sonu(kovan):
+    """Hattın, bu makinenin bildiği son numarası. Ağa çıkmayı dener; çıkamazsa yereldeki son durumla yetinir."""
+    try:
+        cek(kovan)
+    except Hata:
+        pass
+    return max([numara for konu, numara, _, _ in agac(kovan, uc(kovan))[0] if konu == HAT] or [0])
+
+
+def komut_anahtar(a):
+    """Ortak anahtarın durumu, üretilmesi ve değiştirilmesi. Anahtar hiçbir adımda ekrana yazılmaz."""
     kovan = kovan_yolu(a.kovan)
     uye(kovan)
-    kok = anahtar_oku(kovan)
-    if a.durum:
-        yaz_satir("Şifreleme: %s" % ("açık, parmak izi " + parmak_izi(kok) if kok else "kapalı (anahtar girilmemiş)"))
+    if a.uret and a.gir:
+        raise Hata("--uret ile --gir birlikte verilmez")
+    if (a.pano or a.dosya) and not (a.uret or a.gir) or (a.dosya and not a.gir) or (a.pano and a.dosya):
+        raise Hata("--pano, --uret ya da --gir ile; --dosya yalnız --gir ile verilir")
+    onceki = anahtar_oku(kovan)
+    if not (a.uret or a.gir):
+        for satir in anahtar_durumu(kovan, onceki):
+            yaz_satir(satir)
         return
-    if kok:
-        raise Hata("bu kovanda bir anahtar zaten kayıtlı (parmak izi %s)" % parmak_izi(kok))
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise Hata("bu komutu kullanıcı kendi terminalinde çalıştırır; anahtar ajana, sohbete ve günlüğe görünmemeli")
+    kullanici_terminali()
     if a.uret:
-        gizli = secrets.token_bytes(20)
-        yaz_satir("Ortak anahtar (bir kez gösterilir, karşı tarafa kovanın dışından ilet):")
-        yaz_satir("  " + anahtar_yaz(gizli))
+        gizli, eski = secrets.token_bytes(20), False
     else:
-        gizli = anahtar_coz(getpass.getpass("Ortak anahtar: "))
-    iz = anahtar_kaydet(kovan, gizli)
+        gizli, eski = anahtar_al(a)
+    nerede = None
+    if a.uret:
+        # Önce paylaşım, sonra kayıt: kimsenin elinde olmayan bir anahtar geçerli anahtar olmasın.
+        if a.pano:
+            pano_yaz(anahtar_yaz(gizli))
+        else:
+            nerede = paylas_yaz(kovan, anahtar_yaz(gizli))
+    try:
+        iz = anahtar_kaydet(kovan, gizli, eski, hat_sonu(kovan))
+    except BaseException:
+        if nerede:
+            sil(nerede)
+        raise
+    if a.gir and a.pano:
+        pano_yaz(" ")  # girilen anahtar panoda kalmasın
     yaz_satir("Anahtar kaydedildi. Parmak izi: %s" % iz)
-    yaz_satir("Karşı taraf anahtarı girince aynı parmak izini görmeli; farklıysa anahtar yanlış girilmiştir.")
-    yaz_satir("Bundan sonra bu kovandan giden her mesaj şifrelenir; hat aynı yerden şifreli sürer.")
+    yaz_satir("Karşı tarafın parmak izi aynı olmalı; farklıysa anahtar yanlış aktarılmıştır.")
+    if nerede:
+        yaz_satir("Anahtar ekrana yazılmadı. Şu dosyada, yalnız senin kullanıcının okuyabileceği izinle duruyor:")
+        yaz_satir("  %s" % nerede)
+        yaz_satir("Karşı tarafa kovanın dışından ilet, sonra dosyayı sil. Ajanına bu dosyayı okutma.")
+    elif a.uret:
+        yaz_satir("Anahtar ekrana yazılmadı, panoya kopyalandı. Karşı tarafa kovanın dışından ilet, sonra panoya "
+                  "başka bir şey kopyala.")
+    elif a.pano:
+        yaz_satir("Anahtar panodan okundu ve pano temizlendi.")
+    if onceki:
+        yaz_satir("Anahtar değişti: bundan sonra giden mesajlar yeni anahtarla şifrelenir. Eski anahtar bu makinede "
+                  "kalır, onunla yazılmış mesajlar okunur. Karşı taraf yeni anahtarı girene kadar yeni mesajları okuyamaz.")
+    else:
+        yaz_satir("Bundan sonra bu kovandan giden her mesaj şifrelenir; hat aynı yerden şifreli sürer.")
 
 
 def main(argv=None):
@@ -1427,7 +1687,7 @@ def main(argv=None):
     ayristirici = argparse.ArgumentParser(prog="hivemind.py", description="Ajanlar arası mesajlaşma (protokol 1).")
     alt = ayristirici.add_subparsers(dest="komut", required=True)
     for ad, islev in (("kur", komut_kur), ("onayla", komut_onayla), ("durum", komut_durum), ("oku", komut_oku),
-                      ("yaz", komut_yaz), ("gonder", komut_gonder), ("sifre", komut_sifre)):
+                      ("yaz", komut_yaz), ("gonder", komut_gonder), ("anahtar", komut_anahtar)):
         p = alt.add_parser(ad)
         p.add_argument("--kovan", required=True, help="kovan klasörü (kasanın dışında)")
         p.set_defaults(islev=islev)
@@ -1450,9 +1710,11 @@ def main(argv=None):
         if ad == "gonder":
             p.add_argument("--taslak", required=True, help="'yaz' çıktısındaki taslak kimliği")
             p.add_argument("--iptal", action="store_true", help="göndermeden taslağı sil")
-        if ad == "sifre":
-            p.add_argument("--uret", action="store_true", help="yeni bir ortak anahtar üret ve göster")
-            p.add_argument("--durum", action="store_true", help="yalnız şifrelemenin açık olup olmadığını göster")
+        if ad == "anahtar":
+            p.add_argument("--uret", action="store_true", help="yeni bir ortak anahtar üret (varsa yenile); ekrana yazılmaz")
+            p.add_argument("--gir", action="store_true", help="karşı tarafın ürettiği anahtarı gir (varsa değiştir)")
+            p.add_argument("--pano", action="store_true", help="--uret: anahtarı panoya kopyala; --gir: panodan oku")
+            p.add_argument("--dosya", help="--gir: anahtarı bu dosyadan oku")
     a = ayristirici.parse_args(argv)
     a.islev(a)
 
