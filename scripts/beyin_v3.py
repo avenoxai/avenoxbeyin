@@ -2166,6 +2166,17 @@ def main(argv=None, return_result=False, outside_check=True):
 
         def request_json(filename):
             return inputs.pop("--file") if "--file" in inputs else read_json(filename)
+
+        if args.command == "receipt":
+            harness = args.harness or "codex"
+            if not receipt_flags:
+                # Reject an invalid JSON harness before opening the writable index.
+                payload = request_json(args.file if args.file is not None else "-")
+                if args.harness is None and isinstance(payload, dict) and "harness" in payload:
+                    raw_harness = payload["harness"]
+                    if not isinstance(raw_harness, str) or raw_harness not in RECEIPT_HARNESSES:
+                        raise ValueError("invalid receipt harness")
+                    harness = raw_harness
         if read_only_context and args.jev:
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:
@@ -3521,18 +3532,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     payload["session"] = args.session
                 if args.link:
                     payload["links"] = args.link
-            else:
-                payload = request_json(args.file if args.file is not None else "-")
             _ensure_scripts_path()
-            if args.harness is not None:
-                harness = args.harness
-            elif isinstance(payload, dict) and "harness" in payload:
-                raw_harness = payload["harness"]
-                if not isinstance(raw_harness, str) or raw_harness not in RECEIPT_HARNESSES:
-                    raise ValueError("invalid receipt harness")
-                harness = raw_harness
-            else:
-                harness = "codex"
             explicit = payload.get('session')
             log_key = write_log_session(vault, harness, explicit, state)
             if 'session' not in payload and env_session(harness):

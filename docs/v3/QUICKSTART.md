@@ -122,8 +122,9 @@ Retrieval JSON accepts `query`, `project`, `audience`, `statuses`, `limit`, and
 `budget_chars`. JSON fields override corresponding command-line retrieval
 options. `audience` accepts only `internal` and `public`; any other value is
 rejected. Command-line `--status` can be repeated. `--limit` defaults to 5 and
-`--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`;
-choose its harness using `--harness`. Reuse an event ID only for the same outcome.
+`--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`.
+The `--harness` option takes precedence over the JSON `harness` field, and omitting
+both uses `codex`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
 `--summary` or `--summary-file PATH` (UTF-8), and at least one repeatable `--ref`.
 `--session` is optional. `--link URL` (JSON `links`) names an external result such as

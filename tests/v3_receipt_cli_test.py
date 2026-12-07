@@ -316,6 +316,19 @@ class ReceiptCliTest(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertEqual(snapshot(self.vault), before)
 
+    def test_invalid_json_harness_does_not_initialize_state(self):
+        state = self.root / 'unused-state'
+        payload = {'event_id': 'invalid-harness-fresh-state', 'harness': None,
+                   'summary': 'Özet', 'refs': ['notes/ilk.md']}
+        before = snapshot(self.vault)
+        proc = run_python(self.vault / 'beyin.py', ['--state', state, 'receipt', '--file', '-'],
+                          self.vault, self.env, payload)
+        self.assertEqual(proc.returncode, 1, proc.stderr.decode('utf-8'))
+        self.assertEqual(json.loads(proc.stderr),
+                         {'error': 'ValueError', 'message': 'invalid receipt harness'})
+        self.assertFalse(state.exists())
+        self.assertEqual(snapshot(self.vault), before)
+
 
 if __name__ == '__main__':
     unittest.main()
