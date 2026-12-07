@@ -200,7 +200,8 @@ python .claude/scripts/beyin_v3_cli.py --vault . doctor
 ```
 
 Receipt input includes `event_id`, `summary`, `refs`, and optionally `session` from
-the injected `Receipt session=...` identity. Choose the actual current harness.
+the injected `Receipt session=...` identity. Set the current client with `--harness`
+or the JSON `harness` field. The option takes precedence, and omitting both uses `codex`.
 Reusing an event ID retries the same outcome; it must not change the summary or
 references. A receipt source is written and checked before success.
 

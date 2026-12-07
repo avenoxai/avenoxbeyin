@@ -260,17 +260,35 @@ def has_opt_out(text):
     return any(tag in folded for tag in OPT_OUT_TAGS)
 
 
-# Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). Only this
-# exact voice note is removed; any other leading system-reminder stays a notification.
+# Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). The real
+# envelope keeps talking past the first sentence — speech recognition, mishearing and agent-naming notes —
+# before the closing tag (#1263), so only the opening anchors the match and the note body may continue.
 _VOICE_NOTE = re.compile(
     r"\A\s*<system-reminder>\s*The first line of text after this note that is not a system reminder"
-    r"\s+came from a voice call that the user started from this session\.\s*</system-reminder>\s*",
+    r"\s+came from a voice call that the user started from this session\.[^<]*</system-reminder>\s*",
     re.I,
 )
+# A matched voice note certifies the user spoke; linked-session chats may interleave further status notes
+# between the voice note and the spoken line (#1263). Without a voice note every leading reminder stays a
+# notification.
+# A reminder-like tag inside the note makes the status boundary ambiguous.
+_LEADING_NOTE = re.compile(
+    r"<system-reminder>[^<]*(?:<(?!/?(?i:system-reminder)[\s/>])[^<]*)*</system-reminder>\s*"
+)
+_REMINDER_CLOSE = re.compile(r"</system-reminder(?=[\s/>]|$)", re.I)
 
 
 def _strip_voice_note(text):
-    rest = _VOICE_NOTE.sub("", text, count=1)
+    voice = _VOICE_NOTE.match(text)
+    if not voice:
+        return text
+    start = voice.end()
+    while note := _LEADING_NOTE.match(text, start):
+        # A second closing tag may belong to the same reminder.
+        if _REMINDER_CLOSE.match(text, note.end()):
+            break
+        start = note.end()
+    rest = text[start:]
     return rest if rest.strip() else text
 
 
@@ -344,7 +362,7 @@ def receipt_context(vault, state):
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
-        from beyin_v3_sync import render_receipt
+        from beyin_v3_projections import render_receipt
         try:
             expected = render_receipt(indexed)[:budget + 1]
         except (KeyError, TypeError, ValueError):
@@ -392,10 +410,6 @@ def _get_session_receipt(database, harness, session, since):
         except Exception:
             continue
     return None
-
-
-def _has_receipt(database, harness, session, since):
-    return _get_session_receipt(database, harness, session, since) is not None
 
 
 def _tr_fold(text):
@@ -612,16 +626,28 @@ def _reminded(marker, window):
         return True  # an unreadable marker stays quiet, as before
 
 
-def reminder_opt_out(folder, digest):
+def reminder_opt_out(folder, digest, *, strict=False):
     """[kaydetme] for this session: .optout, or the empty .done/.kdone pair that hooks before #754 wrote.
-    A pair the reminders wrote names its window, so it is not an opt-out."""
+    A pair the reminders wrote names its window, so it is not an opt-out.
+    With strict=True, propagate I/O errors other than a missing marker."""
     folder = Path(folder)
-    if os.path.lexists(folder / (digest + ".optout")):
+
+    def marker_info(suffix):
+        try:
+            return os.lstat(folder / (digest + suffix))
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if strict:
+                raise
+            return None
+
+    if marker_info(".optout") is not None:
         return True
-    try:
-        return all(os.lstat(folder / (digest + suffix)).st_size == 0 for suffix in (".done", ".kdone"))
-    except OSError:
-        return False
+    legacy = (marker_info(suffix) for suffix in (".done", ".kdone"))
+    if strict:
+        legacy = tuple(legacy)  # Check both markers even if the first is absent.
+    return all(info is not None and info.st_size == 0 for info in legacy)
 
 
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
@@ -842,11 +868,9 @@ def _editor_writes(vault, state, payload):
         from beyin_v3 import _path_redirected
         from beyin_v3_hygiene import edited_paths, sensitive_excluded
         from beyin_v3_index import applied_keys, dir_key, exclusions
-        from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file
+        from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file, stamped_copy
         root = Path(vault).resolve()
         paths = edited_paths(payload, limit=20)
-        if paths:
-            from beyin_v3_sync import stamped_copy
         excluded = applied_keys(exclusions(state, root)[0], EXCLUDED_DIRS) if paths else frozenset()
     except Exception:
         return []
@@ -959,7 +983,7 @@ def drain_queue(vault, state, maintenance=False):
         record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in events.items()])
         if quarantined:
             result['quarantined_hook_events'] = quarantined
-        from beyin_v3_secrets import health as secret_filter_health
+        from beyin_v3_secret_health import health as secret_filter_health
         result['secrets_redacted'] = secret_filter_health(state)['total']
         gap_path = state/'receipt-gaps.json'
         if gap_path.exists():
@@ -1686,7 +1710,11 @@ def main(*, grant_origin=None):
         if event == 'SessionStart' and not args.metadata_only and (state / 'yakala.json').is_file():
             # Opt-in capture queue (beyin.py yakala kur): one directory listing, never a model call.
             try:
-                from beyin_v3_yakala import session_notice
+                try:
+                    from beyin_v3_yakala_notice import session_notice
+                except ImportError:
+                    # A mixed install can still use the standalone reader.
+                    from beyin_v3_yakala import session_notice
                 notice += session_notice(vault, state)
             except Exception:
                 pass
@@ -1898,8 +1926,8 @@ def main(*, grant_origin=None):
             review_notice = ''
             if event == 'SessionStart':
                 try:
-                    from beyin_v3_sync import SyncEngine
-                    review = SyncEngine.reader(store).review_health(source_verified=True)
+                    from beyin_v3_projections import review_health
+                    review = review_health(store, source_verified=True)
                     if review.get('due_count'):
                         oldest = min(item['review_at'] for item in review.get('due', [])
                                      if item.get('review_at'))
@@ -2246,4 +2274,6 @@ def main(*, grant_origin=None):
 
 
 if __name__ == "__main__":
+    # Helpers import this adapter by name while a client runs it as a script.
+    sys.modules.setdefault("beyin_v3_hook", sys.modules[__name__])
     main()

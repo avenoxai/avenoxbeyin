@@ -47,12 +47,18 @@ def preferences_path(vault):
 def _load(path):
     """A settings file that does not parse names itself (#587); the exception type is kept."""
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except json.JSONDecodeError as exc:
-        raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+        # Decode first so an incomplete BOM still raises UnicodeDecodeError.
+        text = path.read_text(encoding='utf-8')
     except UnicodeDecodeError as exc:
         raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
                                  exc.reason + ' (' + path.name + ' is not UTF-8)') from None
+    text = text.removeprefix('\ufeff')
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+    except RecursionError:
+        raise json.JSONDecodeError(path.name + ' is not valid JSON: nesting is too deep', text, 0) from None
 
 
 def read(vault):
@@ -144,7 +150,7 @@ def read_person_template(vault):
     if len(raw) > _PERSON_TEMPLATE_MAX_BYTES:
         raise ValueError('Person template setting must be a small regular vault-local file')
     try:
-        value = json.loads(raw.decode('utf-8'))
+        value = json.loads(raw.decode('utf-8-sig'))
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise ValueError(path.name + ' is not valid UTF-8 JSON') from None
     if (not isinstance(value, dict) or set(value) != {'schema', 'person_template'} or
@@ -212,7 +218,7 @@ def read_context_share(state):
     try:
         if _is_redirected_or_nonregular(info) or info.st_size > _CONTEXT_SHARE_MAX_BYTES:
             return 'top', False
-        with path.open('r', encoding='utf-8') as handle:
+        with path.open('r', encoding='utf-8-sig') as handle:
             raw = handle.read(_CONTEXT_SHARE_MAX_BYTES + 1)
         if len(raw) > _CONTEXT_SHARE_MAX_BYTES:
             return 'top', False
@@ -222,7 +228,7 @@ def read_context_share(state):
                 data.get('context_share') not in CONTEXT_SHARE_MODES):
             return 'top', False
         return data['context_share'], True
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return 'top', False
 
 

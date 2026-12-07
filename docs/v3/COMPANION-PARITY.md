@@ -237,8 +237,13 @@ Düzeltme dört parçadır:
   dışındaki bir kaynağın açılış payı kullanılabilir bir parçaya yetmiyorsa (50 karakter ve altı)
   yarım başlık yerine tek satırlık `[omitted (<N> chars); read source]` işareti gelir (#916).
   `doctor` her companion dosyasının açılış payını `companion_opening.files` altında (`chars`,
-  `share`, `clipped`, `omitted`) aynı referans açılışla verir. `chars` dosyanın değil açılışa
-  giren bölümün boyudur (örneğin `Journal.md`'de son kayıt, `Threads.md`'de açık konular bölümü);
+  `share`, `clipped`, `omitted`, `rendered_chars`) aynı referans açılışla verir. `chars` dosyanın değil
+  açılış için değerlendirilen bölümün boyudur (örneğin `Journal.md`'de son kayıt, `Threads.md`'de
+  açık konular bölümü). `share` ayrılan pay, `rendered_chars` ise kaynak başlığı hariç, varsa
+  işaret dahil oluşturulan metnin boyudur. Kimlik dosyalarında `source_chars` işaretleri saymaz.
+  Üst düzey `rendered_chars` ve `client_units` referans metnin tamamını sırasıyla karakter ve
+  Claude Code'un UTF-16 birimiyle ölçer; gerçek oturumun ek bildirimlerini veya istemcide
+  teslim edilen metni ölçmez.
   `clipped` bu bölümün tamamının gelmediğini söyler (`share` < `chars`; gerekçeleri atılan
   kurallar ve yalnız özetiyle gelen konular dahil). Etkin kimlik dosyası yalnız bu işaretle geliyorsa ya da 400 karakterin altına
   kırpılıyorsa `companion_opening.status` `warn` olur ve `--human` çıktısında tek satır görünür.

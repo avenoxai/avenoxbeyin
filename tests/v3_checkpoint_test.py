@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "template" / ".c
 
 from beyin_v3_checkpoint import run_checkpoint
 from beyin_v3_companion import STARTERS, excerpt
-from beyin_v3_learning import stage_candidate
+from beyin_v3_learning import list_candidates, open_candidates_summary, stage_candidate
 from beyin_v3_secrets import health
 from beyin_v3_sync import SyncEngine
 import beyin_v3_chat_trace
@@ -503,6 +503,47 @@ class CheckpointTest(unittest.TestCase):
                                 harness="claude", session="123456789012345678901234")
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual(result["steps"]["receipt"], "succeeded")
+
+    def test_checkpoint_receipt_does_not_immediately_distill_same_call_learn_candidates(self):
+        session_id = "123456789012345678901234"
+        prior = stage_candidate(self.state, session_id, "Önceki ders", source="knowledge/test.md")
+        req = {
+            "learn": [{"candidate": "Yeni oturum dersi", "source": "knowledge/test.md"}],
+            "receipt": {
+                "event_id": "cp-learn-001",
+                "summary": "Toplantı notu doğrulandı.",
+                "refs": ["knowledge/test.md"],
+            },
+        }
+        res = run_checkpoint(self.sync, self.vault, self.state, req, harness="claude", session=session_id)
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(res["steps"]["learn"], {"status": "recorded", "count": 1})
+        self.assertEqual(res["steps"]["receipt"], "succeeded")
+
+        open_rows = list_candidates(self.state, status="candidate")
+        self.assertEqual([r["candidate"] for r in open_rows], ["Yeni oturum dersi"])
+        self.assertEqual(open_candidates_summary(self.state)[0], 1)
+
+        all_by_id = {r["id"]: r for r in list_candidates(self.state, status=None)}
+        self.assertEqual(all_by_id[prior["id"]]["status"], "distilled")
+
+        # Retrying the same checkpoint stays idempotent and keeps the new candidate open.
+        retry = run_checkpoint(self.sync, self.vault, self.state, req, harness="claude", session=session_id)
+        self.assertEqual(retry["steps"]["learn"], {"status": "unchanged", "count": 0})
+        self.assertEqual(retry["steps"]["receipt"], "succeeded")
+        self.assertEqual([r["candidate"] for r in list_candidates(self.state, status="candidate")],
+                         ["Yeni oturum dersi"])
+
+        # A later receipt referencing the same source resolves the candidate normally.
+        later = self.sync.receipt(
+            event_id="cp-learn-002",
+            summary="Yeni oturum dersi nota damıtıldı.",
+            refs=["knowledge/test.md"],
+            harness="claude",
+            session=session_id,
+        )
+        self.assertEqual(later.get("candidates_resolved"), 1)
+        self.assertEqual(list_candidates(self.state, status="candidate"), [])
 
     def test_cli_checkpoint_and_human_result(self):
         req_file = Path(self.test_dir) / "checkpoint_req.json"

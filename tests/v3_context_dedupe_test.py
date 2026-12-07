@@ -745,6 +745,40 @@ class DedupeLedgerTest(unittest.TestCase):
             self.assertFalse(d.notice_delivered(self.state, 'claude', 'ttl', key, now=now))
             self.assertIsNone(d._session_file(self.state, 'claude', 'ttl'))
 
+    def test_utf8_bom_settings_and_ledger_files_are_supported(self):
+        d = self.dedupe
+        bom = b'\xef\xbb\xbf'
+        settings_path = self.state / d.SETTINGS_FILE
+
+        with self.subTest(case='settings_bom'):
+            settings_path.write_bytes(bom + json.dumps({'schema': 1, 'enabled': True}).encode('utf-8'))
+            self.assertEqual(d.read_settings(self.state), (True, True))
+            self.assertTrue(d.doctor(self.state)['valid'])
+
+        with self.subTest(case='settings_bom_broken'):
+            settings_path.write_bytes(bom + b'{broken')
+            self.assertEqual(d.read_settings(self.state), (False, False))
+            self.assertFalse(d.doctor(self.state)['valid'])
+
+        d.save_settings(self.state, True)
+        rec = self.record('bom-note')
+        receipt = '\nLatest receipt (receipts/bom.md):\nbody'
+        notice = 'receipt_coverage_gap'
+        d.record_delivered(self.state, 'claude', 'bom-sess', [rec], receipt=receipt, notice=notice)
+        ledger_path = d._session_file(self.state, 'claude', 'bom-sess')
+        ledger_path.write_bytes(bom + ledger_path.read_bytes())
+
+        with self.subTest(case='ledger_bom'):
+            self.assertEqual(d.filter_novel(self.state, 'claude', 'bom-sess', [rec]), ([], [rec]))
+            self.assertTrue(d.receipt_delivered(self.state, 'claude', 'bom-sess', receipt))
+            self.assertTrue(d.notice_delivered(self.state, 'claude', 'bom-sess', notice))
+
+        settings_path.write_bytes(bom + json.dumps({'schema': 1, 'enabled': True}).encode('utf-8'))
+        with self.subTest(case='both_bom'):
+            self.assertEqual(d.filter_novel(self.state, 'claude', 'bom-sess', [rec]), ([], [rec]))
+            self.assertTrue(d.receipt_delivered(self.state, 'claude', 'bom-sess', receipt))
+            self.assertTrue(d.notice_delivered(self.state, 'claude', 'bom-sess', notice))
+
 
 if __name__ == '__main__':
     unittest.main()

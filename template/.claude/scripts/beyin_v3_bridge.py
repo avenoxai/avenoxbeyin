@@ -224,9 +224,8 @@ def review_notice(vault, state):
     """Return only a bounded, source-independent due-review summary for SessionStart."""
     try:
         from beyin_v3 import MemoryStore
-        from beyin_v3_sync import SyncEngine
-        review = SyncEngine.reader(MemoryStore(state, vault, read_only=True, busy_timeout=0.5)).review_health(
-            source_verified=True)
+        from beyin_v3_projections import review_health
+        review = review_health(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), source_verified=True)
         due = review.get('due') or []
         if review.get('due_count') and due:
             oldest = min(item['review_at'] for item in due if item.get('review_at'))
@@ -1723,6 +1722,7 @@ def _main(argv=None):
         payload['cwd'] = str(cwd)
         scope = link['id'] if link else str(cwd)
         grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
+        owner = None
         if link is None and args.harness != 'antigravity':
             owner = repo_root(cwd, roots)
             if owner is not None:
@@ -1781,7 +1781,7 @@ def _main(argv=None):
                     'The person can unlink it with the Beyin CLI below plus: ayir.\n')
         else:
             from beyin_v3_projects import resolve_active_project
-            project = resolve_active_project(vault, cwd)
+            project = resolve_active_project(vault, owner or cwd)
             if project:
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
