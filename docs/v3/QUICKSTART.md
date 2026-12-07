@@ -355,13 +355,19 @@ working directory did not. This does not imply every client version behaves
 identically.
 
 Quiet runner for long builds and tests: `python3 beyin.py sessiz <name> -- <command...>`
-writes the full output to `.logs/<name>.log` in the vault (overwritten each run) and prints
-one line, `OK  <name>  12s  (.logs/<name>.log)`. On failure it prints
-`FAIL <name> rc=N ...` and at most 20 log lines matching error, fail, fatal, traceback or
-exception (each cut to 240 characters); the exit code is the command's. The command runs in
-the current directory. `.logs/` is a dot folder, so the index never reads it; logs can hold
-secrets, so keep `.logs/` out of Git (it is in the recommended `.gitignore`). Rolling back
-leaves existing logs in place.
+writes the full output to `sessiz/<project>/<name>.log` in this machine's local state
+directory (the one `doctor` reports; never the vault, so Git and sync tools cannot copy a log
+that may hold secrets to another machine; overwritten each run) and prints one line,
+`OK  <name>  12s  (<full log path>)`. `<project>` is a hash of the project root (nearest
+folder with `.git` above the current directory, else the current directory), so two projects
+never share a log. On failure it prints `FAIL <name> rc=N ...` and at most 20 lines matching
+error, fail, fatal, traceback or exception from the last 4 MiB of the log, each passed
+through the secret filter and cut to 240 characters (the log file itself stays unmasked);
+if the filter cannot run, the preview is withheld. The exit code is the command's. The command runs in
+the current directory. The log is written to a new private temp file that replaces the old
+log, so a symlink, junction or hardlink at the log name is replaced rather than written
+through, and a link as the log folder is refused (exit 126). Rolling back leaves existing logs
+in place.
 
 From the installed vault, use the copied CLI independently of this repository:
 
