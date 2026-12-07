@@ -127,7 +127,7 @@ Beyni Guncelle.cmd
 **/.beyin-compact.lock
 # Aynı makinedeki not yazarlarının yerel kilidi, istekleri ve tam bayt yedekleri
 .beyin-note-write/
-# `beyin.py sessiz` komut logları: sır içerebilir, yereldir
+# `beyin.py sessiz` komut logları: sır içerebilir
 .logs/
 # Yerel veritabanından üretilen görünümler: her makine kendisininkini üretir
 daily/v3/

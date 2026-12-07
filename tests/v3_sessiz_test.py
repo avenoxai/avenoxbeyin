@@ -38,12 +38,12 @@ class SessizTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r'^OK  build  \d+s  \(\.logs/build\.log\)$')
-        self.assertEqual(sorted((self.vault / '.logs/build.log').read_text().split()), ['err', 'out'])
+        self.assertEqual(sorted((self.vault / '.logs/build.log').read_text(encoding='utf-8').split()), ['err', 'out'])
 
     def test_log_is_overwritten(self):
         self.run_sessiz(['a', '--'] + py('print("first")'))
         self.run_sessiz(['a', '--'] + py('print("second")'))
-        self.assertEqual((self.vault / '.logs/a.log').read_text().strip(), 'second')
+        self.assertEqual((self.vault / '.logs/a.log').read_text(encoding='utf-8').strip(), 'second')
 
     def test_failure_keeps_exit_code_and_caps_error_lines(self):
         code, lines, _ = self.run_sessiz(['t', '--'] + py(
@@ -70,21 +70,42 @@ class SessizTest(unittest.TestCase):
             self.assertEqual(self.run_sessiz(argv)[0], 2, argv)
         self.assertFalse((self.vault / '.logs').exists())
 
+    def test_windows_device_log_names_are_rejected(self):
+        for name in ('nUl', 'AUX.build', 'com1', 'LPT9.test'):
+            with self.subTest(name=name):
+                self.assertEqual(self.run_sessiz([name, '--'] + py('print("never run")'))[0], 2)
+        self.assertFalse((self.vault / '.logs').exists())
+
     def test_logs_folder_is_never_scanned(self):
         self.assertTrue(source_paths.scan_skips_dir('.logs', lambda name: False))
 
-    def test_wrapped_command_keeps_its_own_flags(self):
-        # beyin.py must not strip --json/--human from the wrapped command: run the real entry file.
+    def copy_entry(self):
         scripts = self.vault / '.claude/scripts'
         scripts.mkdir(parents=True)
         shutil.copy(SCRIPTS / 'beyin_v3_sessiz.py', scripts)
         entry = self.vault / 'beyin.py'
         shutil.copy(ROOT / 'scripts/beyin_entry.py', entry)
+        return entry
+
+    def test_wrapped_command_keeps_its_own_flags(self):
+        # beyin.py must not strip --json/--human from the wrapped command: run the real entry file.
+        entry = self.copy_entry()
         result = subprocess.run([sys.executable, str(entry), 'sessiz', 'j', '--'] + py('import sys; print(sys.argv[1:])')
-                                + ['--json', '--human'], capture_output=True, text=True, env=inherited_env())
+                                + ['--json', '--human'], capture_output=True, encoding='utf-8', env=inherited_env())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout, r'^OK  j  \d+s  \(\.logs/j\.log\)$')
-        self.assertIn("['--json', '--human']", (self.vault / '.logs/j.log').read_text())
+        self.assertIn("['--json', '--human']", (self.vault / '.logs/j.log').read_text(encoding='utf-8'))
+
+    def test_failure_preview_preserves_exit_code_on_legacy_stdout(self):
+        entry = self.copy_entry()
+        line = 'ERROR\tŞifre İptal'
+        child = f'import sys; sys.stdout.buffer.write({line.encode("utf-8")!r}); sys.exit(7)'
+        result = subprocess.run(
+            [sys.executable, str(entry), 'sessiz', 'legacy', '--'] + py(child),
+            capture_output=True, encoding='cp1252', env=inherited_env(PYTHONIOENCODING='cp1252'))
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[1:], ['ERROR Sifre Iptal'])
+        self.assertEqual((self.vault / '.logs/legacy.log').read_bytes(), line.encode('utf-8'))
 
 
 if __name__ == '__main__':

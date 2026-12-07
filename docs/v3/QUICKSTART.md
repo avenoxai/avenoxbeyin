@@ -347,8 +347,8 @@ one line, `OK  <name>  12s  (.logs/<name>.log)`. On failure it prints
 `FAIL <name> rc=N ...` and at most 20 log lines matching error, fail, fatal, traceback or
 exception (each cut to 240 characters); the exit code is the command's. The command runs in
 the current directory. `.logs/` is a dot folder, so the index never reads it; logs can hold
-secrets, so keep `.logs/` out of Git (it is in the recommended `.gitignore`). Nothing else is
-stored, so removing the folder or rolling back leaves no trace.
+secrets, so keep `.logs/` out of Git (it is in the recommended `.gitignore`). Rolling back
+leaves existing logs in place.
 
 From the installed vault, use the copied CLI independently of this repository:
 

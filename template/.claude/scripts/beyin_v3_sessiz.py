@@ -12,14 +12,18 @@ import time
 from pathlib import Path
 
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
+WINDOWS_DEVICE_NAMES = {'CON', 'PRN', 'AUX', 'NUL'} | {
+    f'{prefix}{digit}' for prefix in ('COM', 'LPT') for digit in range(1, 10)
+}
 ERROR_LINE = re.compile(r'error|fail|fatal|traceback|exception', re.IGNORECASE)
 MAX_LINES = 20
 MAX_WIDTH = 240
 USAGE = 'Kullanim: beyin.py sessiz <ad> -- <komut...>'
 
 
-def main(argv, vault):
-    if len(argv) < 3 or argv[1] != '--' or not NAME.fullmatch(argv[0]):
+def main(argv, vault, *, format_line=str):
+    if (len(argv) < 3 or argv[1] != '--' or not NAME.fullmatch(argv[0])
+            or argv[0].partition('.')[0].upper() in WINDOWS_DEVICE_NAMES):
         print(USAGE + ' (ad: harf, rakam, . _ -)', file=sys.stderr)
         return 2
     name, command = argv[0], argv[2:]
@@ -42,7 +46,7 @@ def main(argv, vault):
     hits = 0
     for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
         if ERROR_LINE.search(line):
-            print(line.strip()[:MAX_WIDTH])
+            print(format_line(line.strip()[:MAX_WIDTH]))
             hits += 1
             if hits == MAX_LINES:
                 break
