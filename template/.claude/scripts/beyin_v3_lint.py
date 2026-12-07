@@ -66,9 +66,8 @@ def _norm_key(text):
     return unicodedata.normalize("NFC", text.replace("\\", "/")).strip().casefold()
 
 
-def _blank_inline_code(line):
-    """Blank code spans as CommonMark reads them: a backtick run closes at the next run of the
-    same length (``[[x]]`` is code); a run without one stays text. One pass over the runs."""
+def _inline_code_candidates(line):
+    """Yield each valid backtick opener and its next same-length closer, including overlaps."""
     runs = [match.span() for match in BACKTICK_RUN_PATTERN.finditer(line)]
     closer, openers, later = [None] * len(runs), [0] * len(runs), {}
     for index in range(len(runs) - 1, -1, -1):
@@ -81,15 +80,18 @@ def _blank_inline_code(line):
         openers[index] = opener
         closer[index] = later.get(stop - opener)
         later[stop - start] = index
-    parts, kept, index = [], 0, 0
-    while index < len(runs):
-        end = closer[index]
-        if end is None:
-            index += 1
-            continue
-        start, stop = openers[index], runs[end][1]
-        parts += [line[kept:start], " " * (stop - start)]
-        kept, index = stop, end + 1
+    for opener, end in zip(openers, closer):
+        if end is not None:
+            yield opener, runs[end][1]
+
+
+def _blank_inline_code(line):
+    """Blank code spans in opening order, leaving unmatched runs as text."""
+    parts, kept = [], 0
+    for start, stop in _inline_code_candidates(line):
+        if start >= kept:
+            parts += [line[kept:start], " " * (stop - start)]
+            kept = stop
     return "".join(parts) + line[kept:]
 
 
