@@ -507,6 +507,22 @@ class SecretFilterTest(unittest.TestCase):
         database = (self.state/'secret-filter.sqlite3').read_bytes()
         self.assertNotIn(literal.encode(), database)
 
+    def test_custom_literals_reuse_format_mapping_until_text_changes(self):
+        from unittest.mock import patch
+        import beyin_v3_secrets as secrets
+
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'secret-patterns.txt').write_text(
+            'AbsentOne\nAbsentTwo\nFixtureAA1\nAbsentThree\nFixtureBB2\n',
+            encoding='utf-8', newline='\n')
+        text = '\ufeffILIK FixtureA\u2060A1 and FixtureB\u2060B2.'
+        after_first = '\ufeffILIK [REDACTED] and FixtureB\u2060B2.'
+        with patch.object(secrets, '_without_format', wraps=secrets._without_format) as normalize:
+            self.assertEqual(redact(text, self.state), ('\ufeffILIK [REDACTED] and [REDACTED].', 2))
+        processed_bodies = [call.args[0] for call in normalize.call_args_list
+                            if call.args[0].startswith('\ufeff')]
+        self.assertEqual(processed_bodies, [text, after_first])
+
     def test_quoted_json_secrets_are_redacted_and_natural_text_preserved(self):
         """JSON credentials must be redacted while natural text phrases with spaces are not."""
         fixtures = [

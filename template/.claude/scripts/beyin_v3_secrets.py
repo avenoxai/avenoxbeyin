@@ -689,11 +689,16 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
     result = _BASIC_AUTH.sub(redact_basic, result)
     if basic_spans:
         collect(basic_spans)
+    literal_probe = prepared if count == 0 else None
     for literal in literals:
         normalized = _without_format(literal)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
                 and normalized not in '[REDACTED]'):
-            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect)
+            if literal_probe is None:
+                positions = []
+                literal_probe = _without_format(result, positions), positions
+            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect,
+                                      prepared=literal_probe)
         else:
             # Unsafe normalized values must retain only their original exact match.
             matches = result.count(literal)
@@ -702,6 +707,8 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
                     collect([(m.start(), m.end(), '[REDACTED]')
                              for m in re.finditer(re.escape(literal), result)])
                 result = result.replace(literal, '[REDACTED]')
+        if matches:
+            literal_probe = None
         count += matches
     return result, count
 
