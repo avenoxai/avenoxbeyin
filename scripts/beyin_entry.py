@@ -1915,11 +1915,14 @@ def _extract_command(argv):
 
 def _print_version(as_json):
     """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
+    import re
     try:
         version = (Path(__file__).resolve().parent / '.beyin-version').read_text(encoding='utf-8').strip()
     except (OSError, UnicodeError):
         version = ''
-    if not version:
+    # Only the stamp the installer and updater write and accept. A damaged one (BOM, extra
+    # lines, control characters) is unknown, not echoed to a terminal or a legacy code page.
+    if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
         print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin surumu bilinmiyor: .beyin-version okunamadi.'})
               if as_json else 'Beyin surumu bilinmiyor: .beyin-version okunamadi.', file=sys.stderr)
         return 1
