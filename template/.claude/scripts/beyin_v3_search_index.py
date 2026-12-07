@@ -1747,11 +1747,17 @@ def retrieve_docs_fast(
     import difflib
     from datetime import date as _date
     from beyin_v3 import (
+        MIN_CONTEXT_TEXT,
+        SHORT_CONTEXT_TEXT,
         STOPWORDS,
+        TOP_CONTEXT_SHARE,
+        TOP_CONTEXT_TEXT,
+        _clipped_size,
         _delivered_typo_corrections,
         _dictation_aliases,
         _interleave_rankings,
         _is_closed_task,
+        _json,
         _query_compounds,
         _query_roots,
         _short_root,
@@ -2113,16 +2119,44 @@ def retrieve_docs_fast(
                         out.append(rec)
                 return out
 
-            # Dynamic hydration: hydrate in bounded slices so oversized top records never truncate deeper matches,
-            # while stopping immediately once the character budget is saturated or a slice yields no further fit.
-            hydrated = []
-            scores = []
-            cursor = 0
-            batch_size = max(limit * 4, 32) if limit > 0 else 0
-            result = None
-            prev_delivered = -1
-            while True:
-                if cursor < total_ranked and batch_size > 0:
+            # Exact streaming hydration:
+            # - list_mode only ever inspects ranked_ids[:limit].
+            # - pack_context admits records in rank order up to `limit` using exact floor/reserved/protected
+            #   accounting. We track the exact admission state incrementally per slice so we stop as soon as
+            #   `limit` slots fill or remaining room falls below _MIN_DELIVERABLE_RECORD_FLOOR (160 chars,
+            #   smaller than any deliverable record+citation with 64-hex source_sha256) without quadratic re-packing.
+            if list_mode:
+                top_pairs = ranked_ids[:limit] if limit > 0 else []
+                top_ids = [rid for _, rid in top_pairs]
+                raw_map = {}
+                for i in range(0, len(top_ids), _SQL_IN_CHUNK):
+                    chunk = top_ids[i : i + _SQL_IN_CHUNK]
+                    ph = ",".join("?" * len(chunk))
+                    raw_map.update(mem_db.execute(f"SELECT id, payload FROM records WHERE id IN ({ph})", chunk).fetchall())
+                hydrated = []
+                scores = []
+                for w, rid in top_pairs:
+                    raw = raw_map.get(rid)
+                    if raw is not None:
+                        hydrated.append(json.loads(raw))
+                        scores.append(w)
+                scored_recs = [dict(rec, score=round(float(w), 3)) for w, rec in zip(scores, hydrated)]
+                result = pack_list_context(
+                    scored_recs, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
+                    query=query, project=project, terms=terms,
+                )
+            else:
+                _MIN_DELIVERABLE_RECORD_FLOOR = 160
+                hydrated = []
+                scores = []
+                top_admitted_n = 0
+                top_reserved = 0
+                top_protected = 0
+                bal_admitted_n = 0
+                bal_reserved = 0
+                cursor = 0
+                batch_size = max(limit * 4, 32) if limit > 0 else 0
+                while cursor < total_ranked and batch_size > 0:
                     slice_pairs = ranked_ids[cursor : cursor + batch_size]
                     cursor += len(slice_pairs)
                     slice_ids = [rid for _, rid in slice_pairs]
@@ -2135,29 +2169,61 @@ def retrieve_docs_fast(
                         raw = raw_map.get(rid)
                         if raw is None:
                             continue
-                        hydrated.append(json.loads(raw))
-                        scores.append(w)
-
-                if list_mode:
-                    scored_recs = [dict(rec, score=round(float(w), 3)) for w, rec in zip(scores, hydrated)]
-                    result = pack_list_context(
-                        scored_recs, limit=limit, budget_chars=budget_chars, stale_count=stale_count,
-                        query=query, project=project, terms=terms,
+                        rec = json.loads(raw)
+                        citation = {"id": rec["id"], "source": rec["source"]}
+                        full = len(_json(rec)) + len(_json(citation))
+                        floor = _clipped_size(rec, citation, MIN_CONTEXT_TEXT)
+                        admitted_here = False
+                        if top_admitted_n < limit:
+                            claim = full if len(rec["text"]) <= SHORT_CONTEXT_TEXT else floor
+                            if top_reserved + claim > budget_chars - top_protected:
+                                claim = floor
+                            if top_reserved + claim <= budget_chars - top_protected:
+                                top_admitted_n += 1
+                                top_reserved += claim
+                                if top_admitted_n == 1:
+                                    keep = max(
+                                        _clipped_size(rec, citation, TOP_CONTEXT_TEXT),
+                                        int(budget_chars * TOP_CONTEXT_SHARE),
+                                    )
+                                    top_protected = max(0, min(full, keep, budget_chars) - claim)
+                                admitted_here = True
+                        if share == "balanced" and bal_admitted_n < limit:
+                            if bal_reserved + floor <= budget_chars:
+                                bal_admitted_n += 1
+                                bal_reserved += floor
+                                admitted_here = True
+                        if admitted_here:
+                            hydrated.append(rec)
+                            scores.append(w)
+                        top_done = (
+                            top_admitted_n >= limit
+                            or (budget_chars - top_reserved - top_protected) < _MIN_DELIVERABLE_RECORD_FLOOR
+                        )
+                        bal_done = (
+                            share != "balanced"
+                            or bal_admitted_n >= limit
+                            or (budget_chars - bal_reserved) < _MIN_DELIVERABLE_RECORD_FLOOR
+                        )
+                        if top_done and bal_done:
+                            break
+                    top_done = (
+                        top_admitted_n >= limit
+                        or (budget_chars - top_reserved - top_protected) < _MIN_DELIVERABLE_RECORD_FLOOR
                     )
-                else:
-                    result = pack_context(
-                        hydrated, limit, budget_chars, stale_count,
-                        query=query, project=project, share=share, scores=scores,
+                    bal_done = (
+                        share != "balanced"
+                        or bal_admitted_n >= limit
+                        or (budget_chars - bal_reserved) < _MIN_DELIVERABLE_RECORD_FLOOR
                     )
+                    if top_done and bal_done:
+                        break
+                    batch_size = min(256, batch_size * 2)
 
-                delivered_n = len(result["records"])
-                if delivered_n >= limit or cursor >= total_ranked or limit == 0:
-                    break
-                # Stop once budget is saturated (with >= 1 delivered record) or an extra slice found no fit.
-                if delivered_n > 0 and (result.get("used_chars", 0) >= budget_chars - 120 or delivered_n == prev_delivered):
-                    break
-                prev_delivered = delivered_n
-                batch_size = min(128, batch_size * 2)
+                result = pack_context(
+                    hydrated, limit, budget_chars, stale_count,
+                    query=query, project=project, share=share, scores=scores,
+                )
 
             # Verify EVERY delivered record for SHA-256 freshness + privacy/trust gates
             hydrated_by_id = {r["id"]: r for r in hydrated}

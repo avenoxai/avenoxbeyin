@@ -494,6 +494,42 @@ class PersistentSearchIndexTest(unittest.TestCase):
                 self.assertEqual(dict(str1), dict(str0), f"fixture strict mismatch on {q!r}")
                 self.assertEqual(lr1, lr0, f"fixture loose_ranking mismatch on {q!r}")
 
+    def test_deep_compact_record_behind_oversized_metadata_matches_slow_path(self):
+        """Regression: pack_context fills used_chars via spare expansion; fast path must still hydrate deeper compact matches."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = root / "vault"
+            state = root / "state"
+            vault.mkdir()
+            state.mkdir()
+            # 1 top long note + 40 notes with huge metadata (floor > remaining room) + 1 compact note ranked deeper
+            (vault / "top.md").write_text(
+                "---\ntitle: quartzbeacon\nvisibility: internal\n---\n"
+                + ("quartzbeacon " * 25) + ("alpha beta gamma delta " * 120) + "\n",
+                encoding="utf-8",
+            )
+            big_meta = "x" * 2400
+            for i in range(40):
+                (vault / f"fat_{i:02d}.md").write_text(
+                    f"---\ntitle: Fat {i}\nvisibility: internal\nfacts:\n  blob: \"{big_meta}\"\n---\n"
+                    + ("quartzbeacon " * 5) + f"note {i}.\n",
+                    encoding="utf-8",
+                )
+            (vault / "deep_small.md").write_text(
+                "---\ntitle: Small\nvisibility: internal\n---\n"
+                + "quartzbeacon " + ("unrelated word " * 30) + "\n",
+                encoding="utf-8",
+            )
+            sync_mod.SyncEngine(vault, state).sync()
+            os.environ["BEYIN_SEARCH_INDEX"] = "0"
+            try:
+                slow = v3.MemoryStore(state, vault).context_for("claude", "quartzbeacon", budget_chars=4000, strict=False)
+            finally:
+                os.environ["BEYIN_SEARCH_INDEX"] = "1"
+            fast = v3.MemoryStore(state, vault).context_for("claude", "quartzbeacon", budget_chars=4000, strict=False)
+            self.assertEqual([r["source"] for r in slow["records"]], ["top.md", "deep_small.md"])
+            self.assertEqual(fast, slow)
+
 
 if __name__ == "__main__":
     unittest.main()
