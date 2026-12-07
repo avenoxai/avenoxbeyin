@@ -186,6 +186,39 @@ class TermDictionaryTest(unittest.TestCase):
             for got, want in zip(after[query][1:], before[query][1:]):
                 self.assertEqual([i for i in got if i != 'dict'], want, query)
 
+    def test_bom_does_not_hide_the_first_line(self):
+        # Windows editors save Markdown with a UTF-8 BOM; sync keeps it at the start of the text.
+        self.ingest('dict', '\ufeff- auth = kimlik dogrulama = login\n', 'knowledge/Sozluk.md')
+        self.assertIn('note', self.ids('login'))
+
+    def test_byte_limit_never_turns_a_cut_word_into_a_term(self):
+        line = '- ' + 'x' * 200 + ' = ' + 'y' * 200 + '\n'
+        filler = line * 161
+        text = filler + '- login = ' + 'a' * 153 + ' = groceries\n'
+        cut = text.encode('utf-8')[:self.module.TERM_DICTIONARY_MAX_BYTES]
+        self.assertTrue(cut.endswith(b' = groc'))
+        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md',
+                                                'text': text, 'status': 'active'}])
+        self.assertEqual(len(parsed), 161)
+        self.assertEqual(self.module._dictionary_expansion(parsed, {self.module._stem('login')}), set())
+        # A limit that ends right after a line break keeps that whole line.
+        text = filler + '- login = ' + 'a' * 147 + ' = groceries\n- zzz = qqq\n'
+        self.assertTrue(text.encode('utf-8')[:self.module.TERM_DICTIONARY_MAX_BYTES].endswith(b'groceries\n'))
+        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md',
+                                                'text': text, 'status': 'active'}])
+        self.assertEqual(len(parsed), 162)
+        self.assertIn(self.module._stem('groceries'),
+                      self.module._dictionary_expansion(parsed, {self.module._stem('login')}))
+
+    def test_cap_keeps_the_same_words_in_every_process(self):
+        # One long multiword term: the cap must not keep whichever words a set happens to yield first.
+        words = [f'{chr(97 + i)}word{i}' for i in range(20)]
+        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md', 'status': 'active',
+                                                'text': '- root = ' + ' '.join(reversed(words)) + '\n'}])
+        stems = sorted(self.module._stem(word) for word in words)
+        self.assertEqual(self.module._dictionary_expansion(parsed, {self.module._stem('root')}),
+                         set(stems[:self.module.TERM_DICTIONARY_CAP]))
+
     def test_cli_context_expands_and_orders_after_direct(self):
         vault, state = self.root / 'cli-vault', self.root / 'cli-state'
         (vault / 'knowledge').mkdir(parents=True)
