@@ -407,8 +407,14 @@ def _custom_literals(state):
 _BASIC_AUTH = re.compile(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
 
 
-def _without_format(text):
-    return ''.join(character for character in text if unicodedata.category(character) != 'Cf')
+def _without_format(text, positions=None):
+    # ASCII cannot contain Cf characters; preserve the original substitution path.
+    if text.isascii() or not any(unicodedata.category(c) == 'Cf' for c in text):
+        return text
+    kept = [index for index, c in enumerate(text) if unicodedata.category(c) != 'Cf']
+    if positions is not None:
+        positions.extend(kept)
+    return ''.join(text[index] for index in kept)
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
@@ -506,14 +512,14 @@ def _sub_normalized(pattern, text, positions, status_source=None):
         spans.append((start, stop, value))
         end = mstop
         count += 1
-    if not count:
+    if not spans:
         return text, positions, spans, count
     parts.append(text[end:])
     mapped.extend(positions[end:])
     return ''.join(parts), mapped, spans, count
 
 
-def _restore_original(text, spans):
+def _restore_original(text, spans, collect=None):
     merged = []
     for start, stop, value in sorted(spans):
         if merged and start < merged[-1][1]:
@@ -521,6 +527,8 @@ def _restore_original(text, spans):
             merged[-1] = (previous[0], max(stop, previous[1]), previous[2])
         else:
             merged.append((start, stop, value))
+    if collect is not None and merged:
+        collect(merged)
     parts, end = [], 0
     for start, stop, value in merged:
         parts.extend((text[end:start], value))
@@ -529,9 +537,9 @@ def _restore_original(text, spans):
     return ''.join(parts), len(merged)
 
 
-def _token_spans(text, positions, patterns):
+def _token_spans(text, positions, provider_patterns):
     spans = []
-    for pattern in patterns:
+    for pattern in provider_patterns:
         offset = 0
         while (match := pattern.search(text, offset)) is not None:
             start, stop = match.span()
@@ -541,16 +549,22 @@ def _token_spans(text, positions, patterns):
     return spans
 
 
-def _redact(text, patterns, preserve_status=False, *, provider_patterns=()):
-    raw_positions = range(len(text))
-    # Find provider tokens before sequential substitutions can hide part of one.
-    spans = _token_spans(text, raw_positions, provider_patterns)
-    has_format = not text.isascii() and any(
-        unicodedata.category(character) == 'Cf' for character in text)
-    if not has_format and not spans:
+def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=None, provider_spans=()):
+    if prepared is None:
+        positions = []
+        normalized = _without_format(text, positions)
+    else:
+        normalized, positions = prepared
+    has_format = len(normalized) != len(text)
+    if not has_format and not provider_spans:
         result, count = text, 0
         for pattern in patterns:
-            if preserve_status and pattern is _ASSIGNMENT:
+            if collect is not None:
+                result, _, spans, matches = _sub_normalized(
+                    pattern, result, range(len(result)), result if preserve_status else None)
+                if spans:
+                    collect(spans)
+            elif preserve_status and pattern is _ASSIGNMENT:
                 spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
                          if not _is_status_line(result, m.start(), m.end())]
                 result, matches = _restore_original(result, spans)
@@ -566,11 +580,8 @@ def _redact(text, patterns, preserve_status=False, *, provider_patterns=()):
             count += matches
         return result, count
     status_source = text if preserve_status else None
+    spans = list(provider_spans)
     if has_format:
-        positions = [index for index, character in enumerate(text)
-                     if unicodedata.category(character) != 'Cf']
-        normalized = ''.join(text[index] for index in positions)
-        spans.extend(_token_spans(normalized, positions, provider_patterns))
         for pattern in patterns:
             normalized, positions, found, _ = _sub_normalized(
                 pattern, normalized, positions, status_source)
@@ -578,20 +589,90 @@ def _redact(text, patterns, preserve_status=False, *, provider_patterns=()):
     # Normalization can remove an existing regex boundary (x + Cf + sk-...).
     # Preserve raw matches too; union their original spans before replacing so a
     # raw partial match cannot prevent normalization from masking the whole key.
-    raw = text
+    raw, raw_positions = text, range(len(text))
     for pattern in patterns:
         raw, raw_positions, found, _ = _sub_normalized(
             pattern, raw, raw_positions, status_source)
         spans.extend(found)
-    return _restore_original(text, spans)
+    return _restore_original(text, spans, collect)
 
 
 def redact(text, state, *, preserve_status=False):
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     preserve_status = preserve_status and ': ' in text and '.' in text
-    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status,
-                            provider_patterns=_PROVIDER_TOKEN_PATTERNS)
+    normalized_positions = []
+    probe = _without_format(text, normalized_positions)
+    prepared = probe, normalized_positions
+    early_curl = []
+    # Find curl credentials before another mask can consume an argument's quote.
+    # Both the command and a user option must survive format-character removal.
+    if 'curl' in probe.lower() and re.search(r'(?i)[ \t]-(?:u[ \t]|-user[ \t=])', probe):
+        _redact(text, (_CURL_USER,), collect=early_curl.extend, prepared=prepared)
+    # Find provider tokens before sequential substitutions can hide part of one.
+    provider_spans = _token_spans(text, range(len(text)), provider_patterns=_PROVIDER_TOKEN_PATTERNS)
+    if len(probe) != len(text):
+        provider_spans.extend(_token_spans(probe, normalized_positions,
+                                          provider_patterns=_PROVIDER_TOKEN_PATTERNS))
+    literals = _custom_literals(state)
+    if not early_curl and not provider_spans:
+        return _redact_secrets(text, literals, preserve_status, prepared=prepared)
+
+    # Run the existing sequence as well: earlier masks can shorten arguments or
+    # cover more of a credential than the curl pattern. Merge in original coordinates.
+    def scan(provider_spans=()):
+        spans = []
+        positions = range(len(text))
+
+        def collect(masks):
+            nonlocal positions
+            mapped, end = [], 0
+            for start, stop, value in masks:
+                spans.append((positions[start], positions[stop - 1] + 1, value))
+                mapped.extend(positions[end:start])
+                mapped.extend([positions[start]] * len(value))
+                end = stop
+            mapped.extend(positions[end:])
+            positions = mapped
+
+        previous = _redact_secrets(text, literals, preserve_status, collect,
+                                   prepared=prepared, provider_spans=provider_spans)
+        return previous, spans
+
+    def covered_size(masks):
+        return sum(stop - start for start, stop, _ in masks)
+
+    previous, spans = scan()
+    baseline_masks = []
+    _restore_original(text, spans, baseline_masks.extend)
+    curl_masks = []
+    curl_result = _restore_original(text, baseline_masks + early_curl, curl_masks.extend)
+    if covered_size(curl_masks) == covered_size(baseline_masks):
+        curl_result = previous
+    if not provider_spans:
+        return curl_result
+
+    # Provider masks can hide part of a Basic credential or custom literal, or
+    # expose a new match. Preserve both substitution sequences before restoring.
+    provider_result, spans_with_providers = scan(provider_spans)
+    provider_masks = []
+    _restore_original(text, spans_with_providers, provider_masks.extend)
+    combined_masks = []
+    result = _restore_original(text, curl_masks + provider_masks, combined_masks.extend)
+    # An identical rendered string can leave different copies of repeated text
+    # visible. Reuse a result only if it covers the full union of positions.
+    combined_size = covered_size(combined_masks)
+    if combined_size == covered_size(provider_masks):
+        return provider_result
+    if combined_size == covered_size(curl_masks):
+        return curl_result
+    return result
+
+
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=()):
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
+                            prepared=prepared, provider_spans=provider_spans)
+    basic_spans = []
     def redact_basic(match):
         nonlocal count
         try:
@@ -600,19 +681,26 @@ def redact(text, state, *, preserve_status=False):
             return match[0]
         if b':' not in decoded:
             return match[0]
+        if collect is not None:
+            basic_spans.append((*match.span(), '[REDACTED]'))
         count += 1
         return '[REDACTED]'
 
     result = _BASIC_AUTH.sub(redact_basic, result)
-    for literal in _custom_literals(state):
+    if basic_spans:
+        collect(basic_spans)
+    for literal in literals:
         normalized = _without_format(literal)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
                 and normalized not in '[REDACTED]'):
-            result, matches = _redact(result, (re.compile(re.escape(normalized)),))
+            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect)
         else:
             # Unsafe normalized values must retain only their original exact match.
             matches = result.count(literal)
             if matches:
+                if collect is not None:
+                    collect([(m.start(), m.end(), '[REDACTED]')
+                             for m in re.finditer(re.escape(literal), result)])
                 result = result.replace(literal, '[REDACTED]')
         count += matches
     return result, count
