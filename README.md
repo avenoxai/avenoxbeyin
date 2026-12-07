@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.21.1** ile oturum açılışı, indeks kurulumu ve kurulum planı daha az iş yapar; `context --compact-json` aynı arama sonucunu yaklaşık yarı token ile verir. [Sürüm notu](docs/v3/releases/3.21.1.md) · [Önceki sürüm](docs/v3/releases/3.21.0.md).
+> **V3.21.2** Doctor ve Yolculuk tarihlerini tutarlı işler, arşiv uyarısındaki dışlamaları düzeltir. [Sürüm notu](docs/v3/releases/3.21.2.md) · [Önceki sürüm](docs/v3/releases/3.21.1.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
