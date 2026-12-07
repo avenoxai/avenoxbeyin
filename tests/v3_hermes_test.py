@@ -684,6 +684,120 @@ class HermesHarnessTest(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.module.save_platforms(self.state, reset=True)
 
+    def opt_in(self, value='on'):
+        result = self.cli('preferences', '--hermes-session-cwd', value)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['hermes_session_cwd'], value)
+
+    def test_session_cwd_opt_in_admits_only_local_turns_in_the_vault(self):
+        # #1178: a Hermes without the per-submission directory API (v0.23.6, Desktop) can opt in to
+        # the session's recorded directory. Off by default: the test above keeps covering that.
+        canary = self.companion_canary()
+        self.opt_in('on')
+        self.assertEqual(self.module.read_session_cwd(self.state), (True, True))
+        outside = Path(self.temp.name) / 'Başka Proje'
+        sibling = Path(self.temp.name) / (self.vault.name + '-kopya')
+        for folder in (outside, sibling):
+            folder.mkdir()
+        admitted = {'vault': lambda: str(self.vault), 'subfolder': lambda: str(self.vault / 'notes')}
+        refused = {'outside': lambda: str(outside), 'sibling-prefix': lambda: str(sibling), 'unknown': lambda: '',
+                   'relative': lambda: 'notes', 'missing': lambda: str(self.vault / 'yok'), 'no-api': None}
+        for platform in ('cli', 'tui', 'desktop'):
+            for name, reader in {**admitted, **refused}.items():
+                with self.subTest(platform=platform, cwd=name):
+                    hooks = self.module.make_hooks(self.vault, self.state, session_cwd=reader)
+                    session = f'yerel-{platform}-{name}'
+                    first = hooks['pre_llm_call'](session_id=session, user_message='merhaba', is_first_turn=True,
+                                                  platform=platform)
+                    later = hooks['pre_llm_call'](session_id=session, user_message='klima kargo DHL',
+                                                  platform=platform)
+                    hooks['on_session_finalize'](session_id=session)
+                    if name in admitted:
+                        self.assertIn(canary, first['context'])
+                        self.assertIn('DHL', later['context'])
+                    else:
+                        self.assertIsNone(first)
+                        self.assertIsNone(later)
+        for platform in ('api_server', 'yeni-yuzey', ''):
+            with self.subTest(platform=platform):
+                hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(self.vault))
+                self.assertIsNone(hooks['pre_llm_call'](session_id='etiket-' + platform, user_message='merhaba',
+                                                        is_first_turn=True, platform=platform))
+        events = self.queued()
+        self.assertTrue(events and {e['event'] for e in events} <= {'SessionStart', 'UserPromptSubmit'},
+                        'Admitted local turns record prompts like any turn, but never a SessionEnd')
+        self.assertEqual(len(events), 2 * 3 * len(admitted), 'Only admitted directories reach the adapter')
+        turns = self.state / self.module.TURNS_FILE
+        stored = json.loads(turns.read_text(encoding='utf-8'))['sessions'] if turns.exists() else {}
+        self.assertEqual(stored, {}, 'Local turns never touch the receipt reminder counter')
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(outside))
+        chat = hooks['pre_llm_call'](session_id='kanal', user_message='selam', is_first_turn=True, platform='telegram')
+        self.assertIn(canary, chat['context'], 'Messaging channels are unchanged')
+
+    def test_session_cwd_opt_in_defers_to_a_host_with_submission_directories(self):
+        self.companion_canary()
+        self.opt_in('on')
+        for viewer, cwd in ((True, None), (True, ''), (None, str(self.vault))):
+            with self.subTest(viewer=viewer, cwd=cwd):
+                hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(self.vault),
+                                               submission_cwd=lambda: cwd, is_viewer_submission=lambda: viewer)
+                self.assertIsNone(hooks['pre_llm_call'](session_id='izleyici', user_message='merhaba',
+                                                        is_first_turn=True, platform='tui'))
+
+    def test_session_cwd_setting_fails_closed_and_is_reported(self):
+        self.companion_canary()
+        setting = self.state / self.module.SESSION_CWD_FILE
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(self.vault))
+        for damaged in ('{bozuk', '[]', '{"enabled": "on"}', '{"schema": 1}'):
+            with self.subTest(content=damaged):
+                setting.write_text(damaged, encoding='utf-8', newline='\n')
+                self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
+                self.assertIsNone(hooks['pre_llm_call'](session_id='bozuk', user_message='merhaba',
+                                                        is_first_turn=True, platform='desktop'))
+                shown = json.loads(self.cli('preferences').stdout)
+                self.assertEqual(shown['hermes_session_cwd'], 'off')
+                self.assertIn('hermes_session_cwd_notice', shown)
+                self.assertIn('hermes-session-cwd.json', self.cli('preferences', '--human').stdout)
+                self.assertEqual(setting.read_text(encoding='utf-8'), damaged, 'Reading never rewrites the file')
+        self.opt_in('on')
+        doctor = json.loads(self.cli('doctor').stdout)
+        self.assertEqual(doctor['hermes_session_cwd'], 'on')
+        self.opt_in('off')
+        self.assertEqual(self.module.read_session_cwd(self.state), (False, True))
+        self.assertEqual(json.loads(self.cli('doctor').stdout)['hermes_session_cwd'], 'off')
+        self.assertFalse((self.vault / '.beyin-preferences.json').exists()
+                         and 'session' in (self.vault / '.beyin-preferences.json').read_text(encoding='utf-8'),
+                         'The opt-in is machine-local state, never a shared preference')
+
+    def test_session_cwd_setting_requires_a_small_regular_versioned_file(self):
+        setting = self.state / self.module.SESSION_CWD_FILE
+        valid = '{"schema": 1, "enabled": true}'
+        for invalid in ('{"enabled": true}', '{"schema": 2, "enabled": true}',
+                        '{"schema": true, "enabled": true}', '{"schema": 1, "enabled": true, "extra": 1}',
+                        '{"schema": 1, "enabled": false, "enabled": true}',
+                        '[' * 2000 + ']' * 2000, valid + ' ' * 4096):
+            with self.subTest(invalid=invalid[:55]):
+                setting.write_text(invalid, encoding='utf-8', newline='\n')
+                self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
+        setting.unlink()
+        setting.mkdir()
+        self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
+
+    def test_session_cwd_setting_checks_the_opened_file(self):
+        setting = self.state / self.module.SESSION_CWD_FILE
+        setting.write_text('{"schema": 1, "enabled": true}', encoding='utf-8')
+        other = self.state / 'other.json'
+        other.write_bytes(setting.read_bytes())
+        other_info = other.stat()
+        with patch.object(Path, 'lstat', return_value=other_info):
+            self.assertEqual(self.module.read_session_cwd(self.state), (False, False))
+
+    def test_session_cwd_fallback_ignores_non_string_platform(self):
+        hooks = self.module.make_hooks(self.vault, self.state, session_cwd=lambda: str(self.vault))
+        for platform in ([], {}):
+            with self.subTest(platform=platform):
+                self.assertIsNone(hooks['pre_llm_call'](session_id='gecersiz-platform', user_message='merhaba',
+                                                        is_first_turn=True, platform=platform))
 
 if __name__ == '__main__':
     unittest.main()

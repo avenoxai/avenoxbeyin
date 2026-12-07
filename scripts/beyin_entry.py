@@ -655,7 +655,8 @@ def _client_doctor_issues(result):
         add('hermes', 'kapanış sinyali eksik')
 
     local_context = result.get('hermes_local_context')
-    if isinstance(local_context, dict) and local_context.get('enabled') is False:
+    if (isinstance(local_context, dict) and local_context.get('enabled') is False
+            and result.get('hermes_session_cwd') != 'on'):
         add('hermes', 'yerel CLI/TUI otomatik bağlamı kapalı: bu Hermes revizyonu desteklenmiyor olabilir, '
             'mesaj kanalları etkilenmiyor; kontrol için beyin_v3_hermes_compat.py check')
 
@@ -1050,6 +1051,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Hermes platform ayarlari: ' + '; '.join(h_parts))
         if result.get('hermes_platforms_notice'):
             lines.append(result['hermes_platforms_notice'])
+        if result.get('hermes_session_cwd_notice'):
+            lines.append(result['hermes_session_cwd_notice'])
         if result.get('excluded_components'):
             lines.append('Haric tutulan bilesenler: ' + ', '.join(result['excluded_components']))
         if result.get('exclusion_notice'):

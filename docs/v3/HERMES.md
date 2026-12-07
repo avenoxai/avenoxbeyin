@@ -262,7 +262,7 @@ kanalları (`telegram`, `discord`, `slack`, `mattermost`, `matrix`, `signal`, `w
 kanallar. Yerel bir etiket (`cli/tui/gui/desktop/acp/tool/oneshot/local`) ayarla da kanal
 yapılamaz.
 
-Mesajın gönderen dizinini vermeyen bir yerel istemci ek bağlam almaz. Desktop'ta çalışma alanı olarak kasanın seçilmesi veya oturumun kasada oluşturulmuş olması bu dizinin kanıtı sayılmaz.
+Varsayılan ayarda, mesajın gönderen dizinini vermeyen bir yerel istemci ek bağlam almaz. Desktop'ta çalışma alanı olarak kasanın seçilmesi veya oturumun kasada oluşturulmuş olması bu dizinin kanıtı sayılmaz.
 
 Uyarlama kurulmadan önceki davranış Hermes `22063fc` üzerinde incelendi. Bu sürümde klasik CLI ve `chat -q` turlarını da gateway yürütür.
 `PluginContext.session_cwd()` hem açıkça seçilen dizini hem varsayılan dizini aynı biçimde
@@ -279,9 +279,9 @@ Aynı CLI oturumu vault dışında başka bir terminalden `--resume` ile açıld
 `active_policy().cwd` ve `session_cwd()` hâlâ oturumun oluşturulduğu vault'u
 gösterebilir. Yamasız Hermes `prompt.submit` isteğinde gönderen terminalin dizinini
 kabul etmez. İlk mesajı da sonradan bağlanan bir istemci gönderebilir.
-Dolayısıyla standart CLI ve TUI'de klasöre göre otomatik bağlam verebilmek için
+Varsayılan ayarda standart CLI ve TUI'de klasöre göre otomatik bağlam verebilmek için
 Hermes'in **her mesajı gönderen istemcinin yerel çalışma dizinini** o turla
-birlikte eklentiye iletmesi gerekir. Bu bilgi sağlanana kadar yerel tura bağlam verilmez.
+birlikte eklentiye iletmesi gerekir.
 [Oturumu sürdürme](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/hermes_cli/gateway_chat.py#L127-L134),
 [mesaj kabul alanları](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_controls.py#L680-L699),
 [oturum dizininin tura bağlanması](https://github.com/NousResearch/hermes-agent/blob/22063fc099ec9ad8357d7f8f6e6248a0400680d3/gateway/session_policy.py#L888-L912).
@@ -352,9 +352,10 @@ Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilit
   terminal otomatik bağlam alır. Aynı konuşmaya dışarıdan yeniden bağlanırsan o terminalin
   yeni mesajına Beyin bağlamı eklenmez.
 - **Gönderen dizini bulunmayan yerel turlar.** Uyarlamasız CLI/TUI, Desktop ve ACP gibi
-  istemcilerde yeni otomatik bağlam verilmez. Elle arama için kasada
+  istemcilerde varsayılan ayarda yeni otomatik bağlam verilmez. Elle arama için kasada
   `python3 beyin.py context "konu" --harness hermes` çalıştırabilirsin. Mevcut indeksten
   okumak için `--no-sync` ekle. Makbuz için `beyin.py receipt --harness hermes` kullanılır.
+  İstersen aşağıdaki isteğe bağlı oturum dizini ayarını açabilirsin.
 - **`api_server` ve `msgraph_webhook`** bağlam almaz. Hermes bunları mesajlaşma kanalı saymaz;
   `api_server`'ı herhangi bir klasördeki yerel bir araç çağırabilir. Kimin kullandığını biliyorsan
   tanıt: `python3 beyin.py preferences --hermes-unattended-platform api_server`.
@@ -370,6 +371,39 @@ Telegram, Discord, Slack, Mattermost ve Hermes'in diğer yerleşik kanalları, `
 `webhook` ve `hermes-platforms.json` içindeki kanallar eskisi gibi vault bağlamını alır. Bir kanal
 sohbeti için Hermes vault dışında bir dizin bildirse bile bağlam alması da eskisi gibidir.
 
+#### İsteğe bağlı: oturum dizini ile yerel bağlam
+
+Uyarlamanın desteklemediği bir Hermes sürümünde ya da Desktop'ta (Bots sohbetleri dahil) yerel
+turlara bağlam vermek için makineye özgü bir ayar açılabilir ([#1178](https://github.com/avenoxai/avenoxbeyin/issues/1178)):
+
+```sh
+python3 beyin.py preferences --hermes-session-cwd on    # kapatmak için: off
+```
+
+Ayar varsayılan olarak kapalıdır ve runtime klasöründeki `hermes-session-cwd.json` dosyasında
+durur; `.beyin-preferences.json` şemasına girmez, rollback güvenlidir. Açıkken yalnız şu turlar
+bağlam alır:
+
+- Hermes `submission_cwd` sağlamıyor. Uyarlama kuruluysa yukarıdaki sıkı kural geçerli kalır ve
+  bu ayar hiçbir şey eklemez.
+- Callback'in `platform` değeri yerel bir yüzey (`cli`, `tui`, `desktop`, ...).
+- `ctx.session_cwd()` mutlak, var olan ve çözüldükten sonra vault kökünde ya da altında bir dizin.
+
+Bu dizin, oturumun kayıtlı çalışma alanıdır; çalışma alanı seçmemiş oturumda profilin
+`terminal.cwd` değeridir. Ayarı açmak bu yüzden bir güven kararıdır:
+
+- Vault'ta başlamış bir oturum başka bir terminalden ya da uzaktan bağlanan bir istemciden
+  sürdürülürse bağlam almaya devam eder. Hermes bu farkı eklentiye bildirmez.
+- Profilin `terminal.cwd` değeri vault ise, çalışma alanı seçmeden açılan her yerel oturum
+  bağlam alır. Desktop'ta Bots sohbetlerinin bağlam alması için kullanılan yol budur.
+- Uzak bir terminal backend'inde (SSH, konteyner) aynı yazılışta yerel bir dizin varsa ayrım
+  yapılamaz. Ayarı yalnız yerel terminal backend'iyle aç.
+
+Yerel turlar tur sayacına girmez: makbuz hatırlatması gelmez ve eklenti `SessionEnd` yazmaz.
+Adaptör her kabul edilen turu kaydettiği için `doctor` bu oturumları kapanış sinyali eksik
+oturum olarak sayabilir; bu bir gözlem boşluğudur, eksik makbuz değildir. Ayar açıkken
+`doctor` desteklenmeyen sürüm için yerel bağlamın kapalı olduğu uyarısını göstermez.
+
 #### Bilinen sınır: geçmişten tekrar
 
 Hermes, kullandığı istek yoluna göre bir turda eklenen bağlamı o mesajla birlikte saklayabilir
@@ -379,8 +413,9 @@ ve sonraki isteklerde konuşma geçmişinin parçası olarak modele yeniden gön
 Eklenti yalnız yeni turun bağlamına karar verir; Hermes'in sakladığı geçmişi değiştirmez. Bu
 yüzden:
 
-- Bir mesajlaşma kanalında vault bağlamı almış bir sohbet CLI veya Desktop'ta yerel etiketle
-  devam ettirilirse yeni turda Beyin bağlam eklemez. Önceki turların saklanan vault metni
+- Oturum dizini ayarı kapalıyken, bir mesajlaşma kanalında vault bağlamı almış bir sohbet CLI
+  veya Desktop'ta yerel etiketle devam ettirilirse Beyin yeni tura ancak gönderim dizini vault
+  içinde doğrulanırsa bağlam ekler. Önceki turların saklanan vault metni
   geçmişle birlikte yine modele gidebilir.
 - Bu güncellemeden önce vault dışındaki bir klasörde başlamış yerel bir sohbet devam ettirilirse
   eski sürümün eklediği bağlam da aynı şekilde geçmişte kalır.
