@@ -1172,6 +1172,50 @@ And another link on line 8: [[Components/Auth]].
         self.assertIn("- [[knowledge/code-first.md|`beyin.py` Kılavuzu]]", moc)
         self.assertNotIn("kurulum yorumu", moc)
 
+    def test_moc_title_uses_the_same_snapshot_as_visibility(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "snapshot.md"
+        note.write_text('---\n{"title": "Ortak Başlık"}\n---\n', encoding="utf-8")
+        private_source = '---\n{"visibility": "private", "title": "Gizli Başlık"}\n---\n'
+        original_skip_reason = linter._moc_skip_reason
+
+        def change_after_check(metadata, relative, *args):
+            reason = original_skip_reason(metadata, relative, *args)
+            if relative == "knowledge/snapshot.md":
+                note.write_text(private_source, encoding="utf-8")
+            return reason
+
+        with patch.object(linter, "_moc_skip_reason", side_effect=change_after_check):
+            linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("[[knowledge/snapshot.md|Ortak Başlık]]", moc)
+        self.assertNotIn("Gizli Başlık", moc)
+
+    def test_moc_title_falls_back_when_json_decodes_to_a_lone_surrogate(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "unicode.md"
+        note.write_text('---\n{"title": "\\ud800"}\n---\n# Geçerli Başlık\n', encoding="utf-8")
+        linter.generate_moc(self.vault)
+        self.assertIn("[[knowledge/unicode.md|Geçerli Başlık]]",
+                      (folder / "MOC.md").read_text(encoding="utf-8"))
+        self.assertEqual(linter.extract_note_title(note), "Geçerli Başlık")
+
+    def test_moc_title_preserves_yaml_number_spelling(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        for name, title in (("exponent", "1e3"), ("decimal", "1.20"), ("zero", "-0")):
+            note = folder / f"{name}.md"
+            note.write_text(f"---\ntitle: {title}\n---\n", encoding="utf-8")
+            with self.subTest(title=title):
+                self.assertEqual(linter.extract_note_title(note), title)
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("[[knowledge/exponent.md|1e3]]", moc)
+        self.assertIn("[[knowledge/decimal.md|1.20]]", moc)
+        self.assertIn("[[knowledge/zero.md|-0]]", moc)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -284,8 +284,11 @@ def _withheld_metadata(metadata):
             or _status_word(metadata) in RETIRED_STATUSES)
 
 
-def _note_metadata(vault_root, path, *, include_withheld=False):
-    """Read note metadata, or flag unparseable frontmatter / withheld path for the withheld index."""
+def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
+    """Read note metadata or flag a withheld path or unparseable frontmatter for the index.
+
+    With include_content, return the metadata, parsed body and source text from the same read.
+    """
     from beyin_v3_sync import _has_conflict_markers, parse
     try:
         relative = path.relative_to(vault_root).as_posix()
@@ -295,7 +298,7 @@ def _note_metadata(vault_root, path, *, include_withheld=False):
             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
         text = path.read_text(encoding='utf-8-sig')
         try:
-            metadata, _ = parse(text)
+            metadata, body = parse(text)
         except ValueError:
             if include_withheld and path.is_file() and not _has_conflict_markers(text):
                 return _UNPARSEABLE_FRONTMATTER
@@ -304,7 +307,7 @@ def _note_metadata(vault_root, path, *, include_withheld=False):
         return None
     if not include_withheld and _withheld_metadata(metadata):
         return None
-    return metadata
+    return (metadata, body, text) if include_content else metadata
 
 
 def build_vault_index(vault_root, target_folder=None):
@@ -678,20 +681,10 @@ def extract_note_title(full_path):
     except Exception:
         return path.stem
 
-    metadata, body = None, content
     try:
         metadata, body = parse(content)
     except ValueError:
-        pass
-
-    if isinstance(metadata, dict):
-        title = metadata.get("title")
-        if isinstance(title, str) and title.strip():
-            return title.strip()
-        if isinstance(title, (int, float)) and not isinstance(title, bool):
-            return str(title)
-
-    if metadata is None:
+        metadata, body = {}, content
         lines = content.splitlines()
         if lines and lines[0].strip() == "---":
             for idx, line in enumerate(lines[1:], 1):
@@ -703,14 +696,35 @@ def extract_note_title(full_path):
                     val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
                     if val:
                         return val
+    return _note_title(path.stem, metadata, body, content)
 
+
+def _note_title(stem, metadata, body, content):
+    title = metadata.get("title")
+    if isinstance(title, str):
+        title = title.strip()
+        try:
+            title.encode("utf-8")
+        except UnicodeEncodeError:
+            # A JSON escape can decode to a lone surrogate even in a UTF-8 source.
+            title = ""
+        if title:
+            return title
+    elif isinstance(title, (int, float)) and not isinstance(title, bool):
+        # Preserve the spelling of legacy YAML titles such as 1e3 and 1.20.
+        header = content[:len(content) - len(body)].partition("\n")[2].lstrip()
+        if not header.startswith("{"):
+            for line in header.splitlines():
+                if line.startswith("title:"):
+                    return line.partition(":")[2].split("#", 1)[0].strip()
+        return str(title)
     for _line_idx, line in _lines_outside_code(body, blank_inline_code=False):
         stripped = line.strip()
         if stripped.startswith("# ") and not stripped.startswith("## "):
             heading = stripped[2:].strip()
             if heading:
                 return heading
-    return path.stem
+    return stem
 
 
 class MocConflict(ValueError):
@@ -942,9 +956,10 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             f_path = Path(root) / f
             if f_path == moc_path or f_path.resolve() == moc_path.resolve():
                 continue
-            metadata = _note_metadata(vault_root, f_path)
-            if metadata is None:
+            note = _note_metadata(vault_root, f_path, include_content=True)
+            if note is None:
                 continue
+            metadata, body, content = note
 
             rel_to_vault = f_path.relative_to(vault_root).as_posix()
             if _norm_key(rel_to_vault) in withheld_paths:
@@ -954,7 +969,7 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
                 skipped[reason] += 1
                 continue
             rel_to_folder = f_path.relative_to(folder_path).as_posix()
-            title = _link_title(extract_note_title(f_path), f_path.stem)
+            title = _link_title(_note_title(f_path.stem, metadata, body, content), f_path.stem)
 
             category = Path(rel_to_folder).parent.as_posix()
             if category == ".":
