@@ -181,6 +181,57 @@ class ReferencesTest(unittest.TestCase):
                    '[etiket <!-- açıklama -->](real.md)\n')
         self.assertEqual(self.dead(), [('AGENTS.md', 3, 'real.md')])
 
+    def test_percent_encoded_fragment_and_query_characters_in_markdown_links(self):
+        self.write('knowledge/C#.md', '# C#\n')
+        self.write('knowledge/Issue #42.md', '# Issue 42\n')
+        self.write('knowledge/100% #1.md', '# Yüzde\n')
+        self.write('knowledge/#etiket.md', '# Etiket\n')
+        self.write('knowledge/a.md', '# A\n')
+        live_lines = [
+            '[C#](knowledge/C%23.md)',
+            '[C# uzantisiz](knowledge/C%23)',
+            '[C# baslik](knowledge/C%23.md#kurulum)',
+            '[C# sorgu](knowledge/C%23.md?v=1#kurulum)',
+            '[Issue](knowledge/Issue%20%2342.md#ozet)',
+            '[Yuzde](knowledge/100%25%20%231.md)',
+            '[Etiket](knowledge/%23etiket.md)',
+            '[Aci](<knowledge/C%23.md#kurulum>)',
+            '[Normal](knowledge/a.md?v=1#bolum)',
+            '[Capa](#bolum) [Sorgu](?v=1) [SorguCapa](?v=1#bolum) [Dis](https://example.com/a%23b?q=1#f)',
+        ]
+        if os.name != 'nt':
+            self.write('knowledge/neden?.md', '# Neden\n')
+            live_lines.extend([
+                '[Soru](knowledge/neden%3F.md?v=1#bolum)',
+                '[SoruAci](<knowledge/neden%3F.md#bolum>)',
+            ])
+        self.write('AGENTS.md', '\n'.join(live_lines) + '\n')
+        self.assertEqual(self.dead(), [])
+
+        self.write('AGENTS.md', '\n'.join([
+            '[Yok 1](knowledge/C%23%20Yok.md#bolum)',
+            '[Yok 2](knowledge/%23silinmis.md)',
+            '[Yok 3](%23kok-yok.md)',
+            '[Yok 4](knowledge/%3Fsoru.md)',
+            '[Yok 5](%3Fkok-soru.md)',
+            '[Yok 6](knowledge/soru%3Fyok.md?v=1#bolum)',
+            '[Kapanmamis](<knowledge/C%23%20Kapanmamis.md#bolum)',
+            '[Bozuk](knowledge/bozuk%ZZ.md#bolum)',
+            '[EksikYuzde](knowledge/yuzde%.md?v=1#bolum)',
+            '',
+        ]))
+        self.assertEqual(self.dead(), [
+            ('AGENTS.md', 1, 'knowledge/C# Yok.md'),
+            ('AGENTS.md', 2, 'knowledge/#silinmis.md'),
+            ('AGENTS.md', 3, '#kok-yok.md'),
+            ('AGENTS.md', 4, 'knowledge/?soru.md'),
+            ('AGENTS.md', 5, '?kok-soru.md'),
+            ('AGENTS.md', 6, 'knowledge/soru?yok.md'),
+            ('AGENTS.md', 7, 'knowledge/C# Kapanmamis.md'),
+            ('AGENTS.md', 8, 'knowledge/bozuk%ZZ.md'),
+            ('AGENTS.md', 9, 'knowledge/yuzde%.md'),
+        ])
+
 
 class DoctorIntegrationTest(unittest.TestCase):
     def setUp(self):
