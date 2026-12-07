@@ -208,6 +208,8 @@ python3 beyin.py preferences --promotion on
 Companion klasörü, kasa sınıfı adlar (`Kasa`, `Şifreler`, `Müşteriler`, `Özel`, `Private` gibi, emoji ya da numara önekli yazımlar dahil), arşiv, şablon ve kod klasörleri bu sinyallerin hepsinden muaftır. Ayarlar, eski sürümler bilinmeyen tercih alanını reddettiği için `.beyin-preferences.json` içinde değil, runtime klasöründeki `hygiene.json` dosyasında tutulur; makineye özeldir, profil değişimi onlara dokunmaz ve rollback güvenlidir. Kapatmak için aynı seçeneği `off` ile ver.
 
 
+Kelime tavanı ve gelen kutusu raporu, UTF-8 BOM ile başlayan Markdown notlarının frontmatter bilgilerini de okur.
+
 ### Gelen kutusu raporu
 
 ```bash
@@ -339,6 +341,7 @@ python3 beyin.py preferences --context-dedupe on
 - Tümü tekrar sayılan bir istem süreklilik çapasını (`topic-refs`) silmez; sıkıştırmadan sonra gelen kısa bir devam mesajı konuyu kaybetmez.
 - Defter oturum başına en çok 512 kayıt ve kayıt başına 8 pencere tutar (en eskisi düşer). Her yazımda 24 saatten eski defterler silinir ve en fazla 128 defter tutulur.
 - Ayar, rollback güvenliği için `.beyin-preferences.json` içinde değil, runtime klasöründeki `context-dedupe.json` dosyasında tutulur (varsayılan kapalı). Kapatmak için `--context-dedupe off`.
+- `context-dedupe.json` ve oturum defterleri, UTF-8 BOM ile kaydedildiğinde de okunur.
 
 ## Açık aramada bütçe paylaşımı (`--context-share`) ve aday listesi (`--list`)
 
@@ -378,9 +381,9 @@ Her mesajda hook'un eklediği bağlam (`context_mode: turn`) strict aramadan gel
 - Sorgu ayıklama: sohbet dolgusu olan Türkçe edat ve yardımcı sözcükler (`da`, `daha`, `yeni`, `çok`, `tamam`, ...) tam yüzeyleriyle, köke indirmeden önce sorgudan çıkarılır (#722 ile aynı yöntem). Notlar değişmeden indekslenir; `yenisi`, `yeniden` gibi başka sözcükler terim olarak kalır.
 - Strict aramada şemalı URL'den şema, `www`, uzantı ve IPv4 host ayıklanır; çıplak host yalnız `www.`, genel uzantı (com, net, org, io, dev, app, ai, info, xyz) veya `co.uk` türü ikinci düzey uzantıyla ayıklanır; `main.py` gibi dosya adları kalır.
 - Onay mesajları: yalnız onay veya devam sözcüklerinden (`evet`, `tamam, devam`, `Yes, done`) oluşan bir mesaj bağlam eklemez. Tek bir konu sözcüğü (`durum`) ya da kimlik mesajı canlı tutar.
-- Kimlikler: `D-68`, `ADR-0007`, `CVE-2026-109619` gibi tireli harf-rakam kimlikleri hem tireli hem bitişik yazımıyla (`d-68`, `d68`) iki tarafta da terim olur. Tek bir tam kimlik iki ortak kelime kuralını karşılar ve `strict_floor` eşiğini aşar; sıralama ve 5 kaynak sınırı aynen geçerlidir. İlk sayısı tek haneli adlar (`utf-8`, `gpt-4`) kimlik sayılmaz. Bu terimler pasaj önbelleğinin kelime ayırıcısını değiştirir; önbellek bir kez yeniden kurulur.
+- Kimlikler: `D-68`, `ADR-0007`, `CVE-2026-109619` gibi tireli harf-rakam kimlikleri hem tireli hem bitişik yazımıyla (`d-68`, `d68`) eşleşebilir. Örneğin `ADR-0007` sorgusu, pasajda ayrıca `ADR` sözcüğü geçse de `ADR0007` yazımını bulur. Kısa sorguda tek bir tam kimlik iki ortak kelime kuralını karşılar ve `strict_floor` eşiğini aşar; sıralama ve 5 kaynak sınırı aynen geçerlidir. İlk sayısı tek haneli adlar (`utf-8`, `gpt-4`) kimlik sayılmaz. Uzun yapıştırmalarda kimliğin bitişik yazımı da nadir terim olarak seçilebilir.
 - Kabul ve sıralama: bir blok en az iki ortak kelime ister. Ağırlık mevcut göreli idf ailesiyle hesaplanır, soru kapsamasıyla (`ortak kelime / soru kelimesi`, payda en fazla 4) çarpılır ve `strict_floor` altında kalırsa blok elenir. Kabul blok frekansıyla, kabul edilen kaynakların sıralaması kaynak frekansıyla yapılır; çok bölüme ayrılmış bir not kendi kelimelerini yaygın göstermez. Uzun, sohbet havasında yazılmış bir mesaj uzunluğu yüzünden elenmez (aşağıdaki yapıştırma sınırının altında). Proje seçiliyse proje kelimeleri eşleşme sayılmaz.
-- Uzun yapıştırma: 1500 karakteri ya da 120 strict kelimeyi aşan bir mesaj (devir notu, rapor, brif) yazılmış bir soru değil yapıştırılmış metin sayılır; her ortak kelimeyi içerdiği için eşleşme kapısını doldurur ve alakasız notlar getirir. Bu mesajda en fazla bir kaynakta veya kaynakların en fazla %25’inde geçen kelimeler değerlendirilir, vault'ta geçen en nadir 12 kelime tutulur ve bir blok bunlardan dördünü paylaşmalıdır (kalan kelime dörtten azsa hepsini). Yalnız hook'un strict yolu etkilenir; sınırlar `LONG_CHARS`, `LONG_TERMS`, `LONG_SHARE`, `LONG_KEEP`, `LONG_MIN_SHARED` sabitleridir.
+- Uzun yapıştırma: 1500 karakteri ya da 120 strict kelimeyi aşan bir mesaj (devir notu, rapor, brif) yazılmış bir soru değil yapıştırılmış metin sayılır; her ortak kelimeyi içerdiği için eşleşme kapısını doldurur ve alakasız notlar getirir. Bu mesajda en fazla bir kaynakta veya kaynakların en fazla %25’inde geçen kelimeler değerlendirilir, vault'ta geçen en nadir 12 kelime tutulur ve bir blok bunlardan dördünü paylaşmalıdır (kalan kelime dörtten azsa hepsini). Seçilen tireli kimlik doğrudan eşleştiğinde tek başına yeterlidir. Bitişik yazım kendi kaynak sıklığıyla nadirlik sınırına tabidir ve ortak kelime sayısına bir katkı yapar. Yalnız hook'un strict yolu etkilenir; sınırlar `LONG_CHARS`, `LONG_TERMS`, `LONG_SHARE`, `LONG_KEEP`, `LONG_MIN_SHARED` sabitleridir.
 - Kapılar aynıdır: görünürlük, güven, proje, tazelik ve supersede kuralları not düzeyindeki yolla aynı `_eligible()` fonksiyonundan geçer; bütçe ve citation sözleşmesi aynı `pack_context`'tir.
 - Boş sonuç bir cevaptır. Not düzeyindeki eski yola yalnız gerçek bir hata olduğunda ya da indeks ilk kez kurulurken dönülür.
 
@@ -526,6 +529,8 @@ Ayar runtime klasöründeki `hermes-platforms.json` dosyasında tutulur (`{"sche
 ### Claude Code ve Antigravity bağlam doluluğu
 
 `python3 beyin.py preferences --context-fill on` ile kasa içindeki ve global köprüdeki Claude Code ve Antigravity oturumlarında devir kartı hatırlatmasını açabilirsin. Antigravity'de sayı, kayıt dosyasının (`transcriptPath`) son kısmındaki en yeni `PLANNER_RESPONSE` adımının giriş ve önbellek tokenlerinden okunur; hatırlatma `{"decision":"continue"}` olarak bir kez gelir, devam eden `Stop` yeniden sorulmaz. Varsayılan olarak kapalıdır. İlk uyarı 150.000 giriş ve önbellek tokeninde gelir. Son uyarıdan itibaren 75.000 token daha birikince tekrarlanır. Uyarı ulaşılan token sayısını ve aşılan eşiği yazar; pencerenin dolduğu anlamına gelmez, çünkü otomatik sıkıştırma pencere dolmadan da gelebilir. Eşikleri değiştirmek için `--context-fill-first` ve `--context-fill-repeat` kullan. Sıkıştırma (Antigravity'de yeni bir `CHECKPOINT` adımı) ve oturum sonu sayacı sıfırlar. Stop kaydının son kısmı okunabilirse yalnız sayaç ve zaman makineye özel durumda saklanır.
+
+Claude Code `Stop` olayında sayı satır içi dökümden okunuyorsa son turdaki en yeni geçerli asistan sayımı kullanılır. Dökümde tur sınırı ya da ana oturuma ait bir asistan kaydı varsa üst düzey `usage` değerine dönülmez ve turu başlatan kullanıcı isteminde `[kaydetme]` varsa hatırlatma verilmez.
 
 ## Kişi notu şablonu
 
