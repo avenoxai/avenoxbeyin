@@ -258,6 +258,69 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(res['rule_change'], [{'old': first, 'new': first_new},
                                             {'old': second, 'new': second_new}])
 
+    def test_a_fenced_example_cannot_pair_independent_live_rule_edits(self):
+        source = 'companion/Kurallar.md'
+        old, new = '- Şablon A kullan.', '- B biçimine geç.'
+        self.write(source, f'\ufeff{old}\n```\n{old}\n```\nSon\n'.encode())
+        res = self.note_edit_cli(source, (f'```\n{old}\n```', f'```\n{new}\n```'),
+                                (f'\ufeff{old}\n', '\ufeff'), ('Son', f'Son\n{new}'))
+        self.assertEqual(res['status'], 'written')
+        self.assertNotIn('rule_change', res)
+
+    def test_rule_changes_respect_fences_added_by_earlier_edits(self):
+        source = 'companion/Kurallar.md'
+        old, new = '- Şablon A kullan.', '- B biçimine geç.'
+        self.write(source, f'Baş\r\n{old}\nSon\n'.encode())
+        res = self.note_edit_cli(source, ('Baş', 'Baş\n```'), (old, new),
+                                (f'{new}\nSon', f'{new}\n```\n{new}\nSon'))
+        self.assertEqual(res['status'], 'written')
+        self.assertNotIn('rule_change', res)
+
+    def test_rule_change_context_budget_does_not_block_the_write(self):
+        source = 'companion/Kurallar.md'
+        old, new = '- Şablon A kullan.', '- B biçimine geç.'
+        prefix = '```\nÖrnek\n```\n'
+        path = self.write(source, f'{prefix}{old}\n'.encode())
+        request = self.request(old, new, source)
+        with patch('beyin_v3_notes._RULE_CHANGE_CONTEXT_BUDGET', len(prefix)):
+            res = self.engine.note_edit(request)
+        self.assertEqual(res['status'], 'written')
+        self.assertNotIn('rule_change', res)
+        self.assertEqual(path.read_bytes(), f'{prefix}{new}\n'.encode())
+
+    def test_an_ambiguous_block_replacement_does_not_claim_individual_pairs(self):
+        source = 'companion/Kurallar.md'
+        old = '- Şablon A kullan.\n- Listeyi aç.'
+        new = '- B biçimine geç.\n- Arşive kaldır.'
+        self.write(source, (old + '\n').encode())
+        res = self.note_edit_cli(source, (old, new))
+        self.assertEqual(res['status'], 'written')
+        self.assertNotIn('rule_change', res)
+
+    def test_a_removed_secret_is_not_exposed_by_a_repeat_count_hint(self):
+        from beyin_v3_preferences import save
+        source = 'companion/Kurallar.md'
+        old = '- Dosya şablonunu her zaman kullan sk-' + 'SyntheticOnly' * 3
+        new = '- Dosya şablonunu her zaman kullan.'
+        self.write(source, (old + '\n').encode())
+        doubled = old + '\n' + old
+        self.engine.note_edit(self.request(old, doubled, source))
+        self.engine.note_edit(self.request(doubled, old, source))
+        self.assertEqual(self.rule_counts(), {old: 2})
+        save(self.vault, {'secret_filter': True})
+        request = dict(self.request(old, new, source), idempotency_key='repeat-count-hint')
+        res = self.engine.note_edit(request)
+        self.assertEqual(res['status'], 'written')
+        self.assertNotIn('similar_rule', res)
+        self.assertNotIn('rule_change', res)
+        record = self.vault / LOCAL_DIRECTORY / 'idempotency'
+        record /= hashlib.sha256(b'repeat-count-hint').hexdigest() + '.json'
+        self.assertNotIn('similar_rule', json.loads(record.read_text(encoding='utf-8')))
+        replay = self.engine.note_edit(request)
+        self.assertTrue(replay['idempotent'])
+        self.assertNotIn('similar_rule', replay)
+        self.assertEqual(self.rule_counts(), {new: 2})
+
     def test_each_exact_repeat_in_one_request_counts(self):
         source = 'companion/Kurallar.md'
         encrypt = '- Encrypt payroll exports'
