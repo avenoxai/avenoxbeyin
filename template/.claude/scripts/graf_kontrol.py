@@ -58,7 +58,14 @@ def _atlanir(path: Path, kok: Path) -> bool:
 
 
 def _strip_inline_code(line: str) -> str:
-    """Strip CommonMark inline code spans while respecting escaped backticks."""
+    """Strip same-line code spans while respecting escaped opening backticks."""
+    if "`" not in line:
+        return line
+
+    # An unmatched opener must not rescan the rest of a long line.
+    last_run_ends = {
+        match.end() - match.start(): match.end() for match in re.finditer(r"`+", line)
+    }
     out: list[str] = []
     index = 0
     length = len(line)
@@ -74,7 +81,8 @@ def _strip_inline_code(line: str) -> str:
                 run += 1
             cursor = index + run
             matched_end: int | None = None
-            while cursor < length:
+            last_possible_end = last_run_ends.get(run, cursor)
+            while cursor < last_possible_end:
                 if line[cursor] == "`":
                     close_run = 1
                     while cursor + close_run < length and line[cursor + close_run] == "`":
@@ -109,7 +117,8 @@ def _wikilink_metni(text: str) -> str:
     kept: list[str] = []
     fence_character: str | None = None
     fence_length = 0
-    for line in text.splitlines():
+    # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
+    for line in text.split("\n"):
         match = OPEN_FENCE.match(line)
         if match:
             marker, trailing = match.groups()
@@ -128,8 +137,8 @@ def _wikilink_metni(text: str) -> str:
                 fence_length = 0
                 continue
         if fence_character is None:
-            kept.append(_strip_inline_code(line))
-    return "\n".join(kept)
+            kept.append(line)
+    return "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
 
 
 def _hedef(raw: str) -> str:

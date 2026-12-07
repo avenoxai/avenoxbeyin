@@ -1129,12 +1129,32 @@ class GrafKontrolTest(unittest.TestCase):
         self.assertEqual(orphans, [Path("hub.md")])
 
     def test_fence_closes_only_with_spaces_or_tabs_after_marker(self) -> None:
-        self.write("hub.md", "```md\n```\u00a0\n[[sahte]]\n``` \t\n[[hedef]]\n")
+        self.write("hedef.md", "gövde")
+        for non_closer in ("```\u00a0", "```\v", "```\f", "```\u2028", "kod\u2028```"):
+            with self.subTest(non_closer=non_closer):
+                self.write(
+                    "hub.md", f"```md\n{non_closer}\n[[sahte]]\n``` \t\n[[hedef]]\n"
+                )
+                _, broken, orphans = GRAF.tara(self.vault)
+                self.assertEqual(broken, [])
+                self.assertEqual(orphans, [Path("hub.md")])
+
+    def test_many_unmatched_backtick_runs_do_not_delay_graph_scan(self) -> None:
+        runs = "x".join("`" * length for length in range(1, 1413))
+        self.write("hub.md", f"metin {runs} [[hedef]]\n")
         self.write("hedef.md", "gövde")
 
-        _, broken, orphans = GRAF.tara(self.vault)
-        self.assertEqual(broken, [])
-        self.assertEqual(orphans, [Path("hub.md")])
+        result = subprocess.run(
+            [sys.executable, str(SOURCE_SCRIPTS / "graf_kontrol.py"), "--tam"],
+            cwd=self.vault,
+            capture_output=True,
+            encoding="utf-8",
+            env=inherited_env(),
+            timeout=6,
+            check=True,
+        )
+        self.assertIn("taranan: 2 not | kirik baglanti: 0 | yetim not: 1", result.stdout)
+        self.assertEqual(result.stdout.splitlines()[-1].strip(), "hub.md")
 
 
 if __name__ == "__main__":
