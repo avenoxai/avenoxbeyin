@@ -3439,7 +3439,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 share = None
 
             if read_only_context:
-                result = store.context_for(args.harness, explicit=True, share=share, **params)
+                result = store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
                 result['source_sync'] = {'status': 'skipped', 'reason': 'explicit_no_sync'}
             else:
                 refreshed = sync.sync()
@@ -3452,7 +3452,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     from beyin_v3_jev import advise_context
                     result = advise_context(sync.store, **params)
                 else:
-                    result = sync.store.context_for(args.harness, explicit=True, share=share, **params)
+                    result = sync.store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
                 view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
                 if view_conflicts:
                     result['view_conflicts'] = view_conflicts
