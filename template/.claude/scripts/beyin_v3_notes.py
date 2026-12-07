@@ -746,7 +746,7 @@ def _rule_lines(text):
             yield line.strip()
 
 
-def _replaced_rules(original, edits, removed, added):
+def _replaced_rules(original, edits, removed, added, *, strip_bom=False):
     """(old line, new line) pairs that one targeted edit replaced: the old line is in that edit's
     matched lines and leaves the file, the new line is in what the same edit wrote."""
     crlf = '\r\n' in original
@@ -762,8 +762,13 @@ def _replaced_rules(original, edits, removed, added):
         first = original.rfind('\n', 0, start) + 1
         last = original.find('\n', end)
         last = len(original) if last < 0 else last
-        before = {line.strip() for line in original[first:last].splitlines()}
-        after = {line.strip() for line in (original[first:start] + new + original[end:last]).splitlines()}
+        before_text = original[first:last]
+        after_text = original[first:start] + new + original[end:last]
+        if strip_bom and first == 0:
+            before_text = before_text.removeprefix('\ufeff')
+            after_text = after_text.removeprefix('\ufeff')
+        before = {line.strip() for line in before_text.splitlines()}
+        after = {line.strip() for line in after_text.splitlines()}
         pairs.update((gone, line) for gone in before - after if gone in removed
                      for line in after - before if line in added)
     return pairs
@@ -773,18 +778,22 @@ def _rule_change(original, updated, edits):
     """Each rule line an edit of Kurallar.md replaced, as {'old', 'new'}, in file order.
 
     Only informs: whether the new wording reverses the old one is not decided here, and nothing
-    is rejected. The pairs are the evidence _similar_rule moves a count on, before any similarity.
+    is rejected. Like _similar_rule, this pairs lines in the same edit, without scoring similarity.
     """
     from collections import Counter
-    old = Counter(_rule_lines(original))
-    new = Counter(_rule_lines(updated))
+    old = Counter(_rule_lines(original.removeprefix('\ufeff')))
+    new = Counter(_rule_lines(updated.removeprefix('\ufeff')))
     added = new - old
     if len(old) > 1000 or sum(added.values()) > 20:
         return None  # the same bound as the repeat diagnostics
     removed = {line for line in old if not new[line]}
-    pairs = _replaced_rules(original, edits, removed, set(added))
-    return [{'old': gone, 'new': line} for gone, line in
-            sorted(pairs, key=lambda pair: (original.find(pair[0]), updated.find(pair[1])))] or None
+    if not removed or not added:
+        return None
+    pairs = _replaced_rules(original, edits, removed, set(added), strip_bom=True)
+    old_order = {line: index for index, line in enumerate(old)}
+    new_order = {line: index for index, line in enumerate(new)}
+    ordered = sorted(pairs, key=lambda pair: (old_order[pair[0]], new_order[pair[1]]))
+    return [{'old': gone, 'new': line} for gone, line in ordered] or None
 
 
 def _similar_rule(engine, source, original, updated, edits=None):
@@ -964,7 +973,7 @@ def _apply(engine, request, committed, finalize=None):
                 raise ValueError('edits must be a list of {old, new} objects')
             if not request.get('edits'):
                 raise ValueError('existing source requires nonempty targeted edits')
-            text = decode_utf8(raw)
+            original = text = decode_utf8(raw)
             _human(text)
             # Like checkpoint: any CRLF makes new edit text CRLF, so a note mixed by an older
             # LF edit heals instead of mixing further. A note without CRLF keeps exact bytes.
@@ -1061,21 +1070,24 @@ def _apply(engine, request, committed, finalize=None):
         # Derived homepage cells may update this source again. Finish them under
         # the writer lock before publishing the keyed operation's final hash.
         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
+        change = None
         if raw is not None and Path(source).name == 'Kurallar.md':
             try:
-                similar = _similar_rule(engine, source, decode_utf8(raw), text, request.get('edits'))
+                similar = _similar_rule(engine, source, original, text, request.get('edits'))
             except Exception:
                 similar = None  # Optional local diagnostics cannot invalidate a committed write.
             if similar:
                 written_details['similar_rule'] = similar
             try:
-                change = _rule_change(decode_utf8(raw), text, request.get('edits'))
+                change = _rule_change(original, text, request.get('edits'))
+                if change and engine._protect(original)[1]:
+                    change = None  # Do not echo a secret the edit removed.
             except Exception:
                 change = None
-            if change:
-                written_details['rule_change'] = change
         if idempotency_file:
             _seal_idempotency(idempotency_file, written_details, fingerprint, written_details)
+        if change:
+            written_details['rule_change'] = change  # Return rule text only in the live response.
     if refs:
         written_details['evidence_refs'] = refs
     return engine._write_diagnostics(written_details, result)

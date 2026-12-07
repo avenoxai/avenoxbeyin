@@ -211,6 +211,53 @@ class NoteEditTest(unittest.TestCase):
         res = self.note_edit_cli(source, (new, new + '  '))
         self.assertNotIn('rule_change', res)
 
+    def test_a_rule_change_does_not_echo_a_removed_secret(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {'secret_filter': True})
+        source = 'companion/Kurallar.md'
+        old = '- Kaldırılacak anahtar sk-' + 'SyntheticOnly' * 3
+        new = '- Yalnız örnek değer kullan.'
+        self.write(source, (old + '\n').encode())
+        res = self.note_edit_cli(source, (old, new))
+        self.assertEqual(res['status'], 'written')
+        self.assertNotIn('rule_change', res)
+        self.assertEqual((self.vault / source).read_bytes(), (new + '\n').encode())
+
+    def test_rule_change_text_is_not_kept_in_the_retry_journal(self):
+        source = 'companion/Kurallar.md'
+        old = '- Şablon A kullan.'
+        new = '- B biçimine geç.'
+        self.write(source, (old + '\n').encode())
+        request = dict(self.request(old, new, source), idempotency_key='keyed-rule-change')
+        res = self.engine.note_edit(request)
+        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
+        journal = self.vault / LOCAL_DIRECTORY / 'idempotency'
+        record = journal / (hashlib.sha256(b'keyed-rule-change').hexdigest() + '.json')
+        self.assertNotIn('rule_change', json.loads(record.read_text(encoding='utf-8')))
+        replay = self.engine.note_edit(request)
+        self.assertTrue(replay['idempotent'])
+        self.assertEqual(replay['sha256'], res['sha256'])
+        self.assertNotIn('rule_change', replay)
+
+    def test_a_rule_change_at_the_start_of_a_bom_note_is_reported(self):
+        source = 'companion/Kurallar.md'
+        old = '- Şablon A kullan.'
+        new = '- B biçimine geç.'
+        path = self.write(source, ('\ufeff' + old + '\r\n').encode())
+        res = self.note_edit_cli(source, (old, new))
+        self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
+        self.assertEqual(path.read_bytes(), ('\ufeff' + new + '\r\n').encode())
+
+    def test_rule_changes_follow_the_order_of_rules_rather_than_prose_quotes(self):
+        source = 'companion/Kurallar.md'
+        first, second = '- Şablon A kullan.', '- Dosyaları aç.'
+        first_new, second_new = '- B biçimine geç.', '- Arşive kaldır.'
+        self.write(source, f'Alıntı: {second}\n{first}\n{second}\n'.encode())
+        res = self.note_edit_cli(source, ('\n' + first, '\n' + first_new),
+                                ('\n' + second, '\n' + second_new))
+        self.assertEqual(res['rule_change'], [{'old': first, 'new': first_new},
+                                            {'old': second, 'new': second_new}])
+
     def test_each_exact_repeat_in_one_request_counts(self):
         source = 'companion/Kurallar.md'
         encrypt = '- Encrypt payroll exports'
