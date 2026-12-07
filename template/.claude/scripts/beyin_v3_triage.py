@@ -9,43 +9,16 @@ import re
 import stat
 import time
 
-try:
-    from beyin_v3_hygiene import (
-        fold,
-        sensitive_excluded,
-        companion_names,
-        INBOX_WORDS,
-        _inbox_folder,
-        CODE_DIRS,
-        inbox_report,
-        read_inbox_settings,
-    )
-except ImportError:
-    _TR_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
-
-    def fold(text):
-        import unicodedata
-        t = unicodedata.normalize('NFC', str(text or '')).replace('İ', 'i').replace('I', 'i').lower()
-        return unicodedata.normalize('NFC', t.replace('\u0307', '')).translate(_TR_FOLD)
-
-    def sensitive_excluded(name):
-        return False
-
-    def companion_names(vault, state=None):
-        return {'🔮 850-Companion', 'Companion', '850-Companion'}
-
-    INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
-    CODE_DIRS = {'node_modules', 'venv', '.venv', '__pycache__'}
-
-    def _inbox_folder(name, configured=None):
-        f = fold(name)
-        return 'inbox' in f or 'gelen' in f or 'kaynak' in f or 'source' in f or 'yakala' in f
-
-    def read_inbox_settings(state):
-        return {'enabled': False, 'max_items': 10, 'max_days': 7, 'folders': []}, False
-
-    def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None, *, include_note=None):
-        return {'folders': [], 'attention': False, 'max_items': max_items, 'max_days': max_days}
+from beyin_v3_hygiene import (
+    fold,
+    sensitive_excluded,
+    companion_names,
+    INBOX_WORDS,
+    _inbox_folder,
+    CODE_DIRS,
+    inbox_report,
+    read_inbox_settings,
+)
 
 DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?')
 

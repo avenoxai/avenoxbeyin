@@ -478,6 +478,8 @@ guessed to be pending from file mtime; readable counts remain available. Human o
 labels these counts incomplete and shows the error code.
 Other triage sections still run, and the command retains its normal exit behavior.
 Healthy inbox JSON is unchanged. Neither settings nor notes are repaired or rewritten.
+If the required `beyin_v3_hygiene` module fails to import, triage exits with code `1`
+and reports the import error on stderr.
 
 The additive `threads` section reports stale and undated `###` topics in the
 configured/discovered companion `Threads.md`, alongside the existing task report.
