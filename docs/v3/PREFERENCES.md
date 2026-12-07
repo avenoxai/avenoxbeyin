@@ -501,6 +501,7 @@ Hariç tutulabilen bileşenler:
 `beyin-kontrol` skill'i yalnız kullanıcı açıkça istediğinde çalışır ve onay olmadan yazmaz; `veri-cek` de yalnız kullanıcı istediğinde başlar. İkisinin de tek başına hariç tutma adı yoktur, `skills` beş başlangıç skill'ini birlikte kaldırır. Yeni bir ad eski sürümlerin `.beyin-exclusions.json` doğrulamasını bozacağı için rollback uyumluluğu adına eklenmedi.
 
 Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dosyasında saklanır. Böylece `.beyin-preferences.json` biçimi 3.4.0 ile uyumlu kalır.
+Dosya başında isteğe bağlı bir UTF-8 BOM bulunabilir.
 
 Dosya vault ile eşitlendiğinde seçim öbür makineye de geçer. Her makine seçimi bir sonraki kurulumda veya daha yeni bir sürüme güncellenirken uygular. O zamana kadar `doctor` bekleyen farkı `pending_exclusions` alanında gösterir. Kurulum, hariç tutulan dosyalardan değişmemiş olanları kaldırır ve kullanıcının değiştirdiklerini korur. Ayrıntılar [çok makineli kullanım bölümünde](MULTI-MACHINE.md#ne-eşitlenir).
 

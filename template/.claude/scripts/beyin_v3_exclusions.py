@@ -38,7 +38,9 @@ def read_exclusions(vault):
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        # Decode first so a truncated BOM still raises UnicodeDecodeError.
+        text = path.read_text(encoding='utf-8')
+        data = json.loads(text.removeprefix('\ufeff'))
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
     except UnicodeDecodeError as exc:
