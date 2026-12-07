@@ -34,14 +34,93 @@ class PreviewFitTest(unittest.TestCase):
         self.assertEqual(y._preview_fit(2000, 1200, 8000, 6000), 1.0)  # too many pixels to double
 
 
-class PreviewFallbackTest(unittest.TestCase):
-    def test_narrow_image_respects_the_height_limit_without_gdi(self):
+def png_bytes(width, height):
+    """A small valid opaque PNG, built without Tk."""
+    import struct
+    import zlib
+    rows = b''.join(b'\x00' + b'\x23\x55\xaa' * width for _ in range(height))
+    return (y.PNG_MAGIC + y._png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
+            y._png_chunk(b'IDAT', zlib.compress(rows)) + y._png_chunk(b'IEND', b''))
+
+
+class RecordingTk:
+    """A fake tkinter whose PhotoImage records what it was asked to decode."""
+
+    class TclError(Exception):
+        pass
+
+    def __init__(self, size):
+        self.calls = []
+        self.size = size
+
+    def PhotoImage(self, **options):
+        self.calls.append(options)
+        return pano.Photo(size=self.size)
+
+    def module(self):
         fake = types.ModuleType('tkinter')
-        fake.PhotoImage = lambda **_options: pano.Photo(size=(1, 2000))
-        picture = {'path': 'shot.png', 'width': 1, 'height': 2000}
-        with patch.dict(sys.modules, {'tkinter': fake}), patch.object(y, 'os', types.SimpleNamespace(name='posix')):
-            image = y._preview_photo(None, picture, 0.2)
+        fake.PhotoImage, fake.TclError = self.PhotoImage, self.TclError
+        return fake
+
+
+class PreviewFallbackTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def picture(self, data, width, height, name='shot.png'):
+        path = self.dir / name
+        path.write_bytes(data)
+        return {'path': str(path), 'width': width, 'height': height}
+
+    def preview(self, picture, scale, size=(1, 1)):
+        tk = RecordingTk(size)
+        with patch.dict(sys.modules, {'tkinter': tk.module()}), patch.object(y, 'os', types.SimpleNamespace(name='posix')):
+            return y._preview_photo(None, picture, scale), tk.calls
+
+    def test_narrow_image_respects_the_height_limit_without_gdi(self):
+        image, _calls = self.preview(self.picture(png_bytes(1, 2000), 1, 2000), 0.2, size=(1, 2000))
         self.assertEqual((image.width(), image.height()), (1, 400))
+
+    def test_the_decoder_gets_the_checked_bytes_not_the_path(self):
+        data = png_bytes(4, 3)
+        image, calls = self.preview(self.picture(data + b'trailing', 4, 3), 1.0, size=(4, 3))
+        self.assertIsNotNone(image)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn('file', calls[0])
+        import base64
+        self.assertEqual(base64.b64decode(calls[0]['data']), data)  # only the PNG itself, not what follows it
+
+    def test_nothing_reaches_the_decoder_outside_the_capture_limits(self):
+        cases = {
+            'changed after capture': self.picture(png_bytes(40, 30), 4, 3, 'changed.png'),
+            'not a png': self.picture(b'GIF89a' + b'\x00' * 64, 4, 3, 'fake.png'),
+            'broken crc': self.picture(png_bytes(4, 3)[:-1] + b'\x00', 4, 3, 'crc.png'),
+            'missing': {'path': str(self.dir / 'yok.png'), 'width': 4, 'height': 3},
+            'too many pixels': self.picture(png_bytes(20, 10), 20, 10, 'pixels.png'),  # 200 > the patched 100
+        }
+        for label, picture in cases.items():
+            with self.subTest(label), patch.object(y, 'IMAGE_PIXEL_LIMIT', 100):
+                image, calls = self.preview(picture, 0.5)
+                self.assertIsNone(image)
+                self.assertEqual(calls, [])
+
+    def test_a_file_over_the_byte_limit_is_not_read_whole(self):
+        picture = self.picture(png_bytes(4, 3) + b'\x00' * 64, 4, 3)
+        reads = []
+        real_open = open
+
+        def spy(path, mode='r', *args, **kw):
+            handle = real_open(path, mode, *args, **kw)
+            original = handle.read
+            handle.read = lambda n=-1: reads.append(n) or original(n)
+            return handle
+        with patch.object(y, 'IMAGE_LIMIT', 32), patch('builtins.open', spy):
+            image, calls = self.preview(picture, 1.0)
+        self.assertIsNone(image)
+        self.assertEqual(calls, [])
+        self.assertEqual(reads, [33])
 
 
 def draw(sources):
@@ -140,6 +219,38 @@ class PreviewWindowTest(unittest.TestCase):
         picture = {'path': str(big), 'width': width, 'height': height}
         first = y._preview_photo(self.root, picture, 0.25)
         self.assertIs(y._preview_photo(self.root, picture, 0.25), first)
+
+    @unittest.skipUnless(os.name == 'nt', 'GDI+ is Windows only')
+    def test_windows_shrinks_with_gdi_and_falls_back_to_tk(self):
+        width, height = 640, 360
+        big = Path(self.path).with_name('gdi.png')
+        big.write_bytes(png_bytes(width, height))
+        real, calls = y._win_resize_png, []
+
+        def spy(data, dst, w, h):
+            calls.append((bytes(data), w, h))
+            return real(data, dst, w, h)
+        picture = {'path': str(big), 'width': width, 'height': height}
+        with patch.object(y, '_win_resize_png', spy):
+            image = y._preview_photo(self.root, picture, 0.31)
+        # GDI+ path: called with the checked bytes and its exact target size is what Tk shows.
+        self.assertEqual(calls, [(big.read_bytes(), 198, 111)])
+        self.assertEqual((image.width(), image.height()), (198, 111))
+        # Tk fallback: GDI+ fails, Tk's zoom/subsample still yields an image no larger than the target.
+        picture = {'path': str(big), 'width': width, 'height': height}
+        with patch.object(y, '_win_resize_png', return_value=False):
+            image = y._preview_photo(self.root, picture, 0.31)
+        self.assertIsNotNone(image)
+        self.assertLessEqual(image.width(), 198)
+        self.assertLessEqual(image.height(), 111)
+        self.assertNotEqual((image.width(), image.height()), (198, 111))  # Tk's ratio is not exact here
+
+    @unittest.skipUnless(os.name == 'nt', 'GDI+ is Windows only')
+    def test_gdi_rejects_bytes_that_are_not_an_image(self):
+        fd, dst = tempfile.mkstemp(suffix='.png')
+        os.close(fd)
+        self.addCleanup(os.unlink, dst)
+        self.assertFalse(y._win_resize_png(b'not an image at all', dst, 10, 10))
 
     def test_unreadable_image_opens_nothing(self):
         self.assertIsNone(y._image_preview(self.root, {'path': str(self.path) + '.yok', 'width': 1, 'height': 1}))
