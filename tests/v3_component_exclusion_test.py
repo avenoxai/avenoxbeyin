@@ -285,14 +285,17 @@ class ComponentExclusionTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("exclusions_errors", module_path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            with self.subTest(runtime=str(module_path)):
-                for payload, kind in ((b'{"excluded_components":', json.JSONDecodeError),
-                                      (b'\xff', UnicodeDecodeError)):
+            for payload, kind in ((b'{"excluded_components":', json.JSONDecodeError),
+                                  (b'\xff', UnicodeDecodeError),
+                                  (b'\xef', UnicodeDecodeError),
+                                  (b'\xef\xbb', UnicodeDecodeError)):
+                with self.subTest(runtime=str(module_path), payload=payload):
                     config.write_bytes(payload)
                     with self.assertRaises(kind) as caught:
                         module.read_exclusions(self.vault)
                     self.assertIn(config.name, str(caught.exception))
                     self.assertEqual(config.read_bytes(), payload)
+            with self.subTest(runtime=str(module_path)):
                 config.unlink()
                 config.mkdir()
                 # Windows may report PermissionError for a directory; keep the OS kind.
@@ -337,6 +340,20 @@ class ComponentExclusionTest(unittest.TestCase):
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertIn("skils", json.loads(doctor.stdout)["exclusions_error"])
         self.assertNotEqual(self.cli().returncode, 0)
+
+    def test_exclusions_file_with_utf8_bom_is_accepted(self):
+        self.assertEqual(self.cli().returncode, 0)
+        (self.vault / ".beyin-exclusions.json").write_bytes(b'\xef\xbb\xbf{"excluded_components": ["skills"]}')
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manifest().get("excluded_components"), ["skills"])
+        self.assertFalse((self.vault / ".claude/skills/beyin/SKILL.md").exists())
+        doctor = subprocess.run([sys.executable, str(self.vault / "beyin.py"),
+                                 "--state", str(self.state), "doctor", "--json"], cwd=self.vault,
+                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        doctor_data = json.loads(doctor.stdout)
+        self.assertFalse(doctor_data.get("exclusions_error"), doctor_data)
 
 if __name__ == "__main__":
     unittest.main()

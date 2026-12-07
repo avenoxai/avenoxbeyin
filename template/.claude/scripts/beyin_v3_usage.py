@@ -103,8 +103,8 @@ def record_injected(state, records, *, session, turn, now=None):
         db.execute("BEGIN IMMEDIATE")
         if targets:
             _schema(db)
-        elif not _turn(db, session):
-            return  # An empty turn only supersedes an existing set of targets.
+        elif _turn(db, session) is None:
+            return  # Only tracked sessions need empty deliveries remembered for replay.
         event = hashlib.sha256((str(session) + ":" + turn).encode("utf-8")).hexdigest()
         if not _inserted(db, "INSERT OR IGNORE INTO deliveries VALUES (?)", (event,)):
             return
@@ -162,7 +162,7 @@ def record_cited(state, event_id, refs, sync):
 
 def _turn(db, session):
     row = db.execute("SELECT targets FROM turns WHERE session = ?", (session,)).fetchone()
-    return json.loads(row[0]) if row else {}
+    return json.loads(row[0]) if row else None
 
 
 def record_feedback(state, target, verdict, *, session):

@@ -47,7 +47,6 @@ LOGGER = logging.getLogger(__name__)
 # start warns about "missing receipts" for work that was never receipt-shaped. Hermes
 # reports a generic platform at finalize, so the platform seen on the first turn is kept.
 DEFAULT_UNATTENDED_PLATFORMS = frozenset({"a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"})
-UNATTENDED_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS
 # Gateway context (see ``make_hooks``): the callback's own platform is one
 # of Hermes' built-in messaging channels (gateway/config.py ``Platform``, minus the ones Hermes
 # itself counts as non-messaging: ``local``, ``api_server``, ``msgraph_webhook``; ``webhook``
@@ -59,7 +58,6 @@ MESSAGING_PLATFORMS = frozenset({"telegram", "discord", "whatsapp", "whatsapp_cl
 GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS | MESSAGING_PLATFORMS
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot", "local"})
 SETTINGS_FILE = "hermes-platforms.json"
-VAULT_SETTINGS_FILE = ".beyin-hermes.json"
 # Same cadence as the V2 nudge: remind a long interactive session to write a receipt.
 REMINDER_EVERY = 15
 REMINDER = "[Hafıza] {n}. mesaj. Anlamlı iş bittiyse `beyin.py receipt --harness hermes` ile kaynak bağlantılı makbuz yaz."

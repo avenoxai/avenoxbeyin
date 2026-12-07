@@ -133,6 +133,54 @@ class ReferencesTest(unittest.TestCase):
         report = references.check(self.vault)
         self.assertEqual((report['dead_count'], len(report['dead']), report['truncated']), (25, 20, True))
 
+    def test_escaped_and_mismatched_backticks_do_not_hide_dead_links(self):
+        self.write('.claude/skills/ornek/SKILL.md', '\n'.join([
+            r'\`[[Kacisli 1]]\`',
+            r'\`metin [yok](docs/yok.md) `kod`',
+            r'\\\`[[Kacisli 3]]\\\`',
+            r'\\`[[Gercek Kod]]`',
+            r'a ` b ``kod`` [yok2](docs/yok2.md) ``ek``',
+            r'metin ```kapanmamis [yok3](docs/yok3.md) `kod`',
+            r'`<!--` [[Yorum Disi]] `-->`',
+            r'[r](<draft.md) ve kapanmamis ` [[Tek Kapanmamis]]',
+            '',
+        ]))
+        self.assertEqual(self.dead(), [
+            ('.claude/skills/ornek/SKILL.md', 1, 'Kacisli 1'),
+            ('.claude/skills/ornek/SKILL.md', 2, 'docs/yok.md'),
+            ('.claude/skills/ornek/SKILL.md', 3, 'Kacisli 3'),
+            ('.claude/skills/ornek/SKILL.md', 5, 'docs/yok2.md'),
+            ('.claude/skills/ornek/SKILL.md', 6, 'docs/yok3.md'),
+            ('.claude/skills/ornek/SKILL.md', 7, 'Yorum Disi'),
+            ('.claude/skills/ornek/SKILL.md', 8, 'Tek Kapanmamis'),
+            ('.claude/skills/ornek/SKILL.md', 8, 'draft.md'),
+        ])
+
+    def test_backticks_in_comments_do_not_hide_links_after_comments(self):
+        for text, line, target in (
+            (r'<!-- [[Yorum İçi]] \` ` --> [[Yorum Dışı]] `', 1, 'Yorum Dışı'),
+            ('%% [[Obsidian İçi]]\n' + r'\` ` %% [[Obsidian Dışı]] `', 2, 'Obsidian Dışı'),
+            ('`<!--` <!-- [[Gerçek Yorum]] --> [[Son Bağlantı]]', 1, 'Son Bağlantı'),
+        ):
+            with self.subTest(target=target):
+                self.write('AGENTS.md', text + '\n')
+                self.assertEqual(self.dead(), [('AGENTS.md', line, target)])
+
+    def test_fence_openers_inside_comments_are_literal(self):
+        for opener, closer, fence in (('<!--', '-->', '```'), ('%%', '%%', '~~~')):
+            with self.subTest(opener=opener):
+                self.write('AGENTS.md', '\n'.join([
+                    opener, fence + 'markdown', '[[Yorum İçi]]', closer, '[[Yorum Dışı]]',
+                    fence, '[[Kod İçi]]', fence, '[[Kod Dışı]]', '',
+                ]))
+                self.assertEqual(self.dead(), [('AGENTS.md', 5, 'Yorum Dışı'), ('AGENTS.md', 9, 'Kod Dışı')])
+
+    def test_removing_a_comment_does_not_splice_a_link(self):
+        self.write('AGENTS.md', r'[örnek]<!-- \` ` -->(phantom.md) `' + '\n'
+                   r'[[Ön<!-- \` ` -->Ek]] `' + '\n'
+                   '[etiket <!-- açıklama -->](real.md)\n')
+        self.assertEqual(self.dead(), [('AGENTS.md', 3, 'real.md')])
+
 
 class DoctorIntegrationTest(unittest.TestCase):
     def setUp(self):

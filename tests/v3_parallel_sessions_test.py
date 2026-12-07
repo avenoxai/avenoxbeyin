@@ -444,6 +444,26 @@ class ParallelModuleTest(unittest.TestCase):
         future = now + self.module.ACTIVE_SECONDS + 10
         self.assertEqual(self.module.active_session_keys(self.state, vault=vault, now=future), set())
 
+    def test_presence_refreshes_when_existing_timestamp_is_in_the_future(self):
+        vault = self.state / 'vault-future'
+        vault.mkdir()
+        session_id = 'skewed-session'
+        session_key = self.module.receipt_session(session_id)
+        pown = vault / '.presence' / f'{session_key}.json'
+        now = round(time.time(), 3)
+
+        self.module.touch(self.state, 'claude', session_id, now=now + 600, vault=vault)
+        self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now + 600)
+
+        self.module.touch(self.state, 'claude', session_id, now=now, vault=vault)
+        self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now)
+
+        self.module.touch(self.state, 'claude', session_id, now=now + 100, vault=vault)
+        self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now)
+
+        self.module.touch(self.state, 'claude', session_id, now=now + 300, vault=vault)
+        self.assertEqual(json.loads(pown.read_text(encoding='utf-8'))['last_at'], now + 300)
+
     def test_continuity_malformed_id_type_error(self):
         from beyin_v3 import MemoryStore
         from beyin_v3_continuity import resolve

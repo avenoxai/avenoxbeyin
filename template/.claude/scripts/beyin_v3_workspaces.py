@@ -41,7 +41,7 @@ WORKSPACE_KINDS = (
     "custom",
 )
 
-LIFECYCLE_STATES = ("active", "archived")
+
 
 # A record left by an interrupted or failed provisioning; `workspace provision <id>` resumes it.
 RESUMABLE_PROVISION_STATES = ("pending", "failed")
