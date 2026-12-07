@@ -225,6 +225,7 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   klasörde ne klasör adı ne de proje filtreli örnek gösterilir. Genel teknik soru için
   arama gerekmediği de yazılır. Issue'daki geçici sarmalayıcıdan bu noktada
   bilinçli olarak daha dar bir davranış seçildi.
+  Antigravity dışında, `--project-root` ile seçilen Git deposuna ait alt klasörlerin proje ipucu depo kökünden çözülür.
 - İstisna, isteğe bağlı `preferences --project-context on` ayarıdır: açıkken
   aynı projenin en yeni receipt özeti ve tarihi gelmiş görevleri kısa bir blok
   olarak eklenir, başka projelerden yalnız sayı gelir. Kapılar ve sınırlar
