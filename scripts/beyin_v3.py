@@ -3332,14 +3332,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = devices_mod.apply(vault, state, options)
             elif args.sync_once:
                 def _run_local_sync():
-                    eng = load_sync()(vault, state)
-                    try:
-                        return eng.sync()
-                    finally:
-                        try:
-                            eng.store.conn.close()
-                        except Exception:
-                            pass
+                    return load_sync()(vault, state).sync()
                 result = devices_mod.sync_once(vault, state, push=bool(args.push), sync_callback=_run_local_sync)
             else:
                 result = devices_mod.status(vault, state)

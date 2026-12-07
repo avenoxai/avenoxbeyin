@@ -39,7 +39,7 @@ PHONE_SYNCS = ('icloud', 'obsidian-sync', 'other')
 GIT_TIMEOUT = 20
 SYNC_TIMEOUT = 60
 DOC = 'docs/v3/DEVICES.md'
-SYNC_ATTENTION_STATUSES = ('conflict', 'dirty_worktree', 'busy', 'push_rejected', 'sync_degraded')
+
 _UNION_RULES = (
     '**/Last-Session.md merge=union',
     '**/Journal.md merge=union',
