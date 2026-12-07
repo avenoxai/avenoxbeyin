@@ -35,8 +35,13 @@ class _DarwinAttributes:
     """Python does not expose Darwin's descriptor-based extended attribute API."""
 
     # macOS stamps this on a file for the application that created it and does
-    # not let another writer copy the value, so a staged note can differ here.
+    # not let another writer copy, add or remove it, so a staged note can differ
+    # here: another value, or the stamp on one side only (launchd and git write none).
     system_managed = frozenset({b'com.apple.provenance'})
+    # macOS also manages the access label. A staged note may lack the original's
+    # label or carry another value; macOS may reapply it after replacement,
+    # depending on the destination. A staged note may not gain one.
+    system_restamped = frozenset({b'com.apple.macl'})
 
     def __init__(self):
         import ctypes
@@ -59,13 +64,18 @@ class _DarwinAttributes:
         if error != errno.ENOENT:  # Darwin reports no ACL on this open inode.
             raise OSError(error, 'cannot inspect note ACL')
 
-    def _read(self, function, args, tail):
+    def _size(self, function, args, tail):
         import ctypes
         size = function(*args, None, 0, *tail)
         if size < 0:
             raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
         if size > 1024 * 1024:
             raise OSError('note extended attribute exceeds the supported copy size')
+        return size
+
+    def _read(self, function, args, tail):
+        import ctypes
+        size = self._size(function, args, tail)
         buffer = ctypes.create_string_buffer(size)
         count = function(*args, buffer, size, *tail)
         if count != size:
@@ -74,7 +84,11 @@ class _DarwinAttributes:
 
     def names(self, fd):
         names = self._read(self.lib.flistxattr, (fd,), (0,))
-        return set(filter(None, names.split(b'\0')))
+        names = set(filter(None, names.split(b'\0')))
+        # The access-label exception still enforces the size limit.
+        for name in names & self.system_restamped:
+            self._size(self.lib.fgetxattr, (fd, name), (0, 0))
+        return names
 
     def get(self, fd, name):
         return self._read(self.lib.fgetxattr, (fd, name), (0, 0))
@@ -100,7 +114,8 @@ class _LinuxAttributes:
 
 
 def _apply_permissions_and_attributes(api, source, staged, mode):
-    names, inherited = api.names(source), api.names(staged)
+    system_managed = getattr(api, 'system_managed', frozenset())
+    names, inherited = api.names(source) - system_managed, api.names(staged) - system_managed
     if b'system.posix_acl_access' in names | inherited:
         raise OSError('cannot safely replace a note with an extended ACL')
     if inherited - names:
@@ -108,17 +123,17 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
     if b'com.apple.decmpfs' in names - inherited:
         # Compression metadata can describe the old contents; never transplant it.
         raise OSError('cannot safely transfer a non-user note extended attribute: com.apple.decmpfs')
+    restamped = names & getattr(api, 'system_restamped', frozenset())
     for name in names:
         if name.startswith(b'user.'):
             api.set(staged, name, api.get(source, name))
-        elif name not in inherited:
+        elif name not in inherited and name not in restamped:
             raise OSError('cannot safely transfer a non-user note extended attribute')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
-    if api.names(staged) != names:
+    if (api.names(staged) - system_managed) | restamped != names:
         raise OSError('could not verify note extended attributes after applying permissions')
-    system_managed = getattr(api, 'system_managed', frozenset())
-    changed = sorted(n for n in names - system_managed if api.get(source, n) != api.get(staged, n))
+    changed = sorted(n for n in names - restamped if api.get(source, n) != api.get(staged, n))
     if changed:
         listed = ', '.join(os.fsdecode(n) for n in changed)
         raise OSError(f'could not verify note extended attributes after applying permissions: {listed}')

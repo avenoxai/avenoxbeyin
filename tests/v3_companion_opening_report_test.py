@@ -149,6 +149,39 @@ class OpeningReportTest(unittest.TestCase):
         _, opening = companion.opening_report(self.store, 8000)
         self.assertEqual((opening['status'], opening['files']), ('no_sources', {}))
 
+    def test_reference_reports_rendered_size_and_identity_source_text_separately(self):
+        files = dict(SHAPES['field_one'])
+        files['Core.md'] = pad('# Kimlik\n\n', 'Kimlik notu 🍋. Sakin ve açık yaz.\n', 2763)
+        self.write(files)
+        seen = set()
+        for budget in (5000, 7000, 8500, 9500):
+            text, _ = self.render(budget)
+            _, opening = companion.opening_report(self.store, budget)
+            self.assertEqual(opening['rendered_chars'], len(text))
+            self.assertEqual(opening['client_units'], len(text.encode('utf-16-le')) // 2)
+            self.assertEqual(opening['client_unit'], 'utf-16')
+            blocks = sections(text)
+            identity = opening['files']['Core.md']
+            self.assertEqual(identity['rendered_chars'], len(blocks['Core.md']))
+            self.assertEqual(identity['source_chars'], 0 if identity['omitted'] else
+                             len(blocks['Core.md'].removesuffix(companion.CLIP_MARKER)))
+            for name, entry in opening['files'].items():
+                self.assertEqual(entry['rendered_chars'], len(blocks[name]), name)
+            seen.add('omitted' if identity['omitted'] else 'clipped' if identity['clipped'] else 'whole')
+        self.assertIn('omitted', seen)
+        self.assertIn('clipped', seen)
+
+    def test_identity_warning_counts_source_text_not_truncation_marker(self):
+        self.write(SHAPES['field_one'])
+        rules, opening = companion.opening_report(self.store, 5700)
+        core = opening['files']['Core.md']
+        self.assertGreaterEqual(core['share'], opening['identity_warn_share'])
+        self.assertLess(core['source_chars'], opening['identity_warn_share'])
+        self.assertEqual(opening['status'], 'warn')
+        human = entry.human_result({'status': 'ok', 'companion_rules_opening': dict(rules, status='ok'),
+                                    'companion_opening': opening}, 'doctor', '3.21.0')
+        self.assertIn(f"yalnız {core['source_chars']} karakteri görünüyor", human)
+
     def test_human_warning_points_at_the_protected_core_not_the_identity(self):
         self.write(SHAPES['short_identity'])
         rules, opening = companion.opening_report(self.store, 8000)

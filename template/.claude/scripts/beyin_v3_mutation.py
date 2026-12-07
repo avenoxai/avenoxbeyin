@@ -590,7 +590,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                 target_path = source_path(sync_engine, source)
             if action == "note_create":
                 if target_path.is_file():
-                    if target_path.read_bytes() == _created_note(sync_engine, payload):
+                    expected_bytes = _created_note(sync_engine, payload)
+                    # A source that disappeared after is_file() must fail even if the payload cannot match.
+                    stored_bytes = target_path.read_bytes()
+                    if (expected_bytes is not None and
+                            stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
                         mut["status"] = "applied"
                         mut["idempotent"] = True
                         applied_count += 1
@@ -641,7 +645,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     if (meta is not None and meta.get('id') and stored_meta.get('kind') == 'task' and
                             stored_meta.get('revision') == 1 and
                             all(stored_meta.get(k) == v for k, v in meta.items()) and
-                            stored_text == text + '\n'):
+                            stored_text.replace('\r\n', '\n') == (text + '\n').replace('\r\n', '\n')):
                         mut.update(status='applied', idempotent=True)
                         applied_count += 1
                     else:

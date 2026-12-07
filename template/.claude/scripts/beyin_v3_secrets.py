@@ -10,15 +10,14 @@ into a pattern that redacts ordinary text. The existing Basic auth check stays.
 """
 from __future__ import annotations
 
-from contextlib import closing
-from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import binascii
 import json
 import re
 import unicodedata
-import sqlite3
+
+from beyin_v3_secret_health import OutsideSecretRefused, health, record, refusal
 
 
 # Match whole assignment names, including ASCII environment prefixes such as
@@ -369,6 +368,21 @@ BUILTIN_PATTERNS = (
     _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
 )
 
+_PROVIDER_TOKEN_PATTERNS = (
+    # AI provider, registry and OAuth tokens, shaped as in the trufflehog detectors: Groq
+    # gsk_, xAI xai-, Replicate r8_, NVIDIA nvapi-, Docker Hub dckr_pat_, Supabase sbp_
+    # and Google OAuth access tokens ya29. (variable length, at least 10). The fixed
+    # length keeps model and package names such as xai-grok-4 or xai-sdk out; the prefix
+    # alone or a short run stays text.
+    _prefixed(r"gsk_", r"[A-Za-z0-9]{52}(?![A-Za-z0-9_])"),
+    _prefixed(r"xai-", r"[A-Za-z0-9_]{80}(?![A-Za-z0-9_-])"),
+    _prefixed(r"r8_", r"[A-Za-z0-9_-]{37}(?![A-Za-z0-9_-])"),
+    _prefixed(r"nvapi-", r"[A-Za-z0-9_-]{64}(?![A-Za-z0-9_-])"),
+    _prefixed(r"dckr_pat_", r"[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])"),
+    _prefixed(r"sbp_", r"[a-z0-9]{40}(?![A-Za-z0-9_])"),
+    _prefixed(r"ya29\.", r"[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])"),
+)
+
 
 def _custom_literals(state):
     """Load bounded literal values, not executable regular expressions."""
@@ -393,8 +407,14 @@ def _custom_literals(state):
 _BASIC_AUTH = re.compile(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
 
 
-def _without_format(text):
-    return ''.join(character for character in text if unicodedata.category(character) != 'Cf')
+def _without_format(text, positions=None):
+    # ASCII cannot contain Cf characters; preserve the original substitution path.
+    if text.isascii() or not any(unicodedata.category(c) == 'Cf' for c in text):
+        return text
+    kept = [index for index, c in enumerate(text) if unicodedata.category(c) != 'Cf']
+    if positions is not None:
+        positions.extend(kept)
+    return ''.join(text[index] for index in kept)
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
@@ -492,12 +512,14 @@ def _sub_normalized(pattern, text, positions, status_source=None):
         spans.append((start, stop, value))
         end = mstop
         count += 1
+    if not spans:
+        return text, positions, spans, count
     parts.append(text[end:])
     mapped.extend(positions[end:])
     return ''.join(parts), mapped, spans, count
 
 
-def _restore_original(text, spans):
+def _restore_original(text, spans, collect=None):
     merged = []
     for start, stop, value in sorted(spans):
         if merged and start < merged[-1][1]:
@@ -505,6 +527,8 @@ def _restore_original(text, spans):
             merged[-1] = (previous[0], max(stop, previous[1]), previous[2])
         else:
             merged.append((start, stop, value))
+    if collect is not None and merged:
+        collect(merged)
     parts, end = [], 0
     for start, stop, value in merged:
         parts.extend((text[end:start], value))
@@ -513,12 +537,34 @@ def _restore_original(text, spans):
     return ''.join(parts), len(merged)
 
 
-def _redact(text, patterns, preserve_status=False):
-    # ASCII cannot contain Cf characters; preserve the original substitution path.
-    if text.isascii() or not any(unicodedata.category(character) == 'Cf' for character in text):
+def _token_spans(text, positions, provider_patterns):
+    spans = []
+    for pattern in provider_patterns:
+        offset = 0
+        while (match := pattern.search(text, offset)) is not None:
+            start, stop = match.span()
+            spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+            # Another token of the same family can start inside this match.
+            offset = start + 1
+    return spans
+
+
+def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=None, provider_spans=()):
+    if prepared is None:
+        positions = []
+        normalized = _without_format(text, positions)
+    else:
+        normalized, positions = prepared
+    has_format = len(normalized) != len(text)
+    if not has_format and not provider_spans:
         result, count = text, 0
         for pattern in patterns:
-            if preserve_status and pattern is _ASSIGNMENT:
+            if collect is not None:
+                result, _, spans, matches = _sub_normalized(
+                    pattern, result, range(len(result)), result if preserve_status else None)
+                if spans:
+                    collect(spans)
+            elif preserve_status and pattern is _ASSIGNMENT:
                 spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
                          if not _is_status_line(result, m.start(), m.end())]
                 result, matches = _restore_original(result, spans)
@@ -534,14 +580,12 @@ def _redact(text, patterns, preserve_status=False):
             count += matches
         return result, count
     status_source = text if preserve_status else None
-    positions = [index for index, character in enumerate(text)
-                 if unicodedata.category(character) != 'Cf']
-    normalized = ''.join(text[index] for index in positions)
-    spans = []
-    for pattern in patterns:
-        normalized, positions, found, _ = _sub_normalized(
-            pattern, normalized, positions, status_source)
-        spans.extend(found)
+    spans = list(provider_spans)
+    if has_format:
+        for pattern in patterns:
+            normalized, positions, found, _ = _sub_normalized(
+                pattern, normalized, positions, status_source)
+            spans.extend(found)
     # Normalization can remove an existing regex boundary (x + Cf + sk-...).
     # Preserve raw matches too; union their original spans before replacing so a
     # raw partial match cannot prevent normalization from masking the whole key.
@@ -550,14 +594,85 @@ def _redact(text, patterns, preserve_status=False):
         raw, raw_positions, found, _ = _sub_normalized(
             pattern, raw, raw_positions, status_source)
         spans.extend(found)
-    return _restore_original(text, spans)
+    return _restore_original(text, spans, collect)
 
 
 def redact(text, state, *, preserve_status=False):
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     preserve_status = preserve_status and ': ' in text and '.' in text
-    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status)
+    normalized_positions = []
+    probe = _without_format(text, normalized_positions)
+    prepared = probe, normalized_positions
+    early_curl = []
+    # Find curl credentials before another mask can consume an argument's quote.
+    # Both the command and a user option must survive format-character removal.
+    if 'curl' in probe.lower() and re.search(r'(?i)[ \t]-(?:u[ \t]|-user[ \t=])', probe):
+        _redact(text, (_CURL_USER,), collect=early_curl.extend, prepared=prepared)
+    # Find provider tokens before sequential substitutions can hide part of one.
+    provider_spans = _token_spans(text, range(len(text)), provider_patterns=_PROVIDER_TOKEN_PATTERNS)
+    if len(probe) != len(text):
+        provider_spans.extend(_token_spans(probe, normalized_positions,
+                                          provider_patterns=_PROVIDER_TOKEN_PATTERNS))
+    literals = _custom_literals(state)
+    if not early_curl and not provider_spans:
+        return _redact_secrets(text, literals, preserve_status, prepared=prepared)
+
+    # Run the existing sequence as well: earlier masks can shorten arguments or
+    # cover more of a credential than the curl pattern. Merge in original coordinates.
+    def scan(provider_spans=()):
+        spans = []
+        positions = range(len(text))
+
+        def collect(masks):
+            nonlocal positions
+            mapped, end = [], 0
+            for start, stop, value in masks:
+                spans.append((positions[start], positions[stop - 1] + 1, value))
+                mapped.extend(positions[end:start])
+                mapped.extend([positions[start]] * len(value))
+                end = stop
+            mapped.extend(positions[end:])
+            positions = mapped
+
+        previous = _redact_secrets(text, literals, preserve_status, collect,
+                                   prepared=prepared, provider_spans=provider_spans)
+        return previous, spans
+
+    def covered_size(masks):
+        return sum(stop - start for start, stop, _ in masks)
+
+    previous, spans = scan()
+    baseline_masks = []
+    _restore_original(text, spans, baseline_masks.extend)
+    curl_masks = []
+    curl_result = _restore_original(text, baseline_masks + early_curl, curl_masks.extend)
+    if covered_size(curl_masks) == covered_size(baseline_masks):
+        curl_result = previous
+    if not provider_spans:
+        return curl_result
+
+    # Provider masks can hide part of a Basic credential or custom literal, or
+    # expose a new match. Preserve both substitution sequences before restoring.
+    provider_result, spans_with_providers = scan(provider_spans)
+    provider_masks = []
+    _restore_original(text, spans_with_providers, provider_masks.extend)
+    combined_masks = []
+    result = _restore_original(text, curl_masks + provider_masks, combined_masks.extend)
+    # An identical rendered string can leave different copies of repeated text
+    # visible. Reuse a result only if it covers the full union of positions.
+    combined_size = covered_size(combined_masks)
+    if combined_size == covered_size(provider_masks):
+        return provider_result
+    if combined_size == covered_size(curl_masks):
+        return curl_result
+    return result
+
+
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=()):
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
+                            prepared=prepared, provider_spans=provider_spans)
+    basic_spans = []
     def redact_basic(match):
         nonlocal count
         try:
@@ -566,35 +681,36 @@ def redact(text, state, *, preserve_status=False):
             return match[0]
         if b':' not in decoded:
             return match[0]
+        if collect is not None:
+            basic_spans.append((*match.span(), '[REDACTED]'))
         count += 1
         return '[REDACTED]'
 
     result = _BASIC_AUTH.sub(redact_basic, result)
-    for literal in _custom_literals(state):
+    if basic_spans:
+        collect(basic_spans)
+    literal_probe = prepared if count == 0 else None
+    for literal in literals:
         normalized = _without_format(literal)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
                 and normalized not in '[REDACTED]'):
-            result, matches = _redact(result, (re.compile(re.escape(normalized)),))
+            if literal_probe is None:
+                positions = []
+                literal_probe = _without_format(result, positions), positions
+            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect,
+                                      prepared=literal_probe)
         else:
             # Unsafe normalized values must retain only their original exact match.
             matches = result.count(literal)
             if matches:
+                if collect is not None:
+                    collect([(m.start(), m.end(), '[REDACTED]')
+                             for m in re.finditer(re.escape(literal), result)])
                 result = result.replace(literal, '[REDACTED]')
+        if matches:
+            literal_probe = None
         count += matches
     return result, count
-
-
-class OutsideSecretRefused(ValueError):
-    """A write from a folder outside the vault, secret_filter off, carries a recognized secret."""
-
-
-def refusal(where, inside_hint=True):
-    """The refusal message: names the field or option, never the value."""
-    return ("refused: " + where + " holds what looks like a secret (API key, token or password); "
-            "nothing with it was written. Remove that value and run the command again. This check "
-            "applies to writes run from a folder outside the vault while secret_filter is off; if the "
-            "text is not a secret, write it without the full value" +
-            (", or run the same command from the vault folder." if inside_hint else "."))
 
 
 def secret_field(value, state, field, key=None):
@@ -627,38 +743,3 @@ def secret_field(value, state, field, key=None):
             if found:
                 return found
     return None
-
-
-def record(state, count):
-    """Persist only aggregate counts outside the vault; never persist matches."""
-    if type(count) is not int or count < 0:
-        raise ValueError('redaction count must be a nonnegative integer')
-    state = Path(state)
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = state / 'secret-filter.sqlite3'
-    if path.is_symlink():
-        raise ValueError('secret filter health database must not be a symlink')
-    with closing(sqlite3.connect(path, timeout=10)) as db, db:
-        db.execute('CREATE TABLE IF NOT EXISTS health (id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL, last_count INTEGER NOT NULL, last_at TEXT)')
-        db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT total FROM health WHERE id=1').fetchone()
-        total = (row[0] if row else 0) + count
-        db.execute('INSERT OR REPLACE INTO health VALUES (1,?,?,?)',
-                   (total, count, datetime.now(timezone.utc).isoformat()))
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
-    return {'total': total, 'last_count': count}
-
-
-def health(state):
-    path = Path(state) / 'secret-filter.sqlite3'
-    if not path.exists():
-        return {'total': 0, 'last_count': 0, 'last_at': None}
-    if path.is_symlink() or not path.is_file():
-        raise ValueError('secret filter health database must be a regular file')
-    with closing(sqlite3.connect(path, timeout=2)) as db:
-        row = db.execute('SELECT total,last_count,last_at FROM health WHERE id=1').fetchone()
-    return ({'total': row[0], 'last_count': row[1], 'last_at': row[2]}
-            if row else {'total': 0, 'last_count': 0, 'last_at': None})

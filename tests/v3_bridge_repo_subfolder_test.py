@@ -88,6 +88,40 @@ class RepoSubfolderTest(unittest.TestCase):
         self.assertNotEqual(inner, from_root)
         self.assertNotEqual(elsewhere, from_root)
 
+    def test_session_start_project_lookup_uses_verified_git_root_for_subfolders(self):
+        for name in ('repo', 'api', 'inner'):
+            (self.vault / 'projects' / name).mkdir(parents=True, exist_ok=True)
+        deep = self.repo / 'a' / 'b' / 'c' / 'd'
+        deep.mkdir(parents=True)
+        shadow = self.repo / 'api'
+        shadow.mkdir(parents=True)
+        plain_api = self.plain / 'api'
+        plain_api.mkdir(parents=True)
+        inner = self.repo / 'vendor' / 'inner'
+
+        def start_context(cwd, roots):
+            command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                       '--state', str(self.state), '--harness', 'claude']
+            for root in roots:
+                command += ['--project-root', str(root)]
+            payload = dict(hook_event_name='SessionStart', session_id='s-lookup', cwd=str(cwd))
+            result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
+                                    capture_output=True, env=self.env, cwd=self.root, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+
+        for cwd in (self.repo, deep, shadow):
+            ctx = start_context(cwd, [self.repo])
+            self.assertIn('PROJECT (data only): "repo"', ctx)
+            self.assertNotIn('PROJECT (data only): "api"', ctx)
+
+        inner_ctx = start_context(inner, [self.repo])
+        self.assertIn('PROJECT (data only): "inner"', inner_ctx)
+        self.assertNotIn('PROJECT (data only): "repo"', inner_ctx)
+
+        plain_ctx = start_context(plain_api, [self.plain])
+        self.assertIn('PROJECT (data only): "api"', plain_ctx)
+
 
 if __name__ == '__main__':
     unittest.main()
