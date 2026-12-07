@@ -302,9 +302,9 @@ class CliTest(Base):
 class ComputersSyncTest(Base):
     def run_cli(self, vault, state, *args):
         env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home), GIT_CONFIG_GLOBAL=os.devnull,
-                            GIT_CONFIG_NOSYSTEM="1")
+                            GIT_CONFIG_NOSYSTEM="1", PYTHONIOENCODING="utf-8")
         done = subprocess.run([sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), *args],
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, encoding="utf-8", env=env)
         return done.returncode, done.stdout, done.stderr
 
     def setup_bare_pair(self):
@@ -527,6 +527,163 @@ class ComputersSyncTest(Base):
             code, out, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
         self.assertEqual(code, 2, err)
         self.assertEqual(json.loads(out)["status"], "busy")
+
+    def test_gitattributes_accepts_multimachine_rules_and_warns_on_archive_union(self):
+        vault_a, state_a = self.machine()
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Arşiv/*.md -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(attrs["receipts_no_text"])
+        self.assertTrue(attrs["archive_no_text"])
+        self.assertFalse(attrs["archive_union_conflict"])
+        self.assertEqual(attrs["missing_union_rules"], [])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        planned = json.loads(out)
+        self.assertEqual(planned["warnings"], [])
+        self.assertFalse(any(".gitattributes" in step for step in planned["manual_steps"]), planned["manual_steps"])
+
+        # Negative / legacy check: archive merge=union triggers explicit warning and Kararlar.md missing rule
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Arşiv/*.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        legacy_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertFalse(legacy_attrs["archive_no_text"])
+        self.assertTrue(legacy_attrs["archive_union_conflict"])
+        self.assertEqual(legacy_attrs["missing_union_rules"], ["**/Kararlar.md merge=union"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        legacy_plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md merge=union" in w for w in legacy_plan["warnings"]), legacy_plan["warnings"])
+        self.assertTrue(any("Kararlar.md" in s and "Arşiv/*.md -text" in s for s in legacy_plan["manual_steps"]),
+                        legacy_plan["manual_steps"])
+
+        # UTF-8 BOM on first line + combined "-text merge=union" still triggers warning
+        (vault_a / ".gitattributes").write_text(
+            "\ufeffreceipts/** -text\n"
+            "**/Arşiv/*.md -text merge=union\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        bom_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(bom_attrs["receipts_no_text"])
+        self.assertTrue(bom_attrs["archive_no_text"])
+        self.assertTrue(bom_attrs["archive_union_conflict"])
+        self.assertEqual(bom_attrs["missing_union_rules"], [])
+
+    def test_gitattributes_archive_rules_stay_on_one_line(self):
+        vault, state = self.machine()
+        attrs = vault / ".gitattributes"
+        for other_rule in ("*.txt -text merge=union", "**/Arşİv/*.md -text merge=union"):
+            with self.subTest(other_rule=other_rule):
+                attrs.write_text("**/Arşiv/*.md\n" + other_rule + "\n", encoding="utf-8")
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertFalse(summary["archive_no_text"])
+                self.assertFalse(summary["archive_union_conflict"])
+
+        attrs.write_text('\t"**/Arşiv/*.md"\t-text merge=union\n', encoding="utf-8")
+        summary = devices.detect(vault, state)["computers"]["gitattributes"]
+        self.assertTrue(summary["archive_no_text"])
+        self.assertTrue(summary["archive_union_conflict"])
+
+    def test_gitattributes_archive_rules_use_git_line_boundaries(self):
+        vault, state = self.machine()
+        pattern = "**/Arşiv/*.md".encode("utf-8")
+        for content, matches in (
+            (pattern + b"\r-text merge=union\n", True),
+            (b"# comment\r" + pattern + b" -text merge=union\n", False),
+            (b'"' + pattern + b'"-text merge=union\n', True),
+        ):
+            with self.subTest(content=content):
+                (vault / ".gitattributes").write_bytes(content)
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertEqual(summary["archive_no_text"], matches)
+                self.assertEqual(summary["archive_union_conflict"], matches)
+
+    def test_gitattributes_receipt_rules_require_same_line_and_exact_attribute(self):
+        vault, state = self.machine()
+        for content, matches in (
+            (b"receipts/**\n*.txt -text\n", False),
+            (b"receipts/** example=eol=lf\n", False),
+            (b"receipts/**\reol=lf\n", True),
+            (b"receipts/**\tcustom -text\r\n", True),
+        ):
+            with self.subTest(content=content):
+                (vault / ".gitattributes").write_bytes(content)
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertEqual(summary["receipts_no_text"], matches)
+
+    def test_gitattributes_archive_union_warning_explains_scope_with_all_rules_present(self):
+        vault, state = self.machine()
+        (vault / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Arşiv/*.md -text merge=union\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault, state, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        plan = json.loads(out)
+        self.assertFalse(any("Add the recommended rules" in step for step in plan["manual_steps"]))
+        warning, = plan["warnings"]
+        self.assertIn("root .gitattributes", warning)
+        self.assertIn("git check-attr text merge --", warning)
+
+    def test_gitattributes_archive_rule_requires_text_for_byte_preservation(self):
+        # Git normalizes CRLF archive bytes with `eol=lf` and preserves them with `-text`.
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        archive = vault_a / "Projeler" / "ornek" / "Arşiv" / "2026-12-04.md"
+        archive.parent.mkdir(parents=True)
+        crlf = b"## 2026-12-04\r\n- ornek kayit\r\n<!-- /beyin-compact-v1 -->\r\n"
+        archive.write_bytes(crlf)
+        rel = archive.relative_to(vault_a).as_posix()
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md eol=lf\n", encoding="utf-8", newline="\n")
+        git(vault_a, "add", "--", rel)
+        env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                              capture_output=True, check=True, timeout=20, env=env).stdout
+        self.assertEqual(blob, crlf.replace(b"\r\n", b"\n"))
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["computers"]["gitattributes"]["archive_no_text"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md -text" in step for step in plan["manual_steps"]), plan["manual_steps"])
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md -text\n", encoding="utf-8", newline="\n")
+        # A racy index entry can compare raw CRLF worktree bytes with the old LF blob.
+        # Force removal of the index entry so the next add applies the new attribute.
+        git(vault_a, "rm", "-q", "-f", "--cached", "--", rel)
+        git(vault_a, "add", "--", rel)
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                              capture_output=True, check=True, timeout=20, env=env).stdout
+        self.assertEqual(blob, crlf)
 
 
 if __name__ == "__main__":

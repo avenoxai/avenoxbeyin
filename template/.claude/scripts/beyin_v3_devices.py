@@ -43,7 +43,7 @@ SYNC_ATTENTION_STATUSES = ('conflict', 'dirty_worktree', 'busy', 'push_rejected'
 _UNION_RULES = (
     '**/Last-Session.md merge=union',
     '**/Journal.md merge=union',
-    '**/Arşiv/*.md merge=union',
+    '**/Kararlar.md merge=union',
 )
 _SERVICES = (
     ('Library/Mobile Documents/iCloud~md~obsidian/', 'icloud', True),
@@ -245,15 +245,41 @@ def _git_facts(vault):
 def _gitattributes_summary(vault):
     path = Path(vault) / '.gitattributes'
     try:
-        text = path.read_text(encoding='utf-8', errors='replace')
+        with path.open(encoding='utf-8-sig', errors='replace', newline='\n') as handle:
+            text = handle.read()
         exists = True
     except OSError:
         text = ''
         exists = False
-    receipts_no_text = bool(re.search(r'(?m)^\s*receipts/\*\*\s+.*(?:-text|eol=lf)\b', text))
-    lines = {re.sub(r'\s+', ' ', line.strip()) for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')}
-    missing_union = [rule for rule in _UNION_RULES if rule not in lines]
-    return {'exists': exists, 'receipts_no_text': receipts_no_text, 'missing_union_rules': missing_union}
+    receipts_no_text = archive_no_text = archive_union_conflict = False
+    archive_pattern = '**/Arşiv/*.md'
+    quoted_archive = '"' + archive_pattern + '"'
+    union_rules = set()
+    for line in text.split('\n'):
+        # Git ends a line at LF and treats CR, tabs and spaces as token separators.
+        line = re.sub(r'[ \t\r]+', ' ', line).strip(' ')
+        if line in _UNION_RULES:
+            union_rules.add(line)
+        if line.startswith(quoted_archive):
+            pattern, values = archive_pattern, line[len(quoted_archive):]
+        else:
+            pattern, _, values = line.partition(' ')
+        if pattern not in ('receipts/**', archive_pattern):
+            continue
+        attributes = values.split(' ')
+        if pattern == 'receipts/**':
+            receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
+        else:
+            archive_no_text = archive_no_text or '-text' in attributes
+            archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
+    missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
+    return {
+        'exists': exists,
+        'receipts_no_text': receipts_no_text,
+        'archive_no_text': archive_no_text,
+        'archive_union_conflict': archive_union_conflict,
+        'missing_union_rules': missing_union,
+    }
 
 
 def _unmerged_files(vault):
@@ -433,9 +459,15 @@ def _plan_computers(vault, location, manual, warnings):
         if not comp['upstream']:
             manual.append('Track your remote branch: git branch --set-upstream-to=origin/' + (comp['branch'] or 'main'))
     attrs = comp['gitattributes']
-    if not attrs['receipts_no_text'] or attrs['missing_union_rules']:
-        manual.append('Add the recommended rules to .gitattributes (receipts/** -text and merge=union for '
-                      'Last-Session.md, Journal.md, Arşiv/*.md; see docs/v3/MULTI-MACHINE.md).')
+    scope = ('This check looks for rule lines in the root .gitattributes file. Verify the attributes Git applies '
+             'to a particular archive file with `git check-attr text merge -- <archive-file>`.')
+    if attrs['archive_union_conflict']:
+        warnings.append('Remove `**/Arşiv/*.md merge=union` from .gitattributes and use `**/Arşiv/*.md -text` instead: '
+                        'union merge deduplicates `<!-- /beyin-compact-v1 -->` closers and breaks archive verification '
+                        '(see docs/v3/MULTI-MACHINE.md). ' + scope)
+    if not attrs['receipts_no_text'] or not attrs['archive_no_text'] or attrs['missing_union_rules']:
+        manual.append('Add the recommended rules to .gitattributes (receipts/** -text, **/Arşiv/*.md -text, and '
+                      'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). ' + scope)
     if comp['in_progress_conflict']:
         warnings.append('An unresolved merge or rebase is currently in progress in this vault; resolve it before syncing.')
     manual.append('Run `beyin.py devices --sync-once` (or `--sync-once --push`) to sync commits and refresh the local index.')
