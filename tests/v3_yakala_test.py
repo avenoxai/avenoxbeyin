@@ -1460,6 +1460,7 @@ class YakalaUnitTest(unittest.TestCase):
         state = Path(self.tmp.name) / 'mac-state'
         agent = Path(self.tmp.name) / 'agent.plist'
         with patch.object(yakala, '_launch_agent', return_value=agent), \
+                patch.object(yakala.Path, 'home', return_value=Path(self.tmp.name) / 'home'), \
                 patch.object(yakala.sys, 'platform', 'darwin'), \
                 patch.object(yakala.os, 'getuid', return_value=501, create=True), \
                 patch.object(yakala, '_listener_ok', return_value=True), \
@@ -1472,12 +1473,10 @@ class YakalaUnitTest(unittest.TestCase):
     def test_mac_install_keeps_launchd_log_out_of_the_vault_state(self):
         import plistlib
         state, agent = Path(self.tmp.name) / 'volumes-state', Path(self.tmp.name) / 'agent.plist'
-        home = Path(self.tmp.name) / 'home'
-        with patch.object(yakala.Path, 'home', return_value=home):
-            with self.mac(agent, lambda cmd, **_opt: subprocess.CompletedProcess(cmd, 0, b'\tstate = running\n', b'')):
-                yakala.install(self.vault, state)
-        log =Path(plistlib.loads(agent.read_bytes())['StandardErrorPath'])
-        self.assertEqual(log, home / 'Library/Logs/beyin-yakala.log')
+        with self.mac(agent, lambda cmd, **_opt: subprocess.CompletedProcess(cmd, 0, b'\tstate = running\n', b'')):
+            yakala.install(self.vault, state)
+        log = Path(plistlib.loads(agent.read_bytes())['StandardErrorPath'])
+        self.assertEqual(log, agent.parent / 'home/Library/Logs/beyin-yakala.log')
         self.assertTrue(log.parent.is_dir())
 
     def mac(self, agent, launchctl):
@@ -1485,6 +1484,7 @@ class YakalaUnitTest(unittest.TestCase):
         import contextlib
         stack = contextlib.ExitStack()
         for item in (patch.object(yakala, '_launch_agent', return_value=agent), patch.object(yakala.sys, 'platform', 'darwin'),
+                     patch.object(yakala.Path, 'home', return_value=agent.parent / 'home'),
                      patch.object(yakala.os, 'getuid', return_value=501, create=True), patch('time.sleep'),
                      patch.object(yakala.subprocess, 'run', side_effect=launchctl)):
             stack.enter_context(item)
