@@ -191,8 +191,9 @@ APP_JS = r"""
   function durumSecici(secili, durumlar) {
     const secim = el('select', { 'aria-label': 'Durum', disabled: SALT_OKUNUR });
     if (durumlar.indexOf(secili) < 0) {
-      // A hand-written status the board has no column for: shown as is, until a column is chosen.
-      secim.append(el('option', { value: '', text: secili && secili.trim() ? secili : 'durum yok', selected: true, disabled: true }));
+      // Python's str.strip also treats U+001C through U+001F and U+0085 as whitespace.
+      const etiket = secili && /[^\s\u001c-\u001f\u0085]/.test(secili) ? secili : 'durum yok';
+      secim.append(el('option', { value: '', text: etiket, selected: true, disabled: true }));
     }
     durumlar.forEach(function (d) { secim.append(el('option', { value: d, text: DURUM[d] || d, selected: d === secili })); });
     return secim;

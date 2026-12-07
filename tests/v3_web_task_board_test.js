@@ -30,13 +30,14 @@ class Element {
 // What /api/gorevler sends for hand-written tasks: `durum` as the core reads it, `acik` from the core.
 const gorevler = {
   durumlar: ['inbox', 'active', 'waiting', 'blocked', 'done', 'cancelled'],
-  toplam: 5, kisaltildi: false, eski: 0,
-  acik_sayilari: { toplam: 4, aktif: 1, engellenmis: 1 },
+  toplam: 6, kisaltildi: false, eski: 0,
+  acik_sayilari: { toplam: 5, aktif: 1, engellenmis: 1 },
   gorevler: [
     { id: 'a', baslik: 'Aktif', durum: 'active', acik: true },
     { id: 'b', baslik: 'Engelli', durum: 'blocked', acik: true },
     { id: 't', baslik: 'Yapilacak', durum: 'todo', acik: true },
     { id: 'n', baslik: 'Durumsuz', durum: '   ', acik: true },
+    { id: 'u', baslik: 'Unicode boşluk', durum: '\u0085\u001c\u001d\u001e\u001f', acik: true },
     { id: 'd', baslik: 'Bitmis', durum: 'done', acik: false },
   ],
 };
@@ -71,13 +72,14 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   const cards = column => column.all().filter(node => node.className === 'gorev').map(node => node.children[0].textContent);
   const titled = name => columns.find(column => column.children[0].children[0].textContent === name);
   // Every task the server sent is on the board; a word without a column of its own goes to "Diğer".
-  assert.deepEqual(columns.flatMap(cards).sort(), ['Aktif', 'Bitmis', 'Durumsuz', 'Engelli', 'Yapilacak']);
-  assert.deepEqual(cards(titled('Diğer')), ['Yapilacak', 'Durumsuz']);
-  const [select, blank] = titled('Diğer').all().filter(node => node.tag === 'select');
+  assert.deepEqual(columns.flatMap(cards).sort(), ['Aktif', 'Bitmis', 'Durumsuz', 'Engelli', 'Unicode boşluk', 'Yapilacak']);
+  assert.deepEqual(cards(titled('Diğer')), ['Yapilacak', 'Durumsuz', 'Unicode boşluk']);
+  const [select, blank, unicodeBlank] = titled('Diğer').all().filter(node => node.tag === 'select');
   assert.equal(select.options[0].textContent, 'todo');
   assert.equal(select.options[0].disabled, true);
   assert.equal(select.options.length, gorevler.durumlar.length + 1);
   assert.equal(blank.options[0].textContent, 'durum yok');
+  assert.equal(unicodeBlank.options[0].textContent, 'durum yok');
   // One column per known status, and the one extra column.
   assert.equal(columns.length, gorevler.durumlar.length + 1);
 
@@ -85,7 +87,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   window.hashchange();
   await settle();
   const open = get('kokpit-kartlar').children.find(card => card.children[0].textContent === 'Açık görev');
-  assert.equal(open.children[1].textContent, '4');
+  assert.equal(open.children[1].textContent, '5');
 
   answers['/api/gorevler'] = {
     ...gorevler, toplam: 8, kisaltildi: true, gorevler: [gorevler.gorevler[0]],
