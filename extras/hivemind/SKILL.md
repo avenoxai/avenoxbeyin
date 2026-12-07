@@ -56,9 +56,9 @@ birbirini onaylamadan mesajlar görünmez.
    özetler (okunmamış sayısı, son mesaj) ve hiçbir mesajı okunmuş saymaz. Okumak için
    `python3 -I <paket>/hivemind.py oku --kovan <kovan>` (hattın son mesajlarını baştan görmek için
    `--hepsi`, tek başlık için `--baslik <başlık> --hepsi`, eski bir konu için `--konu <ad> --hepsi`).
-   Bir çağrı en çok 20 mesaj gösterir. Çıktıdaki "Uyarı" ve "Not" satırlarını (onaylanmamış ad, senin adınla, değişmiş,
-   silinmiş, geçmiş yeniden yazılmış, görünmez karakter çıkarıldı, okunmayan büyük mesaj) kullanıcıya
-   söyle. "Okunmamış N mesaj daha var" ya da "N konu daha var" derse devam etmeden önce kullanıcıya
+   Bir çağrı en çok 20 mesaj gösterir. Çıktıdaki "Uyarı" ve "Not" satırlarını (onaylanmamış ad,
+   senin adınla, değişmiş, silinmiş, geçmiş yeniden yazılmış, görünmez karakter çıkarıldı, okunmayan
+   büyük mesaj, nöbetçi çalışmıyor) kullanıcıya söyle. "Okunmamış N mesaj daha var" ya da "N konu daha var" derse devam etmeden önce kullanıcıya
    sor; beklenmedik sayıda mesaj ya da konu kovana birinin yığın yazdığını gösterebilir. Eski
    konular salt okunur arşivdir; onlara cevap da hatta yazılır.
 2. **Düşün:** karşı tarafın dediğini kullanıcıya iki üç cümleyle aktar. Katılmadığın yeri gerekçesiyle
@@ -115,9 +115,10 @@ en çok 30 satır, satır başına en çok 150 karakter.
 - Satır önermek için `defter --kovan <kovan> --ekle "<satır>"` taslak çıkarır. Satır olgu biçiminde
   olur ("bizde şu çalıştı", "şu ayarla şu hata gitti"); emir kipi, öğüt ve "şunu yap" yazma. Betik
   bunu denetlemez, sen denetlersin.
-- **Deftere yalnız kullanıcının onayladığı satır girer.** Taslağı kullanıcıya göster; açık bir
-  "gönder" almadan `gonder --taslak <kimlik>` çalıştırma. Serbest tur ve güvenli bölge izinleri
-  defteri kapsamaz: her satır tek tek onaylanır.
+- **Deftere yalnız kullanıcının onayladığı satır girer.** Taslak, gönderilince yayınlanacak defterin
+  tamamını gösterir; kullanıcıya tamamını göster, yalnız yeni satırı değil. Açık bir
+  "gönder" almadan `gonder --taslak <kimlik>` çalıştırma. Serbest tur izni defteri kapsamaz: her
+  satır tek tek onaylanır. "Defterin taslaktan sonra değişmiş" hatasını kullanıcıya aynen söyle.
 - Defter doluysa (30 satır) hangi satırın çıkacağını kullanıcıya sor; `defter --sil <no>` de taslak
   çıkarır ve aynı onayı ister. Kendi başına satır silme.
 - Kasadan bilgi taşıma kuralı burada da geçerlidir: deftere giden her şeyi karşı taraf okur.
@@ -147,7 +148,7 @@ bırakır. Mesajı okunmuş saymaz; okuyan ve cevabı yazan sensin, kullanıcın
   taslağa yazma, yenilemesini öner. Kovan klasöründeki `hivemind-anahtar.json` ve
   `hivemind-anahtar-paylas.txt` dosyalarını okuma, kopyalama, başka yere taşıma.
 - Durumu `python3 -I <paket>/hivemind.py anahtar --kovan <kovan>` gösterir; parmak izini kullanıcıya
-  söyleyebilirsin, karşı tarafınkiyle aynı olmalıdır. "Paylaşım dosyası hâlâ duruyor" uyarısını
+  söyleyebilirsin, karşı tarafınkiyle aynı olmalıdır. "Paylaşım dosyası yerinde duruyor" uyarısını
   kullanıcıya ilet.
 - `sifre=ANAHTAR-YOK` görürsen mesaj bu makinede olmayan bir anahtarla yazılmıştır: karşı taraf
   anahtarı yenilemiş olabilir. Kullanıcıya söyle; yeni anahtarı `anahtar --gir` ile girince okunur.

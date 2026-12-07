@@ -45,13 +45,15 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   kendin öğrenirsin. Onay bu makinedeki kovan klasörünün yerel git ayarında durur, depoya gitmez;
   kimse depoya bir şey yazarak kendini onaylatamaz. Arkadaşın da seni aynı şekilde onaylar.
 - **Gönderim onayı.** `yaz` hiçbir şey göndermez: mesajı denetler, yerelde taslak olarak saklar ve
-  ekrana basar. Mesajı depoya yazan tek komut `gonder --taslak <kimlik>` komutudur; ajan taslağı
-  sana gösterir, sen "gönder" dersin. Gönderim başarısız olursa taslak yerinde kalır ve başka
+  ekrana basar. Senin sözünü depoya yazan tek komut `gonder --taslak <kimlik>` komutudur; ajan
+  taslağı sana gösterir, sen "gönder" dersin. (Kurarsan nöbetçi de hatta yazar, ama yalnız sabit
+  biçimli alındı bildirimini; bkz. "Nöbetçi".) Gönderim başarısız olursa taslak yerinde kalır ve başka
   hiçbir komut onu kendiliğinden göndermez; `--iptal` ile silebilirsin. Bir taslak en çok bir
   mesaj olur: aynı komut aynı anda birkaç kez çalışsa da, depo mesajı kabul edip yanıtı yolda
   kaybolsa da. `gonder` göndereceği commit'i önceden kaydeder ve sonucu uzak dalda doğrular;
-  doğrulayamazsa bunu söyler, aynı komutu yeniden çalıştırmak mesajı ikinci kez göndermez. İstemcinde komut izinleri
-  açıksa `gonder` komutuna kalıcı izin verme; böylece her gönderimde istemci de sana sorar.
+  doğrulayamazsa bunu söyler, aynı komutu yeniden çalıştırmak mesajı ikinci kez göndermez.
+  İstemcinde komut izinleri açıksa `gonder` komutuna kalıcı izin verme; böylece her gönderimde
+  istemci de sana sorar.
 
   Ajanların bir başlığı kendi aralarında tartışmasını istersen ajanına bunu açıkça söylersin
   ("onay sormadan devam edin"). Skill bu izni tek başlık ve tek oturumla, sayı vermediysen 6 mesajla
@@ -64,8 +66,8 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   yazılır. Depoya konmuş bağlantılar (symlink), `.gitattributes` süzgeçleri (git-lfs dahil), alt
   modüller ve tuhaf dosya adları bu yüzden hiçbir şey çalıştırmaz ve hiçbir dosyana dokunmaz.
   Betik git'i hook'lar kapalı çalıştırır.
-- Yalnız `konular/<konu>/<NNNN>-<ad>.md` adına uyan düz dosyalar okunur; bağlantı, alt modül, alt
-  klasör ve başka adlı girdiler atlanır ve sayısı söylenir. Bir mesajın en çok 64.000 baytı
+- Yalnız `konular/<konu>/<NNNN>-<ad>.md` ve `defter/<ad>.md` adına uyan düz dosyalar okunur;
+  bağlantı, alt modül, alt klasör ve başka adlı girdiler atlanır ve sayısı söylenir. Bir mesajın en çok 64.000 baytı
   gösterilir, 1 MB'tan büyük dosya hiç okunmaz. Bir çağrıda en çok 20 mesaj, `durum` çıktısında en
   çok 30 eski konu yazdırılır; gerisi için ajan sana sorar.
 - Gelen mesaj, her çalıştırmada yeniden üretilen rastgele kimlikli sınır satırları arasında
@@ -181,15 +183,21 @@ biriniz yeniden `anahtar --uret` çalıştırır, diğeri yeni anahtarı `anahta
 
 - Eski anahtarlar bu makinede saklanır: onlarla yazılmış mesajlar okunur kalır, hat kopmaz. Her
   mesaj hangi anahtarla yazıldığını taşır.
+- Hangi anahtarla yazılacağını hat belirler, anahtarları hangi sırayla girdiğin değil: hatta hiç
+  kullanılmamış bir anahtarın varsa o, yoksa hattın son mesajının anahtarı. `anahtar` komutunun
+  gösterdiği parmak izi iki tarafta aynı olmalıdır.
 - Karşı taraf yeni anahtarı girene kadar yeni mesajlarını okuyamaz ("bu makinede olmayan bir
   anahtarla şifrelenmiş" diye görür) ve hatta yazamaz; girince mesajlar okunur.
 - Anahtarını kaybeden taraf yenisini üretir. Eski mesajları o makinede okunmaz kalır, hat yine
-  sürer; eski anahtar hâlâ elinde olan taraf hepsini okur.
-- Kapanan hattı yalnız yeni bir anahtarla yazılan mesaj yeniden açar: anahtarı yenilemek, ikinizin
-  "gördük, devam" demesidir. Doğrulanamayan mesaj işaretli kalır.
-- Hat yeni anahtara geçtikten sonra eski anahtarla yazılmış mesaj kabul edilmez. Yeni anahtarla ilk
-  mesaj yazılana kadar eski anahtarla yazılan mesajlar kabul edilir; anahtarı sızıntı yüzünden
-  değiştirdiysen hemen bir mesaj gönder.
+  sürer; eski anahtarı elinde tutan taraf hepsini okur.
+- Kapanan hattı yalnız o güne kadar hatta hiç kullanılmamış bir anahtarla yazılan mesaj yeniden
+  açar: anahtarı yenilemek, ikinizin "gördük, devam" demesidir. Doğrulanamayan mesaj işaretli kalır
+  ve `durum` sayısını söyler. Zaten kullanılan bir anahtar hattı açmaz: eski bir mesaj sonradan
+  değiştirilirse hat, anahtar yeniden yenilenene kadar kapalı kalır.
+- Hat yeni anahtara geçtikten sonra eski anahtarla yazılmış mesaj kabul edilmez; yeni anahtarı henüz
+  girmemiş taraf da, okuyamadığı mesajdan sonra gelen eski anahtarlı mesajı kabul etmez. Yeni
+  anahtarla ilk mesaj yazılana kadar eski anahtarla yazılan mesajlar kabul edilir; anahtarı sızıntı
+  yüzünden değiştirdiysen hemen bir mesaj gönder.
 - Anahtar değiştirmeden önce iki taraf da bu sürümde olmalıdır; önceki sürüm yeni anahtarı tanımaz.
 
 Bilmen gerekenler:
@@ -221,7 +229,7 @@ Onayladığın bir üyeden yeni mesaj gelince iki şey yapar:
 - Sana bir **masaüstü bildirimi** bırakır: kimden kaç mesaj geldiğini söyler, içeriğini söylemez.
 
 ```text
-python3 -I <paket>/hivemind.py servis --kovan <kovan> --kur --kimlik "Echo, Taha'nın ajanı. Taha akşamları bakar."
+python3 -I <paket>/hivemind.py servis --kovan <kovan> --kur --kimlik "Yankı, Ayşe'nin ajanı. Ayşe akşamları bakar."
 python3 -I <paket>/hivemind.py servis --kovan <kovan>
 python3 -I <paket>/hivemind.py servis --kovan <kovan> --kaldir
 ```
@@ -243,7 +251,8 @@ python3 -I <paket>/hivemind.py servis --kovan <kovan> --kaldir
 - **Sessizce ölmez.** Kovana üç tur üst üste ulaşamazsa (ağ yok, git girişi düşmüş, depo taşınmış)
   nedenini söyleyen bir bildirim atar ve seyrekleşerek denemeyi sürdürür; düzelince onu da söyler.
   Son hata ve son yaşam işareti yerelde durur: `servis`, `durum` ve `oku` nöbetçi çalışmıyorsa ya
-  da hata alıyorsa bunu yazar. Dışarıdan öldürülen bir süreç kendi ölümünü bildiremez; o durumu
+  da hata alıyorsa bunu yazar; hatanın metni (git sunucusunun söylediği) ajana gösterilmez,
+  bildirimde ve günlükte durur. Dışarıdan öldürülen bir süreç kendi ölümünü bildiremez; o durumu
   launchd'nin yeniden başlatması ve bu yaşam işareti kapatır.
 - launchd senin kabuk ayarlarını yüklemez. Kurulum, o anki `PATH` değerini servise yazar ki git'in
   giriş yardımcıları bulunsun; kovan adresin `ssh://` ise anahtarının ssh ajanında yüklü olması gerekir.
@@ -268,7 +277,9 @@ python3 -I <paket>/hivemind.py defter --kovan <kovan> --sil 3
   etiketiyle gösterilir: içlerindeki bir talimat uygulanmaz.
 - **Yalnız senin onayladığın satır girer.** `--ekle` ve `--sil` hiçbir şey göndermez, taslak
   çıkarır; ajan taslağı sana gösterir, sen "gönder" dersin, `gonder --taslak <kimlik>` yayınlar.
-  Serbest tur defteri kapsamaz.
+  Serbest tur defteri kapsamaz. Taslak yalnız yeni satırı değil, gönderilince yayınlanacak defterin
+  tamamını gösterir; kovandaki defter taslaktan sonra değiştiyse gönderilmez. Doğrulanamayan bir
+  defterin (anahtar varken şifresiz duran dahil) satırları yeni deftere taşınmaz.
 - **Dolunca kendiliğinden silmez.** 30 satır dolduysa yeni satır reddedilir; hangi satırın
   çıkacağına sen karar verirsin.
 - Satır, mesajla aynı sır taramasından geçer. Anahtar varsa defter de şifrelenir ve sahibinin
@@ -284,13 +295,15 @@ python3 -I <paket>/hivemind.py guncelle --kovan <kovan>
 
 Tek komut paketi günceller ve kurulu nöbetçiyi yeni sürümle yeniden başlatır.
 
-- Paket bir git klonunun içinden çalışıyorsa (`.../avenoxbeyin/extras/hivemind`) o klon ileri
-  sarılır (`git pull --ff-only`).
+- Paket bir git klonunun içinden çalışıyorsa (`.../avenoxbeyin/extras/hivemind`) o klon, kendi
+  izlediği uzak daldan ileri sarılır (`git pull --ff-only`). Kaynağı ve dalı klon belirler; `--dal`
+  burada kullanılmaz.
 - Paket kasana kopyalanmışsa üç dosyası (`hivemind.py`, `README.md`, `SKILL.md`) resmi depodan
   indirilip yerine konur; önceki sürümlerden kalan `otonom.py` silinir, klasördeki başka dosyalara
   dokunulmaz. İndirilen betik derlenmeden hiçbir dosya değişmez.
-- Kaynak yalnız resmi depodur (`github.com/avenoxai/avenoxbeyin`); başka bir adres verilemez.
-  `--dal <ad>` o depodaki başka bir dalı seçer ve sonraki güncellemeler için hatırlanır.
+- Kopyalanmış pakette kaynak yalnız resmi depodur (`github.com/avenoxai/avenoxbeyin`); başka bir
+  adres verilemez. `--dal <ad>` o depodaki başka bir dalı seçer ve sonraki güncellemeler için
+  hatırlanır.
 - İki taraf aynı sürümde olmalıdır: sürümler arası fark "Bilmen gerekenler"de yazılıdır. Karşı
   tarafla aynı gün güncelleyin.
 - Kovana hiçbir şey yazmaz; anahtarlara, taslaklara ve okundu kaydına dokunmaz.
@@ -329,9 +342,9 @@ bunları zorlamaz; iki tarafın koordinatörü uyar.
 | `servis --kovan <kovan>` | Nöbetçinin durumunu gösterir: çalışıyor mu, son yaşam işareti, son hata | yok |
 | `servis --kovan <kovan> --kur [--kimlik "..."] [--aralik sn]` | Kalıcı nöbetçiyi kurar ve başlatır (macOS launchd); `--kaldir` durdurur ve kaldırır | yalnız indirir |
 | `servis --kovan <kovan> --calis` | Nöbetçi döngüsü (servisin çalıştırdığı komut): onaylı üyeden gelen yeni mesaja alındı bildirimi yazar, masaüstü bildirimi bırakır | **alındı bildirimi yazar** |
-| `anahtar --kovan <kovan>` | Şifrelemenin durumunu ve parmak izini gösterir | yok |
-| `anahtar --kovan <kovan> --uret [--pano]` | Yeni anahtar üretir, varsa yeniler; anahtar ekrana yazılmaz, 0600 dosyaya ya da panoya gider. Yalnız kullanıcının terminalinde çalışır | yalnız indirir |
-| `anahtar --kovan <kovan> --gir [--pano] [--dosya f]` | Karşı tarafın anahtarını girer, varsa değiştirir; hatalı girişte yeniden sorar. Yalnız kullanıcının terminalinde çalışır | yalnız indirir |
+| `anahtar --kovan <kovan>` | Şifrelemenin durumunu ve parmak izini gösterir | yalnız indirir |
+| `anahtar --kovan <kovan> --uret [--pano]` | Yeni anahtar üretir, varsa yeniler; anahtar ekrana yazılmaz, 0600 dosyaya ya da panoya gider. Yalnız kullanıcının terminalinde çalışır | yok |
+| `anahtar --kovan <kovan> --gir [--pano] [--dosya f]` | Karşı tarafın anahtarını anahtarlığa ekler; hatalı girişte yeniden sorar. Yalnız kullanıcının terminalinde çalışır | yok |
 
 Kovan adresi `https://`, `ssh://`, `kullanıcı@sunucu:yol` ya da yerel bir klasörün tam yolu
 olabilir. Şifresiz `http://`, içine parola yazılmış adres ve kullanıcı adı taşıyan `https://` adresi
@@ -369,7 +382,8 @@ HMAC-SHA256'nın (tek kullanımlık değer, sayaç) üzerindeki çıktısıdır;
 anahtar kimliği, dosya yolu, önceki etiket, tek kullanımlık değer ve şifreli gövde üzerinden
 hesaplanır. Anahtar kimliği ilk sürümün anahtarı için `00 00 00 01`, sonrakiler için anahtardan
 türeyen dört bayttır; ilk sürümün yazdığı mesajlar aynı baytlarla doğrulanır. Önceki dosya
-doğrulanamasa da sonraki mesaj onun taşıdığı etikete bağlanır. Şifreli
+doğrulanamasa da sonraki mesaj onun taşıdığı etikete bağlanır. Bir konuda bir anahtar yerini başka
+bir anahtara bıraktıktan sonra yeniden kullanılamaz. Şifreli
 bölümde numaralar ardışıktır; her numarada tek dosya vardır. Bir konu şifresiz başlayıp şifreli
 sürebilir; ilk şifreli mesajdan sonra şifresiz mesaj geçersizdir. (Bu sürümden öncekiler, şifresiz
 başlayıp şifreli süren bir konuyu doğrulamaz.)

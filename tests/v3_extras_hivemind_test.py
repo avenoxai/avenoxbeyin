@@ -435,6 +435,7 @@ class HivemindPackTest(unittest.TestCase):
         self.assertIn("Nöbetçi 3 turdur çalışamıyor: kovan indirilemedi", notes[2][0])
         state = self.hive(self.b, "servis").stdout  # asking the sentinel's state needs no network
         self.assertIn("Uyarı: nöbetçi 4 turdur çalışamıyor", state)
+        self.assertNotIn("indirilemedi", state)  # what a git server said stays in the log, not in the agent's view
         away.rename(self.remote)
         self.assertEqual(self.sentinel(self.b)[0], ["Nöbetçi yeniden çalışıyor."])
         self.assertIn("Nöbetçi: çalışıyor", self.hive(self.b, "durum").stdout)
@@ -511,6 +512,13 @@ class HivemindPackTest(unittest.TestCase):
         self.assertFalse(any("mallory" in line for line in outside))  # a line cannot speak as the tool
         self.assertIn("Defter: sen 1/30, bora 1/30", self.hive(self.a, "durum").stdout)
         self.assertNotIn("Atlanan girdi", self.hive(self.a, "oku").stdout)  # the ledger is not a stray entry
+        # The draft shows the whole ledger as it will be published, not only the new line.
+        self.by_hand("defter/ayse.md", fact + "\nElle eklenmiş satır.\n")
+        drafted = self.hive(self.a, "defter", "--ekle", "İkinci olgu.").stdout
+        self.assertEqual(self.body_lines(drafted), ["1. " + fact, "2. Elle eklenmiş satır.", "3. İkinci olgu."])
+        self.by_hand("defter/ayse.md", fact + "\n")
+        self.assertEqual(self.hive(self.a, "gonder", "--taslak", re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1),
+                                   ok=False).returncode, 1)  # not the ledger that was approved
         self.ledger(self.a, "--ekle", "İkinci olgu.")
         self.ledger(self.a, "--sil", "1")
         self.assertEqual(self.raw("defter/ayse.md").decode("utf-8"), "İkinci olgu.\n")
@@ -534,7 +542,7 @@ class HivemindPackTest(unittest.TestCase):
         self.assertIn("olgu 30", drafted)
         self.by_hand("defter/ayse.md", full.replace("olgu 30\n", "") + "araya giren\n")  # the ledger changed meanwhile
         stale = self.hive(self.a, "gonder", "--taslak", re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1), ok=False)
-        self.assertIn("defterde yok", stale.stderr)
+        self.assertIn("taslak çıkarıldıktan sonra değişmiş", stale.stderr)  # what was approved is what gets published
         self.ledger(self.a, "--sil", "30")
         self.ledger(self.a, "--ekle", "otuz birinci")
         self.assertEqual(self.raw("defter/ayse.md").decode("utf-8").splitlines()[-2:], ["olgu 29", "otuz birinci"])
@@ -576,6 +584,19 @@ class HivemindPackTest(unittest.TestCase):
         self.by_hand("defter/ayse.md", "Şifresiz yazılmış bir satır.\n")
         self.assertIn("şifresiz", self.hive(self.b, "defter").stdout)
 
+    def test_a_ledger_that_cannot_be_verified_is_not_republished_under_the_key(self):
+        self.key(self.a, self.b)
+        self.ledger(self.a, "--ekle", "Onaylı olgu.")
+        self.by_hand("defter/ayse.md", "Araya sokulan satır.\n")  # someone with push access and no key
+        drafted = self.hive(self.a, "defter", "--ekle", "Yeni olgu.").stdout
+        self.assertIn("şifresiz", drafted)
+        self.assertEqual(self.body_lines(drafted), ["1. Yeni olgu."])
+        self.hive(self.a, "gonder", "--taslak", re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1))
+        shown = self.hive(self.b, "defter").stdout
+        self.assertEqual(self.body_lines(shown), ["1. Yeni olgu."])
+        self.assertIn("sifre=DOĞRULANDI", shown)
+        self.assertNotIn("Araya sokulan", shown)
+
     def test_a_ledger_change_is_published_once(self):
         drafted = self.hive(self.a, "defter", "--ekle", "bir kez yazılır").stdout
         draft = re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1)
@@ -592,6 +613,24 @@ class HivemindPackTest(unittest.TestCase):
         self.assertEqual(self.remote_head(), head)
         self.assertEqual(self.raw("defter/ayse.md").decode("utf-8"), "bir kez yazılır\n")
         self.assertEqual(self.drafts(self.a), [])
+
+    def test_a_message_sent_while_another_command_is_reading_keeps_its_record(self):
+        self.send(self.a, "plan", "okunacak mesaj")
+        module = load("hivemind_reading", SCRIPT)
+        show, sent = module.goster, []
+
+        def send_in_the_middle(*args):
+            if not sent:  # the sentinel, or a second session, publishes while this read is under way
+                sent.append(self.send(self.b, "plan", "okuma sürerken gönderilen"))
+            show(*args)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), \
+                mock.patch.object(module, "goster", send_in_the_middle):
+            module.main(["oku", "--kovan", str(self.b)])
+        self.assertEqual(self.body_lines(out.getvalue()), ["okunacak mesaj"])
+        after = self.hive(self.b, "oku").stdout
+        self.assertIn("Yeni mesaj: 0.", after)  # its own message is still known as sent from here
+        self.assertNotIn("SENİN ADINLA", after)
 
     # --- member approval ---
 
@@ -1094,7 +1133,7 @@ class HivemindPackTest(unittest.TestCase):
             for path in (share, self.a / "hivemind-anahtar.json"):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
         state = self.hive(self.a, "anahtar").stdout + self.hive(self.a, "durum").stdout
-        self.assertEqual(state.count("paylaşım dosyası hâlâ duruyor"), 2)
+        self.assertEqual(state.count("paylaşım dosyası yerinde duruyor"), 2)
         self.assertNotIn(key, state)
         print_a = re.search(r"Parmak izi: (\S+)", out).group(1)
         code, out, err, copied = self.terminal(self.b, "anahtar", "--gir", "--pano", clipboard=key + "\n")
@@ -1152,7 +1191,7 @@ class HivemindPackTest(unittest.TestCase):
                                                   "yeni anahtarla dört"])
         self.assertEqual(every.count("sifre=DOĞRULANDI"), 4)
         self.assertNotIn("güvenilemiyor", every)
-        self.assertIn("1 eski anahtar", self.hive(self.a, "anahtar").stdout)
+        self.assertIn("1 anahtar daha", self.hive(self.a, "anahtar").stdout)
         module = load("hivemind_ring", SCRIPT)
         ids = [module.sifre_ayir(self.raw("konular/hat/%04d-%s.md" % at))[0] for at in ((2, "bora"), (3, "ayse"), (4, "bora"))]
         self.assertNotEqual(ids[0], ids[1])
@@ -1167,6 +1206,74 @@ class HivemindPackTest(unittest.TestCase):
         self.assertEqual(self.body_lines(out), [])
         self.assertIn("sifre=DOĞRULANAMADI", out)
         self.assertIn("eski anahtarla yazılmış", out)
+
+    def test_the_order_keys_were_entered_in_does_not_decide_which_one_is_current(self):
+        self.key(self.a, self.b)
+        self.send(self.a, "plan", "ilk anahtarla")
+        self.terminal(self.a, "anahtar", "--uret")
+        second = self.shared_key(self.a)
+        self.send(self.a, "plan", "ikinci anahtarla")
+        self.terminal(self.a, "anahtar", "--uret")
+        third = self.shared_key(self.a)
+        self.send(self.a, "plan", "üçüncü anahtarla")
+        self.assertEqual(self.terminal(self.b, "anahtar", "--gir", typed=[third])[0], 0)  # the newest first
+        partly = self.hive(self.b, "oku").stdout
+        self.assertEqual(self.body_lines(partly), ["ilk anahtarla", "üçüncü anahtarla"])
+        self.assertIn("no=0002 kimden=ayse durum=YENİ sifre=ANAHTAR-YOK", partly)
+        self.assertEqual(self.terminal(self.b, "anahtar", "--gir", typed=[second])[0], 0)  # then the one in between
+        every = self.hive(self.b, "oku", "--hepsi").stdout
+        self.assertEqual(self.body_lines(every), ["ilk anahtarla", "ikinci anahtarla", "üçüncü anahtarla"])
+        self.assertNotIn("güvenilemiyor", every)
+        prints = [re.search(r"parmak izi (\S+)", self.hive(kovan, "anahtar").stdout).group(1) for kovan in (self.a, self.b)]
+        self.assertEqual(prints[0], prints[1])  # both sides name the same key, whatever order they got it in
+        self.send(self.b, "plan", "cevap")
+        self.assertEqual(self.body_lines(self.hive(self.a, "oku").stdout), ["cevap"])
+        module = load("hivemind_order", SCRIPT)
+        self.assertEqual(module.sifre_ayir(self.raw("konular/hat/0004-bora.md"))[0],
+                         module.sifre_ayir(self.raw("konular/hat/0003-ayse.md"))[0])
+
+    def test_an_old_key_cannot_write_past_a_key_the_reader_has_not_entered(self):
+        self.key(self.a, self.b)
+        self.send(self.a, "plan", "bir")
+        self.hive(self.b, "oku")
+        self.terminal(self.a, "anahtar", "--uret")
+        self.send(self.a, "plan", "yeni anahtarla")
+        module = load("hivemind_old_key", SCRIPT)
+        old = module.anahtar_oku(self.b)[0]
+        last = module.sifre_ayir(self.raw("konular/hat/0002-ayse.md"))[4]
+        forged, _ = module.sifrele(old["kok"], "konular/hat/0003-ayse.md", last, "sızan anahtarla yazıldı".encode("utf-8"),
+                                   old["kimlik"])
+        self.by_hand("konular/hat/0003-ayse.md", forged)
+        out = self.hive(self.b, "oku").stdout  # the reader still holds only the old key
+        self.assertEqual(self.body_lines(out), [])
+        self.assertIn("no=0002 kimden=ayse durum=YENİ sifre=ANAHTAR-YOK", out)
+        self.assertIn("no=0003 kimden=ayse durum=YENİ sifre=DOĞRULANAMADI", out)
+        self.assertIn("güvenilemiyor", out)
+
+    def test_changing_an_old_message_after_a_key_change_is_not_forgiven_by_that_key(self):
+        self.key(self.a, self.b)
+        self.send(self.a, "plan", "bir")
+        self.send(self.b, "plan", "iki")
+        self.terminal(self.a, "anahtar", "--uret")
+        self.terminal(self.b, "anahtar", "--gir", typed=[self.shared_key(self.a)])
+        self.send(self.a, "plan", "üç, ikinci anahtarla")
+        for kovan in (self.a, self.b):
+            self.hive(kovan, "oku")
+        first = self.raw("konular/hat/0001-ayse.md")
+        at = len(b"hivemind: 2\nsifre: 1\n") + 80  # inside the encrypted body, the tag it carries stays
+        self.by_hand("konular/hat/0001-ayse.md", first[:at] + (b"A" if first[at:at + 1] != b"A" else b"B") + first[at + 1:])
+        self.assertIn("güvenilemiyor", self.hive(self.b, "durum").stdout)  # the key already in use does not excuse it
+        self.assertEqual(self.hive(self.b, "gonder", "--taslak", self.draft(self.b, "plan", "yazamam"), ok=False).returncode, 1)
+        self.terminal(self.a, "anahtar", "--uret")
+        self.terminal(self.b, "anahtar", "--gir", typed=[self.shared_key(self.a)])
+        self.send(self.a, "plan", "dört, üçüncü anahtarla")
+        for _ in range(2):  # accepted once, it stays accepted
+            state = self.hive(self.b, "durum").stdout
+            self.assertNotIn("güvenilemiyor", state)
+            self.assertIn("doğrulanamayan 1 eski mesaj", state)
+        self.send(self.b, "plan", "beş")
+        self.assertEqual(self.body_lines(self.hive(self.a, "oku").stdout)[-1], "beş")
+        self.assertNotIn("güvenilemiyor", self.hive(self.a, "durum").stdout)
 
     def test_a_lost_key_does_not_end_the_line(self):
         self.key(self.a, self.b)
@@ -1516,6 +1623,7 @@ class HivemindPackTest(unittest.TestCase):
         self.git(self.base, "clone", "-q", str(source), str(clone))
         script = clone / "extras/hivemind/hivemind.py"
         self.assertIn("Paket güncel (klon", self.update(script, "kullanilmaz")[1])
+        self.assertEqual(self.update(script, "kullanilmaz", "--dal", "deneme")[0], 1)  # a clone follows its own upstream
         (source / "extras/hivemind/README.md").write_text("ileri", encoding="utf-8")
         self.commit(source, "ileri")
         home, calls = self.base / "ev", []
