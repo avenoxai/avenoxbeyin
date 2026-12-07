@@ -105,6 +105,26 @@ class StrictIdentifierTest(unittest.TestCase):
         self.assertIn("knowledge/optik.md", self.sources("AB-12" + tail))
         self.assertNotIn("knowledge/optik.md", self.sources("AB-13" + tail))
 
+    def test_long_prompt_catenated_matches_still_need_shared_terms(self):
+        self._add_note("knowledge/optik.md", "AB12 mercek prizma yansıma.")
+        self._add_note("knowledge/katalog.md", "kuvars gözlemevi kalibrasyon zirkon.")
+        (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 0.0}', encoding="utf-8")
+        padding = " varsayımsal" * 150
+        self.assertIn("knowledge/optik.md", self.sources("AB-12"))
+        self.assertEqual(self.sources("AB-12" + padding), ["knowledge/optik.md"])
+        self.assertEqual(self.sources("AB-12 kuvars gözlemevi kalibrasyon zirkon" + padding),
+                         ["knowledge/katalog.md"])
+
+    def test_long_prompt_drops_common_catenated_spelling_beside_a_rare_exact_one(self):
+        self._add_note("knowledge/exact.md", "AB-12 optik kodu.")
+        self._add_note("knowledge/optik.md", "AB12 mercek prizma yansıma.")
+        for n in range(8):
+            self._add_note(f"knowledge/code{n}.md", "AB12 örnek kodu.")
+        self._add_note("knowledge/katalog.md", "radar.")
+        (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 0.0}', encoding="utf-8")
+        tail = " mercek prizma yansıma radar " + "varsayımsal " * 150
+        self.assertEqual(self.sources("AB-12" + tail), ["knowledge/exact.md"])
+
     def test_query_terms_rebinds_identifier_compounds_without_duplicating_colliding_joins(self):
         _terms, compounds = passage._query_terms("ADR-0007", set())
         self.assertEqual(compounds.get("adr-0007"), "adr0007")

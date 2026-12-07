@@ -174,7 +174,11 @@ def _long_prompt_terms(index, terms, compounds):
             frequency[term] = count
     usable = sorted(frequency, key=lambda term: (frequency[term], -len(term), term))
     kept = set(usable[:LONG_KEEP])
-    return kept, {term: joined for term, joined in compounds.items() if term in kept}
+    # A rare exact spelling can have a joined spelling that is too common for a long paste.
+    return kept, {
+        term: joined for term, joined in compounds.items()
+        if term in kept and (not _IDENTIFIER.fullmatch(term) or index.source_df.get(joined, 0) <= max_sources)
+    }
 
 
 class IndexPending(RuntimeError):
@@ -526,15 +530,17 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     terms = _strict_terms(terms)
     if not terms:
         return []
+    needs_long_minimum = min_shared >= LONG_MIN_SHARED
     # For a one-word query two shared terms are impossible; keep the calibrated weight floor.
     min_shared = min(min_shared, len(terms))
     passages_total = max(1, len(index.passages))
     sources_total = max(1, index.sources)
     wanted = min(len(terms), COVERAGE_CAP)
     probes = [(term, " " + term + " ") for term in sorted(terms)]
-    # One exact identifier (and its catenated spelling) is enough on its own: it names a thing.
-    named = {term for term in terms if _IDENTIFIER.fullmatch(term)}
-    named |= {term.replace("-", "") for term in named}
+    exact = {term for term in terms if _IDENTIFIER.fullmatch(term)}
+    named = exact | {term.replace("-", "") for term in exact}
+    # In a long paste a joined spelling counts toward the minimum like any other rare term.
+    minimum_exempt = exact if needs_long_minimum else named
     # A term may also match a shorter root; shared then holds the root, so its own idf weighs it.
     root_of = _query_roots(terms, lambda token: index.source_df.get(token, 0), ignored)
     roots = [(" " + term + " ", root, " " + root + " ") for term, root in sorted(root_of.items())]
@@ -549,7 +555,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if joined:
             shared += [stem for term_probe, root_probe, stem, probe in joined
                        if term_probe not in tokens and root_probe not in tokens and probe in tokens]
-        if len(shared) < min_shared and not named.intersection(shared):
+        if len(shared) < min_shared and not minimum_exempt.intersection(shared):
             continue
         size = tokens.count(" ") - 1
         coverage = min(1.0, len(shared) / wanted)
