@@ -107,6 +107,16 @@ class SessizTest(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines()[1:], ['ERROR Sifre Iptal'])
         self.assertEqual((self.vault / '.logs/legacy.log').read_bytes(), line.encode('utf-8'))
 
+    def test_failure_preview_keeps_text_supported_by_legacy_stdout(self):
+        entry = self.copy_entry()
+        line = 'ERROR Günlük ölçüm'
+        child = f'import sys; sys.stdout.buffer.write({line.encode("utf-8")!r}); sys.exit(7)'
+        result = subprocess.run(
+            [sys.executable, str(entry), 'sessiz', 'legacy', '--'] + py(child),
+            capture_output=True, encoding='cp1252', env=inherited_env(PYTHONIOENCODING='cp1252'))
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[1:], [line])
+
 
 if __name__ == '__main__':
     unittest.main()

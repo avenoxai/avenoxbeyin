@@ -194,6 +194,17 @@ def plain_text(value):
                    '?' if unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS else ch for ch in text)
 
 
+def _sessiz_preview_line(value):
+    line = plain_text(value)
+    encoding = getattr(sys.stdout, 'encoding', None)
+    if encoding:
+        try:
+            line.encode(encoding)
+        except (LookupError, UnicodeEncodeError):
+            return safe_stream_text(line)
+    return line
+
+
 def state_location_lines(location):
     """Doctor lines for the state_location warnings (#113); information only, never a status."""
     if not isinstance(location, dict):
@@ -1914,7 +1925,7 @@ def main(argv=None):
         vault = Path(__file__).resolve().parent
         sys.path.insert(0, str(vault / '.claude/scripts'))
         import beyin_v3_sessiz as sessiz
-        return sessiz.main(argv[1:], vault, format_line=lambda line: safe_stream_text(plain_text(line)))
+        return sessiz.main(argv[1:], vault, format_line=_sessiz_preview_line)
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
