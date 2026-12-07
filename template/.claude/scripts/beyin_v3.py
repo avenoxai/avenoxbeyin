@@ -1335,12 +1335,19 @@ def _term_dictionary(records, superseded=frozenset()):
             break
     else:
         return []
-    text = str(record.get('text', '')).encode('utf-8')[:TERM_DICTIONARY_MAX_BYTES]
+    # A character is at least one byte: one more character than the limit tells a cut text apart.
+    raw = str(record.get('text', ''))[:TERM_DICTIONARY_MAX_BYTES + 1].encode('utf-8')
+    cut = raw[:TERM_DICTIONARY_MAX_BYTES]
+    # A file saved with a UTF-8 BOM keeps it in the indexed text; it must not hide the first line.
+    rows = cut.decode('utf-8', 'ignore').removeprefix('\ufeff').splitlines()
+    if len(raw) > TERM_DICTIONARY_MAX_BYTES and not cut.endswith(b'\n'):
+        rows = rows[:-1]  # the byte limit ended inside a line; a cut word is not a term
     lines = []
-    for line in text.decode('utf-8', 'ignore').splitlines()[:TERM_DICTIONARY_MAX_LINES]:
+    for line in rows[:TERM_DICTIONARY_MAX_LINES]:
         line = line.strip()
         if line[:2] in ('- ', '* ') and '=' in line:
-            parts = [list(_tokens(part) - STOPWORDS) for part in line[2:].split('=')]
+            # Sorted: which words the caps keep must not depend on a process's set order.
+            parts = [sorted(_tokens(part) - STOPWORDS) for part in line[2:].split('=')]
             lines.append([part for part in parts if part])
     return lines
 
