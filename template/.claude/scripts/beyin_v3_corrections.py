@@ -31,10 +31,11 @@ _FILE = re.compile(r'([a-z]+)-([0-9a-f]{24})\.json')
 # Narrow on purpose: on one real user's typed messages, broad words (artik, asla, always, never,
 # do not) and pasted documents raised 142 of 702 sessions; this list raised 25, about three in
 # four of them a real correction or preference. A correction is a short typed line.
+# The apostrophe may be typographic (U+2019): macOS and iOS smart punctuation types it.
 CUES = re.compile(
     r"^\W*hayir\b|\byanlis (anladin|yaptin|oldu|olmus|yazdin|soyledin)|\boyle degil\b|\bbundan sonra\b"
     r"|\bher zaman\b|\btercih ediyorum\b|\btercihim\b|\bistemiyorum\b|\bdemistim\b|\bsoylemistim\b"
-    r"|^\W*no[,.!]|\bthat'?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
+    r"|^\W*no[,.!]|\bthat['’]?s wrong\b|\byou got it wrong\b|\bfrom now on\b|\bi prefer\b|\bi told you\b")
 MAX_PROMPT_CHARS = 500
 
 
