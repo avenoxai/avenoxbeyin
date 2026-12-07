@@ -102,7 +102,13 @@ def _parse_timestamp(val: str) -> float | None:
     if not val or not isinstance(val, str):
         return None
     val_str = val.strip()
-    if re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?', val_str):
+    iso_match = re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?'
+                             r'(?:Z|([+-]\d{2}:?\d{2}))?', val_str)
+    if iso_match:
+        offset = iso_match[1]
+        # Reject invalid offsets before legacy date searches can match a timestamp fragment.
+        if offset is not None and not re.fullmatch(r'[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9]', offset):
+            return None
         try:
             dt = datetime.fromisoformat(val_str.replace('Z', '+00:00'))
             return dt.replace(tzinfo=timezone.utc).timestamp() if dt.tzinfo is None else dt.timestamp()

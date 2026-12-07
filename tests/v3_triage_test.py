@@ -373,6 +373,28 @@ class TriageTest(unittest.TestCase):
     def test_timestamp_respects_explicit_offset(self):
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+03:00'), self.now)
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T12:00:00Z'), self.now)
+        # ISO 8601 basic offset, as `date +%FT%T%z` and Templater's ZZ token write it.
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+0300'), self.now)
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00+0300'), self.now)
+
+    def test_stale_task_with_compact_offset_is_dated(self):
+        tasks = self.vault / 'tasks'
+        tasks.mkdir(parents=True)
+        # Without an early offset rejection, 17.09-1260 can be read as a legacy date.
+        for seconds_and_offset, age in (('00+0300', 25.1), ('00+03:00', 25.1),
+                                        ('00+0360', None), ('00+03:60', None),
+                                        ('17.09-1260', None), ('17.09-2460', None)):
+            with self.subTest(seconds_and_offset=seconds_and_offset):
+                (tasks / 'old.md').write_text(
+                    f'---\ntitle: Ofsetli Görev\nstatus: open\nupdated_at: 2026-09-17T12:00:{seconds_and_offset}\n---\nİş.\n',
+                    encoding='utf-8', newline='\n',
+                )
+                report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14, state=self.state)
+                self.assertEqual(report['open_count'], 1)
+                bucket = 'undated' if age is None else 'stale'
+                self.assertEqual((report['stale_count'], report['undated_count']), (0, 1) if age is None else (1, 0))
+                self.assertEqual([(task['title'], task['age_days']) for task in report[f'{bucket}_tasks']],
+                                 [('Ofsetli Görev', age)])
 
     def test_inbox_scanning_with_hygiene_report_and_sync_immunity(self):
         # 1. Emoji inbox folder matching generic INBOX_WORDS
