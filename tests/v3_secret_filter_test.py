@@ -412,6 +412,55 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_ai_provider_and_registry_tokens_are_redacted(self):
+        """Groq, xAI, Replicate and NVIDIA API keys, Docker Hub and Supabase personal access
+        tokens and Google OAuth access tokens have a fixed prefix. Each one passed through
+        untouched when it stood alone, outside a NAME=value assignment."""
+        values = [
+            'gsk_' + 'a1B2c3D4'*6 + 'e5F6',
+            'xai-' + 'g7H8i9J0'*9 + 'k1L2_m3N',
+            'r8_' + 'o4P5q6R7'*4 + 's8T-_',
+            'nvapi-' + 'u9V0w1X2'*7 + 'y3Z4_-a5',
+            'dckr_pat_' + 'b6C7d8E9'*3 + 'f0-',
+            'sbp_' + 'c0ffee12'*5,
+            'ya29.' + 'a0AfH6SM'*12 + '_-x9',
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+        for text in ('gsk_ önekli Groq anahtarı', 'xai- ile başlayan anahtar', 'r8_ Replicate jetonu',
+                     'nvapi- anahtarı', 'dckr_pat_ erişim jetonu', 'sbp_ jetonu', 'ya29. erişim jetonu',
+                     'gsk_short1', 'xai-short1', 'r8_short1', 'nvapi-short1', 'dckr_pat_short1',
+                     'sbp_short1', 'ya29.short',
+                     'Model xai-grok-4 ve xai-grok-3-mini-fast-beta denendi; xai-org/grok-1 deposu açık.',
+                     'pip install xai-sdk sonra xai-sdk-python örneği',
+                     'ya29.example adresi bir jeton değil'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_overlapping_provider_tokens_are_redacted_as_one_span(self):
+        nvidia = 'nvapi-' + 'm7Z2'*10 + '-sk-' + 'r4'*10
+        replicate = 'r8_' + 'm7Z2'*9 + 'Q'
+        for form, value in (
+            ('existing pattern inside new token', nvidia),
+            ('existing pattern inside normalized new token', nvidia.replace('nvapi-', 'nva\u200bpi-')),
+            ('new pattern inside existing token', 'sk-d9-' + replicate),
+            ('new pattern inside new token', 'nvapi-' + 'q2'*11 + 'q-' + replicate),
+        ):
+            with self.subTest(form=form):
+                self.assertEqual(redact(f'Before ({value}), after.', self.state),
+                                 ('Before ([REDACTED]), after.', 1))
+
+    def test_overlapping_matches_of_the_same_provider_pattern(self):
+        token = 'ya29.' + 'h7m3'*4 + '-ya29.' + 'n4Z2'*5
+        for value in (token, token.replace('ya29.', 'ya\u200b29.')):
+            with self.subTest(normalized=value != token):
+                self.assertEqual(redact(f'Before ({value}), after.', self.state),
+                                 ('Before ([REDACTED]), after.', 1))
+
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
                'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
@@ -457,6 +506,22 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn(literal, (self.vault/'knowledge/custom.md').read_text())
         database = (self.state/'secret-filter.sqlite3').read_bytes()
         self.assertNotIn(literal.encode(), database)
+
+    def test_custom_literals_reuse_format_mapping_until_text_changes(self):
+        from unittest.mock import patch
+        import beyin_v3_secrets as secrets
+
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'secret-patterns.txt').write_text(
+            'AbsentOne\nAbsentTwo\nFixtureAA1\nAbsentThree\nFixtureBB2\n',
+            encoding='utf-8', newline='\n')
+        text = '\ufeffILIK FixtureA\u2060A1 and FixtureB\u2060B2.'
+        after_first = '\ufeffILIK [REDACTED] and FixtureB\u2060B2.'
+        with patch.object(secrets, '_without_format', wraps=secrets._without_format) as normalize:
+            self.assertEqual(redact(text, self.state), ('\ufeffILIK [REDACTED] and [REDACTED].', 2))
+        processed_bodies = [call.args[0] for call in normalize.call_args_list
+                            if call.args[0].startswith('\ufeff')]
+        self.assertEqual(processed_bodies, [text, after_first])
 
     def test_quoted_json_secrets_are_redacted_and_natural_text_preserved(self):
         """JSON credentials must be redacted while natural text phrases with spaces are not."""
@@ -819,6 +884,14 @@ class SecretFilterTest(unittest.TestCase):
                 filtered, _ = redact(command, self.state)
                 self.assertEqual(filtered, f'curl -u [REDACTED] {url}')
                 self.assertEqual(redact(filtered, self.state), (filtered, 0))
+
+    def test_provider_token_and_curl_user_after_quoted_secret_are_redacted(self):
+        token = 'gsk_' + 'FakeToken1234' * 4
+        for separator in ('', '\u200b'):
+            with self.subTest(separator=separator):
+                command = f'curl -H "X-Api-Key: FakeHeader42" -u ops:Fake{separator}Password63 {token}'
+                self.assertEqual(redact(command, self.state),
+                                 ('curl -H "X-[REDACTED] -u [REDACTED] [REDACTED]', 3))
 
     def test_curl_user_preserves_mask_after_long_url_is_shortened(self):
         query = 'SampleKey42' * 50
