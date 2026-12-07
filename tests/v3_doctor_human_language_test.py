@@ -154,6 +154,7 @@ ATTENTION_GRID = (
     ('scheduled check failed and a live fault', {'scheduled_check': {'status': 'error', 'age_hours': 3, 'error': 'RuntimeError'},
                                                  'skill_conflicts': ['beyin']}, 2),
     ('devices invalid', {'devices': {'valid': False}}, 1),
+    ('devices pending stash', {'devices': {'enabled': True, 'valid': True, 'level': 'computers', 'stash_count': 2}}, 1),
     ('devices unavailable', {'devices': {'status': 'unavailable', 'error': 'OSError'}}, 0),
     ('index scope unavailable', {'index_exclusions': {'status': 'unavailable', 'error': 'OSError'}}, 1),
     ('index json invalid', {'index_exclusions': {'status': 'ok', 'excluded_dirs': [], 'error': 'not valid JSON'}}, 1),

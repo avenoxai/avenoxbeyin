@@ -21,7 +21,7 @@ if _SCRIPTS not in sys.path:
 import beyin_v3_triage as triage_module
 import beyin_v3_hygiene as hygiene_module
 from beyin_entry import human_result
-from tests.v3_package_helpers import inherited_env
+from tests.v3_package_helpers import inherited_env, isolated_env
 
 
 class TriageTest(unittest.TestCase):
@@ -343,6 +343,31 @@ class TriageTest(unittest.TestCase):
         self.assertIn('Undated', human.stdout)
         self.assertEqual(before, {p.relative_to(vault): p.read_bytes() for p in vault.rglob('*') if p.is_file()})
 
+    def test_installed_triage_reports_missing_hygiene_instead_of_a_healthy_inbox(self):
+        # Let earlier launcher dependencies load normally; simulate a broken import
+        # at the triage boundary, where the old fallback returned a healthy report.
+        launcher = """
+import builtins, runpy, sys
+original_import = builtins.__import__
+def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == 'beyin_v3_hygiene' and (globals or {}).get('__name__') == 'beyin_v3_triage':
+        raise ModuleNotFoundError("No module named 'beyin_v3_hygiene'", name=name)
+    return original_import(name, globals, locals, fromlist, level)
+builtins.__import__ = checked_import
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        command = [sys.executable, '-c', launcher, str(self.vault / 'beyin.py'),
+                   '--state', str(self.state), 'triage']
+        env = isolated_env(self.vault.parent / 'home')
+        result = subprocess.run(command, cwd=self.vault, env=env, capture_output=True,
+                                text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn('inbox', result.stdout)
+        error = json.loads(result.stderr)
+        self.assertEqual(error['error'], 'ModuleNotFoundError')
+        self.assertIn('beyin_v3_hygiene', error['message'])
+
     def test_yakala_recommendation_requires_skill_file(self):
         inbox = self.vault / 'inbox'
         inbox.mkdir()
@@ -373,6 +398,28 @@ class TriageTest(unittest.TestCase):
     def test_timestamp_respects_explicit_offset(self):
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+03:00'), self.now)
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T12:00:00Z'), self.now)
+        # ISO 8601 basic offset, as `date +%FT%T%z` and Templater's ZZ token write it.
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+0300'), self.now)
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00+0300'), self.now)
+
+    def test_stale_task_with_compact_offset_is_dated(self):
+        tasks = self.vault / 'tasks'
+        tasks.mkdir(parents=True)
+        # Without an early offset rejection, 17.09-1260 can be read as a legacy date.
+        for seconds_and_offset, age in (('00+0300', 25.1), ('00+03:00', 25.1),
+                                        ('00+0360', None), ('00+03:60', None),
+                                        ('17.09-1260', None), ('17.09-2460', None)):
+            with self.subTest(seconds_and_offset=seconds_and_offset):
+                (tasks / 'old.md').write_text(
+                    f'---\ntitle: Ofsetli Görev\nstatus: open\nupdated_at: 2026-09-17T12:00:{seconds_and_offset}\n---\nİş.\n',
+                    encoding='utf-8', newline='\n',
+                )
+                report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14, state=self.state)
+                self.assertEqual(report['open_count'], 1)
+                bucket = 'undated' if age is None else 'stale'
+                self.assertEqual((report['stale_count'], report['undated_count']), (0, 1) if age is None else (1, 0))
+                self.assertEqual([(task['title'], task['age_days']) for task in report[f'{bucket}_tasks']],
+                                 [('Ofsetli Görev', age)])
 
     def test_inbox_scanning_with_hygiene_report_and_sync_immunity(self):
         # 1. Emoji inbox folder matching generic INBOX_WORDS

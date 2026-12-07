@@ -102,6 +102,23 @@ class YakalaDocxTest(unittest.TestCase):
         self.assertEqual(result['kartlar'][0]['yontem'], 'ajan-okusun')
         self.assertIn('no_extractable_text', result['kartlar'][0]['not'])
 
+    def test_scanned_docx_with_page_break_or_spaces_keeps_agent_review_fallback(self):
+        raw = document(
+            '<w:p><w:r><w:drawing/></w:r></w:p>'
+            '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+            '<w:p><w:r><w:t xml:space="preserve">   \u00a0  </w:t></w:r></w:p>'
+            '<w:p><w:r><w:drawing/></w:r></w:p>',
+            {'word/media/image1.png': b'fake1', 'word/media/image2.png': b'fake2'},
+        )
+        (text, method, note), _, card_id = self.capture_and_extract(raw)
+        self.assertIsNone(text)
+        self.assertEqual(method, 'ajan-okusun')
+        self.assertIn('no_extractable_text', note)
+        with patch.object(yakala, 'tools', return_value={}):
+            result = yakala.process(self.vault, [card_id])
+        self.assertEqual(result['kartlar'][0]['yontem'], 'ajan-okusun')
+        self.assertIn('no_extractable_text', result['kartlar'][0]['not'])
+
     def test_partial_text_keeps_its_warning_on_the_card_until_a_clean_rerun(self):
         raw = document('<w:p><w:r><w:t>Görünen metin</w:t></w:r><w:r><w:drawing/></w:r></w:p>',
                        {'word/media/image1.png': b'fake image'})
@@ -249,6 +266,30 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['state'], 'ready')
         self.assertEqual(result['text'], 'Önce\n\nAd | Şehir | Rol\nAyşe |  | Müdür / Arşiv\n'
                                          'Çağrı | İzmir | Satış\n\nSonra')
+
+    def test_whitespace_and_page_break_only_docx_reports_no_extractable_text(self):
+        blank = document(
+            '<w:p><w:r><w:t xml:space="preserve">   \u00a0  </w:t></w:r></w:p>'
+            '<w:p><w:r><w:tab/></w:r></w:p>'
+            '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+            '<w:p><w:r><w:cr/></w:r></w:p>'
+        )
+        self.assertEqual(extract_docx(blank), {
+            'state': 'partial',
+            'text': '',
+            'issues': ['no_extractable_text'],
+        })
+        mixed = document(
+            '<w:p><w:r><w:t>Satır 1</w:t><w:br/><w:t>Satır 2</w:t></w:r></w:p>'
+            '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+            '<w:p><w:r><w:t xml:space="preserve">   </w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>İkinci sayfa</w:t></w:r></w:p>'
+        )
+        self.assertEqual(extract_docx(mixed), {
+            'state': 'ready',
+            'text': 'Satır 1\nSatır 2\n\nİkinci sayfa',
+            'issues': [],
+        })
 
 
 class CopiedCliDocxTest(unittest.TestCase):

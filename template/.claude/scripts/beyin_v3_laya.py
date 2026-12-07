@@ -111,8 +111,8 @@ def _root(base_url):
     if not isinstance(base_url, str):
         raise ValueError('endpoint_invalid')
     parsed = urllib.parse.urlsplit(base_url)
-    if (parsed.scheme not in ('http', 'https') or parsed.hostname not in LOOPBACK or parsed.username
-            or parsed.password or parsed.query or parsed.fragment or parsed.path.rstrip('/') not in ('', '/v1')):
+    if (parsed.scheme not in ('http', 'https') or parsed.hostname not in LOOPBACK or parsed.username is not None
+            or parsed.password is not None or parsed.query or parsed.fragment or parsed.path.rstrip('/') not in ('', '/v1')):
         raise ValueError('endpoint_invalid')
     try:
         parsed.port
