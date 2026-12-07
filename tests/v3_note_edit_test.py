@@ -119,6 +119,26 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(unchanged['status'], 'unchanged')
         self.assertNotIn('hygiene_notice', unchanged)
 
+    def test_note_edit_counts_threads_markers_after_bare_cr_like_hook(self):
+        from beyin_v3_companion import DEFAULT_DIRECTORY, hook_limit_notice, save_limits
+
+        source = f'{DEFAULT_DIRECTORY}/Threads.md'
+        path = self.write(source, b'seed')
+        save_limits(self.state, {'Threads.md': 1000})
+        marker = '<!-- beyin-checkpoint-thread:' + 'a' * 64 + ' -->\r\n'
+        at_limit = 'ş' * 998 + '\r' + marker + '\n'
+        event = {'hook_event_name': 'PostToolUse', 'cwd': str(self.vault),
+                 'tool_name': 'Edit', 'tool_input': {'file_path': str(path)}}
+
+        result = self.note_edit_cli(source, ('seed', at_limit))
+        self.assertEqual(hook_limit_notice(self.vault, self.state, event, harness='claude'), '')
+        self.assertNotIn('hygiene_notice', result)
+
+        result = self.note_edit_cli(source, (at_limit, 'İ' + at_limit))
+        expected = hook_limit_notice(self.vault, self.state, event, harness='claude')
+        self.assertIn('Threads.md is 1001 chars (limit 1000).', expected)
+        self.assertEqual(result.get('hygiene_notice'), expected.strip())
+
     def test_note_edit_uses_parallel_last_session_guidance_and_respects_disabled_limit(self):
         from beyin_v3_companion import DEFAULT_DIRECTORY, save_limits
         from beyin_v3_parallel import save_settings

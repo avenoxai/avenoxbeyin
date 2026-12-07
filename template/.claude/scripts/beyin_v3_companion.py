@@ -660,8 +660,9 @@ def companion_chars(name, text):
     """Count visible content and leave checkpoint retry metadata outside the Threads limit."""
     if name != 'Threads.md':
         return len(text)
-    return sum(len(line) for line in re.findall(r'[^\n]*\n|[^\n]+$', text)
-               if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
+    # Match the untranslated universal newlines used by size(), including bare CR.
+    lines = (match[0] for match in re.finditer(r'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z', text))
+    return sum(len(line) for line in lines if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
 
 
 def size(path):
