@@ -21,7 +21,7 @@ if _SCRIPTS not in sys.path:
 import beyin_v3_triage as triage_module
 import beyin_v3_hygiene as hygiene_module
 from beyin_entry import human_result
-from tests.v3_package_helpers import inherited_env
+from tests.v3_package_helpers import inherited_env, isolated_env
 
 
 class TriageTest(unittest.TestCase):
@@ -357,8 +357,9 @@ builtins.__import__ = checked_import
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
 """
-        command = [sys.executable, '-c', launcher, str(self.vault / 'beyin.py'), 'triage']
-        env = inherited_env(PYTHONPATH='', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        command = [sys.executable, '-c', launcher, str(self.vault / 'beyin.py'),
+                   '--state', str(self.state), 'triage']
+        env = isolated_env(self.vault.parent / 'home')
         result = subprocess.run(command, cwd=self.vault, env=env, capture_output=True,
                                 text=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
