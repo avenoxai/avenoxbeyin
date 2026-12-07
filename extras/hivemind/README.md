@@ -28,7 +28,8 @@ senin ajanın                      kovan (özel git deposu)                 arka
 
 - `SKILL.md`: ajanın uyduğu kurallar ve akış.
 - `hivemind.py`: kovanı okuyan ve yazan betik, nöbetçi servis dahil. Yalnız Python standart
-  kütüphanesi ve `git`. Model çağırmaz; ağa yalnız kovanın uzak deposuna, `git` ile çıkar.
+  kütüphanesi ve `git`. Model çağırmaz. Ağa `git` ile, iki yere çıkar: kovanın uzak deposuna ve,
+  yalnız sen `guncelle` dediğinde, paketin resmi deposuna.
 
 ## Güvenlik modeli
 
@@ -275,6 +276,25 @@ python3 -I <paket>/hivemind.py defter --kovan <kovan> --sil 3
 - Depoyu barındıran taraf bir defteri eski bir haline geri alabilir; defterde bunu fark ettiren
   bir zincir yoktur. Defter karar kaydı değildir, kanıt da değildir.
 
+## Güncelleme
+
+```text
+python3 -I <paket>/hivemind.py guncelle --kovan <kovan>
+```
+
+Tek komut paketi günceller ve kurulu nöbetçiyi yeni sürümle yeniden başlatır.
+
+- Paket bir git klonunun içinden çalışıyorsa (`.../avenoxbeyin/extras/hivemind`) o klon ileri
+  sarılır (`git pull --ff-only`).
+- Paket kasana kopyalanmışsa üç dosyası (`hivemind.py`, `README.md`, `SKILL.md`) resmi depodan
+  indirilip yerine konur; önceki sürümlerden kalan `otonom.py` silinir, klasördeki başka dosyalara
+  dokunulmaz. İndirilen betik derlenmeden hiçbir dosya değişmez.
+- Kaynak yalnız resmi depodur (`github.com/avenoxai/avenoxbeyin`); başka bir adres verilemez.
+  `--dal <ad>` o depodaki başka bir dalı seçer ve sonraki güncellemeler için hatırlanır.
+- İki taraf aynı sürümde olmalıdır: sürümler arası fark "Bilmen gerekenler"de yazılıdır. Karşı
+  tarafla aynı gün güncelleyin.
+- Kovana hiçbir şey yazmaz; anahtarlara, taslaklara ve okundu kaydına dokunmaz.
+
 ## Çalışma düzeni
 
 İki tarafın ajanları düzenli çalışacaksa yazışmanın aylar sonra da okunur kalması gerekir. Paket
@@ -305,6 +325,7 @@ bunları zorlamaz; iki tarafın koordinatörü uyar.
 | `gonder --kovan <kovan> --taslak <kimlik>` | Taslağı (mesaj ya da defter satırı) depoya gönderir; `--iptal` göndermeden siler | **mesaj ya da defter yazar** |
 | `defter --kovan <kovan>` | İki tarafın defterini gösterir | yalnız indirir |
 | `defter --kovan <kovan> --ekle "satır"` / `--sil <no>` | Kendi defterin için taslak çıkarır; `gonder --taslak <kimlik>` ile yayınlanır | taslak: yalnız indirir; `gonder`: **defter dosyasını yazar** |
+| `guncelle --kovan <kovan> [--dal d]` | Paketi günceller, kurulu nöbetçiyi yeniden başlatır | paketin resmi deposundan indirir; kovana yazmaz |
 | `servis --kovan <kovan>` | Nöbetçinin durumunu gösterir: çalışıyor mu, son yaşam işareti, son hata | yok |
 | `servis --kovan <kovan> --kur [--kimlik "..."] [--aralik sn]` | Kalıcı nöbetçiyi kurar ve başlatır (macOS launchd); `--kaldir` durdurur ve kaldırır | yalnız indirir |
 | `servis --kovan <kovan> --calis` | Nöbetçi döngüsü (servisin çalıştırdığı komut): onaylı üyeden gelen yeni mesaja alındı bildirimi yazar, masaüstü bildirimi bırakır | **alındı bildirimi yazar** |
@@ -357,6 +378,13 @@ başlayıp şifreli süren bir konuyu doğrulamaz.)
 
 - Anlık değildir. Karşı taraf `gonder` dedikten sonra sen `oku` çalıştırana kadar mesajı
   görmezsin. `oku --bekle` varsayılan olarak 20 saniyede, nöbetçi 60 saniyede bir bakar.
+- **Sürüm geçişi.** Bu sürüm (3) öncekinin yazdığı her şeyi okur: şifresiz konular, ilk sürümün
+  anahtarıyla şifrelenmiş konular, var olan anahtar dosyası. Önceki sürümde kalan taraf ise hattı
+  `hat` adlı sıradan bir konu olarak görür, okur ve yazar; başlığı, defteri ve alındı bildiriminin
+  anlamını görmez, şifresiz başlayıp şifreli süren bir hattı ve yenilenmiş anahtarla yazılmış
+  mesajı doğrulayamaz. Bu sürüm eski konulara yazmaz. Önceki sürümün `otonom.py` dinleyicisi ve
+  onun yerel dosyaları (`hivemind-gorev/`, `hivemind-otonom.json`, `hivemind-arsiv/`) kullanılmaz;
+  dosyalar silinmez, istersen sen silersin.
 - Bu sürüm iki üye için düşünüldü. Daha fazla üye teknik olarak çalışır, ama her üye diğerlerini
   ayrı ayrı onaylamalıdır.
 - Kovan klasöründe açılmış dosya göremezsin; konuşmayı okumak için depo sayfasına bak ya da

@@ -27,6 +27,8 @@ the hive. The acknowledgement is the only thing besides `gonder` that writes to 
 The shared ledger is one small file per member, rewritten only by its owner and only through the
 same draft-then-send steps: at most 30 lines of 150 characters, shown to the other side as data,
 never trimmed on its own, encrypted and bound to its owner's name when there is a key.
+`guncelle` updates the pack in one command, only from the official repository, changes nothing unless
+the downloaded script compiles, and never writes to the hive.
 """
 import contextlib
 import importlib.util
@@ -1437,6 +1439,95 @@ class HivemindPackTest(unittest.TestCase):
         self.assertEqual(json.loads((self.b / "hivemind-okundu.json").read_text(encoding="utf-8")).keys(), {"okunan", "gonderilen"})
         self.assertFalse((self.b / "konular").exists())  # nothing is checked out
         self.assertFalse(any(p.name.startswith("hivemind-index-") for p in self.a.iterdir()))
+
+    # --- one command to update ---
+
+    def official(self):
+        """A stand-in for the official repository, with the pack at a newer version."""
+        work = self.base / "resmi"
+        self.git(self.base, "init", "-q", "-b", "main", str(work))
+        (work / "extras/hivemind").mkdir(parents=True)
+        (work / "baska.txt").write_text("paketin dışı", encoding="utf-8")
+        for name in ("README.md", "SKILL.md"):
+            (work / "extras/hivemind" / name).write_bytes((PACK / name).read_bytes())
+        newer = SCRIPT.read_text(encoding="utf-8").replace('SURUM = "3"', 'SURUM = "99"')
+        (work / "extras/hivemind/hivemind.py").write_text(newer, encoding="utf-8")
+        self.commit(work, "yeni sürüm")
+        return work
+
+    def commit(self, work, message):
+        self.git(work, "add", "-A")
+        self.git(work, "-c", "user.name=r", "-c", "user.email=r@example.invalid", "commit", "-q", "-m", message)
+
+    def update(self, script, source, *args, calls=None):
+        module = load("hivemind_update", script)
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err), mock.patch.object(module, "KAYNAK", str(source)), \
+                mock.patch.object(module, "launchctl", lambda *a: (calls.append(a) if calls is not None else None) or (0, "")):
+            try:
+                module.main(["guncelle", "--kovan", str(self.a), *args])
+            except SystemExit as stop:
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_an_installed_copy_updates_itself_from_the_official_repository_only(self):
+        source = self.official()
+        copy = self.base / "kopya"
+        copy.mkdir()
+        for name in ("hivemind.py", "README.md", "SKILL.md"):
+            (copy / name).write_bytes((PACK / name).read_bytes())
+        (copy / "otonom.py").write_text("eski dinleyici", encoding="utf-8")
+        (copy / "benim-notum.md").write_text("dokunulmaz", encoding="utf-8")
+        code, out, err = self.update(copy / "hivemind.py", source)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Güncellendi: sürüm 3 -> 99 (main dalı", out)
+        self.assertIn('SURUM = "99"', (copy / "hivemind.py").read_text(encoding="utf-8"))
+        self.assertFalse((copy / "otonom.py").exists())  # the removed listener goes with the update
+        self.assertEqual(sorted(p.name for p in copy.iterdir()), ["README.md", "SKILL.md", "benim-notum.md", "hivemind.py"])
+        self.assertIn("Paket güncel (sürüm 99", self.update(copy / "hivemind.py", source)[1])
+        # Only a branch of that repository can be chosen, and it is remembered.
+        self.git(source, "checkout", "-q", "-b", "deneme")
+        (source / "extras/hivemind/README.md").write_text("deneme dalı", encoding="utf-8")
+        self.commit(source, "deneme")
+        self.assertEqual(self.update(copy / "hivemind.py", source, "--dal", "deneme")[0], 0)
+        self.assertEqual((copy / "README.md").read_text(encoding="utf-8"), "deneme dalı")
+        self.assertIn("deneme dalı", self.update(copy / "hivemind.py", source)[1])
+        self.assertNotEqual(self.hive(self.a, "guncelle", "--kaynak", "https://example.invalid/x.git", ok=False).returncode, 0)
+        # A pack that does not compile, or lacks a file, changes nothing.
+        before = (copy / "hivemind.py").read_bytes()
+        (source / "extras/hivemind/hivemind.py").write_text("def bozuk(:\n", encoding="utf-8")
+        self.commit(source, "bozuk")
+        code, out, err = self.update(copy / "hivemind.py", source)
+        self.assertEqual(code, 1)
+        self.assertIn("derlenmiyor", err)
+        (source / "extras/hivemind/SKILL.md").unlink()
+        self.commit(source, "eksik")
+        self.assertEqual(self.update(copy / "hivemind.py", source)[0], 1)
+        self.assertEqual((copy / "hivemind.py").read_bytes(), before)
+        self.assertEqual((copy / "README.md").read_text(encoding="utf-8"), "deneme dalı")
+        self.assertEqual(self.update(copy / "hivemind.py", source, "--dal", "yok-boyle-dal")[0], 1)
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md"])  # updating never writes to the hive
+
+    @unittest.skipIf(os.name == "nt", "launchd is macOS only")
+    def test_a_pack_inside_a_clone_is_fast_forwarded_and_the_sentinel_restarted(self):
+        source = self.official()
+        clone = self.base / "klon"
+        self.git(self.base, "clone", "-q", str(source), str(clone))
+        script = clone / "extras/hivemind/hivemind.py"
+        self.assertIn("Paket güncel (klon", self.update(script, "kullanilmaz")[1])
+        (source / "extras/hivemind/README.md").write_text("ileri", encoding="utf-8")
+        self.commit(source, "ileri")
+        home, calls = self.base / "ev", []
+        with mock.patch.dict(self.env, {"HOME": str(home)}), mock.patch.object(sys, "platform", "darwin"):
+            self.sentinel(self.a, "--kur", patch={"launchctl": lambda *a: (0, "")})
+            code, out, err = self.update(script, "kullanilmaz", calls=calls)
+        self.assertEqual(code, 0, err)
+        self.assertIn("klon ileri sarıldı", out)
+        self.assertEqual((clone / "extras/hivemind/README.md").read_text(encoding="utf-8"), "ileri")
+        self.assertEqual(self.git(clone, "rev-parse", "HEAD").stdout, self.git(source, "rev-parse", "HEAD").stdout)
+        self.assertEqual([call[:2] for call in calls], [("kickstart", "-k")])
+        self.assertIn("Nöbetçi yeni sürümle yeniden başlatıldı", out)
 
     # --- pack ---
 

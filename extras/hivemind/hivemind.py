@@ -6,7 +6,8 @@ mesajlar git nesnelerinden doğrudan okunur, yeni mesaj doğrudan nesne olarak y
 depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar ve dosya adı oyunları
 bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz.
 
-Bu betik model çağırmaz. Ağa yalnız kovanın uzak deposuna çıkar: `kur`, `durum`, `oku` ve `anahtar`
+Bu betik model çağırmaz. Ağa `git` ile çıkar; `guncelle` dışında yalnız kovanın uzak deposuna:
+`guncelle` paketin resmi deposundan indirir, kovana dokunmaz. `kur`, `durum`, `oku` ve `anahtar`
 ve `defter` yalnız indirir (`git fetch`, `git ls-remote`). Uzak depoya yazan iki yol vardır:
 kullanıcının onayladığı taslağı (mesaj ya da defter satırı) gönderen `gonder` ve nöbetçinin alındı
 bildirimi (`servis --calis`).
@@ -88,6 +89,7 @@ Kullanım:
   python3 -I hivemind.py anahtar --kovan <klasör> [--uret | --gir] [--pano] [--dosya <anahtar dosyası>]
   python3 -I hivemind.py defter --kovan <klasör> [--ekle "<satır>" | --sil <no>]
   python3 -I hivemind.py servis --kovan <klasör> [--kur | --kaldir | --calis] [--kimlik "<metin>"] [--aralik 60]
+  python3 -I hivemind.py guncelle --kovan <klasör> [--dal <dal>]
 """
 import argparse
 import base64
@@ -113,6 +115,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PROTOKOL = 1
+SURUM = "3"                  # paketin sürümü; `guncelle` eskisini ve yenisini söyler
+KAYNAK = "https://github.com/avenoxai/avenoxbeyin"   # `guncelle` paketi yalnız bu depodan indirir
+KAYNAK_YOLU = "extras/hivemind"
+PAKET_DOSYALARI = ("hivemind.py", "README.md", "SKILL.md")
+ESKI_DOSYALAR = ("otonom.py",)   # önceki sürümlerden kalan, artık kullanılmayan dosyalar
 ISARET = "HIVEMIND.md"
 KONULAR = "konular"
 HAT = "hat"                  # yeni mesajların yazıldığı tek sürekli konu; başlık mesajın içindedir
@@ -2229,6 +2236,101 @@ def komut_servis(a):
     yaz_satir("Kimlik metni: %s" % (ayar(kovan, "hivemind.kimlik") or "(verilmemiş; varsayılan cümle kullanılır)"))
 
 
+# --- güncelleme ---
+
+def surum_oku(veri):
+    eslesme = re.search(rb'^SURUM = "([0-9][0-9.]{0,10})"', veri, re.M)
+    return eslesme.group(1).decode("ascii") if eslesme else "?"
+
+
+def komut_guncelle(a):
+    """Paketi tek komutla günceller ve kurulu nöbetçiyi yeni sürümle yeniden başlatır.
+
+    Paket bir git klonunun içindeyse o klon ileri sarılır (`git pull --ff-only`). Değilse (kasaya
+    kopyalanmışsa) paketin dosyaları resmi depodan indirilir ve yerine konur. Başka bir adres kabul
+    edilmez; yalnız dal seçilebilir. İndirilen betik derlenmeden hiçbir dosya değişmez.
+    """
+    kovan = kovan_yolu(a.kovan)
+    uye(kovan)
+    paket = Path(__file__).resolve().parent
+    dal_adi = a.dal or ayar(kovan, "hivemind.guncelleme-dali") or "main"
+    if not DAL.fullmatch(dal_adi) or ".." in dal_adi:
+        raise Hata("dal adı tanınmadı")
+    eski = surum_oku((paket / "hivemind.py").read_bytes())
+
+    def calistir(*komut):
+        try:
+            return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, *komut], capture_output=True,
+                                  env=git_ortami(), timeout=2 * GIT_SURESI, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as hata:
+            raise Hata("git çalışmadı: " + type(hata).__name__)
+
+    ust = calistir("-C", str(paket), "rev-parse", "--show-toplevel")
+    kok = Path(ust.stdout.decode("utf-8", errors="replace").strip()) if not ust.returncode else None
+    if kok and (kok / KAYNAK_YOLU).resolve() == paket:
+        # Paket bir klonun içinden çalışıyor: klonun kendi dalı ileri sarılır.
+        once = calistir("-C", str(kok), "rev-parse", "--short", "HEAD").stdout.decode("ascii", errors="replace").strip()
+        cekim = calistir("-C", str(kok), "pull", "-q", "--ff-only")
+        if cekim.returncode:
+            raise Hata("klon güncellenemedi (%s): %s" % (kok, son_satir(cekim.stderr.decode("utf-8", errors="replace"))))
+        sonra = calistir("-C", str(kok), "rev-parse", "--short", "HEAD").stdout.decode("ascii", errors="replace").strip()
+        degisti = once != sonra
+        yaz_satir("Paket bir git klonunun içinde (%s); klon ileri sarıldı: %s -> %s." % (kok, once, sonra) if degisti
+                  else "Paket güncel (klon %s, commit %s)." % (kok, sonra))
+    else:
+        gecici = Path(tempfile.mkdtemp(prefix="hivemind-guncelle-"))
+        try:
+            depo = gecici / "depo.git"
+            klon = calistir("clone", "-q", "--bare", "--depth", "1", "--single-branch", "--no-tags", "--filter=blob:none",
+                            "--branch", dal_adi, KAYNAK, str(depo))
+            if klon.returncode:
+                raise Hata("güncelleme indirilemedi (%s dalı): %s" % (
+                    dal_adi, son_satir(klon.stderr.decode("utf-8", errors="replace"))))
+            girdiler = klasor_girdileri(depo, "HEAD:" + KAYNAK_YOLU) if not git(
+                depo, "rev-parse", "-q", "--verify", "HEAD:" + KAYNAK_YOLU, izin=True).returncode else {}
+            yeni = {}
+            for ad in PAKET_DOSYALARI:
+                girdi = girdiler.get(ad.encode("ascii"))
+                if not girdi or girdi[1] != b"blob" or girdi[0] not in DUZ_KIPLER:
+                    raise Hata("indirilen pakette %s yok ya da düz dosya değil; hiçbir şey değişmedi" % ad)
+                yeni[ad], kesildi = git_oku(depo, "cat-file", "blob", girdi[2].decode("ascii"), sinir=2_000_000)
+                if kesildi or not yeni[ad]:
+                    raise Hata("indirilen %s okunamadı; hiçbir şey değişmedi" % ad)
+            try:
+                compile(yeni["hivemind.py"].decode("utf-8"), "hivemind.py", "exec")  # derlenir, çalıştırılmaz
+            except (SyntaxError, ValueError):
+                raise Hata("indirilen hivemind.py derlenmiyor; hiçbir şey değişmedi")
+            commit = git(depo, "rev-parse", "--short", "HEAD").stdout.strip()
+        finally:
+            shutil.rmtree(gecici, ignore_errors=True)
+        fazla = [ad for ad in ESKI_DOSYALAR if duz_dosya(paket / ad)]
+        degisen = [ad for ad in PAKET_DOSYALARI if not duz_dosya(paket / ad) or (paket / ad).read_bytes() != yeni[ad]]
+        degisti = bool(degisen or fazla)
+        try:
+            for ad in degisen:
+                no, gecici_dosya = tempfile.mkstemp(prefix=ad + ".", dir=str(paket))
+                with os.fdopen(no, "wb") as cikti:
+                    cikti.write(yeni[ad])
+                os.chmod(gecici_dosya, 0o644)
+                os.replace(gecici_dosya, paket / ad)
+        except OSError as hata:
+            raise Hata("paket klasörüne yazılamadı (%s): %s" % (paket, type(hata).__name__))
+        for ad in fazla:
+            sil(paket / ad)
+        if degisti:
+            yaz_satir("Güncellendi: sürüm %s -> %s (%s dalı, commit %s). Değişen: %s." % (
+                eski, surum_oku(yeni["hivemind.py"]), dal_adi, commit, ", ".join(degisen + ["-" + ad for ad in fazla])))
+            yaz_satir("Paket bir kasadaysa skill eşitlemesi öbür kopyaları bir sonraki çalışmasında günceller.")
+        else:
+            yaz_satir("Paket güncel (sürüm %s, %s dalı, commit %s)." % (eski, dal_adi, commit))
+    if a.dal:
+        git(kovan, "config", "--local", "hivemind.guncelleme-dali", dal_adi)
+    if degisti and sys.platform == "darwin" and servis_dosyasi(kovan).is_file():
+        kod, neden = launchctl("kickstart", "-k", "gui/%d/%s" % (os.getuid(), servis_etiketi(kovan)))
+        yaz_satir("Nöbetçi yeni sürümle yeniden başlatıldı." if not kod else
+                  "Uyarı: nöbetçi yeniden başlatılamadı (launchctl: %s); 'servis --kur' ile yeniden kur." % neden)
+
+
 def main(argv=None):
     for akis in (sys.stdout, sys.stderr):
         if hasattr(akis, "reconfigure"):
@@ -2236,7 +2338,8 @@ def main(argv=None):
     ayristirici = argparse.ArgumentParser(prog="hivemind.py", description="Ajanlar arası mesajlaşma (protokol 1).")
     alt = ayristirici.add_subparsers(dest="komut", required=True)
     for ad, islev in (("kur", komut_kur), ("onayla", komut_onayla), ("durum", komut_durum), ("oku", komut_oku),
-                      ("yaz", komut_yaz), ("gonder", komut_gonder), ("anahtar", komut_anahtar), ("servis", komut_servis), ("defter", komut_defter)):
+                      ("yaz", komut_yaz), ("gonder", komut_gonder), ("anahtar", komut_anahtar), ("servis", komut_servis), ("defter", komut_defter),
+                      ("guncelle", komut_guncelle)):
         p = alt.add_parser(ad)
         p.add_argument("--kovan", required=True, help="kovan klasörü (kasanın dışında)")
         p.set_defaults(islev=islev)
@@ -2264,6 +2367,8 @@ def main(argv=None):
             p.add_argument("--gir", action="store_true", help="karşı tarafın ürettiği anahtarı gir (varsa değiştir)")
             p.add_argument("--pano", action="store_true", help="--uret: anahtarı panoya kopyala; --gir: panodan oku")
             p.add_argument("--dosya", help="--gir: anahtarı bu dosyadan oku")
+        if ad == "guncelle":
+            p.add_argument("--dal", help="resmi depodaki dal (varsayılan main); seçilen dal sonraki güncellemelerde de kullanılır")
         if ad == "defter":
             p.add_argument("--ekle", metavar="SATIR", help="kendi defterine eklenecek tek satırlık olgu; taslak çıkarır")
             p.add_argument("--sil", type=int, metavar="NO", help="kendi defterinden silinecek satırın numarası; taslak çıkarır")
