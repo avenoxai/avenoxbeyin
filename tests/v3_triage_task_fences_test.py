@@ -63,6 +63,15 @@ class TaskFenceTriageTest(unittest.TestCase):
                 self.assertEqual(titled['stale_tasks'][0]['title'], 'Metadata title')
                 self.assertEqual(titled['stale_tasks'][0]['status'], 'waiting')
 
+    def test_indented_code_does_not_supply_task_status_or_title(self):
+        for indent in ('    ', '\t', '  \t'):
+            with self.subTest(indent=indent):
+                code = indent + '# Example heading\n' + indent + 'status: done\n\n'
+                report = self.scan(code + '   # Real task\n')
+                self.assertEqual(report['open_count'], 1)
+                self.assertEqual(report['stale_tasks'][0]['title'], 'Real task')
+        self.assertEqual(self.scan('   status: done\n')['open_count'], 0)
+
     def test_real_frontmatter_and_unfenced_legacy_statuses_are_preserved(self):
         for status in ('done', 'completed', 'cancelled', 'closed', 'tamamlandi', 'iptal', 'kapandi'):
             with self.subTest(status=status):
@@ -78,7 +87,8 @@ class TaskFenceTriageTest(unittest.TestCase):
         self.assertEqual(report['undated_tasks'][0]['status'], 'blocked')
 
     def test_installed_outputs_keep_the_real_task_and_user_note(self):
-        self.scan('```yaml\n# Example heading\nstatus: done\n```\n# Real task\n')
+        self.scan('```yaml\n# Example heading\nstatus: done\n```\n\n'
+                  '    # Example heading\n    status: done\n\n# Real task\n')
         env = isolated_env(self.root / 'home')
         for key, directory in (('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'),
                                ('XDG_CACHE_HOME', 'cache'), ('XDG_STATE_HOME', 'xdg-state')):

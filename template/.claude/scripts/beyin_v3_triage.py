@@ -459,12 +459,14 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 status = _status_word(record) or 'open'
                 closed = _is_closed_task(record)
 
-                live_lines = list(_unfenced_thread_lines(text.splitlines()))
+                # Four spaces or a tab start a code indent, not task metadata.
+                live_lines = [line.strip() for line in _unfenced_thread_lines(body.splitlines())
+                              if not re.match(r'^(?: {4}| {0,3}\t)', line)]
                 # Older notes use 'open' as a placeholder and put the actual status in the body.
                 # A V3 status such as 'active' or 'waiting' remains authoritative.
                 if status == 'open':
-                    for line in _unfenced_thread_lines(body.splitlines()):
-                        m = re.match(r'(?i)^status:\s*(.+)', line.strip())
+                    for line in live_lines:
+                        m = re.match(r'(?i)^status:\s*(.+)', line)
                         if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
                             closed = True
                             break
@@ -477,9 +479,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 title = raw_title_val.get('title') or raw_title_val.get('baslik') or ''
                 if not title:
                     for line in live_lines:
-                        sline = line.strip()
-                        if sline.startswith('#'):
-                            title = sline.lstrip('#').strip()
+                        if line.startswith('#'):
+                            title = line.lstrip('#').strip()
                             break
                 if not title:
                     title = f.replace('.md', '')

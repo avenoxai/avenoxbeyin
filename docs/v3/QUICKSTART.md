@@ -505,7 +505,7 @@ headings first, then legacy active `Status`/`Durum` records, then list topics.
 In mixed legacy-status/list documents, the legacy count wins; use one topic format
 consistently. Code fences and frontmatter are never list topics.
 
-Task triage ignores fenced examples when reading body-level `status:` lines and
+Task triage ignores fenced and indented code examples when reading body-level `status:` lines and
 fallback headings. An example `status: done` cannot hide an open task, and an
 example heading cannot replace its title. Frontmatter and unfenced legacy status
 lines keep their existing behavior.
