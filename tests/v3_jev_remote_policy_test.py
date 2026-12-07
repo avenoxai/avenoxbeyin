@@ -139,6 +139,14 @@ class RemotePolicyTest(unittest.TestCase):
         self.manual()
         self.assertEqual(self.sent_ids(), {'open'})
 
+    def test_repeated_separators_match_the_same_vault_path(self):
+        self.note('nested', 'Yerel/alt/nested.md')
+        self.policy({'local_only_folders': ['Yerel//alt'], 'local_only_files': ['Yerel//hidden.md']})
+        self.config()
+        self.manual()
+        self.assertEqual(self.sent_ids(), {'open'})
+        self.assertEqual(advisor.remote_policy_status(self.vault)['missing_folders'], [])
+
     def test_policy_never_widens_existing_gates(self):
         self.note('private', 'Acik/private.md', visibility='private')
         self.note('flagged', 'Acik/flagged.md', remote_allowed=False)
@@ -275,6 +283,21 @@ class RemotePolicyTest(unittest.TestCase):
                 self.assertFalse(self.calls)
                 self.assertEqual(advisor.remote_policy_status(self.vault)['status'], 'error')
         self.assertIn('skipped_remote_policy', (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8'))
+
+    def test_deep_json_and_unusable_path_text_fail_closed(self):
+        self.config()
+        invalid = (
+            '{"local_only_folders":' + '[' * 1500 + '0' + ']' * 1500 + '}',
+            r'{"local_only_folders": ["Yerel\u0000"]}',
+            r'{"local_only_files": ["Yerel/hidden\ud800.md"]}',
+        )
+        for raw in invalid:
+            with self.subTest(case=raw[:60]):
+                self.policy(raw)
+                result = self.manual(transport=self.refuse)
+                self.assertEqual(result['jev']['diagnostics'], ['remote_policy_invalid'])
+                self.assertEqual(advisor.remote_policy_status(self.vault)['status'], 'error')
+                self.assertFalse(self.calls)
 
     def test_redirected_or_unreadable_policy_fails_closed(self):
         self.config()

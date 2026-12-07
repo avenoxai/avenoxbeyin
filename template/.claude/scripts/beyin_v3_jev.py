@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
 import tempfile
@@ -190,6 +190,8 @@ def read_remote_policy(vault_root):
         return None
     try:
         data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
+    except RecursionError as exc:
+        raise ValueError('remote policy JSON is too deeply nested') from exc
     except ValueError as exc:
         raise ValueError('invalid remote policy file; expected JSON without duplicate keys') from exc
     if not isinstance(data, dict) or set(data) - set(REMOTE_POLICY_KEYS):
@@ -199,10 +201,17 @@ def read_remote_policy(vault_root):
         entries = data.get(key, [])
         if not isinstance(entries, list):
             raise ValueError(key + ' must be a list')
+        paths = []
         try:
-            policy[key] = [_scope_path(entry) for entry in entries]
+            for entry in entries:
+                path = _scope_path(entry)
+                path.encode('utf-8')  # JSON escapes can decode to lone surrogates.
+                if '\x00' in path:
+                    raise ValueError('NUL in path')
+                paths.append(PurePosixPath(path).as_posix())
         except ValueError:
             raise ValueError(key + ' entries must be vault-relative paths') from None
+        policy[key] = paths
     return policy
 
 
