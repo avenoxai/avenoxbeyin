@@ -1675,7 +1675,7 @@ OBSERVATION_USAGE = ("observation usage: add --type tendency|reaction|correction
                      "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID --confirm CODE | reject ID --reason TEXT")
 
 
-def parser(note_namespace=None, is_json=False):
+def parser(note_namespace=None, is_json=False, embedded=True):
     class ResultParser(argparse.ArgumentParser):
         def error(self, message):
             # argparse assigns the root command before parsing the subparser.
@@ -1691,6 +1691,24 @@ def parser(note_namespace=None, is_json=False):
             if is_json:
                 raise ArgumentParsingError(message)
             super().error(message)
+
+        def print_help(self, file=None):
+            # argparse writes the help inside parse_args, before any output path reaches
+            # utf8_output(), and the text is not ASCII (an emoji in a path, a curly apostrophe).
+            # Same rule as the installed entry's human output: a pipe or a file gets UTF-8, an
+            # interactive terminal keeps its encoding and replaces what it cannot show. Hooked
+            # here, not on the argument list, so an abbreviated --hel is covered as well.
+            # embedded: a call with return_result leaves the caller's streams as they are.
+            stream = sys.stdout if file is None else file
+            if not embedded and hasattr(stream, "reconfigure"):
+                try:
+                    if stream.isatty():
+                        stream.reconfigure(errors="replace")
+                    else:
+                        stream.reconfigure(encoding="utf-8")
+                except (OSError, ValueError):
+                    pass  # the stream keeps its encoding
+            super().print_help(file)
 
     root = ResultParser(description=__doc__)
     root.add_argument("--vault", required=True, type=Path, help="Existing vault directory")
@@ -2088,12 +2106,8 @@ def main(argv=None, return_result=False, outside_check=True):
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
-    if not return_result and ("-h" in args_list or "--help" in args_list):
-        # argparse prints the help inside parse_args, before any output path reaches utf8_output();
-        # the help text carries non-ASCII characters (a path with an emoji, Turkish letters).
-        utf8_output()
     args = argparse.Namespace()
-    argument_parser = parser(note_namespace=args, is_json="--json" in args_list)
+    argument_parser = parser(note_namespace=args, is_json="--json" in args_list, embedded=return_result)
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
         receipt_flags = args.command == "receipt" and any(

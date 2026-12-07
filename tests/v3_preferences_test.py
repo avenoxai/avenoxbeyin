@@ -497,6 +497,42 @@ class PreferencesTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
                 self.assertIn("📋", res.stdout.decode("utf-8"))
 
+    def test_abbreviated_help_is_written_as_utf8_on_a_legacy_code_page(self):
+        # argparse also takes -h and any unambiguous prefix of --help.
+        for flag in ("-h", "--hel"):
+            with self.subTest(flag=flag):
+                res = subprocess.run([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", flag],
+                                     capture_output=True, env=inherited_env(PYTHONIOENCODING="cp1254"), timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+                self.assertIn("📋", res.stdout.decode("utf-8"))
+
+    @unittest.skipIf(os.name == 'nt', 'requires a POSIX pseudo-terminal')
+    def test_help_keeps_the_encoding_of_an_interactive_terminal(self):
+        # Only redirected help becomes UTF-8. A terminal on a legacy code page still gets its
+        # own bytes, and a character it cannot show is replaced instead of raising.
+        import errno
+        import pty
+
+        reader, writer = pty.openpty()
+        with subprocess.Popen([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", "--help"],
+                              env=inherited_env(PYTHONIOENCODING="cp1254"),
+                              stdout=writer, stderr=subprocess.PIPE) as process:
+            os.close(writer)
+            chunks = []
+            try:
+                while chunk := os.read(reader, 65536):
+                    chunks.append(chunk)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+            finally:
+                os.close(reader)
+            _, stderr = process.communicate(timeout=20)
+        shown = b"".join(chunks)
+        self.assertEqual(process.returncode, 0, stderr.decode("utf-8", "replace"))
+        self.assertIn(b"--person-template", shown)
+        self.assertNotIn("📋".encode("utf-8"), shown)
+
     def test_preferences_reports_env_overrides_only_when_active(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
