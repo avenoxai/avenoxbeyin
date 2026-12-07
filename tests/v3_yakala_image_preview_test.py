@@ -34,6 +34,16 @@ class PreviewFitTest(unittest.TestCase):
         self.assertEqual(y._preview_fit(2000, 1200, 8000, 6000), 1.0)  # too many pixels to double
 
 
+class PreviewFallbackTest(unittest.TestCase):
+    def test_narrow_image_respects_the_height_limit_without_gdi(self):
+        fake = types.ModuleType('tkinter')
+        fake.PhotoImage = lambda **_options: pano.Photo(size=(1, 2000))
+        picture = {'path': 'shot.png', 'width': 1, 'height': 2000}
+        with patch.dict(sys.modules, {'tkinter': fake}), patch.object(y, 'os', types.SimpleNamespace(name='posix')):
+            image = y._preview_photo(None, picture, 0.2)
+        self.assertEqual((image.width(), image.height()), (1, 400))
+
+
 def draw(sources):
     root = pano.Root([])
     canvas, entry = pano.Canvas(root), pano.Entry(root)

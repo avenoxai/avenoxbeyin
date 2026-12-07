@@ -5449,7 +5449,7 @@ def _preview_photo(root, picture, scale):
             image = full
         else:
             width, height = max(1, int(fw * scale)), max(1, int(fh * scale))
-            best = (1, max(2, -(-fw // width)))
+            best = (1, max(2, -(-fw // width), -(-fh // height)))
             for up in (2, 3):
                 if up * up * fw * fh > 16_000_000:  # keep the intermediate image's memory bounded
                     break
