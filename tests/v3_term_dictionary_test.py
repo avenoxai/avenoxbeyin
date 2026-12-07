@@ -235,6 +235,24 @@ class TermDictionaryTest(unittest.TestCase):
         # One-word queries keep their single shared word, as without the dictionary.
         self.assertIn('note', self.ids('login', limit=32))
 
+    def test_automatic_paths_never_parse_the_dictionary(self):
+        # Not only the same results: without the opt-in the dictionary text is not parsed at all,
+        # so its size cannot add work to a hook, Jev, candidates() or a plain retrieve().
+        from unittest import mock
+        from beyin_v3_jev import advise_context
+        self.ingest('dict', '- login = ' + ' = '.join(f'syn{i}' for i in range(4000)) + '\n', 'knowledge/Sozluk.md')
+        with mock.patch.object(self.module, '_term_dictionary', side_effect=AssertionError('dictionary parsed')):
+            self.store.candidates('login', project='p', limit=32)
+            self.store.candidates('login', project='p', strict=True, limit=32)
+            self.store.retrieve('login', project='p')
+            self.store.retrieve('login', explicit=True)
+            self.store.context_for('claude', 'login', project='p', strict=True)
+            self.store.context_for('claude', 'login', project='p', strict=True, list_mode=True)
+            advise_context(self.store, 'login', project='p')
+            self.store._retrieve('login', also='weekend', explicit=True, term_dictionary=True)
+            with self.assertRaises(AssertionError):
+                self.ids('login')
+
     def test_cli_context_expands_and_orders_after_direct(self):
         vault, state = self.root / 'cli-vault', self.root / 'cli-state'
         (vault / 'knowledge').mkdir(parents=True)
