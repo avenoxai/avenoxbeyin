@@ -297,6 +297,32 @@ class CliTest(Base):
         shown = doctor()["devices"]
         self.assertEqual((shown["enabled"], shown["level"], shown["phone_sync"]), (True, "phone", "icloud"))
 
+    def test_sync_once_leaves_store_ownership_to_the_engine(self):
+        vault, state = self.machine()
+        spec = importlib.util.spec_from_file_location("devices_cli_test", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        engine = mock.Mock(spec_set=["sync"])
+        expected = {"status": "succeeded", "indexed": 1}
+        engine.sync.return_value = expected
+        store = mock.PropertyMock(side_effect=AttributeError("store"))
+
+        def run_locally(vault, state, *, push, sync_callback):
+            return sync_callback()
+
+        with (
+            mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+            mock.patch.object(type(engine), "store", store, create=True),
+            mock.patch.object(cli, "load_sync", return_value=mock.Mock(return_value=engine)),
+            mock.patch.object(devices, "sync_once", side_effect=run_locally),
+        ):
+            result = cli.main(["--vault", str(vault), "--state", str(state), "devices", "--sync-once"],
+                              return_result=True)
+
+        self.assertEqual(result, (expected, 0))
+        engine.sync.assert_called_once_with()
+        store.assert_not_called()
+
 
 @unittest.skipUnless(GIT, "git required")
 class ComputersSyncTest(Base):
