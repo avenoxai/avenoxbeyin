@@ -62,13 +62,18 @@ class _DarwinAttributes:
         if error != errno.ENOENT:  # Darwin reports no ACL on this open inode.
             raise OSError(error, 'cannot inspect note ACL')
 
-    def _read(self, function, args, tail):
+    def _size(self, function, args, tail):
         import ctypes
         size = function(*args, None, 0, *tail)
         if size < 0:
             raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
         if size > 1024 * 1024:
             raise OSError('note extended attribute exceeds the supported copy size')
+        return size
+
+    def _read(self, function, args, tail):
+        import ctypes
+        size = self._size(function, args, tail)
         buffer = ctypes.create_string_buffer(size)
         count = function(*args, buffer, size, *tail)
         if count != size:
@@ -77,7 +82,11 @@ class _DarwinAttributes:
 
     def names(self, fd):
         names = self._read(self.lib.flistxattr, (fd,), (0,))
-        return set(filter(None, names.split(b'\0')))
+        names = set(filter(None, names.split(b'\0')))
+        # The access-label exception still enforces the size limit.
+        for name in names & self.system_restamped:
+            self._size(self.lib.fgetxattr, (fd, name), (0, 0))
+        return names
 
     def get(self, fd, name):
         return self._read(self.lib.fgetxattr, (fd, name), (0, 0))

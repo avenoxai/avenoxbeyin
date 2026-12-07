@@ -277,6 +277,22 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', key, path]).strip(), value.encode())
         self.assertTrue(set(self.vault.glob('.beyin-note-*')) <= {self.vault / LOCAL_DIRECTORY})
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_note_edit_refuses_oversized_darwin_access_label(self):
+        from beyin_v3_note_metadata import _DarwinAttributes
+
+        path = self.write()
+        with path.open('r+b') as handle:
+            try:
+                _DarwinAttributes().set(handle.fileno(), b'com.apple.macl', bytes(1024 * 1024 + 1))
+            except OSError as exc:
+                self.skipTest(f'fixture filesystem refused oversized Darwin access label: {exc}')
+        original = path.stat()
+        with self.assertRaisesRegex(OSError, 'extended attribute exceeds the supported copy size'):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.stat().st_ino, original.st_ino)
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin extended ACL')
     def test_note_edit_refuses_extended_acl(self):
         path = self.write()
