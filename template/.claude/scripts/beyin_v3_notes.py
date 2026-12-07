@@ -94,8 +94,8 @@ def decode_utf8(raw, what='source'):
                              '(lone surrogates and CESU-8 are rejected)') from exc
 
 
-def require_utf8_text(value, what):
-    """Reject a str holding surrogate code points; other types are left to the caller.
+def require_utf8_text(value, what, *, allow_nul=False):
+    """Reject surrogates and (by default) NUL bytes; other types are left to the caller.
 
     A str only keeps surrogates that could not form a character: JSON decodes a valid
     \\ud83d\\ude00 escape pair to one character. Adjacent high/low code points came from
@@ -106,6 +106,11 @@ def require_utf8_text(value, what):
         return value
     match = _SURROGATE.search(value)
     if match is None:
+        if not allow_nul:
+            nul = value.find('\x00')
+            if nul != -1:
+                raise ValueError(what + ' cannot contain NUL byte (U+0000 at character %d); '
+                                 'nothing was written' % nul)
         return value
     at = match.start()
     where = 'character %d' % at
@@ -154,7 +159,7 @@ def _require_request_text(request):
         for index, edit in enumerate(edits):
             if isinstance(edit, dict):
                 for key in ('old', 'new'):
-                    require_utf8_text(edit.get(key), 'edits[%d].%s' % (index, key))
+                    require_utf8_text(edit.get(key), 'edits[%d].%s' % (index, key), allow_nul=(key == 'old'))
 
 
 def _unlinked(path):
