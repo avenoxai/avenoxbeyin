@@ -633,7 +633,9 @@ class MemoryAuditorTest(unittest.TestCase):
         for stamp in ('2026-11-11T10:00:00+0300', '2026-11-11 01:30-0530'):
             with self.subTest(stamp=stamp):
                 self.assertEqual(audit_module.parse_date_to_timestamp(stamp), expected)
-        for stamp in ('2026-11-11T07:00:00+2500', '2026-11-11T07:00:00+0399', '2026-11-11T07:00:00+03:00:00'):
+        for stamp in ('2026-11-11T07:00:00+2500', '2026-11-11T07:00:00+0399',
+                      '2026-11-11T07:00:00+0360', '2026-11-11T07:00:00+03:60',
+                      '2026-11-11T07:00:00+03:00:00'):
             with self.subTest(stamp=stamp):
                 self.assertIsNone(audit_module.parse_date_to_timestamp(stamp))
         self._dated_pair('2026-11-11T10:00:00+0300', '2026-11-11T08:00:00Z')
