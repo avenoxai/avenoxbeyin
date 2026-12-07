@@ -209,6 +209,12 @@ Hermes turns too.
 The subprocess waits at most `HOOK_TIMEOUT` (6 s POSIX / 20 s Windows, inside Hermes' default
 30 s hook budget). Two failure classes are reported in two places:
 
+Set `BEYIN_HERMES_HOOK_TIMEOUT` in the Hermes process environment to override the wait in seconds.
+Values from 1 through 25 are accepted, leaving time inside Hermes' 30-second budget for hook
+overhead. The default remains 6 seconds on POSIX and 20 seconds on Windows. Empty, non-numeric,
+non-finite, and out-of-range values produce a warning and use the platform default. Restart Hermes
+after changing its environment.
+
 - Failures the adapter handles itself (sync conflicts, degraded sources, invalid payloads) are
   written to the adapter's `hook-error.json` and surfaced by `beyin.py doctor`.
 - Transport failures (interpreter missing, timeout, non-zero exit, unparsable stdout) happen
