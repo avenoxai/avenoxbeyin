@@ -937,7 +937,7 @@ def window(vault, state, ui, graphical=False):
             say('Panoda · kayıt tamamlanamadı', P['accent'])
         else:
             say('✓  Panoya kopyalandı', P['ok'])
-        root.after(700, root.destroy)
+        root.after(700, close_escape)  # as on Esc: beside Yakala, focus returns to its note field
         return 'break'
 
     def on_enter(_event=None):

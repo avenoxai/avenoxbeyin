@@ -729,6 +729,32 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
                 self.run_hatirla(lambda w: w.key('<Escape>'), env=env)
             focus.assert_not_called()
 
+    def test_copy_returns_focus_to_yakala_like_esc(self):
+        side_env = {'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555',
+                    'BEYIN_HATIRLA_YAKALA_PID': '1234'}
+        found = {'id': 'a', 'kaynak': 'a.md', 'surum': 'h' * 64, 'revizyon': 1, 'ozel': False,
+                 'baslik': 'a', 'kaynak_satiri': 'a', 'ozet': 'a', 'alinti': 'metin a'}
+        user = Mock()
+        user.IsWindow.return_value, user.IsWindowVisible.return_value, user.IsIconic.return_value = 1, 1, 0
+        user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({555: 1234})
+        user.GetClassNameW.side_effect = _fake_class_setter({555: 'TkTopLevel'})
+
+        def copy_then_close(w):
+            w.type('karar')
+            w.key('<Return>')
+            self.assertTrue(w.idle(lambda: w.widget(w.Listbox).chosen == (0,)))
+            w.key('<Return>')  # Kopyala
+            self.assertTrue(w.idle(lambda: not w.alive))
+        for label, env, expected in (('beside Yakala', side_env, [555]), ('standalone', {}, [])):
+            with self.subTest(case=label), \
+                    patch.object(hatirla, 'search', return_value={'status': 'tamam', 'sonuclar': [found]}), \
+                    patch.object(hatirla, 'copy', return_value={'status': 'kopyalandi'}) as copy, \
+                    patch.object(ctypes, 'WinDLL', return_value=user, create=True), \
+                    patch.object(yakala, '_win_focus', return_value=True) as focus:
+                self.run_hatirla(copy_then_close, env=env)
+            copy.assert_called_once()
+            self.assertEqual([c.args[0] for c in focus.call_args_list], expected)
+
     def test_hatirla_activate_bound_only_in_side_mode(self):
         # Default / standalone launch on Windows must NOT bind <Activate> (keeps Listbox focus intact).
         standalone_seen = {}
