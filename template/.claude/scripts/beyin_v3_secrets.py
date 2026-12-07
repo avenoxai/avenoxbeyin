@@ -366,6 +366,9 @@ BUILTIN_PATTERNS = (
     _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
     _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
     _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
+)
+
+_PROVIDER_TOKEN_PATTERNS = (
     # AI provider, registry and OAuth tokens, shaped as in the trufflehog detectors: Groq
     # gsk_, xAI xai-, Replicate r8_, NVIDIA nvapi-, Docker Hub dckr_pat_, Supabase sbp_
     # and Google OAuth access tokens ya29. (variable length, at least 10). The fixed
@@ -503,6 +506,8 @@ def _sub_normalized(pattern, text, positions, status_source=None):
         spans.append((start, stop, value))
         end = mstop
         count += 1
+    if not count:
+        return text, positions, spans, count
     parts.append(text[end:])
     mapped.extend(positions[end:])
     return ''.join(parts), mapped, spans, count
@@ -524,9 +529,18 @@ def _restore_original(text, spans):
     return ''.join(parts), len(merged)
 
 
-def _redact(text, patterns, preserve_status=False):
-    # ASCII cannot contain Cf characters; preserve the original substitution path.
-    if text.isascii() or not any(unicodedata.category(character) == 'Cf' for character in text):
+def _token_spans(text, positions, patterns):
+    return [(positions[match.start()], positions[match.end() - 1] + 1, '[REDACTED]')
+            for pattern in patterns for match in pattern.finditer(text)]
+
+
+def _redact(text, patterns, preserve_status=False, *, provider_patterns=()):
+    raw_positions = range(len(text))
+    # Find provider tokens before sequential substitutions can hide part of one.
+    spans = _token_spans(text, raw_positions, provider_patterns)
+    has_format = not text.isascii() and any(
+        unicodedata.category(character) == 'Cf' for character in text)
+    if not has_format and not spans:
         result, count = text, 0
         for pattern in patterns:
             if preserve_status and pattern is _ASSIGNMENT:
@@ -545,18 +559,19 @@ def _redact(text, patterns, preserve_status=False):
             count += matches
         return result, count
     status_source = text if preserve_status else None
-    positions = [index for index, character in enumerate(text)
-                 if unicodedata.category(character) != 'Cf']
-    normalized = ''.join(text[index] for index in positions)
-    spans = []
-    for pattern in patterns:
-        normalized, positions, found, _ = _sub_normalized(
-            pattern, normalized, positions, status_source)
-        spans.extend(found)
+    if has_format:
+        positions = [index for index, character in enumerate(text)
+                     if unicodedata.category(character) != 'Cf']
+        normalized = ''.join(text[index] for index in positions)
+        spans.extend(_token_spans(normalized, positions, provider_patterns))
+        for pattern in patterns:
+            normalized, positions, found, _ = _sub_normalized(
+                pattern, normalized, positions, status_source)
+            spans.extend(found)
     # Normalization can remove an existing regex boundary (x + Cf + sk-...).
     # Preserve raw matches too; union their original spans before replacing so a
     # raw partial match cannot prevent normalization from masking the whole key.
-    raw, raw_positions = text, range(len(text))
+    raw = text
     for pattern in patterns:
         raw, raw_positions, found, _ = _sub_normalized(
             pattern, raw, raw_positions, status_source)
@@ -568,7 +583,8 @@ def redact(text, state, *, preserve_status=False):
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     preserve_status = preserve_status and ': ' in text and '.' in text
-    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status)
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status,
+                            provider_patterns=_PROVIDER_TOKEN_PATTERNS)
     def redact_basic(match):
         nonlocal count
         try:

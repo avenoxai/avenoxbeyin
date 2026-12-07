@@ -441,6 +441,19 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_overlapping_provider_tokens_are_redacted_as_one_span(self):
+        nvidia = 'nvapi-' + 'm7Z2'*10 + '-sk-' + 'r4'*10
+        replicate = 'r8_' + 'm7Z2'*9 + 'Q'
+        for form, value in (
+            ('existing pattern inside new token', nvidia),
+            ('existing pattern inside normalized new token', nvidia.replace('nvapi-', 'nva\u200bpi-')),
+            ('new pattern inside existing token', 'sk-d9-' + replicate),
+            ('new pattern inside new token', 'nvapi-' + 'q2'*11 + 'q-' + replicate),
+        ):
+            with self.subTest(form=form):
+                self.assertEqual(redact(f'Before ({value}), after.', self.state),
+                                 ('Before ([REDACTED]), after.', 1))
+
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
                'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
