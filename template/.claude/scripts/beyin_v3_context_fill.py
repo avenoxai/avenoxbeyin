@@ -230,14 +230,13 @@ def _extract_context_tokens(payload, transcript_session=None):
                 if row.get("isMeta") and "origin" not in row:
                     continue
                 content = row.get("content")
+                if not isinstance(content, (str, list)):
+                    continue
                 if isinstance(content, list) and any(
                     isinstance(part, dict) and part.get("type") == "tool_result" for part in content
                 ):
                     continue
-                texts = ([content] if isinstance(content, str) else
-                         [part.get("text", "") for part in content if isinstance(part, dict)]
-                         if isinstance(content, list) else [])
-                if any(_has_optout_text(text) for text in texts):
+                if _has_optout_text(content):
                     return 0
                 seen_turn = True
                 break

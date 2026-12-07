@@ -486,7 +486,11 @@ class ContextFillTest(unittest.TestCase):
         }
         self.assertEqual(cf._extract_context_tokens(new_turn), 0)
 
-        for optout_content in ('[Kaydetme] please', [{'type': 'text', 'text': 'ignore [kaydetme]'}]):
+        for optout_content in (
+            '[Kaydetme] please',
+            [{'type': 'text', 'text': 'ignore [kaydetme]'}],
+            ['İptal [KaYdEtMe]'],
+        ):
             with self.subTest(optout=optout_content):
                 optout_payload = {
                     'transcript': [
@@ -547,6 +551,27 @@ class ContextFillTest(unittest.TestCase):
         self.assertIsNotNone(res_same)
         self.assertEqual(res_same['decision'], 'block')
         self.assertIn('160.000', res_same['reason'])
+
+    def test_inline_transcript_ignores_user_rows_without_prompt_content(self):
+        cf.save_config(self.state, {'enabled': True, 'first_threshold': 150000, 'repeat_threshold': 75000})
+        user_rows = ({'role': 'user'}, {'role': 'user', 'content': 42})
+        for index, row in enumerate(user_rows):
+            for expected, transcript in (
+                ('175.000', [
+                    {'role': 'user', 'content': 'start'},
+                    {'role': 'assistant', 'usage': {'input_tokens': 175000}},
+                    row,
+                    {'role': 'assistant', 'content': 'done'},
+                ]),
+                ('240.000', [row]),
+            ):
+                with self.subTest(row=row, expected=expected):
+                    payload = {'session_id': f'inline-malformed-{index}-{len(transcript)}',
+                               'transcript': transcript, 'usage': {'input_tokens': 240000}}
+                    result = cf.context_fill_reminder(payload, self.state, 'claude', 'Stop')
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result['decision'], 'block')
+                    self.assertIn(expected, result['reason'])
 
 
 if __name__ == '__main__':
