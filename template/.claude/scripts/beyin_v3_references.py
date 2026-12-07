@@ -3,6 +3,7 @@
 Reads files only: no model call, no network, no write. Code (fenced blocks and inline spans) is
 skipped so examples in skills never count, and a link that leaves the vault is not ours to judge.
 """
+from heapq import merge
 import os
 from pathlib import Path
 import re
@@ -12,7 +13,6 @@ from urllib.parse import unquote
 
 # A fence closes only on a run of the same character at least as long; an unclosed one runs to the end.
 FENCE = re.compile(r'(?ms)^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)')
-COMMENT = re.compile(r'(?s)<!--.*?-->|%%.*?%%')
 WIKI = re.compile(r'!?\[\[([^\]\n]+)\]\]')
 LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\)')
 SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
@@ -95,15 +95,46 @@ def _note_index(vault):
     return keys
 
 
+def _comment_candidates(text, opener, closer):
+    """Yield each complete comment candidate, keeping the closing search forward-only."""
+    start, close = text.find(opener), -1
+    while start != -1:
+        after_opener = start + len(opener)
+        if close < after_opener:
+            close = text.find(closer, after_opener)
+            if close == -1:
+                return
+        yield start, close + len(closer), True
+        start = text.find(opener, after_opener)
+
+
 def _blank_code(text):
-    """Blank code while keeping every newline, so reported line numbers stay true."""
-    from beyin_v3_lint import _blank_inline_code
+    """Blank code and comments while keeping every newline, so line numbers stay true."""
+    from beyin_v3_lint import _inline_code_candidates
 
     def lines(match):
         return '\n' * match.group(0).count('\n')
 
-    text = '\n'.join(_blank_inline_code(line) for line in FENCE.sub(lines, text).split('\n'))
-    return COMMENT.sub(lines, text)
+    text = FENCE.sub(lines, text)
+
+    def inline_candidates():
+        offset = 0
+        for line in text.split('\n'):
+            for start, stop in _inline_code_candidates(line):
+                yield offset + start, offset + stop, False
+            offset += len(line) + 1
+
+    # Inside a comment, backticks are literal. The same holds for comment markers inside code.
+    candidates = merge(inline_candidates(), _comment_candidates(text, '<!--', '-->'),
+                       _comment_candidates(text, '%%', '%%'))
+    parts, kept = [], 0
+    for start, stop, is_comment in candidates:
+        if start < kept:
+            continue
+        blank = '\n' * text.count('\n', start, stop) if is_comment else ' ' * (stop - start)
+        parts.extend((text[kept:start], blank))
+        kept = stop
+    return ''.join(parts) + text[kept:]
 
 
 def _inside(vault, path):

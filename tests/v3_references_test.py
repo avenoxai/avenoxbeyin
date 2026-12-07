@@ -156,6 +156,16 @@ class ReferencesTest(unittest.TestCase):
             ('.claude/skills/ornek/SKILL.md', 8, 'draft.md'),
         ])
 
+    def test_backticks_in_comments_do_not_hide_links_after_comments(self):
+        for text, line, target in (
+            (r'<!-- [[Yorum İçi]] \` ` --> [[Yorum Dışı]] `', 1, 'Yorum Dışı'),
+            ('%% [[Obsidian İçi]]\n' + r'\` ` %% [[Obsidian Dışı]] `', 2, 'Obsidian Dışı'),
+            ('`<!--` <!-- [[Gerçek Yorum]] --> [[Son Bağlantı]]', 1, 'Son Bağlantı'),
+        ):
+            with self.subTest(target=target):
+                self.write('AGENTS.md', text + '\n')
+                self.assertEqual(self.dead(), [('AGENTS.md', line, target)])
+
 
 class DoctorIntegrationTest(unittest.TestCase):
     def setUp(self):
