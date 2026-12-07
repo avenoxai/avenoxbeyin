@@ -92,6 +92,81 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         return json.loads(done.stdout)
 
+    def test_note_edit_warns_when_written_threads_exceeds_limit(self):
+        from beyin_v3_companion import hook_limit_notice, save_limits
+
+        source = 'Çağrı Companion/Threads.md'
+        path = self.write(source, b'seed\r\n')
+        save_limits(self.state, {'Threads.md': 1000})
+        visible = ('# Threads\r\n' + 'şğüöçıİ' * 140).ljust(998, 'ğ') + '\r\n'
+        marker = '<!-- beyin-checkpoint-thread:' + 'a' * 64 + ' -->\r\n'
+        at_limit = self.note_edit_cli(source, ('seed\r\n', visible + marker))
+        self.assertNotIn('hygiene_notice', at_limit)
+
+        longer = visible[:-2] + '🔮\r\n'
+        result = self.note_edit_cli(source, (visible, longer))
+        self.assertEqual(result['status'], 'written')
+        self.assertEqual(path.read_bytes(), (longer + marker).encode('utf-8'))
+        event = {'hook_event_name': 'PostToolUse', 'cwd': str(self.vault)}
+        edit = dict(event, tool_name='Edit', tool_input={'file_path': str(path)})
+        bash = dict(event, tool_name='Bash', tool_input={'command': 'beyin.py note-edit --file req.json'})
+        expected = hook_limit_notice(self.vault, self.state, edit, harness='claude')
+        self.assertIn('Memory hygiene: Threads.md is 1001 chars (limit 1000).', expected)
+        self.assertEqual(hook_limit_notice(self.vault, self.state, bash, harness='claude'), '')
+        self.assertEqual(result.get('hygiene_notice'), expected.strip())
+
+        unchanged = self.note_edit_cli(source, (longer, longer))
+        self.assertEqual(unchanged['status'], 'unchanged')
+        self.assertNotIn('hygiene_notice', unchanged)
+
+    def test_note_edit_counts_threads_markers_after_bare_cr_like_hook(self):
+        from beyin_v3_companion import DEFAULT_DIRECTORY, hook_limit_notice, save_limits
+
+        source = f'{DEFAULT_DIRECTORY}/Threads.md'
+        path = self.write(source, b'seed')
+        save_limits(self.state, {'Threads.md': 1000})
+        marker = '<!-- beyin-checkpoint-thread:' + 'a' * 64 + ' -->\r\n'
+        at_limit = 'ş' * 998 + '\r' + marker + '\n'
+        event = {'hook_event_name': 'PostToolUse', 'cwd': str(self.vault),
+                 'tool_name': 'Edit', 'tool_input': {'file_path': str(path)}}
+
+        result = self.note_edit_cli(source, ('seed', at_limit))
+        self.assertEqual(hook_limit_notice(self.vault, self.state, event, harness='claude'), '')
+        self.assertNotIn('hygiene_notice', result)
+
+        result = self.note_edit_cli(source, (at_limit, 'İ' + at_limit))
+        expected = hook_limit_notice(self.vault, self.state, event, harness='claude')
+        self.assertIn('Threads.md is 1001 chars (limit 1000).', expected)
+        self.assertEqual(result.get('hygiene_notice'), expected.strip())
+
+    def test_note_edit_uses_parallel_last_session_guidance_and_respects_disabled_limit(self):
+        from beyin_v3_companion import DEFAULT_DIRECTORY, save_limits
+        from beyin_v3_parallel import save_settings
+
+        source = f'{DEFAULT_DIRECTORY}/Last-Session.md'
+        self.write(source, b'seed')
+        save_limits(self.state, {'Last-Session.md': 1200})
+        save_settings(self.state, True)
+        result = self.note_edit_cli(source, ('seed', 'ş' * 1243))
+        notice = result.get('hygiene_notice', '')
+        self.assertIn('Memory hygiene: Last-Session.md is 1243 chars (limit 1200).', notice)
+        self.assertIn('Only edit your own card', notice)
+        self.assertNotIn('companion-compact', notice)
+
+        save_limits(self.state, {'Last-Session.md': 0})
+        disabled = self.note_edit_cli(source, ('ş' * 1243, 'ğ' * 1244))
+        self.assertNotIn('hygiene_notice', disabled)
+
+    def test_note_edit_ignores_same_named_file_outside_main_companion(self):
+        from beyin_v3_companion import DEFAULT_DIRECTORY, save_limits
+
+        self.write(f'{DEFAULT_DIRECTORY}/Last-Session.md', b'seed')
+        source = 'projects/örnek/Last-Session.md'
+        self.write(source, b'seed')
+        save_limits(self.state, {'Last-Session.md': 1200})
+        result = self.note_edit_cli(source, ('seed', 'ş' * 1243))
+        self.assertNotIn('hygiene_notice', result)
+
     def counted_once(self, source, line):
         """line repeated once (count 2), then the duplicate removed: one line in the file, count 2."""
         self.note_edit_cli(source, (line, line + '\n' + line))

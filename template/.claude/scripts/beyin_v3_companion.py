@@ -660,8 +660,9 @@ def companion_chars(name, text):
     """Count visible content and leave checkpoint retry metadata outside the Threads limit."""
     if name != 'Threads.md':
         return len(text)
-    return sum(len(line) for line in re.findall(r'[^\n]*\n|[^\n]+$', text)
-               if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
+    # Match the untranslated universal newlines used by size(), including bare CR.
+    lines = (match[0] for match in re.finditer(r'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z', text))
+    return sum(len(line) for line in lines if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
 
 
 def size(path):
@@ -923,6 +924,26 @@ def hook_limit_notice(vault, state, payload, harness=None):
         return ''
     from beyin_v3_parallel import enabled as parallel_enabled
     return hygiene_notice(hygiene(vault, state, names, target), parallel=parallel_enabled(state))
+
+
+def note_edit_limit_notice(vault, state, source, text):
+    """Describe the verified note-edit result without reading the note again."""
+    path = Path(source)
+    name = path.name
+    if name not in LIMITS:
+        return ''
+    limit = read_limits(state)[0][name]
+    if not limit or len(text) <= limit:
+        return ''
+    target = directory(vault)
+    if target is None or target.is_symlink() or target.resolve() != (Path(vault) / path.parent).resolve():
+        return ''
+    chars = companion_chars(name, text)
+    if chars <= limit:
+        return ''
+    from beyin_v3_parallel import enabled as parallel_enabled
+    report = {'over_limit': [name], 'files': {name: {'chars': chars, 'limit': limit}}}
+    return hygiene_notice(report, parallel=parallel_enabled(state)).strip()
 
 
 def hygiene_notice(report, rules=None, *, parallel=False):
