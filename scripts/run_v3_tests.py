@@ -3,6 +3,7 @@
 import argparse
 import compileall
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -30,14 +31,18 @@ def profile_module(filename, report):
             durations.append((time.perf_counter() - self.started, test.id()))
             super().stopTest(test)
 
-    # Match python -m unittest's import root, discovery and exit status.
-    sys.path[0] = str(ROOT)
-    runner = unittest.TextTestRunner(resultclass=TimedResult)
-    try:
-        unittest.main(module=None, testRunner=runner,
-                      argv=['unittest', 'discover', '-s', 'tests', '-p', filename])
-    finally:
-        Path(report).write_text(json.dumps(durations), encoding='utf-8')
+    class TimedRunner(unittest.TextTestRunner):
+        resultclass = TimedResult
+
+    # Match python -m unittest's import root, discovery and runner defaults.
+    if not sys.flags.safe_path:
+        sys.path[0] = str(ROOT)
+    with Path(report).open('x', encoding='utf-8') as report_file:
+        try:
+            unittest.main(module=None, testRunner=TimedRunner,
+                          argv=['unittest', 'discover', '-s', 'tests', '-p', filename])
+        finally:
+            json.dump(durations, report_file)
 
 
 def run_tests(filename, report):
@@ -102,24 +107,32 @@ def main():
     module_times = []
     test_times = []
     if args.timings:
+        temp = tempfile.gettempdir()
+        if sys.stdout.encoding:
+            temp = temp.encode(sys.stdout.encoding, errors='backslashreplace').decode(sys.stdout.encoding)
         print(f'Python {sys.version.split()[0]}, CPUs={os.cpu_count()}, '
-              f'temp={tempfile.gettempdir()}', flush=True)
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=jobs) as pool:
+              f'temp={temp}', flush=True)
+    report_dir = tempfile.TemporaryDirectory() if args.timings else nullcontext()
+    with report_dir as tmp, ThreadPoolExecutor(max_workers=jobs) as pool:
         reports = {name: Path(tmp) / (name + '.json') if args.timings else None for name in order}
         pending = {pool.submit(run_tests, name, reports[name]): name for name in order}
         try:
             for future in as_completed(pending):
                 name = pending[future]
                 result, elapsed = future.result()
-                if args.timings:
-                    module_times.append((elapsed, name))
-                    report = reports[name]
-                    if report.is_file():
-                        test_times.extend(json.loads(report.read_text(encoding='utf-8')))
+                failed_module = result.returncode != 0
                 print(f'\n[{name}]', flush=True)
                 sys.stdout.buffer.write(result.stdout)
                 sys.stdout.buffer.flush()
-                if result.returncode:
+                if args.timings:
+                    module_times.append((elapsed, name))
+                    report = reports[name]
+                    try:
+                        test_times.extend(json.loads(report.read_text(encoding='utf-8')))
+                    except (OSError, ValueError) as exc:
+                        print(f'Could not read timings for {name}: {exc}', file=sys.stderr, flush=True)
+                        failed_module = True
+                if failed_module:
                     failed.append(name)
         except KeyboardInterrupt:
             for future in pending:
