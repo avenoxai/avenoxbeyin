@@ -505,10 +505,12 @@ headings first, then legacy active `Status`/`Durum` records, then list topics.
 In mixed legacy-status/list documents, the legacy count wins; use one topic format
 consistently. Code fences and frontmatter are never list topics.
 
-Task triage ignores fenced examples when reading body-level `status:` lines and
+Task triage ignores fenced and indented code examples when reading body-level `status:` lines and
 fallback headings. An example `status: done` cannot hide an open task, and an
 example heading cannot replace its title. Frontmatter and unfenced legacy status
-lines keep their existing behavior.
+lines keep their existing behavior. Any line indented by four or more spaces or a
+tab counts as an example, also under a list item or right after a paragraph line;
+write a real legacy `status:` line with at most three leading spaces.
 
 Task and knowledge-note timestamps accept both `+0300` and `+03:00` as UTC offsets.
 Tasks with no valid frontmatter date remain undated, including dates with invalid offsets such as `+0360` or `+03:60`.
