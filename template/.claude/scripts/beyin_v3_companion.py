@@ -925,6 +925,26 @@ def hook_limit_notice(vault, state, payload, harness=None):
     return hygiene_notice(hygiene(vault, state, names, target), parallel=parallel_enabled(state))
 
 
+def note_edit_limit_notice(vault, state, source, text):
+    """Describe the verified note-edit result without reading the note again."""
+    path = Path(source)
+    name = path.name
+    if name not in LIMITS:
+        return ''
+    limit = read_limits(state)[0][name]
+    if not limit or len(text) <= limit:
+        return ''
+    target = directory(vault)
+    if target is None or target.is_symlink() or target.resolve() != (Path(vault) / path.parent).resolve():
+        return ''
+    chars = companion_chars(name, text)
+    if chars <= limit:
+        return ''
+    from beyin_v3_parallel import enabled as parallel_enabled
+    report = {'over_limit': [name], 'files': {name: {'chars': chars, 'limit': limit}}}
+    return hygiene_notice(report, parallel=parallel_enabled(state)).strip()
+
+
 def hygiene_notice(report, rules=None, *, parallel=False):
     """Lines at the top of the session context for handoff files over limit or clipped rules."""
     if rules is None and isinstance(report, dict) and 'rules' in report:
