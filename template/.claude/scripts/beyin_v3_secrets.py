@@ -491,12 +491,14 @@ def _sub_normalized(pattern, text, positions, status_source=None):
         spans.append((start, stop, value))
         end = mstop
         count += 1
+    if not spans:
+        return text, positions, spans, count
     parts.append(text[end:])
     mapped.extend(positions[end:])
     return ''.join(parts), mapped, spans, count
 
 
-def _restore_original(text, spans):
+def _restore_original(text, spans, collect=None):
     merged = []
     for start, stop, value in sorted(spans):
         if merged and start < merged[-1][1]:
@@ -504,6 +506,8 @@ def _restore_original(text, spans):
             merged[-1] = (previous[0], max(stop, previous[1]), previous[2])
         else:
             merged.append((start, stop, value))
+    if collect is not None and merged:
+        collect(merged)
     parts, end = [], 0
     for start, stop, value in merged:
         parts.extend((text[end:start], value))
@@ -512,12 +516,17 @@ def _restore_original(text, spans):
     return ''.join(parts), len(merged)
 
 
-def _redact(text, patterns, preserve_status=False):
+def _redact(text, patterns, preserve_status=False, *, collect=None):
     # ASCII cannot contain Cf characters; preserve the original substitution path.
     if text.isascii() or not any(unicodedata.category(character) == 'Cf' for character in text):
         result, count = text, 0
         for pattern in patterns:
-            if preserve_status and pattern is _ASSIGNMENT:
+            if collect is not None:
+                result, _, spans, matches = _sub_normalized(
+                    pattern, result, range(len(result)), result if preserve_status else None)
+                if spans:
+                    collect(spans)
+            elif preserve_status and pattern is _ASSIGNMENT:
                 spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
                          if not _is_status_line(result, m.start(), m.end())]
                 result, matches = _restore_original(result, spans)
@@ -549,14 +558,50 @@ def _redact(text, patterns, preserve_status=False):
         raw, raw_positions, found, _ = _sub_normalized(
             pattern, raw, raw_positions, status_source)
         spans.extend(found)
-    return _restore_original(text, spans)
+    return _restore_original(text, spans, collect)
 
 
 def redact(text, state, *, preserve_status=False):
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     preserve_status = preserve_status and ': ' in text and '.' in text
-    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status)
+    early_curl = []
+    # Find curl credentials before another mask can consume an argument's quote.
+    # Both the command and a user option must survive format-character removal.
+    probe = text
+    if not text.isascii() and any(unicodedata.category(c) == 'Cf' for c in text):
+        probe = _without_format(probe)
+    if 'curl' in probe.lower() and re.search(r'(?i)[ \t]-(?:u[ \t]|-user[ \t=])', probe):
+        _redact(text, (_CURL_USER,), collect=early_curl.extend)
+    if not early_curl:
+        return _redact_secrets(text, state, preserve_status)
+
+    # Run the existing sequence as well: earlier masks can shorten arguments or
+    # cover more of a credential than the curl pattern. Merge in original coordinates.
+    spans = []
+    positions = range(len(text))
+
+    def collect(masks):
+        nonlocal positions
+        mapped, end = [], 0
+        for start, stop, value in masks:
+            spans.append((positions[start], positions[stop - 1] + 1, value))
+            mapped.extend(positions[end:start])
+            mapped.extend([positions[start]] * len(value))
+            end = stop
+        mapped.extend(positions[end:])
+        positions = mapped
+
+    previous = _redact_secrets(text, state, preserve_status, collect)
+    result, count = _restore_original(text, spans + early_curl)
+    if result == previous[0] or result == _restore_original(text, spans)[0]:
+        return previous
+    return result, count
+
+
+def _redact_secrets(text, state, preserve_status, collect=None):
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect)
+    basic_spans = []
     def redact_basic(match):
         nonlocal count
         try:
@@ -565,19 +610,26 @@ def redact(text, state, *, preserve_status=False):
             return match[0]
         if b':' not in decoded:
             return match[0]
+        if collect is not None:
+            basic_spans.append((*match.span(), '[REDACTED]'))
         count += 1
         return '[REDACTED]'
 
     result = _BASIC_AUTH.sub(redact_basic, result)
+    if basic_spans:
+        collect(basic_spans)
     for literal in _custom_literals(state):
         normalized = _without_format(literal)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
                 and normalized not in '[REDACTED]'):
-            result, matches = _redact(result, (re.compile(re.escape(normalized)),))
+            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect)
         else:
             # Unsafe normalized values must retain only their original exact match.
             matches = result.count(literal)
             if matches:
+                if collect is not None:
+                    collect([(m.start(), m.end(), '[REDACTED]')
+                             for m in re.finditer(re.escape(literal), result)])
                 result = result.replace(literal, '[REDACTED]')
         count += matches
     return result, count
