@@ -731,6 +731,33 @@ def alive(running):
         return False
 
 
+def server_state(running):
+    """'running' answers; 'busy' takes the connection but does not answer in time (the server
+    serves one request at a time) while the process that wrote the record lives; 'dead' refuses
+    the connection, answers as another program, or its writer is gone."""
+    try:  # one probe: each extra connection would wait in the single-threaded server's queue
+        status, _ = _request(running, 'GET', '/api/durum')
+    except TimeoutError:  # connect or read: indeterminate, decided by the record's process
+        return 'busy' if _owner_alive(running) else 'dead'
+    except (OSError, http.client.HTTPException):
+        return 'dead'
+    return 'running' if status == 200 else 'dead'
+
+
+def _owner_alive(running):
+    """False only when the record's process is gone; a process the system cannot read counts as alive."""
+    from beyin_v3_yakala import _agent_process_identity  # OS process table; never a signal
+    try:
+        return _agent_process_identity(running.get('pid')) is not None
+    except OSError:
+        return True
+
+
+def _busy_message(running):
+    return (f"Web görünümü meşgul (port {running['port']}): bir istek sürüyor. Biraz sonra tekrar deneyin "
+            'ya da terminalindeki sunucuyu Ctrl+C ile kapatın.')
+
+
 def launch_url(running):
     status, body = _request(running, 'POST', '/api/ac')
     if status != 200:
@@ -762,7 +789,13 @@ def _manual_launch_help():
 
 def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
     running = read_running(core.state)
-    if running and alive(running):
+    current = server_state(running) if running else 'dead'
+    if current == 'busy':
+        raise WebError(409, _busy_message(running))  # a second server would orphan the first
+    if current == 'running':
+        if read_only and not running.get('read_only'):
+            # The mode is fixed at start: reopening would hand out a write-enabled page.
+            raise WebError(409, 'Yazma açık bir web görünümü çalışıyor; salt okunur açmak için önce beyin.py web durdur')
         url = launch_url(running)
         # Don't expose launch token in human output (#691.1)
         display_url = f'http://127.0.0.1:{running["port"]}/'
@@ -813,9 +846,12 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
 
 def status(state):
     running = read_running(state)
-    if running and alive(running):
+    current = server_state(running) if running else 'dead'
+    if current == 'running':
         return {'durum': 'calisiyor', 'adres': f"http://127.0.0.1:{running['port']}/", 'port': running['port'],
                 'salt_okunur': bool(running.get('read_only'))}
+    if current == 'busy':
+        return {'durum': 'mesgul', 'port': running['port']}
     return {'durum': 'calismiyor', 'eski_kayit': running is not None}
 
 
@@ -823,15 +859,25 @@ def stop(state):
     running = read_running(state)
     if not running:
         return {'durum': 'calismiyor'}
-    if alive(running):
+    current = server_state(running)
+    if current == 'busy':
+        return {'durum': 'mesgul', 'port': running['port']}  # live: keep its record
+    if current == 'running':
         try:
             _request(running, 'POST', '/api/kapat')
         except (OSError, http.client.HTTPException):
             pass
         deadline = time.monotonic() + 5
-        while alive(running) and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            record = read_running(state)
+            if record is None or record['token'] != running['token']:
+                return {'durum': 'durduruldu', 'port': running['port']}  # the server removed its own record
+            if (current := server_state(running)) == 'dead':
+                break
             time.sleep(0.1)
-        if alive(running):
+        if current == 'busy':
+            return {'durum': 'mesgul', 'port': running['port']}  # live: keep its record
+        if current == 'running':
             return {'durum': 'durdurulamadi', 'port': running['port']}
         clear_running(state, running['token'])
         return {'durum': 'durduruldu', 'port': running['port']}
@@ -845,6 +891,8 @@ def _human(result):
         return 'Web görünümü çalışıyor: ' + result['adres'] + (' (salt okunur)' if result.get('salt_okunur') else '')
     if state == 'durduruldu':
         return 'Web görünümü durduruldu.'
+    if state == 'mesgul':
+        return _busy_message(result)
     if state == 'durdurulamadi':
         return 'Web görünümü durdurulamadı (port ' + str(result['port']) + '); terminalindeki sunucuyu Ctrl+C ile kapat.'
     return 'Web görünümü çalışmıyor.' + (' Eski çalışma kaydı temizlendi.' if result.get('eski_kayit_temizlendi') else '')
@@ -902,7 +950,7 @@ def main(argv=None, vault=None, state=None, cli=None):
             state = Path(state or args.state or _state_for(vault, cli)).resolve()
             result = status(state) if args.komut == 'durum' else stop(state)
             _say(args.json, result, _human(result))
-            return 0 if result['durum'] != 'durdurulamadi' else 1
+            return 1 if result['durum'] == 'durdurulamadi' or (args.komut == 'durdur' and result['durum'] == 'mesgul') else 0
         cli = cli or load_cli()
         state = Path(state or args.state or _state_for(vault, cli)).resolve()
         if state == vault or vault in state.parents:

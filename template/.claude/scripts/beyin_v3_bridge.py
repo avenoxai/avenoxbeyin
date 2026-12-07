@@ -96,6 +96,67 @@ def working_directory(payload, harness):
         return None
 
 
+def repo_root(cwd, roots):
+    """The explicit --project-root that is one verified git repo and owns cwd, else None.
+
+    Claude Code carries `cd`, so a subfolder is the same project as its root. Only a root that is
+    itself a git repo counts (a plain folder or a generic container stays split per folder), the
+    longest owning root wins, and a nested repo or worktree between cwd and the root keeps its own
+    boundary.
+    """
+    if cwd is None:
+        return None
+    owners = [root for root in roots if cwd == root or cwd.is_relative_to(root)]
+    if not owners:
+        return None
+    owner = max(owners, key=lambda root: len(root.parts))
+    if cwd == owner:
+        return None  # already the root: identity unchanged
+    try:
+        if not (owner / '.git').exists():
+            return None
+        folder = cwd
+        while folder != owner:
+            if (folder / '.git').exists():
+                return None
+            folder = folder.parent
+    except OSError:
+        return None
+    return owner
+
+
+def bridge_roots(harness, state, vault, home=None):
+    """The --project-root folders of this state's own installed global bridge (read only, never executed)."""
+    if harness not in ('claude', 'codex'):
+        return []
+    try:
+        _, settings = _settings_snapshot(global_hook_path(harness, home=home))
+        want = (Path(state).resolve(), Path(vault).resolve())
+        events = settings.get('hooks', {})
+        roots = []
+        for groups in events.values() if isinstance(events, dict) else ():
+            for group in groups if isinstance(groups, list) else ():
+                handlers = group.get('hooks', [group]) if isinstance(group, dict) else ()
+                for handler in handlers if isinstance(handlers, list) else ():
+                    if not isinstance(handler, dict):
+                        continue
+                    for field in ('command', 'commandWindows'):
+                        command = handler.get(field)
+                        if not isinstance(command, str) or 'beyin_v3_bridge.py' not in _decoded_command(command):
+                            continue
+                        arguments = hook_arguments(command)
+                        if _owner_binding(arguments) != want:
+                            continue
+                        for index, value in enumerate(arguments[:-1]):
+                            if value == '--project-root':
+                                path = Path(arguments[index + 1])
+                                if path.is_absolute() and path.is_dir():
+                                    roots.append(path.resolve())
+        return list(dict.fromkeys(roots))
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
 def origin(payload, harness, vault=None):
     cwd = working_directory(payload, harness)
     if cwd is None:
@@ -131,9 +192,8 @@ def save_project_context(state, enabled):
 
 def _visible(record):
     """The default internal audience gate shared with retrieval (_eligible)."""
-    from beyin_v3 import effective_visibility
-    return (effective_visibility(record) in ('public', 'internal') and record.get('trust') != 'untrusted' and
-            record.get('trusted') is not False and record.get('status') != 'untrusted' and record.get('kind') != 'untrusted')
+    from beyin_v3 import _untrusted, effective_visibility
+    return effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
 
 
 def _fresh(vault, record):
@@ -143,7 +203,8 @@ def _fresh(vault, record):
         return False
     try:
         target = (vault / record['source']).resolve()
-        return (target.is_relative_to(vault) and target.is_file() and
+        from beyin_v3 import inside_nested_checkout
+        return (target.is_relative_to(vault) and not inside_nested_checkout(vault, target) and target.is_file() and
                 hashlib.sha256(target.read_bytes()).hexdigest() == record.get('source_sha256'))
     except (KeyError, TypeError, ValueError, OSError):
         return False
@@ -163,9 +224,8 @@ def review_notice(vault, state):
     """Return only a bounded, source-independent due-review summary for SessionStart."""
     try:
         from beyin_v3 import MemoryStore
-        from beyin_v3_sync import SyncEngine
-        review = SyncEngine.reader(MemoryStore(state, vault, read_only=True, busy_timeout=0.5)).review_health(
-            source_verified=True)
+        from beyin_v3_projections import review_health
+        review = review_health(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), source_verified=True)
         due = review.get('due') or []
         if review.get('due_count') and due:
             oldest = min(item['review_at'] for item in due if item.get('review_at'))
@@ -441,7 +501,7 @@ def gemini_md_unclear(home=None):
     return bool(_GEMINI_STRAY.search(GEMINI_BLOCK.sub('', read[1])))
 
 
-def _antigravity_owner(state, home=None):
+def _antigravity_owner(state, home=None, vault=None):
     target = global_hook_path('antigravity', home=home)
     if not target.exists():
         return 'absent'
@@ -449,10 +509,10 @@ def _antigravity_owner(state, home=None):
         data = json.loads(target.read_text(encoding='utf-8')) if target.is_file() else None
     except (OSError, ValueError, UnicodeError):
         data = None
-    return _bridge_owner('antigravity', state, data)['state'] if isinstance(data, dict) else 'unidentified'
+    return _bridge_owner('antigravity', state, data, vault)['state'] if isinstance(data, dict) else 'unidentified'
 
 
-def antigravity_pointer(state, home=None):
+def antigravity_pointer(state, home=None, vault=None):
     """Doctor's read-only view of GEMINI.md: an earlier release's path block, or text the bridge
     will not edit, reported whether or not a handler remains (an older hooks.json can drop it and
     leave the paths loaded everywhere), with the hook owner for the hint. None when clean."""
@@ -462,7 +522,7 @@ def antigravity_pointer(state, home=None):
         status = 'legacy_paths'
     else:
         return None
-    return {'status': status, 'owner': _antigravity_owner(state, home=home)}
+    return {'status': status, 'owner': _antigravity_owner(state, home=home, vault=vault)}
 
 
 def _backup_file(path, *, source=None):
@@ -516,6 +576,17 @@ def _check_windows_replacement_metadata(source, staged):
         if owner_only:
             raise OSError('Windows replacement has a different owner than the source; source preserved. '
                           'Set the owner to the current user, then rerun: icacls "<file>" /setowner <user>')
+        try:
+            group_only = (_windows_security_descriptor(source, 0x05) ==
+                          _windows_security_descriptor(staged, 0x05))
+        except OSError:
+            group_only = False
+        if group_only:
+            raise OSError('Windows replacement has a different primary group than the source (owner and DACL match); '
+                          'source preserved. Set the primary group to the current user, then rerun: '
+                          '$a = Get-Acl -LiteralPath "<file>"; '
+                          '$a.SetGroup([System.Security.Principal.NTAccount]"$env:USERDOMAIN\\$env:USERNAME"); '
+                          'Set-Acl -LiteralPath "<file>" -AclObject $a')
         raise OSError('Windows replacement has different access metadata; source preserved')
 
     class StreamData(ctypes.Structure):
@@ -687,7 +758,9 @@ def bridge_owner(harness, state=None, home=None):
     return _bridge_owner(harness, state, settings)
 
 
-def _bridge_owner(harness, state, settings):
+def _bridge_owner(harness, state, settings, vault=None):
+    """With a vault, this state's bridge that calls another vault still installed (a copy that kept
+    the state pin, not a move) is 'other', as in Kapı (#765)."""
     my_state = Path(state).resolve() if state is not None else None
     bindings = set()
     if harness == 'opencode':
@@ -717,9 +790,13 @@ def _bridge_owner(harness, state, settings):
     elif len(bindings) > 1:
         status = 'mixed'
     else:
-        owner, vault = next(iter(bindings))
-        return {'state': 'mine' if owner == my_state else 'other',
-                'owner_state': str(owner), 'vault': str(vault)}
+        owner, bound = next(iter(bindings))
+        mine = owner == my_state
+        if mine and vault is not None:
+            from beyin_v3_kapi import _other_installed_vault
+            mine = not _other_installed_vault(str(bound), os.path.realpath(vault))
+        return {'state': 'mine' if mine else 'other',
+                'owner_state': str(owner), 'vault': str(bound)}
     return {'state': status, 'owner_state': None, 'vault': None}
 
 
@@ -1184,7 +1261,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    owner_info = _bridge_owner(harness, state, data)
+    owner_info = _bridge_owner(harness, state, data, vault)
     if owner_info['state'] in ('unidentified', 'mixed'):
         raise ValueError(f'Global bridge for {harness} has {owner_info["state"]} ownership; preserved')
     replaced_owner = None
@@ -1307,7 +1384,7 @@ def uninstall_bridge(harness, home=None, *, state=None, roots=None, vault=None):
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
     snapshot, data = _settings_snapshot(settings_path)
-    owner = _bridge_owner(harness, state, data)['state'] if state is not None else None
+    owner = _bridge_owner(harness, state, data, vault)['state'] if state is not None else None
     if state is not None and owner != 'mine':
         # With no Beyin handler left at all, the GEMINI.md block has no owner to keep it.
         orphan = remove_gemini_md(home=home) if harness == 'antigravity' and owner == 'absent' else 0
@@ -1439,8 +1516,8 @@ def _main(argv=None):
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0
             target_state = args.state
-            if not target_state and args.vault:
-                vault_dir = args.vault.expanduser().resolve()
+            vault_dir = args.vault.expanduser().resolve() if args.vault else None
+            if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
                     try:
                         rt = json.loads((vault_dir / '.beyin-runtime.json').read_text(encoding='utf-8'))
@@ -1449,7 +1526,7 @@ def _main(argv=None):
                         pass
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
-            result = uninstall_bridge(args.harness, state=target_state)
+            result = uninstall_bridge(args.harness, state=target_state, vault=vault_dir)
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
 
@@ -1645,6 +1722,12 @@ def _main(argv=None):
         payload['cwd'] = str(cwd)
         scope = link['id'] if link else str(cwd)
         grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
+        if link is None and args.harness != 'antigravity':
+            owner = repo_root(cwd, roots)
+            if owner is not None:
+                # One verified repo: its subfolders share the root's project id and session namespace.
+                scope = str(owner)
+                grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
         if payload.get('event_id'):
@@ -1727,7 +1810,7 @@ def _main(argv=None):
                 pass
         elif read_project_context(state):
             try:
-                proj_info = origin(payload, args.harness, vault)
+                proj_info = grant_origin or origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))
                 extra = project_context(vault, state, proj_info.get('project_id', ''), proj_info.get('project', ''),
                                         budget=rem_budget)

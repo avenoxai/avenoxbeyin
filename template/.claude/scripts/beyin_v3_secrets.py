@@ -10,15 +10,14 @@ into a pattern that redacts ordinary text. The existing Basic auth check stays.
 """
 from __future__ import annotations
 
-from contextlib import closing
-from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import binascii
 import json
 import re
 import unicodedata
-import sqlite3
+
+from beyin_v3_secret_health import OutsideSecretRefused, health, record, refusal
 
 
 # Match whole assignment names, including ASCII environment prefixes such as
@@ -176,9 +175,44 @@ _SETX_FALLBACK = (r"""(?=[^\s,;]*\d)[^"\'\s,;](?=[^\s,;]{7})\S*?(?="""
 
 # A quoted name may close a subscript: os.environ["NAME"] = "value". The
 # quote is required so a Markdown reference link [token]: url stays text.
+# Go short declarations (:=) and Ruby/PHP/Perl hash rockets (=>) follow the
+# same key and value rules as : and =.
 _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
-    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*[:=]\s*""" + _SECRET_VALUE)
+    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*(?::=|=>|[:=])\s*""" + _SECRET_VALUE)
+
+# XML secret elements (<password>...</password>, <api_key>...</api_key>,
+# <passphrase>...</passphrase>, with optional namespace/prefix and attributes,
+# matched to a case-insensitive closing tag on the same line). Empty, short
+# (<8 chars), placeholder, template and already-redacted values stay text.
+_XML_SECRET_NAME = (
+    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}):)?"
+    r"(?!(?:pad|eos|bos|unk|sep|cls|mask)[_-]?token(?=[ \t>/]))"
+    r"(?:(?a:[a-z_][a-z0-9_.-]{0,64}[_.-]|[_.-])|(?-i:[a-z][a-zA-Z0-9]{0,64}(?=[A-Z])))?"
+    r"(?:api[_-]?key|access[_-]?token|token|secret(?:[_-]?access)?[_-]?key"
+    r"|private[_-]?key|(?:client|encryption|signing|master)[_-]?(?:key|secret)"
+    r"|(?:account|shared[_-]?access)[_-]?key"
+    r"|secret|password|passwd|passphrase|" + _TURKISH_NAME + ")"
+)
+_XML_SECRET = re.compile(
+    r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
+    r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
+)
+
+# curl -u / --user credentials on a single command line (user:password, quoted
+# or unquoted, with optional preceding flags). Non-curl commands, passwordless
+# values (admin, admin:) and placeholders ($PASS, pass, [REDACTED]) stay text.
+_CURL_USER = re.compile(
+    r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
+    r"""(?:[ \t]+(?!(?:-u(?=[ \t])|--user(?=[ \t=])|&&|\|\||[;|&]))"""
+    r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
+    r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
+    r"""[ \t]+(?:-u[ \t]+|--user(?:[ \t]+|=))"""
+    r"""(?P<redact>\\{0,8}"[^"\r\n:]*:[^"\r\n]+"|"""
+    r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
+    r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)"""
+)
+_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER)
 
 
 def _prefixed(prefix, rest):
@@ -199,6 +233,8 @@ BUILTIN_PATTERNS = (
     # at the end of the encoded signature, preserving URL fragments and markup.
     re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
+    _XML_SECRET,
+    _CURL_USER,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
@@ -299,6 +335,37 @@ BUILTIN_PATTERNS = (
     _prefixed(r"AKCp", r"[A-Za-z0-9]{69}(?![A-Za-z0-9])"),
     _prefixed(r"dt0c01\.", r"[A-Za-z0-9]{24}\.[A-Za-z0-9]{64}(?![A-Za-z0-9])"),
     _prefixed(r"tk-us-", r"[A-Za-z0-9_-]{48}(?![A-Za-z0-9_-])"),
+    # Cloud and commerce formats from the gitleaks default rules: Twilio, Atlassian, Brevo,
+    # RubyGems, Alibaba, Fly.io, Clojars, Hugging Face org, OpenShift, EasyPost, Duffel,
+    # Shippo, Frame.io, Square and Adobe. A shorter run or another alphabet stays text.
+    _prefixed(r"SK", r"[0-9a-fA-F]{32}(?![A-Za-z0-9_])"),
+    _prefixed(r"ATATT3", r"[A-Za-z0-9_=-]{186}(?![A-Za-z0-9_=-])"),
+    _prefixed(r"xkeysib-", r"[a-f0-9]{64}-[A-Za-z0-9]{16}(?![A-Za-z0-9])"),
+    _prefixed(r"rubygems_", r"[a-f0-9]{48}(?![A-Za-z0-9_])"),
+    _prefixed(r"LTAI", r"[A-Za-z0-9]{20}(?![A-Za-z0-9])"),
+    _prefixed(r"f", r"(?:o1_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|m(?:1[ar]|2)_[A-Za-z0-9+/]{100,}={0,3}(?![A-Za-z0-9+/=]))"),
+    _prefixed(r"CLOJARS_", r"[A-Za-z0-9]{60}(?![A-Za-z0-9])"),
+    _prefixed(r"api_org_", r"[A-Za-z]{34}(?![A-Za-z0-9])"),
+    _prefixed(r"sha256~", r"[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"),
+    _prefixed(r"EZAK", r"[A-Za-z0-9]{54}(?![A-Za-z0-9])"),
+    _prefixed(r"duffel_", r"(?:test|live)_[A-Za-z0-9_=-]{43}(?![A-Za-z0-9_=-])"),
+    _prefixed(r"shippo_", r"(?:live|test)_[a-fA-F0-9]{40}(?![A-Za-z0-9_])"),
+    _prefixed(r"fio-u-", r"[A-Za-z0-9_=-]{64}(?![A-Za-z0-9_=-])"),
+    _prefixed(r"EAAA", r"[A-Za-z0-9_-]{22,60}(?![A-Za-z0-9_-])"),
+    _prefixed(r"sq0atp-", r"[A-Za-z0-9_-]{22,60}(?![A-Za-z0-9_-])"),
+    _prefixed(r"p8e-", r"[A-Za-z0-9]{32}(?![A-Za-z0-9])"),
+    # Azure AD client secret: three characters, a digit, Q~ and 31 to 34 more. The match
+    # starts at Q~ so re can search for that literal; the four characters before it stay,
+    # and the first three are the hint the Azure portal itself shows for every secret.
+    re.compile(r"Q~(?<=(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~)[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
+
+    # Signing and client secrets with a fixed prefix: a Google OAuth client secret is
+    # GOCSPX- and 28 characters; a Stripe or Svix webhook signing secret is whsec_ and
+    # base64 (Stripe 32 letters or digits, Svix up to 44 with + / =); a Supabase secret
+    # key is sb_secret_. The prefix alone or a short run stays text.
+    _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
+    _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
+    _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
 )
 
 
@@ -330,6 +397,66 @@ def _without_format(text):
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
+_PLACEHOLDER_WORDS = frozenset({
+    'pass', 'passwd', 'password', 'secret', 'token', 'apikey', 'api_key',
+    'api-key', 'passphrase', 'changeme', 'change_me', 'change-me', 'changeit',
+    'placeholder', 'redacted', '[redacted]', 'your_password', 'your-password',
+    'your_secret', 'your-secret', 'your_token', 'your-token', 'your_api_key',
+    'your-api-key', 'your_passphrase', 'your-passphrase', 'none', 'null',
+    'empty', 'undefined',
+})
+_PLACEHOLDER_TEMPLATE = re.compile(
+    r"(?:\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^{}\s]+\}|\([^()\s]+\))"
+    r"|#\{[^{}\s]+\}|\{\{[^{}\s]+\}\}|%[A-Za-z_][A-Za-z0-9_]*%"
+    r"|@[A-Za-z0-9_.-]+@|<[^<>\s]+>)"
+)
+
+
+def _is_placeholder(value, *, min_len=1):
+    if len(value) < min_len:
+        return True
+    lower = value.lower()
+    if lower in _PLACEHOLDER_WORDS:
+        return True
+    if len(set(lower)) == 1 and lower[0] in '*\u2022x._-?':
+        return True
+    return _PLACEHOLDER_TEMPLATE.fullmatch(value) is not None
+
+
+def _unquote_curl_cred(raw):
+    if raw.endswith(('"', "'")):
+        quote = raw[-1]
+        prefix = raw.lstrip('\\')
+        if prefix.startswith(quote):
+            inner = prefix[1:-1]
+            if raw.startswith('\\'):
+                inner = inner.rstrip('\\')
+            return inner
+    return raw
+
+
+def _is_curl_user_placeholder(raw):
+    cred = _unquote_curl_cred(raw)
+    _, sep, password = cred.partition(':')
+    return not sep or _is_placeholder(password, min_len=1)
+
+
+def _match_span(pattern, text, match):
+    if pattern is _XML_SECRET:
+        start, stop = match.start('redact'), match.end('redact')
+        return None if _is_placeholder(text[start:stop], min_len=8) else (start, stop)
+    if pattern is _CURL_USER:
+        start, stop = match.start('redact'), match.end('redact')
+        return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
+    return match.start(), match.end()
+
+
+# A status word is a known password-lifecycle verb in a finite form, or a
+# fixed word. Any other lowercase word (zorbalikxq) may be the password itself.
+_STATUS_WORD = re.compile(
+    r"(?:(?:değiştiril|değiş|yenilen|sıfırlan|güncellen|doğrulan|belirlen|ertelen|unutul)"
+    r"(?:[dt][ıiuü]|m[ae]d[ıi]|(?:m[ae]y)?[ae]c[ae]k|(?:m[ae])?m[ıiuü]ş(?:t[ıiuü]r)?)"
+    r"|yok|unchanged)")
 
 
 def _is_status_line(text, start, end):
@@ -342,23 +469,27 @@ def _is_status_line(text, start, end):
     if end < len(text) and not text.startswith(('\n', '\r\n'), end):
         return False
     label, _, word = text[start:end - 1].partition(': ')
-    return word.isalpha() and word.islower() and _STATUS_LABEL.fullmatch(label) is not None
+    return _STATUS_WORD.fullmatch(word) is not None and _STATUS_LABEL.fullmatch(label) is not None
 
 
 def _sub_normalized(pattern, text, positions, status_source=None):
     parts, mapped, spans = [], [], []
     end, count = 0, 0
     for match in pattern.finditer(text):
-        start, stop = positions[match.start()], positions[match.end() - 1] + 1
+        span = _match_span(pattern, text, match)
+        if span is None:
+            continue
+        mstart, mstop = span
+        start, stop = positions[mstart], positions[mstop - 1] + 1
         if status_source is not None and pattern is _ASSIGNMENT and _is_status_line(status_source, start, stop):
             continue
         value = '[REDACTED]'
-        parts.append(text[end:match.start()])
-        mapped.extend(positions[end:match.start()])
+        parts.append(text[end:mstart])
+        mapped.extend(positions[end:mstart])
         parts.append(value)
-        mapped.extend([positions[match.start()]] * len(value))
+        mapped.extend([positions[mstart]] * len(value))
         spans.append((start, stop, value))
-        end = match.end()
+        end = mstop
         count += 1
     parts.append(text[end:])
     mapped.extend(positions[end:])
@@ -389,6 +520,13 @@ def _redact(text, patterns, preserve_status=False):
             if preserve_status and pattern is _ASSIGNMENT:
                 spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
                          if not _is_status_line(result, m.start(), m.end())]
+                result, matches = _restore_original(result, spans)
+            elif pattern in _CUSTOM_PATTERNS:
+                spans = []
+                for match in pattern.finditer(result):
+                    span = _match_span(pattern, result, match)
+                    if span is not None:
+                        spans.append((span[0], span[1], '[REDACTED]'))
                 result, matches = _restore_original(result, spans)
             else:
                 result, matches = pattern.subn('[REDACTED]', result)
@@ -445,19 +583,6 @@ def redact(text, state, *, preserve_status=False):
     return result, count
 
 
-class OutsideSecretRefused(ValueError):
-    """A write from a folder outside the vault, secret_filter off, carries a recognized secret."""
-
-
-def refusal(where, inside_hint=True):
-    """The refusal message: names the field or option, never the value."""
-    return ("refused: " + where + " holds what looks like a secret (API key, token or password); "
-            "nothing with it was written. Remove that value and run the command again. This check "
-            "applies to writes run from a folder outside the vault while secret_filter is off; if the "
-            "text is not a secret, write it without the full value" +
-            (", or run the same command from the vault folder." if inside_hint else "."))
-
-
 def secret_field(value, state, field, key=None):
     """Name the first string in a request (keys included) that holds a recognized secret.
 
@@ -488,38 +613,3 @@ def secret_field(value, state, field, key=None):
             if found:
                 return found
     return None
-
-
-def record(state, count):
-    """Persist only aggregate counts outside the vault; never persist matches."""
-    if type(count) is not int or count < 0:
-        raise ValueError('redaction count must be a nonnegative integer')
-    state = Path(state)
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = state / 'secret-filter.sqlite3'
-    if path.is_symlink():
-        raise ValueError('secret filter health database must not be a symlink')
-    with closing(sqlite3.connect(path, timeout=10)) as db, db:
-        db.execute('CREATE TABLE IF NOT EXISTS health (id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL, last_count INTEGER NOT NULL, last_at TEXT)')
-        db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT total FROM health WHERE id=1').fetchone()
-        total = (row[0] if row else 0) + count
-        db.execute('INSERT OR REPLACE INTO health VALUES (1,?,?,?)',
-                   (total, count, datetime.now(timezone.utc).isoformat()))
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
-    return {'total': total, 'last_count': count}
-
-
-def health(state):
-    path = Path(state) / 'secret-filter.sqlite3'
-    if not path.exists():
-        return {'total': 0, 'last_count': 0, 'last_at': None}
-    if path.is_symlink() or not path.is_file():
-        raise ValueError('secret filter health database must be a regular file')
-    with closing(sqlite3.connect(path, timeout=2)) as db:
-        row = db.execute('SELECT total,last_count,last_at FROM health WHERE id=1').fetchone()
-    return ({'total': row[0], 'last_count': row[1], 'last_at': row[2]}
-            if row else {'total': 0, 'last_count': 0, 'last_at': None})

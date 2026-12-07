@@ -182,6 +182,39 @@ class TrackedMachineFilesTest(unittest.TestCase):
         self.assertIn(plugin, human.stdout)
         self.assertEqual(snapshot(self.repo), before)
 
+    def test_multimachine_doc_gitignore_covers_all_installed_and_yakala_machine_files(self):
+        import re
+        doc = (ROOT / 'docs/v3/MULTI-MACHINE.md').read_text(encoding='utf-8')
+        match = re.search(r'## Önerilen `\.gitignore`\s+```gitignore\n(.*?)```', doc, re.S)
+        self.assertIsNotNone(match)
+        (self.vault / '.gitignore').write_text(match.group(1), encoding='utf-8')
+        state = self.root / 'state-doc-gi'
+        result = install(self.vault, state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = subprocess.run(
+            ['git', '-C', str(self.vault), '-c', 'core.quotePath=false', 'status', '--short', '-uall', '.'],
+            env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=10,
+        )
+        self.assertEqual(status.returncode, 0, status.stderr)
+        # Only user-owned/seeded notes, router files and .gitignore itself may remain untracked.
+        allowed_prefixes = (
+            '.gitignore',
+            'AGENTS.md',
+            'CLAUDE.md',
+            '📋 Templates/',
+            '🔮 850-Companion/',
+        )
+        untracked = [line[3:].strip().strip('"') for line in status.stdout.splitlines() if line.startswith('?? ')]
+        unexpected = [path for path in untracked if not path.startswith(allowed_prefixes)]
+        self.assertEqual(unexpected, [], f'Unexpected untracked install files: {unexpected}')
+        for skill_root in ('.agents', '.claude', '.kiro'):
+            yakala_path = f'{skill_root}/skills/beyin-yakala/SKILL.md'
+            ignored = subprocess.run(
+                ['git', '-C', str(self.vault), 'check-ignore', '--no-index', '--', yakala_path],
+                env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=10,
+            )
+            self.assertEqual(ignored.returncode, 0, f'{yakala_path} must be ignored by MULTI-MACHINE.md .gitignore')
+
 
 class TrackedMachineFailureTest(unittest.TestCase):
     def test_missing_git_is_optional_and_timeouts_errors_unavailable(self):

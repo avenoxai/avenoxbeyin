@@ -32,6 +32,11 @@ vault klasöründe `python3 beyin.py yakala kur` komutunu bir kez yeniden çalı
 yeni güvenilmeyen içerik ve rastgele sınır kurallarını alır. Yalnız şablon/skill kullanıyorsan
 `--kisayol-yok` ekle; kullanıcının kendi işaretsiz skill'i korunur.
 
+Etkileşimli kart işleme tercihleriniz için yönetilen skill'i değiştirmek yerine
+vault kökünde `.agents/skills-local/beyin-yakala.md` kullanabilirsiniz. Yenilenen
+skill, ilk kartı işlemeden önce bu eki okumayı ister. Bu, açılış bağlamını büyütmez
+ve kısıtlı arka plan ajanına ek dosya izni vermez.
+
 ### Linux
 
 Linux'ta arka planda dinleyen bir servis yok; kısayol masaüstünün kendi kısayol ayarına yazılır.
@@ -363,7 +368,10 @@ uzun kaynak listesi fare tekerleği veya PgUp/PgDn ile kaydırılır. Not kutusu
 ipuçları yerinde kalır. Pencere görüntüsü kullanıcı seçmeden karta eklenmez; link ve görüntü
 birlikte kaydedilebilir.
 
-Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Sayfa kimliği her
+Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Kart `cikarildi`,
+`islendi` veya `hata` durumundaysa durum değişmez ve toplu `isle` kartı almaz; ilk ham çıktı
+(`.ham/<id>.md`) korunur. Çıktı durumu ve yeniden işleme komutunu kartın dosya adıyla (`yakala isle <id>.md`) bildirir.
+Sayfa kimliği her
 sistemde aynı kuralla hesaplanır (senkronlanan bir vault'u Mac ve Windows birlikte okuyabilir):
 aynı YouTube videosu (`youtu.be`, `watch?v=`, `shorts/`, `live/`, `embed/`, `music.youtube.com`)
 ve aynı X/Twitter gönderisi tek kartta toplanır; alan adı tam eşleşir (`notyoutube.com` YouTube

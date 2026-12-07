@@ -103,7 +103,7 @@ def markdown_paths(vault, state):
 
 
 def markdown_items(vault, state, selected=None):
-    from beyin_v3 import effective_visibility, sensitive_source
+    from beyin_v3 import _untrusted, effective_visibility, sensitive_source
     from beyin_v3_index import dir_key, exclusions
     from beyin_v3_lint import _withheld_metadata
     from beyin_v3_sync import parse
@@ -124,8 +124,7 @@ def markdown_items(vault, state, selected=None):
             text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
             metadata, body = parse(text)
             if (_withheld_metadata(metadata) or effective_visibility(metadata) not in ('internal', 'public')
-                    or metadata.get('trust') == 'untrusted' or metadata.get('trusted') is False
-                    or 'untrusted' in (metadata.get('status'), metadata.get('kind'))):
+                    or _untrusted(metadata)):
                 continue
         except (ValueError, TypeError, RecursionError):
             continue
@@ -160,7 +159,9 @@ def inventory(vault, state):
         path = Path.home() / '.claude.json'
         data = configuration(Path.home(), path)
         projects = data.get('projects')
-        project = projects.get(str(vault)) if isinstance(projects, dict) else {}
+        # Windows keys use forward slashes (D:/notes/vault); Path equality also ignores case there.
+        project = next((value for key, value in projects.items() if Path(key) == Path(vault)),
+                       {}) if isinstance(projects, dict) else {}
         for label, config in (('Claude Code', data), ('Kasa', project)):
             servers = config.get('mcpServers') if isinstance(config, dict) else {}
             if isinstance(servers, dict):

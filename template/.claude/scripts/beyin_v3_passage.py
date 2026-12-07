@@ -100,8 +100,33 @@ def _passage_tokens(text):
     return _tokens(text) | _identifier_tokens(text)
 
 
+def _clean_query_urls(query):
+    """Clean scheme hosts and bare www, generic-TLD or second-level ccTLD hosts.
+    Other dotted words and URL paths remain unchanged."""
+    pattern = r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]*://)(?:[^\s/@]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])"
+
+    def clean(match):
+        host = (match.group("host") or match.group("bare")).lower()
+        labels = host.split(".")
+        second_levels = {"co", "com", "net", "org", "gov", "edu", "ac"}
+        if (not match.group("scheme") and labels[0] != "www"
+                and labels[-1] not in {"com", "net", "org", "io", "dev", "app", "ai", "info", "xyz"}
+                and not (len(labels[-1]) == 2 and labels[-2] in second_levels)):
+            return match.group()
+        if len(labels) == 4 and all(label.isdigit() for label in labels):
+            return " "
+        if len(labels) > 1:
+            tld = labels.pop()
+            if len(tld) == 2 and labels[-1] in second_levels:
+                labels.pop()
+        return " ".join(label for label in labels if label != "www") + " "
+
+    return re.sub(pattern, clean, query, flags=re.IGNORECASE)
+
+
 def _query_terms(query, ignored):
     """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
+    query = _clean_query_urls(query)
     terms, compounds = _query_compounds(query, _strict_terms(_particle_stripped_tokens(query) - ignored))
     taken = set(compounds.values())
     for identifier in sorted(_identifier_tokens(query)):
@@ -349,8 +374,9 @@ def _passages(record):
     out = []
     for head, start, end in split_blocks(text):
         body = _passage_tokens(text[start:end])
-        out.append([head, start, end, " ".join(sorted(_passage_tokens(head + " " + text[start:end]) | meta)),
-                    " ".join(sorted((_passage_tokens(head) | meta) - body))])
+        heading = _passage_tokens(head) | meta
+        out.append([head, start, end, " ".join(sorted(heading | body)),
+                    " ".join(sorted(heading - body))])
     meta = " ".join(sorted(meta))
     return out or [["", 0, 0, meta, meta]]  # a title/facts-only record stays findable
 

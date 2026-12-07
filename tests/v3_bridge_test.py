@@ -197,8 +197,13 @@ class BridgeTest(unittest.TestCase):
         self.state = self.root / 'state'
         self.project = self.root / 'Projects' / 'Örnek Space'; self.project.mkdir(parents=True)
         self.home = self.root / 'home'; self.home.mkdir()
+        # A CLI child finds its client settings the way bridge.*_path(home=self.home) does: GitHub's
+        # Ubuntu runner sets XDG_CONFIG_HOME, which would send an OpenCode install to the real ~/.config.
         self.env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
+                        XDG_CONFIG_HOME=str(self.home / '.config'),
                         BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        for key in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
+            self.env.pop(key, None)
         self.payload = dict(hook_event_name='SessionStart', session_id='one-session', event_id='start',
                             cwd=str(self.project), prompt='TRANSCRIPT_CANARY')
 
@@ -790,6 +795,61 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(opencode_owner['state'], 'mine')
         res_opencode_replace = bridge.install_bridge(other_vault, other_state, 'opencode', [self.project], replace=True, home=self.home)
         self.assertEqual(res_opencode_replace.get('replaced_owner'), str(self.state.resolve()))
+
+    def test_copied_vault_with_the_same_state_pin_needs_replace(self):
+        # #765 for a copy: same state, but the bridge calls the original vault, which is still installed.
+        self.state.mkdir()
+        (self.vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(self.state)}), encoding='utf-8')
+        copy = self.root / 'Brain Space copy'
+        shutil.copytree(self.vault, copy)
+        other_project = self.root / 'Projects' / 'Copy Space'; other_project.mkdir()
+
+        def cli(script, *args):
+            return subprocess.run([sys.executable, str(script), '--vault', str(copy), *args],
+                                  capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+
+        engine = (ROOT / 'scripts/beyin_v3.py', '--state', str(self.state), 'bridge')
+        for harness in ('claude', 'opencode'):
+            with self.subTest(harness=harness):
+                target = (bridge.global_opencode_settings_path(home=self.home) if harness == 'opencode'
+                          else bridge.global_hook_path(harness, home=self.home))
+                bridge.install_bridge(self.vault, self.state, harness, [self.project], home=self.home)
+                before = target.read_bytes()
+                taken = cli(*engine, '--harness', harness, '--install', '--project-root', str(other_project))
+                self.assertNotEqual(taken.returncode, 0, taken.stdout)
+                self.assertIn('--replace', taken.stderr)
+                for removal in (cli(*engine, '--harness', harness, '--uninstall'),
+                                cli(SCRIPTS / 'beyin_v3_bridge.py', '--harness', harness, '--uninstall')):
+                    self.assertEqual(removal.returncode, 0, removal.stderr)
+                    self.assertEqual(json.loads(removal.stdout)['removed_count'], 0)
+                self.assertEqual(target.read_bytes(), before)
+                owner = bridge.bridge_owner(harness, self.state, home=self.home)
+                self.assertEqual((owner['state'], owner['vault']), ('mine', str(self.vault)))
+                replaced = cli(*engine, '--harness', harness, '--install', '--replace',
+                               '--project-root', str(other_project))
+                self.assertEqual(replaced.returncode, 0, replaced.stderr)
+                self.assertEqual(bridge.bridge_owner(harness, self.state, home=self.home)['vault'], str(copy))
+        # A moved vault (the old folder is no longer installed) keeps its own bridge without --replace.
+        (copy / '.beyin-runtime.json').unlink()
+        moved = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                '--state', str(self.state), 'bridge', '--harness', 'claude', '--install',
+                                '--project-root', str(self.project)],
+                               capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+        self.assertEqual(moved.returncode, 0, moved.stderr)
+        self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['vault'], str(self.vault))
+
+    def test_uninstall_with_a_home_relative_vault_removes_its_own_bridge(self):
+        vault = self.home / 'Tilde Brain'; vault.mkdir()
+        self.state.mkdir()
+        (vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(self.state)}), encoding='utf-8')
+        bridge.install_bridge(vault, self.state, 'claude', [self.project], home=self.home)
+        removal = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', '~/Tilde Brain',
+                                  '--harness', 'claude', '--uninstall'],
+                                 capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.project,
+                                 timeout=30)
+        self.assertEqual(removal.returncode, 0, removal.stderr)
+        self.assertGreater(json.loads(removal.stdout)['removed_count'], 0)
+        self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
 
     def test_owner_and_mutation_use_the_same_global_settings_snapshot(self):
         for harness in ('claude', 'opencode'):
@@ -2340,7 +2400,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
         import ctypes
 
         def descriptor(path, parts):
-            if parts == 0x07:
+            if parts in (0x07, 0x05):
                 return path.encode()
             return b'equal-for-diagnostic-read'
 
@@ -2353,6 +2413,17 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
     def test_dacl_or_group_difference_keeps_the_access_metadata_refusal(self):
         with self.assertRaisesRegex(OSError, 'different access metadata'):
             self.check({'source': (b'admins', b'a'), 'staged': (b'user', b'b')})
+
+    def test_group_only_difference_is_refused_with_the_fix_named(self):
+        # #1174: only the primary group differs (owner+DACL equal); still refused, now explained.
+        def descriptor(path, parts):
+            if parts == 0x07:
+                return path.encode()
+            return b'same'
+
+        with patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor):
+            with self.assertRaisesRegex(OSError, r'different primary group.*SetGroup'):
+                bridge._check_windows_replacement_metadata('source', 'staged')
 
 if __name__ == '__main__':
     unittest.main()

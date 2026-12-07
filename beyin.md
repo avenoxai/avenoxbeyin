@@ -205,7 +205,8 @@ gundeme getirme.
 Kullanici isterse kurulu `.agents/skills/beyin/SKILL.md` icindeki Jev bolumunu ve
 `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md` adimlarini uygula
 (kurulu pakette `docs/` klasoru yoktur). Anahtar `TYPESAFE_API_KEY` ortam degiskeninde
-durur; Markdown'a, surum kontrolune veya komut argumanina yazilmaz. `jev` komutu anahtar
+durur (OpenRouter yalniz kullanici acikca `jev on --provider openrouter` derse kullanilir; o zaman
+anahtar `OPENROUTER_API_KEY`; bu degiskenin ortamda olmasi tek basina saglayici secmez); Markdown'a, surum kontrolune veya komut argumanina yazilmaz. `jev` komutu anahtar
 kabul etmez ve yazdirmaz. `env_file` kullanilacaksa mutlak yol gerekir. Kural 5 geregi
 anahtari sohbetten isteme ve sohbete yazdirma; kullanici onu kendi kabuk ortamina
 kendisi koyar. Once `jev shadow` ile olc, sonra `jev on` yap. `jev on` iken ajanin

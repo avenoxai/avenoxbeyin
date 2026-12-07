@@ -33,6 +33,11 @@ def _stamp(info):
 
 class _DarwinAttributes:
     """Python does not expose Darwin's descriptor-based extended attribute API."""
+
+    # macOS stamps this on a file for the application that created it and does
+    # not let another writer copy the value, so a staged note can differ here.
+    system_managed = frozenset({b'com.apple.provenance'})
+
     def __init__(self):
         import ctypes
         self.lib = ctypes.CDLL(None, use_errno=True)
@@ -110,12 +115,22 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
             raise OSError('cannot safely transfer a non-user note extended attribute')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
-    if api.names(staged) != names or any(api.get(source, n) != api.get(staged, n) for n in names):
+    if api.names(staged) != names:
         raise OSError('could not verify note extended attributes after applying permissions')
+    system_managed = getattr(api, 'system_managed', frozenset())
+    changed = sorted(n for n in names - system_managed if api.get(source, n) != api.get(staged, n))
+    if changed:
+        listed = ', '.join(os.fsdecode(n) for n in changed)
+        raise OSError(f'could not verify note extended attributes after applying permissions: {listed}')
+
+
+# iCloud puts UF_TRACKED (rename/delete tracking) on every synced file and re-adds it after replace (#1068).
+_IGNORED_FLAGS = getattr(stat, 'UF_TRACKED', 0x40) if sys.platform == 'darwin' else 0
 
 
 def _prepare_posix(source, staged, info, api):
-    if info.st_mode & 0o7000 or getattr(info, 'st_flags', 0):
+    flags = getattr(info, 'st_flags', 0) & ~_IGNORED_FLAGS
+    if info.st_mode & 0o7000 or flags:
         raise OSError('cannot safely replace a note with special permission bits or file flags')
     target = os.fstat(staged)
     if target.st_uid != info.st_uid:
@@ -126,7 +141,7 @@ def _prepare_posix(source, staged, info, api):
     target = os.fstat(staged)
     if (target.st_uid, target.st_gid, target.st_mode) != (info.st_uid, info.st_gid, info.st_mode):
         raise OSError('could not verify note owner, group and permissions')
-    if getattr(target, 'st_flags', 0) != getattr(info, 'st_flags', 0):
+    if getattr(target, 'st_flags', 0) & ~_IGNORED_FLAGS != flags:
         raise OSError('staged note has different file flags')
 
 
@@ -163,7 +178,11 @@ def staged_note(path, data, *, expected_exists=None):
             if sys.platform == 'darwin':
                 api.check_acl(source)
                 api.check_acl(directory_fd)
-        fd, name = tempfile.mkstemp(prefix='.beyin-note-', suffix='.tmp', dir=directory)
+        # Darwin exFAT can persist the hidden flag of a dot-named file across rename.
+        # For replacements the private, dot-named directory already hides the temp
+        # contents; do not give the file a hidden basename or ignore the flag check.
+        prefix = 'beyin-note-' if source is not None and sys.platform == 'darwin' else '.beyin-note-'
+        fd, name = tempfile.mkstemp(prefix=prefix, suffix='.tmp', dir=directory)
         try:
             with os.fdopen(fd, 'wb') as handle:
                 if source is not None and sys.platform == 'darwin':
