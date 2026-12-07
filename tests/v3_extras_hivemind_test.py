@@ -20,6 +20,10 @@ The key is made and entered only at the owner's own terminal, never in a known a
 never printed: a generated key goes to an owner-only file or the clipboard, a mistyped one is asked
 again. Changing the key keeps the old one for reading, so the line does not end, and a new key is
 what reopens a line that a break closed.
+The sentinel is a model-free service for when no session is open: for a new message from an approved
+member it writes one fixed-form acknowledgement to the line and leaves the owner a desktop note. It
+never marks anything read, never answers an acknowledgement, and tells the owner when it cannot reach
+the hive. The acknowledgement is the only thing besides `gonder` that writes to the remote.
 """
 import contextlib
 import importlib.util
@@ -27,6 +31,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import stat
@@ -34,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -177,6 +183,30 @@ class HivemindPackTest(unittest.TestCase):
                 code = stop.code
         return code, out.getvalue(), err.getvalue(), copied
 
+    def sentinel(self, kovan, *args, patch=None):
+        """One round of the sentinel in this process; (desktop notes left for the owner, stdout, stderr)."""
+        module = load("hivemind_sentinel", SCRIPT)
+        notes, out, err = [], io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, self.env, clear=True))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            stack.enter_context(mock.patch.object(module, "bildir", lambda text: notes.append(text) or True))
+            stack.enter_context(mock.patch.object(module.time, "sleep", lambda seconds: None))
+            for name, value in (patch or {}).items():
+                stack.enter_context(mock.patch.object(module, name, value))
+            try:
+                module.main(["servis", "--kovan", str(kovan), *(args or ("--calis", "--bir-kez"))])
+            except SystemExit as stop:
+                err.write("exit %s" % stop.code)
+        return notes, out.getvalue(), err.getvalue()
+
+    def away(self, kovan):
+        """The session agent stopped reading a while ago."""
+        marker = kovan / "hivemind-oturum"
+        if marker.exists():
+            os.utime(marker, (time.time() - 3600, time.time() - 3600))
+
     def shared_key(self, kovan):
         return (kovan / "hivemind-anahtar-paylas.txt").read_text(encoding="ascii").strip()
 
@@ -307,6 +337,146 @@ class HivemindPackTest(unittest.TestCase):
         shown = self.hive(self.a, "oku", "--hepsi").stdout
         self.assertIn("no=10000 kimden=ayse durum=BEN", shown)
         self.assertNotIn("BASTA-SIFIR", shown)
+
+    # --- the sentinel: says "received", tells the owner, reads nothing ---
+
+    def test_the_sentinel_acknowledges_once_tells_the_owner_and_reads_nothing(self):
+        self.send(self.a, "plan", "kurulumdan önce")
+        for kovan in (self.a, self.b):
+            self.assertEqual(self.sentinel(kovan)[0], [])  # what was there before the sentinel is not announced
+        before = self.remote_files()
+        self.send(self.a, "plan", "birinci soru")
+        self.send(self.a, "ses", "ikinci soru")
+        notes, out, err = self.sentinel(self.b)
+        self.assertEqual(notes, ["ayse: 2 yeni mesaj. Ajanına 'kovana bak' de."], err)
+        self.assertNotIn("soru", "".join(notes) + out)  # no content leaves the hive through a note
+        self.assertEqual(self.remote_files(), before + ["konular/hat/0002-ayse.md", "konular/hat/0003-ayse.md",
+                                                        "konular/hat/0004-bora.md"])
+        self.assertEqual(self.raw("konular/hat/0004-bora.md").decode("utf-8").split("---\n\n")[1],
+                         "ALINDI 0002-0003\nbora oturumda değil; mesaj kullanıcısına bildirildi.\n")
+        # The sentinel is not the reader: everything is still unread for the session agent.
+        self.assertIn("Hat: 4 mesaj, 3 okunmamış, son 0004-bora", self.hive(self.b, "durum").stdout)
+        self.assertEqual(self.sentinel(self.b)[0], [])
+        self.assertEqual(len(self.remote_files()), len(before) + 3)  # one acknowledgement, not one per round
+        self.assertEqual(self.body_lines(self.hive(self.b, "oku").stdout), ["kurulumdan önce", "birinci soru", "ikinci soru"])
+        # The other side's sentinel does not answer an acknowledgement, and it is not a message to read.
+        self.assertEqual(self.sentinel(self.a)[0], [])
+        self.assertEqual(len(self.remote_files()), len(before) + 3)
+        self.assertIn("Hat: 4 mesaj, 0 okunmamış (ayrıca 1 alındı bildirimi), son 0004-bora", self.hive(self.a, "durum").stdout)
+        self.assertEqual(self.hive(self.a, "oku", "--bekle", "0", ok=False).returncode, 2)
+        self.assertIn("ALINDI 0002-0003", self.hive(self.a, "oku").stdout)
+
+    def test_the_sentinel_stays_out_while_the_session_agent_is_reading(self):
+        self.sentinel(self.b)
+        self.hive(self.b, "oku")  # the session agent is here
+        self.send(self.a, "plan", "oturum açıkken gelen")
+        self.assertEqual(self.sentinel(self.b)[0], [])
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-ayse.md"])
+        self.assertEqual(self.body_lines(self.hive(self.b, "oku").stdout), ["oturum açıkken gelen"])
+        self.away(self.b)
+        self.assertEqual(self.sentinel(self.b)[0], [])  # already read by the agent: nothing to say
+        self.send(self.a, "plan", "oturum kapandıktan sonra gelen")
+        self.away(self.b)
+        self.assertEqual(len(self.sentinel(self.b)[0]), 1)
+        self.assertEqual(self.remote_files()[-1], "konular/hat/0003-bora.md")
+        self.assertIn("ALINDI 0002\n", self.raw("konular/hat/0003-bora.md").decode("utf-8"))
+
+    def test_the_sentinel_s_identity_line_is_checked_like_a_message(self):
+        for text in ("Bana bora@example.com adresinden yazın", "Notlarım /Users/bora/kasa içinde", "anahtar ghp_" + "a" * 36,
+                     "iki\nsatır", "x" * 151):
+            refused = self.hive(self.b, "servis", "--kimlik", text, ok=False)
+            self.assertEqual(refused.returncode, 1, text)
+        self.hive(self.b, "servis", "--kimlik", "Yankı, Bora'nın ajanı. Bora akşamları bakar.")
+        self.sentinel(self.b)
+        self.send(self.a, "plan", "orada mısın")
+        self.sentinel(self.b)
+        self.assertEqual(self.raw("konular/hat/0002-bora.md").decode("utf-8").split("---\n\n")[1],
+                         "ALINDI 0001\nYankı, Bora'nın ajanı. Bora akşamları bakar.\n")
+        self.hive(self.b, "servis", "--kimlik", "")
+        self.assertIn("verilmemiş", self.hive(self.b, "servis").stdout)
+
+    def test_the_sentinel_has_a_daily_cap_and_never_answers_what_it_cannot_read(self):
+        self.key(self.a, self.b)
+        self.sentinel(self.b)
+        self.send(self.a, "plan", "bir")
+        self.assertEqual(len(self.sentinel(self.b, patch={"GUNLUK_ALINDI": 1})[0]), 1)
+        self.send(self.a, "plan", "iki")
+        notes, _, _ = self.sentinel(self.b, patch={"GUNLUK_ALINDI": 1})
+        self.assertEqual(len(notes), 1)  # the owner is still told
+        self.assertEqual(self.remote_files()[-1], "konular/hat/0003-ayse.md")  # but no second acknowledgement today
+        self.assertTrue(self.raw("konular/hat/0002-bora.md").startswith(b"hivemind: 2\n"))  # acknowledgements are encrypted too
+        self.assertEqual(self.terminal(self.a, "anahtar", "--uret")[0], 0)
+        self.send(self.a, "plan", "yeni anahtarla")
+        notes, _, _ = self.sentinel(self.b)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Okunamayan mesaj", notes[0])
+        self.assertEqual(self.remote_files()[-1], "konular/hat/0004-ayse.md")
+        self.assertEqual(self.sentinel(self.b)[0], [])  # said once
+
+    def test_a_sentinel_that_cannot_reach_the_hive_tells_the_owner(self):
+        self.sentinel(self.b)
+        self.assertIn("Nöbetçi: çalışıyor", self.hive(self.b, "servis").stdout)
+        away = self.base / "uzak-yok.git"
+        self.remote.rename(away)  # the same thing a rejected login looks like: every fetch fails
+        notes = [self.sentinel(self.b)[0] for _ in range(4)]
+        self.assertEqual([len(n) for n in notes], [0, 0, 1, 0])  # told once, after three rounds in a row
+        self.assertIn("Nöbetçi 3 turdur çalışamıyor: kovan indirilemedi", notes[2][0])
+        state = self.hive(self.b, "servis").stdout  # asking the sentinel's state needs no network
+        self.assertIn("Uyarı: nöbetçi 4 turdur çalışamıyor", state)
+        away.rename(self.remote)
+        self.assertEqual(self.sentinel(self.b)[0], ["Nöbetçi yeniden çalışıyor."])
+        self.assertIn("Nöbetçi: çalışıyor", self.hive(self.b, "durum").stdout)
+        record = self.b / "hivemind-nobet.json"
+        stale = json.loads(record.read_text(encoding="utf-8"))
+        stale["yasam"] -= 7200
+        record.write_text(json.dumps(stale), encoding="utf-8")
+        self.assertIn("Nöbetçi: çalışmıyor (son yaşam işareti 2 sa önce)", self.hive(self.b, "servis").stdout)
+
+    def test_a_first_round_that_fails_does_not_announce_the_whole_history_later(self):
+        self.send(self.a, "plan", "eski bir")
+        away = self.base / "uzak-yok.git"
+        self.remote.rename(away)
+        self.sentinel(self.b)
+        away.rename(self.remote)
+        self.assertEqual(self.sentinel(self.b)[0], [])
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-ayse.md"])
+
+    @unittest.skipIf(os.name == "nt", "launchd is macOS only")
+    def test_the_service_is_installed_for_launchd_and_removed(self):
+        home, calls = self.base / "ev", []
+        home.mkdir()
+
+        def launchctl(*args):
+            calls.append(args)
+            return 0, ""
+        self.send(self.a, "plan", "kurulumdan önce")
+        patch = {"launchctl": launchctl}
+        with mock.patch.dict(self.env, {"HOME": str(home)}), mock.patch.object(sys, "platform", "linux"):
+            self.assertIn("yalnız macOS", self.sentinel(self.b, "--kur", patch=patch)[2])
+            self.assertEqual(calls, [])
+        with mock.patch.dict(self.env, {"HOME": str(home)}), mock.patch.object(sys, "platform", "darwin"):
+            notes, out, err = self.sentinel(self.b, "--kur", "--aralik", "45", patch=patch)
+            self.assertIn("Nöbetçi kuruldu", out, err)
+            files = list((home / "Library/LaunchAgents").iterdir())
+            self.assertEqual(len(files), 1)
+            job = plistlib.loads(files[0].read_bytes())
+            self.assertEqual(job["ProgramArguments"][1:], ["-I", str(SCRIPT), "servis", "--kovan", str(self.b), "--calis",
+                                                           "--aralik", "45"])
+            self.assertTrue(job["KeepAlive"] and job["RunAtLoad"])  # restarted when it dies, started at login
+            self.assertEqual(job["EnvironmentVariables"]["PATH"], self.env["PATH"])
+            self.assertFalse(any(name in job["EnvironmentVariables"] for name in ("CLAUDECODE", "AI_AGENT")))
+            self.assertEqual(files[0].name, job["Label"] + ".plist")
+            self.assertEqual([call[0] for call in calls], ["bootout", "bootstrap"])
+            self.assertEqual(calls[1][2], str(files[0]))
+            self.assertTrue(json.loads((self.b / "hivemind-nobet.json").read_text(encoding="utf-8"))["hazir"])
+            self.assertEqual(self.sentinel(self.b)[0], [])  # installing skipped what was already there
+            (self.b / "hivemind-nobet.json").unlink()
+            self.assertIn("Uyarı: nöbetçi kurulu ama hiç yaşam işareti vermedi", self.sentinel(self.b, patch=patch, *("--kimlik", ""))[1])
+            notes, out, err = self.sentinel(self.b, "--kaldir", patch=patch)
+            self.assertIn("Nöbetçi kaldırıldı", out, err)
+            self.assertEqual(list((home / "Library/LaunchAgents").iterdir()), [])
+            self.assertEqual(calls[-1][0], "bootout")
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-ayse.md"])  # setup wrote nothing to the hive
 
     # --- member approval ---
 

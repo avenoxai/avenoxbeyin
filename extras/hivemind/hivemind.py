@@ -6,9 +6,14 @@ mesajlar git nesnelerinden doğrudan okunur, yeni mesaj doğrudan nesne olarak y
 depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar ve dosya adı oyunları
 bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz.
 
-Bu betik model çağırmaz. Ağa yalnız kovanın uzak deposuna çıkar: `kur`, `durum` ve `oku`
-yalnız indirir (`git fetch`, `git ls-remote`); mesaj gönderen tek komut `gonder` komutudur.
+Bu betik model çağırmaz. Ağa yalnız kovanın uzak deposuna çıkar: `kur`, `durum`, `oku` ve `anahtar`
+yalnız indirir (`git fetch`, `git ls-remote`). Uzak depoya yazan iki yol vardır: kullanıcının
+onayladığı taslağı gönderen `gonder` ve nöbetçinin alındı bildirimi (`servis --calis`).
 `kur` yalnız boş bir depoda, bir kez, `HIVEMIND.md` dosyasını yazar.
+
+Nöbetçi (isteğe bağlı kalıcı servis, macOS'ta launchd): oturum kapalıyken onaylı üyeden gelen yeni
+mesaja hatta sabit biçimli bir `ALINDI <no>` bildirimi yazar ve kullanıcıya masaüstü bildirimi
+bırakır. İçerikli cevap yazmaz, mesajı okunmuş saymaz. Kovana ulaşamazsa kullanıcıya haber verir.
 
 Tek hat: yeni mesajların hepsi `hat` adlı tek konuya, sırayla yazılır. Mesaja kısa bir başlık
 verilebilir; başlık mesajın içinde durur ve yalnız süzmeye yarar. Bu sürümden önce açılmış başka
@@ -76,6 +81,7 @@ Kullanım:
   python3 -I hivemind.py yaz --kovan <klasör> [--baslik <başlık>] --dosya <mesaj.md>
   python3 -I hivemind.py gonder --kovan <klasör> --taslak <kimlik> [--iptal]
   python3 -I hivemind.py anahtar --kovan <klasör> [--uret | --gir] [--pano] [--dosya <anahtar dosyası>]
+  python3 -I hivemind.py servis --kovan <klasör> [--kur | --kaldir | --calis] [--kimlik "<metin>"] [--aralik 60]
 """
 import argparse
 import base64
@@ -84,9 +90,11 @@ import hashlib
 import hmac
 import json
 import os
+import plistlib
 import re
 import secrets
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -137,6 +145,21 @@ SIFRELI_SINIR = 140_000      # bayt; en uzun mesajın şifreli ve base64 hali bu
 KONU_DOSYA_SINIRI = 20_000   # bir konuda bundan çok dosya varsa konu okunmaz
 TOPLU_SINIR = 16_000_000     # bayt; tek git sürecinden bir seferde istenen dosyaların toplam boyu
 SON_NO = 999_999
+NOBET = "hivemind-nobet.json"           # nöbetçinin yerel durumu: gördükleri, yaşam işareti, son hata
+NOBET_KILIDI = "hivemind-nobet.kilit"
+NOBET_GUNLUGU = "hivemind-nobet.log"
+OTURUM = "hivemind-oturum"              # oturumdaki ajan her okuyuşta bu dosyaya dokunur
+OTURUM_SURESI = 300          # saniye; ajan bu süre içinde okuduysa nöbetçi araya girmez
+ALINDI = re.compile("ALINDI (?:" + NO_DESENI + ")(?:-(?:" + NO_DESENI + "))?")
+ALINDI_SINIRI = 300          # karakter; bundan uzun ya da iki satırdan fazla mesaj alındı bildirimi sayılmaz
+KIMLIK_SINIRI = 150          # karakter; nöbetçinin her bildirime eklediği kovan geneli kimlik metni
+GUNLUK_ALINDI = 30           # nöbetçi günde en çok bu kadar alındı bildirimi yazar
+HATA_ESIGI = 3               # nöbetçi üst üste bu kadar tur çalışamazsa kullanıcıya bildirim gider
+SERVIS_ONEKI = "com.avenoxbeyin.hivemind."
+KISISEL = (
+    ("e-posta adresi", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")),
+    ("ev dizini yolu", re.compile(r"(?:/Users/|/home/|(?i:[a-z]:[\\/]users[\\/]))[^\s/\\]+")),
+)
 KONU_METIN_SINIRI = 16_000_000  # bir çağrıda bir konudan bellekte tutulan metnin en büyük boyu
 KONU_SINIRI = 30             # 'durum' en çok kaç eski konu listeler
 AGAC_SINIRI = 4_000_000      # bayt; kovandaki dosya listesinin en büyük boyu
@@ -183,6 +206,8 @@ class Hata(SystemExit):
 
     def __init__(self, mesaj):
         print("hivemind: " + mesaj, file=sys.stderr)
+        sys.stderr.flush()
+        self.mesaj = mesaj
         super().__init__(1)
 
 
@@ -209,7 +234,10 @@ def tek_satir(metin, sinir=160):
 
 
 def son_satir(metin):
-    return tek_satir((metin.strip().splitlines() or ["?"])[-1])
+    """Bir komutun hata çıktısından tek satır: varsa son 'fatal:' ya da 'error:' satırı, yoksa son satır."""
+    satirlar = [satir for satir in metin.strip().splitlines() if satir.strip()] or ["?"]
+    asil = [satir for satir in satirlar if satir.lstrip().startswith(("fatal:", "error:"))]
+    return tek_satir((asil or satirlar)[-1])
 
 
 # --- git ---
@@ -866,6 +894,10 @@ class Gorunum:
                                            self._istenen[konu])
         return self._cozulen[konu]
 
+    def alindi_mi(self, konu, numara, ad):
+        """Mesaj bir nöbetçinin alındı bildirimi mi? Okunamayan mesaj bildirim sayılmaz."""
+        return alindi_mi(self.konu(konu, {(numara, ad)}).mesajlar[(numara, ad)]["metin"])
+
     def halka(self):
         """Bu makinedeki anahtarlık; çağrı başına bir kez okunur."""
         if self._halka is None:
@@ -885,6 +917,14 @@ class Gorunum:
                       "kullanıcıya yalnız bunu söyle." % (self.onaysiz_ad, self.onaysiz_mesaj))
         if self.atlanan:
             yaz_satir("Atlanan girdi (ad kuralına uymayan, bağlantı ya da alt klasör): %d" % self.atlanan)
+
+
+def alindi_mi(metin):
+    """Nöbetçinin sabit biçimli alındı bildirimi: ilk satır 'ALINDI <no>' ya da 'ALINDI <no>-<no>', en çok iki satır."""
+    if metin is None or len(metin) > ALINDI_SINIRI:
+        return False
+    satirlar = metin.split("\n")
+    return len(satirlar) <= 2 and bool(ALINDI.fullmatch(satirlar[0]))
 
 
 def goster(konu, numara, ad, kayit, etiket, kimlik):
@@ -1205,13 +1245,16 @@ def komut_durum(a):
     toplam, okunmamis, son = {}, {}, {}
     for k, numara, ad, _ in g.mesajlar:
         toplam[k], son[k] = toplam.get(k, 0) + 1, (numara, ad)
+    hat_yeni = {(n, ad) for k, n, ad, _, _ in g.yeni if k == HAT}
     for k, *_ in g.yeni:
         okunmamis[k] = okunmamis.get(k, 0) + 1
     if HAT in toplam:
-        hat = g.konu(HAT, {son[HAT]})
+        hat = g.konu(HAT, hat_yeni | {son[HAT]})
         baslik = hat.mesajlar[son[HAT]]["baslik"]
-        yaz_satir("Hat: %d mesaj, %d okunmamış, son %04d-%s%s" % (
-            toplam[HAT], okunmamis.get(HAT, 0), son[HAT][0], son[HAT][1], " (başlık: %s)" % baslik if baslik else ""))
+        bildirim = sum(alindi_mi(hat.mesajlar[m]["metin"]) for m in hat_yeni)  # nöbetçi bildirimi okunmamış sayılmaz
+        yaz_satir("Hat: %d mesaj, %d okunmamış%s, son %04d-%s%s" % (
+            toplam[HAT], okunmamis.get(HAT, 0) - bildirim, " (ayrıca %d alındı bildirimi)" % bildirim if bildirim else "",
+            son[HAT][0], son[HAT][1], " (başlık: %s)" % baslik if baslik else ""))
         if hat.sorun:
             yaz_satir("Uyarı: hatta güvenilemiyor: %s. Kullanıcıya haber ver." % hat.sorun)
     else:
@@ -1226,7 +1269,7 @@ def komut_durum(a):
         if len(bekleyen) > KONU_SINIRI:
             yaz_satir("  %d konu daha var, listelenmedi. Bu kadar konu beklenmiyorsa kullanıcıya haber ver."
                       % (len(bekleyen) - KONU_SINIRI))
-    for satir in anahtar_durumu(kovan, g.halka()):
+    for satir in anahtar_durumu(kovan, g.halka()) + servis_durumu(kovan):
         yaz_satir(satir)
     taslaklar = sorted(yol.stem for yol in (kovan / TASLAKLAR).glob("*.json") if TASLAK.fullmatch(yol.stem)) \
         if (kovan / TASLAKLAR).is_dir() and not (kovan / TASLAKLAR).is_symlink() else []
@@ -1243,7 +1286,9 @@ def bekle(kovan, ben, konu, sure, aralik):
     sure, aralik = max(0, min(sure, 3600)), max(1, min(aralik, 300))
     bitis = time.monotonic() + sure
     while True:
-        if any(m[2] != ben for m in Gorunum(kovan, ben, konu).yeni):
+        oturum_izi(kovan)
+        g = Gorunum(kovan, ben, konu)
+        if any(m[2] != ben and not g.alindi_mi(*m[:3]) for m in g.yeni):
             return
         if time.monotonic() + aralik > bitis:
             yaz_satir("Süre doldu, yeni mesaj yok.")
@@ -1313,7 +1358,11 @@ def komut_oku(a):
     if sifresiz:
         yaz_satir("Not: şifresiz mesaj gösterildi (anahtar girilmeden önce yazılmış); içeriği doğrulanmış değildir.")
     g.bildir()
+    for satir in servis_durumu(kovan):
+        if satir.startswith("Uyarı"):
+            yaz_satir(satir)
     okundu_yaz(kovan, g.durum)
+    oturum_izi(kovan)
 
 
 def taslak_olustur(kovan, ham, baslik=None):
@@ -1680,6 +1729,334 @@ def komut_anahtar(a):
         yaz_satir("Bundan sonra bu kovandan giden her mesaj şifrelenir; hat aynı yerden şifreli sürer.")
 
 
+# --- nöbetçi: oturum kapalıyken gelen mesajı fark eden kalıcı servis ---
+#
+# Nöbetçi model çağırmaz ve içerikli cevap yazmaz. Onaylı bir üyeden yeni mesaj gelince iki şey yapar:
+# hatta sabit biçimli bir alındı bildirimi yazar ve kullanıcıya masaüstü bildirimi bırakır. Mesajı
+# okunmuş saymaz: okunmamış sayısı yalnız oturumdaki ajan `oku` ile okuyunca düşer. Kovana ulaşamazsa
+# ya da durursa kullanıcıya haber verir.
+
+def gunluk(metin):
+    sys.stdout.write("%s %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), metin))
+    sys.stdout.flush()
+
+
+def oturum_izi(kovan):
+    """Oturumdaki ajanın şu an okuduğunu nöbetçiye bildirir."""
+    try:
+        (kovan / OTURUM).touch()
+    except OSError:
+        pass
+
+
+def bildir(metin):
+    """Kullanıcıya masaüstü bildirimi bırakır; bildirim sistemi yoksa False döner.
+
+    Metin betiğin kendi cümlesidir: ad, sayı ve hata özeti taşır, mesaj içeriği taşımaz.
+    """
+    metin = tek_satir(metin, 200)
+    if sys.platform == "darwin":
+        komut = ["osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Hivemind"',
+                 "-e", "end run", metin]
+    elif shutil.which("notify-send"):
+        komut = ["notify-send", "Hivemind", metin]
+    else:
+        return False
+    try:
+        return subprocess.run(komut, capture_output=True, timeout=10, stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def nobet_bos():
+    """Nöbetçinin boş durumu. "hazir", var olan yazışmanın geçildiğini söyler: o olmadan bildirim yazılmaz."""
+    return {"hazir": False, "gorulen": {}, "gunler": {}, "bekleyen": None, "yasam": 0, "hata": None, "aralik": 60,
+            "kilitli": 0}
+
+
+def nobet_oku(kovan):
+    """Nöbetçinin yerel durumu: "gorulen" konu başına görülen son numara ve o numaradaki adlar."""
+    try:
+        veri = json.loads((kovan / NOBET).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        veri = None
+    if not isinstance(veri, dict) or not isinstance(veri.get("gorulen"), dict):
+        return nobet_bos()
+    veri["hazir"] = veri.get("hazir") is True
+    veri["gorulen"] = {k: v for k, v in veri["gorulen"].items() if KONU.fullmatch(k) and isinstance(v, list)
+                       and len(v) == 2 and isinstance(v[0], int) and isinstance(v[1], list)}
+    for alan, tur, bos in (("gunler", dict, {}), ("bekleyen", dict, None), ("yasam", int, 0), ("hata", dict, None),
+                           ("aralik", int, 60), ("kilitli", int, 0)):
+        if not isinstance(veri.get(alan), tur):
+            veri[alan] = bos
+    return veri
+
+
+def kimlik_dogrula(metin):
+    """Nöbetçinin her alındı bildirimine eklediği metin karşı tarafa gider; mesajla aynı denetimden geçer."""
+    if "\n" in metin or temizle(metin)[0] != metin or metin != metin.strip() or len(metin) > KIMLIK_SINIRI:
+        raise Hata("kimlik metni tek satır ve en çok %d karakter olmalı" % KIMLIK_SINIRI)
+    gizli_tara(metin)
+    for tur, desen in KISISEL:
+        if desen.search(metin):
+            raise Hata("kimlik metni kabul edilmedi: içinde %s var. Bu metin her bildirimde karşı tarafa gider" % tur)
+    return metin
+
+
+def nobet_turu(kovan, ben):
+    """Nöbetçinin tek turu: yeni mesaj varsa alındı bildirimi yazar ve kullanıcıya haber bırakır.
+
+    Hiçbir mesajı okunmuş saymaz. Kendi adınla yazılanları, başka bir nöbetçinin alındı bildirimini ve
+    oturumdaki ajanın zaten okuduğu mesajı geçer; ajan o sırada okuyorsa hiçbir şey yapmaz.
+    """
+    durum = nobet_oku(kovan)
+    bugun = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    durum["gunler"] = {bugun: durum["gunler"].get(bugun, 0) if isinstance(durum["gunler"].get(bugun, 0), int) else 0}
+    bekleyen = durum["bekleyen"]
+    if bekleyen and TASLAK.fullmatch(str(bekleyen.get("taslak"))):
+        # Önceki turda yazılıp gönderilemeyen bildirim: aynı taslak yeniden denenir, yenisi yazılmaz.
+        kaynak = kovan / TASLAKLAR / (bekleyen["taslak"] + ".json")
+        try:
+            komut_gonder(argparse.Namespace(kovan=str(kovan), taslak=bekleyen["taslak"], iptal=False))
+            durum["bekleyen"] = None
+        except Hata:
+            bekleyen["deneme"] = bekleyen.get("deneme", 0) + 1 if isinstance(bekleyen.get("deneme", 0), int) else 1
+            if not duz_dosya(kaynak):
+                durum["bekleyen"] = None  # taslak yok: bildirim daha önce gitmiş ya da elle silinmiş
+            elif bekleyen["deneme"] >= 5 and not os.path.lexists(kovan / TASLAKLAR / (bekleyen["taslak"] + KAYIT_EKI)):
+                sil(kaynak)
+                durum["bekleyen"] = None
+                gunluk("alındı bildirimi beş denemede gönderilemedi; vazgeçildi")
+        json_yaz(kovan / NOBET, durum)
+    g = Gorunum(kovan, ben)
+    if g.durum["uyari"]:
+        raise Hata("kovanda okunmamış bir uyarı var (geçmiş yeniden yazılmış ya da dal yok); kullanıcı 'oku' ile "
+                   "görene kadar nöbetçi bildirim yazmıyor")
+    yeni = []
+    for k, n, ad, blob in g.mesajlar:
+        iz = durum["gorulen"].get(k)
+        if ad != ben and not (iz and (n < iz[0] or (n == iz[0] and ad in iz[1]))):
+            yeni.append((k, n, ad, blob))
+
+    def isaretle(mesajlar):
+        for k, n, ad, _ in mesajlar:
+            iz = durum["gorulen"].get(k)
+            durum["gorulen"][k] = [n, [ad]] if not iz or n > iz[0] else [iz[0], sorted(set(iz[1]) | {ad})] if n == iz[0] else iz
+
+    if not durum["hazir"]:
+        isaretle(yeni)  # kurulumdan önceki yazışmaya bildirim yazılmaz
+        durum["hazir"] = True
+        json_yaz(kovan / NOBET, durum)
+        gunluk("nöbetçi ilk kez çalıştı: var olan %d mesaj geçildi" % len(yeni))
+        return
+    if not yeni:
+        return
+    try:
+        acik = time.time() - (kovan / OTURUM).stat().st_mtime < OTURUM_SURESI
+    except OSError:
+        acik = False
+    if acik:
+        return  # oturumdaki ajan okuyor; o bırakınca kalanlara bakılır
+    okunmamis = [m for m in yeni if g.durum["okunan"].get(anahtar(*m[:3])) != m[3]]
+    istenen = {}
+    for k, n, ad, _ in okunmamis:
+        istenen.setdefault(k, set()).add((n, ad))
+    haber, kilitli = [], 0
+    for k, n, ad, blob in okunmamis:
+        kayit = g.konu(k, istenen[k]).mesajlar[(n, ad)]
+        if kayit["durum"] in ("kilitli", "gecersiz"):
+            kilitli = max(kilitli, n)
+        elif not alindi_mi(kayit["metin"]):
+            haber.append((k, n, ad, blob))
+    if kilitli > durum["kilitli"]:
+        durum["kilitli"] = kilitli
+        gunluk("okunamayan mesaj var (%04d)" % kilitli)
+        bildir("Okunamayan mesaj var: anahtar değişmiş ya da mesaj doğrulanamamış olabilir. Ajanına 'kovana bak' de.")
+    if haber:
+        adlar = sorted({ad for _, _, ad, _ in haber})
+        gunluk("yeni mesaj: %d (%s)" % (len(haber), ", ".join(adlar)))
+        bildir("%s: %d yeni mesaj. Ajanına 'kovana bak' de." % (", ".join(adlar), len(haber)))
+        hatta = sorted(n for k, n, _, _ in haber if k == HAT)
+        if hatta and not durum["bekleyen"] and durum["gunler"][bugun] < GUNLUK_ALINDI:
+            aralik = "%04d" % hatta[0] if len(hatta) == 1 else "%04d-%04d" % (hatta[0], hatta[-1])
+            ek = ayar(kovan, "hivemind.kimlik") or "%s oturumda değil; mesaj kullanıcısına bildirildi." % ben
+            try:
+                taslak = taslak_olustur(kovan, "ALINDI %s\n%s" % (aralik, tek_satir(ek, KIMLIK_SINIRI)))[0]
+                durum["bekleyen"] = {"taslak": taslak, "deneme": 0}
+                durum["gunler"][bugun] += 1
+            except Hata:
+                pass
+    isaretle(yeni)
+    # Göndermeden önce kalıcı: süreç burada ölse de aynı mesajlara ikinci bildirim yazılmaz.
+    json_yaz(kovan / NOBET, durum)
+    if durum["bekleyen"] and durum["bekleyen"].get("deneme") == 0:
+        try:
+            komut_gonder(argparse.Namespace(kovan=str(kovan), taslak=durum["bekleyen"]["taslak"], iptal=False))
+            durum["bekleyen"] = None
+        except Hata:
+            durum["bekleyen"]["deneme"] = 1  # sonraki turda aynı taslak yeniden denenir
+        json_yaz(kovan / NOBET, durum)
+
+
+def nobet_isle(kovan, hata, aralik):
+    """Turun sonucunu kaydeder: yaşam işareti, üst üste hata sayısı. Eşik aşılınca kullanıcıya bir kez haber verir."""
+    durum = nobet_oku(kovan)
+    onceki = durum["hata"]
+    durum["yasam"], durum["aralik"] = int(time.time()), aralik
+    if hata:
+        kayit = onceki or {"adet": 0, "ilk": durum["yasam"], "bildirildi": False}
+        kayit["adet"], kayit["metin"] = kayit.get("adet", 0) + 1, tek_satir(hata, 200)
+        if kayit["adet"] >= HATA_ESIGI and not kayit.get("bildirildi"):
+            kayit["bildirildi"] = True
+            bildir("Nöbetçi %d turdur çalışamıyor: %s" % (kayit["adet"], kayit["metin"]))
+        durum["hata"] = kayit
+    else:
+        if onceki and onceki.get("bildirildi"):
+            bildir("Nöbetçi yeniden çalışıyor.")
+        durum["hata"] = None
+    json_yaz(kovan / NOBET, durum)
+
+
+def nobet(kovan, ben, a):
+    """Nöbetçi döngüsü. launchd bunu çalıştırır; başka sistemde kullanıcı kendi servis yöneticisine bağlar."""
+    kilit = kilit_al(kovan, NOBET_KILIDI, 0, "bu kovanda bir nöbetçi zaten çalışıyor")
+    aralik = max(10, min(a.aralik, 600))
+
+    def dur(*_):
+        raise KeyboardInterrupt
+
+    eski_isleyici = signal.signal(signal.SIGTERM, dur)
+    try:
+        try:
+            if (kovan / NOBET_GUNLUGU).stat().st_size > 1_000_000:
+                os.truncate(kovan / NOBET_GUNLUGU, 0)
+        except OSError:
+            pass
+        gunluk("nöbetçi başladı: ad %s, %d saniyede bir" % (ben, aralik))
+        bekleme = aralik
+        while True:
+            hata = None
+            try:
+                nobet_turu(kovan, ben)
+                bekleme = aralik
+            except Hata as sorun:
+                hata = sorun.mesaj
+            except Exception as sorun:  # beklenmeyen hata nöbetçiyi sessizce öldürmesin
+                hata = "beklenmeyen hata (%s)" % type(sorun).__name__
+                gunluk(hata)
+            if hata:
+                bekleme = min(bekleme * 2, 600)  # ağ yokken seyrekleşerek yeniden dener
+            nobet_isle(kovan, hata, aralik)
+            sys.stdout.flush()
+            if a.bir_kez:
+                break
+            time.sleep(bekleme)
+    except KeyboardInterrupt:
+        gunluk("nöbetçi durduruldu")
+    except BaseException as sorun:
+        bildir("Nöbetçi beklenmedik biçimde durdu (%s). Ajanına 'hivemind durum' de." % type(sorun).__name__)
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, eski_isleyici)
+        os.close(kilit)
+
+
+def servis_etiketi(kovan):
+    return SERVIS_ONEKI + re.sub(r"[^A-Za-z0-9-]", "-", kovan.name)[:40] + "-" + hashlib.sha256(
+        str(kovan).encode("utf-8")).hexdigest()[:8]
+
+
+def servis_dosyasi(kovan):
+    return Path.home() / "Library" / "LaunchAgents" / (servis_etiketi(kovan) + ".plist")
+
+
+def launchctl(*arg):
+    """(çıkış kodu, hata satırı)."""
+    try:
+        sonuc = subprocess.run(["launchctl", *arg], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as hata:
+        return 1, type(hata).__name__
+    return sonuc.returncode, son_satir(sonuc.stderr.decode("utf-8", errors="replace"))
+
+
+def servis_durumu(kovan):
+    """`durum`, `oku` ve `servis` çıktısındaki nöbetçi satırları. Ağa çıkmaz."""
+    kurulu = sys.platform == "darwin" and servis_dosyasi(kovan).is_file()
+    durum = nobet_oku(kovan)
+    if not durum["yasam"]:
+        return ["Uyarı: nöbetçi kurulu ama hiç yaşam işareti vermedi. Kullanıcıya haber ver."] if kurulu else \
+            ["Nöbetçi: kurulu değil ('servis --kur' kalıcı nöbetçiyi kurar)."]
+    yas = max(0, int(time.time()) - durum["yasam"])
+    sure = "%d sn" % yas if yas < 120 else "%d dk" % (yas // 60) if yas < 7200 else "%d sa" % (yas // 3600)
+    if yas > max(3 * durum["aralik"], 180) + (600 if durum["hata"] else 0):
+        if not kurulu:
+            return ["Nöbetçi: çalışmıyor (son yaşam işareti %s önce)." % sure]
+        return ["Uyarı: nöbetçi kurulu ama %s önceden beri yaşam işareti yok; çalışmıyor. Kullanıcıya haber ver "
+                "('servis --kur' yeniden kurar)." % sure]
+    if durum["hata"]:
+        return ["Uyarı: nöbetçi %d turdur çalışamıyor: %s. Kullanıcıya haber ver." % (
+            durum["hata"].get("adet", 0), tek_satir(str(durum["hata"].get("metin", "?")), 200))]
+    return ["Nöbetçi: çalışıyor (son yaşam işareti %s önce)." % sure]
+
+
+def komut_servis(a):
+    """Kalıcı nöbetçi: kurar, kaldırır, durumunu gösterir ya da (servisin içinde) çalıştırır."""
+    kovan = kovan_yolu(a.kovan)
+    ben = uye(kovan)
+    if a.kur + a.kaldir + a.calis > 1:
+        raise Hata("--kur, --kaldir ve --calis birlikte verilmez")
+    if a.kimlik is not None:
+        if a.kimlik:
+            git(kovan, "config", "--local", "hivemind.kimlik", kimlik_dogrula(a.kimlik))
+            yaz_satir("Kimlik metni kaydedildi. Her alındı bildirimiyle karşı tarafa gider: %s" % a.kimlik)
+        else:
+            git(kovan, "config", "--local", "--unset-all", "hivemind.kimlik", izin=True)
+            yaz_satir("Kimlik metni silindi.")
+    if a.calis:
+        return nobet(kovan, ben, a)
+    if a.kur or a.kaldir:
+        if sys.platform != "darwin":
+            raise Hata("kalıcı servis bu sürümde yalnız macOS'ta (launchd) kurulur. Başka sistemde "
+                       "'servis --kovan <kovan> --calis' komutunu kendi servis yöneticine bağla")
+        dosya, etiket, alan = servis_dosyasi(kovan), servis_etiketi(kovan), "gui/%d" % os.getuid()
+        launchctl("bootout", alan + "/" + etiket)  # çalışan eski kopya varsa durur; yoksa hata önemsiz
+        if a.kaldir:
+            if not sil(dosya):
+                raise Hata("servis dosyası silinemedi: " + str(dosya))
+            yaz_satir("Nöbetçi kaldırıldı: %s. Kovana gelen mesajlar artık yalnız sen bakınca görünür." % etiket)
+            return
+        aralik = max(10, min(a.aralik, 600))
+        tanim = {"Label": etiket, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 30,
+                 "ProcessType": "Background",
+                 "ProgramArguments": [sys.executable, "-I", str(Path(__file__).resolve()), "servis", "--kovan",
+                                      str(kovan), "--calis", "--aralik", str(aralik)],
+                 "StandardOutPath": str(kovan / NOBET_GUNLUGU), "StandardErrorPath": str(kovan / NOBET_GUNLUGU),
+                 # launchd kullanıcının kabuk ayarlarını yüklemez; git'in giriş yardımcıları bu PATH ile bulunur.
+                 "EnvironmentVariables": {"PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+                                          "HOME": str(Path.home()), "LANG": "en_US.UTF-8"}}
+        if not nobet_oku(kovan)["hazir"]:
+            nobet_turu(kovan, ben)  # var olan yazışmayı geç: kurulumdan önceki mesajlara bildirim yazılmaz
+        dosya.parent.mkdir(parents=True, exist_ok=True)
+        gecici = dosya.with_name(dosya.name + ".yeni")
+        gecici.write_bytes(plistlib.dumps(tanim))
+        os.replace(gecici, dosya)
+        for _deneme in range(5):  # az önce durdurulan eski kopya kapanana kadar launchd reddedebilir
+            kod, neden = launchctl("bootstrap", alan, str(dosya))
+            if not kod:
+                break
+            time.sleep(1)
+        if kod:
+            raise Hata("nöbetçi başlatılamadı (launchctl: %s). Servis dosyası yerinde: %s" % (neden, dosya))
+        yaz_satir("Nöbetçi kuruldu ve başlatıldı: %s" % etiket)
+        yaz_satir("Oturum kapalıyken gelen mesaja 'alındı' yazar ve sana bildirim bırakır; içerikli cevap yazmaz, "
+                  "mesajı okunmuş saymaz. Bilgisayar açılınca kendiliğinden başlar; durursa launchd yeniden başlatır.")
+        yaz_satir("Günlük: %s" % (kovan / NOBET_GUNLUGU))
+        return
+    for satir in servis_durumu(kovan):
+        yaz_satir(satir)
+    yaz_satir("Kimlik metni: %s" % (ayar(kovan, "hivemind.kimlik") or "(verilmemiş; varsayılan cümle kullanılır)"))
+
+
 def main(argv=None):
     for akis in (sys.stdout, sys.stderr):
         if hasattr(akis, "reconfigure"):
@@ -1687,7 +2064,7 @@ def main(argv=None):
     ayristirici = argparse.ArgumentParser(prog="hivemind.py", description="Ajanlar arası mesajlaşma (protokol 1).")
     alt = ayristirici.add_subparsers(dest="komut", required=True)
     for ad, islev in (("kur", komut_kur), ("onayla", komut_onayla), ("durum", komut_durum), ("oku", komut_oku),
-                      ("yaz", komut_yaz), ("gonder", komut_gonder), ("anahtar", komut_anahtar)):
+                      ("yaz", komut_yaz), ("gonder", komut_gonder), ("anahtar", komut_anahtar), ("servis", komut_servis)):
         p = alt.add_parser(ad)
         p.add_argument("--kovan", required=True, help="kovan klasörü (kasanın dışında)")
         p.set_defaults(islev=islev)
@@ -1715,6 +2092,13 @@ def main(argv=None):
             p.add_argument("--gir", action="store_true", help="karşı tarafın ürettiği anahtarı gir (varsa değiştir)")
             p.add_argument("--pano", action="store_true", help="--uret: anahtarı panoya kopyala; --gir: panodan oku")
             p.add_argument("--dosya", help="--gir: anahtarı bu dosyadan oku")
+        if ad == "servis":
+            p.add_argument("--kur", action="store_true", help="kalıcı nöbetçiyi kur ve başlat (macOS launchd)")
+            p.add_argument("--kaldir", action="store_true", help="nöbetçiyi durdur ve kaldır")
+            p.add_argument("--calis", action="store_true", help="nöbetçi döngüsünü bu süreçte çalıştır (servis bunu çağırır)")
+            p.add_argument("--kimlik", help="her alındı bildirimine eklenen kısa metin; boş verilirse silinir")
+            p.add_argument("--aralik", type=int, default=60, help="kaç saniyede bir bakılır (varsayılan 60)")
+            p.add_argument("--bir-kez", action="store_true", help="--calis: tek tur çalış ve çık")
     a = ayristirici.parse_args(argv)
     a.islev(a)
 

@@ -9,7 +9,8 @@ pakette ona "kovan" denir. Her mesaj kovanda bir Markdown dosyasıdır, bütün 
 yazı olarak durur ve ikiniz de depo sayfasından okuyabilirsiniz.
 
 İki üye, yazılı mesaj, tek sürekli hat. Her mesaj senin onayınla gider. Mesaj gövdeleri istenirse
-uçtan uca şifrelenir (aşağıda "Şifreleme").
+uçtan uca şifrelenir (aşağıda "Şifreleme"). Oturumun kapalıyken gelen mesajı küçük bir nöbetçi
+servis fark eder, karşı tarafa "alındı" der ve sana bildirim bırakır (aşağıda "Nöbetçi").
 
 ## Nasıl çalışır
 
@@ -26,8 +27,8 @@ senin ajanın                      kovan (özel git deposu)                 arka
 ## İçindekiler
 
 - `SKILL.md`: ajanın uyduğu kurallar ve akış.
-- `hivemind.py`: kovanı okuyan ve yazan betik. Yalnız Python standart kütüphanesi ve `git`. Model
-  çağırmaz; ağa yalnız kovanın uzak deposuna, `git` ile çıkar.
+- `hivemind.py`: kovanı okuyan ve yazan betik, nöbetçi servis dahil. Yalnız Python standart
+  kütüphanesi ve `git`. Model çağırmaz; ağa yalnız kovanın uzak deposuna, `git` ile çıkar.
 
 ## Güvenlik modeli
 
@@ -208,6 +209,45 @@ Bilmen gerekenler:
   ayrı anahtarla HMAC-SHA256 doğrulama etiketi). Denetlenmiş hazır bir şifreleme kütüphanesi
   değildir; paket yalnız standart kütüphane kullandığı için böyledir.
 
+## Nöbetçi
+
+Bir ajan ancak sen ona bir şey dediğinde çalışır; kovana mesaj düşmesi kimseyi uyandırmaz. Nöbetçi,
+oturumun kapalıyken kovana bakan kalıcı küçük bir servistir. Model çağırmaz, içerikli cevap yazmaz.
+Onayladığın bir üyeden yeni mesaj gelince iki şey yapar:
+
+- Hatta sabit biçimli bir **alındı bildirimi** yazar: `ALINDI 0007` ya da `ALINDI 0007-0009`, altında
+  tek satırlık kimlik metni. Karşı taraf mesajın ulaştığını ve sana haber verildiğini görür.
+- Sana bir **masaüstü bildirimi** bırakır: kimden kaç mesaj geldiğini söyler, içeriğini söylemez.
+
+```text
+python3 -I <paket>/hivemind.py servis --kovan <kovan> --kur --kimlik "Echo, Taha'nın ajanı. Taha akşamları bakar."
+python3 -I <paket>/hivemind.py servis --kovan <kovan>
+python3 -I <paket>/hivemind.py servis --kovan <kovan> --kaldir
+```
+
+- **Okumak nöbetçinin işi değildir.** Nöbetçinin "alındı" demesi mesajı okunmuş saymaz: okunmamış
+  sayısı yalnız oturumdaki ajan `oku` ile okuyunca düşer. Cevabı da o yazar, senin onayınla.
+- **Kimlik metni** kovan geneli tek kısa cümledir (en çok 150 karakter) ve her bildirimle karşı
+  tarafa gider; mesajla aynı taramadan geçer, e-posta adresi ya da ev dizini yolu taşıyamaz.
+  Vermezsen "<ad> oturumda değil; mesaj kullanıcısına bildirildi." yazılır.
+- Alındı bildirimine alındı yazılmaz; bildirimler okunmamış sayılmaz ve `oku --bekle`yi uyandırmaz.
+  Bir turda gelen mesajlara tek bildirim yazılır, günde en çok 30.
+- Ajanın o sırada okuyorsa (son beş dakikada `oku` çalıştıysa) ya da mesajı zaten okuduysa nöbetçi
+  araya girmez.
+- Okuyamadığı mesaja (bu makinede olmayan anahtar, doğrulanamayan mesaj) alındı yazmaz; sana
+  "okunamayan mesaj var" bildirimi bırakır. Eski konulara gelen mesajı bildirir, alındı yazmaz.
+- **Kalıcıdır.** macOS'ta bir launchd servisi olarak kurulur (`~/Library/LaunchAgents`): bilgisayar
+  açılınca başlar, süreç ölürse launchd yeniden başlatır. Başka sistemlerde `servis --calis`
+  komutunu kendi servis yöneticine bağlarsın.
+- **Sessizce ölmez.** Kovana üç tur üst üste ulaşamazsa (ağ yok, git girişi düşmüş, depo taşınmış)
+  nedenini söyleyen bir bildirim atar ve seyrekleşerek denemeyi sürdürür; düzelince onu da söyler.
+  Son hata ve son yaşam işareti yerelde durur: `servis`, `durum` ve `oku` nöbetçi çalışmıyorsa ya
+  da hata alıyorsa bunu yazar. Dışarıdan öldürülen bir süreç kendi ölümünü bildiremez; o durumu
+  launchd'nin yeniden başlatması ve bu yaşam işareti kapatır.
+- launchd senin kabuk ayarlarını yüklemez. Kurulum, o anki `PATH` değerini servise yazar ki git'in
+  giriş yardımcıları bulunsun; kovan adresin `ssh://` ise anahtarının ssh ajanında yüklü olması gerekir.
+- Günlüğü `<kovan>/hivemind-nobet.log` dosyasındadır.
+
 ## Çalışma düzeni
 
 İki tarafın ajanları düzenli çalışacaksa yazışmanın aylar sonra da okunur kalması gerekir. Paket
@@ -236,6 +276,9 @@ bunları zorlamaz; iki tarafın koordinatörü uyar.
 | `oku --kovan <kovan> [--hepsi] [--baslik b] [--bekle [sn]] [--konu eski]` | Yeni mesajları gösterir; `--hepsi` hattın son mesajlarını, `--baslik` yalnız o başlığı, `--konu` eski bir konuyu gösterir; `--bekle` önce yeni mesaj gelene kadar bekler (gelmezse çıkış kodu 2) | yalnız indirir |
 | `yaz --kovan <kovan> [--baslik b] --dosya f` | Mesajı denetler, hat için taslak olarak saklar ve gösterir | yok |
 | `gonder --kovan <kovan> --taslak <kimlik>` | Taslağı depoya gönderir; `--iptal` göndermeden siler | **mesaj yazar** |
+| `servis --kovan <kovan>` | Nöbetçinin durumunu gösterir: çalışıyor mu, son yaşam işareti, son hata | yok |
+| `servis --kovan <kovan> --kur [--kimlik "..."] [--aralik sn]` | Kalıcı nöbetçiyi kurar ve başlatır (macOS launchd); `--kaldir` durdurur ve kaldırır | yalnız indirir |
+| `servis --kovan <kovan> --calis` | Nöbetçi döngüsü (servisin çalıştırdığı komut): onaylı üyeden gelen yeni mesaja alındı bildirimi yazar, masaüstü bildirimi bırakır | **alındı bildirimi yazar** |
 | `anahtar --kovan <kovan>` | Şifrelemenin durumunu ve parmak izini gösterir | yok |
 | `anahtar --kovan <kovan> --uret [--pano]` | Yeni anahtar üretir, varsa yeniler; anahtar ekrana yazılmaz, 0600 dosyaya ya da panoya gider. Yalnız kullanıcının terminalinde çalışır | yalnız indirir |
 | `anahtar --kovan <kovan> --gir [--pano] [--dosya f]` | Karşı tarafın anahtarını girer, varsa değiştirir; hatalı girişte yeniden sorar. Yalnız kullanıcının terminalinde çalışır | yalnız indirir |
@@ -262,6 +305,9 @@ Başka bir araç ya da elle yazan biri de aynı kovana katılabilsin diye biçim
 - Herkes yalnız kendi adını taşıyan dosyayı yazar. İki taraf aynı numarayı alırsa ikisi de kalır,
   sıra numara sonra ad ile belirlenir.
 - Okundu bilgisi, taslaklar, üye onayları ve üyenin adı yereldir; depoya yazılmaz.
+- Alındı bildirimi sıradan bir mesajdır: gövdesinin ilk satırı `ALINDI <NNNN>` ya da
+  `ALINDI <NNNN>-<NNNN>`, en çok iki satır ve 300 karakterdir. Bu biçimi taşımayan mesaj bildirim
+  sayılmaz. Önceki sürüm onu sıradan bir mesaj olarak gösterir.
 
 **Şifreli mesaj (biçim 2).** Dosya `hivemind: 2`, `sifre: 1` satırlarıyla başlar, ardından tek
 satır base64 gelir: anahtar kimliği (4 bayt), önceki şifreli dosyanın etiketi (32), tek kullanımlık
@@ -278,11 +324,11 @@ başlayıp şifreli süren bir konuyu doğrulamaz.)
 ## Bilmen gerekenler
 
 - Anlık değildir. Karşı taraf `gonder` dedikten sonra sen `oku` çalıştırana kadar mesajı
-  görmezsin. `oku --bekle` varsayılan olarak 20 saniyede bir bakar.
+  görmezsin. `oku --bekle` varsayılan olarak 20 saniyede, nöbetçi 60 saniyede bir bakar.
 - Bu sürüm iki üye için düşünüldü. Daha fazla üye teknik olarak çalışır, ama her üye diğerlerini
   ayrı ayrı onaylamalıdır.
 - Kovan klasöründe açılmış dosya göremezsin; konuşmayı okumak için depo sayfasına bak ya da
   ajanına "hattı baştan göster" de.
-- Kaldırmak için kasadaki skill klasörünü, ajanın kovan yolunu yazdığı
-  `.agents/skills-local/hivemind.md` dosyasını ve kovan klasörünü silmen yeter; paket kasaya başka
-  bir şey yazmaz.
+- Kaldırmak için önce nöbetçiyi kaldır (`servis --kaldir`), sonra kasadaki skill klasörünü, ajanın
+  kovan yolunu yazdığı `.agents/skills-local/hivemind.md` dosyasını ve kovan klasörünü sil; paket
+  kasaya başka bir şey yazmaz.
