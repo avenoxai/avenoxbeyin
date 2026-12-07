@@ -5330,16 +5330,18 @@ def _win_dwm(hwnd):
         pass
 
 
-def _win_resize_png(src, dst, width, height):
-    """Scale an image file to a PNG of width x height with GDI+ high-quality bicubic; False on any failure.
+def _win_resize_png(data, dst, width, height):
+    """Scale PNG bytes to a PNG file of width x height with GDI+ high-quality bicubic; False on any failure.
 
     Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. GDI+ ships
-    with every Windows, so this adds no dependency.
+    with every Windows, so this adds no dependency. GDI+ reads `data` from memory, never from a path, so
+    it decodes exactly the bytes the caller checked.
     """
     import ctypes as C
     import uuid
     try:
         g = C.WinDLL('gdiplus')
+        shlwapi = C.WinDLL('shlwapi')
     except (AttributeError, OSError):
         return False
 
@@ -5351,7 +5353,9 @@ def _win_resize_png(src, dst, width, height):
     vp = C.c_void_p
     g.GdiplusStartup.argtypes = [C.POINTER(C.c_size_t), C.POINTER(StartupInput), vp]
     g.GdiplusShutdown.argtypes = [C.c_size_t]
-    g.GdipLoadImageFromFile.argtypes = [C.c_wchar_p, C.POINTER(vp)]
+    shlwapi.SHCreateMemStream.argtypes = [C.c_char_p, C.c_uint]
+    shlwapi.SHCreateMemStream.restype = vp
+    g.GdipLoadImageFromStream.argtypes = [vp, C.POINTER(vp)]
     g.GdipCreateBitmapFromScan0.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, vp, C.POINTER(vp)]
     g.GdipGetImageGraphicsContext.argtypes = [vp, C.POINTER(vp)]
     g.GdipSetInterpolationMode.argtypes = [vp, C.c_int]
@@ -5365,12 +5369,16 @@ def _win_resize_png(src, dst, width, height):
     g.GdipSaveImageToFile.argtypes = [vp, C.c_wchar_p, C.POINTER(GUID), vp]
     for name in ('GdipDeleteGraphics', 'GdipDisposeImage', 'GdipDisposeImageAttributes'):
         getattr(g, name).argtypes = [vp]
+    stream = shlwapi.SHCreateMemStream(bytes(data), len(data))  # a copy: the caller's bytes stay untouched
+    if not stream:
+        return False
     token = C.c_size_t()
     if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
+        _com_release(stream)
         return False
     image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
     try:
-        if g.GdipLoadImageFromFile(str(src), C.byref(image)):
+        if g.GdipLoadImageFromStream(stream, C.byref(image)):
             return False
         sw, sh = C.c_uint(), C.c_uint()
         g.GdipGetImageWidth(image, C.byref(sw))
@@ -5401,6 +5409,31 @@ def _win_resize_png(src, dst, width, height):
         if image:
             g.GdipDisposeImage(image)
         g.GdiplusShutdown(token)
+        _com_release(stream)  # GDI+ reads the stream while the image lives: released only after it
+
+
+def _com_release(pointer):
+    """IUnknown::Release on a raw COM pointer (vtable slot 2)."""
+    import ctypes as C
+    vtable = C.cast(pointer, C.POINTER(C.POINTER(C.c_void_p))).contents
+    C.WINFUNCTYPE(C.c_ulong, C.c_void_p)(vtable[2])(pointer)
+
+
+def _checked_png(picture):
+    """The picture's PNG bytes, read once with the capture's limits, or None.
+
+    The preview decodes these bytes, never the path: the file is read at most IMAGE_LIMIT bytes, must be one
+    complete PNG within IMAGE_PIXEL_LIMIT (png_info) and must still have the size it had when captured.
+    """
+    try:
+        with open(picture['path'], 'rb') as stream:
+            data = stream.read(IMAGE_LIMIT + 1)
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    info = png_info(data)
+    if not info or info[:2] != (picture.get('width'), picture.get('height')):
+        return None
+    return data[:info[2]]
 
 
 def _preview_fit(width, height, room_w, room_h):
@@ -5414,23 +5447,27 @@ def _preview_fit(width, height, room_w, room_h):
 def _preview_photo(root, picture, scale):
     """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
 
-    Shrinking uses GDI+ on Windows straight from the file. Elsewhere, and when GDI+ fails, Tk's integer
-    zoom/subsample with the closest up/down ratio.
+    Both decoders get the bytes `_checked_png` read and bounded, never the file: shrinking uses GDI+ on
+    Windows. Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
     """
+    import base64
     import tempfile
     import tkinter as tk
     cached = picture.get('preview')
     if cached and cached[0] == scale:
         return cached[1]
+    data = _checked_png(picture)
+    if data is None:
+        return None
     image = None
-    if scale < 1 and os.name == 'nt' and picture.get('width') and picture.get('height'):
+    if scale < 1 and os.name == 'nt':
         width, height = max(1, int(picture['width'] * scale)), max(1, int(picture['height'] * scale))
         fd, dst = tempfile.mkstemp(prefix='beyin-onizleme-', suffix='.png')
         os.close(fd)
         try:
-            if _win_resize_png(picture['path'], dst, width, height):
-                image = tk.PhotoImage(master=root, file=dst)
-        except (tk.TclError, KeyError):
+            if _win_resize_png(data, dst, width, height):
+                image = tk.PhotoImage(master=root, file=dst)  # GDI+ wrote it from the checked bytes
+        except tk.TclError:
             image = None
         finally:
             try:
@@ -5439,8 +5476,8 @@ def _preview_photo(root, picture, scale):
                 pass
     if image is None:
         try:
-            full = tk.PhotoImage(master=root, file=picture['path'])
-        except (tk.TclError, OSError, KeyError):
+            full = tk.PhotoImage(master=root, data=base64.b64encode(data).decode('ascii'), format='png')
+        except tk.TclError:
             return None
         fw, fh = full.width(), full.height()
         if scale >= 2:
