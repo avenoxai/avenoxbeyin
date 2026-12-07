@@ -648,6 +648,40 @@ class ComputersSyncTest(Base):
             self.assertEqual(result.get("stash_count"), 1)
             self.assertTrue(any("git stash list" in warning for warning in result["warnings"]))
 
+    def test_busy_sync_uses_short_timeouts_for_optional_stash_checks(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        real_run = subprocess.run
+
+        for stalled_command in (("rev-parse", "--show-toplevel"), ("stash", "list")):
+            def run_with_stall(args, *, timeout, **kwargs):
+                if tuple(args[5:7]) == stalled_command:
+                    self.assertLess(timeout, 1, stalled_command)
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return real_run(args, timeout=timeout, **kwargs)
+
+            with self.subTest(command=stalled_command), devices._sync_lock(state):
+                with mock.patch.object(devices.subprocess, "run", side_effect=run_with_stall):
+                    result = devices.sync_once(vault, state)
+                self.assertEqual(result["status"], "busy")
+                self.assertNotIn("stash_count", result)
+
+    def test_stash_probe_disables_lazy_fetch_and_transport(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        (vault / "Last-Session.md").write_bytes(b"# Pending work\n")
+        git(vault, "stash", "push", "-m", "pending work")
+        real_run = subprocess.run
+
+        def check_stash_env(args, *, env, **kwargs):
+            if args[5:7] == ["stash", "list"]:
+                self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
+                self.assertEqual(env.get("GIT_ALLOW_PROTOCOL"), "")
+            return real_run(args, env=env, **kwargs)
+
+        with mock.patch.object(devices.subprocess, "run", side_effect=check_stash_env):
+            self.assertEqual(devices.status(vault, state).get("stash_count"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,6 +37,7 @@ SYNC_LOCK_FILE = 'devices-sync.lock'
 LEVELS = ('solo', 'phone', 'computers')
 PHONE_SYNCS = ('icloud', 'obsidian-sync', 'other')
 GIT_TIMEOUT = 20
+STASH_PROBE_TIMEOUT = 0.5
 SYNC_TIMEOUT = 60
 DOC = 'docs/v3/DEVICES.md'
 SYNC_ATTENTION_STATUSES = ('conflict', 'dirty_worktree', 'busy', 'push_rejected', 'sync_degraded')
@@ -219,12 +220,14 @@ _GIT_REPO_ENV = frozenset({
 })
 
 
-def _git(vault, *args, timeout=GIT_TIMEOUT):
+def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False):
     exe = shutil.which('git')
     if not exe:
         return subprocess.CompletedProcess(args, 127, '', 'git not found')
     env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
     env.update({'GIT_TERMINAL_PROMPT': '0', 'LC_ALL': 'C', 'LANGUAGE': 'C'})
+    if local_only:
+        env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     try:
         return subprocess.run([exe, '-C', str(vault), '-c', 'core.quotePath=false', *args],
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -233,17 +236,17 @@ def _git(vault, *args, timeout=GIT_TIMEOUT):
         return subprocess.CompletedProcess(args, 124, '', 'timeout after ' + str(timeout) + 's')
 
 
-def _git_facts(vault):
+def _git_facts(vault, *, timeout=GIT_TIMEOUT):
     """Whether the vault is a git work tree and where its git directory lives. Local commands
     only; remotes are not read."""
     vault = Path(vault).resolve()
-    top = _git(vault, 'rev-parse', '--show-toplevel')
+    top = _git(vault, 'rev-parse', '--show-toplevel', timeout=timeout)
     try:
         if top.returncode != 0 or Path(top.stdout.strip()).resolve() != vault:
             return {'repository': False}
     except OSError:
         return {'repository': False}
-    done = _git(vault, 'rev-parse', '--absolute-git-dir')
+    done = _git(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout)
     git_dir = Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
     return {'repository': True,
             'git_dir_inside_vault': bool(git_dir and (git_dir == vault / '.git' or vault in git_dir.parents)),
@@ -289,9 +292,10 @@ def _stash_warning(count):
 def _stash_count(vault, *, known_repo=False):
     """Count pending Git stash entries in this vault without reading stash messages or paths."""
     try:
-        if not known_repo and not _git_facts(vault).get('repository'):
+        if not known_repo and not _git_facts(vault, timeout=STASH_PROBE_TIMEOUT).get('repository'):
             return 0
-        out = _git(vault, 'stash', 'list', '--format=%H', '--no-show-signature')
+        out = _git(vault, 'stash', 'list', '--format=%H', '--no-show-signature',
+                   timeout=STASH_PROBE_TIMEOUT, local_only=True)
     except OSError:
         # An unavailable Git probe must not prevent reporting the sync result.
         return 0

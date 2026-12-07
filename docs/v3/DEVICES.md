@@ -84,7 +84,7 @@ python3 beyin.py devices --sync-once --push   # temizse yereli de uzak depoya g�
 ```
 
 - `--sync-once` arka plan işi kurmaz, kirli çalışma ağacını sessizce commit/stash etmez (`dirty_worktree`, çıkış `2`) ve rebase çakışmasını sessizce ezmez (`conflict`, çıkış `2` + elle çözüm adımları).
-- `computers` kademesinde `devices`, `devices --plan --level computers`, `devices --sync-once` ve `doctor` bekleyen stash girdileri varsa sayılarını bildirir. Stash mesajları ve dosya adları gösterilmez.
+- `computers` kademesinde `devices`, `devices --plan --level computers`, `devices --sync-once` ve `doctor`, yerel Git sorgusu bekleyen stash girdileri bulursa sayılarını bildirir. Stash mesajları ve stash içindeki dosya adları gösterilmez.
 - `--apply --level solo` ile her zaman varsayılana dönülebilir (`devices-sync-last.json` dahil makine-yerel özet temizlenir).
 
 ## Git deposu olan vault
