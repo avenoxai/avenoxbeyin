@@ -380,10 +380,13 @@ class TriageTest(unittest.TestCase):
     def test_stale_task_with_compact_offset_is_dated(self):
         tasks = self.vault / 'tasks'
         tasks.mkdir(parents=True)
-        for offset, age in (('+0300', 25.1), ('+03:00', 25.1), ('+0360', None), ('+03:60', None)):
-            with self.subTest(offset=offset):
+        # Without an early offset rejection, 17.09-1260 can be read as a legacy date.
+        for seconds_and_offset, age in (('00+0300', 25.1), ('00+03:00', 25.1),
+                                        ('00+0360', None), ('00+03:60', None),
+                                        ('17.09-1260', None), ('17.09-2460', None)):
+            with self.subTest(seconds_and_offset=seconds_and_offset):
                 (tasks / 'old.md').write_text(
-                    f'---\ntitle: Ofsetli Görev\nstatus: open\nupdated_at: 2026-09-17T12:00:00{offset}\n---\nİş.\n',
+                    f'---\ntitle: Ofsetli Görev\nstatus: open\nupdated_at: 2026-09-17T12:00:{seconds_and_offset}\n---\nİş.\n',
                     encoding='utf-8', newline='\n',
                 )
                 report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14, state=self.state)
