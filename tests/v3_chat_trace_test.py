@@ -162,6 +162,42 @@ class TraceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'suppressed'):
             self.write()
 
+    def test_unreadable_receipt_marker_keeps_trace_silent_and_refuses_the_write(self):
+        self.enable()
+        folder = self.state / 'receipt-reminders'
+        folder.mkdir()
+        lstat = os.lstat
+        blocked = set()
+
+        def unreadable_marker(path, *args, **kwargs):
+            if path in blocked:
+                raise PermissionError('synthetic marker access denied')
+            return lstat(path, *args, **kwargs)
+
+        for suffix, error in (('.optout', 'suppressed'), ('.done', 'cannot be read'),
+                              ('.kdone', 'cannot be read')):
+            with self.subTest(suffix=suffix):
+                raw = 'synthetic-unreadable' + suffix
+                digest = hashlib.sha256(raw.encode()).hexdigest()
+                marker = folder / (digest + suffix)
+                marker.touch()
+                blocked.add(marker)
+                with patch.object(os, 'lstat', side_effect=unreadable_marker):
+                    with self.subTest(operation='hint'):
+                        self.assertEqual([self.hint(n, session_id=raw) for n in (1, 2)], ['', ''])
+                    with self.subTest(operation='write'):
+                        with self.assertRaisesRegex(ValueError, error):
+                            self.trace.write(self.vault, self.state, 'claude', digest[:24], 'Sentetik özet.')
+                self.assertFalse((self.vault / 'knowledge/conversations').exists())
+                if suffix != '.optout':
+                    self.assertEqual(self.hint(3, session_id=raw), '')
+                    self.assertIn(NOTICE, self.hint(4, session_id=raw))
+
+        with patch.object(os, 'lstat', side_effect=unreadable_marker):
+            self.assertEqual(self.hint(1), '')
+            self.assertIn(NOTICE, self.hint(2))
+            self.assertEqual(self.write()['status'], 'written')
+
     def test_written_checkpoint_resets_gap_but_not_lifetime_notice_limit(self):
         self.enable()
         self.hint(1)
@@ -603,9 +639,17 @@ class InstalledTraceTest(unittest.TestCase):
     def test_unreadable_opt_out_markers_refuse_the_write_without_blaming_kaydetme(self):
         import beyin_v3_chat_trace as trace
         (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
-        (self.state / 'receipt-reminders').mkdir(exist_ok=True)
+        folder = self.state / 'receipt-reminders'
+        folder.mkdir(exist_ok=True)
         session = hashlib.sha256(b'synthetic-chat').hexdigest()[:24]
-        with patch.object(trace.os, 'scandir', side_effect=PermissionError('denied')):
+        scandir = os.scandir
+
+        def unreadable_folder(path):
+            if path == folder:
+                raise PermissionError('synthetic folder access denied')
+            return scandir(path)
+
+        with patch.object(os, 'scandir', side_effect=unreadable_folder):
             with self.assertRaisesRegex(ValueError, 'cannot be read'):
                 trace.write(self.vault, self.state, 'claude', session, 'Sentetik özet.')
         self.assertFalse((self.vault / 'knowledge/conversations').exists())

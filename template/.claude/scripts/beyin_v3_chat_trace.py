@@ -233,15 +233,21 @@ def _reminder_opt_out(state, session):
     from beyin_v3_hook import reminder_opt_out
     folder = Path(state) / 'receipt-reminders'
     try:
-        with os.scandir(folder) as listing:
-            digests = {entry.name[:64] for entry in listing
-                       if entry.name.startswith(session) and re.fullmatch(r'[0-9a-f]{64}\..+', entry.name)}
-    except FileNotFoundError:
-        return False
+        try:
+            listing = os.scandir(folder)
+        except FileNotFoundError:
+            return False
+        digests = set()
+        with listing:
+            for entry in listing:
+                name = entry.name
+                if name.startswith(session) and re.fullmatch(r'[0-9a-f]{64}\..+', name):
+                    if name[64:] == '.optout':
+                        return True  # The listing already proves the explicit marker exists.
+                    digests.add(name[:64])
+        return any(reminder_opt_out(folder, digest, strict=True) for digest in digests)
     except OSError:
-        # An unreadable folder must not bypass an opt-out, as chat-trace backfill does.
         raise ValueError('receipt reminder opt-out markers cannot be read; chat trace write refused') from None
-    return any(reminder_opt_out(folder, digest) for digest in digests)
 
 
 def hint(state, harness, payload):
@@ -262,7 +268,7 @@ def hint(state, harness, payload):
     try:
         from beyin_v3_hook import reminder_opt_out
         # [kaydetme] said while chat trace was off: the receipt reminder hook marked it.
-        suppress = suppress or reminder_opt_out(Path(state) / 'receipt-reminders', digest)
+        suppress = suppress or reminder_opt_out(Path(state) / 'receipt-reminders', digest, strict=True)
         with _lock(state) as folder:
             now = time.time()
             path, value = _marker(folder, harness, session, now)

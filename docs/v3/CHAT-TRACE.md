@@ -62,7 +62,9 @@ Claude `cli` kökenindeki gerçek insan oturumları da bu ihtiyatlı pilotta ses
 Canlı Windows köken ölçümü yapılmadan bütün istemciler için destek iddiası yoktur.
 
 `[kaydetme]` bu özelliğin oturum ipuçlarını susturur; o oturumun açık iz yazımı da
-reddedilir. Mevcut aramayı/Jev'i kapatmaz, daha önce yazılmış kaydı silmez ve ürün
+reddedilir. İz kapalıyken bırakılan vazgeçme işareti iz açılınca da geçerlidir.
+İşaretin durumu okunamıyorsa ipucu gösterilmez ve iz yazımı durdurulur.
+Mevcut aramayı/Jev'i kapatmaz, daha önce yazılmış kaydı silmez ve ürün
 genelinde bir gizlilik modu değildir. `--metadata-only`, `no_memory`, devre dışı
 otomatik senkronizasyon ve mevcut skip kapıları sessiz kalır.
 

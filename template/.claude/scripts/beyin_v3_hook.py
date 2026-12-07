@@ -608,16 +608,28 @@ def _reminded(marker, window):
         return True  # an unreadable marker stays quiet, as before
 
 
-def reminder_opt_out(folder, digest):
+def reminder_opt_out(folder, digest, *, strict=False):
     """[kaydetme] for this session: .optout, or the empty .done/.kdone pair that hooks before #754 wrote.
-    A pair the reminders wrote names its window, so it is not an opt-out."""
+    A pair the reminders wrote names its window, so it is not an opt-out.
+    With strict=True, propagate I/O errors other than a missing marker."""
     folder = Path(folder)
-    if os.path.lexists(folder / (digest + ".optout")):
+
+    def marker_info(suffix):
+        try:
+            return os.lstat(folder / (digest + suffix))
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if strict:
+                raise
+            return None
+
+    if marker_info(".optout") is not None:
         return True
-    try:
-        return all(os.lstat(folder / (digest + suffix)).st_size == 0 for suffix in (".done", ".kdone"))
-    except OSError:
-        return False
+    legacy = (marker_info(suffix) for suffix in (".done", ".kdone"))
+    if strict:
+        legacy = tuple(legacy)  # Check both markers even if the first is absent.
+    return all(info is not None and info.st_size == 0 for info in legacy)
 
 
 def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=None, window=None):
