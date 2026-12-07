@@ -505,31 +505,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     except Exception as exc:
         steps["compact"] = {"status": "error", "message": str(exc)}
 
-    # 4. Learn candidates
-    learn_data = request.get("learn")
-    if learn_data:
-        if dry_run:
-            steps["learn"] = "planned"
-        else:
-            try:
-                recorded = 0
-                for item in learn_data:
-                    cand = item.get("candidate")
-                    src = (item.get("source") or "").strip()
-                    scp = item.get("scope", "global")
-                    sess_id = session or "cli"
-                    if cand:
-                        if src:
-                            src = _learning_source(sync, src)
-                        res = stage_candidate(state, sess_id, cand, source=src, scope=scp, deduplicate=True)
-                        if not res.get("idempotent"):
-                            recorded += 1
-                steps["learn"] = {"status": "recorded" if recorded else "unchanged", "count": recorded}
-            except Exception:
-                steps["learn"] = {"status": "error", "message":
-                                  "Learning candidate was not confirmed; check its text and source visibility."}
-
-    # 5. Receipt submission
+    # 4. Receipt submission — runs before staging new learn candidates so this
+    # checkpoint's receipt resolves only previously staged candidates for its
+    # refs instead of immediately marking its own freshly staged ones distilled.
     receipt_data = request.get("receipt")
     if receipt_data:
         if dry_run:
@@ -555,6 +533,30 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
             except Exception as exc:
                 steps["receipt"] = {"status": "error", "message": str(exc)}
+
+    # 5. Learn candidates
+    learn_data = request.get("learn")
+    if learn_data:
+        if dry_run:
+            steps["learn"] = "planned"
+        else:
+            try:
+                recorded = 0
+                for item in learn_data:
+                    cand = item.get("candidate")
+                    src = (item.get("source") or "").strip()
+                    scp = item.get("scope", "global")
+                    sess_id = session or "cli"
+                    if cand:
+                        if src:
+                            src = _learning_source(sync, src)
+                        res = stage_candidate(state, sess_id, cand, source=src, scope=scp, deduplicate=True)
+                        if not res.get("idempotent"):
+                            recorded += 1
+                steps["learn"] = {"status": "recorded" if recorded else "unchanged", "count": recorded}
+            except Exception:
+                steps["learn"] = {"status": "error", "message":
+                                  "Learning candidate was not confirmed; check its text and source visibility."}
 
     # 6. Chat trace
     chat_trace_data = request.get("chat_trace")

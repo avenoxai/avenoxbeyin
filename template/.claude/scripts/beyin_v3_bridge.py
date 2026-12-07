@@ -1722,6 +1722,7 @@ def _main(argv=None):
         payload['cwd'] = str(cwd)
         scope = link['id'] if link else str(cwd)
         grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
+        owner = None
         if link is None and args.harness != 'antigravity':
             owner = repo_root(cwd, roots)
             if owner is not None:
@@ -1780,7 +1781,7 @@ def _main(argv=None):
                     'The person can unlink it with the Beyin CLI below plus: ayir.\n')
         else:
             from beyin_v3_projects import resolve_active_project
-            project = resolve_active_project(vault, cwd)
+            project = resolve_active_project(vault, owner or cwd)
             if project:
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')

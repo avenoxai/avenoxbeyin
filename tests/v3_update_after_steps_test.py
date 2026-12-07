@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zipfile
 
-from v3_package_helpers import ROOT, build_package, install, isolated_env, rewrite_zip, snapshot
+from v3_package_helpers import ROOT, build_package, install, isolated_env, rewrite_zip, run_python, snapshot
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -37,6 +37,27 @@ class UpdateAfterStepsTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_shipped_update_preserves_doctor_guide_and_advises_hermes_restart(self):
+        proc = run_python(self.vault / 'beyin.py', ['update', '--package', self.package],
+                          self.vault, self.env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result['status'], 'updated')
+        step, = [row for row in result['after_update_steps'] if row['id'] == 'restart-hermes-backend']
+        self.assertNotIn('command', step)
+        self.assertIn('etkinse', step['text'])
+        self.assertIn('yeniden başlat', step['text'])
+
+        self.assertFalse((self.vault / 'docs').exists())
+        for store in ('.agents', '.claude'):
+            skill = (self.vault / store / 'skills/beyin-doktor/SKILL.md').read_text(encoding='utf-8')
+            self.assertIn(
+                'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/'
+                'PREFERENCES.md#zamanlanmış-sağlık-denetimi-ve-bildirim', skill,
+            )
+            for path in ('PI.md', 'OPENBOT.md', 'PREFERENCES.md'):
+                self.assertNotIn(f'`docs/v3/{path}`', skill)
 
     def test_after_update_steps_filtered_by_conditions(self):
         steps = [

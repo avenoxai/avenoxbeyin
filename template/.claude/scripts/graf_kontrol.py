@@ -38,9 +38,8 @@ YETIM_MUAF_YOL = {
 # ------------------------------------------------------------------------------
 
 WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
-INLINE_CODE = re.compile(r"`+[^`\n]*`+")
 OBSIDIAN_COMMENT = re.compile(r"%%.*?%%", re.DOTALL)
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+OPEN_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 KIRP = 10
 
 
@@ -58,23 +57,88 @@ def _atlanir(path: Path, kok: Path) -> bool:
     return any(part in ATLA_KLASOR for part in parts)
 
 
+def _strip_inline_code(line: str) -> str:
+    """Strip same-line code spans while respecting escaped opening backticks."""
+    if "`" not in line:
+        return line
+
+    # An unmatched opener must not rescan the rest of a long line.
+    last_run_ends = {
+        match.end() - match.start(): match.end() for match in re.finditer(r"`+", line)
+    }
+    out: list[str] = []
+    index = 0
+    length = len(line)
+    while index < length:
+        character = line[index]
+        if character == "\\" and index + 1 < length and line[index + 1] in ("\\", "`"):
+            out.append(line[index : index + 2])
+            index += 2
+            continue
+        if character == "`":
+            run = 1
+            while index + run < length and line[index + run] == "`":
+                run += 1
+            cursor = index + run
+            matched_end: int | None = None
+            last_possible_end = last_run_ends.get(run, cursor)
+            while cursor < last_possible_end:
+                if line[cursor] == "`":
+                    close_run = 1
+                    while cursor + close_run < length and line[cursor + close_run] == "`":
+                        close_run += 1
+                    if close_run == run:
+                        matched_end = cursor + close_run
+                        break
+                    cursor += close_run
+                else:
+                    cursor += 1
+            if matched_end is not None:
+                # Keep brackets separated when a code span lies between them.
+                if (
+                    out
+                    and matched_end < length
+                    and out[-1] + line[matched_end] in ("[[", "]]")
+                ):
+                    out.append(" ")
+                index = matched_end
+                continue
+            out.append(line[index : index + run])
+            index += run
+            continue
+        out.append(character)
+        index += 1
+    return "".join(out)
+
+
 def _wikilink_metni(text: str) -> str:
     """Remove regions where Obsidian does not create graph edges."""
     text = OBSIDIAN_COMMENT.sub("", text)
     kept: list[str] = []
     fence_character: str | None = None
-    for line in text.splitlines():
-        match = FENCE.match(line)
+    fence_length = 0
+    # read_text normalizes CR and CRLF. Other separators cannot end a fence line.
+    for line in text.split("\n"):
+        match = OPEN_FENCE.match(line)
         if match:
-            character = match.group(1)[0]
+            marker, trailing = match.groups()
+            character = marker[0]
             if fence_character is None:
-                fence_character = character
-            elif character == fence_character:
+                if character == "~" or "`" not in trailing:
+                    fence_character = character
+                    fence_length = len(marker)
+                    continue
+            elif (
+                character == fence_character
+                and len(marker) >= fence_length
+                and not trailing.strip(" \t")
+            ):
                 fence_character = None
-            continue
+                fence_length = 0
+                continue
         if fence_character is None:
-            kept.append(INLINE_CODE.sub("", line))
-    return "\n".join(kept)
+            kept.append(line)
+    return "\n".join(_strip_inline_code(line) for line in "\n".join(kept).splitlines())
 
 
 def _hedef(raw: str) -> str:
@@ -159,7 +223,7 @@ def tara(kok: Path):
 
     for path in notes:
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError):
             continue
         for raw in WIKILINK.findall(_wikilink_metni(text)):

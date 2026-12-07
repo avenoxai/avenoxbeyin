@@ -19,7 +19,7 @@ Ajana link veya web sayfası inceletirken: [dış içerik güvenliği](DIS-ICERI
 
 Kurucu ortak motoru, `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek` skill'lerini, kurulu `beyin.py` girişini ve işletim sistemine uygun güncelleme kısayolunu dağıtır. Paket ZIP olarak açılıp kullanılabilir; Git gerekmez. Kurulu vault kaynak repo klasöründen bağımsız çalışır.
 
-[Son kararlı release](https://github.com/avenoxai/avenoxbeyin/releases/latest) ve içindeki `beyin-v3-X.Y.Z.zip` paketi stable dağıtım noktasıdır. V3.21.1 sürüm kapısı tam çevrimdışı test paketini, 10 development ve 6 holdout semantik senaryosunu kapsar; CI aynı paketi Windows, macOS ve Linux'ta doğrular.
+[Son kararlı release](https://github.com/avenoxai/avenoxbeyin/releases/latest) ve içindeki `beyin-v3-X.Y.Z.zip` paketi stable dağıtım noktasıdır. V3.22.0 sürüm kapısı tam çevrimdışı test paketini, 10 development ve 6 holdout semantik senaryosunu kapsar; CI aynı paketi Windows, macOS ve Linux'ta doğrular.
 
 ## Davranış
 
@@ -54,6 +54,8 @@ Geçersiz UTF-8 içeren kaynaklar ve dosya yerindeki dizinler okunamayanlar
 arasında listelenir.
 Bulunmayan isteğe bağlı dosyalar hata sayılmaz. Triage çıkış kodu değişmez;
 çıktı, hata metnini ve dosyanın içeriğini kopyalamaz.
+Zorunlu `beyin_v3_hygiene` modülü yüklenemezse triage, yükleme hatasını standart hata
+akışına yazar ve `1` çıkış koduyla sonlanır.
 
 ## V2 geçişi
 
@@ -78,3 +80,5 @@ Gerçek kullanımda kancanın enjekte ettiği kaynakların sonradan açılıp a�
 ### Kasanın verdiği cevabı sınama
 
 `beyin.py selftest --mode context --limit 3 --budget 8000` mevcut indeks üzerinde, `context --no-sync` ile aynı kayıt metnini puanlar. Sorunun `sentence` değeri bütçeye sığmayan bölümde kaldıysa sonuçta `truncated` sayılır. Soru dosyasında bir `source` veya kabul ettiğin yolları içeren bir `sources` listesi kullanabilirsin. Bu mod önceki ölçümü değiştirmez.
+
+Selftest, soru dosyasını ve aday modunda kullanılan `selftest-last.json` özetini UTF-8 BOM ile de okuyabilir.

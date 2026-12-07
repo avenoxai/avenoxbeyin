@@ -390,7 +390,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
     raise ValueError("unknown project-scope action: " + str(action))
 
 
-STANDARD_PROJECT_FOLDERS = ('projects', 'Projeler', 'projeler', 'Projects', '🏰 300-Projects', '300-Projects')
+
 
 
 def candidate_project_folders(vault_root=None) -> list[str]:

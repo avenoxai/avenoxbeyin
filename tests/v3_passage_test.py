@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Passage-level strict context (#83): synthetic local vaults only, no network, no model."""
+from codecs import BOM_UTF8
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -18,6 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_jev as advisor  # noqa: E402
 import beyin_v3_passage as passage  # noqa: E402
+from v3_package_helpers import isolated_env  # noqa: E402
 
 FILLER = ' '.join(f'dolgu{i} kelime{i % 7} satir{i % 11}.' for i in range(60))
 ANSWER = 'Yedekleme işi her gece 03:40 saatinde zirkon kovasına yazıyor.'
@@ -589,6 +592,25 @@ class ConfigAndCacheTest(Vault):
 
 
 class BenchmarkTest(unittest.TestCase):
+    def test_cli_accepts_bom_questions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / 'vault'
+            vault.mkdir()
+            (vault / 'kuzey.md').write_text('# Kuzey\n\n' + ANSWER + '\n', encoding='utf-8')
+            questions = Path(tmp) / 'questions.json'
+            labelled = {'questions': [{'query': 'yedekleme zirkon kovası hangisiydi',
+                                       'source': 'kuzey.md', 'sentence': ANSWER}], 'controls': {}}
+            questions.write_bytes(BOM_UTF8 + json.dumps(labelled, ensure_ascii=False).encode('utf-8'))
+            output = subprocess.run([sys.executable, str(ROOT / 'scripts/evaluate_v3_passages.py'),
+                                     '--vault', str(vault), '--questions', str(questions), '--budgets', '2000'],
+                                    cwd=tmp, env=isolated_env(Path(tmp) / 'home'), encoding='utf-8',
+                                    capture_output=True, timeout=60)
+            self.assertEqual(output.returncode, 0, output.stderr)
+            report = json.loads(output.stdout)
+            self.assertEqual((report['records'], report['questions']), (1, 1))
+            for arm in ('note_level', 'passage_level'):
+                self.assertEqual(report['arms'][arm]['2000']['short']['answerable'], 1.0)
+
     def test_synthetic_benchmark_passages_beat_note_level_without_new_noise(self):
         spec = importlib.util.spec_from_file_location('v3_passage_bench', ROOT / 'scripts/evaluate_v3_passages.py')
         bench = importlib.util.module_from_spec(spec)
