@@ -495,6 +495,15 @@ class RealLayoutTest(unittest.TestCase):
         self.assertEqual(hygiene._front_values('\ufeff---\ncreated: 2020-01-01\n---\nbody', ('created',)),
                          {'created': '2020-01-01'})
 
+    def test_incomplete_utf8_bom_prefix_counts_as_replacement_character(self):
+        note = self.vault / 'Makaleler' / 'partial-bom.md'
+        for fragment in (b'\xef', b'\xef\xbb'):
+            with self.subTest(fragment=fragment):
+                note.write_bytes(fragment)
+                self.assertEqual(hygiene.file_over_cap(self.vault, note), (1, False))
+                self.assertEqual(hygiene.cap_scan(self.vault, cap=0)['over'],
+                                 [{'file': 'Makaleler/partial-bom.md', 'words': 1}])
+
     def test_nfd_companion_and_root_files_never_enter_the_touch_log(self):
         companion = unicodedata.normalize('NFD', 'Aklım Özü')
         (self.vault / companion).mkdir()

@@ -447,7 +447,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     if any(skipped(part) for part in relative.split('/')[:-1]):
         return None
     try:
-        text = path.read_text(encoding='utf-8-sig', errors='replace')
+        text = path.read_text(encoding='utf-8', errors='replace')
     except (OSError, ValueError):
         return None
     if _archived_body(text):
@@ -484,7 +484,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             if _excluded(relative, companions):
                 continue
             try:
-                text = path.read_text(encoding='utf-8-sig', errors='replace')
+                text = path.read_text(encoding='utf-8', errors='replace')
             except (OSError, ValueError):
                 continue
             if _archived_body(text):

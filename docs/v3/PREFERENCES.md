@@ -208,6 +208,8 @@ python3 beyin.py preferences --promotion on
 Companion klasörü, kasa sınıfı adlar (`Kasa`, `Şifreler`, `Müşteriler`, `Özel`, `Private` gibi, emoji ya da numara önekli yazımlar dahil), arşiv, şablon ve kod klasörleri bu sinyallerin hepsinden muaftır. Ayarlar, eski sürümler bilinmeyen tercih alanını reddettiği için `.beyin-preferences.json` içinde değil, runtime klasöründeki `hygiene.json` dosyasında tutulur; makineye özeldir, profil değişimi onlara dokunmaz ve rollback güvenlidir. Kapatmak için aynı seçeneği `off` ile ver.
 
 
+Kelime tavanı ve gelen kutusu raporu, UTF-8 BOM ile başlayan Markdown notlarının frontmatter bilgilerini de okur.
+
 ### Gelen kutusu raporu
 
 ```bash
