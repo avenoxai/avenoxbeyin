@@ -139,6 +139,23 @@ class TermDictionaryTest(unittest.TestCase):
         direct = self.plain_ids('auth', limit=32)
         self.assertEqual(self.ids('auth', limit=len(direct)), direct)
 
+    def test_list_mode_puts_every_direct_match_before_synonyms(self):
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        ranked = self.store._retrieve('auth', explicit=True, term_dictionary=True, limit=32, list_mode=True)['records']
+        direct = set(self.plain_ids('auth', limit=32))
+        flags = [r['id'] in direct for r in ranked]
+        self.assertIn(False, flags)
+        self.assertEqual(flags, sorted(flags, reverse=True))
+        scores = [r['score'] for r in ranked]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_also_query_is_not_expanded(self):
+        # Two interleaved rankings would place synonym-only notes between the direct ones.
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        def records(**extra):
+            return [r['id'] for r in self.store._retrieve('login', also='weekend', explicit=True, limit=32, **extra)['records']]
+        self.assertEqual(records(term_dictionary=True), records())
+
     def test_other_callers_never_see_the_dictionary(self):
         self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
         self.assertNotIn('note', self.plain_ids('login'))

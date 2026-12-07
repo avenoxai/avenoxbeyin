@@ -2428,7 +2428,8 @@ class MemoryStore:
             today = date.today()
         dictation = _dictation_aliases(self.vault_root) if explicit and not strict else {}
         # Opt-in per call (the `context` command only); hooks, Jev and plain retrieve never pass it.
-        dictionary = _term_dictionary(eligible, superseded) if term_dictionary else []
+        # Not with --also: interleaving two rankings would put synonym-only notes between direct ones.
+        dictionary = _term_dictionary(eligible, superseded) if term_dictionary and not multi else []
         primary_query = query
         ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
                                                 strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary)
@@ -2591,7 +2592,8 @@ class MemoryStore:
                          and expanded & vocabularies[record["id"]]]
                 extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
                                             allowed_statuses=allowed_statuses)
-                ceiling = ranked[-1][0] if ranked else math.inf
+                # Strictly below the last direct score, so no later tie-break can move one ahead of it.
+                ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
                 ranked += [(min(weight, ceiling), record) for weight, record in extra]
                 terms = terms | expanded
         if mapped:
