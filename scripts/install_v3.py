@@ -3,6 +3,7 @@
 import argparse
 import ast
 import base64
+from copy import deepcopy
 from contextlib import closing
 import hashlib
 import importlib.util
@@ -28,7 +29,7 @@ HERMES_COMPAT_ASSETS = None
 
 def hermes_compat_assets():
     if HERMES_COMPAT_ASSETS is not None:
-        return {name: base64.b64decode(data, validate=True) for name, data in HERMES_COMPAT_ASSETS.items()}
+        return HERMES_COMPAT_ASSETS.copy()
     directory = ROOT / "template/.claude/hermes-compat"
     paths = [directory / "LICENSE", *sorted(directory.glob("hermes-agent-*.patch"))]
     return {path.name: path.read_bytes() for path in paths}
@@ -1490,7 +1491,7 @@ On an empty local context search, use a configured note-language hint to retry w
     # A file an excluded component installed earlier is planned as None (delete) when untouched,
     # or back to the user's original when it replaced one: the existing encode(None) path,
     # which installed 3.3/3.4 updaters already apply. An edited file stays and is the user's.
-    next_manifest = json.loads(json.dumps(manifest))
+    next_manifest = deepcopy(manifest)
     if "agents_block" in user_excluded:
         for name in ("AGENTS.md", "CLAUDE.md"):
             next_manifest["files"].pop(name, None)
@@ -1516,9 +1517,12 @@ On an empty local context search, use a configured note-language hint to retry w
             continue
         if name in removed: continue
         if "agents_block" in user_excluded and name in ("AGENTS.md", "CLAUDE.md"): continue
-        path = vault / name
-        old = path.read_bytes() if path.exists() else None
-        original = manifest.get("files", {}).get(name, {}).get("original", encode(old))
+        record = manifest["files"].get(name, {})
+        if "original" in record:
+            original = record["original"]
+        else:
+            path = vault / name
+            original = encode(path.read_bytes() if path.exists() else None)
         next_manifest["files"][name] = {"original": original, "installed_hash": digest(content), "installed_content": encode(content)}
     # An in-vault link to a managed skill carries the target's bytes; renew its record with the target's so
     # the mirror never keeps the previous release's hash (#1101).
