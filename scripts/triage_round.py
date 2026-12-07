@@ -20,10 +20,11 @@ pre-fetched `--from-json` file of the same shape. Nothing is written anywhere un
 """
 import argparse
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 
@@ -63,8 +64,8 @@ TEST_NAME = re.compile(r'(?:^test_.+|.+_test|^Test-.+)\.[A-Za-z0-9]+$')
 # A call or definition of a privacy, visibility, redaction, exclusion or secret helper, or of the
 # engine's live source filter. The name must be followed directly by an opening parenthesis, so
 # prose such as "sensitive (remote)" does not count.
-PRIVACY_CALL = re.compile(r'\b\w*(?:privacy|private|redact|sensitive|secret|visibility|source_(?:filter|allowed)|exclu(?:de|ded|sion|sions))\w*\(',
-                          re.IGNORECASE)
+PRIVACY_CALL = re.compile(r'\b(?=\w++\()\w*(?:privacy|private|redact|sensitive|secret|visibility'
+                          r'|source_(?:filter|allowed)|exclu(?:de|ded|sion|sions))\w*\(', re.IGNORECASE)
 # The release or install manifest, or a pinned digest file such as search_benchmark.sha256.
 # Plain hashlib use (content ids, cache keys) is everywhere in the engine and is not a pin.
 MANIFEST_OR_HASH = re.compile(r'\bmanifest\b|(?<!hashlib)\.sha256\b(?!\()', re.IGNORECASE)
@@ -114,7 +115,10 @@ def normalize_file(raw):
 def normalize_pull(raw):
     """Accept `gh pr list --json` field names (headRefOid, createdAt, ...) or the snake_case ones."""
     author = raw.get('author')
-    files = [normalize_file(item) for item in raw.get('files') or []]
+    raw_files = raw.get('files')
+    if not isinstance(raw_files, list) or raw.get('changedFiles', len(raw_files)) != len(raw_files):
+        raise ValueError(f"#{raw['number']}: incomplete file list")
+    files = [normalize_file(item) for item in raw_files]
     additions = raw.get('additions')
     deletions = raw.get('deletions')
     return {
@@ -161,20 +165,20 @@ def is_test_file(path):
     if path.startswith('tests/fixtures/'):
         return False
     name = path.rsplit('/', 1)[-1]
-    suffix = Path(name).suffix
+    suffix = PurePosixPath(name).suffix
     return suffix in CODE_SUFFIXES and (path.startswith('tests/') or '/tests/' in path or bool(TEST_NAME.match(name)))
 
 
 def is_runtime_code(path):
     name = path.rsplit('/', 1)[-1]
-    return (Path(name).suffix in CODE_SUFFIXES and not path.startswith('.github/')
+    return (PurePosixPath(name).suffix in CODE_SUFFIXES and not path.startswith('.github/')
             and not path.startswith('tests/') and not is_test_file(path))
 
 
 def changed_lines(patch):
     """(removed, added) line texts of a unified diff, without the +/- marker."""
     removed, added = [], []
-    lines = (patch or '').splitlines()
+    lines = (patch or '').replace('\r\n', '\n').split('\n')
     # GitHub's per-file patch starts at the first hunk; a full diff has ---/+++ headers before it.
     in_hunk = not any(line.startswith('@@') for line in lines)
     for line in lines:
@@ -218,13 +222,15 @@ def file_content_reasons(item):
             reasons.append(f'privacy-call:{path}')
         if any(MANIFEST_OR_HASH.search(line) for line in changed):
             reasons.append(f'manifest-or-hash:{path}')
-    if any(DISCOVERY_CALL.search(line) for line in changed):
+    if (is_runtime_code(path) or is_test_file(path)) and any(DISCOVERY_CALL.search(line) for line in changed):
         reasons.append(f'test-discovery:{path}')
     if is_test_file(path):
         if item['patch'] is None and item['status'] != 'added' and (item['additions'] or item['deletions']):
             # GitHub omits the patch of very large or binary files; assertions cannot be checked.
             reasons.append(f'test-patch-unavailable:{path}')
         elif path.endswith('.py'):
+            removed = [line for line in removed if not line.lstrip().startswith('#')]
+            added = [line for line in added if not line.lstrip().startswith('#')]
             if sum(bool(ASSERTION.search(line)) for line in removed) > sum(bool(ASSERTION.search(line)) for line in added):
                 reasons.append(f'assertion-removed:{path}')
             # A platform gate in a brand-new test file weakens nothing; a skip added to an
@@ -270,7 +276,8 @@ def classify(pull, hot_paths=frozenset()):
     hot = [path for path in paths if path in hot_paths]
     deep.extend(f'hot-file:{path}' for path in hot)
     behaviour = any(changes_behaviour(item) for item in pull['files'])
-    tested = any(is_test_file(item['filename']) and item['status'] != 'removed' for item in pull['files'])
+    tested = any(is_test_file(item['filename']) and item['status'] != 'removed'
+                 and (item['status'] == 'added' or item['additions'] or item['deletions']) for item in pull['files'])
     if behaviour and not tested:
         deep.append('runtime-change-without-test')
 
@@ -405,7 +412,7 @@ def run_gh(args, runner=subprocess.run):
     result = runner(['gh', *args], capture_output=True, text=True, encoding='utf-8', cwd=ROOT, check=False)
     if result.returncode != 0:
         message = (result.stderr or result.stdout or '').strip()
-        if 'rate limit' in message.lower():
+        if 'rate limit' in message.lower() or 'http 429' in message.lower():
             raise RateLimited(f'GitHub API rate limit reached; not retrying: {message}')
         raise GhError(f"gh {' '.join(args[:3])} failed: {message}")
     return result.stdout
@@ -453,11 +460,11 @@ def apply_labels(report, repo=None, runner=subprocess.run):
         try:
             run_gh(['pr', 'edit', str(record['number']), *repo_args, '--add-label', label], runner)
             print(f"#{record['number']}: added {label}", file=sys.stderr)
+        except RateLimited as error:
+            raise RateLimited(f"#{record['number']}: could not add {label}: {error}") from error
         except GhError as error:
             failures.append(record['number'])
             print(f"#{record['number']}: could not add {label}: {error}", file=sys.stderr)
-            if isinstance(error, RateLimited):
-                break
     return failures
 
 
@@ -466,6 +473,15 @@ def load_input(path):
     if isinstance(data, list):
         return None, data
     return data.get('repo'), data['pulls']
+
+
+def save_input(path, repo, pulls):
+    path = Path(path)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / 'input.json'
+        staged.write_text(json.dumps({'repo': repo, 'pulls': pulls}, ensure_ascii=False, indent=1),
+                          encoding='utf-8', newline='\n')
+        staged.replace(path)
 
 
 def main(argv=None, runner=subprocess.run):
@@ -478,7 +494,7 @@ def main(argv=None, runner=subprocess.run):
     parser.add_argument('--format', choices=('json', 'table'), default='table', help='output format (default: table)')
     parser.add_argument('--save-input', metavar='FILE', help='also write the fetched input to FILE for a later --from-json run')
     parser.add_argument('--apply-labels', action='store_true',
-                        help='add the lane label to each PR that lacks it with gh pr edit; never removes labels')
+                        help='add missing lane labels; offline input needs a repository in the file or --repo')
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
@@ -487,25 +503,25 @@ def main(argv=None, runner=subprocess.run):
     try:
         if args.from_json:
             repo, raw = load_input(args.from_json)
+            if args.apply_labels and repo and args.repo and repo.casefold() != args.repo.casefold():
+                raise ValueError('--repo does not match the repository in the input file')
             repo = args.repo or repo
+            if args.apply_labels and not repo:
+                raise ValueError('--apply-labels requires a repository for --from-json')
         else:
             repo = args.repo or resolve_repo(runner)
             raw = fetch_live(repo, runner)
+        report = triage([normalize_pull(pull) for pull in raw], repo)
+        if args.save_input:
+            save_input(args.save_input, repo, raw)
+        sys.stdout.write(render_json(report) if args.format == 'json' else render_table(report))
+        return 1 if args.apply_labels and apply_labels(report, repo, runner) else 0
     except RateLimited as error:
         print(error, file=sys.stderr)
         return 3
     except (GhError, OSError, ValueError, KeyError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 2
-    if args.save_input:
-        Path(args.save_input).write_text(json.dumps({'repo': repo, 'pulls': raw}, ensure_ascii=False, indent=1),
-                                         encoding='utf-8')
-
-    report = triage([normalize_pull(pull) for pull in raw], repo)
-    sys.stdout.write(render_json(report) if args.format == 'json' else render_table(report))
-    if args.apply_labels:
-        return 1 if apply_labels(report, repo, runner) else 0
-    return 0
 
 
 if __name__ == '__main__':

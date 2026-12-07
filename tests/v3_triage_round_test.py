@@ -2,7 +2,7 @@
 import importlib.util
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import random
 import subprocess
 import sys
@@ -120,6 +120,10 @@ class LaneRuleTest(unittest.TestCase):
         # Fixtures are data, not tests.
         self.assertEqual(classify(pr(4, [f(ENGINE), f('tests/fixtures/v3/x.json')]))[1], ['runtime-change-without-test'])
 
+    def test_only_renaming_a_test_does_not_cover_a_runtime_change(self):
+        moved = f(ENGINE_TEST, 0, 0, status='renamed', previous='tests/old_recap_test.py')
+        self.assertEqual(classify(pr(1, [f(ENGINE), moved]))[1], ['runtime-change-without-test'])
+
     def test_comment_only_change_and_pure_rename_are_not_behaviour(self):
         comment = '@@ -1,2 +1,2 @@\n-# old wording\n+# new wording\n \n'
         self.assertEqual(classify(pr(1, [f(ENGINE, 1, 1, comment)]))[0], 'fast')
@@ -168,6 +172,25 @@ class LaneRuleTest(unittest.TestCase):
     def test_test_discovery_change_in_a_diff(self):
         patch = '@@ -0,0 +1,2 @@\n+def load_tests(loader, tests, pattern):\n+    return tests\n'
         self.assertIn(f'test-discovery:{ENGINE_TEST}', classify(pr(1, [f(ENGINE_TEST, 2, 0, patch)]))[1])
+
+    def test_documentation_about_test_discovery_is_fast(self):
+        patch = '@@ -0,0 +1 @@\n+The runner uses TestLoader to discover tests.\n'
+        self.assertEqual(classify(pr(1, [f('docs/testing.md', 1, 0, patch)])), ('fast', [], []))
+
+    def test_unicode_separator_in_context_is_not_a_diff_line(self):
+        patch = '@@ -1 +1,2 @@\n  label = "first\u2028+redact(note)"\n+enabled = True\n'
+        self.assertEqual(classify(pr(1, [f(ENGINE, 1, 0, patch), f(ENGINE_TEST)])), ('fast', [], []))
+
+    def test_git_path_suffix_uses_posix_rules_on_windows(self):
+        with mock.patch.object(triage, 'Path', PureWindowsPath):
+            self.assertEqual(classify(pr(1, [f('scripts/x:.py')]))[1], ['runtime-change-without-test'])
+            self.assertEqual(classify(pr(2, [f(ENGINE), f('tests/x:.py')]))[0], 'fast')
+
+    def test_comments_cannot_replace_assertions_or_add_skips(self):
+        patch = ('@@ -1 +1,2 @@\n-        self.assertTrue(value)\n'
+                 '+        # assertTrue was removed\n+        # @unittest.skip could be used here\n')
+        self.assertEqual(classify(pr(1, [f(ENGINE_TEST, 2, 1, patch)]))[1],
+                         [f'assertion-removed:{ENGINE_TEST}'])
 
 
 class OrderAndRenameTest(unittest.TestCase):
@@ -333,6 +356,49 @@ class CommandLineTest(unittest.TestCase):
         code, _ = self.run_main(['--repo', 'example/repo'], runner)
         self.assertEqual(code, 3)
         self.assertEqual(len(calls), 1)
+
+    def test_label_rate_limit_returns_three_and_stops(self):
+        for message in ('HTTP 403: API rate limit exceeded', 'gh: Too Many Requests (HTTP 429)'):
+            with self.subTest(message=message):
+                path = self.saved_input()
+                data = json.loads(path.read_text(encoding='utf-8'))
+                data['pulls'][1]['labels'] = []
+                path.write_text(json.dumps(data), encoding='utf-8', newline='\n')
+                runner = mock.Mock(return_value=subprocess.CompletedProcess([], 1, '', message))
+                code, _ = self.run_main(['--from-json', str(path), '--apply-labels'], runner)
+                self.assertEqual(code, 3)
+                runner.assert_called_once()
+                self.assertEqual(runner.call_args.args[0][1:4], ['pr', 'edit', '5'])
+
+    def test_offline_labels_require_the_snapshot_repository(self):
+        path = self.saved_input()
+        runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
+        data = json.loads(path.read_text(encoding='utf-8'))
+        for payload, extra in ((data, ['--repo', 'other/repo']), (data['pulls'], [])):
+            with self.subTest(extra=extra):
+                path.write_text(json.dumps(payload), encoding='utf-8', newline='\n')
+                code, _ = self.run_main(['--from-json', str(path), '--apply-labels', *extra], runner)
+                self.assertEqual(code, 2)
+        runner.assert_not_called()
+
+    def test_incomplete_live_diff_cannot_label_pulls(self):
+        pulls = [dict(self.pulls[0], changedFiles=3)]
+        runner, calls = gh_runner(pulls, self.files)
+        code, out = self.run_main(['--repo', 'example/repo', '--apply-labels'], runner)
+        self.assertEqual((code, out), (2, ''))
+        self.assertFalse(any(call[1:3] == ['pr', 'edit'] for call in calls), calls)
+
+    def test_save_failure_preserves_the_previous_snapshot(self):
+        path = self.root / 'output.json'
+        original = b'{"pulls": []}\n'
+        path.write_bytes(original)
+        runner = mock.Mock()
+        with mock.patch.object(Path, 'replace', side_effect=OSError('replace failed')):
+            code, out = self.run_main(['--from-json', str(self.saved_input()), '--save-input', str(path)], runner)
+        self.assertEqual((code, out), (2, ''))
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(sorted(entry.name for entry in self.root.iterdir()), ['input.json', 'output.json'])
+        runner.assert_not_called()
 
     def test_output_is_stable_for_any_input_order(self):
         raws = [pr(n, [f(f'docs/{n % 3}.md'), f(ENGINE), f(ENGINE_TEST)], f'fix: UTF-8 BOM {n}',
