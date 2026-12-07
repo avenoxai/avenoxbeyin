@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""A user term dictionary (knowledge/Sozluk.md) expands non-strict queries; no file, no change (#1353)."""
+"""A user term dictionary (knowledge/Sozluk.md) expands only the explicit local `context` search (#1353).
+
+Hooks, Jev, candidates() and plain retrieve() never read it; no file, no change.
+"""
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+
+from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('v3_term_dictionary_evaluator', ROOT / 'scripts/evaluate_v3.py')
@@ -24,20 +32,27 @@ class TermDictionaryTest(unittest.TestCase):
         root = Path(self.tmp.name)
         self.vault = root / 'vault'
         self.vault.mkdir()
+        self.root = root
         self.store = self.module.MemoryStore(root / 'runtime', self.vault)
         self.addCleanup(lambda: evaluator.close_store(self.store))
         self.ingest('note', NOTE, 'knowledge/kimlik.md')
         self.ingest('direct', DIRECT, 'knowledge/auth.md')
         self.ingest('filler', FILLER, 'notes/grocery.md')
 
-    def ingest(self, id, text, source, visibility='internal'):
+    def ingest(self, id, text, source, visibility='internal', **extra):
         path = self.vault / source
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
         self.store.ingest({'id': id, 'kind': 'note', 'status': 'active', 'visibility': visibility,
-                           'text': text, 'facts': {}, 'source': source, 'updated_at': '2026-09-01T10:00:00Z'})
+                           'text': text, 'facts': {}, 'source': source, 'project': 'p',
+                           'updated_at': '2026-09-01T10:00:00Z', **extra})
 
     def ids(self, query, **kwargs):
+        kwargs = {'explicit': True, 'term_dictionary': True, **kwargs}
+        return [r['id'] for r in self.store._retrieve(query, candidate_only=True, **kwargs)]
+
+    def plain_ids(self, query, **kwargs):
+        # The same search as a hook, Jev or any other caller makes it: no opt-in.
         return [r['id'] for r in self.store._retrieve(query, candidate_only=True, **kwargs)]
 
     def test_without_dictionary_the_synonym_is_not_found(self):
@@ -71,7 +86,108 @@ class TermDictionaryTest(unittest.TestCase):
 
     def test_strict_hook_path_never_expands(self):
         self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
-        self.assertNotIn('note', self.ids('login', strict=True))
+        with self.assertRaises(ValueError):
+            self.ids('login', strict=True)
+        self.assertNotIn('note', self.plain_ids('login', strict=True))
+
+    def test_cap_is_shared_across_lines_of_one_term(self):
+        a = [f'aaa{i}' for i in range(6)]
+        b = [f'bbb{i}' for i in range(6)]
+        self.ingest('dict', '- root = ' + ' = '.join(a) + '\n- root = ' + ' = '.join(b) + '\n', 'knowledge/Sozluk.md')
+        for i, word in enumerate(a + b):
+            self.ingest(f'w{i}', f'Note about {word} only.', f'notes/w{i}.md')
+        found = {rid for rid in self.ids('root', limit=32) if rid.startswith('w')}
+        self.assertEqual(found, {f'w{i}' for i in range(self.module.TERM_DICTIONARY_CAP)})
+
+    def test_total_cap_bounds_the_whole_query(self):
+        lines = ''.join(f'- key{i} = ' + ' = '.join(f'k{i}x{j}' for j in range(8)) + '\n' for i in range(4))
+        self.ingest('dict', lines, 'knowledge/Sozluk.md')
+        expanded = self.module._dictionary_expansion(self.module._term_dictionary(
+            [{'id': 'dict', 'source': 'knowledge/Sozluk.md', 'text': lines, 'status': 'active'}]),
+            {self.module._stem(f'key{i}') for i in range(4)})
+        self.assertEqual(len(expanded), self.module.TERM_DICTIONARY_TOTAL_CAP)
+
+    def test_dictionary_read_is_bounded(self):
+        filler = '- zzz = qqq\n' * (self.module.TERM_DICTIONARY_MAX_LINES + 5)
+        self.ingest('dict', filler + '- login = late\n', 'knowledge/Sozluk.md')
+        parsed = self.module._term_dictionary([{'id': 'dict', 'source': 'knowledge/Sozluk.md',
+                                                'text': filler + '- login = late\n', 'status': 'active'}])
+        self.assertEqual(len(parsed), self.module.TERM_DICTIONARY_MAX_LINES)
+
+    def test_archived_dictionary_is_ignored(self):
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md', status='archived')
+        self.assertNotIn('note', self.ids('login'))
+
+    def test_superseded_dictionary_is_ignored(self):
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        self.ingest('newer', 'Replacement terms.', 'knowledge/Sozluk-2.md', supersedes=['knowledge/Sozluk.md'])
+        self.assertIn('dict', self.store._superseded_ids())
+        self.assertNotIn('note', self.ids('login'))
+
+    def test_direct_results_keep_their_exact_order(self):
+        self.ingest('d2', 'Auth auth auth tokens and auth gateway auth.', 'notes/auth2.md')
+        self.ingest('d3', 'Short auth line.', 'notes/auth3.md')
+        before = self.ids('auth', limit=32)
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        after = self.ids('auth', limit=32)
+        self.assertEqual([i for i in after if i in before], [i for i in before])
+        self.assertIn('note', after)
+        self.assertLess(max(after.index(i) for i in before if i in after), after.index('note'))
+
+    def test_synonym_candidates_only_fill_remaining_slots(self):
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        direct = self.plain_ids('auth', limit=32)
+        self.assertEqual(self.ids('auth', limit=len(direct)), direct)
+
+    def test_other_callers_never_see_the_dictionary(self):
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        self.assertNotIn('note', self.plain_ids('login'))
+        self.assertNotIn('note', self.plain_ids('login', explicit=True))
+        self.assertNotIn('note', [r['id'] for r in self.store.candidates('login', project='p')])
+        self.assertNotIn('note', [r['id'] for r in self.store.retrieve('login', project='p')['records']])
+        self.assertNotIn('note', [r['id'] for r in self.store.context_for('claude', 'login', project='p', strict=True)['records']])
+
+    def test_hook_and_jev_results_are_identical_with_and_without_dictionary(self):
+        from beyin_v3_jev import advise_context
+        queries = ('login', 'auth', 'kimlik')
+
+        def snapshot():
+            out = {}
+            for query in queries:
+                out[query] = (
+                    [r['id'] for r in self.store.candidates(query, project='p', limit=32)],
+                    [r['id'] for r in self.store.candidates(query, project='p', strict=True, limit=32)],
+                    [r['id'] for r in self.store.context_for('claude', query, project='p', strict=True)['records']],
+                    [r['id'] for r in advise_context(self.store, query, project='p')['records']])
+            return out
+        before = snapshot()
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        after = snapshot()
+        for query in queries:
+            self.assertEqual([i for i in after[query][0] if i != 'dict'], [i for i in before[query][0] if i != 'dict'])
+            # The dictionary is an ordinary note: it may match its own words, but adds no synonym.
+            for got, want in zip(after[query][1:], before[query][1:]):
+                self.assertEqual([i for i in got if i != 'dict'], want, query)
+
+    def test_cli_context_expands_and_orders_after_direct(self):
+        vault, state = self.root / 'cli-vault', self.root / 'cli-state'
+        (vault / 'knowledge').mkdir(parents=True)
+        (vault / 'knowledge/Sozluk.md').write_text(DICTIONARY, encoding='utf-8')
+        (vault / 'knowledge/kimlik.md').write_text(NOTE, encoding='utf-8')
+        (vault / 'knowledge/auth.md').write_text(DIRECT, encoding='utf-8')
+
+        def cli(*args):
+            run = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(vault),
+                                  '--state', str(state), *args], capture_output=True, text=True,
+                                 encoding='utf-8', env=inherited_env())
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+        cli('sync')
+        sources = [r['source'] for r in cli('context', 'login', '--list')['records']]
+        self.assertIn('knowledge/kimlik.md', sources)
+        direct = [r['source'] for r in cli('context', 'auth', '--list')['records']]
+        self.assertEqual(direct[0], 'knowledge/auth.md')
+        self.assertIn('knowledge/kimlik.md', direct)
 
 
 if __name__ == '__main__':
