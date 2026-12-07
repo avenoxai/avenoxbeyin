@@ -8493,8 +8493,12 @@ def read_recall_side(state):
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
             return False
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+        with path.open('rb') as handle:
+            raw = handle.read(4097)
+        if len(raw) > 4096:
+            return False
+        data = json.loads(raw.decode('utf-8'))
+    except (OSError, ValueError, RecursionError):
         return False
     return (isinstance(data, dict) and type(data.get('schema')) is int
             and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True)
@@ -9076,10 +9080,11 @@ def uninstall(vault, state):
     if owns_state and _state_path(state).exists():
         _state_path(state).unlink()
         removed.append(STATE_FILE)
-    if owns_state and _recall_side_path(state).exists():
-        _recall_side_path(state).unlink()
+    recall_side = _recall_side_path(state)
+    if owns_state and (recall_side.is_symlink() or recall_side.is_file()):
+        recall_side.unlink(missing_ok=True)
         removed.append(RECALL_SIDE_STATE_FILE)
-    if not owns_state and (_state_path(state).exists() or _recall_side_path(state).exists()):
+    if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
     return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}

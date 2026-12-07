@@ -21,7 +21,7 @@ import beyin_v3_hatirla as hatirla  # noqa: E402
 import beyin_v3_preferences as preferences  # noqa: E402
 import beyin_v3_yakala as yakala  # noqa: E402
 from v3_hatirla_test import Scripted  # noqa: E402
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_package_helpers import isolated_env  # noqa: E402
 import v3_yakala_pano_test as pano  # noqa: E402
 
 ROLLBACK_BASELINE = 'v3.21.0'
@@ -80,6 +80,7 @@ class SideBySideSettingTest(unittest.TestCase):
             ('string-true', json.dumps({'schema': 1, 'yaninda': 'true'}).encode('utf-8')),
             ('int-one', json.dumps({'schema': 1, 'yaninda': 1}).encode('utf-8')),
             ('oversized', (json.dumps({'schema': 1, 'yaninda': True}) + ' ' * 5000).encode('utf-8')),
+            ('excessive-nesting', b'[' * 1500 + b']' * 1500),
         ):
             with self.subTest(case=label):
                 path.write_bytes(raw)
@@ -90,6 +91,15 @@ class SideBySideSettingTest(unittest.TestCase):
         path.rmdir()
         path.write_text(json.dumps({'schema': 1, 'yaninda': True}), encoding='utf-8')
         self.assertTrue(yakala.read_recall_side(self.state))
+
+    def test_read_setting_rechecks_byte_limit_after_stat(self):
+        path = self.state / 'yakala-hatirla.json'
+        payload = b'{"schema": 1, "yaninda": true}'
+        path.write_bytes(payload)
+        before = path.lstat()
+        path.write_bytes(payload.ljust(4097, b' '))
+        with patch.object(type(path), 'lstat', return_value=before):
+            self.assertFalse(yakala.read_recall_side(self.state))
 
     def test_cli_toggles_setting_in_json_without_touching_preferences_yakala_json_or_listener(self):
         with patch.object(yakala, 'install', side_effect=AssertionError('must not reinstall listener')):
@@ -119,9 +129,10 @@ class SideBySideSettingTest(unittest.TestCase):
             self.assertIs(self.run_main('hatirla-yaninda')['yaninda'], False)
 
     def test_installed_beyin_py_entry_handles_hatirla_yaninda(self):
+        env = isolated_env(self.base / 'home')
         install_res = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault), '--state', str(self.state)],
-            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=60,
+            capture_output=True, text=True, encoding='utf-8', env=env, timeout=60,
         )
         self.assertEqual(install_res.returncode, 0, install_res.stdout + install_res.stderr)
         for args, expected_status, expected_on in (
@@ -132,7 +143,7 @@ class SideBySideSettingTest(unittest.TestCase):
         ):
             r = subprocess.run(
                 [sys.executable, str(self.vault / 'beyin.py'), *args],
-                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=30,
+                capture_output=True, text=True, encoding='utf-8', env=env, timeout=30,
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             payload = json.loads(r.stdout)
@@ -195,6 +206,15 @@ class SideBySideSettingTest(unittest.TestCase):
         self.assertEqual(default_done['status'], 'kaldirildi')
         self.assertIn('yakala-hatirla.json', default_done['kaldirilan'])
         self.assertFalse(setting.exists())
+
+    def test_uninstall_leaves_directory_at_recall_setting_path(self):
+        setting = self.state / 'yakala-hatirla.json'
+        setting.mkdir()
+        with patch.object(yakala.sys, 'platform', 'other'), \
+                patch.object(yakala, 'os', types.SimpleNamespace(**{**vars(os), 'name': 'posix'})):
+            result = yakala.uninstall(self.vault, self.state)
+        self.assertEqual(result['status'], 'kaldirildi')
+        self.assertTrue(setting.is_dir())
 
 
 class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
@@ -709,6 +729,11 @@ class SideBySideRollbackTest(unittest.TestCase):
         self.state = self.base / 'state'
         self.vault.mkdir()
         self.state.mkdir()
+        env = {**isolated_env(self.base / 'home'), 'GIT_OPTIONAL_LOCKS': '0'}
+        env['PATH'] = os.environ.get('PATH', env['PATH'])  # Git for Windows need not be on the system PATH.
+        guard = patch.dict(os.environ, env, clear=True)
+        guard.start()
+        self.addCleanup(guard.stop)
 
     def test_setting_never_touches_vault_preferences_or_exclusions_or_yakala_schema(self):
         yakala.configure_recall_side(self.state, 'acik')
@@ -775,6 +800,7 @@ class SideBySideRollbackTest(unittest.TestCase):
             '     patch.object(y, "window_image", return_value=None), \\',
             '     patch.object(y, "_windows_prepare", side_effect=lambda r, c, v, s, session=None: y._collect_windows(c, v, s)), \\',
             '     patch.object(y, "_font", side_effect=lambda s, w="normal": ("Segoe UI", s, w)), \\',
+            '     patch.object(y, "_style_mac"), \\',
             '     patch.object(y, "_win_dpi"), patch.object(y, "_win_managed_chrome"), patch.object(y, "_win_place"), \\',
             '     patch.object(y, "_win_hwnd", return_value=11), patch.object(y, "_win_monitor", return_value=(0,0,1920,1040)), \\',
             '     patch.object(y, "_win_focus", return_value=True), patch.object(y, "_win_escape_guard"), \\',
@@ -784,7 +810,7 @@ class SideBySideRollbackTest(unittest.TestCase):
             'assert launch.call_count == 1',
         ])
         result = subprocess.run([sys.executable, '-c', probe, str(old), str(self.vault), str(self.state)],
-                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=30)
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
