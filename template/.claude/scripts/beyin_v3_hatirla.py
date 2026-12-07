@@ -712,7 +712,7 @@ def window(vault, state, ui, graphical=False):
         title.pack(side='left')
         close = tk.Label(header, text='×', bg=P['bg'], fg=P['muted'], font=ui._font(20), cursor='hand2')
         close.pack(side='right')
-        close.bind('<Button-1>', lambda _e: root.destroy())
+        close.bind('<Button-1>', lambda _e: close_escape())
         close.bind('<Enter>', lambda _e: close.configure(fg=P['text']))
         close.bind('<Leave>', lambda _e: close.configure(fg=P['muted']))
         drag = {}
