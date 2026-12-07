@@ -354,6 +354,25 @@ and final-idle Stop events to reach the adapter; the same print run with only a
 working directory did not. This does not imply every client version behaves
 identically.
 
+Quiet runner for long builds and tests: `python3 beyin.py sessiz <name> -- <command...>`
+writes the full output to `sessiz/<project>/<name>.log` in this machine's local state
+directory (the one `doctor` reports; never the vault, so Git and sync tools cannot copy a log
+that may hold secrets to another machine; overwritten each run) and prints one line,
+`OK  <name>  12s  (<full log path>)`. `<project>` is a hash of the project root (nearest
+folder with `.git` above the current directory, else the current directory), so two projects
+never share a log. On failure it prints `FAIL <name> rc=N ...` and at most 20 lines matching
+error, fail, fatal, traceback or exception from the last 4 MiB of the log, each passed
+through the secret filter and cut to 240 characters (the log file itself stays unmasked; a line
+over 4096 characters is filtered only up to there and its last 256 filtered characters are not shown);
+if the filter cannot run, the preview is withheld. The exit code is the command's; a command ended
+by a signal reports 128 + signal, as a shell does. Ctrl+C, SIGTERM or SIGHUP to the runner stops
+the command (its own child processes only when the signal went to the whole process group, as
+Ctrl+C does), keeps the partial log and reports 128 + signal; there is no timeout of its own. The command runs in
+the current directory. The log is written to a new private temp file that replaces the old
+log, so a symlink, junction or hardlink at the log name is replaced rather than written
+through, and a link as the log folder is refused (exit 126). Rolling back leaves existing logs
+in place.
+
 From the installed vault, use the copied CLI independently of this repository:
 
 ```text

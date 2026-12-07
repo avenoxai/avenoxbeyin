@@ -201,6 +201,17 @@ def plain_text(value):
                    '?' if unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS else ch for ch in text)
 
 
+def _sessiz_preview_line(value):
+    line = plain_text(value)
+    encoding = getattr(sys.stdout, 'encoding', None)
+    if encoding:
+        try:
+            line.encode(encoding)
+        except (LookupError, UnicodeEncodeError):
+            return safe_stream_text(line)
+    return line
+
+
 def state_location_lines(location):
     """Doctor lines for the state_location warnings (#113); information only, never a status."""
     if not isinstance(location, dict):
@@ -1941,6 +1952,21 @@ def _print_version(as_json):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['sessiz']:
+        # Quiet runner: the wrapped command keeps its own flags (even --json), so it skips the option scan.
+        vault = Path(__file__).resolve().parent
+        sys.path.insert(0, str(vault / '.claude/scripts'))
+        import beyin_v3_sessiz as sessiz
+        # Machine-local state: the log must never live in the (synced) vault.
+        try:
+            raw = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8')).get('state')
+            cli = load_cli(vault / '.claude/scripts')
+            state = (cli.resolve_state(vault, Path(raw)) if isinstance(raw, str) and Path(raw).expanduser().is_absolute()
+                     else cli.default_state(vault))
+        except (OSError, ValueError, AttributeError):
+            print('beyin sessiz: state klasoru cozulemedi; vault kurulumu eksik veya bozuk.', file=sys.stderr)
+            return 2
+        return sessiz.main(argv[1:], vault, state=state, format_line=_sessiz_preview_line)
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
