@@ -552,6 +552,13 @@ class MemoryAuditorTest(unittest.TestCase):
         paths = sorted(c['path'] for c in audit_module.scan_audit_candidates(self.vault, state=self.state))
         self.assertEqual(paths, ['archive-tools/arac.md', 'knowledge/kuyruk.md', 'template-notes/taslak.md'])
 
+    def test_decorated_daily_and_raw_folders_remain_auditable(self):
+        expected = ['14-daily/entry.md', 'knowledge/07-raw/observations.md']
+        for rel in expected + ['daily/entry.md', 'knowledge/raw/observations.md']:
+            self._write_card(rel, self.SHARED)
+        paths = sorted(c['path'] for c in audit_module.scan_audit_candidates(self.vault, state=self.state))
+        self.assertEqual(paths, expected)
+
     def test_supersedes_resolves_like_the_core(self):
         """A record id from note-create, an Obsidian list and a [[link]] all retire the old note."""
         (self.knowledge / 'deploy-v1.md').write_text(
