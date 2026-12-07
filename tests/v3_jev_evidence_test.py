@@ -210,6 +210,22 @@ class JevEvidenceTest(EvidenceFixture):
                     'Intake\n\n' + first + '\n[…]\n' + expected_heading + second,
                 )
 
+    def test_card_excerpt_handles_references_without_gap_metadata(self):
+        from beyin_v3_evidence import card_excerpt, reference
+
+        text = 'Intake ready.\n\nSkipped paragraph.\n\nHandoff complete.'
+        record = dict(id='intake', source_sha256='0' * 64, revision=1, text=text)
+        for heading in ('', 'Handoff', '[…]'):
+            with self.subTest(heading=heading):
+                ref = reference(record, [('Intake', 0, len('Intake ready.')),
+                                         (heading, text.index('Handoff'), len(text))], 'strict')
+                ref['variants'][0].pop('gap_starts', None)
+                expected_heading = heading + '\n\n' if heading else ''
+                self.assertEqual(
+                    card_excerpt('intake handoff', record, ref=ref),
+                    'Intake\n\nIntake ready.\n[…]\n' + expected_heading + 'Handoff complete.',
+                )
+
     def test_jev_card_preserves_bracketed_headings_end_to_end(self):
         marker = 'Quartz rollback switch is amber.'
         filler = 'Unrelated filler context. ' * 20

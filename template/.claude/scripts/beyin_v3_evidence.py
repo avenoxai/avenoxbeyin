@@ -201,7 +201,7 @@ def card_excerpt(query, record, broader=None, ref=None, limit=600, *, project=No
     # Each original passage gets represented, even if the first one fills the card.
     if ref:
         variant = ref['variants'][-1]
-        gap_starts = set(variant.get('gap_starts', ()))
+        gap_starts = set(variant['gap_starts']) if 'gap_starts' in variant else None
         chunks = [variant['text'][offset:offset + end - start]
                   for start, end, offset in variant['spans']]
         # Heading paths are already in the exact selected excerpt. Keep them with
@@ -209,7 +209,11 @@ def card_excerpt(query, record, broader=None, ref=None, limit=600, *, project=No
         for i, (start, _end, offset) in enumerate(variant['spans']):
             before = 0 if i == 0 else variant['spans'][i - 1][2] + variant['spans'][i - 1][1] - variant['spans'][i - 1][0]
             heading = variant['text'][before:offset].strip()
-            if start in gap_starts:
+            if gap_starts is None:
+                # Older references used the rendered marker to identify gaps.
+                if i:
+                    heading = '' if heading == _GAP_MARKER else heading.removeprefix(f'{_GAP_MARKER}\n\n').strip()
+            elif start in gap_starts:
                 heading = heading.removeprefix(_GAP_MARKER).strip()
             if heading:
                 heading = _card_heading(heading, max(0, limit // len(chunks) // 3 - 2),
