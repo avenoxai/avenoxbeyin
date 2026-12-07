@@ -809,6 +809,41 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn(sample_a, filtered)
         self.assertIn('-u user:pass', filtered)
 
+    def test_curl_user_preserves_overlapping_secret_masks(self):
+        value = 'SampleKey42'
+        tail = 'SampleTail27'
+        url = 'https://api.example.com'
+        for suffix in (tail, 'Sample\u200bTail27'):
+            with self.subTest(suffix=suffix):
+                command = f'curl -u ops:?api_key={value},{suffix} {url}'
+                filtered, _ = redact(command, self.state)
+                self.assertEqual(filtered, f'curl -u [REDACTED] {url}')
+                self.assertEqual(redact(filtered, self.state), (filtered, 0))
+
+    def test_curl_user_preserves_mask_after_long_url_is_shortened(self):
+        query = 'SampleKey42' * 50
+        credential = 'ops:' + 'SamplePassword63'
+        command = f'curl "https://api.example.com/?api_key={query}&format=json" -u {credential}'
+        expected = 'curl "https://api.example.com/?[REDACTED]&format=json" -u [REDACTED]'
+        self.assertEqual(redact(command, self.state), (expected, 2))
+
+    def test_curl_user_preserves_overlapping_custom_literal(self):
+        self.state.mkdir(exist_ok=True)
+        expected = 'curl -H "X-[REDACTED] -u [REDACTED] https://api.example.com'
+        for tail in ('ExampleTail27', 'ExampleTail27[REDACTED]'):
+            with self.subTest(tail=tail):
+                credential = 'ops:ExamplePass19,' + tail
+                (self.state / 'secret-patterns.txt').write_text(
+                    credential + '\n', encoding='utf-8', newline='\n')
+                command = f'curl -H "X-Api-Key: SampleKey42" -u {credential} https://api.example.com'
+                self.assertEqual(redact(command, self.state), (expected, 2))
+
+    def test_curl_user_preserves_overlapping_basic_auth(self):
+        basic = 'YTpi'  # Synthetic a:b Basic auth value.
+        command = f'curl -H "X-Api-Key: SampleKey42" -u ops:Basic {basic} https://api.example.com'
+        expected = 'curl -H "X-[REDACTED] -u [REDACTED] https://api.example.com'
+        self.assertEqual(redact(command, self.state), (expected, 2))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"
