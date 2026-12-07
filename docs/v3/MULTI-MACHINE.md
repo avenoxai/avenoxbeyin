@@ -263,6 +263,8 @@ göre sıralar, en yenisini korur.
   hafif `.presence/<session_id[:24]>.json` dosyaları ve makine-yerel runtime işaretleri ile
   senkronize edilir; oturum kapandığında (`SessionEnd`) dosya temizce silinir, 45 dakikadan eski
   işaretler otomatik elenir ([#205](https://github.com/avenoxai/avenoxbeyin/issues/205)).
+  Oturumun kendi `.presence` kaydının zaman damgası ileri tarihliyse, bir sonraki gerçek istemde
+  kayıt cihazın o anki saatiyle yenilenir.
 - **Çakışma çözülmeden oturum açma:** `pull --rebase` çakışmada durduğunda dosyada
   `<<<<<<<`, `=======`, `>>>>>>>` işaretleri kalır. `sync` bu üç işareti sırayla taşıyan
   dosyayı (receipt dahil) indekslemez ve `unresolved git conflict markers` uyarısıyla `degraded`
