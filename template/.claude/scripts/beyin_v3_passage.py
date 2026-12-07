@@ -164,8 +164,15 @@ def _long_prompt_terms(index, terms, compounds):
     """(terms, compounds) of a long prompt reduced to its rarest terms that still occur in the vault."""
     total = max(1, index.sources)
     max_sources = max(1, int(LONG_SHARE * total))
-    usable = [term for term in terms if 0 < index.source_df.get(term, 0) <= max_sources]
-    usable.sort(key=lambda term: (index.source_df.get(term, 0), -len(term), term))
+    frequency = {}
+    for term in terms:
+        count = index.source_df.get(term, 0)
+        # The joined spelling may be indexed even when the hyphenated spelling is absent.
+        if not count and term in compounds and _IDENTIFIER.fullmatch(term):
+            count = index.source_df.get(compounds[term], 0)
+        if 0 < count <= max_sources:
+            frequency[term] = count
+    usable = sorted(frequency, key=lambda term: (frequency[term], -len(term), term))
     kept = set(usable[:LONG_KEEP])
     return kept, {term: joined for term, joined in compounds.items() if term in kept}
 

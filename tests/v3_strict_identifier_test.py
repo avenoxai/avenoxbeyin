@@ -97,6 +97,14 @@ class StrictIdentifierTest(unittest.TestCase):
         (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 2.0}', encoding="utf-8")
         self.assertIn("knowledge/uzun_not.md", self.sources("ADR-0007"))
 
+    def test_a_long_prompt_keeps_a_rare_catenated_identifier(self):
+        self._add_note("knowledge/optik.md", "AB12 mercek prizma yansıma.")
+        self._add_note("knowledge/katalog.md", "AB bileşen kataloğu ve radar denetimi.")
+        (self.store.state_dir / "retrieval.json").write_text('{"strict_floor": 0.0}', encoding="utf-8")
+        tail = " mercek prizma yansıma radar " + "varsayımsal " * 150
+        self.assertIn("knowledge/optik.md", self.sources("AB-12" + tail))
+        self.assertNotIn("knowledge/optik.md", self.sources("AB-13" + tail))
+
     def test_query_terms_rebinds_identifier_compounds_without_duplicating_colliding_joins(self):
         _terms, compounds = passage._query_terms("ADR-0007", set())
         self.assertEqual(compounds.get("adr-0007"), "adr0007")
