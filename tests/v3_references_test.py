@@ -166,6 +166,21 @@ class ReferencesTest(unittest.TestCase):
                 self.write('AGENTS.md', text + '\n')
                 self.assertEqual(self.dead(), [('AGENTS.md', line, target)])
 
+    def test_fence_openers_inside_comments_are_literal(self):
+        for opener, closer, fence in (('<!--', '-->', '```'), ('%%', '%%', '~~~')):
+            with self.subTest(opener=opener):
+                self.write('AGENTS.md', '\n'.join([
+                    opener, fence + 'markdown', '[[Yorum İçi]]', closer, '[[Yorum Dışı]]',
+                    fence, '[[Kod İçi]]', fence, '[[Kod Dışı]]', '',
+                ]))
+                self.assertEqual(self.dead(), [('AGENTS.md', 5, 'Yorum Dışı'), ('AGENTS.md', 9, 'Kod Dışı')])
+
+    def test_removing_a_comment_does_not_splice_a_link(self):
+        self.write('AGENTS.md', r'[örnek]<!-- \` ` -->(phantom.md) `' + '\n'
+                   r'[[Ön<!-- \` ` -->Ek]] `' + '\n'
+                   '[etiket <!-- açıklama -->](real.md)\n')
+        self.assertEqual(self.dead(), [('AGENTS.md', 3, 'real.md')])
+
 
 class DoctorIntegrationTest(unittest.TestCase):
     def setUp(self):

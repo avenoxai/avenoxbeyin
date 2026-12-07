@@ -373,9 +373,10 @@ only source synchronization failures do that.
 every Markdown file under `.agents/skills`, `.claude/skills` and `.kiro/skills` for `[[wikilink]]`
 and `[text](path)` links that resolve to nothing inside the vault, and lists them
 with file and line under `instruction_references`. Code blocks, inline code,
-comments, URLs and links that leave the vault are skipped. Escaped opening
-backticks and unmatched backtick runs are treated as text. The check makes no
-model call, writes nothing and does not change the doctor status.
+complete HTML and Obsidian comments, URLs and links that leave the vault are
+skipped. Escaped opening backticks and unmatched inline backtick runs are
+treated as text. The check makes no model call, writes nothing and does not
+change the doctor status.
 If discovering instruction files, building the visible note-path index, or
 reading or decoding an instruction file fails, the report is
 `status: unavailable` with only the exception type, rather than a successful

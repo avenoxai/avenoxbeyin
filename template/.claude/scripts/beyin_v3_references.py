@@ -12,9 +12,11 @@ import unicodedata
 from urllib.parse import unquote
 
 # A fence closes only on a run of the same character at least as long; an unclosed one runs to the end.
-FENCE = re.compile(r'(?ms)^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)')
-WIKI = re.compile(r'!?\[\[([^\]\n]+)\]\]')
-LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\)')
+FENCE_START = re.compile(r'^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n', re.MULTILINE)
+FENCE = re.compile(FENCE_START.pattern + r'.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)', re.MULTILINE | re.DOTALL)
+# A masked comment can occur within a Markdown label, but must not splice a link or target.
+WIKI = re.compile(r'!?\[\[([^\]\n\x00]+)\]\]')
+LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n\x00]+>|(?:[^()\s\x00]|\([^()\s\x00]*\))+)(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\)')
 SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 DRIVE = re.compile(r'^(?:[A-Za-z]:[\\/]|\\\\)')  # a drive or a UNC share, not a one-letter URI
 PLACEHOLDER = set('<>{}*$')
@@ -112,11 +114,6 @@ def _blank_code(text):
     """Blank code and comments while keeping every newline, so line numbers stay true."""
     from beyin_v3_lint import _inline_code_candidates
 
-    def lines(match):
-        return '\n' * match.group(0).count('\n')
-
-    text = FENCE.sub(lines, text)
-
     def inline_candidates():
         offset = 0
         for line in text.split('\n'):
@@ -124,14 +121,21 @@ def _blank_code(text):
                 yield offset + start, offset + stop, False
             offset += len(line) + 1
 
-    # Inside a comment, backticks are literal. The same holds for comment markers inside code.
-    candidates = merge(inline_candidates(), _comment_candidates(text, '<!--', '-->'),
+    # A fence wins at the same opening offset as an inline span. Find its end only if selected.
+    fences = ((match.start(), match.start(), True) for match in FENCE_START.finditer(text))
+    candidates = merge(fences, inline_candidates(), _comment_candidates(text, '<!--', '-->'),
                        _comment_candidates(text, '%%', '%%'))
     parts, kept = [], 0
     for start, stop, is_comment in candidates:
         if start < kept:
             continue
-        blank = '\n' * text.count('\n', start, stop) if is_comment else ' ' * (stop - start)
+        if start == stop:
+            stop = FENCE.match(text, start).end()
+            blank = '\n' * text.count('\n', start, stop)
+        elif is_comment:
+            blank = '\n' * text.count('\n', start, stop) or '\x00'
+        else:
+            blank = ' ' * (stop - start)
         parts.extend((text[kept:start], blank))
         kept = stop
     return ''.join(parts) + text[kept:]
