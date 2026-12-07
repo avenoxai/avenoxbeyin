@@ -277,6 +277,22 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', key, path]).strip(), value.encode())
         self.assertTrue(set(self.vault.glob('.beyin-note-*')) <= {self.vault / LOCAL_DIRECTORY})
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_note_edit_refuses_oversized_darwin_access_label(self):
+        from beyin_v3_note_metadata import _DarwinAttributes
+
+        path = self.write()
+        with path.open('r+b') as handle:
+            try:
+                _DarwinAttributes().set(handle.fileno(), b'com.apple.macl', bytes(1024 * 1024 + 1))
+            except OSError as exc:
+                self.skipTest(f'fixture filesystem refused oversized Darwin access label: {exc}')
+        original = path.stat()
+        with self.assertRaisesRegex(OSError, 'extended attribute exceeds the supported copy size'):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.stat().st_ino, original.st_ino)
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin extended ACL')
     def test_note_edit_refuses_extended_acl(self):
         path = self.write()
@@ -400,6 +416,7 @@ class NoteEditTest(unittest.TestCase):
 
             class Fake:
                 system_managed = getattr(kind, 'system_managed', frozenset())
+                system_restamped = getattr(kind, 'system_restamped', frozenset())
                 names = staticmethod(lambda fd: set(files[fd]))
                 get = staticmethod(lambda fd, name: files[fd][name])
                 set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
@@ -407,7 +424,7 @@ class NoteEditTest(unittest.TestCase):
             return Fake()
 
         provenance, other = b'com.apple.provenance', b'com.apple.quarantine'
-        with patch.object(os, 'fchmod', create=True):
+        with patch.object(os, 'fchmod', create=True) as fchmod:
             # Another application created the note: only the system's own stamp differs.
             _apply_permissions_and_attributes(
                 api(_DarwinAttributes, {provenance: b'A', b'user.tag': b'x'}, {provenance: b'B'}), 1, 2, 0o600)
@@ -430,10 +447,31 @@ class NoteEditTest(unittest.TestCase):
                 _apply_permissions_and_attributes(api(_LinuxAttributes, {provenance: b'A'}, {}), 1, 2, 0o600)
             with self.assertRaisesRegex(OSError, 'inherited different'):
                 _apply_permissions_and_attributes(api(_LinuxAttributes, {}, {provenance: b'B'}), 1, 2, 0o600)
+            # An existing macOS access label may be absent or differ on the staged copy.
+            macl = b'com.apple.macl'
+            _apply_permissions_and_attributes(
+                api(_DarwinAttributes, {provenance: b'A', macl: b'L'}, {provenance: b'B'}), 1, 2, 0o600)
+            _apply_permissions_and_attributes(
+                api(_DarwinAttributes, {provenance: b'A', macl: b'L'}, {provenance: b'B', macl: b'M'}), 1, 2, 0o600)
+            # A staged note may not gain it when the original lacks it, and other attributes stay strict.
+            with self.assertRaisesRegex(OSError, 'inherited different'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {provenance: b'A'}, {provenance: b'B', macl: b'M'}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {macl: b'L', other: b'1'}, {}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api(_LinuxAttributes, {macl: b'L'}, {}), 1, 2, 0o600)
             # The exception is Darwin's alone.
             with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
                 _apply_permissions_and_attributes(
                     api(_LinuxAttributes, {provenance: b'A'}, {provenance: b'B'}), 1, 2, 0o600)
+            with self.subTest(macl='added while applying permissions'):
+                staged = {provenance: b'B'}
+                fchmod.side_effect = lambda *_: staged.update({macl: b'M'})
+                with self.assertRaises(OSError) as refused:
+                    _apply_permissions_and_attributes(
+                        api(_DarwinAttributes, {provenance: b'A'}, staged), 1, 2, 0o600)
+                self.assertEqual(str(refused.exception),
+                                 'could not verify note extended attributes after applying permissions')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
     def test_note_edit_refuses_windows_named_stream(self):
