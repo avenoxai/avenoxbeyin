@@ -1216,6 +1216,48 @@ And another link on line 8: [[Components/Auth]].
         self.assertIn("[[knowledge/decimal.md|1.20]]", moc)
         self.assertIn("[[knowledge/zero.md|-0]]", moc)
 
+    def test_moc_title_preserves_legacy_yaml_labels(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        cases = (
+            ("separator", "---\u2028title: 1.20\n---\n", "1.20"),
+            ("number-comment", "---\ntitle: 1.20 # sürüm\n---\n", "1.20 # sürüm"),
+            ("text-comment", "---\ntitle: Kılavuz # etiket\n---\n", "Kılavuz # etiket"),
+            ("boolean", "---\ntitle: false\n---\n", "false"),
+            ("null", "---\ntitle: null\n---\n", "null"),
+        )
+        for name, frontmatter, _ in cases:
+            (folder / f"{name}.md").write_text(frontmatter + "# Başka\n", encoding="utf-8", newline="\n")
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        for name, _, label in cases:
+            with self.subTest(note=name):
+                self.assertIn(f"[[knowledge/{name}.md|{label}]]", moc)
+
+    def test_moc_title_discards_unusable_labels_and_keeps_markers_unique(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        for name, unsafe in (("marker", "<!--\t beyin-moc:end -->"), ("delimiters", "[[|]]")):
+            source = "---\n" + json.dumps({"title": unsafe}) + "\n---\n#\tGeçerli\n"
+            (folder / f"{name}.md").write_text(source, encoding="utf-8", newline="\n")
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertEqual(moc.count(linter.MOC_END_MARKER), 1)
+        self.assertIn("[[knowledge/marker.md|Geçerli]]", moc)
+        self.assertIn("[[knowledge/delimiters.md|Geçerli]]", moc)
+        self.assertEqual(linter.generate_moc(self.vault)["status"], "unchanged")
+
+    def test_moc_title_handles_unparseably_deep_frontmatter(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "deep.md"
+        source = '---\n{"title":[[0]]}\n---\n# Başlık\n'
+        note.write_text(source, encoding="utf-8", newline="\n")
+        # The decoder's nesting limit depends on the Python version and platform.
+        with patch("beyin_v3_sync.parse", side_effect=RecursionError):
+            self.assertEqual(linter.extract_note_title(note), "Başlık")
+            self.assertEqual(linter.generate_moc(self.vault)["indexed_notes_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

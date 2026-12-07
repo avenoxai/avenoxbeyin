@@ -299,7 +299,7 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
         text = path.read_text(encoding='utf-8-sig')
         try:
             metadata, body = parse(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             if include_withheld and path.is_file() and not _has_conflict_markers(text):
                 return _UNPARSEABLE_FRONTMATTER
             return None
@@ -683,7 +683,7 @@ def extract_note_title(full_path):
 
     try:
         metadata, body = parse(content)
-    except ValueError:
+    except (ValueError, RecursionError):
         metadata, body = {}, content
         lines = content.splitlines()
         if lines and lines[0].strip() == "---":
@@ -708,21 +708,23 @@ def _note_title(stem, metadata, body, content):
         except UnicodeEncodeError:
             # A JSON escape can decode to a lone surrogate even in a UTF-8 source.
             title = ""
-        if title:
-            return title
-    elif isinstance(title, (int, float)) and not isinstance(title, bool):
-        # Preserve the spelling of legacy YAML titles such as 1e3 and 1.20.
-        header = content[:len(content) - len(body)].partition("\n")[2].lstrip()
+    if "title" in metadata and (title is None or isinstance(title, (str, int, float))) and title != "":
+        # Keep the legacy YAML label, using the same line boundaries as the parser.
+        header = "\n".join(content[:len(content) - len(body)].splitlines()[1:]).lstrip()
         if not header.startswith("{"):
             for line in header.splitlines():
                 if line.startswith("title:"):
-                    return line.partition(":")[2].split("#", 1)[0].strip()
-        return str(title)
+                    title = line.partition(":")[2].strip().strip('"').strip("'")
+                    break
+    if isinstance(title, (int, float)) and not isinstance(title, bool):
+        title = str(title)
+    if isinstance(title, str) and _link_title(title, ""):
+        return title
     for _line_idx, line in _lines_outside_code(body, blank_inline_code=False):
         stripped = line.strip()
-        if stripped.startswith("# ") and not stripped.startswith("## "):
+        if stripped.startswith(("# ", "#\t")):
             heading = stripped[2:].strip()
-            if heading:
+            if _link_title(heading, ""):
                 return heading
     return stem
 
@@ -734,6 +736,8 @@ class MocConflict(ValueError):
 def _link_title(title, fallback):
     # "]]", "[[" or "|" inside a title would end or split the generated wikilink.
     cleaned = " ".join(re.sub(r"[\[\]|]", " ", title).split())
+    if MOC_START_MARKER in cleaned or MOC_END_MARKER in cleaned:
+        return fallback
     if len(cleaned) > MAX_MOC_TITLE_CHARS:
         cleaned = cleaned[:MAX_MOC_TITLE_CHARS].rstrip() + "…"
     return cleaned or fallback
