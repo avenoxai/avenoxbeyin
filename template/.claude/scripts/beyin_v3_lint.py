@@ -115,10 +115,12 @@ def _lines_outside_code(text, *, blank_inline_code=True):
 
 def _headings(text):
     headings = set()
-    for _, line in _lines_outside_code(text):
+    for _, line in _lines_outside_code(text, blank_inline_code=False):
+        # Match the raw line: a masked `a` span must not pass for heading indentation.
         match = HEADING_PATTERN.fullmatch(line)
         if match:
-            headings.add(_norm_key(match.group(1).strip().rstrip("#").strip()))
+            title = _blank_inline_code(line)[match.start(1):]
+            headings.add(_norm_key(title.strip().rstrip("#").strip()))
     return headings
 
 

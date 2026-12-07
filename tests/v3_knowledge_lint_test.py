@@ -167,6 +167,12 @@ class KnowledgeLintTest(unittest.TestCase):
         broken = linter.lint_vault(self.vault)['broken_links']
         self.assertEqual({link['raw'] for link in broken}, {'[[b#Code]]', '[[b#Broken]]'})
 
+    def test_masked_inline_code_is_not_heading_indentation(self):
+        (self.vault / 'b.md').write_text('`C`# Dili\n\n`a`## Notlar\n\n  ## Use `x` now\n## Var Olan\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#Dili]] [[b#Notlar]] [[b#Use `x` now]] [[b#Var Olan]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Dili]]', '[[b#Notlar]]'})
+
     def test_heading_link_needs_the_heading_on_one_line(self):
         (self.vault / 'b.md').write_text('#\nMissing\n## Var Olan\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#Missing]] [[b#Var Olan]]', encoding='utf-8')
