@@ -2501,7 +2501,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 if args.check:
                     result["server"] = jev_client().probe(state)
                 result["context_mode"] = jev_context_mode(vault)
-                result["remote_policy"] = jev_remote_policy(vault)
+                policy = jev_remote_policy(vault)
+                if policy["status"] != "absent":  # without the file the JSON stays as before
+                    result["remote_policy"] = policy
                 result = jev_advice(result)
             else:
                 if args.check:
@@ -2689,7 +2691,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['instruction_references'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['jev'] = jev_status(state)
             if result['jev'].get('configured'):  # without jev.json the advisor stays unimported
-                result['jev']['remote_policy'] = jev_remote_policy(vault)
+                policy = jev_remote_policy(vault)
+                if policy['status'] != 'absent':  # without the file the JSON stays as before
+                    result['jev']['remote_policy'] = policy
             if result['jev'].get('automatic_model_calls') and result['preferences'].get('context_mode') != 'turn':
                 result['jev']['context_mode'] = result['preferences'].get('context_mode')
                 result['jev'] = jev_advice(result['jev'])

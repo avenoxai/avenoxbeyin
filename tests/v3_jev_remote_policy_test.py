@@ -132,6 +132,27 @@ class RemotePolicyTest(unittest.TestCase):
         self.manual()
         self.assertEqual(self.sent_ids(), {'open', 'sibling', 'prefix', 'single-elsewhere'})
 
+    def test_turkish_dotted_and_dotless_i_match_like_any_other_case(self):
+        # str.casefold keeps ı and İ apart from i: a `kaldık` rule used to send `KALDIK/`.
+        self.note('upper', 'KALDIK/upper.md', TEXT + ' ' + MARKER + ' upper.')
+        self.note('dotted', 'İZMİR/dotted.md', TEXT + ' ' + MARKER + ' dotted.')
+        self.note('lower', 'arşiv/lower.md', TEXT + ' ' + MARKER + ' lower.')
+        self.policy({'local_only_folders': ['Yerel', 'kaldık', 'izmir', 'ARŞİV']})
+        self.config()
+        self.manual()
+        self.assertEqual(self.sent_ids(), {'open'})
+        self.assertNotIn(MARKER, self.payload())
+        self.assertEqual(advisor.remote_policy_status(self.vault)['missing_folders'], [])
+
+    def test_note_level_remote_allowed_true_never_overrides_a_listed_folder(self):
+        # Characterization: the folder rule only narrows, so the note stays local.
+        self.note('opted-in', 'Yerel/opted-in.md', TEXT + ' ' + MARKER + ' opted in.', remote_allowed=True)
+        self.policy({'local_only_folders': ['Yerel']})
+        self.config()
+        self.manual()
+        self.assertEqual(self.sent_ids(), {'open'})
+        self.assertNotIn(MARKER, self.payload())
+
     def test_note_created_after_the_policy_is_covered(self):
         self.policy({'local_only_folders': ['Yerel']})
         self.config()
@@ -252,6 +273,8 @@ class RemotePolicyTest(unittest.TestCase):
         '{"local_only_folders": ["Yerel"], "local_only_files": ["../disari.md"]}',  # escapes the vault
         '{"local_only_folders": ["/Yerel"]}',         # absolute
         '{"local_only_folders": ["."]}',              # the whole vault is not a folder rule
+        '{"local_only_folders": ["Yerel/*"]}',        # a pattern would match nothing as a literal path
+        '{"local_only_files": ["Yerel/hidden.m?"]}',  # same for ?
         '{"local_only_folders": ["Yerel"], "local_only_folders": []}',  # duplicate key
         '{"local_only_files": [' + ', '.join(['"a.md"'] * 15000) + ']}',  # over 64 KB
     )
@@ -375,7 +398,8 @@ class RemotePolicyCliTest(unittest.TestCase):
                 self.assertEqual(output.returncode, 0, output.stderr)
                 return json.loads(output.stdout)
 
-            self.assertEqual(cli('jev', 'status')['remote_policy'], {'status': 'absent'})
+            # Without the file the JSON is the same as before the policy existed.
+            self.assertNotIn('remote_policy', cli('jev', 'status'))
             (vault / '.beyin-remote.json').write_text('{"local_only_folders": ["Yerel"]}', encoding='utf-8')
             self.assertEqual(cli('jev', 'status')['remote_policy']['local_only_folders'], ['Yerel'])
             cli('jev', 'shadow')
@@ -383,6 +407,9 @@ class RemotePolicyCliTest(unittest.TestCase):
             status = cli('jev', 'status')
             self.assertEqual(status['remote_policy']['status'], 'error')
             self.assertEqual(cli('doctor')['jev']['remote_policy']['status'], 'error')
+            (vault / '.beyin-remote.json').unlink()
+            self.assertNotIn('remote_policy', cli('doctor')['jev'])
+            self.assertNotIn('remote_policy', cli('jev', 'status'))
             spec = importlib.util.spec_from_file_location('v3_remote_policy_entry', ROOT / 'scripts/beyin_entry.py')
             entry = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(entry)

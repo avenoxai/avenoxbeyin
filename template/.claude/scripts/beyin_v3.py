@@ -745,18 +745,19 @@ def _scope_key(value):
     return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
 
 
-def _scope_folder_exists(vault_root, folder):
+def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
     """Every configured folder must name a real vault folder under the matching rule.
 
     A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
-    its notes would silently join every other project's scope.
+    its notes would silently join every other project's scope. A caller with a wider
+    matching rule passes its own scope_key.
     """
     current = Path(vault_root)
     for part in folder.split("/"):
-        key = _scope_key(part)
+        key = scope_key(part)
         try:
             with os.scandir(current) as entries:
-                match = next((entry.name for entry in entries if entry.is_dir() and _scope_key(entry.name) == key), None)
+                match = next((entry.name for entry in entries if entry.is_dir() and scope_key(entry.name) == key), None)
         except OSError:
             return False
         if match is None:
