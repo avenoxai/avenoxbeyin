@@ -245,21 +245,34 @@ def _git_facts(vault):
 def _gitattributes_summary(vault):
     path = Path(vault) / '.gitattributes'
     try:
-        text = path.read_text(encoding='utf-8-sig', errors='replace')
+        with path.open(encoding='utf-8-sig', errors='replace', newline='\n') as handle:
+            text = handle.read()
         exists = True
     except OSError:
         text = ''
         exists = False
-    receipts_no_text = bool(re.search(r'(?m)^\s*receipts/\*\*\s+.*(?:-text|eol=lf)\b', text))
-    archive_no_text = archive_union_conflict = False
+    receipts_no_text = archive_no_text = archive_union_conflict = False
+    archive_pattern = '**/Arşiv/*.md'
+    quoted_archive = '"' + archive_pattern + '"'
+    union_rules = set()
     for line in text.split('\n'):
-        pattern, _, values = line.replace('\t', ' ').lstrip(' ').partition(' ')
-        if pattern in ('**/Arşiv/*.md', '"**/Arşiv/*.md"'):
-            attributes = values.split(' ')
+        # Git ends a line at LF and treats CR, tabs and spaces as token separators.
+        line = re.sub(r'[ \t\r]+', ' ', line).strip(' ')
+        if line in _UNION_RULES:
+            union_rules.add(line)
+        if line.startswith(quoted_archive):
+            pattern, values = archive_pattern, line[len(quoted_archive):]
+        else:
+            pattern, _, values = line.partition(' ')
+        if pattern not in ('receipts/**', archive_pattern):
+            continue
+        attributes = values.split(' ')
+        if pattern == 'receipts/**':
+            receipts_no_text = receipts_no_text or '-text' in attributes or 'eol=lf' in attributes
+        else:
             archive_no_text = archive_no_text or '-text' in attributes
             archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
-    lines = {re.sub(r'\s+', ' ', line.strip()) for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')}
-    missing_union = [rule for rule in _UNION_RULES if rule not in lines]
+    missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
     return {
         'exists': exists,
         'receipts_no_text': receipts_no_text,

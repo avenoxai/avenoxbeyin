@@ -606,6 +606,33 @@ class ComputersSyncTest(Base):
         self.assertTrue(summary["archive_no_text"])
         self.assertTrue(summary["archive_union_conflict"])
 
+    def test_gitattributes_archive_rules_use_git_line_boundaries(self):
+        vault, state = self.machine()
+        pattern = "**/Arşiv/*.md".encode("utf-8")
+        for content, matches in (
+            (pattern + b"\r-text merge=union\n", True),
+            (b"# comment\r" + pattern + b" -text merge=union\n", False),
+            (b'"' + pattern + b'"-text merge=union\n', True),
+        ):
+            with self.subTest(content=content):
+                (vault / ".gitattributes").write_bytes(content)
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertEqual(summary["archive_no_text"], matches)
+                self.assertEqual(summary["archive_union_conflict"], matches)
+
+    def test_gitattributes_receipt_rules_require_same_line_and_exact_attribute(self):
+        vault, state = self.machine()
+        for content, matches in (
+            (b"receipts/**\n*.txt -text\n", False),
+            (b"receipts/** example=eol=lf\n", False),
+            (b"receipts/**\reol=lf\n", True),
+            (b"receipts/**\tcustom -text\r\n", True),
+        ):
+            with self.subTest(content=content):
+                (vault / ".gitattributes").write_bytes(content)
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertEqual(summary["receipts_no_text"], matches)
+
     def test_gitattributes_archive_union_warning_explains_scope_with_all_rules_present(self):
         vault, state = self.machine()
         (vault / ".gitattributes").write_text(
