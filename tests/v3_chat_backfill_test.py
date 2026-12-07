@@ -683,6 +683,28 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(digest['messages'][0]['text'], 'Bağlantı: postgres://[REDACTED]@127.0.0.1/db')
         self.assertEqual(digest['redacted'], 1)
 
+    def test_show_checks_original_and_display_text_when_replacing_lone_surrogates(self):
+        from beyin_v3_secrets import redact
+
+        sid = '88888888-aaaa-4aaa-8aaa-000000000008'
+        day = '2026-10-03'
+        original = 'Soru\ud800 Yanıt'
+        transcript = Transcript(sid, self.vault, day)
+        transcript.raw(json.dumps({
+            'type': 'user', 'cwd': str(self.vault), 'timestamp': stamp(day),
+            'message': {'role': 'user', 'content': original},
+        }, ensure_ascii=True))
+        transcript.save(self.folder, self.base + 500)
+        self.enable()
+
+        with patch('beyin_v3_secrets.redact', wraps=redact) as filter_text:
+            digest = self.backfill.show(self.vault, self.state, h(sid))
+
+        displayed = 'Soru? Yanıt'
+        self.assertEqual(digest['messages'][0]['text'], displayed)
+        filter_text.assert_any_call(original, self.state)
+        filter_text.assert_any_call(displayed, self.state)
+
 
 class InstalledBackfillTest(unittest.TestCase):
     def setUp(self):

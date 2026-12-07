@@ -336,12 +336,15 @@ def _filtered(text, limit, state, counts):
     # still matches whole. A key block whose END lies past the margin is dropped from its header on.
     text, keys = _without_private_keys(text[:limit + REDACT_MARGIN])
     text, found = redact(text, state)
+    # The replacement can also introduce new matches in the displayed text.
+    display = text.encode('utf-8', 'replace').decode('utf-8')
+    if display != text:
+        text, display_found = redact(display, state)
+        found += display_found
     text, emails = EMAIL.subn('[e-posta]', text)
     text, phones = _phones(text)
     counts['redacted'] += keys + found + emails + phones
-    text = text if len(text) <= limit else text[:limit].rstrip() + ' [kırpıldı]'
-    # Replace lone surrogates after masking so '?' cannot change a secret match.
-    return text.encode('utf-8', 'replace').decode('utf-8')
+    return text if len(text) <= limit else text[:limit].rstrip() + ' [kırpıldı]'
 
 
 def _session(path, vault_keys, explicit, state, collect=False):
