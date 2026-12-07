@@ -300,6 +300,9 @@ bir kart yazılmadığı sürece tekrar denemede de arşive taşınmaz. Taşına
 kayıt kalmazsa `steps.compact` değeri `needs_rewrite`, sonuç `partial` olur;
 önizleme de aynı sonucu gösterir.
 
+Checkpoint, `receipt` adımını `learn` adımından önce çalıştırır. Makbuz aynı oturumun
+atıf yapılan kaynaklara bağlı önceki adaylarını sonuçlandırabilir, o çağrıda açılan adaylar açık kalır.
+
 Checkpoint makbuzu, bağımsız `receipt` komutuyla aynı yerel not atfı sayacını kullanır.
 Uygun notlara yapılan atıflar bir `event_id` için yalnız bir kez sayılır. Sayaç yazılamazsa
 makbuz geçerli kalır; aynı makbuz tekrar gönderildiğinde eksik sayaç tamamlanabilir.
