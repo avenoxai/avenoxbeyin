@@ -84,6 +84,7 @@ python3 beyin.py devices --sync-once --push   # temizse yereli de uzak depoya g�
 ```
 
 - `--sync-once` arka plan işi kurmaz, kirli çalışma ağacını sessizce commit/stash etmez (`dirty_worktree`, çıkış `2`) ve rebase çakışmasını sessizce ezmez (`conflict`, çıkış `2` + elle çözüm adımları).
+- `computers` kademesinde `devices`, `devices --plan --level computers`, `devices --sync-once` ve `doctor`, yerel Git sorgusu bekleyen stash girdileri bulursa sayılarını bildirir. Stash mesajları ve stash içindeki dosya adları gösterilmez.
 - `--apply --level solo` ile her zaman varsayılana dönülebilir (`devices-sync-last.json` dahil makine-yerel özet temizlenir).
 
 ## Git deposu olan vault
@@ -105,7 +106,7 @@ gerektirmez. Git dizinini eşitlenen klasörün dışında tut ya da bu vault'ta
   Bu komutu içermeyen eski bir motor sürümüne geri dönersen dosya yok sayılır.
 - Vault'a hiçbir dosya yazmaz; notları taşımaz, silmez, yeniden adlandırmaz. Vault'u eşitleme
   klasörüne taşımak senin adımındır.
-- `--detect`, `--plan` ve durum çıktısı ağa çıkmaz; git için yalnız yerel `rev-parse` çalışır.
+- `--detect`, `--plan` ve durum çıktısı yalnız yerel Git kontrolleri yapar.
 - `doctor` kademe açıkken bir satırla gösterir; kapalıyken yalnız `{"enabled": false}` yazar.
 
 ## Gerçek cihazda denenenler
