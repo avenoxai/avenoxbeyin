@@ -399,6 +399,40 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         self.assertEqual(launch.call_count, 2)
         self.assertEqual(result, {'status': 'vazgecildi'})
 
+    def test_second_ctrl_f_keeps_the_open_recall_when_windows_refuses_the_foreground(self):
+        # SetForegroundWindow returning 0 does not mean the window is gone: no second child, same PID.
+        yakala.configure_recall_side(self.state, 'acik')
+        first, second = Mock(pid=4321), Mock(pid=5432)
+        first.poll.return_value = second.poll.return_value = None
+        user = Mock()
+        user.FindWindowExW.side_effect = lambda _parent, prev, _cls, _title: 0 if prev else 888
+        user.IsWindowVisible.return_value = 1
+        user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({888: 4321})
+        user.IsIconic.return_value = 0
+        user.SetForegroundWindow.return_value = 0
+        seen = {}
+
+        def window_up_then_ctrl_f(root, _focus):
+            with patch.object(ctypes, 'WinDLL', return_value=user, create=True):
+                for timer in [t for t in root.timers if getattr(t[0], '__name__', '') == 'check']:
+                    root.timers.remove(timer)
+                    timer[0](*timer[1])
+                seen['seen'] = vars(root).get('_recall_seen')
+                root.bound['<Control-f>'](types.SimpleNamespace(widget=root))
+            seen['pid'], seen['process'] = vars(root).get('_recall_pid'), vars(root).get('_recall_process')
+        with patch.object(hatirla, 'launch', side_effect=[first, second]) as launch:
+            result, _root, _ = self.run_popup([
+                ('key', '<Control-f>'),
+                ('call', window_up_then_ctrl_f),
+                ('key', '<Escape>'),
+            ], windows=True)
+        self.assertTrue(seen['seen'])
+        user.SetForegroundWindow.assert_called_once_with(888)
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(seen['pid'], 4321)
+        self.assertIs(seen['process'], first)
+        self.assertEqual(result, {'status': 'vazgecildi'})
+
     def test_watcher_stops_once_the_window_is_seen_or_the_process_ends(self):
         yakala.configure_recall_side(self.state, 'acik')
         proc = Mock(pid=4321)
@@ -454,7 +488,7 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
             self.assertIsNone(yakala._focus_existing_recall(None))
         user_foreign.SetForegroundWindow.assert_not_called()
 
-        # Denied SetForegroundWindow returns None (caller relies on alive process check).
+        # A denied SetForegroundWindow still reports the window: it exists, only the focus was refused.
         user_denied = Mock()
         user_denied.FindWindowExW.side_effect = [888, 0]
         user_denied.IsWindowVisible.return_value = 1
@@ -462,7 +496,8 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         user_denied.IsIconic.return_value = 0
         user_denied.SetForegroundWindow.return_value = 0
         with patch.object(ctypes, 'WinDLL', return_value=user_denied, create=True):
-            self.assertIsNone(yakala._focus_existing_recall(4321))
+            self.assertEqual(yakala._focus_existing_recall(4321), 888)
+        user_denied.SetForegroundWindow.assert_called_once_with(888)
 
     def test_yakala_escape_closes_only_yakala_and_leaves_hatirla_untouched(self):
         yakala.configure_recall_side(self.state, 'acik')

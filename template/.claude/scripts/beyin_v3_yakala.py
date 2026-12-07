@@ -4623,7 +4623,11 @@ def _find_recall_window(pid, user32=None, *, configure=True):
 
 
 def _focus_existing_recall(pid):
-    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None."""
+    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None.
+
+    The HWND is returned even when Windows refuses the foreground: a refusal does not mean the window is
+    gone, and the caller must not start a second Hatırla beside it.
+    """
     if type(pid) is not int or pid <= 0:
         return None
     try:
@@ -4639,8 +4643,7 @@ def _focus_existing_recall(pid):
                 user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
-        if not user32.SetForegroundWindow(hwnd):
-            return None
+        user32.SetForegroundWindow(hwnd)  # 0 is a refused foreground (focus lock), not a missing window
         return hwnd
     except (AttributeError, OSError, TypeError, ValueError):
         return None
