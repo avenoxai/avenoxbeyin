@@ -201,6 +201,9 @@ def read_remote_policy(vault_root):
         entries = data.get(key, [])
         if not isinstance(entries, list):
             raise ValueError(key + ' must be a list')
+        if any(isinstance(entry, str) and ('*' in entry or '?' in entry) for entry in entries):
+            # A pattern read as a literal folder would match nothing and keep nothing local.
+            raise ValueError(key + ' entries are literal paths; * and ? are not supported')
         paths = []
         try:
             for entry in entries:
@@ -213,6 +216,14 @@ def read_remote_policy(vault_root):
             raise ValueError(key + ' entries must be vault-relative paths') from None
         policy[key] = paths
     return policy
+
+
+def _policy_key(value):
+    """_scope_key plus Turkish i: casefold keeps ı and İ apart from i, so `kaldık` missed `KALDIK`.
+
+    Folding them together can only match more paths, which keeps more notes local.
+    """
+    return _scope_key(value).replace('i\u0307', 'i').replace('ı', 'i')
 
 
 def remote_gate(store):
@@ -228,11 +239,11 @@ def remote_gate(store):
     policy = read_remote_policy(store.vault_root)
     if policy is None:
         return remote_allowed
-    folders = tuple(_scope_key(folder) + '/' for folder in policy['local_only_folders'])
-    files = {_scope_key(name) for name in policy['local_only_files']}
+    folders = tuple(_policy_key(folder) + '/' for folder in policy['local_only_folders'])
+    files = {_policy_key(name) for name in policy['local_only_files']}
 
     def local_only(source):
-        key = _scope_key(str(source))
+        key = _policy_key(str(source))
         return key in files or key.startswith(folders)
 
     def allowed(record):
@@ -251,7 +262,7 @@ def remote_policy_status(vault_root):
     if policy is None:
         return dict(status='absent')
     return dict(status='ok', **policy, missing_folders=[folder for folder in policy['local_only_folders']
-                                                         if not _scope_folder_exists(vault_root, folder)])
+                                                         if not _scope_folder_exists(vault_root, folder, _policy_key)])
 
 
 def _signature(records):
