@@ -1103,7 +1103,7 @@ with locked(engine):
         # 1. Creating via note-edit (content or text) or note-create (text or metadata) rejects NUL
         for req, pattern in (
             ({'source': 'new.md', 'expected_sha256': None, 'content': 'ok \x003_file.json\n'}, r'content .*NUL'),
-            ({'source': 'new.md', 'expected_sha256': None, 'text': 'ok \x003_file.json\n'}, r'text .*NUL'),
+            ({'source': 'new-text.md', 'expected_sha256': None, 'text': 'ok \x003_file.json\n'}, r'text .*NUL'),
         ):
             with self.subTest(req=req):
                 with self.assertRaisesRegex(ValueError, pattern):

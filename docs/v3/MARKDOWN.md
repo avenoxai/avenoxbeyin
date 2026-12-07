@@ -79,6 +79,8 @@ The line endings are read once per request, from the note before its first edit.
 
 Note sources and request text must be standard UTF-8. `note-read`, `note-edit` and sync leave a source holding CESU-8 or an encoded lone surrogate unchanged and name the byte offset in a `Utf8InputError` (sync reports it as a source warning). A `source`, `content`, `edits[].old`/`new`, `note-create` `text`/`metadata` value or JSON input that carries a lone surrogate, a CESU-8 surrogate pair or undecodable bytes is rejected with the same error before the note lock, so nothing is written. Text is never repaired or replaced; a JSON `\ud83d\ude00` escape pair is one valid character.
 
+Before taking the note lock, `note-edit` and `note-create` reject NUL (`U+0000`) in the source path, evidence references, and supplied write fields (`content`, `text`, `edits[].new`, and `metadata`). To repair a note that already contains NUL, use `note-read` to get its text and hash, then match the affected text in `edits[].old` and supply a NUL-free `edits[].new`.
+
 This is a same-machine cooperative protocol, not a distributed or multi-file transaction. Obsidian, older code already loaded in memory and raw filesystem writers cannot be made participants by changing instructions. Drain old write processes before installing the new engine and adapters together. An older compactor's inner lock only bridges compactor-to-compactor serialization; it does not make that old compactor safe against note-edit. An interrupted compact can leave duplicate archive entries on retry, as before. Generated capture/task/receipt workflows retain their own protocols and are outside the human-note writer contract.
 
 ## Receipts and recovery
