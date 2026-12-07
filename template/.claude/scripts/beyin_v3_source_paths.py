@@ -1,5 +1,6 @@
 """Shared source inventory rules for sync, migration and cooperative note writes."""
 
+from datetime import date
 import re
 
 
@@ -28,19 +29,29 @@ def scan_skips_file(name):
 # index with a warning, and never moved: the user decides which side is right.
 # The stamp may hold one level of parentheses: a Mac renamed "MacBook Pro (2)" names the copy, and
 # Dropbox numbers a repeated clash "(… conflicted copy 2026-10-06 (1))".
-_IN_STAMP = r'(?:[^()]|\([^()]*\))*'
+_DEVICE_NAME = r'(?:[^()]|\([^()]*\))+'
 _STAMP_WORDS = (r'\b(?:conflicted copy|case conflict|çakışan kopya|cakisan kopya'
                 r'|tekrarlanan kopya|çakışma kopyası|cakisma kopyasi)\b')
 # Keep flat stamps as before. Check their ending before trying each possible stamp word.
-# A nested title needs a service date and, if present, a numeric repeat suffix.
 _FLAT_STAMP = r'(?=[^()]*\)\.md\Z)[^()]*' + _STAMP_WORDS + r'[^()]*'
-_DATED_STAMP = _IN_STAMP + _STAMP_WORDS + r' \d{4}-\d{2}-\d{2}(?: \(\d+\))?'
+# Nested parentheses are supported for Dropbox's possessive, dated stamp.
+_DROPBOX_STAMP = (_DEVICE_NAME + r"['’]s conflicted copy (?P<dropbox_date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
+                  r'(?: \([0-9]+\))?')
 _STAMPED_COPY = re.compile(
-    r'.*\((?:' + _FLAT_STAMP + r'|' + _DATED_STAMP + r')\)\.md'
+    r'.*\((?:' + _FLAT_STAMP + r'|' + _DROPBOX_STAMP + r')\)\.md'
     r'|.*\.sync-conflict-\d{8}(?:-\d{6})?-[0-9A-Za-z]+\.md'
     r'|.*_conflict-\d{8}-\d{6}\.md', re.IGNORECASE)
 
 
 def stamped_copy(name):
     """True when a file-sync service named this file as the other side of a clash."""
-    return _STAMPED_COPY.fullmatch(name) is not None
+    match = _STAMPED_COPY.fullmatch(name)
+    if match is None:
+        return False
+    dropbox_date = match['dropbox_date']
+    if dropbox_date is not None:
+        try:
+            date.fromisoformat(dropbox_date)
+        except ValueError:
+            return False
+    return True

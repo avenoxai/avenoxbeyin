@@ -272,7 +272,8 @@ class SourceSyncTest(unittest.TestCase):
         # clash "(… conflicted copy 2026-10-06 (1))". Such a copy carries the original's own id.
         self.write()
         copies = ['notes/task (Synthetic MacBook Pro (2)\'s conflicted copy 2026-10-06).md',
-                  'notes/task (Synthetic Laptop\'s conflicted copy 2026-10-06 (1)).md']
+                  'notes/task (Synthetic Laptop\'s conflicted copy 2026-10-06 (1)).md',
+                  'notes/task (Synthetic MacBook Pro (2)’s conflicted copy 2024-02-29 (1)).md']
         for name in copies:
             self.write(name=name, body='Nebula calibration moved to owner Synthetic Auditor.\n')
         report = self.engine.sync()
@@ -286,7 +287,10 @@ class SourceSyncTest(unittest.TestCase):
 
     def test_conflict_copy_words_in_nested_note_titles_do_not_hide_notes(self):
         names = ('notes/plan (handling conflicted copy reports (draft)).md',
-                 'notes/plan (conflicted copy 2026-10-06 (draft)).md')
+                 'notes/plan (conflicted copy 2026-10-06 (draft)).md',
+                 'notes/plan (handling conflicted copy 2026-10-06 (2)).md',
+                 'notes/plan (Windows (NTFS) case conflict 2026-10-06).md',
+                 'notes/plan (Mac (2)\'s conflicted copy 2026-02-29).md')
         for index, name in enumerate(names):
             self.write(name=name, id=f'guide-{index}')
         report = self.engine.sync()
