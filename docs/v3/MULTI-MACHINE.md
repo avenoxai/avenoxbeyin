@@ -228,8 +228,9 @@ receipts/** -text
 **`receipts/** -text` ve `**/Arşiv/*.md -text`:** Git for Windows varsayılanı `core.autocrlf=true`, eşitlenen
 receipt ve aylık arşiv kaynaklarını CRLF'ye çevirebilir. Güncel motor yalnız satır sonu farkını tolere etse de
 eski istemciler satır sonu değişiminde bayt/uzunluk uyuşmazlığı bildirebilir.
-`-text` gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler; `eol=lf` de
-kullanılabilir.
+`-text` gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler. CRLF içeren arşivlerde
+`eol=lf` baytları LF'ye dönüştürür, bu yüzden arşivler için `-text` kullan. Receipt'ler için
+`eol=lf` de kullanılabilir.
 
 **`merge=union`:** Git iki tarafın satırlarını da tutar, çakışma çıkarmaz. Satır silmez ama
 çift bırakabilir ve ortak kapanış satırlarını tekilleştirebilir. Bu yüzden yalnız yeni kaydın eklendiği,

@@ -251,8 +251,13 @@ def _gitattributes_summary(vault):
         text = ''
         exists = False
     receipts_no_text = bool(re.search(r'(?m)^\s*receipts/\*\*\s+.*(?:-text|eol=lf)\b', text))
-    archive_no_text = bool(re.search(r'(?m)^\s*\*\*/Arşiv/\*\.md\s+(?:.*\s)?-text(?:\s|$)', text))
-    archive_union_conflict = bool(re.search(r'(?m)^\s*\*\*/Arşiv/\*\.md\s+(?:.*\s)?merge=union(?:\s|$)', text))
+    archive_no_text = archive_union_conflict = False
+    for line in text.split('\n'):
+        pattern, _, values = line.replace('\t', ' ').lstrip(' ').partition(' ')
+        if pattern in ('**/Arşiv/*.md', '"**/Arşiv/*.md"'):
+            attributes = values.split(' ')
+            archive_no_text = archive_no_text or '-text' in attributes
+            archive_union_conflict = archive_union_conflict or 'merge=union' in attributes
     lines = {re.sub(r'\s+', ' ', line.strip()) for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')}
     missing_union = [rule for rule in _UNION_RULES if rule not in lines]
     return {
@@ -441,16 +446,15 @@ def _plan_computers(vault, location, manual, warnings):
         if not comp['upstream']:
             manual.append('Track your remote branch: git branch --set-upstream-to=origin/' + (comp['branch'] or 'main'))
     attrs = comp['gitattributes']
+    scope = ('This check looks for rule lines in the root .gitattributes file. Verify the attributes Git applies '
+             'to a particular archive file with `git check-attr text merge -- <archive-file>`.')
     if attrs['archive_union_conflict']:
         warnings.append('Remove `**/Arşiv/*.md merge=union` from .gitattributes and use `**/Arşiv/*.md -text` instead: '
                         'union merge deduplicates `<!-- /beyin-compact-v1 -->` closers and breaks archive verification '
-                        '(see docs/v3/MULTI-MACHINE.md).')
+                        '(see docs/v3/MULTI-MACHINE.md). ' + scope)
     if not attrs['receipts_no_text'] or not attrs['archive_no_text'] or attrs['missing_union_rules']:
         manual.append('Add the recommended rules to .gitattributes (receipts/** -text, **/Arşiv/*.md -text, and '
-                      'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). '
-                      'This check only looks for the rule lines in the root .gitattributes: the attribute Git '
-                      'actually applies to a given archive file follows the last matching pattern, so verify the '
-                      'effective rule with `git check-attr text -- <archive-file>`.')
+                      'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). ' + scope)
     if comp['in_progress_conflict']:
         warnings.append('An unresolved merge or rebase is currently in progress in this vault; resolve it before syncing.')
     manual.append('Run `beyin.py devices --sync-once` (or `--sync-once --push`) to sync commits and refresh the local index.')
