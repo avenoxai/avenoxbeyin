@@ -172,10 +172,9 @@ APP_JS = r"""
       alan.append(kart('Doktor', 'Okunamadı', el('span', { class: 'rozet kotu', text: sonuclar[0].reason.message })));
     }
     if (sonuclar[1].status === 'fulfilled') {
-      const sayim = {};
-      sonuclar[1].value.gorevler.forEach(function (g) { sayim[g.durum] = (sayim[g.durum] || 0) + 1; });
-      const acik = sonuclar[1].value.gorevler.filter(function (g) { return g.acik; }).length;
-      alan.append(kart('Açık görev', String(acik), el('span', { class: 'rozet', text: (sayim.active || 0) + ' aktif · ' + (sayim.blocked || 0) + ' engellenmiş' })));
+      const sayim = sonuclar[1].value.acik_sayilari;
+      alan.append(kart('Açık görev', String(sayim.toplam),
+        el('span', { class: 'rozet', text: sayim.aktif + ' aktif · ' + sayim.engellenmis + ' engellenmiş' })));
     }
     const liste = bosalt($('kokpit-makbuzlar'));
     if (sonuclar[2].status === 'fulfilled') {
@@ -193,7 +192,7 @@ APP_JS = r"""
     const secim = el('select', { 'aria-label': 'Durum', disabled: SALT_OKUNUR });
     if (durumlar.indexOf(secili) < 0) {
       // A hand-written status the board has no column for: shown as is, until a column is chosen.
-      secim.append(el('option', { value: '', text: secili || 'durum yok', selected: true, disabled: true }));
+      secim.append(el('option', { value: '', text: secili && secili.trim() ? secili : 'durum yok', selected: true, disabled: true }));
     }
     durumlar.forEach(function (d) { secim.append(el('option', { value: d, text: DURUM[d] || d, selected: d === secili })); });
     return secim;

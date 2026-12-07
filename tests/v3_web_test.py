@@ -1060,6 +1060,33 @@ class WebReviewTest(WebFixture):
         self.assertIn(b'/api/gozden-gecir', js)
 
 
+class WebTaskSummaryTest(unittest.TestCase):
+    def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for ident, status, visibility in (
+                ('active', 'Active', 'public'), ('blocked', 'blocked', 'public'),
+                ('custom', 'todo', 'public'), ('closed', 'Done', 'public'),
+                ('hidden', 'blocked', 'private'),
+            ):
+                metadata = {'id': ident, 'kind': 'task', 'title': ident, 'revision': 1,
+                            'status': status, 'visibility': visibility}
+                (vault / 'tasks' / (ident + '.md')).write_text(
+                    '---\n' + json.dumps(metadata) + '\n---\nSynthetic task.\n',
+                    encoding='utf-8', newline='\n',
+                )
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                data = core.tasks()
+            self.assertTrue(data['kisaltildi'])
+            self.assertEqual(data['toplam'], 4)
+            self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
+            self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
+
+
 class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
