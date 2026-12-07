@@ -288,9 +288,13 @@ def _stash_warning(count):
 
 def _stash_count(vault, *, known_repo=False):
     """Count pending Git stash entries in this vault without reading stash messages or paths."""
-    if not known_repo and not _git_facts(vault).get('repository'):
+    try:
+        if not known_repo and not _git_facts(vault).get('repository'):
+            return 0
+        out = _git(vault, 'stash', 'list', '--format=%H', '--no-show-signature')
+    except OSError:
+        # An unavailable Git probe must not prevent reporting the sync result.
         return 0
-    out = _git(vault, 'stash', 'list', '--format=%H')
     if out.returncode != 0:
         return 0
     return sum(1 for line in out.stdout.splitlines() if line.strip())
@@ -311,7 +315,6 @@ def _computers_readiness(vault):
             'gitattributes': attrs,
             'in_progress_conflict': False,
             'dirty': False,
-            'stash_count': 0,
         }
     branch_out = _git(vault, 'symbolic-ref', '--short', 'HEAD')
     branch = branch_out.stdout.strip() if branch_out.returncode == 0 and branch_out.stdout.strip() else None
@@ -330,7 +333,6 @@ def _computers_readiness(vault):
         'gitattributes': attrs,
         'in_progress_conflict': _in_progress_conflict(vault),
         'dirty': dirty,
-        'stash_count': _stash_count(vault, known_repo=True),
     }
 
 
@@ -464,9 +466,11 @@ def _plan_computers(vault, location, manual, warnings):
                       'Last-Session.md, Journal.md, Arşiv/*.md; see docs/v3/MULTI-MACHINE.md).')
     if comp['in_progress_conflict']:
         warnings.append('An unresolved merge or rebase is currently in progress in this vault; resolve it before syncing.')
-    if comp['stash_count']:
-        warnings.append(_stash_warning(comp['stash_count']))
+    stash_count = _stash_count(vault, known_repo=True) if comp['repository'] else 0
+    if stash_count:
+        warnings.append(_stash_warning(stash_count))
     manual.append('Run `beyin.py devices --sync-once` (or `--sync-once --push`) to sync commits and refresh the local index.')
+    return stash_count
 
 
 def plan(vault, state, options):
@@ -475,13 +479,14 @@ def plan(vault, state, options):
     settings = normalize(options, state)
     stored, valid = read_settings(state)
     manual, warnings = [], []
+    stash_count = 0
     location = sync_location(vault)
     if sync_location(state)['service']:
         warnings.append('The runtime state is inside a file sync folder. Keep it outside: a synced SQLite index gets corrupted.')
 
     choice = settings['phone_sync']
     if settings['level'] == 'computers':
-        _plan_computers(vault, location, manual, warnings)
+        stash_count = _plan_computers(vault, location, manual, warnings)
     elif choice == 'icloud':
         if sys.platform != 'darwin':
             warnings.append('The iCloud bridge is built for a Mac. On other systems iCloud Drive may be missing or keep '
@@ -513,8 +518,11 @@ def plan(vault, state, options):
     elif facts.get('git_file_in_vault'):
         warnings.append('The vault holds a .git file that points to this machine\'s git directory by absolute path. '
                         'A file sync service carries it to other devices, where that path is wrong (see ' + DOC + ').')
-    return {'level': settings['level'], 'phone_sync': choice, 'manual_steps': manual, 'warnings': warnings,
-            'settings': settings, 'changes_settings': not valid or settings != stored}
+    result = {'level': settings['level'], 'phone_sync': choice, 'manual_steps': manual, 'warnings': warnings,
+              'settings': settings, 'changes_settings': not valid or settings != stored}
+    if stash_count:
+        result['stash_count'] = stash_count
+    return result
 
 
 def public_plan(result):
@@ -573,9 +581,15 @@ def sync_once(vault, state, *, push=False, sync_callback=None):
                            'beyin.py devices --apply --level computers')
     try:
         with _sync_lock(state):
-            return _run_sync_once(vault, state, push=push, sync_callback=sync_callback)
+            result = _run_sync_once(vault, state, push=push, sync_callback=sync_callback)
+            stash_count = _stash_count(vault, known_repo=True)
     except _BusyLockError as exc:
-        return {'status': 'busy', 'pushed': False, 'rebased': False, 'message': str(exc)}
+        result = {'status': 'busy', 'pushed': False, 'rebased': False, 'message': str(exc)}
+        stash_count = _stash_count(vault)
+    if stash_count:
+        result['stash_count'] = stash_count
+        result.setdefault('warnings', []).append(_stash_warning(stash_count))
+    return result
 
 
 def _run_sync_once(vault, state, *, push, sync_callback):
@@ -711,8 +725,5 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     }
     if sync_summary is not None:
         result['sync'] = sync_summary
-    if comp['stash_count']:
-        result['stash_count'] = comp['stash_count']
-        result['warnings'] = [_stash_warning(comp['stash_count'])]
     _write_last_sync(state, result)
     return result
