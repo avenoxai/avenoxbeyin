@@ -995,6 +995,19 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["broken_links_count"], 0)
 
+    def test_markdown_link_query_is_not_part_of_the_filename(self):
+        self._write_notes(self.vault, {
+            'notes/source.md': '[note](target.md?view=1#Details)\n'
+                               '[same](?view=1) [unfinished](<draft.md?view=1)\n'
+                               '[missing](missing.md?view=1)\n'
+                               '[encoded](missing%3Fname.md?view=1)\n'
+                               '[section](<target.md?view=1#Missing>)\n',
+            'notes/target.md': '# Target\n## Details\n',
+        })
+        broken = self._lint_cli()['broken_links']
+        self.assertEqual([(link['line'], link['target']) for link in broken],
+                         [(3, 'missing.md'), (4, 'missing?name.md'), (5, 'target.md')])
+
     def test_markdown_link_target_may_hold_parentheses(self):
         # CommonMark keeps balanced parentheses in a destination, and <...> may hold any; Obsidian
         # writes [a](Toplantı%20(eski).md) for such a file. The target was cut at the first ")".
