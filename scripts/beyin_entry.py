@@ -1913,11 +1913,27 @@ def _extract_command(argv):
     return command if command is not None else 'doctor'
 
 
+def _print_version(as_json):
+    """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
+    try:
+        version = (Path(__file__).resolve().parent / '.beyin-version').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeError):
+        version = ''
+    if not version:
+        print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin surumu bilinmiyor: .beyin-version okunamadi.'})
+              if as_json else 'Beyin surumu bilinmiyor: .beyin-version okunamadi.', file=sys.stderr)
+        return 1
+    print(json.dumps({'version': version}) if as_json else 'Beyin ' + version)
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
+    if argv == ['--version']:
+        return _print_version(force_json)
     found_command, default_doctor = _scan_leading_argv(argv)
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:
