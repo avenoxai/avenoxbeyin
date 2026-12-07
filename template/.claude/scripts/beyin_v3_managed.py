@@ -62,17 +62,20 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
     try:
         if name in ("AGENTS.md", "CLAUDE.md"):
             pattern = re.escape(START) + r".*?" + re.escape(END)
-            current_text, baseline_text = current.decode(), baseline.decode()
+            current_text = current.decode()
             blocks = re.findall(pattern, current_text, re.S)
             if "agents_block" in user_excluded and not blocks:
                 return True
             imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current_text))
-            baseline_blocks = re.findall(pattern, baseline_text, re.S)
-            baseline_imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(baseline_text))
-            # An importing CLAUDE.md already receives the block through AGENTS.md; a file
-            # managed through an import owns that import line the way other routers own the block.
+            # An importing CLAUDE.md already receives the block through AGENTS.md.
             if imports and not blocks: return True
-            if baseline_imports and not baseline_blocks and not imports: return False
+            baseline_text = baseline.decode()
+            baseline_blocks = re.findall(pattern, baseline_text, re.S)
+            # Protect the stock import and the import recognized directly after a leading BOM.
+            if name == "CLAUDE.md" and not baseline_blocks and not imports:
+                bom_import = baseline_text.startswith("\ufeff") and AGENTS_IMPORT.match(baseline_text)
+                if baseline == CLAUDE_IMPORT or bom_import:
+                    return False
             return baseline_blocks == blocks
         if name == ".beyin-runtime.json":
             # The installer pins a resolved absolute path. A pin that is not absolute here was

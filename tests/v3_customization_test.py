@@ -1,5 +1,6 @@
 """Local skill customizations and read-only diagnostics on an installed vault."""
 import base64
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -222,3 +223,34 @@ class CustomizationTest(unittest.TestCase):
                 self.assertIn('CLAUDE.md', upd2.stderr.decode('utf-8'))
                 self.assertEqual(before, (snapshot(vault), snapshot(state)))
 
+    def test_claude_md_non_bom_import_removal_keeps_previous_behavior(self):
+        claude = self.vault / 'CLAUDE.md'
+        local = b'# Local rules\n'
+        claude.write_bytes(local + b'@./AGENTS.md\n')
+        saved = install(self.vault, self.state, self.env)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+
+        claude.write_bytes(local)
+        self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
+        reinstalled = install(self.vault, self.state, self.env)
+        self.assertEqual(reinstalled.returncode, 0, reinstalled.stderr)
+        self.assertTrue(claude.read_bytes().startswith(local))
+
+    def test_claude_md_current_import_and_exclusion_bypass_invalid_baseline(self):
+        manifest_path = self.state / 'v3-install.json'
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        baseline = b'\xff'
+        manifest['files']['CLAUDE.md'].update(
+            installed_hash=hashlib.sha256(baseline).hexdigest(),
+            installed_content=base64.b64encode(baseline).decode('ascii'),
+        )
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8', newline='\n')
+
+        claude = self.vault / 'CLAUDE.md'
+        with self.subTest('current import'):
+            claude.write_bytes(b'@AGENTS.md\nLocal rules\n')
+            self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
+        with self.subTest('agents_block exclusion'):
+            claude.write_bytes(b'Local rules\n')
+            (self.vault / '.beyin-exclusions.json').write_text('["agents_block"]', encoding='utf-8')
+            self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
