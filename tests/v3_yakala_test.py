@@ -1469,6 +1469,17 @@ class YakalaUnitTest(unittest.TestCase):
             plist = plistlib.loads(agent.read_bytes())
             self.assertIs(plist['KeepAlive'], True)
 
+    def test_mac_install_keeps_launchd_log_out_of_the_vault_state(self):
+        import plistlib
+        state, agent = Path(self.tmp.name) / 'volumes-state', Path(self.tmp.name) / 'agent.plist'
+        home = Path(self.tmp.name) / 'home'
+        with patch.object(yakala.Path, 'home', return_value=home):
+            with self.mac(agent, lambda cmd, **_opt: subprocess.CompletedProcess(cmd, 0, b'\tstate = running\n', b'')):
+                yakala.install(self.vault, state)
+        log =Path(plistlib.loads(agent.read_bytes())['StandardErrorPath'])
+        self.assertEqual(log, home / 'Library/Logs/beyin-yakala.log')
+        self.assertTrue(log.parent.is_dir())
+
     def mac(self, agent, launchctl):
         """The macOS branches on any OS: a temp LaunchAgent path, `launchctl` answers every subprocess.run."""
         import contextlib

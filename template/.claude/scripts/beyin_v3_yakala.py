@@ -8123,6 +8123,12 @@ def _launch_agent():
     return Path.home() / 'Library/LaunchAgents' / (LAUNCH_LABEL + '.plist')
 
 
+def _launch_log():
+    """launchd opens this file before it starts the listener and fails the job with EX_CONFIG (78)
+    when it cannot: a vault state on an external volume must not hold it, so it lives in the user's Library."""
+    return Path.home() / 'Library/Logs/beyin-yakala.log'
+
+
 def _listener_ok(wait=1.2):
     """The listener exits at once when another app already owns the combination.
 
@@ -8511,7 +8517,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         plist = {'Label': LAUNCH_LABEL, 'RunAtLoad': True, 'KeepAlive': True,
                  'ProgramArguments': [sys.executable, str(runner), 'dinle', '--vault', str(vault),
                                       '--keycode', str(keycode), '--mods', str(modifiers)],
-                 'ProcessType': 'Interactive', 'StandardErrorPath': str(state / 'yakala' / 'dinleyici.log'),
+                 'ProcessType': 'Interactive', 'StandardErrorPath': str(_launch_log()),
                  'EnvironmentVariables': {'PATH': _mac_path(),
                                           'LANG': 'en_US.UTF-8'}}
         agent = _launch_agent()
@@ -8519,6 +8525,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         if previous and previous != str(vault):
             done['onceki_vault'] = previous  # the hotkey moves to this vault
         agent.parent.mkdir(parents=True, exist_ok=True)
+        _launch_log().parent.mkdir(parents=True, exist_ok=True)
         domain = 'gui/' + str(os.getuid())
         subprocess.run(['launchctl', 'bootout', domain + '/' + LAUNCH_LABEL], capture_output=True)
         agent.write_bytes(plistlib.dumps(plist))
