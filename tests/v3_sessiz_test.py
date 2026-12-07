@@ -4,6 +4,7 @@ import io
 from contextlib import redirect_stdout, redirect_stderr
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -257,6 +258,15 @@ class SessizInstalledTest(unittest.TestCase):
         result = self.sessiz('legacy2', *py(child), encoding='cp1252', PYTHONIOENCODING='cp1252')
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertEqual(result.stdout.splitlines()[1:], [line])
+
+    @unittest.skipUnless(hasattr(signal, 'SIGKILL'), 'POSIX signals')
+    def test_command_ended_by_a_signal_exits_128_plus_signal(self):
+        # Review of #1356: the negative return code leaked out as rc=-9 and exit status 247.
+        result = self.sessiz('killed', *py('import os, signal; print("ERROR x", flush=True); '
+                                           'os.kill(os.getpid(), signal.SIGKILL)'))
+        self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+        self.assertRegex(result.stdout, r'^FAIL killed rc=137  ')
+        self.assertEqual(result.stdout.splitlines()[1:], ['ERROR x'])
 
 
 if __name__ == '__main__':

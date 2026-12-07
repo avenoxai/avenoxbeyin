@@ -7,7 +7,7 @@ never share a log. The log is written to a fresh private temp file that replaces
 planted symlink, junction or hardlink at the log name is replaced, never followed or truncated, and a
 link as a log folder is refused. Screen gets one status line; a failure adds at most 20 error lines
 from the last MAX_SCAN bytes of the log, each passed through the secret filter. The exit code is the
-command's. No network. Stdlib only.
+command's; a command ended by a signal reports 128 + signal, like a shell. No network. Stdlib only.
 """
 import hashlib
 import os
@@ -111,6 +111,8 @@ def main(argv, vault, *, state, format_line=str):
         with os.fdopen(fd, 'w+b') as out:
             try:
                 code = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+                if code < 0:  # ended by signal N (POSIX): 128 + N like a shell, not a negative or wrapped status
+                    code = 128 - code
             except OSError as exc:
                 out.write(('beyin sessiz: komut baslatilamadi: ' + str(exc) + '\n').encode('utf-8'))
                 code = 127
