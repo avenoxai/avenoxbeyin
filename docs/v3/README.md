@@ -78,3 +78,5 @@ Gerçek kullanımda kancanın enjekte ettiği kaynakların sonradan açılıp a�
 ### Kasanın verdiği cevabı sınama
 
 `beyin.py selftest --mode context --limit 3 --budget 8000` mevcut indeks üzerinde, `context --no-sync` ile aynı kayıt metnini puanlar. Sorunun `sentence` değeri bütçeye sığmayan bölümde kaldıysa sonuçta `truncated` sayılır. Soru dosyasında bir `source` veya kabul ettiğin yolları içeren bir `sources` listesi kullanabilirsin. Bu mod önceki ölçümü değiştirmez.
+
+Selftest, soru dosyasını ve aday modunda kullanılan `selftest-last.json` özetini UTF-8 BOM ile de okuyabilir.
