@@ -484,9 +484,9 @@ python3 scripts/install_v3.py --vault "/yol/Beynim" --state "<bu makinenin state
 python3 scripts/install_v3.py --vault "/yol/Beynim" --state "<bu makinenin state klasörü>" --adopt-foreign-machine-files
 ```
 
-`--plan` çıktısındaki `adopt` listesi değişecek dosyaları verir; kurulum sonucunda aynı liste
-`adopted_machine_files` alanındadır. Bayrak yalnız şu üretilmiş dosyalara ve yalnız sayılan
-alanlara bakar:
+`--plan` çıktısındaki `adopt` listesi sahiplenilecek dosyaları verir. Sahiplenme yapıldığında
+kurulum sonucunda bu liste `adopted_machine_files` alanındadır. Bayrak yalnız şu üretilmiş
+dosyalara ve sayılan alanlara bakar:
 
 | Dosya | Farklı olabilen alan |
 | --- | --- |
@@ -495,7 +495,8 @@ alanlara bakar:
 | `.opencode/plugins/beyin-v3.js` | `PYTHON` |
 | `.omp/hooks/pre/beyin-v3.ts`, `.pi/extensions/beyin-v3.ts` | `PYTHON`, `VAULT` |
 | `.kiro/hooks/beyin-v3.json` | her komuttaki Python, vault ve state yolu |
-| `Beyni Güncelle.command` / `.sh` / `.desktop`, `Beyni Guncelle.cmd` | Python ve `beyin.py` yolu |
+| `Beyni Güncelle.command` / `.sh`, `Beyni Guncelle.cmd` | Python ve `beyin.py` yolu |
+| `Beyni Güncelle.desktop` | `Beyni Güncelle.sh` yolu |
 
 Dosyanın geri kalan her baytı bu sürümün yazacağıyla aynı olmalıdır (satır sonu farkı sayılmaz).
 Şu durumlarda bayrak verilse de kurucu `Unmanaged file conflict` ile durur ve hiçbir şeyi
@@ -507,8 +508,8 @@ değiştirmez:
   ve Kiro dosyaları da bu gruptadır.
 - Dosyanın kendisi ya da vault ile arasındaki bir klasör sembolik bağlantı ya da junction ise.
 - Listede olmayan kayıtsız bir kurulum dosyası planlanandan farklıysa (örneğin başka sürümün
-  `beyin_v3*.py` betikleri). Vault'taki sürüm bu paketten eskiyse önce `.beyin-version`
-  dosyasındaki sürümün paketiyle kayıt oluşturulur, sonra `beyin.py update` çalıştırılır.
+  `beyin_v3*.py` betikleri). Kurtarma için `.beyin-version` dosyasındaki sürümün paketi de
+  bu bayrağı desteklemelidir. O paketle kayıt oluşturulduktan sonra `beyin.py update` çalıştırılır.
 
 Değiştirilen dosyaların önceki baytları kurulum kaydında saklanır: `--uninstall` onları geri
 yazar, kurulumdan hemen sonraki `beyin.py rollback` de aynı baytlara döner. Yarıda kesilen bir

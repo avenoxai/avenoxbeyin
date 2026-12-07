@@ -9,14 +9,13 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import traceback
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import INSTALLER, ROOT, inherited_env, run_python, snapshot
+from v3_package_helpers import INSTALLER, ROOT, isolated_env, run_python, snapshot
 
 VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8-sig').strip()
 FLAG = '--adopt-foreign-machine-files'
@@ -39,10 +38,10 @@ class AdoptForeignMachineFilesTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         # Windows TEMP may use an 8.3 alias; the installer persists resolved paths.
         root = Path(self.temp.name).resolve()
-        self.env = inherited_env(PYTHONDONTWRITEBYTECODE='1', BEYIN_V3_NO_SPAWN='1')
+        self.env = isolated_env(root / 'home')
         other = root / 'other machine/Synthetic Vault'
         other.mkdir(parents=True)
-        (other / 'proof.md').write_text('Synthetic user note.\n', encoding='utf-8')
+        (other / 'proof.md').write_text('Synthetic user note.\n', encoding='utf-8', newline='\n')
         first = self.installer(other, root / 'other state')
         self.assertEqual(first.returncode, 0, first.stderr)
         # The same vault as this machine sees it: another path, and no record in its own state.
@@ -117,7 +116,7 @@ class AdoptForeignMachineFilesTest(unittest.TestCase):
             'Hermes plugin shim for Beyin V3; the implementation lives in the vault.',
             'Hermes plugin shim for Beyin V3 (older synthetic release layout).')
         self.assertNotEqual(older, path.read_text(encoding='utf-8'))
-        path.write_text(older, encoding='utf-8')
+        path.write_text(older, encoding='utf-8', newline='\n')
         self.before = snapshot(self.vault)
         self.assertIn('Unmanaged file conflict ' + HERMES, self.refused(self.installer(self.vault, self.state, FLAG)))
 
@@ -146,13 +145,25 @@ class AdoptForeignMachineFilesTest(unittest.TestCase):
                 except OSError as exc:
                     self.skipTest('symlinks unavailable: ' + str(exc))
                 before = snapshot(vault)
-                result = self.installer(vault, self.state, FLAG)
-                self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn('Unmanaged file conflict', json.loads(result.stderr)['message'])
-                self.assertEqual(snapshot(vault), before)
-                self.assertFalse((self.state / 'v3-install.json').exists())
+                for arguments in (('--plan', FLAG), (FLAG,)):
+                    self.assert_link_refused(self.installer(vault, self.state, *arguments))
+                    self.assertEqual(snapshot(vault), before)
 
-    def assert_link_refused(self, vault, result):
+    def test_symlink_to_current_stock_is_refused(self):
+        # Install once at the destination so the OMP bytes already match the plan.
+        first = self.installer(self.vault, self.state, FLAG)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.state = self.state.parent / 'empty state'
+        target = self.vault / OMP
+        stock = target.with_name('stock-copy.ts')
+        target.replace(stock)
+        try:
+            target.symlink_to(stock)
+        except OSError as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        self.assert_link_refused(self.installer(self.vault, self.state, '--plan', FLAG))
+
+    def assert_link_refused(self, result):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('Unmanaged file conflict ' + OMP + ' (symlink or junction path rejected)',
                       json.loads(result.stderr)['message'])
@@ -171,13 +182,14 @@ class AdoptForeignMachineFilesTest(unittest.TestCase):
         folder = (vault / OMP).parent
         moved = vault.parent / 'junction target'
         folder.replace(moved)
-        done = subprocess.run(['cmd', '/c', 'mklink', '/J', str(folder), str(moved)], capture_output=True, timeout=10)
+        done = subprocess.run(['cmd', '/c', 'mklink', '/J', str(folder), str(moved)], env=self.env,
+                              capture_output=True, timeout=10)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.addCleanup(lambda: os.rmdir(folder))
         before, target = snapshot(vault), snapshot(moved)
         for arguments in (('--plan', FLAG), (FLAG,)):
             with self.subTest(arguments=arguments):
-                self.assert_link_refused(vault, self.installer(vault, self.state, *arguments))
+                self.assert_link_refused(self.installer(vault, self.state, *arguments))
                 self.assertEqual(snapshot(vault), before)
                 self.assertEqual(snapshot(moved), target)
 
@@ -213,13 +225,33 @@ class AdoptForeignMachineFilesTest(unittest.TestCase):
         def appears_later(vault, name):
             # The plan saw a plain folder; the apply-time check sees a link.
             callers = {frame.name for frame in traceback.extract_stack(limit=4)}
-            return 'refuse_linked_adoption' in callers or check(vault, name)
+            return 'verify_adoption' in callers or check(vault, name)
 
         with patch.dict(os.environ, self.env, clear=True), \
                 patch.object(installer, 'linked_machine_file', appears_later):
             with self.assertRaisesRegex(ValueError, 'symlink or junction path rejected'):
                 installer.install(self.vault, self.state, version=VERSION, adopt_foreign=True)
         self.assertEqual(snapshot(self.vault), self.before)
+        self.assertFalse((self.state / 'v3-install.json').exists())
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_user_edit_after_classification_is_refused(self):
+        installer = load_installer()
+        classify = installer.foreign_machine_file
+        path = self.vault / OMP
+        edited = path.read_bytes() + b'// User edit from another editor.\n'
+
+        def classify_then_edit(name, planned, current):
+            result = classify(name, planned, current)
+            if name == OMP and result:
+                path.write_bytes(edited)
+            return result
+
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(installer, 'foreign_machine_file', classify_then_edit):
+            with self.assertRaisesRegex(ValueError, 'changed during adoption'):
+                installer.install(self.vault, self.state, version=VERSION, adopt_foreign=True)
+        self.assertEqual(path.read_bytes(), edited)
         self.assertFalse((self.state / 'v3-install.json').exists())
         self.assertFalse((self.state / 'update-journal.json').exists())
 
@@ -283,6 +315,7 @@ class MachineFileShapeTest(unittest.TestCase):
             self.assertEqual(self.installer.command_argv(windows), argv)
         _, windows = self.installer.commands(['python', 'beyin.py', 'update'])
         self.assertIsNone(self.installer.command_argv(windows.replace('powershell.exe', 'pwsh-other.exe')))
+        self.assertIsNone(self.installer.command_argv(windows + ' -NoLogo'))
         self.assertIsNone(self.installer.command_argv('python  beyin.py update'))
         self.assertIsNone(self.installer.command_argv('python beyin.py update; rm -rf x'.replace('; ', "';' ")))
 
@@ -350,6 +383,8 @@ class MachineFileShapeTest(unittest.TestCase):
         self.assertFalse(self.stock(name, here, self.installer.jbytes({'state': '/s', 'schema': 2})))
         self.assertFalse(self.stock(name, here, self.installer.jbytes({'state': '/s', 'schema': 1, 'extra': True})))
         self.assertFalse(self.stock(name, here, self.installer.jbytes({'state': ['/s'], 'schema': 1})))
+        self.assertFalse(self.stock(name, here, b'{"state":"\\ud800","schema":1}'))
+        self.assertFalse(self.stock(name, here, b'[' * 2000 + b']' * 2000))
 
 
 if __name__ == '__main__':

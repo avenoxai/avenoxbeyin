@@ -555,7 +555,8 @@ def command_argv(command):
     command = str(command)
     marker = " -NoProfile -NonInteractive -EncodedCommand "
     if marker in command:
-        launcher, script = command.split(marker, 1)[0], encoded_script(command)
+        launcher, payload = command.split(marker, 1)
+        script = encoded_script(command)
         if not script or not re.fullmatch(r'"?[^"\r\n]*powershell\.exe"?', launcher):
             return None
         quotes = re.escape(PS_QUOTES)
@@ -564,10 +565,10 @@ def command_argv(command):
         # Rebuilding the script with commands() itself is the check: any byte the quoting above did
         # not account for differs.
         try:
-            rebuilt = encoded_script(commands(argv)[1]) if argv else ""
+            rebuilt = commands(argv)[1].split(marker, 1)[1] if argv else ""
         except ValueError:
             return None
-        return argv if rebuilt and rebuilt == script else None
+        return argv if rebuilt and rebuilt == payload else None
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -635,10 +636,10 @@ def _masked_machine_file(name, data):
         return "\n".join(lines)
     try:
         value = json.loads(text)
-    except ValueError:
-        return None
-    # Stock JSON is written by jbytes; a reformatted or reordered file is someone's edit.
-    if not line_endings_only(jbytes(value), data):
+        # Stock JSON is written by jbytes; a reformatted or reordered file is someone's edit.
+        if not line_endings_only(jbytes(value), data):
+            return None
+    except (ValueError, RecursionError):
         return None
     if name == ".beyin-runtime.json":
         if not isinstance(value, dict) or set(value) != {"state", "schema"} or not _machine_path(value["state"]):
@@ -1209,6 +1210,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     def add(name, content):
         if is_component_excluded(name, user_excluded):
             return
+        if (adopt_foreign and name in MACHINE_FILES and not manifest["files"].get(name)
+                and linked_machine_file(vault, name)):
+            raise ValueError("Unmanaged file conflict " + name + " (symlink or junction path rejected)")
         path = (vault / name).resolve()
         if path != vault and vault not in path.parents:
             raise ValueError("Managed destination escapes vault")
@@ -1442,7 +1446,7 @@ On an empty local context search, use a configured note-language hint to retry w
                     continue
             text = re.sub(re.escape(START) + r".*?" + re.escape(END), lambda _: block, text, flags=re.S) if START in text else text.rstrip() + "\n\n" + block + "\n"
             add(name, text.encode())
-    conflicts, foreign = [], []
+    conflicts, foreign = [], {}
     for name in planned:
         item = manifest["files"].get(name)
         path = vault / name
@@ -1471,7 +1475,7 @@ On an empty local context search, use a configured note-language hint to retry w
                 # Refused by default (#1148): this machine has no record of the file, so replacing
                 # another machine's stock output is the user's explicit choice, never the installer's.
                 if not linked and foreign_machine_file(name, planned[name], current):
-                    foreign.append(name)
+                    foreign[name] = current if adopt_foreign else None
                     if adopt_foreign:
                         continue
                 conflicts.append("Unmanaged file conflict " + name)
@@ -1518,7 +1522,9 @@ On an empty local context search, use a configured note-language hint to retry w
         if name in removed: continue
         if "agents_block" in user_excluded and name in ("AGENTS.md", "CLAUDE.md"): continue
         record = manifest["files"].get(name, {})
-        if "original" in record:
+        if adopt_foreign and name in foreign:
+            original = encode(foreign[name])
+        elif "original" in record:
             original = record["original"]
         else:
             path = vault / name
@@ -1548,16 +1554,22 @@ On an empty local context search, use a configured note-language hint to retry w
             plan["adopted"] = sorted(foreign)
         return plan
 
-    def refuse_linked_adoption():
-        # The link check again at apply time: before anything is changed or the journal reads the
-        # adopted files' old bytes, and once more under the install lock right before they are
-        # replaced (#1148).
+    def verify_adoption():
+        # Recheck the link and reviewed bytes before any changes, and again under the install lock.
         linked = [name for name in foreign if linked_machine_file(vault, name)]
         if linked:
             raise ValueError("Unmanaged file conflict " + ", ".join(sorted(linked)) +
                              " (symlink or junction path rejected). Nothing was changed")
+        for name, reviewed in foreign.items():
+            try:
+                with (vault / name).open("rb") as source:
+                    current = source.read(len(reviewed) + 1)
+            except FileNotFoundError:
+                current = None
+            if current != reviewed:
+                raise ValueError("Unmanaged file conflict " + name + " (changed during adoption)")
     if adopt_foreign:
-        refuse_linked_adoption()
+        verify_adoption()
 
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
@@ -1575,7 +1587,7 @@ On an empty local context search, use a configured note-language hint to retry w
     for name, content in planned.items():
         if name == '.beyin-version': continue
         path = vault / name
-        old = path.read_bytes() if path.exists() else None
+        old = foreign[name] if adopt_foreign and name in foreign else (path.read_bytes() if path.exists() else None)
         operations.append({'scope':'vault','name':name,'old':encode(old),'new':encode(content),
                            'old_mode':stat.S_IMODE(path.stat().st_mode) if path.exists() else None,
                            'new_mode':modes.get(name,0o644)})
@@ -1594,7 +1606,7 @@ On an empty local context search, use a configured note-language hint to retry w
         if (state/'update-journal.json').exists():
             raise ValueError('Pending installation; run installed beyin.py recover or rollback first')
         if adopt_foreign:
-            refuse_linked_adoption()
+            verify_adoption()
         atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
     if sorted(user_excluded) != stored_excluded:
