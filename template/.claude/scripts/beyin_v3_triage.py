@@ -94,14 +94,14 @@ def _parse_timestamp(val: str) -> float | None:
             d, m, y = int(m_tr[1]), int(m_tr[2]), int(m_tr[3])
             try:
                 return datetime(y, m, d).timestamp()
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, OSError):
                 return None
         m_slash = re.search(r'(\d{4})/(\d{2})/(\d{2})', val_str)
         if m_slash:
             y, m, d = int(m_slash[1]), int(m_slash[2]), int(m_slash[3])
             try:
                 return datetime(y, m, d).timestamp()
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, OSError):
                 return None
         return None
 
@@ -118,7 +118,7 @@ def _parse_timestamp(val: str) -> float | None:
             # Naive datetime evaluates to start of local calendar day (#229 compatibility)
             dt = datetime(year, month, day)
             return dt.timestamp()
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, OSError):
         return None
 
 
