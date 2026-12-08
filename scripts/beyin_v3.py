@@ -3480,9 +3480,11 @@ def main(argv=None, return_result=False, outside_check=True):
 
             covered = set()
             for record in result.get('records', []):
+                keys = ('text', 'title', 'facts', 'aliases')
+                if not args.jev and engine._is_task(record):
+                    keys += engine.TASK_SEARCH_FIELDS
                 covered.update(engine._tokens(' '.join(
-                    delivered_text(record.get(key, ''))
-                    for key in ('text', 'title', 'facts', 'aliases'))))
+                    delivered_text(record.get(key, '')) for key in keys)))
             def unmatched(wording):
                 return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
                                if engine._stem(word) not in engine.STOPWORDS | covered})
