@@ -119,7 +119,9 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
     if state is not None:
         from beyin_v3_kapi import HARNESSES, linked_root, read_links
         if harness is None:
-            harness = 'pi' if os.environ.get('PI_SESSION_ID') == raw else 'claude'
+            harness = ('pi' if os.environ.get('PI_SESSION_ID') == raw
+                       else 'antigravity' if os.environ.get('ANTIGRAVITY_CONVERSATION_ID') == raw
+                       else 'claude')
         if harness in HARNESSES:
             link = linked_root([cwd], vault, read_links(state, vault, harness))
             if link:
