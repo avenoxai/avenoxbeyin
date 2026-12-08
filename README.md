@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.22.1** görev taramasını, Markdown bağlantı denetimini ve Windows yardım çıktısını düzeltir. [Sürüm notu](docs/v3/releases/3.22.1.md) · [Önceki sürüm](docs/v3/releases/3.22.0.md).
+> **V3.23.0** iki isteğe bağlı paket ekler (kapak üretimi, kulak ve göz) ve görev taraması, Markdown bağlantı denetimi, yerel görev araması, eşitleme ve Yakala düzeltmelerini getirir. [Sürüm notu](docs/v3/releases/3.23.0.md) · [Önceki sürüm](docs/v3/releases/3.22.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -109,7 +109,11 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 **İsteğe bağlı paket:** [Video motoru](extras/video-motoru/README.md), boş başlayıp her videoda markanı ve düzeltmelerini not alarak gelişen bir video skill'i. Kurucu onu getirmez; istersen `skill-import` ile alırsın.
 
+Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
+
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
+
+Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) iki yol verir: OpenAI görsel API'siyle paralel üretim ya da Codex üyeliğinin kotasıyla üretim. Stil getirmez; brifi ve referansları sen verirsin.
 
 </details>
 
