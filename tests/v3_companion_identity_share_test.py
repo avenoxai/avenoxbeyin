@@ -4,15 +4,24 @@ A fixed 80-character identity head left the rest of Core.md to optional extras: 
 map and the latest receipt took the room first, so a short identity file opened as one line
 while the rules, the handoff and the topics opened whole. Synthetic data only.
 """
+import io
+import json
+import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_companion as companion  # noqa: E402
+import beyin_v3_hook as hook  # noqa: E402
+from beyin_v3_sync import SyncEngine  # noqa: E402
 
 DIRECTORY = 'Companion'
 BUDGET = 9500
@@ -100,6 +109,79 @@ class IdentityShareTest(unittest.TestCase):
         self.assertGreater(files['Core.md']['share'], companion.IDENTITY_WARN_SHARE)
         self.assertFalse(files['Kurallar.md']['clipped'])
         self.assertIn('HANDOFF_CANARY', text)
+
+
+class NarrowOpeningTest(unittest.TestCase):
+    """The identity's share comes out of optional extras only. Through the SessionStart hook, at
+    narrow and wide budgets, every rule and every topic's next step the opening shows without it
+    is still shown (Turkish text and emoji, which Codex measures in UTF-8 bytes)."""
+
+    RULES, TOPICS = 34, 12
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='identity-share-hook-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.vault, self.state = root / 'vault', root / 'state'
+        folder = self.vault / '🔮 850-Companion'
+        folder.mkdir(parents=True)
+        (self.vault / 'knowledge').mkdir()
+        (self.vault / 'notes').mkdir()
+        files = {
+            'Core.md': '# Kimlik 🪪\n' + ''.join(
+                f'- KIMLIK_{i:02d}: düşünme ortağı açık, doğrudan ve sıcak konuşur; çıkarımı olgudan ayırır.\n'
+                for i in range(24)),
+            'Kurallar.md': '# Kurallar 📏\n' + ''.join(
+                f'- **kural:** 🔧 KURAL_{i:02d}: çalışırken şu adımı koru, öğrenilen düzeltmeyi uygula. '
+                f'**neden:** geçmişte yaşanan sorun ğüşıöç {i}, ayrıntılı gerekçe metni burada sürer.\n'
+                for i in range(self.RULES)),
+            'Last-Session.md': ('# Son oturum 🗂️\n\n## 2026-10-01 10:00 · deneme · abcdef12\nKART_YENI '
+                                + 'Ayrıntı cümlesi. ' * 40 + '\n\n## 2026-09-30 09:00 · eski · 12345678\n'
+                                + 'Eski kart. ' * 60 + '\n'),
+            'Threads.md': '# Threads 🧵\n\n## Aktif\n' + ''.join(
+                f'### 🎯 Konu {i:02d}\n**Durum:** çalışma sürüyor, ölçüm bekleniyor.\n'
+                f'**Sonraki adım:** ADIM_{i:02d}: sentetik denetimi çalıştır ve sonucu yaz.\n'
+                + 'Geçmiş ayrıntı: şu denendi, şu öğrenildi. ' * 5 + '\n\n' for i in range(self.TOPICS))
+                + '## Kapalı\n- eski konu kapandı\n',
+            'Journal.md': '# Günlük 📓\n## 2026-09-01\nKısa gözlem.\n',
+        }
+        for name, body in files.items():
+            (folder / name).write_text(body, encoding='utf-8')
+        (self.vault / 'knowledge/index.md').write_text(INDEX, encoding='utf-8')
+        (self.vault / 'notes/sonuc.md').write_text('# Sonuç\nSentetik sonuç.\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync(full=True)
+        engine.receipt('sonuc', 'Sentetik iş bitti. ' * 20, ['notes/sonuc.md'], 'claude')
+
+    def opening(self, harness, budget):
+        companion.save_context(self.state, budget)
+        output = io.StringIO()
+        argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', harness]
+        payload = dict(hook_event_name='SessionStart', session_id='synthetic-' + harness)
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
+                patch.object(sys, 'stdout', output), \
+                patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True):
+            hook.main()
+        text = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+        return ({i for i in range(self.RULES) if re.search(rf'KURAL_{i:02d}: [^\n]*koru', text)},
+                {i for i in range(self.TOPICS) if f'ADIM_{i:02d}: sentetik denetimi' in text},
+                len(re.findall(r'KIMLIK_\d\d: [^\n]*ayırır\.', text)))
+
+    def test_rules_and_next_steps_never_give_way_to_the_identity(self):
+        for harness in ('claude', 'codex'):
+            for budget in (2000, 5000, 7000, 9500):
+                with self.subTest(harness=harness, budget=budget):
+                    # A zero share leaves the identity the 80-character head it had before #1239.
+                    with patch.object(companion, 'IDENTITY_SHARE', 0, create=True):
+                        rules_before, steps_before, identity_before = self.opening(harness, budget)
+                    rules, steps, identity = self.opening(harness, budget)
+                    self.assertEqual(rules, rules_before)
+                    self.assertEqual(steps, steps_before)
+                    self.assertGreaterEqual(identity, identity_before)
+                    if budget == 9500:
+                        self.assertEqual(len(rules), self.RULES)
+                        self.assertEqual(len(steps), self.TOPICS)
+                        self.assertGreater(identity, identity_before, 'the identity opens beyond its head')
 
 
 if __name__ == '__main__':
