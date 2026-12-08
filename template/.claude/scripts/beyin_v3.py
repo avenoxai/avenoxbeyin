@@ -2361,11 +2361,16 @@ class MemoryStore:
                         and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
                              or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
         screen_task_fields = False
+        redact_task_fields = None
         if explicit and not strict and not snapshot:
-            from beyin_v3_preferences import read as read_preferences
-            screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
-            if screen_task_fields:
-                from beyin_v3_secrets import redact as redact_secrets
+            try:
+                from beyin_v3_preferences import read as read_preferences
+                screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
+                if screen_task_fields:
+                    from beyin_v3_secrets import redact as redact_task_fields
+            except (ImportError, OSError, ValueError):
+                # Standalone readers and invalid settings cannot safely expose these fields.
+                screen_task_fields = True
         scanned = []
         for record in eligible:
             if record["id"] in superseded:
@@ -2379,9 +2384,12 @@ class MemoryStore:
                     continue
             if screen_task_fields and _is_task(record):
                 # Hand-edited Markdown can carry unscreened metadata in an existing index.
-                protected = {key: redact_secrets(record[key], self.state_dir, preserve_status=True)[0]
-                             for key in TASK_SEARCH_FIELDS if isinstance(record.get(key), str)}
-                record = dict(record, **protected)
+                record = dict(record)
+                for key in TASK_SEARCH_FIELDS:
+                    if redact_task_fields is None:
+                        record.pop(key, None)
+                    elif isinstance(record.get(key), str):
+                        record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
             scanned.append(record)
         multi = also is not None and also != query
         if multi and today is None:
