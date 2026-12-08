@@ -199,6 +199,30 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertEqual((entry.index('sel.first'), entry.index('sel.last')), (0, 6))
         self.assertIs(self.root.focus_lastfor(), entry)
 
+    def test_a_window_manager_close_takes_the_dim_layer_with_it(self):
+        """Alt+F4 sends WM_CLOSE to the focused image window; the dimmed screen must go too."""
+        tk = self.tk
+        entry = tk.Entry(self.root)
+        entry.pack()
+        entry.insert(0, 'taslak not')
+        entry.focus_set()
+        self.root.update()
+        close = y._image_preview(self.root, {'path': str(self.path), 'width': 320, 'height': 180}, entry)
+        self.root.update()
+        self.assertIsNotNone(close)
+        dim, view = self.toplevels()
+        if os.name == 'nt':
+            import ctypes
+            ctypes.windll.user32.PostMessageW(y._win_hwnd(view), 0x0010, 0, 0)  # WM_CLOSE, as Alt+F4 sends it
+        else:
+            view.tk.call(view.protocol('WM_DELETE_WINDOW'))
+        for _ in range(5):
+            self.root.update()
+        self.assertEqual(self.toplevels(), [])
+        self.assertEqual(getattr(self.root, '_preview_windows', set()), set())
+        self.assertEqual(entry.get(), 'taslak not')
+        self.assertIs(self.root.focus_lastfor(), entry)
+
     def test_an_image_larger_than_the_screen_is_shrunk_to_fit(self):
         tk = self.tk
         big = Path(self.path).with_name('big.png')

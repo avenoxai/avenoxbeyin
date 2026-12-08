@@ -5559,6 +5559,9 @@ def _image_preview(root, picture, entry=None):
         return 'break'
     for win in (dim, view):
         win.bind('<Escape>', close)
+        # Alt+F4 sends WM_CLOSE to the focused window; Tk's default would destroy only that one
+        # and leave the dimmed screen up.
+        win.protocol('WM_DELETE_WINDOW', close)
     dim.bind('<Button-1>', close)
     canvas.bind('<Button-1>', close)
     view.update_idletasks()
