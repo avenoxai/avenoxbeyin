@@ -18,6 +18,8 @@ FLOORS = {'Kurallar.md': .4, 'Last-Session.md': .15, 'Threads.md': .12, 'Core.md
 MIN_USABLE_EXCERPT = 50
 # Doctor warns when the active identity file is clipped below this share (#916).
 IDENTITY_WARN_SHARE = 400
+# The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
+IDENTITY_SHARE = .25
 # Hygiene limits in characters for the two handoff files that are meant to be rewritten,
 # not appended to (#96). Rules, identity and the Journal accumulate by design and are only
 # measured. 0 turns a limit off; beyin.py preferences changes them.
@@ -2095,6 +2097,13 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
 
     brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
     needs = [core_need(body, name, brief) for _, body, name in sections]
+    # The identity that opens (Core.md, or a V2 vault's lone Soul.md, #591) ranks right after the
+    # protected core and the short heads of the other sources: a fixed 80-character head left
+    # the rest of it to the knowledge map and the latest receipt (#1239). The cap keeps a long
+    # identity file from taking the floors' detail.
+    identity = 'Soul.md' if 'Soul.md' in opened and 'Core.md' not in opened else 'Core.md'
+    reserve = [min(len(body), max(80, int(budget * IDENTITY_SHARE))) if name == identity else 0
+               for _, body, name in sections]
 
     repeated_by_source = {}
 
@@ -2153,6 +2162,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                 goal = len(body) if name == 'Kurallar.md' else needs[i]
                                 minimum[i] += max(0, min(available - sum(minimum), goal - minimum[i]))
             if sum(minimum) <= available:
+                for i, want in enumerate(reserve):
+                    if want > minimum[i]:
+                        minimum[i] += min(available - sum(minimum), want - minimum[i])
                 preferred = [max(floor, need) for floor, need in zip(lengths, minimum)]
                 if sum(preferred) <= available:
                     lengths = preferred
@@ -2265,7 +2277,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # Reserve the protected core before maps, receipts or retrieval. If even this core
     # cannot fit, bounded fair shares and explicit omission markers still apply; no
     # finite budget can fit arbitrary rules.
-    core_size = fixed + sum(needs)
+    core_size = fixed + sum(max(need, want) for need, want in zip(needs, reserve))
     rules_size = fixed + sum(len(without_reasons(body)) if name == 'Kurallar.md' else min(80, len(body))
                              for _, body, name in sections)
     if core_size > budget and rules_size <= budget:
