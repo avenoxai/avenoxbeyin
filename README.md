@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.22.0** topluluktan gelen 58 düzeltmeyi bir araya getirir: not yazımı, arama, gizli değer filtresi, cihaz eşitlemesi ve macOS dosya öznitelikleri. [Sürüm notu](docs/v3/releases/3.22.0.md) · [Önceki sürüm](docs/v3/releases/3.21.2.md).
+> **V3.22.1** görev taramasını, Markdown bağlantı denetimini ve Windows yardım çıktısını düzeltir. [Sürüm notu](docs/v3/releases/3.22.1.md) · [Önceki sürüm](docs/v3/releases/3.22.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
