@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -81,7 +82,7 @@ class SmallWinsPerfTest(unittest.TestCase):
             self.assertEqual(r2["synced"], ["demo"])
 
             # Verify cached manifest exists
-            with sqlite3.connect(state / "skills.sqlite3") as db:
+            with closing(sqlite3.connect(state / "skills.sqlite3")) as db:
                 row = db.execute("SELECT value FROM skills_meta WHERE key='manifest'").fetchone()
                 self.assertIsNotNone(row)
                 m1 = row[0]
@@ -99,7 +100,7 @@ class SmallWinsPerfTest(unittest.TestCase):
             self.assertIn("world", (vault / ".claude" / "skills" / "demo" / "SKILL.md").read_text(encoding="utf-8"))
             time.sleep(2.15)
             skills.sync_skills(vault, state, mode="copy")
-            with sqlite3.connect(state / "skills.sqlite3") as db:
+            with closing(sqlite3.connect(state / "skills.sqlite3")) as db:
                 m2 = db.execute("SELECT value FROM skills_meta WHERE key='manifest'").fetchone()[0]
             self.assertNotEqual(m1, m2)
 
@@ -129,7 +130,7 @@ class SmallWinsPerfTest(unittest.TestCase):
 
             r2 = skills.sync_skills(vault, state, mode="symlink")
             self.assertEqual(r2["synced"], ["demo"])
-            with sqlite3.connect(state / "skills.sqlite3") as db:
+            with closing(sqlite3.connect(state / "skills.sqlite3")) as db:
                 row = db.execute("SELECT value FROM skills_meta WHERE key='manifest'").fetchone()
                 self.assertIsNotNone(row, "symlink mode must populate skills_meta manifest")
                 manifest_1 = row[0]
@@ -152,7 +153,7 @@ class SmallWinsPerfTest(unittest.TestCase):
             self.assertEqual(r4["synced"], ["demo"])
             time.sleep(2.15)
             skills.sync_skills(vault, state, mode="symlink")
-            with sqlite3.connect(state / "skills.sqlite3") as db:
+            with closing(sqlite3.connect(state / "skills.sqlite3")) as db:
                 manifest_2 = db.execute("SELECT value FROM skills_meta WHERE key='manifest'").fetchone()[0]
             self.assertNotEqual(manifest_1, manifest_2)
 
