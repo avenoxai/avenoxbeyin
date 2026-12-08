@@ -431,7 +431,16 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
         nested = b'baska: ' + b'[' * 100000 + b']' * 100000 + b'\n'
         (card['path'].parent / 'derin.md').write_bytes(b'---\ntur: "yakala"\n' + nested + b'---\n\nBozuk kart.\n')
         own['path'].write_bytes(own['path'].read_bytes().replace(b'\n---\n', b'\n' + nested + b'---\n', 1))
-        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+        # Python 3.14's C decoder reads this depth without RecursionError; pin the older behaviour so the test is version independent.
+        real_loads = json.loads
+
+        def deep_limited(value, *args, **kwargs):
+            if isinstance(value, (str, bytes)) and value.count('[' if isinstance(value, str) else b'[') > 1000:
+                raise RecursionError('maximum recursion depth exceeded')
+            return real_loads(value, *args, **kwargs)
+
+        with patch.object(yakala.json, 'loads', deep_limited):
+            self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
 
 
 
