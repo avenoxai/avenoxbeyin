@@ -2045,9 +2045,10 @@ def main(*, grant_origin=None):
                         pass  # Optional counters cannot break context delivery.
 
             own_notice, own_card = '', ''
-            if (event == 'SessionStart' and payload.get('source') == 'compact') or antigravity_compacted:
+            if (event == 'SessionStart' and payload.get('source') in ('compact', 'resume')) or antigravity_compacted:
                 # The summary can drop the open step; this session's own card holds it (the
-                # opening shows only the top card, often a parallel session's). It is read
+                # opening shows only the top card, often a parallel session's). A resumed
+                # session keeps its id, so its card may sit below newer ones too. It is read
                 # through the opening's own gated snapshot and never costs the opening.
                 try:
                     from beyin_v3_companion import compact_card_notice

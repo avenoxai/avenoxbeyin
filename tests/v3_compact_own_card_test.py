@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""After compaction a session gets its own handoff card back, not only the newest one."""
+"""After compaction or resume a session gets its own handoff card back, not only the newest one."""
 import hashlib
 import json
 from pathlib import Path
@@ -97,8 +97,15 @@ class CompactHookTest(unittest.TestCase):
         self.assertIn(MARKER, text)
         self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
 
+    def test_a_resumed_session_gets_its_card_back(self):
+        # A resumed session keeps its id; its own card can sit below newer cards as after a compaction.
+        text = self.opening('resume')
+        self.assertIn(HEADER, text)
+        self.assertIn(MARKER, text)
+
     def test_a_fresh_start_is_unchanged(self):
         self.assertNotIn(HEADER, self.opening('startup'))
+        self.assertNotIn(HEADER, self.opening('clear'))
 
     def test_a_private_last_session_stays_out(self):
         # The opening never shows a private Last-Session.md; the compact card must not either.
