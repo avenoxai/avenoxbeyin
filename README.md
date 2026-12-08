@@ -111,6 +111,8 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
 
+Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) iki yol verir: OpenAI görsel API'siyle paralel üretim ya da Codex üyeliğinin kotasıyla üretim. Stil getirmez; brifi ve referansları sen verirsin.
+
 </details>
 
 <a id="istemciler"></a>
