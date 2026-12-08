@@ -451,6 +451,9 @@ def _signature_epoch():
     return '|'.join(parts)
 
 
+_UNSET = object()
+
+
 class _SignatureCache:
     """Per-sync view of source_signatures, inside the sync's BEGIN IMMEDIATE transaction.
 
@@ -468,7 +471,7 @@ class _SignatureCache:
 
     COLUMNS = 'source, id, size, mtime_ns, ctime_ns, ino, payload_sha256, seen_ns'
 
-    def __init__(self, db, sources, payloads=None, full=False, trust_gen=False):
+    def __init__(self, db, sources, payloads=None, full=False, trust_gen=False, stored_epoch=_UNSET):
         self.db, self.sources, self.payloads = db, sources, payloads
         self.trust_gen = bool(trust_gen and payloads is None)
         self.started = time.time_ns()
@@ -481,8 +484,12 @@ class _SignatureCache:
         self.epoch = epoch
         self.enabled = epoch is not None
         self.all_settled = False
-        stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
-        if epoch is not None and stored is not None and stored[0] == epoch:
+        if stored_epoch is _UNSET:
+            row = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
+            stored_val = row[0] if row is not None else None
+        else:
+            stored_val = stored_epoch
+        if epoch is not None and stored_val is not None and stored_val == epoch:
             try:
                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
                 return
@@ -1171,7 +1178,7 @@ class SyncEngine:
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
         return records, warnings, conflicts
 
-    def _fast_unchanged_scan(self, db, cur_igen, view_paths):
+    def _fast_unchanged_scan(self, db, cur_igen, view_paths, sync_meta=None):
         """Fast unchanged-vault verification over settled source_signatures without pathlib allocations.
 
         Verifies every non-excluded Markdown file on disk against its settled (size, mtime_ns,
@@ -1186,13 +1193,17 @@ class SyncEngine:
             return None
         if epoch is None:
             return None
-        meta = dict(db.execute(
+        meta = sync_meta if sync_meta is not None else dict(db.execute(
             "SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch', 'scan_clean_sig', 'scan_skipped_sigs')"
         ))
         if meta.get('source_signature_epoch') != epoch:
             return None
+        raw_clean = meta.get('scan_clean_sig')
+        prefix = f'{cur_igen}|{epoch}|'
+        if not raw_clean or not raw_clean.startswith(prefix):
+            return None
         total_sources = db.execute('SELECT COUNT(*) FROM markdown_sources').fetchone()[0]
-        if total_sources <= 0 or meta.get('scan_clean_sig') != f'{cur_igen}|{epoch}|{total_sources}':
+        if total_sources <= 0 or raw_clean != f'{prefix}{total_sources}':
             return None
         skipped_sigs = {}
         raw_skipped = meta.get('scan_skipped_sigs')
@@ -1675,15 +1686,19 @@ class SyncEngine:
             view_paths.update(archived_receipt_view_aliases(self, receipt_warnings))
             cur_igen = get_index_gen(db)
             was_meta_ready = record_meta_ready(db)
-            sync_gen_row = db.execute("SELECT value FROM metadata WHERE key='sync_records_gen'").fetchone()
-            trust_gen = (not full and sync_gen_row is not None and sync_gen_row[0] == cur_igen and was_meta_ready)
+            sync_meta = dict(db.execute(
+                "SELECT key, value FROM metadata WHERE key IN "
+                "('sync_records_gen', 'source_signature_epoch', 'scan_clean_sig', 'scan_skipped_sigs')"
+            ))
+            sync_gen_val = sync_meta.get('sync_records_gen')
+            trust_gen = (not full and sync_gen_val is not None and sync_gen_val == cur_igen and was_meta_ready)
             has_proj = has_homepage_projections(db)
             records_mutated = False
             deleted_ids = []
             upserted_records = []
             src_batch = []
             fast_count = (
-                self._fast_unchanged_scan(db, cur_igen, view_paths)
+                self._fast_unchanged_scan(db, cur_igen, view_paths, sync_meta=sync_meta)
                 if (trust_gen and not has_proj and not alias_identities)
                 else None
             )
@@ -1700,7 +1715,10 @@ class SyncEngine:
                 # Match the old covering-ID scan's set construction and deletion event order.
                 old_owned = {id for id in old_sources}
                 old_payloads = None if trust_gen else dict(db.execute('SELECT id, payload FROM records'))
-                cache = _SignatureCache(db, old_sources, old_payloads, full=full, trust_gen=trust_gen)
+                cache = _SignatureCache(
+                    db, old_sources, old_payloads, full=full, trust_gen=trust_gen,
+                    stored_epoch=sync_meta.get('source_signature_epoch'),
+                )
                 records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
                 if self.unreadable_dirs:
                     # A directory that cannot be listed hides its notes from the walk, so their records
@@ -1760,7 +1778,8 @@ class SyncEngine:
                     old_payloads = {}
                 # Guard incremental record_meta update against any unexpected records write
                 # between the start of _sync and the deletion/upsert loop.
-                if was_meta_ready and get_index_gen(db) != cur_igen:
+                post_scan_igen = get_index_gen(db)
+                if was_meta_ready and post_scan_igen != cur_igen:
                     was_meta_ready = False
                 for id in deleted_ids:
                     previous_payload = old_payloads.get(id)
@@ -1856,8 +1875,8 @@ class SyncEngine:
                     update_record_meta_incremental(db, deleted_ids, upserted_records, assume_ready=True)
                     if can_keep_sup:
                         db.execute("INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_gen', ?)", (get_index_gen(db),))
-                new_igen = get_index_gen(db)
-                if sync_gen_row is None or sync_gen_row[0] != new_igen:
+                new_igen = get_index_gen(db) if records_mutated else post_scan_igen
+                if sync_gen_val != new_igen:
                     db.execute("INSERT OR REPLACE INTO metadata VALUES ('sync_records_gen',?)", (new_igen,))
                 cache.save(indexed)
                 indexed_count = len(records)
@@ -1866,17 +1885,17 @@ class SyncEngine:
                     if (scan_clean and not has_proj and not conflicts and cache.all_settled and indexed_count > 0)
                     else None
                 )
-                stored_clean = db.execute("SELECT value FROM metadata WHERE key='scan_clean_sig'").fetchone()
+                stored_clean = sync_meta.get('scan_clean_sig')
                 if clean_sig is None:
                     if stored_clean is not None:
                         db.execute("DELETE FROM metadata WHERE key='scan_clean_sig'")
                         db.execute("DELETE FROM metadata WHERE key='scan_skipped_sigs'")
                 else:
-                    if stored_clean is None or stored_clean[0] != clean_sig:
+                    if stored_clean != clean_sig:
                         db.execute("INSERT OR REPLACE INTO metadata VALUES ('scan_clean_sig',?)", (clean_sig,))
                     skip_json = _json({k: list(v) for k, v in self.skipped_generated_sigs.items()}) if self.skipped_generated_sigs else ''
-                    stored_skip = db.execute("SELECT value FROM metadata WHERE key='scan_skipped_sigs'").fetchone()
-                    if stored_skip is None or stored_skip[0] != skip_json:
+                    stored_skip = sync_meta.get('scan_skipped_sigs') or ''
+                    if stored_skip != skip_json:
                         db.execute("INSERT OR REPLACE INTO metadata VALUES ('scan_skipped_sigs',?)", (skip_json,))
             # Rebind surviving aliases after a rename and retire a path once
             # it points at a genuinely different file. The canonical path is
