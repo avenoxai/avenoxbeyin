@@ -10,9 +10,14 @@ moves; nothing is rewritten, summarized or dropped.
 Decision lines (`**Karar:**`, `**Karar (Ad):**`, `**Decision:**`) in the moved text are also
 copied, verbatim and once each, to Kararlar.md beside the companion files with the heading of
 the card they came from, so a decision stays in plain sight after its card is archived.
+
+Open-work lines (`**Açık:**`, `**Açık iş:**`, `**Open:**`) of a recent Last-Session card are
+carried the same way into Threads.md, under one active topic, before the card leaves the live
+file: the archive is private and stays out of search and the opening, so an open item written
+only on its card would otherwise reach no later session (#1400).
 """
 from contextlib import contextmanager, ExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import difflib
 import errno
 import os
@@ -23,7 +28,8 @@ import re
 import time
 import unicodedata
 
-from beyin_v3_companion import LIMITS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, read_limits
+from beyin_v3_companion import (LIMITS, STARTERS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, headings,
+                                 read_limits, thread_section)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -69,6 +75,15 @@ LOCK_NAME = '.beyin-compact.lock'
 DECISIONS = 'Kararlar.md'
 DECISION = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:Karar(?:[ \t]+\d+)?(?:[ \t]+\([^*\n)]{1,40}\))?|Decision):[ \t]*\*\*', re.I)
 DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
+# A card's open-work line: `**Açık:**`, `**Açık iş:**`, `**Open:**` (colon inside or after the bold).
+# The label ends at a word boundary, so `**Açıklama:**` and `**Opening:**` are not open work.
+OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?![^\W\d_])(?:[ \t][^*:\n]{1,40})?'
+                       r'(?::\*\*|\*\*:)[ \t]*(\S[^\n]*?)[ \t]*$', re.I)
+OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
+# Only cards dated within this many days of the run carry their open work: a first compaction of
+# a long history must not fill the opening's topics with stale items. Older cards stay verbatim
+# in the archive.
+OPEN_CARRY_DAYS = 14
 
 ARCHIVE_RECORD = re.compile(r'<!-- beyin-compact-v1: (\{[^\n]+\}) -->\r?\n')
 RECORD_END = '<!-- /beyin-compact-v1 -->'
@@ -570,8 +585,10 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             'moved_entries': len(moved_blocks), 'moved_history': bool(history_moved)}
 
 
-def decisions(text, moved_lines):
+def decisions(text, moved_lines, pattern=DECISION):
     """(card heading, decision line) pairs among the moved lines, in file order.
+
+    pattern selects other card lines the same way (open_items).
 
     A dated card keeps its heading through deeper subsections; otherwise use the nearest
     level-2+ heading. Fenced code is skipped like
@@ -595,9 +612,81 @@ def decisions(text, moved_lines):
             if not card_level or depth <= card_level:
                 heading = line.strip()
                 card_level = depth if stamp(heading, heading=True) else None
-        elif index in moved and DECISION.match(line):
+        elif index in moved and pattern.match(line):
             found.append((heading, bare))
     return found
+
+
+def open_items(text, moved_lines, now):
+    """(card heading, open item) pairs among the moved lines of cards dated within OPEN_CARRY_DAYS.
+
+    An undated card cannot be placed in that window and carries nothing."""
+    first = (now.date() - timedelta(days=OPEN_CARRY_DAYS)).isoformat()
+    found = []
+    for heading, line in decisions(text, moved_lines, OPEN_ITEM):
+        moment = stamp(heading, heading=True) if heading else None
+        if moment and moment[0] >= first:
+            found.append((heading, OPEN_ITEM.match(line)[1]))
+    return found
+
+
+def _threads_check(target, vault):
+    path = target / 'Threads.md'
+    _inside(path, vault)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError('Threads.md must be a real UTF-8 file inside the vault')
+    return path.read_bytes().decode('utf-8') if path.exists() else None
+
+
+def _new_open_items(existing, found):
+    """Items Threads.md does not already hold, each once: a retry or a hand-copied item adds nothing."""
+    known = (existing or '').replace('\r\n', '\n')
+    fresh = []
+    for heading, item in found:
+        if item not in known and all(item != seen for _, seen in fresh):
+            fresh.append((heading, item))
+    return fresh
+
+
+def _carry_open_items(target, vault, found, archive_relative):
+    """Append each new open item under OPEN_HEADING at the end of the active Threads.md section."""
+    existing = _threads_check(target, vault)
+    fresh = _new_open_items(existing, found)
+    if not fresh:
+        return 0
+    content = existing if existing is not None else STARTERS['Threads.md']
+    newline = '\r\n' if '\r\n' in content else '\n'
+    lines = ''.join(f'- Açık: {item} (kart: {heading.lstrip("#").strip()}; arşiv: `{archive_relative}`)' + newline
+                    for heading, item in fresh)
+    starts = headings(content, 3)
+    active, closed = thread_section(content)
+    # Only the topic in the section the opening shows: one moved to the closed section stays closed.
+    end_active = len(content) if closed is None else closed
+    own = [start for start in starts if (active or 0) <= start < end_active
+           and content[start:].split('\n', 1)[0].rstrip('\r \t') == OPEN_HEADING]
+    if own:
+        # Append to the topic's own lines, before the next heading of its level or higher.
+        start = own[0]
+        boundaries = starts + headings(content, 2) + headings(content, 1)
+        end = min((pos for pos in boundaries if pos > start), default=len(content))
+        body = content[start:end]
+        trimmed = body.rstrip('\r\n')
+        content = content[:start] + trimmed + newline + lines + body[len(trimmed):][len(newline):] + content[end:]
+    else:
+        # A new topic at the end of the section the opening shows, as `beyin.py checkpoint` adds one.
+        block = OPEN_HEADING + newline + lines
+        if active is not None:
+            title, lf, section = content[active:closed].partition('\n')
+            if section.strip() == 'Henüz açık bir konu kaydedilmedi.':
+                # The starter sentence goes only as the section's whole body.
+                content = content[:active] + title + lf + content[active + len(title + lf + section):]
+                closed = None if closed is None else active + len(title + lf)
+        if closed is not None:
+            content = content[:closed].rstrip('\r\n') + newline * 2 + block + newline + content[closed:]
+        else:
+            content = content.rstrip('\r\n') + newline * 2 + block
+    _write(target / 'Threads.md', content)
+    return len(fresh)
 
 
 def _decision_source_allowed(text):
@@ -848,16 +937,26 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # #168: a file that stays over the limit is rewritten by the agent next, which may
         # summarize. Its full remaining text goes to the archive first, verbatim, so the
         # rewrite can never be the only copy of anything.
-        found = decisions(text, result['moved_lines']) if result is not None and _decision_source_allowed(text) else []
+        allowed = result is not None and _decision_source_allowed(text)
+        found = decisions(text, result['moved_lines']) if allowed else []
         if found:
             try:
                 ledger_text = _decision_ledger_check(target, vault)
             except (ValueError, UnicodeError, OSError) as exc:
                 files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
                 continue
+        carried = open_items(text, result['moved_lines'], now) if allowed and name == 'Last-Session.md' else []
+        if carried:
+            try:
+                threads_text = _threads_check(target, vault)
+            except (ValueError, UnicodeError, OSError) as exc:
+                files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
+                continue
         if dry_run:
             if found:
                 report.update(decisions_planned=len(found))
+            if carried:
+                report.update(open_items_planned=len(_new_open_items(threads_text, carried)))
             if backup is not None:
                 report.update(backup='planned')
             if result is None:
@@ -919,7 +1018,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 marker = (BACKUP if kind == 'full' else DELTA_BACKUP).format(len(backup))
                 added.append(newline + heading + marker + newline + newline + record)
                 report.update(backup='written', backup_format=kind, backup_archive=archive.relative_to(vault).as_posix())
-        if result is not None and (added or found):
+        if result is not None and (added or found or carried):
             # An archive or decision can publish before the live note. Check the
             # later destinations now, while no part of this move has been written.
             # The actual writer checks again in case an external editor intervenes.
@@ -929,6 +1028,9 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                     pass
                 if added and found and _new_decisions(ledger_text, found, f'{relative}/{name}'):
                     with staged_note(target / DECISIONS, b'', expected_exists=ledger_text is not None):
+                        pass
+                if added and carried and _new_open_items(threads_text, carried):
+                    with staged_note(target / 'Threads.md', b'', expected_exists=threads_text is not None):
                         pass
             except OSError as exc:
                 files[name] = {'status': 'needs_attention', 'chars': chars, 'limit': limit,
@@ -983,6 +1085,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             # Store the searchable copy before removing its original live card.
             report.update(decisions_added=_record_decisions(target, vault, found, archive_relative, result['newline'],
                                                            source_relative=f'{relative}/{name}'))
+        if carried:
+            # An open item written only on its card reaches Threads.md before the card leaves
+            # (#1400). If that fails the card stays live; the next run reuses the archive copy.
+            try:
+                report.update(open_items_carried=_carry_open_items(target, vault, carried, archive_relative))
+            except (ValueError, UnicodeError, OSError) as exc:
+                files[name] = dict(report, status='needs_attention', reason=str(exc) + '; card kept live, retry')
+                continue
         _write(path, result['live'])
         files[name] = dict(report, status='compacted')
     statuses = {entry['status'] for entry in files.values()}

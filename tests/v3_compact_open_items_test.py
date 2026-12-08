@@ -1,0 +1,187 @@
+"""A card's open work survives compaction: it reaches Threads.md before the card is archived (#1400).
+
+The archive is private and stays out of search and the opening, so an open item written only
+on its card would otherwise reach no later session. Synthetic data only.
+"""
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
+SCRIPTS = ROOT / 'template/.claude/scripts'
+if str(SCRIPTS) in sys.path:
+    sys.path.remove(str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3_compact as compact_module  # noqa: E402
+import beyin_v3_companion as companion_module  # noqa: E402
+
+COMPANION = '🔮 850-Companion'
+HEADING = "### Last-Session'dan taşınan açık işler"
+NOW = datetime(2026, 9, 25, 4, 30, tzinfo=timezone.utc)
+FILLER = 'Yapılan işin ayrıntısı, gerekçesi ve kaynak bağlantısı burada anlatılıyor. '
+THREADS = '# Threads\n\n## Active Threads\n### Örnek konu\n**Durum:** sürüyor.\n\n## Closed Threads\n### Eski konu\nbitti\n'
+
+
+def card(day, hour, key, *lines):
+    return (f'## 2026-09-{day:02d} {hour:02d}:00 · iş {key} · {key}\n' + ''.join(line + '\n' for line in lines)
+            + FILLER * 6 + '\n\n')
+
+
+class OpenItemCarryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='compact-open-items-')
+        self.addCleanup(tmp.cleanup)
+        self.vault = Path(tmp.name).resolve() / 'vault'
+        self.directory = self.vault / COMPANION
+        self.directory.mkdir(parents=True)
+        self.state = Path(tmp.name) / 'state'
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000})
+        self.last = self.directory / 'Last-Session.md'
+        self.threads = self.directory / 'Threads.md'
+        self.archive = self.directory / 'Arşiv' / 'Last-Session-2026-09.md'
+
+    def write(self, path, text):
+        path.write_bytes(text.encode('utf-8'))
+
+    def compact(self, **kwargs):
+        return compact_module.compact(self.vault, self.state, now=NOW, **kwargs)
+
+    def cards(self):
+        return ('# Son oturum\n\n'
+                + card(24, 18, 'a0000001', '**Açık:** NEWEST_OPEN stays on the live card.')
+                + card(23, 10, 'b0000002', '- **Açık:** OPEN_B render the second shot again.',
+                       '**Açıklama:** NOT_OPEN_B is an explanation, not open work.',
+                       '```', '**Açık:** FENCED_B is an example.', '```')
+                + card(22, 9, 'c0000003', '**Açık iş:** OPEN_C send the draft to the editor.')
+                + card(21, 8, 'd0000004', '**Open**: OPEN_D check the exported audio levels.')
+                + card(1, 8, 'e0000005', '**Açık:** STALE_E is older than the carry window.'))
+
+    def test_open_item_of_a_moved_card_reaches_threads_before_the_card_leaves(self):
+        self.write(self.last, self.cards())
+        self.write(self.threads, THREADS)
+        result = self.compact()
+        report = result['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        live = self.last.read_text(encoding='utf-8')
+        archive = self.archive.read_text(encoding='utf-8')
+        threads = self.threads.read_text(encoding='utf-8')
+        for marker in ('OPEN_B', 'OPEN_C', 'OPEN_D', 'STALE_E'):
+            self.assertNotIn(marker, live)
+            self.assertIn(marker, archive, 'the card itself still moves verbatim')
+        self.assertIn('NEWEST_OPEN', live)
+        active, closed = threads.split('## Closed Threads', 1)
+        self.assertIn(HEADING + '\n', active, 'carried items open in the active section')
+        self.assertIn('### Örnek konu\n**Durum:** sürüyor.\n', active, 'existing topics are untouched')
+        self.assertIn('### Eski konu\nbitti\n', closed)
+        archive_path = f'{COMPANION}/Arşiv/Last-Session-2026-09.md'
+        self.assertIn('- Açık: OPEN_B render the second shot again. '
+                      f'(kart: 2026-09-23 10:00 · iş b0000002 · b0000002; arşiv: `{archive_path}`)\n', active)
+        self.assertIn('- Açık: OPEN_C send the draft to the editor.', active)
+        self.assertIn('- Açık: OPEN_D check the exported audio levels.', active)
+        for absent in ('NEWEST_OPEN', 'NOT_OPEN_B', 'FENCED_B', 'STALE_E'):
+            self.assertNotIn(absent, threads)
+        self.assertEqual(report['open_items_carried'], 3)
+
+    def test_a_carried_item_is_not_a_dated_entry_that_threads_compaction_would_move(self):
+        line = ('- Açık: OPEN_B render the second shot again. '
+                '(kart: 2026-09-23 10:00 · iş b0000002 · b0000002; arşiv: `a.md`)')
+        self.assertIsNone(compact_module.stamp(line))
+
+    def test_items_already_in_threads_and_retries_add_nothing(self):
+        self.write(self.last, self.cards())
+        self.write(self.threads, THREADS.replace('**Durum:** sürüyor.',
+                                                 '**Durum:** sürüyor. OPEN_C send the draft to the editor.'))
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['open_items_carried'], 2)
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertEqual(threads.count('OPEN_C send the draft to the editor.'), 1)
+        # Same items in a second run (e.g. a retry or a card copied back): nothing is added.
+        found = [('## 2026-09-23 10:00 · iş b0000002 · b0000002', 'OPEN_B render the second shot again.')]
+        self.assertEqual(compact_module._carry_open_items(self.directory, self.vault, found, 'x.md'), 0)
+        self.assertEqual(self.threads.read_text(encoding='utf-8'), threads)
+
+    def test_later_runs_append_under_the_same_topic(self):
+        self.write(self.threads, THREADS)
+        first = [('## 2026-09-23 10:00 · a · b0000002', 'FIRST item.')]
+        second = [('## 2026-09-24 10:00 · b · c0000003', 'SECOND item.')]
+        self.assertEqual(compact_module._carry_open_items(self.directory, self.vault, first, 'x.md'), 1)
+        self.assertEqual(compact_module._carry_open_items(self.directory, self.vault, second, 'x.md'), 1)
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertEqual(threads.count(HEADING), 1)
+        topic = threads.split(HEADING, 1)[1].split('## Closed Threads', 1)[0]
+        self.assertLess(topic.index('FIRST item.'), topic.index('SECOND item.'))
+
+    def test_a_closed_carry_topic_stays_closed_and_a_new_one_opens(self):
+        closed_topic = HEADING + '\n- Açık: DONE item. (kart: eski)\n'
+        self.write(self.threads, THREADS + closed_topic)
+        found = [('## 2026-09-23 10:00 · a · b0000002', 'FRESH item.')]
+        self.assertEqual(compact_module._carry_open_items(self.directory, self.vault, found, 'x.md'), 1)
+        active, closed = self.threads.read_text(encoding='utf-8').split('## Closed Threads', 1)
+        self.assertIn(HEADING + '\n- Açık: FRESH item.', active)
+        self.assertNotIn('FRESH item.', closed)
+        self.assertIn(closed_topic, closed)
+
+    def test_missing_threads_file_starts_from_the_starter_without_its_placeholder(self):
+        self.write(self.last, self.cards())
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['open_items_carried'], 3)
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertNotIn('Henüz açık bir konu kaydedilmedi.', threads)
+        self.assertLess(threads.index(HEADING), threads.index('## Closed Threads'))
+
+    def test_crlf_threads_keep_their_line_endings(self):
+        self.write(self.last, self.cards())
+        self.write(self.threads, THREADS.replace('\n', '\r\n'))
+        self.compact()
+        raw = self.threads.read_bytes().decode('utf-8')
+        self.assertIn('OPEN_B', raw)
+        self.assertNotIn('\n', raw.replace('\r\n', ''))
+
+    def test_dry_run_plans_the_carry_and_writes_nothing(self):
+        self.write(self.last, self.cards())
+        self.write(self.threads, THREADS)
+        report = self.compact(dry_run=True)['files']['Last-Session.md']
+        self.assertEqual(report['open_items_planned'], 3)
+        self.assertEqual(self.threads.read_text(encoding='utf-8'), THREADS)
+        self.assertFalse(self.archive.exists())
+
+    def test_card_stays_live_when_threads_cannot_be_written(self):
+        text = self.cards()
+        self.write(self.last, text)
+        self.write(self.threads, THREADS)
+        original = compact_module._write
+
+        def failing(path, content):
+            if Path(path).name == 'Threads.md':
+                raise OSError('simulated write failure')
+            original(path, content)
+
+        with mock.patch.object(compact_module, '_write', failing):
+            report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertEqual(self.last.read_text(encoding='utf-8'), text, 'the card is not removed without its open item')
+        self.assertEqual(self.threads.read_text(encoding='utf-8'), THREADS)
+        archived = self.archive.read_text(encoding='utf-8')
+        # The next run reuses the archived copy and finishes the carry.
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertEqual(report['open_items_carried'], 3)
+        self.assertEqual(self.archive.read_text(encoding='utf-8'), archived, 'the retry writes no second archive copy')
+        self.assertIn('OPEN_B', self.threads.read_text(encoding='utf-8'))
+        self.assertNotIn('OPEN_B', self.last.read_text(encoding='utf-8'))
+
+    def test_private_last_session_carries_nothing_into_threads(self):
+        self.write(self.last, '---\n{"visibility":"private"}\n---\n' + self.cards())
+        self.write(self.threads, THREADS)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertNotIn('open_items_carried', report)
+        self.assertEqual(self.threads.read_text(encoding='utf-8'), THREADS)
+
+
+if __name__ == '__main__':
+    unittest.main()

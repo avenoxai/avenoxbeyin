@@ -294,6 +294,16 @@ Düzeltme dört parçadır:
   büyür. `Kararlar.md` `visibility: internal` bir nottur, arşivin aksine aramaya ve bağlama
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
   kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
+- **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
+  `**Open:**`; liste maddesi olabilir, kod bloğu içindekiler ve `**Açıklama:**` sayılmaz) kart canlı
+  dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
+  başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
+  yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Yalnız çalıştırma anından en çok
+  14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi kelimesine kalır. Aynı metin
+  `Threads.md`'de zaten varsa eklenmez. Aktarım yazılamazsa kart canlıda kalır, durum
+  `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
+  veya reddedilmiş kaynaktan aktarılmaz. Rapor `open_items_carried` (`--dry-run`'da
+  `open_items_planned`) sayısını verir.
 
 `tests/v3_companion_hygiene_test.py` sentetik verilerle #96'daki iki biçimi (en üste eklenen
 tarihli paragraflar ve budanmamış `## Previous Sessions`; konu başına onlarca tarihli
