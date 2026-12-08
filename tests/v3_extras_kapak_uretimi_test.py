@@ -189,8 +189,9 @@ running.mkdir(exist_ok=True)
 me = running / str(os.getpid())
 me.write_text("x")
 peak = len(list(running.iterdir()))
-with open(state / "peak.txt", "a") as handle:
-    handle.write(f"{peak}\n")
+# One file per process: appending to a shared file from several processes can lose a line on Windows.
+(state / "peaks").mkdir(exist_ok=True)
+(state / "peaks" / f"{job}-{os.getpid()}").write_text(str(peak))
 time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP", "0.3")))
 me.unlink()
 if job in os.environ.get("FAKE_CODEX_HANG", "").split(","):
@@ -537,7 +538,7 @@ class CodexPathTest(Base):
                                         env={"FAKE_CODEX_STATE": str(self.state)})
         self.assertEqual(code, 0, stdout + stderr)
         self.assertIn("en çok 3", stdout)
-        peaks = [int(x) for x in (self.state / "peak.txt").read_text().split()]
+        peaks = [int(f.read_text()) for f in (self.state / "peaks").iterdir()]
         self.assertEqual(len(peaks), 7)
         self.assertLessEqual(max(peaks), 3)
 
