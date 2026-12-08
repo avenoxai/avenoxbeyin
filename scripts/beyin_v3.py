@@ -192,11 +192,13 @@ def writes_source(args):
 
 
 def write_log_client():
-    """Only Claude or Pi alone can attribute a CLI write; nested client identities are ambiguous."""
-    claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
-    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or bool(claude) == bool(pi):
-        return None
-    return ("claude", claude) if claude else ("pi", pi)
+    """Only one client identity may attribute a CLI write; nested client identities are ambiguous."""
+    clients = [(harness, os.environ.get(name)) for harness, name in (
+        ("claude", "CLAUDE_CODE_SESSION_ID"),
+        ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+        ("pi", "PI_SESSION_ID"),
+    ) if os.environ.get(name)]
+    return clients[0] if len(clients) == 1 else None
 
 
 def log_session_write(sync, vault=None) -> None:
@@ -1972,7 +1974,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     who = writes.add_mutually_exclusive_group(required=True)
     who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
     who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
-    who.add_argument("--harness", choices=["claude", "pi"], help="This client's own session from the environment")
+    who.add_argument("--harness", choices=["claude", "antigravity", "pi"],
+                     help="This client's own session from the environment")
     who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
     writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
     undo = sub.add_parser("session-undo", help="Plan only: notes of one client session that could be restored, from which backup")
@@ -3127,7 +3130,9 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.harness:
                 if client is not None:
                     raise ValueError("--harness already names the client; --client needs --session or --session-key")
-                raw = os.environ.get("CLAUDE_CODE_SESSION_ID" if args.harness == "claude" else "PI_SESSION_ID")
+                env_name = {"claude": "CLAUDE_CODE_SESSION_ID", "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+                            "pi": "PI_SESSION_ID"}[args.harness]
+                raw = os.environ.get(env_name)
                 if not raw:
                     raise ValueError("no " + args.harness + " session ID in this environment")
                 key, client = write_log.session_key(raw, vault, state=state, harness=args.harness), args.harness
