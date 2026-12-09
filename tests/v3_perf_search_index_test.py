@@ -530,6 +530,88 @@ class PersistentSearchIndexTest(unittest.TestCase):
             self.assertEqual([r["source"] for r in slow["records"]], ["top.md", "deep_small.md"])
             self.assertEqual(fast, slow)
 
+    def test_explicit_task_field_search_and_secret_screening_parity(self):
+        """Parity with #1382: explicit search indexes screened task fields without metadata-only due boost."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = root / "vault"
+            state = root / "state"
+            (vault / "tasks").mkdir(parents=True)
+            state.mkdir()
+            (vault / "cal.md").write_text(
+                "---\nid: calibration\ntitle: Calibration\nvisibility: internal\n---\n"
+                "Espresso descaling instructions: descale the machine with a descaling solution.\n",
+                encoding="utf-8",
+            )
+            token_suffix = "syntheticonly" * 3
+            tasks = [
+                {
+                    "id": "renew-passport",
+                    "title": "Passport renewal",
+                    "status": "waiting",
+                    "due_at": "2020-11-01",
+                    "visibility": "internal",
+                    "next_action": "Print the descaling form.",
+                    "completion_criterion": "Confirm the hologram is legible.",
+                },
+                {
+                    "id": "private-task",
+                    "title": "Private errand",
+                    "status": "active",
+                    "visibility": "private",
+                    "next_action": "xylophone",
+                },
+                {
+                    "id": "public-task",
+                    "title": "Public verification",
+                    "status": "active",
+                    "visibility": "internal",
+                    "completion_criterion": "Proof includes sk-" + token_suffix,
+                },
+            ]
+            for meta in tasks:
+                (vault / "tasks" / f"{meta['id']}.md").write_text(
+                    "---\n" + json.dumps(meta) + "\n---\nWaiting on the consulate.\n",
+                    encoding="utf-8",
+                )
+            (vault / ".beyin-preferences.json").write_text(
+                json.dumps({"secret_filter": True}), encoding="utf-8"
+            )
+            sync_mod.SyncEngine(vault, state).sync()
+
+            cases = [
+                ("hologram", True, False),
+                ("hologram", True, True),
+                ("espresso descaling", True, False),
+                ("passport renewal", True, False),
+                ("xylophone", True, False),
+                (token_suffix, True, False),
+                ("proof", True, False),
+                ("hologram", False, False),
+            ]
+            for query, explicit, list_mode in cases:
+                with self.subTest(query=query, explicit=explicit, list_mode=list_mode):
+                    os.environ["BEYIN_SEARCH_INDEX"] = "0"
+                    try:
+                        slow = v3.MemoryStore(state, vault).context_for(
+                            "claude", query, explicit=explicit, list_mode=list_mode, today="2026-12-09"
+                        )
+                    finally:
+                        os.environ["BEYIN_SEARCH_INDEX"] = "1"
+                    fast = v3.MemoryStore(state, vault).context_for(
+                        "claude", query, explicit=explicit, list_mode=list_mode, today="2026-12-09"
+                    )
+                    self.assertEqual(fast, slow)
+                    if query == "proof":
+                        self.assertEqual([r["id"] for r in fast["records"]], ["public-task"])
+                        self.assertNotIn(token_suffix, json.dumps(fast))
+                    elif query == "espresso descaling":
+                        self.assertEqual([r["id"] for r in fast["records"]], ["calibration", "renew-passport"])
+                    elif query == "hologram" and explicit:
+                        self.assertEqual([r["id"] for r in fast["records"]], ["renew-passport"])
+                    elif query == "hologram" and not explicit:
+                        self.assertEqual(fast["records"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

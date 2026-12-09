@@ -1750,6 +1750,7 @@ def retrieve_docs_fast(
         MIN_CONTEXT_TEXT,
         SHORT_CONTEXT_TEXT,
         STOPWORDS,
+        TASK_SEARCH_FIELDS,
         TOP_CONTEXT_SHARE,
         TOP_CONTEXT_TEXT,
         _clipped_size,
@@ -1837,6 +1838,67 @@ def retrieve_docs_fast(
                             for t in zlib.decompress(toks_z).decode("ascii").split():
                                 stale_df_adj[t] = stale_df_adj.get(t, 0) + 1
 
+            # Explicit non-strict/non-snapshot queries also search screened task fields
+            # (next_action, completion_criterion) without overdue boosting metadata-only hits (#1382).
+            screened_tasks = {}
+            task_field_deltas = {}
+            task_base_info = {}
+            task_len_delta = 0
+            if explicit:
+                screen_task_fields = False
+                redact_task_fields = None
+                try:
+                    from beyin_v3_preferences import read as read_preferences
+                    screen_task_fields = read_preferences(store.vault_root)["secret_filter"]
+                    if screen_task_fields:
+                        from beyin_v3_secrets import redact as redact_task_fields
+                except (ImportError, OSError, ValueError):
+                    # Standalone readers and invalid settings cannot safely expose these fields.
+                    screen_task_fields = True
+                task_rows = mem_db.execute(
+                    "SELECT r.id, r.payload FROM record_meta m JOIN records r ON r.id = m.id "
+                    "WHERE (m.kind = 'task' OR m.source LIKE 'tasks/%') "
+                    "AND m.visibility IN ('public', 'internal') AND m.untrusted = 0 AND m.rejected = 0"
+                ).fetchall()
+                if task_rows:
+                    t_ids = [rid for rid, _ in task_rows if rid not in stale_ids]
+                    pool_tasks = {}
+                    for i in range(0, len(t_ids), _SQL_IN_CHUNK):
+                        chunk = t_ids[i : i + _SQL_IN_CHUNK]
+                        ph = ",".join("?" * len(chunk))
+                        for rid, dlen, toks_z in sdb.execute(
+                            f"SELECT record_id, doc_len, tokens_z FROM d_records "
+                            f"WHERE in_default_pool=1 AND record_id IN ({ph})",
+                            chunk,
+                        ):
+                            pool_tasks[rid] = (dlen, toks_z)
+                    for rid, raw in task_rows:
+                        if rid not in pool_tasks:
+                            continue
+                        rec = json.loads(raw)
+                        if screen_task_fields:
+                            for key in TASK_SEARCH_FIELDS:
+                                if redact_task_fields is None:
+                                    rec.pop(key, None)
+                                elif isinstance(rec.get(key), str):
+                                    rec[key] = redact_task_fields(
+                                        rec[key], store.state_dir, preserve_status=True
+                                    )[0]
+                            screened_tasks[rid] = rec
+                        fields = " ".join(
+                            rec[key] for key in TASK_SEARCH_FIELDS if isinstance(rec.get(key), str)
+                        )
+                        if fields.strip():
+                            extra = _token_counts(fields)
+                            for sw in STOPWORDS & extra.keys():
+                                del extra[sw]
+                            if extra:
+                                dlen, toks_z = pool_tasks[rid]
+                                base_set = set(zlib.decompress(toks_z).decode("ascii").split()) if toks_z else set()
+                                task_field_deltas[rid] = extra
+                                task_base_info[rid] = (dlen, base_set)
+                                task_len_delta += sum(extra.values())
+
             def fetch_doc_df(tok_set):
                 if not tok_set:
                     return {}
@@ -1917,6 +1979,15 @@ def retrieve_docs_fast(
                                 if tok not in base_set:
                                     stem_df_delta[tok] = stem_df_delta.get(tok, 0) + 1
 
+                task_df_delta = {}
+                if task_field_deltas:
+                    for rid, extra in task_field_deltas.items():
+                        base_set = task_base_info[rid][1]
+                        stem_extra = stem_deltas.get(rid)
+                        for tok in extra:
+                            if tok not in base_set and (stem_extra is None or tok not in stem_extra):
+                                task_df_delta[tok] = task_df_delta.get(tok, 0) + 1
+
                 cand_roots = {
                     _short_root(t)
                     for t in terms
@@ -1924,6 +1995,8 @@ def retrieve_docs_fast(
                 }
                 df_map = fetch_doc_df(terms | cand_roots | set(compounds.values()))
                 for tok, d in stem_df_delta.items():
+                    df_map[tok] = df_map.get(tok, 0) + d
+                for tok, d in task_df_delta.items():
                     df_map[tok] = df_map.get(tok, 0) + d
 
                 alternatives = _query_roots(terms, lambda tok: df_map.get(tok, 0), STOPWORDS)
@@ -1950,6 +2023,7 @@ def retrieve_docs_fast(
                         )
                     }
                     known.update(stem_df_delta.keys())
+                    known.update(task_df_delta.keys())
                     for t in truly_missing:
                         letters = Counter(t)
                         typo_fixes[t] = {
@@ -2002,16 +2076,37 @@ def retrieve_docs_fast(
                             if rid not in stale_ids:
                                 cand_docs[rid] = (dlen, {})
 
+                if task_field_deltas:
+                    search_toks_set = set(search_toks)
+                    for rid, extra in task_field_deltas.items():
+                        if rid not in cand_docs and (extra.keys() & search_toks_set):
+                            cand_docs[rid] = (task_base_info[rid][0], {})
+
                 if not cand_docs:
                     return [], terms, None
 
                 term_counts = {}
                 lengths = {}
+                field_only = set()
                 for rid, (dlen, cdict) in cand_docs.items():
                     if rid in stem_deltas:
                         for k, v in stem_deltas[rid].items():
                             cdict[k] = cdict.get(k, 0) + v
                         dlen += sum(stem_deltas[rid].values())
+                    if rid in task_field_deltas:
+                        baseline = dict(cdict)
+                        for term, root in alternatives.items():
+                            if root in baseline:
+                                baseline[term] = baseline.get(term, 0) + baseline.pop(root)
+                        for term, joined in compounds.items():
+                            if term not in baseline and joined in baseline:
+                                baseline[term] = baseline.pop(joined)
+                        if rid not in name_scores and not (terms & baseline.keys()):
+                            field_only.add(rid)
+                        extra = task_field_deltas[rid]
+                        for k, v in extra.items():
+                            cdict[k] = cdict.get(k, 0) + v
+                        dlen += sum(extra.values())
                     for term, root in alternatives.items():
                         if root in cdict:
                             cdict[term] = cdict.get(term, 0) + cdict.pop(root)
@@ -2030,7 +2125,7 @@ def retrieve_docs_fast(
                     return [], terms, None
 
                 total = docs_total
-                average = (sum_len + stem_len_delta) / total if total else 0
+                average = (sum_len + stem_len_delta + task_len_delta) / total if total else 0
                 ordered_terms = sorted(terms) if stable_sum else list(terms)
                 frequency = {t: sum(1 for cdict in term_counts.values() if t in cdict) for t in ordered_terms}
 
@@ -2065,7 +2160,7 @@ def retrieve_docs_fast(
                         weight += store.NAME_MATCH_WEIGHT * ns
                     if kind == "task" or src.startswith("tasks/"):
                         mini = {"kind": kind, "source": src, "status": status_word, "due_at": due_at}
-                        if is_due_task(mini, today_iso):
+                        if rid not in field_only and is_due_task(mini, today_iso):
                             weight += store.DUE_BONUS
                         elif _is_closed_task(mini):
                             weight -= store.CLOSED_TASK_PENALTY
@@ -2105,7 +2200,7 @@ def retrieve_docs_fast(
                 out = []
                 for rid in top_ids:
                     if rid in raw_map:
-                        rec = json.loads(raw_map[rid])
+                        rec = screened_tasks[rid] if rid in screened_tasks else json.loads(raw_map[rid])
                         if not verify_delivered_record(store, rec, audience="internal", rejected_only=False):
                             if trust_fresh:
                                 store._trust_fresh_sync = False
@@ -2138,7 +2233,7 @@ def retrieve_docs_fast(
                 for w, rid in top_pairs:
                     raw = raw_map.get(rid)
                     if raw is not None:
-                        hydrated.append(json.loads(raw))
+                        hydrated.append(screened_tasks[rid] if rid in screened_tasks else json.loads(raw))
                         scores.append(w)
                 scored_recs = [dict(rec, score=round(float(w), 3)) for w, rec in zip(scores, hydrated)]
                 result = pack_list_context(
@@ -2169,7 +2264,7 @@ def retrieve_docs_fast(
                         raw = raw_map.get(rid)
                         if raw is None:
                             continue
-                        rec = json.loads(raw)
+                        rec = screened_tasks[rid] if rid in screened_tasks else json.loads(raw)
                         citation = {"id": rec["id"], "source": rec["source"]}
                         full = len(_json(rec)) + len(_json(citation))
                         floor = _clipped_size(rec, citation, MIN_CONTEXT_TEXT)
