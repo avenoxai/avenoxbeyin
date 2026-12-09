@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """After compaction a session gets its own handoff card back, not only the newest one."""
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
+import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,6 +22,10 @@ SESSION = 'own-card-session'
 SHORT = hashlib.sha256(SESSION.encode()).hexdigest()[:8]
 MARKER = 'Next: re-render shot 25 with the arm out of frame (marker otter-own).'
 HEADER = "This session's own handoff card"
+UNIT = 'Çalışma ölçümü ığdır. '
+ROOMY_MARKER = 'Next: marker otter-roomy.'
+# The receipt header carries the wall clock to the minute; two openings may straddle a minute.
+CLOCK = re.compile(r'now=[^;]*; ')
 CHECKPOINT_HEADING = (f'## 2026-11-27 01:05 · video · {SHORT} <!-- beyin-checkpoint:{"a" * 64}:{"b" * 64} -->\n'
                       f'- {MARKER}\n<!-- /beyin-checkpoint:{"a" * 64} -->\n')
 
@@ -30,6 +37,16 @@ def last_session(own_first=False, filler=120):
            f'- What: rendered and sent the video.\n- {MARKER}\n')
     cards = own + '\n' + other if own_first else other + '\n' + own
     return '# Last session\n\n' + cards + '\n## Previous sessions\n- older\n'
+
+
+def roomy_last_session():
+    """Own card second, two older cards below it: a roomier budget can reapportion the card away."""
+    return ('# Last session\n\n'
+            '## 2026-11-27 01:30 · other · Parallel · aaaaaaaa\n- What: ' + UNIT * 20 + '\n\n'
+            f'## 2026-11-27 01:05 · video · Own · {SHORT}\n- What: \n- {ROOMY_MARKER}\n\n'
+            '## 2026-11-20 00:00 · old · Old 0 · cccccc00\n- ' + UNIT * 40 + '\n\n'
+            '## 2026-11-21 01:00 · old · Old 1 · cccccc11\n- ' + UNIT * 40 + '\n\n'
+            '## Previous sessions\n- older\n')
 
 
 def own_handoff_card(*args, **kwargs):
@@ -123,7 +140,7 @@ class CompactHookTest(unittest.TestCase):
         startup, compact = self.opening('startup'), self.opening('compact')
         self.assertEqual(compact.count(MARKER), 1)
         self.assertNotIn(HEADER, compact)
-        self.assertEqual(compact, startup)
+        self.assertEqual(CLOCK.sub('', compact), CLOCK.sub('', startup))
 
     def test_a_roomier_opening_over_the_client_measure_keeps_the_copy(self):
         # A roomier opening over Claude Code's UTF-16 measure is drawn again smaller, which can
@@ -139,6 +156,45 @@ class CompactHookTest(unittest.TestCase):
                 text = self.opening('compact')
                 self.assertEqual(text.count(MARKER), 1)
                 self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
+
+    def budget(self, chars):
+        (self.state / 'companion-context.json').write_text(json.dumps({'schema': 1, 'context_chars': chars}),
+                                                          encoding='utf-8', newline='\n')
+
+    def test_a_roomier_opening_that_drops_the_card_keeps_the_first_one(self):
+        # One-line rules fit whole only in the roomier budget and push the card out of it;
+        # the first opening and its card stay (#1420).
+        (self.companion / 'Kurallar.md').write_text(
+            '# Kurallar\n\n' + ''.join(f'- Kural {k}: {UNIT.strip()}\n' for k in range(120)),
+            encoding='utf-8', newline='\n')
+        self.write(roomy_last_session())
+        for chars in range(4943, 5059, 23):
+            with self.subTest(chars=chars):
+                self.budget(chars)
+                self.assertEqual(self.opening('compact').count(ROOMY_MARKER), 1)
+
+    def test_usage_records_belong_to_the_shown_opening(self):
+        # The roomier opening can add a knowledge map the first one left out; usage is
+        # recorded for the text shown, not for the first render (#1420).
+        knowledge = self.vault / 'knowledge'
+        knowledge.mkdir()
+        (knowledge / 'index.md').write_text('# Index\n\n' + ''.join(f'- [[topic-{k}]] {UNIT}\n' for k in range(50)),
+                                            encoding='utf-8', newline='\n')
+        self.write(roomy_last_session())
+        usage = self.state / 'note-usage.sqlite3'
+        for chars in range(1463, 1612, 37):
+            with self.subTest(chars=chars):
+                self.budget(chars)
+                if usage.exists():
+                    usage.unlink()
+                text = self.opening('compact')
+                self.assertEqual(text.count(ROOMY_MARKER), 1)
+                shown = set(re.findall(r'\n\[(?:Related source|Knowledge map): ([^\]\n]+)\]\n', text))
+                recorded = set()
+                if usage.exists():
+                    with closing(sqlite3.connect(usage)) as db:
+                        recorded = {row[0] for row in db.execute('SELECT source FROM notes')}
+                self.assertEqual(recorded, shown)
 
     def test_a_checkpoint_written_card_comes_back(self):
         from beyin_v3_checkpoint import run_checkpoint
