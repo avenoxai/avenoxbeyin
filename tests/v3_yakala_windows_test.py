@@ -465,8 +465,9 @@ class WindowsCaptureModelTest(unittest.TestCase):
             user.SetThreadDpiAwarenessContext.return_value = returned
             with self.subTest(returned=returned), patch.object(ctypes, 'WinDLL', return_value=user, create=True):
                 yakala._win_dpi()
-            requested = [call.args[0].value for call in user.SetThreadDpiAwarenessContext.call_args_list]
-            self.assertEqual(requested, [ctypes.c_void_p(value).value for value in expected])  # never -4: before Windows 10 1809 it stays unaware, not raw pixels
+                requested = [call.args[0].value for call in user.SetThreadDpiAwarenessContext.call_args_list]
+                # never -4: before Windows 10 1809 it stays unaware, not raw pixels
+                self.assertEqual(requested, [ctypes.c_void_p(value).value for value in expected])
 
     @unittest.skipUnless(WINDOWS, 'Windows DPI contexts')
     def test_window_thread_sees_the_dpi_its_layout_is_written_for(self):
@@ -488,9 +489,10 @@ class WindowsCaptureModelTest(unittest.TestCase):
                 seen['scaling'] = float(root.tk.call('tk', 'scaling'))
             finally:
                 root.destroy()
-        worker = threading.Thread(target=build)
+        worker = threading.Thread(target=build, daemon=True)  # a stuck Tk must not hold the interpreter open
         worker.start()
         worker.join(30)
+        self.assertFalse(worker.is_alive(), 'Tk did not open within 30 seconds')
         if 'skip' in seen:
             self.skipTest('Tk acilamadi: ' + seen['skip'])
         # 96 DPI in points: 12 pt is 16 px at every display scale, as the pixel layout assumes.
