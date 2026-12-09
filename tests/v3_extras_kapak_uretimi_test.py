@@ -956,9 +956,18 @@ class ReviewRegressionTest(Base):
         acilar.write_text("\n".join(f"angle {n}" for n in range(6)), encoding="utf-8")
         temel, _ = write_example(self.tmp)
         env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP="30", PYTHONDONTWRITEBYTECODE="1")
-        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--temel", str(temel), "--acilar",
-                                 str(acilar), "--out", str(self.tmp / "o"), "--codex-bin", str(codex)], env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # A suite started in the background (`sh -c '... &'`, nohup) ignores SIGINT, and an
+        # ignored signal stays ignored across exec: the child would never see the Ctrl+C under
+        # test. A Python handler is reset to the default across exec, so install one for the spawn.
+        previous = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--temel", str(temel),
+                                     "--acilar", str(acilar), "--out", str(self.tmp / "o"), "--codex-bin",
+                                     str(codex)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGINT, previous)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.monotonic() + 15
         while len(list((state / "running").glob("*")) if (state / "running").is_dir() else []) < 3:
