@@ -608,6 +608,29 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(later.get("candidates_resolved"), 1)
         self.assertEqual(list_candidates(self.state, status="candidate"), [])
 
+    def test_long_raw_session_receipt_takes_the_card_and_hook_key(self):
+        # Hermes Desktop passes `local-` + 64 hex (#1415): the card took the hook's key but the
+        # receipt kept the raw value and was refused, leaving a card without its receipt.
+        from beyin_v3_hook import _get_session_receipt
+        raw = "local-" + "ab" * 32
+        key = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]  # the hook's `Receipt session=`
+        req = {"card": {"label": "hermes", "body": "uzun kimlik"},
+               "receipt": {"event_id": "ev-1415", "summary": "uzun kimlik", "refs": ["knowledge/test.md"]}}
+        res = run_checkpoint(self.sync, self.vault, self.state, req, "hermes", raw)
+        self.assertEqual((res["status"], res["steps"]["receipt"]), ("succeeded", "succeeded"), res)
+        receipt = _get_session_receipt(self.state / "memory.sqlite3", "hermes", key, 0)
+        self.assertIsNotNone(receipt)
+        card = next(line for line in (self.comp / "Last-Session.md").read_text(encoding="utf-8").splitlines()
+                    if " · hermes · " in line)
+        self.assertIn(" · hermes · " + key[:8] + " <!-- beyin-checkpoint:", card)
+        # An ID the receipt already accepts is stored as given, byte for byte as before.
+        req["receipt"]["event_id"] = "ev-1415-accepted"
+        accepted = "3f2a9c1e-8b7d-4e2f-9a1b-0c5d6e7f8a9b"
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, req, "hermes", accepted)["status"], "succeeded")
+        with self.sync.store._connect() as db:
+            row = db.execute("SELECT payload FROM receipts WHERE id='ev-1415-accepted'").fetchone()
+        self.assertEqual(json.loads(row[0])["session"], accepted)
+
     def test_cli_checkpoint_and_human_result(self):
         req_file = Path(self.test_dir) / "checkpoint_req.json"
         req_file.write_text(json.dumps({"card": {"label": "cli", "body": "CLI testi."}}),
