@@ -736,8 +736,9 @@ class AgyPathTest(Base):
 
     def test_hanging_job_times_out_and_the_rest_finish(self):
         started = time.monotonic()
-        code, _, _ = self.run_agy(self.tmp / "o", "--zaman-asimi", "1", FAKE_AGY_HANG="top-down")
-        self.assertLess(time.monotonic() - started, 60)
+        with mock.patch.object(uret, "AGY_PAYI", 1):  # real grace is 30 s on top of agy's own timeout
+            code, _, _ = self.run_agy(self.tmp / "o", "--zaman-asimi", "1", FAKE_AGY_HANG="top-down")
+        self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(code, 1)
         rows = self.rows(self.tmp / "o")
         self.assertIn("zaman aşımı", rows["v02"]["hata"])
@@ -756,8 +757,31 @@ class AgyPathTest(Base):
         self.assertIn(".cmd", err)
 
     def test_conversation_id_cannot_escape_the_brain_folder(self):
-        self.assertIsNone(uret.agy_gorseli(self.brain, "../../etc", 0))
-        self.assertIsNone(uret.agy_gorseli(self.brain, None, 0))
+        outside = self.tmp / "outside"; outside.mkdir()
+        (outside / "x.png").write_bytes(png_bytes(8, 8))  # an image the escape would reach
+        conv = self.brain / "conv-0001"; conv.mkdir()
+        (conv / "x.png").write_bytes(png_bytes(8, 8))
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0001", 0), conv / "x.png")
+        for bad in ("../outside", "..", str(outside), "conv-0001/../../outside", "conv-0001\\..\\..\\outside",
+                    "１２３４５６７８", "a" * 65, "conv-0001\n", "", None):
+            self.assertIsNone(uret.agy_gorseli(self.brain, bad, 0), repr(bad))
+
+    def test_only_images_written_in_this_run_and_no_symlinks_are_taken(self):
+        conv = self.brain / "conv-0002"; conv.mkdir()
+        old = conv / "old.png"; old.write_bytes(png_bytes(8, 8))
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        self.assertIsNone(uret.agy_gorseli(self.brain, "conv-0002", time.time()))
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0002", 0), old)
+        (conv / "dir.png").mkdir()
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0002", 0), old)
+        secret = self.tmp / "secret.png"; secret.write_bytes(png_bytes(8, 8))
+        try:
+            (conv / "link.png").symlink_to(secret)
+            (self.brain / "conv-0003").symlink_to(self.tmp, target_is_directory=True)
+        except OSError:
+            self.skipTest("no symlink permission")
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0002", 0), old)
+        self.assertIsNone(uret.agy_gorseli(self.brain, "conv-0003", 0))
 
     def test_jpg_output_is_converted_to_png_or_fails_clearly(self):
         jpg = self.tmp / "x.jpg"; jpg.write_bytes(jpeg_header(64, 36))

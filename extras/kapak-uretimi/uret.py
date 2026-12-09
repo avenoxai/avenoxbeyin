@@ -25,7 +25,7 @@ Diğer alt komutlar:
   --ortak B.txt                 her isteğin başına eklenir (brif: görsel modeli dosya açmaz)
   --refs a.png b.png            her işe giden referans görseller (sıra "reference 1, 2, ..." sırası)
 
-Çıktı (iki yolda aynı): <id>.png, istek/<id>.txt (gönderilen tam istek), manifest.json, index.html,
+Çıktı (üç yolda aynı): <id>.png, istek/<id>.txt (gönderilen tam istek), manifest.json, index.html,
 dönüştürücü varsa onizleme/<id>.jpg. Codex ve agy yolu ayrıca kayit/<id>.log yazar.
 
 Örnek:
@@ -98,6 +98,7 @@ RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504}
 BACKOFF = (5, 15, 45)
 CODEX_EN_COK = 3
 AGY_EN_COK = 3                             # denenmedi: Codex'in sınırı örnek alındı
+AGY_PAYI = 30                              # agy kendi --print-timeout'unu aşarsa betiğin beklediği ek süre, sn
 YUKLEME_SINIRI = 2 * 1024 * 1024
 KUCUK_PNG = 100 * 1024
 ORAN_TOLERANS = 0.01
@@ -976,8 +977,12 @@ def agy_gorseli(brain, conversation, wall):
     """Konuşma klasöründe bu koşuda yazılmış en yeni görsel. agy bir istekte birkaç deneme çizebilir."""
     if not re.fullmatch(r'[0-9A-Za-z-]{8,64}', conversation or ''):  # JSON'dan gelen değer klasör adı olur
         return None
-    files = [p for p in (brain / conversation).glob('*')
-             if p.suffix.lower() in ('.png', '.jpg', '.jpeg') and p.stat().st_mtime >= wall - 2]
+    folder = brain / conversation
+    if folder.is_symlink():  # sembolik bağ izlenmez: görsel yalnız agy'nin kendi klasöründen alınır
+        return None
+    files = [p for p in folder.glob('*')
+             if p.suffix.lower() in ('.png', '.jpg', '.jpeg') and not p.is_symlink() and p.is_file()
+             and p.stat().st_mtime >= wall - 2]
     return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
 
@@ -1049,7 +1054,7 @@ def cmd_agy(args):
                     if KESILDI.is_set():
                         surec_oldur(proc)
                 try:
-                    out, _ = proc.communicate(timeout=args.zaman_asimi + 30)
+                    out, _ = proc.communicate(timeout=args.zaman_asimi + AGY_PAYI)
                 except subprocess.TimeoutExpired:
                     surec_oldur(proc)
                     proc.wait()
@@ -1170,7 +1175,7 @@ def kontrol_api(dene, base, timeout):
     key = os.environ.get('OPENAI_API_KEY', '').strip()
     if not key:
         return {'name': 'OPENAI_API_KEY', 'status': 'missing', 'detail': 'ortamda yok',
-                'fix': 'API yolu için anahtarı ortam değişkeni olarak ver; yoksa Codex yolunu kullan.'}
+                'fix': 'API yolu için anahtarı ortam değişkeni olarak ver; yoksa Codex ya da agy yolunu kullan.'}
     if not dene:
         return {'name': 'OPENAI_API_KEY', 'status': 'ok',
                 'detail': 'ortamda var (değeri gösterilmez, geçerliliği denenmedi; --api-dene ücretsiz dener)',
