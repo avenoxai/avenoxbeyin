@@ -456,6 +456,46 @@ class WindowsCaptureModelTest(unittest.TestCase):
             self.assertEqual(yakala._win_monitor(42), (-1920, 0, 0, 1040))
         user.MonitorFromWindow.assert_called_once_with(42, 2)
 
+    def test_window_thread_lets_windows_scale_the_layout(self):
+        # The popup lays out in fixed pixels while Tk sizes fonts in points. On a per-monitor-aware
+        # thread at 200% the pixels stay raw and the fonts double, so text overflowed every card.
+        # GDI scaling keeps the layout at 96 DPI and has Windows draw text and lines at the real DPI.
+        for returned, expected in ((1, [-5]), (None, [-5, -1])):
+            user = Mock()
+            user.SetThreadDpiAwarenessContext.return_value = returned
+            with self.subTest(returned=returned), patch.object(ctypes, 'WinDLL', return_value=user, create=True):
+                yakala._win_dpi()
+            requested = [call.args[0].value for call in user.SetThreadDpiAwarenessContext.call_args_list]
+            self.assertEqual(requested, [ctypes.c_void_p(value).value for value in expected])  # never -4: before Windows 10 1809 it stays unaware, not raw pixels
+
+    @unittest.skipUnless(WINDOWS, 'Windows DPI contexts')
+    def test_window_thread_sees_the_dpi_its_layout_is_written_for(self):
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest('tkinter yok')
+        seen = {}
+
+        def build():  # own thread: the context is per thread and must not leak into the test runner
+            yakala._win_dpi()
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                seen['skip'] = str(exc)
+                return
+            try:
+                root.withdraw()
+                seen['scaling'] = float(root.tk.call('tk', 'scaling'))
+            finally:
+                root.destroy()
+        worker = threading.Thread(target=build)
+        worker.start()
+        worker.join(30)
+        if 'skip' in seen:
+            self.skipTest('Tk acilamadi: ' + seen['skip'])
+        # 96 DPI in points: 12 pt is 16 px at every display scale, as the pixel layout assumes.
+        self.assertAlmostEqual(seen['scaling'], 96 / 72, places=3)
+
     def test_clipboard_reads_never_share_a_stuck_worker_gate(self):
         with patch.object(yakala, '_windows_read', side_effect=[{'error': 'timeout'}, {'text': 'new', 'sequence': 8}]) as read:
             self.assertEqual(yakala._windows_clipboard(), {'error': 'timeout'})
