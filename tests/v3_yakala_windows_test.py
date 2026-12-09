@@ -494,7 +494,9 @@ class WindowsCaptureModelTest(unittest.TestCase):
         if 'skip' in seen:
             self.skipTest('Tk acilamadi: ' + seen['skip'])
         # 96 DPI in points: 12 pt is 16 px at every display scale, as the pixel layout assumes.
-        self.assertAlmostEqual(seen['scaling'], 96 / 72, places=3)
+        # Tk derives it from the screen width rounded to whole millimetres (1366 px: 1.3349), so allow
+        # that; the smallest real inflation, 125%, is 1.667.
+        self.assertAlmostEqual(seen['scaling'], 96 / 72, delta=0.01)
 
     def test_clipboard_reads_never_share_a_stuck_worker_gate(self):
         with patch.object(yakala, '_windows_read', side_effect=[{'error': 'timeout'}, {'text': 'new', 'sequence': 8}]) as read:
