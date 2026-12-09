@@ -49,6 +49,19 @@ bildirim) ve dışarıdan içe aktarılan parçalar (bkz. [Dış parçalar](#dı
 | kapalı (`off`) | Yazmaz. Önceden kurduğu ve değişmemiş dosyayı kaldırır; kullanıcının değiştirdiği dosyayı yerinde bırakır. | Hata saymaz, bilgi satırı yazar. |
 | devralındı (`replaced`, hedef) | Yazmaz, kaldırmaz, karşılaştırmaz. O yol ya da iş kullanıcınındır. | Hata saymaz; kullanıcının uygulamasını denetlemez. |
 
+"Devralındı" yeni bir davranış değil, bugün dağınık duran sonuçların parça düzeyindeki adıdır:
+kapalı bir parçanın kullanıcı tarafından değiştirilmiş dosyası yerinde kalır, kullanıcının aynı
+adlı skill'i korunur, yönetilen skill'e yerel ek ayrı dosyada tutulur. Çekirdek devralınamaz:
+indeks, kapsam ve yazma kuralları tek uygulamada kalır.
+
+**İki eksen.** Bu sözleşme kurulum kapsamını tarif eder: hangi parça bu kasaya kurulur. Karar
+kasaya aittir ve kasayla birlikte eşitlenir. İsteğe bağlı özelliklerin çalışıp çalışmadığı
+(örnek: Yakala, zamanlanmış denetim) ayrı bir eksendir; bilgisayara özeldir ve bugünkü gibi
+durum klasöründeki kendi ayar dosyalarıyla açılıp kapanır.
+
+Bir parçayı kapatmak kullanıcının kararıdır ve geri alınır. Ürünün bir parçayı emekli etmesi
+ayrı bir iştir: kurulu kopyaların kaldırılması kendi planını ve rollback yolunu ister.
+
 **Anahtar.** Bir parçanın durumunun nerede tutulduğu. Bugün üç anahtar var; hepsi olduğu
 gibi kalır:
 
@@ -87,6 +100,11 @@ bu dilim kurucuya, kancalara ve güncelleyiciye dokunmayarak korur.
    yazar. Çekirdek kapatılamaz.
 9. **Kullanıcı verisi korunur.** Bir parçayı kapatmak kullanıcının yazdığı ya da değiştirdiği
    hiçbir dosyayı silmez; yalnız Beyin'in kurduğu ve değişmemiş dosyalar kaldırılır.
+10. **Önce plan (hedef).** Parça durumunu değiştiren her komut önce hiçbir şey yazmayan bir
+    plan gösterir; uygulama ya tamamlanır ya da hiç başlamamış gibi geri alınır. Sembolik bağ
+    üzerinden yazılmaz.
+11. **Kancaya ölçülmemiş iş eklenmez (hedef).** Parça durumunu kancada okumak, gecikme bütçesi
+    ölçülmeden girmez; okunamayan ayar dosyası kancayı durdurmaz.
 
 ## Parçalar
 
@@ -142,7 +160,8 @@ başlangıç notları ve skill eşitleme.
 
 Yeni dosyanın kasada durmasının nedeni: parça kararı kasanın özelliğidir. Aynı kasayı açan
 ikinci bir bilgisayarda kurucu, o bilgisayarın durum klasörü henüz yokken çalışır; karar durum
-klasöründe olsaydı kurucu ilk çalıştığında kapalı parçayı kasaya yazardı.
+klasöründe olsaydı kurucu ilk çalıştığında kapalı parçayı kasaya yazardı. Ayarı farklı iki
+bilgisayar da aynı kasadaki dosyaları birbirine karşı kaldırıp yeniden kurardı.
 
 Bilinen sınır: bu dosyayı tanımayan bir sürüme rollback yapılırsa o sürüm yeni adlarla
 kapatılan parçaları açık sayar ve yeniden kurar. `.beyin-exclusions.json` adları rollback'te
@@ -172,8 +191,9 @@ geçerlidir.
 ## Yalnız bağlan
 
 Hedef tanım: kasaya hiçbir dosya yazmadan, kural dosyalarına ve kancalara dokunmadan indeks,
-arama ve bağlam. Sözleşme açısından bu, `core` dışındaki bütün parçaların kapalı olduğu ve
-çekirdeğin kasa dışında durduğu profildir.
+arama ve bağlam. Bu ayrı bir çalışma kipi değildir: `core` dışındaki bütün parçaların kapalı
+olduğu ve çekirdeğin kasa dışında durduğu bir profildir. Aynı çekirdek, aynı kapsam ve gizlilik
+kuralları çalışır; değişen yalnız kasaya ne kurulduğudur.
 
 Bugün buna en yakın yol kurulumsuz kaynak komutudur:
 
