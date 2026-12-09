@@ -366,6 +366,8 @@ class CheckpointTest(unittest.TestCase):
                     f"{closed}\n### Eski iş\n- Bitti.\n") for closed in
                    ("## Closed Threads", "## Kapalı konular", "## Kapanan")]
         layouts.append("# Threads\n## Closed Threads\n### Eski iş\n- Bitti.\n## Active Threads\n### Açık\n")
+        # #1412: a BOM right before the active heading must not hide that heading.
+        layouts.append("\ufeff## Active Threads\n### Açık\n- a\n\n## Closed Threads\n### Eski iş\n- b\n")
         for initial in layouts:
             for dry_run in (True, False):
                 with self.subTest(initial=initial, dry_run=dry_run):
