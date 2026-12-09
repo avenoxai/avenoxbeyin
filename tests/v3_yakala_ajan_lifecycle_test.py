@@ -431,7 +431,8 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
         nested = b'baska: ' + b'[' * 100000 + b']' * 100000 + b'\n'
         (card['path'].parent / 'derin.md').write_bytes(b'---\ntur: "yakala"\n' + nested + b'---\n\nBozuk kart.\n')
         own['path'].write_bytes(own['path'].read_bytes().replace(b'\n---\n', b'\n' + nested + b'---\n', 1))
-        # Python 3.14's C decoder reads this depth without RecursionError; pin the older behaviour so the test is version independent.
+        # From Python 3.14 the decoder's depth limit follows the C stack size (this depth decodes under a large
+        # `ulimit -s`), so the error is pinned here: the test checks the skip path, not the decoder's own limit.
         real_loads = json.loads
 
         def deep_limited(value, *args, **kwargs):
