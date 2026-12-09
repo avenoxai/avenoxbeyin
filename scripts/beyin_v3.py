@@ -1849,6 +1849,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     skill = sub.add_parser("skill-import", help="Import one explicitly chosen skill directory")
     skill.add_argument("--source", type=Path, required=True)
     skill.add_argument("--name")
+    skill.add_argument("--plan", action="store_true",
+                       help="Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing")
     ingest = sub.add_parser("ingest", help="Ingest one JSON record or a JSON list")
     ingest.add_argument("--file", default="-", help="JSON input path, or - for stdin")
     note = sub.add_parser("note-create", help="Create a semantic Markdown source without overwriting")
@@ -2177,7 +2179,8 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
+        skill_plan = args.command == "skill-import" and args.plan
+        if skill_plan or context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -2221,7 +2224,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
+            engine = load_engine() if not context_selftest and not skill_plan and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -2980,6 +2983,10 @@ def main(argv=None, return_result=False, outside_check=True):
             return code
         elif args.command == "skill-sync":
             result = load_skills().sync_skills(vault, state)
+        elif skill_plan:
+            _ensure_scripts_path()
+            import beyin_v3_imports as imports
+            result = imports.review(args.source, name=args.name, vault=vault)
         elif args.command == "skill-import":
             result = load_skills().import_skill(vault, state, args.source, name=args.name)
         elif args.command == "project-scope":
