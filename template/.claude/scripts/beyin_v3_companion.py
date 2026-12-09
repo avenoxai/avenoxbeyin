@@ -1030,8 +1030,10 @@ def stamp(header):
 
 # Recognize named active/open sections, including custom suffixes (#758).
 # Keep a word boundary: Açıklama/Opening are not active headings (#153).
-_ACTIVE_THREADS = re.compile(r'(?im)^## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
-_CLOSED_THREADS = re.compile(r'(?im)^## (?:Closed|Kapan|Kapalı)')
+# Matched only at offsets from headings(), which are line starts or just after a leading
+# BOM, so no `^` anchor: `^` would not match right after the BOM (#1412).
+_ACTIVE_THREADS = re.compile(r'(?im)## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
+_CLOSED_THREADS = re.compile(r'(?im)## (?:Closed|Kapan|Kapalı)')
 
 
 def thread_section(text):
@@ -1553,9 +1555,14 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
 
 
 def headings(text, level):
-    """Real Markdown headings, excluding examples inside fenced code blocks."""
+    """Real Markdown headings, excluding examples inside fenced code blocks.
+
+    A BOM at the start of the file is not part of the first line: its heading offset
+    points just after the BOM (#1412)."""
     found, fence, offset = [], None, 0
     for line in text.splitlines(keepends=True):
+        if not offset and line.startswith('\ufeff'):
+            line, offset = line[1:], 1
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)

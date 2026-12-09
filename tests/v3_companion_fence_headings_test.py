@@ -40,6 +40,21 @@ class FenceHeadingsTest(unittest.TestCase):
                 self.assertEqual(companion.handoff_card(text), current)
                 self.assertEqual(companion.latest_handoff(text), current)
 
+    def test_leading_bom_does_not_hide_the_first_heading(self):
+        # #1412: Windows editors save Threads.md with a BOM; the opening and checkpoint
+        # must still see the heading on the first line.
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                text = newline.join(('\ufeff## Active Threads', '### Açık', '- a', '',
+                                     '## Closed Threads', '### Eski iş', '- b', ''))
+                closed = text.index('## Closed Threads')
+                self.assertEqual(companion.headings(text, 2), [1, closed])
+                self.assertEqual(companion.thread_section(text), (1, closed))
+                self.assertEqual(companion.excerpt('Threads.md', text), text[1:closed])
+                self.assertEqual(companion.headings('\ufeff### Açık\n- a\n', 3), [1])
+        # A BOM is only a marker at the start of the file, not a heading prefix elsewhere.
+        self.assertEqual(companion.headings('# T\n\ufeff## Not\n', 2), [])
+
     def test_unterminated_example_does_not_create_another_handoff(self):
         text = ('## 2026-11-10 12:00\nCurrent work.\n```markdown\n```not-a-close\n'
                 '## 2026-01-01 Example\nThis heading is still in the example.\n')
