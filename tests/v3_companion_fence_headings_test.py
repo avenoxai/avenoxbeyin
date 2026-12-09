@@ -58,7 +58,7 @@ class FenceHeadingsTest(unittest.TestCase):
         # feed is not a Markdown line start, so it does not open or close the section.
         for separator in ('\u2028', '\x0c'):
             with self.subTest(separator=separator):
-                text = f'## Active Threads\n### A\u00e7\u0131k\n- a{separator}## Closed Threads\n- b\n'
+                text = f'## Active Threads\n### Açık\n- a{separator}## Closed Threads\n- b\n'
                 self.assertEqual(companion.thread_section(text), (0, None))
                 self.assertEqual(companion.thread_section(f'x{separator}## Active Threads\n'),
                                  (None, None))
