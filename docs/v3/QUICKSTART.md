@@ -286,8 +286,9 @@ bu kartın tamamını canlı dosyada tutar. Eski sürümde ham kimlik önekiyle 
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 
 `threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
-aktif bölümün dışındaysa (ör. `## Closed Threads` altında) adım yazılmaz ve kapalı konu
-yeniden açılmaz; `steps.threads` `needs_attention` döner. Bir metni değiştirmek için
+aktif bölümün dışındaysa (ör. `## Closed Threads` altında) isteğin Threads adımlarının
+hiçbiri yazılmaz ve kapalı konu yeniden açılmaz; `steps.threads` `needs_attention` döner.
+Bir metni değiştirmek için
 `{"old": "eski metin", "new": "yeni metin"}` kullan. `learn` içindeki `source`
 verildiyse mevcut bir vault dosyasını göstermelidir. `chat_trace` seçeneği bir
 kısa metin alır ve sohbet izi açıkken geçerlidir. Bunun için Claude veya Codex'in

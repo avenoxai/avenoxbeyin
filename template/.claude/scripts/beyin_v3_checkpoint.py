@@ -303,7 +303,8 @@ def _prepare_threads(content, threads, session):
                 # that thread, so it is not reopened here either.
                 if opening is not None and not (opening <= at and (closed is None or at < closed)):
                     raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
-                                       "the opening shows (e.g. under Closed Threads); step not written")
+                                       "the opening shows (e.g. under Closed Threads); "
+                                       "no Threads step of this request was written")
                 start = matches[0].end()
                 boundaries = starts + headings(content, 2) + headings(content, 1)
                 end = min((pos for pos in boundaries if pos >= start), default=len(content))

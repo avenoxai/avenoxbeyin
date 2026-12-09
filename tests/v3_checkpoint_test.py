@@ -373,6 +373,38 @@ class CheckpointTest(unittest.TestCase):
                     self.assertEqual(step["status"], "needs_attention")
                     self.assertIn("Eski iş", step["message"])
 
+    def test_batch_with_hidden_heading_writes_no_threads_step(self):
+        threads = self.comp / "Threads.md"
+        initial = ("# Threads\n\n## Active Threads\n### Açık konu\n- açık adım\n\n"
+                   "## Closed Threads\n### Eski iş\n- Bitti.\n").encode("utf-8")
+        threads.write_bytes(initial)
+        result = run_checkpoint(self.sync, self.vault, self.state, {"threads": [
+            {"heading": "Açık konu", "next_step": "Aktif konuya adım"},
+            {"heading": "Eski iş", "next_step": "Kapalı konuya adım"},
+        ]}, session="thread-batch")
+        self.assertEqual(threads.read_bytes(), initial)
+        self.assertEqual(result["steps"]["threads"]["status"], "needs_attention")
+        self.assertIn("no Threads step of this request was written", result["steps"]["threads"]["message"])
+
+    def test_active_heading_below_frontmatter_is_written(self):
+        # The section bounds are body offsets; a long frontmatter must not shift the heading
+        # past the closed boundary.
+        frontmatter = ("---\ntitle: Konular\ndescription: " + "Açık işler, kapanmış işler ve sıradaki adımlar; " * 6
+                       + "\n---\n")
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                initial = (frontmatter + "# Threads\n\n## Active Threads\n### Açık konu\n- açık adım\n\n"
+                           "## Closed Threads\n### Eski iş\n- Bitti.\n").replace("\n", newline)
+                threads = self.comp / "Threads.md"
+                threads.write_bytes(initial.encode("utf-8"))
+                result = run_checkpoint(self.sync, self.vault, self.state, {"threads": [
+                    {"heading": "Açık konu", "next_step": "Önbellek şemasını güncelle"},
+                ]}, session="thread-frontmatter-" + str(len(newline)))
+                self.assertEqual(result["steps"]["threads"], "written")
+                written = threads.read_bytes().decode("utf-8")
+                self.assertIn(f"- açık adım{newline}- Önbellek şemasını güncelle{newline}", written)
+                self.assertIn("- Önbellek şemasını güncelle", excerpt("Threads.md", written))
+
     def test_next_step_without_active_heading_still_written(self):
         # Without an active heading the opening shows the whole file, closed part included.
         initial = "# Threads\n\n### Açık konu\n- açık adım\n\n## Closed Threads\n### Eski iş\n- Bitti.\n"
