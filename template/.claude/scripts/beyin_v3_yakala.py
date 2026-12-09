@@ -7712,13 +7712,19 @@ def _win_hwnd(root):
 
 
 def _win_dpi():
-    """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context."""
+    """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context.
+
+    The windows are laid out in 96-DPI pixels while Tk sizes fonts in points, so the thread stays
+    DPI-unaware: Windows scales the whole window and, with GDI scaling, still draws text and lines
+    at the display's DPI. A per-monitor-aware thread doubled the fonts at 200% inside unscaled cards.
+    """
     try:
         import ctypes as C
         user = C.WinDLL('user32')
         user.SetThreadDpiAwarenessContext.argtypes = [C.c_void_p]
         user.SetThreadDpiAwarenessContext.restype = C.c_void_p
-        user.SetThreadDpiAwarenessContext(C.c_void_p(-4))
+        if not user.SetThreadDpiAwarenessContext(C.c_void_p(-5)):  # UNAWARE_GDISCALED, Windows 10 1809+
+            user.SetThreadDpiAwarenessContext(C.c_void_p(-1))  # UNAWARE: bitmap-scaled, same layout
     except (OSError, AttributeError):
         pass
 
