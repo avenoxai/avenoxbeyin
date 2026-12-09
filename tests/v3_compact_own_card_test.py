@@ -113,6 +113,33 @@ class CompactHookTest(unittest.TestCase):
         self.assertEqual(text.count(MARKER), 1)
         self.assertNotIn(HEADER, text)
 
+    def test_a_card_the_opening_already_shows_costs_no_opening_room(self):
+        # #1409: the room reserved for the copy came back only after the opening was drawn,
+        # so a later card was cut shorter than in a fresh start.
+        third = ('## 2026-11-26 12:00 · older · An older card · cccccccc\n- '
+                 + 'Third card sentence. ' * 400 + '\n')
+        self.write(last_session(filler=2).replace('\n## Previous sessions',
+                                                  '\n' + third + '\n## Previous sessions'))
+        startup, compact = self.opening('startup'), self.opening('compact')
+        self.assertEqual(compact.count(MARKER), 1)
+        self.assertNotIn(HEADER, compact)
+        self.assertEqual(compact, startup)
+
+    def test_a_roomier_opening_over_the_client_measure_keeps_the_copy(self):
+        # A roomier opening over Claude Code's UTF-16 measure is drawn again smaller, which can
+        # cut the card; the copy then has to stay, or the session loses its open step (#1420).
+        (self.state / 'companion-context.json').write_text('{"schema": 1, "context_chars": 9500}',
+                                                          encoding='utf-8', newline='\n')
+        own = f'## 2026-11-27 01:05 · video · Rendered the second episode · {SHORT}\n- {MARKER}\n'
+        for filler in (380, 430, 480):
+            with self.subTest(filler=filler):
+                other = ('## 2026-11-27 01:30 · other · A parallel session wrote this card last · aaaaaaaa\n'
+                         '- What: parallel work. ' + ('Filler ' + '\U0001F3AC' * 8 + '. ') * filler + '\n')
+                self.write('# Last session\n\n' + other + '\n' + own + '\n## Previous sessions\n- older\n')
+                text = self.opening('compact')
+                self.assertEqual(text.count(MARKER), 1)
+                self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
+
     def test_a_checkpoint_written_card_comes_back(self):
         from beyin_v3_checkpoint import run_checkpoint
         from beyin_v3_sync import SyncEngine
