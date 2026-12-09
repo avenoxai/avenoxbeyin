@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Kapak üretimi: kapak ve görsel seçeneklerini toplu ve denetimli üretir. Yalnız standart kütüphane.
 
-İki üretim yolu aynı iş tanımını okur ve aynı çıktı düzenini yazar:
+Üç üretim yolu aynı iş tanımını okur ve aynı çıktı düzenini yazar:
 
   api     OpenAI görsel API'sine doğrudan, paralel (varsayılan 8 iş). İstek kelimesi kelimesine gider,
           boyut ve kalite sabittir. OPENAI_API_KEY ortam değişkeni ister, kullandıkça ücretlidir.
   codex   Her iş için ayrı bir `codex exec` alt ajanı, Codex'in yerleşik görsel aracıyla. Ek anahtar
           istemez, Codex üyeliğinin kotasından düşer. Aynı anda en çok 3 iş; Codex isteği yeniden yazar.
+  agy     Her iş için ayrı bir Antigravity CLI (`agy`) çağrısı; görseli agy'nin kendi görsel alt ajanı
+          çizer. OpenAI hesabı ya da anahtarı istemez, Antigravity kotasından düşer. Aynı anda en çok 3
+          iş; boyutu agy seçer (ölçümde 1344x756) ve referans görsel bu yolda yok.
 
 Diğer alt komutlar:
 
@@ -23,12 +26,13 @@ Diğer alt komutlar:
   --refs a.png b.png            her işe giden referans görseller (sıra "reference 1, 2, ..." sırası)
 
 Çıktı (iki yolda aynı): <id>.png, istek/<id>.txt (gönderilen tam istek), manifest.json, index.html,
-dönüştürücü varsa onizleme/<id>.jpg. Codex yolu ayrıca kayit/<id>.log yazar.
+dönüştürücü varsa onizleme/<id>.jpg. Codex ve agy yolu ayrıca kayit/<id>.log yazar.
 
 Örnek:
   python3 uret.py kontrol
   python3 uret.py api --temel ornek/temel.txt --acilar ornek/acilar.txt --out tur1 --kuru
   python3 uret.py codex --jobs ornek/jobs.jsonl --out tur1-codex
+  python3 uret.py agy --jobs ornek/jobs.jsonl --out tur1-agy
   python3 uret.py denetle tur1
   python3 uret.py teslim tur1 v02 v05
 """
@@ -83,11 +87,17 @@ TAHMIN_USD = 0.085                         # --kuru için gorsel_basi_usd'nin yu
 ORTAM_API_MODEL = 'KAPAK_API_MODEL'
 ORTAM_CODEX_MODEL = 'KAPAK_CODEX_MODEL'
 ORTAM_CODEX_BIN = 'KAPAK_CODEX_BIN'
+AGY_VARSAYILAN_MODEL = 'gemini-4-neon-low'  # ana ajan modeli; görseli agy'nin image-generator alt ajanı çizer (9 Aralık 2026)
+AGY_OLCUM = {'tarih': '2026-12-09', 'sn': 75, 'donen_boyut': '1344x756'}  # tek ölçüm, Windows
+ORTAM_AGY_MODEL = 'KAPAK_AGY_MODEL'
+ORTAM_AGY_BIN = 'KAPAK_AGY_BIN'
+ORTAM_AGY_BRAIN = 'KAPAK_AGY_BRAIN'
 
 MAX_REFS = 16
 RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504}
 BACKOFF = (5, 15, 45)
 CODEX_EN_COK = 3
+AGY_EN_COK = 3                             # denenmedi: Codex'in sınırı örnek alındı
 YUKLEME_SINIRI = 2 * 1024 * 1024
 KUCUK_PNG = 100 * 1024
 ORAN_TOLERANS = 0.01
@@ -817,13 +827,21 @@ def kos_agac(command, timeout):
     return proc.returncode, out.decode('utf-8', 'replace')
 
 
-def codex_bul(explicit=None):
-    """Açıkça verilen yol (bayrak ya da KAPAK_CODEX_BIN), yoksa PATH. Windows'ta .cmd de bulunur."""
-    candidate = explicit or os.environ.get(ORTAM_CODEX_BIN)
+def arac_bul(ad, explicit, ortam):
+    """Açıkça verilen yol (bayrak ya da ortam değişkeni), yoksa PATH. Windows'ta .cmd de bulunur."""
+    candidate = explicit or os.environ.get(ortam)
     if candidate:
         path = Path(candidate).expanduser()
         return str(path.resolve()) if path.is_file() else shutil.which(candidate)
-    return shutil.which('codex')
+    return shutil.which(ad)
+
+
+def codex_bul(explicit=None):
+    return arac_bul('codex', explicit, ORTAM_CODEX_BIN)
+
+
+def agy_bul(explicit=None):
+    return arac_bul('agy', explicit, ORTAM_AGY_BIN)
 
 
 def codex_istegi(job, target):
@@ -930,6 +948,150 @@ def cmd_codex(args):
 
 
 # ---------------------------------------------------------------------------------------------
+# agy (Antigravity CLI) yolu
+# ---------------------------------------------------------------------------------------------
+def agy_brain():
+    """agy'nin ürettiği görselleri konuşma klasörüne yazdığı yer (hedef yola kendisi kopyalamaz)."""
+    return Path(os.environ.get(ORTAM_AGY_BRAIN) or Path.home() / '.gemini' / 'antigravity-cli' / 'brain')
+
+
+def agy_istegi(job):
+    oran = ''
+    if job['size'] != 'auto':
+        w, h = (int(x) for x in job['size'].lower().split('x'))
+        oran = f'Aspect ratio {w // math.gcd(w, h)}:{h // math.gcd(w, h)} (the tool chooses the exact pixel size).\n'
+    return ('Use your image generation tool (the image-generator subagent) to generate exactly one image. '
+            'Do not draw it with code, do not run shell commands, do not copy or move files. '
+            'Make one image only: do not create extra versions.\n' + oran
+            + 'When done, reply with one short line.\n\nIMAGE PROMPT (follow it as written):\n' + job['prompt'] + '\n')
+
+
+def agy_komutu(binary, model, zaman_asimi, istem):
+    """Testler bu fonksiyonu sahtesiyle değiştirir (Windows'ta sahte bir .exe yazılamaz)."""
+    return [binary, '--model', model, '--output-format', 'json', '--print-timeout', f'{int(zaman_asimi)}s',
+            '--mode', 'accept-edits', '-p', istem]
+
+
+def agy_gorseli(brain, conversation, wall):
+    """Konuşma klasöründe bu koşuda yazılmış en yeni görsel. agy bir istekte birkaç deneme çizebilir."""
+    if not re.fullmatch(r'[0-9A-Za-z-]{8,64}', conversation or ''):  # JSON'dan gelen değer klasör adı olur
+        return None
+    files = [p for p in (brain / conversation).glob('*')
+             if p.suffix.lower() in ('.png', '.jpg', '.jpeg') and p.stat().st_mtime >= wall - 2]
+    return max(files, key=lambda p: p.stat().st_mtime) if files else None
+
+
+def png_yap(src, dst):
+    """agy görseli JPG yazar; çıktı düzeni PNG ister. (True, '') ya da (False, neden)."""
+    if src.suffix.lower() == '.png':
+        shutil.copyfile(src, dst)
+        return True, ''
+    tool, binary = donusturucu()
+    if tool == 'ffmpeg':
+        return _kos([binary, '-loglevel', 'error', '-y', '-i', str(src), '-frames:v', '1', str(dst)])
+    if tool == 'sips':
+        return _kos([binary, '-s', 'format', 'png', str(src), '--out', str(dst)])
+    return False, 'JPG -> PNG dönüştürücü yok (ffmpeg ya da macOS sips)'
+
+
+def cmd_agy(args):
+    args.model = args.model or os.environ.get(ORTAM_AGY_MODEL) or AGY_VARSAYILAN_MODEL
+    jobs = build_jobs(args, 'agy')
+    if any(j['refs'] for j in jobs):
+        die('agy yolunda referans görsel denenmedi; referanssız ver ya da api/codex yolunu kullan')
+    if any(len(agy_istegi(j)) > 8000 for j in jobs):  # istek komut satırında gider; Windows sınırı 32 bin karakter
+        die('agy yolunda istek en çok 8000 karakter olabilir')
+    cikti = Cikti(args.out, 'agy')
+    todo = [j for j in jobs if args.yeniden or not cikti.bitti_mi(j)]
+    paralel = max(1, min(args.paralel, AGY_EN_COK))
+    if args.paralel > AGY_EN_COK:
+        print(f'not: agy yolunda aynı anda en çok {AGY_EN_COK} iş çalışır (fazlası denenmedi)')
+    print(f"agy yolu: {len(jobs)} iş, üretilecek {len(todo)}, ajan modeli {args.model}, "
+          f"istenen oran {jobs[0]['size']}, paralel {paralel} -> {cikti.out}")
+    if args.kuru:
+        dalga = math.ceil(len(todo) / paralel) if todo else 0
+        print(f"Para harcamaz, Antigravity kotasından düşer. Süre kaba tahmini: {dalga} dalga x "
+              f"~{AGY_OLCUM['sn'] // 60 + 1} dk (tek ölçüm, {AGY_OLCUM['tarih']}). agy boyutu kendisi seçer "
+              f"(ölçümde {AGY_OLCUM['donen_boyut']} döndü); teslimde istenen boyuta ölçeklenir.")
+        for job in jobs:
+            print(f"  {job['id']}: {len(job['prompt'])} karakter"
+                  + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+        print('Hiçbir şey üretilmedi (--kuru).')
+        return 0
+    binary = agy_bul(args.agy_bin)
+    if not binary:
+        die('agy bulunamadı. Kurulum: https://antigravity.google (sonra terminalde bir kez `agy` çalıştırıp '
+            'oturum aç). Önce `uret.py kontrol` çalıştır.')
+    if Path(binary).suffix.lower() in ('.cmd', '.bat'):
+        die('agy bir .cmd/.bat sarmalayıcısı: cmd.exe istek metnini bozabilir. agy.exe yolunu --agy-bin ile ver.')
+    (cikti.out / 'kayit').mkdir(parents=True, exist_ok=True)
+    brain = agy_brain()
+
+    def worker(job):
+        row = satir(job, 'agy')
+        row['notlar'] = ["agy görsel aracı boyutu ve kaliteyi kendisi seçer; istek dosyası agy'ye verilen metindir, "
+                         'görsel modeline giden son metin değildir']
+        png = (cikti.out / row['dosya']).resolve()
+        prompt = agy_istegi(job)
+        (cikti.out / row['istek_dosyasi']).write_text(prompt, encoding='utf-8')
+        command = agy_komutu(binary, args.model, args.zaman_asimi, prompt)
+        log_path = cikti.out / 'kayit' / f"{job['id']}.log"
+        started, wall = time.monotonic(), time.time()
+        if KESILDI.is_set():
+            row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
+            return row
+        try:
+            with log_path.open('wb') as log:
+                proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
+                                        cwd=str(cikti.out / 'kayit'), **_ayri_grup())
+                with CANLI_KILIT:
+                    CANLI.add(proc)
+                    if KESILDI.is_set():
+                        surec_oldur(proc)
+                try:
+                    out, _ = proc.communicate(timeout=args.zaman_asimi + 30)
+                except subprocess.TimeoutExpired:
+                    surec_oldur(proc)
+                    proc.wait()
+                    row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
+                               sure_sn=round(time.monotonic() - started, 1))
+                    return row
+                finally:
+                    with CANLI_KILIT:
+                        CANLI.discard(proc)
+        except OSError as exc:
+            row.update(durum='hata', hata=f'agy başlatılamadı ({type(exc).__name__})')
+            return row
+        row['sure_sn'] = round(time.monotonic() - started, 1)
+        (cikti.out / 'kayit' / f"{job['id']}.json").write_bytes(out)
+        try:
+            result = json.loads(out.decode('utf-8', 'replace'))
+            if not isinstance(result, dict):
+                raise ValueError
+        except ValueError:
+            tail = log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-3:]
+            row.update(durum='hata', hata=f'agy çıkış kodu {proc.returncode}, çıktı JSON değil: '
+                       + temizle(' | '.join(tail))[:300])
+            return row
+        if result.get('status') != 'SUCCESS':
+            row.update(durum='hata', hata=f"agy durumu {result.get('status')}: "
+                       + temizle(str(result.get('error') or result.get('response') or ''))[:300])
+            return row
+        src = agy_gorseli(brain, result.get('conversation_id'), wall)
+        if not src:
+            row.update(durum='hata', hata='agy görsel üretmedi (kayit/ içindeki loga ve .json dosyasına bak)')
+            return row
+        ok, why = png_yap(src, png)
+        if not ok:
+            row.update(durum='hata', hata=f'görsel PNG yapılamadı: {why}')
+            return row
+        return bitir_satir(cikti, row, png, started)
+
+    return calistir(jobs, cikti, 'agy', paralel, args.yeniden, worker,
+                    {'model': args.model, 'paralel': paralel, 'agy': Path(binary).name})
+
+
+# ---------------------------------------------------------------------------------------------
 # kontrol
 # ---------------------------------------------------------------------------------------------
 def _ilk_satir(text):
@@ -974,6 +1136,36 @@ def kontrol_codex(explicit, timeout):
     return {'name': 'codex', 'status': 'ok', 'detail': detail, 'fix': ''}
 
 
+def kontrol_agy(explicit, timeout):
+    binary = agy_bul(explicit)
+    if not binary:
+        return {'name': 'agy', 'status': 'missing', 'detail': 'bulunamadı',
+                'fix': 'Antigravity CLI kur (https://antigravity.google), sonra terminalde bir kez `agy` çalıştırıp '
+                       'oturum aç.'}
+    try:
+        returncode, text = kos_agac([binary, '--version'], timeout)
+    except subprocess.TimeoutExpired:
+        return {'name': 'agy', 'status': 'hang', 'detail': f'{binary}: --version {timeout:g} sn içinde dönmedi',
+                'fix': 'agy yanıt vermiyor, agy yolu şimdilik kullanılamaz. Başka bir kurulumun varsa '
+                       '`--agy-bin <yol>` ile göster.'}
+    except OSError as exc:
+        return {'name': 'agy', 'status': 'error', 'detail': f'{binary}: çalıştırılamadı ({type(exc).__name__})',
+                'fix': 'agy kurulumunu onar.'}
+    version = _ilk_satir(text)
+    if returncode != 0:
+        return {'name': 'agy', 'status': 'error', 'detail': f'--version çıkış kodu {returncode}',
+                'fix': 'agy kurulumunu onar.'}
+    try:
+        logged = kos_agac([binary, 'usage'], timeout)[0] == 0  # kota sorgusu; yalnız oturum açıkken yanıtlar
+    except (subprocess.TimeoutExpired, OSError):
+        logged = None
+    if logged is False:
+        return {'name': 'agy', 'status': 'error', 'detail': f'{version}, `agy usage` başarısız',
+                'fix': 'Oturum açık değil ya da ağ yok: terminalde `agy` çalıştırıp giriş yap.'}
+    return {'name': 'agy', 'status': 'ok',
+            'detail': version + (', oturum açık' if logged else ', oturum durumu okunamadı'), 'fix': ''}
+
+
 def kontrol_api(dene, base, timeout):
     key = os.environ.get('OPENAI_API_KEY', '').strip()
     if not key:
@@ -1003,11 +1195,11 @@ def kontrol_api(dene, base, timeout):
 
 def cmd_kontrol(args):
     checks = [kontrol_api(args.api_dene, args.api_url, args.zaman_asimi),
-              kontrol_codex(args.codex_bin, args.zaman_asimi)]
+              kontrol_codex(args.codex_bin, args.zaman_asimi), kontrol_agy(args.agy_bin, args.zaman_asimi)]
     tool, _ = donusturucu()
     checks.append({'name': 'jpg', 'status': 'ok' if tool else 'missing', 'detail': tool or 'ffmpeg ya da sips yok',
                    'fix': '' if tool else 'ffmpeg kur (önizleme ve teslim için); yoksa PNG kalır, teslim yapılamaz.'})
-    ready = [name for name, check in (('api', checks[0]), ('codex', checks[1])) if check['status'] == 'ok']
+    ready = [name for name, check in (('api', checks[0]), ('codex', checks[1]), ('agy', checks[2])) if check['status'] == 'ok']
     summary = {'hazir_yollar': ready, 'platform': f'{platform.system()} {platform.release()}',
                'python': sys.version.split()[0]}
     if args.json:
@@ -1226,7 +1418,8 @@ def main(argv=None):
     p.add_argument('--api-dene', action='store_true', help='anahtarı ücretsiz bir istekle dene (ağ ister)')
     p.add_argument('--api-url', default=API_TABAN, help=argparse.SUPPRESS)
     p.add_argument('--codex-bin', help='codex yolu (varsayılan PATH ya da KAPAK_CODEX_BIN)')
-    p.add_argument('--zaman-asimi', type=float, default=15, help='codex yanıt bekleme süresi, sn')
+    p.add_argument('--agy-bin', help='agy yolu (varsayılan PATH ya da KAPAK_AGY_BIN)')
+    p.add_argument('--zaman-asimi', type=float, default=15, help='codex ve agy yanıt bekleme süresi, sn')
     p.set_defaults(func=cmd_kontrol)
 
     p = subs.add_parser('api', help='OpenAI görsel API ile paralel üretim (ücretli)')
@@ -1244,6 +1437,12 @@ def main(argv=None):
                    choices=('danger-full-access', 'workspace-write'),
                    help='varsayılan çalışan tarif; workspace-write denenmedi')
     p.set_defaults(func=cmd_codex)
+
+    p = subs.add_parser('agy', help='Antigravity CLI (agy) çağrılarıyla üretim (en çok 3 aynı anda)')
+    is_argumanlari(p, AGY_EN_COK)
+    p.add_argument('--zaman-asimi', type=float, default=600, help='iş başı, sn')
+    p.add_argument('--agy-bin', help='agy yolu (varsayılan PATH ya da KAPAK_AGY_BIN)')
+    p.set_defaults(func=cmd_agy)
 
     p = subs.add_parser('denetle', help='üretilmiş seti denetle')
     p.add_argument('klasor')
