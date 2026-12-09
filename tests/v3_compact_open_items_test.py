@@ -183,5 +183,69 @@ class OpenItemCarryTest(unittest.TestCase):
         self.assertEqual(self.threads.read_text(encoding='utf-8'), THREADS)
 
 
+class OpenItemCarryGuardTest(unittest.TestCase):
+    """Review follow-ups: no silent loss, no broader egress policy, no sync-rejected destination."""
+
+    setUp, write, compact = OpenItemCarryTest.setUp, OpenItemCarryTest.write, OpenItemCarryTest.compact
+
+    def short_cards(self, front=''):
+        return (front + '# Son oturum\n\n'
+                + card(24, 18, 'a0000001', '**Açık:** NEWEST_OPEN stays on the live card.')
+                + card(23, 10, 'b0000002', '**Açık:** deploy')
+                + card(22, 9, 'c0000003', '**Sonraki:** yok.')
+                + card(21, 8, 'd0000004', '**Sonraki:** yok.'))
+
+    def test_a_word_inside_another_sentence_is_not_the_same_item(self):
+        self.write(self.last, self.short_cards())
+        self.write(self.threads, THREADS.replace('**Durum:** sürüyor.', '**Durum:** deploy sonrası bakılacak.'))
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: deploy (kart: 2026-09-23 10:00', self.threads.read_text(encoding='utf-8'))
+        for existing in ('- deploy', '**Açık:** deploy', '1. deploy  ', 'Bitti. deploy'):
+            self.assertTrue(compact_module._known_open_item('x\n' + existing + '\ny', 'deploy'), existing)
+
+    def test_local_only_last_session_does_not_feed_a_remote_allowed_threads(self):
+        self.write(self.last, self.short_cards('---\n{"remote_allowed": false}\n---\n'))
+        self.write(self.threads, THREADS)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertNotIn('open_items_carried', report)
+        self.assertEqual(self.threads.read_text(encoding='utf-8'), THREADS)
+        self.assertIn('**Açık:** deploy', self.archive.read_text(encoding='utf-8'))
+
+    def test_local_only_threads_still_receives_a_local_only_item(self):
+        self.write(self.last, self.short_cards('---\n{"remote_allowed": false}\n---\n'))
+        self.write(self.threads, '---\n{"remote_allowed": false}\n---\n' + THREADS)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['open_items_carried'], 1)
+
+    def test_threads_with_merge_markers_keeps_the_card_live(self):
+        text = self.short_cards()
+        self.write(self.last, text)
+        conflicted = THREADS.replace('**Durum:** sürüyor.\n', '<<<<<<< HEAD\nbir\n=======\niki\n>>>>>>> diğer\n')
+        self.write(self.threads, conflicted)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertEqual(self.last.read_text(encoding='utf-8'), text)
+        self.assertEqual(self.threads.read_text(encoding='utf-8'), conflicted)
+        self.assertFalse(self.archive.exists())
+
+    def test_checkpoint_card_keeps_its_date_through_a_body_heading(self):
+        owner, revision = '1' * 64, '2' * 64
+        checkpoint = (f'## 2026-09-23 10:00 · iş · 11111111 <!-- beyin-checkpoint:{owner}:{revision} -->\n'
+                      + FILLER * 6 + '\n\n## Notlar\n\n**Açık:** OPEN_CHECKPOINT render the cut again.\n'
+                      + f'<!-- /beyin-checkpoint:{owner} -->\n\n')
+        self.write(self.last, '# Son oturum\n\n' + card(24, 18, 'a0000001', 'newest') + checkpoint
+                   + card(22, 9, 'c0000003', 'older') + card(21, 8, 'd0000004', 'oldest'))
+        self.write(self.threads, THREADS)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertNotIn('OPEN_CHECKPOINT', self.last.read_text(encoding='utf-8'))
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertIn('- Açık: OPEN_CHECKPOINT render the cut again. (kart: 2026-09-23 10:00 · iş · 11111111; arşiv:',
+                      threads)
+        self.assertNotIn('beyin-checkpoint', threads, 'the writer marker stays on the archived card')
+
+
 if __name__ == '__main__':
     unittest.main()

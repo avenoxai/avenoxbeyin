@@ -80,6 +80,7 @@ DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?![^\W\d_])(?:[ \t][^*:\n]{1,40})?'
                        r'(?::\*\*|\*\*:)[ \t]*(\S[^\n]*?)[ \t]*$', re.I)
 OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
+HTML_COMMENT = re.compile(r'[ \t]*<!--.*?-->')
 # Only cards dated within this many days of the run carry their open work: a first compaction of
 # a long history must not fill the opening's topics with stale items. Older cards stay verbatim
 # in the archive.
@@ -585,18 +586,24 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             'moved_entries': len(moved_blocks), 'moved_history': bool(history_moved)}
 
 
-def decisions(text, moved_lines, pattern=DECISION):
+def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
     """(card heading, decision line) pairs among the moved lines, in file order.
 
     pattern selects other card lines the same way (open_items).
 
     A dated card keeps its heading through deeper subsections; otherwise use the nearest
     level-2+ heading. Fenced code is skipped like
-    everywhere else in the companion files.
+    everywhere else in the companion files. With checkpoint_cards, a checkpoint card also keeps
+    its heading through a level-2 heading in its body, as blocks() moves it whole.
     """
     found, heading, fence, card_level = [], None, None, None
     moved = set(moved_lines)
-    for index, line in enumerate(LINE.findall(text)):
+    lines = LINE.findall(text)
+    body = set()
+    if checkpoint_cards:
+        for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
+            body.update(range(first + 1, last + 1))
+    for index, line in enumerate(lines):
         bare = line.rstrip('\r\n')
         if fence:  # same fence rule as blocks()
             if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', bare):
@@ -608,6 +615,8 @@ def decisions(text, moved_lines, pattern=DECISION):
             continue
         level = HEADING.match(line)
         if level and len(level[1]) >= 2:
+            if index in body:
+                continue
             depth = len(level[1])
             if not card_level or depth <= card_level:
                 heading = line.strip()
@@ -623,7 +632,7 @@ def open_items(text, moved_lines, now):
     An undated card cannot be placed in that window and carries nothing."""
     first = (now.date() - timedelta(days=OPEN_CARRY_DAYS)).isoformat()
     found = []
-    for heading, line in decisions(text, moved_lines, OPEN_ITEM):
+    for heading, line in decisions(text, moved_lines, OPEN_ITEM, checkpoint_cards=True):
         moment = stamp(heading, heading=True) if heading else None
         if moment and moment[0] >= first:
             found.append((heading, OPEN_ITEM.match(line)[1]))
@@ -635,7 +644,30 @@ def _threads_check(target, vault):
     _inside(path, vault)
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('Threads.md must be a real UTF-8 file inside the vault')
-    return path.read_bytes().decode('utf-8') if path.exists() else None
+    if not path.exists():
+        return None
+    text = path.read_bytes().decode('utf-8')
+    # A Threads.md that sync rejects (merge markers, broken front matter) would hide the
+    # carried items from search while their cards leave the live file.
+    from beyin_v3_sync import parse
+    parse(text)
+    return text
+
+
+def _carry_policy_allowed(source_text, threads_text):
+    """A local-only Last-Session never feeds a Threads.md that remote models may read."""
+    from beyin_v3_jev import remote_allowed
+    from beyin_v3_sync import parse
+    if remote_allowed(parse(source_text)[0]):
+        return True
+    return threads_text is not None and not remote_allowed(parse(threads_text)[0])
+
+
+def _known_open_item(known, item):
+    """The whole item at a line, list item, label or sentence start, up to the line end or a
+    carried line's `(kart:` suffix; a word inside another sentence is not the same item."""
+    return re.search(r'(?m)(?:^[ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?(?:\*\*[^*\n]{1,48}\*\*:?[ \t]*)?|[.!?:][ \t]+)'
+                     + re.escape(item) + r'(?=[ \t]*(?:\(kart:|$))', known) is not None
 
 
 def _new_open_items(existing, found):
@@ -643,7 +675,7 @@ def _new_open_items(existing, found):
     known = (existing or '').replace('\r\n', '\n')
     fresh = []
     for heading, item in found:
-        if item not in known and all(item != seen for _, seen in fresh):
+        if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):
             fresh.append((heading, item))
     return fresh
 
@@ -656,8 +688,10 @@ def _carry_open_items(target, vault, found, archive_relative):
         return 0
     content = existing if existing is not None else STARTERS['Threads.md']
     newline = '\r\n' if '\r\n' in content else '\n'
-    lines = ''.join(f'- Açık: {item} (kart: {heading.lstrip("#").strip()}; arşiv: `{archive_relative}`)' + newline
-                    for heading, item in fresh)
+    # A checkpoint card's heading ends in its writer marker; the opening needs only the card label.
+    labels = [HTML_COMMENT.sub('', heading.lstrip('#')).strip() for heading, _ in fresh]
+    lines = ''.join(f'- Açık: {item} (kart: {label}; arşiv: `{archive_relative}`)' + newline
+                    for label, (_, item) in zip(labels, fresh))
     starts = headings(content, 3)
     active, closed = thread_section(content)
     # Only the topic in the section the opening shows: one moved to the closed section stays closed.
@@ -952,6 +986,8 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             except (ValueError, UnicodeError, OSError) as exc:
                 files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
                 continue
+            if not _carry_policy_allowed(text, threads_text):
+                carried = []
         if dry_run:
             if found:
                 report.update(decisions_planned=len(found))

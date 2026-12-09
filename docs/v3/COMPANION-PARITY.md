@@ -302,7 +302,11 @@ Düzeltme dört parçadır:
   14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi kelimesine kalır. Aynı metin
   `Threads.md`'de zaten varsa eklenmez. Aktarım yazılamazsa kart canlıda kalır, durum
   `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
-  veya reddedilmiş kaynaktan aktarılmaz. Rapor `open_items_carried` (`--dry-run`'da
+  veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan bir Last-Session yalnız uzak
+  modele kapalı bir `Threads.md`'ye aktarılır. Sync'in reddettiği (birleştirme işaretli ya da ön
+  bilgisi bozuk) `Threads.md` varken kart canlıda kalır. Aynı madde sayılması için metnin Threads'te
+  satır, madde, etiket ya da cümle başından satır sonuna kadar bütün olarak durması gerekir; başka bir
+  cümlenin içindeki sözcük sayılmaz. Rapor `open_items_carried` (`--dry-run`'da
   `open_items_planned`) sayısını verir.
 
 `tests/v3_companion_hygiene_test.py` sentetik verilerle #96'daki iki biçimi (en üste eklenen
