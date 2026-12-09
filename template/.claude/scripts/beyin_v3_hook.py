@@ -2085,6 +2085,17 @@ def main(*, grant_origin=None):
                     return rendered, report.get('related_records', [])
 
                 text, usage_records = render_opening(limit)
+                if own_notice and own_card in text:
+                    # The opening already shows the whole card: draw it again without the copy's
+                    # reserved room, so the copy never costs the opening (#1409). Keep the first
+                    # render if the roomier one no longer shows the card.
+                    kept = notice
+                    notice = notice.replace(own_notice, '', 1)
+                    roomy, roomy_records = render_opening(limit)
+                    if own_card in roomy:
+                        text, usage_records = roomy, roomy_records
+                    else:
+                        notice = kept
                 smaller = client_rebudget(args.harness, limit, notice + text)
                 if smaller is not None and smaller < limit:
                     limit = smaller
