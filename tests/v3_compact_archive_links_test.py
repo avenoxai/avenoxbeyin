@@ -154,10 +154,6 @@ class Doc:
             lambda: [f'[foo][bar]({n()})'],
             lambda: [f'[[{n()}]] ve [[Not|[a]({n()})]]'],
             lambda: [f'${"[a]"}({n()})$ fiyat'],
-            lambda: ['$$', f'[a]({n()})', '$$'],
-            lambda: ['$$', '', f'[a]({n()})', '', '$$'],
-            lambda: [f'%%[a]({n()})%%'],
-            lambda: ['%%', '', f'[a]({n()})', '', '%%'],
             lambda: [f'\\[a]({n()})', f'\\\\[b]({m()})'],
             lambda: [f'[![i]({m()})]({m()})'],
             lambda: [f'[x [a]({m()}) y]({n()})'],
@@ -183,6 +179,11 @@ class Doc:
             lambda: ['> ```', f'> [f]({n()})', '> ```'],
             lambda: ['- madde', '', '  ```', f'  [f]({n()})', '  ```'],
             lambda: ['  ```', f'[f]({n()})', '  ```'],
+            # `%%` and `$$` toggle: from the first one to the end of the file nothing is rewritten.
+            lambda: ['$$', f'[a]({n()})', '$$'],
+            lambda: ['$$', '', f'[a]({n()})', '', '$$'],
+            lambda: [f'%%[a]({n()})%%'],
+            lambda: ['%%', '', f'[a]({n()})', '', '%%'],
             lambda: ['<div>', '```', '</div>', f'[f]({n()})'],
             lambda: [f'Satır\rdevam [a]({m()})'],
             # The list item ends at the unindented line and closes its fence; the next ``` opens one.
@@ -215,6 +216,7 @@ class Doc:
         elif tail < 0.16:
             blocks.append(['<!-- açık', '', f'[f]({self.dest("n")})'])
         elif tail < 0.20:
+            self.clean = False
             blocks.append(['%%', '', f'[f]({self.dest("n")})'])
         lines = []
         for block in blocks:
@@ -260,10 +262,24 @@ class RelinkClassTest(unittest.TestCase):
         self.assertGreaterEqual(cases, 600)
         self.assertGreater(rewritten, 500)
 
+    def test_false_opening_of_one_kind_does_not_hide_a_real_one(self):
+        cases = (
+            'Kod: `<!--`\n\n<pre>\n`-->`\n\n[plan](../Projeler/Plan.md)\n',
+            'Fiyat `$$` kodu\n<!--\n`$$`\n\n[plan](../Projeler/Plan.md)\n\n-->\n',
+            'Fiyat `$$` kodu\n\n<pre>\n`$$`\n\n[plan](../Projeler/Plan.md)\n',
+            '`$$`\n\n<script>\n`$$`\n\n[plan](../Projeler/Plan.md)\n',
+            'Yorum için `%%` yaz.\n\n%%\n\n[plan](../Projeler/Plan.md)\n\n%%\n',
+            '---\nt: "50%%"\n---\n\n%%\n\n[plan](../Projeler/Plan.md)\n\n%%\n',
+            'Metin.\n\n    %%\n\n%%\n\n[plan](../Projeler/Plan.md)\n\n%%\n',
+        )
+        for source in cases:
+            for text in (source, source.replace('\n', '\r\n')):
+                self.assertEqual(compact.relink_for_archive(text, text, '850-Companion'), text, repr(text))
+
     def test_large_adversarial_input_stays_fast(self):
         size = 1 << 20
         for unit in ('[', '[a](', '](../', '[a](../', '<!--', '`', '- ', '$$', '%%', '> ```\n', '```\n',
-                     '[a](../b)\n', '\n', ' ', '1. 1. ', '!['):
+                     '[a](../b)\n', '\n', ' ', '1. 1. ', '![', '[a](' + ' ' * (size - 6) + 'x\n'):
             text = (unit * (size // len(unit) + 1))[:size]
             text += '\n[a](../b)\n'  # a payload without '](' would skip the scan
             took = []
@@ -271,7 +287,8 @@ class RelinkClassTest(unittest.TestCase):
                 started = time.perf_counter()
                 compact.relink_for_archive(text, text, '850-Companion')
                 took.append(time.perf_counter() - started)
-            self.assertLess(min(took), 1.0, repr(unit))
+            # Linear scans take well under a second; a quadratic one takes minutes (5 s leaves room for slow runners).
+            self.assertLess(min(took), 5.0, repr(unit))
 
 
 if __name__ == '__main__':

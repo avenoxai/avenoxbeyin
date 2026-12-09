@@ -380,13 +380,15 @@ def _close_fence(line, fence):
 # definitions, footnotes, tables, wikilinks, autolinks, other relative forms ('x.md', './x.md')
 # and targets that leave the vault. One unsure construct leaves the line, its paragraph or the
 # whole file as main wrote it.
-_LINK_HEAD = r'(?<![\\\[\]])(!?\[[^\[\]\\`<>\r\n]*\]\([ \t]*)'
+_LINK_HEAD = r'(?<![\\\[\]])(!?\[[^\[\]\\`<>\r\n]*\]\([ \t]*(?![ \t]))'  # no backtracking into the spaces
 _LINK_TAIL = r'((?:[ \t]+"[^"\\`$|\r\n]*")?[ \t]*\))'
 _RELINK = re.compile(_LINK_HEAD + r'(<\.\./[^<>\\&`$|\[\]\r\n]*>|\.\./[^\s()<>\\&"`$|\[\]\x00-\x1f\x7f]*)' + _LINK_TAIL)
 _ANY_LINK = re.compile(_LINK_HEAD + r'(<[^<>\\`$|\[\]\r\n]*>|[^\s()<>\\`$|\[\]\x00-\x1f\x7f]*)' + _LINK_TAIL)
-_RELINK_OPAQUE = re.compile(r'<!--.*?(?:-->|\Z)|<\?.*?(?:\?>|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<![A-Za-z].*?(?:>|\Z)'
-                            r'|<(?:script|pre|style|textarea)\b.*?(?:</(?:script|pre|style|textarea)>|\Z)'
-                            r'|%%.*?(?:%%|\Z)|\$\$.*?(?:\$\$|\Z)', re.S | re.I)
+# One pass per kind, so a false opening of one kind (say in code) cannot swallow a real one of
+# another. `%%` and `$$` toggle, so their pairing is unsure: from the first one to the end.
+_RELINK_OPAQUE = [re.compile(p, re.S | re.I) for p in (
+    r'<!--.*?(?:-->|\Z)', r'<\?.*?(?:\?>|\Z)', r'<!\[CDATA\[.*?(?:\]\]>|\Z)', r'<![A-Za-z].*?(?:>|\Z)',
+    r'<(?:script|pre|style|textarea)\b.*?(?:</(?:script|pre|style|textarea)>|\Z)', r'(?:%%|\$\$).*')]
 _RELINK_CONTAINER = r'(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*'
 _RELINK_FENCE = re.compile('(' + _RELINK_CONTAINER + ')(?:`{3}|~{3})')
 _RELINK_HTML = re.compile(_RELINK_CONTAINER + '<')
@@ -416,7 +418,7 @@ def _relink_safe(source):
     for line in lines:
         starts.append(starts[-1] + len(line))
     front, opaque = _frontmatter_end(lines), set()
-    for span in _RELINK_OPAQUE.finditer(source):
+    for span in (span for kind in _RELINK_OPAQUE for span in kind.finditer(source)):
         opaque.update(range(bisect.bisect_right(starts, span.start()) - 1,
                             bisect.bisect_right(starts, max(span.end() - 1, span.start()))))
     unsafe, fence, html, run = set(range(front)) | opaque, None, False, []
@@ -1039,7 +1041,8 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                     '---', '{"kind": "note", "visibility": "private", "title": "' + name + ' arşivi ' + month + '"}', '---',
                     '# ' + name + ' arşivi: ' + month, '',
                     '`beyin.py companion-compact` bu dosyaya yalnız ekleme yapar. Taşınan metin kelimesi kelimesine '
-                    'korunur, hiçbir şey silinmez. `visibility: private` olduğu için otomatik bağlama girmez; '
+                    'korunur (yalnız `../` ile başlayan bağlantılara arşiv klasörü için bir `../` eklenir), '
+                    'hiçbir şey silinmez. `visibility: private` olduğu için otomatik bağlama girmez; '
                     'gerektiğinde bu dosyayı doğrudan aç.', ''])
             elif not existing.endswith('\n'):
                 existing += newline
