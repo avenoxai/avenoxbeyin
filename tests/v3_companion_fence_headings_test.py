@@ -52,6 +52,9 @@ class FenceHeadingsTest(unittest.TestCase):
                 self.assertEqual(companion.thread_section(text), (1, closed))
                 self.assertEqual(companion.excerpt('Threads.md', text), text[1:closed])
                 self.assertEqual(companion.headings('\ufeff### Açık\n- a\n', 3), [1])
+        # The closed heading right after the BOM bounds the section too: with no active heading
+        # a new thread goes before the closed section, as it does in a file without a BOM.
+        self.assertEqual(companion.thread_section('\ufeff## Closed Threads\n### Eski iş\n- b\n'), (None, 1))
         # A BOM is only a marker at the start of the file, not a heading prefix elsewhere.
         self.assertEqual(companion.headings('# T\n\ufeff## Not\n', 2), [])
         # Without a BOM the section bounds stay as before: a heading after U+2028 or a form
