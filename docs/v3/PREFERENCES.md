@@ -513,7 +513,7 @@ Hariç tutulabilen bileşenler:
 
 Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dosyasında saklanır. Böylece `.beyin-preferences.json` biçimi 3.4.0 ile uyumlu kalır.
 Dosya başında isteğe bağlı bir UTF-8 BOM bulunabilir.
-Hangi adın hangi dosyaları kapattığını ve her parçanın bugün açık mı kapalı mı olduğunu salt okunur `beyin.py parts` gösterir ([parça sözleşmesi](PARTS.md)).
+Salt okunur `beyin.py parts` her parçanın bu ayara göre açık mı kapalı mı olduğunu gösterir; parçaların kasadaki yolları `--json` çıktısındadır. Gösterilen kurulu hal değil ayardır: bekleyen fark `doctor` çıktısında `pending_exclusions` alanındadır ([parça sözleşmesi](PARTS.md)).
 
 Dosya vault ile eşitlendiğinde seçim öbür makineye de geçer. Her makine seçimi bir sonraki kurulumda veya daha yeni bir sürüme güncellenirken uygular. O zamana kadar `doctor` bekleyen farkı `pending_exclusions` alanında gösterir. Kurulum, hariç tutulan dosyalardan değişmemiş olanları kaldırır ve kullanıcının değiştirdiklerini korur. Ayrıntılar [çok makineli kullanım bölümünde](MULTI-MACHINE.md#ne-eşitlenir).
 
