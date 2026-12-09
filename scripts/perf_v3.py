@@ -390,6 +390,10 @@ class Benchmark:
         sys.path.insert(0, directory)  # installed copy, as modules() does
         try:
             passage = importlib.import_module('beyin_v3_passage')
+            try:
+                search_index = importlib.import_module('beyin_v3_search_index')
+            except ImportError:
+                search_index = None
         finally:
             sys.path.remove(directory)
         store = self.engine().store
@@ -398,6 +402,10 @@ class Benchmark:
         candidates = passage.pool(store, eligible, None, passage.settings(store.state_dir)['exclude'],
                                   superseded=store._superseded_ids(records))
         passage.build(store.state_dir, candidates, write=True, deadline=None)
+        # Releases with the SQLite search index build it in the background maintenance worker;
+        # the steady state includes it, like the complete passages.json above.
+        if search_index is not None and hasattr(search_index, 'build_search_index'):
+            search_index.build_search_index(store)
 
     def reset(self):
         replace_tree(self.pristine, self.root / 'work')

@@ -373,5 +373,13 @@ class FastSyncAndRecordMetaTest(unittest.TestCase):
                 self.assertEqual(eng.sync()["status"], "succeeded")
 
 
+class SignatureSchemaSharedTest(unittest.TestCase):
+    def test_record_meta_epoch_matches_the_sync_engine(self):
+        # beyin_v3_record_meta spells SIGNATURE_SCHEMA itself to avoid importing the sync engine;
+        # if the two drift, the fast freshness path silently and permanently stops engaging.
+        self.assertEqual(rmeta._signature_epoch_no_import(), sync_mod._signature_epoch())
+        self.assertTrue(rmeta._signature_epoch_no_import().startswith(sync_mod.SIGNATURE_SCHEMA + "|"))
+
+
 if __name__ == "__main__":
     unittest.main()

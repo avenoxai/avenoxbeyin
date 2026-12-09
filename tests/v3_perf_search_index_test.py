@@ -32,6 +32,12 @@ class PersistentSearchIndexTest(unittest.TestCase):
         else:
             os.environ["BEYIN_SEARCH_INDEX"] = self._prev_env
 
+    def _sync(self, vault: Path, state: Path):
+        """Sync, then let the background maintenance step build the search index (no hook pays for it)."""
+        result = sync_mod.SyncEngine(vault, state).sync()
+        sidx.build_search_index(v3.MemoryStore(state, vault))
+        return result
+
     def _make_sample_vault(self, vault: Path):
         (vault / "knowledge" / "concepts").mkdir(parents=True)
         (vault / "tasks").mkdir(parents=True)
@@ -81,7 +87,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             vault.mkdir()
             state.mkdir()
             self._make_sample_vault(vault)
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
 
             queries = [
                 "bulut yeniden baslatma",
@@ -108,6 +114,8 @@ class PersistentSearchIndexTest(unittest.TestCase):
                 fast_list = st_fast.context_for("claude", q, explicit=True, list_mode=True)
                 fast_also = st_fast.context_for("claude", q, explicit=True, also="sunucu")
                 fast_strict = st_fast.context_for("claude", q, strict=True, budget_chars=1500)
+                # The comparison must exercise the SQLite path, not the JSON fallback twice.
+                self.assertEqual(st_fast._passage_index[1], "fast_sqlite", f"fast path unused for {q!r}")
                 fast_lr = passage_mod.loose_ranking(st_fast, q, limit=16)
 
                 self.assertEqual(fast_doc, base_doc, f"doc mismatch for {q!r}")
@@ -131,7 +139,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
                 "Sonradan ozel olacak kanarya: donusenkanarya4419.\n",
                 encoding="utf-8",
             )
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             store = v3.MemoryStore(state, vault)
             store.context_for("claude", "donusenkanarya4419", explicit=True)
             store.context_for("claude", "donusenkanarya4419 kanarya", strict=True)
@@ -156,7 +164,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
                 "Sonradan ozel olacak kanarya: donusenkanarya4419.\n",
                 encoding="utf-8",
             )
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             res_after = v3.MemoryStore(state, vault).context_for("claude", "donusenkanarya4419", explicit=True)
             self.assertEqual(res_after["records"], [])
             res_strict = v3.MemoryStore(state, vault).context_for("claude", "donusenkanarya4419 kanarya", strict=True)
@@ -175,7 +183,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             vault.mkdir()
             state.mkdir()
             self._make_sample_vault(vault)
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             store = v3.MemoryStore(state, vault)
             store.context_for("claude", "bulut", explicit=True)
             store.context_for("claude", "bulut yeniden baslatma", strict=True)
@@ -186,7 +194,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
                     f"---\ntitle: Batch Note {i}\nvisibility: internal\n---\n\nBatch token batchtok{i} and ortakkelime.\n",
                     encoding="utf-8",
                 )
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
 
             # Concurrent writers & readers
             def writer(worker_id):
@@ -205,7 +213,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
                 list(pool.map(writer, (1, 2)))
 
             # Sync both sub-indices and snapshot totals + DF tables
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             st = v3.MemoryStore(state, vault)
             st.context_for("claude", "ortakkelime", explicit=True)
             st.context_for("claude", "ortakkelime batchtok64", strict=True)
@@ -228,8 +236,8 @@ class PersistentSearchIndexTest(unittest.TestCase):
                 fp = state / fn
                 if fp.exists():
                     fp.unlink()
-            st.context_for("claude", "ortakkelime", explicit=True)
-            st.context_for("claude", "ortakkelime batchtok64", strict=True)
+            # A from-scratch rebuild (the background step) must equal the incrementally kept index.
+            self.assertTrue(sidx.build_search_index(st))
             reb_meta, reb_pdf, reb_ddf = snap()
 
             self.assertEqual(inc_meta, reb_meta)
@@ -245,7 +253,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             vault.mkdir()
             state.mkdir()
             self._make_sample_vault(vault)
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             st = v3.MemoryStore(state, vault)
             st.context_for("claude", "bulut yeniden baslatma", strict=True)
             self.assertFalse((state / sidx.SEARCH_INDEX_NAME).exists())
@@ -282,7 +290,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
                     f"---\ntitle: Filler {i}\nvisibility: internal\n---\n\nUnrelated background topic {i}.\n",
                     encoding="utf-8",
                 )
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             long_pad = " ".join(f"padword{i}" for i in range(60))
             queries = [
                 f"{long_pad} adr-0007 zephyrtoken",
@@ -309,7 +317,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             vault.mkdir()
             state.mkdir()
             self._make_sample_vault(vault)
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             st = v3.MemoryStore(state, vault)
             st.context_for("claude", "bulut", explicit=True)
             st.context_for("claude", "bulut yeniden baslatma", strict=True)
@@ -352,7 +360,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             vault.mkdir()
             state.mkdir()
             self._make_sample_vault(vault)
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             st = v3.MemoryStore(state, vault)
             st.context_for("claude", "bulut", explicit=True)
             st.context_for("claude", "bulut yeniden baslatma", strict=True)
@@ -386,7 +394,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             vault.mkdir()
             state.mkdir()
             self._make_sample_vault(vault)
-            sync_mod.SyncEngine(vault, state).sync()
+            sync_mod.SyncEngine(vault, state).sync()  # no index yet: the call below is a first build
             st = v3.MemoryStore(state, vault)
 
             # Advance records_gen while sync_passage_index is mid-build: it must roll back and return False.
@@ -423,7 +431,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             vault.mkdir()
             state.mkdir()
             self._make_sample_vault(vault)
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             st = v3.MemoryStore(state, vault)
             r1 = st.context_for("claude", "bulut yeniden baslatma", strict=True)
             self.assertTrue(any(r["source"] == "knowledge/concepts/bulut.md" for r in r1["records"]))
@@ -435,13 +443,59 @@ class PersistentSearchIndexTest(unittest.TestCase):
             r2 = v3.MemoryStore(state, vault).context_for("claude", "bulut yeniden baslatma", strict=True)
             self.assertFalse(any(r["source"] == "knowledge/concepts/bulut.md" for r in r2["records"]))
 
-            # Deleting search-index.sqlite3 cleanly rebuilds on next query.
+            # Deleting search-index.sqlite3: queries keep answering from passages.json without
+            # rebuilding in the foreground; the background build restores the index.
             (state / "retrieval.json").unlink()
             for fn in (sidx.SEARCH_INDEX_NAME, sidx.SEARCH_INDEX_NAME + "-wal", sidx.SEARCH_INDEX_NAME + "-shm"):
                 (state / fn).unlink(missing_ok=True)
             r3 = v3.MemoryStore(state, vault).context_for("claude", "bulut yeniden baslatma", strict=True)
             self.assertTrue(any(r["source"] == "knowledge/concepts/bulut.md" for r in r3["records"]))
-            self.assertTrue((state / sidx.SEARCH_INDEX_NAME).is_file())
+            self.assertFalse((state / sidx.SEARCH_INDEX_NAME).exists())
+            self.assertTrue(sidx.build_search_index(v3.MemoryStore(state, vault)))
+            st4 = v3.MemoryStore(state, vault)
+            r4 = st4.context_for("claude", "bulut yeniden baslatma", strict=True)
+            self.assertEqual(st4._passage_index[1], "fast_sqlite")
+            self.assertEqual(dict(r4), dict(r3))
+
+    def test_only_the_maintenance_worker_builds_the_index(self):
+        import beyin_v3_hook as hook
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = root / "vault"
+            state = root / "state"
+            vault.mkdir()
+            state.mkdir()
+            self._make_sample_vault(vault)
+            hook.drain_queue(vault, state)  # the worker a prompt hook waits for
+            self.assertFalse((state / sidx.SEARCH_INDEX_NAME).exists())
+            hook.drain_queue(vault, state, maintenance=True)  # Stop / PostToolUse: nobody waits
+            self.assertTrue(sidx.passage_index_ready(v3.MemoryStore(state, vault, read_only=True)))
+
+    def test_first_build_never_runs_on_a_read_only_turn_and_answers_like_main(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault = root / "vault"
+            state = root / "state"
+            vault.mkdir()
+            state.mkdir()
+            self._make_sample_vault(vault)
+            sync_mod.SyncEngine(vault, state).sync()  # no maintenance step yet: no index
+            q = "bulut yeniden baslatma"
+            os.environ["BEYIN_SEARCH_INDEX"] = "0"
+            try:
+                ref = v3.MemoryStore(state, vault, read_only=True).context_for("claude", q, strict=True)
+            finally:
+                os.environ["BEYIN_SEARCH_INDEX"] = "1"
+            turn = v3.MemoryStore(state, vault, read_only=True)
+            first = turn.context_for("claude", q, strict=True)
+            self.assertEqual(dict(first), dict(ref))
+            self.assertFalse(sidx.passage_index_ready(turn))
+            self.assertFalse((state / sidx.SEARCH_INDEX_NAME).exists())
+            self.assertFalse(sidx.build_search_index(turn))  # a read-only store never builds
+            self.assertTrue(sidx.build_search_index(v3.MemoryStore(state, vault)))
+            after = v3.MemoryStore(state, vault, read_only=True)
+            self.assertEqual(dict(after.context_for("claude", q, strict=True)), dict(ref))
+            self.assertEqual(after._passage_index[1], "fast_sqlite")
 
     def test_upstream_search_benchmark_fixture_differential_parity(self):
         fixture_path = ROOT / "tests" / "fixtures" / "v3" / "search_benchmark.json"
@@ -520,7 +574,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
                 + "quartzbeacon " + ("unrelated word " * 30) + "\n",
                 encoding="utf-8",
             )
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
             os.environ["BEYIN_SEARCH_INDEX"] = "0"
             try:
                 slow = v3.MemoryStore(state, vault).context_for("claude", "quartzbeacon", budget_chars=4000, strict=False)
@@ -577,7 +631,7 @@ class PersistentSearchIndexTest(unittest.TestCase):
             (vault / ".beyin-preferences.json").write_text(
                 json.dumps({"secret_filter": True}), encoding="utf-8"
             )
-            sync_mod.SyncEngine(vault, state).sync()
+            self._sync(vault, state)
 
             cases = [
                 ("hologram", True, False),

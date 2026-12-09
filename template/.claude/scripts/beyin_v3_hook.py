@@ -1042,6 +1042,13 @@ def drain_queue(vault, state, maintenance=False):
                 maintain(engine.store)
             except Exception:
                 pass
+            # The search index's first (or rebuilt) passage index is built here, where no hook
+            # waits; until it completes, turns answer from passages.json exactly as before.
+            try:
+                from beyin_v3_search_index import build_search_index
+                build_search_index(engine.store)
+            except Exception:
+                pass
         drained = {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
         if quarantined:
             drained["quarantined"] = quarantined

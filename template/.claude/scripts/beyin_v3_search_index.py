@@ -942,6 +942,53 @@ def sync_doc_index(store, mem_db, *, superseded=None, allow_write=True):
         raise
 
 
+def passage_index_ready(store):
+    """True once a passage index of this version has completed (it may trail memory.sqlite3 by a few records).
+
+    The first build is never paid by a waiting hook: until build_search_index completes it in the
+    background, query_passages_fast declines and beyin_v3_passage answers from passages.json as before.
+    """
+    try:
+        ro = _connect_search_db(store.state_dir, read_only=True, timeout=min(store.busy_timeout, 0.5))
+    except (sqlite3.Error, OSError, ValueError):
+        return False
+    if ro is None:
+        return False
+    try:
+        meta = dict(ro.execute("SELECT key, value FROM idx_meta WHERE key IN ('version', 'p_records_gen')").fetchall())
+    except sqlite3.Error:
+        return False
+    finally:
+        ro.close()
+    return meta.get("version") == _index_version_stamp() and "p_records_gen" in meta
+
+
+def build_search_index(store):
+    """Complete the passage and document indexes without a deadline (background maintenance worker).
+
+    Returns True when the passage index is complete afterwards. A failure leaves the previous index
+    (or none) in place: every reader then keeps the original passages.json / note-level path.
+    """
+    if not _enabled() or store.read_only:
+        return False
+    try:
+        with store._connect() as mem_db:
+            if not _should_use_search_index(store, mem_db) or has_homepage_projections(mem_db):
+                return False
+            if not record_meta_ready(mem_db):
+                ensure_record_meta(mem_db)
+            superseded, _ = resolve_supersedes_cached(mem_db, write=False)
+            ok, sdb, _ = sync_passage_index(store, mem_db, superseded=superseded, allow_write=True)
+            if sdb is not None:
+                sdb.close()
+            _, ddb, _ = sync_doc_index(store, mem_db, superseded=superseded, allow_write=True)
+            if ddb is not None:
+                ddb.close()
+            return bool(ok)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return False
+
+
 def sync_existing_search_index(
     store, mem_db, *, prev_gen=None, new_gen=None, deleted_ids=None, upserted_records=None
 ):
@@ -1499,6 +1546,9 @@ def query_passages_fast(
             return None
         if has_homepage_projections(mem_db):
             return None
+        if not passage_index_ready(store):
+            # First build belongs to the background worker (build_search_index), never to a waiting hook.
+            return None
         if not record_meta_ready(mem_db):
             if store.read_only:
                 return None
@@ -1520,14 +1570,20 @@ def query_passages_fast(
         stale_count = len(stale_ids)
 
         store._passage_index = None
-        ok, sdb, stats = sync_passage_index(
-            store,
-            mem_db,
-            config=config,
-            superseded=superseded,
-            allow_write=True,
-            deadline=time.monotonic() + BUILD_SECONDS,
-        )
+        from beyin_v3_passage import IndexPending
+
+        try:
+            ok, sdb, stats = sync_passage_index(
+                store,
+                mem_db,
+                config=config,
+                superseded=superseded,
+                allow_write=True,
+                deadline=time.monotonic() + BUILD_SECONDS,
+            )
+        except IndexPending:
+            # A catch-up larger than one turn's budget keeps its progress; passages.json answers this turn.
+            return None
         if not ok or sdb is None:
             return None
 
