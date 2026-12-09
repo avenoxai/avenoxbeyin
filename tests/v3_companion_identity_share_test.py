@@ -52,7 +52,7 @@ INDEX = '# Index\n' + ''.join(f'- [[kavram-{i}]] sentetik kavram özeti satırı
 
 
 class IdentityShareTest(unittest.TestCase):
-    def store(self, identity_chars=2000, rules=100, identity_name='Core.md'):
+    def store(self, identity_chars=2000, rules=100, identity_name='Core.md', overrides=None):
         tmp = tempfile.TemporaryDirectory(prefix='identity-share-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -62,6 +62,7 @@ class IdentityShareTest(unittest.TestCase):
         store = runtime.MemoryStore(root / 'state', vault)
         files = bodies(identity_chars, rules)
         files[identity_name] = files.pop('Core.md')
+        files.update(overrides or {})
         files = {f'{DIRECTORY}/{name}': body for name, body in files.items()}
         files['knowledge/index.md'] = INDEX
         for source, body in files.items():
@@ -109,6 +110,22 @@ class IdentityShareTest(unittest.TestCase):
         self.assertGreater(files['Core.md']['share'], companion.IDENTITY_WARN_SHARE)
         self.assertFalse(files['Kurallar.md']['clipped'])
         self.assertIn('HANDOFF_CANARY', text)
+
+    def test_identity_share_never_turns_a_fitting_core_into_the_clipped_split(self):
+        # A newest card shorter than the 80-character head the rules-only check counts: the core
+        # fits while that check does not. The identity's share must yield there, not send the
+        # opening to the 83% split that clips the rules beside a map and a receipt.
+        for pad in range(0, 96, 3):
+            with self.subTest(pad=pad):
+                store = self.store(overrides={
+                    'Kurallar.md': '# Kurallar\n' + ''.join(f'- RULE_{i:03d} kritik çalışma kuralı metni burada.\n'
+                                                         for i in range(191)) + 'p' * pad + '\n',
+                    'Last-Session.md': ('## 2026-10-01 10:00 · a · abcdef12\nkısa.\n\n## 2026-09-30 09:00 · eski · 12345678\n'
+                                        + 'Eski kart. ' * 80 + '\n'),
+                    'Threads.md': '# Threads\n'})
+                with patch.object(companion, 'IDENTITY_SHARE', 0):
+                    before = set(re.findall(r'RULE_\d{3}', self.opening(store)[0]))
+                self.assertEqual(set(re.findall(r'RULE_\d{3}', self.opening(store)[0])), before)
 
 
 class NarrowOpeningTest(unittest.TestCase):

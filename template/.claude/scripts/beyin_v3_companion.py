@@ -2277,11 +2277,15 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # Reserve the protected core before maps, receipts or retrieval. If even this core
     # cannot fit, bounded fair shares and explicit omission markers still apply; no
     # finite budget can fit arbitrary rules.
-    core_size = fixed + sum(max(need, want) for need, want in zip(needs, reserve))
+    core_size = fixed + sum(needs)
     rules_size = fixed + sum(len(without_reasons(body)) if name == 'Kurallar.md' else min(80, len(body))
                              for _, body, name in sections)
     if core_size > budget and rules_size <= budget:
         core_size = budget
+    if core_size <= budget:
+        # The identity's share yields to the core: it widens a core that fits, up to the
+        # budget, and never turns a fitting core into the 83% split that clips the rules.
+        core_size = min(budget, core_size + sum(max(0, want - need) for need, want in zip(needs, reserve)))
     available = max(0, max(int(budget * .83), core_size if core_size <= budget else 0) - fixed)
     companion_clipped = needed > available
     text, rules, project_rules, opening_files = companion(available)
