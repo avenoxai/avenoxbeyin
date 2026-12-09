@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.23.0** iki isteğe bağlı paket ekler (kapak üretimi, kulak ve göz) ve görev taraması, Markdown bağlantı denetimi, yerel görev araması, eşitleme ve Yakala düzeltmelerini getirir. [Sürüm notu](docs/v3/releases/3.23.0.md) · [Önceki sürüm](docs/v3/releases/3.22.0.md).
+> **V3.24.0** kurulu sürümü gösteren `beyin.py --version` seçeneğini ekler; sıkıştırma sonrası açılış bütçesi, Threads adımları, arşiv bağlantıları ve Windows ekran ölçeği için düzeltmeler getirir. [Sürüm notu](docs/v3/releases/3.24.0.md) · [Önceki sürüm](docs/v3/releases/3.23.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
