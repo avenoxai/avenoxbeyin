@@ -1030,10 +1030,13 @@ def stamp(header):
 
 # Recognize named active/open sections, including custom suffixes (#758).
 # Keep a word boundary: Açıklama/Opening are not active headings (#153).
-# Matched only at offsets from headings(), which are line starts or just after a leading
-# BOM, so no `^` anchor: `^` would not match right after the BOM (#1412).
-_ACTIVE_THREADS = re.compile(r'(?im)## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
-_CLOSED_THREADS = re.compile(r'(?im)## (?:Closed|Kapan|Kapalı)')
+# Matched at offsets from headings(): a line start after LF, or just after a leading BOM
+# (#1412). `^` alone misses the BOM case; dropping it would also accept headings() offsets
+# after other splitlines() separators (lone CR, U+2028, form feed), which main never did.
+_LINE_START = r'(?:^|(?<=\A﻿))'
+_ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
+                             r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
+_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
 
 
 def thread_section(text):

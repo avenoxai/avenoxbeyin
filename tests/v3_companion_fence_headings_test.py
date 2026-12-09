@@ -54,6 +54,14 @@ class FenceHeadingsTest(unittest.TestCase):
                 self.assertEqual(companion.headings('\ufeff### Açık\n- a\n', 3), [1])
         # A BOM is only a marker at the start of the file, not a heading prefix elsewhere.
         self.assertEqual(companion.headings('# T\n\ufeff## Not\n', 2), [])
+        # Without a BOM the section bounds stay as before: a heading after U+2028 or a form
+        # feed is not a Markdown line start, so it does not open or close the section.
+        for separator in ('\u2028', '\x0c'):
+            with self.subTest(separator=separator):
+                text = f'## Active Threads\n### A\u00e7\u0131k\n- a{separator}## Closed Threads\n- b\n'
+                self.assertEqual(companion.thread_section(text), (0, None))
+                self.assertEqual(companion.thread_section(f'x{separator}## Active Threads\n'),
+                                 (None, None))
 
     def test_unterminated_example_does_not_create_another_handoff(self):
         text = ('## 2026-11-10 12:00\nCurrent work.\n```markdown\n```not-a-close\n'
