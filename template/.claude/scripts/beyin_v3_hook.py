@@ -2088,11 +2088,13 @@ def main(*, grant_origin=None):
                 if own_notice and own_card in text:
                     # The opening already shows the whole card: draw it again without the copy's
                     # reserved room, so the copy never costs the opening (#1409). Keep the first
-                    # render if the roomier one no longer shows the card.
+                    # render if the roomier one no longer shows the card, or if it is over the
+                    # client's own measure: the smaller re-render below could cut the card,
+                    # and without the copy the session would lose its open step.
                     kept = notice
                     notice = notice.replace(own_notice, '', 1)
                     roomy, roomy_records = render_opening(limit)
-                    if own_card in roomy:
+                    if own_card in roomy and client_rebudget(args.harness, limit, notice + roomy) is None:
                         text, usage_records = roomy, roomy_records
                     else:
                         notice = kept
