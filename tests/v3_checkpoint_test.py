@@ -630,6 +630,12 @@ class CheckpointTest(unittest.TestCase):
         with self.sync.store._connect() as db:
             row = db.execute("SELECT payload FROM receipts WHERE id='ev-1415-accepted'").fetchone()
         self.assertEqual(json.loads(row[0])["session"], accepted)
+        # A short ID is refused for its characters, not its length: it takes the key too.
+        req["receipt"]["event_id"] = "ev-1415-short"
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, req, "hermes", "kisa.kimlik")["status"], "succeeded")
+        with self.sync.store._connect() as db:
+            row = db.execute("SELECT payload FROM receipts WHERE id='ev-1415-short'").fetchone()
+        self.assertEqual(json.loads(row[0])["session"], hashlib.sha256(b"kisa.kimlik").hexdigest()[:24])
 
     def test_cli_checkpoint_and_human_result(self):
         req_file = Path(self.test_dir) / "checkpoint_req.json"
