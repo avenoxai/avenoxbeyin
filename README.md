@@ -171,7 +171,7 @@ Güncellemek için ajanına **“beynimi güncelle”**, sorun varsa **“beyin-
 python3 beyin.py update --check   # Yeni sürümü kontrol et
 python3 beyin.py update          # Güncelle
 python3 beyin.py doctor          # Kurulumu ve bağlantıları kontrol et
-python3 beyin.py --version         # Kurulu sürümü göster (state açmaz)
+python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
 ```
 
 **Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.

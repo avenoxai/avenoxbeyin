@@ -1923,8 +1923,8 @@ def _print_version(as_json):
     # Only the stamp the installer and updater write and accept. A damaged one (BOM, extra
     # lines, control characters) is unknown, not echoed to a terminal or a legacy code page.
     if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
-        print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin surumu bilinmiyor: .beyin-version okunamadi.'})
-              if as_json else 'Beyin surumu bilinmiyor: .beyin-version okunamadi.', file=sys.stderr)
+        print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.'})
+              if as_json else 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.', file=sys.stderr)
         return 1
     print(json.dumps({'version': version}) if as_json else 'Beyin ' + version)
     return 0
