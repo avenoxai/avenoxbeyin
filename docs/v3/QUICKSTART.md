@@ -285,7 +285,9 @@ karakteri kullanılır. Paralel oturum işareti etkin kaldıkça `companion-comp
 bu kartın tamamını canlı dosyada tutar. Eski sürümde ham kimlik önekiyle yazılmış
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 
-`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Bir metni değiştirmek için
+`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
+aktif bölümün dışındaysa (ör. `## Closed Threads` altında) adım yazılmaz ve kapalı konu
+yeniden açılmaz; `steps.threads` `needs_attention` döner. Bir metni değiştirmek için
 `{"old": "eski metin", "new": "yeni metin"}` kullan. `learn` içindeki `source`
 verildiyse mevcut bir vault dosyasını göstermelidir. `chat_trace` seçeneği bir
 kısa metin alır ve sohbet izi açıkken geçerlidir. Bunun için Claude veya Codex'in
