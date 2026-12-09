@@ -191,6 +191,41 @@ class WarmWindowTest(unittest.TestCase):
         user32.EnumWindows(callback(each), None)
         return found
 
+    def assert_windows_answer(self, child, seconds=20.0):
+        """Every top-level window of `child` answers WM_NULL in one pass, retried until `seconds` pass.
+
+        A single 2 s probe failed on a loaded runner (#1399, shard 1/2); a window that never reads
+        messages, the regression this guards, still fails every pass and the last one is reported.
+        """
+        user32 = ctypes.WinDLL('user32', use_last_error=True)  # own instance: argtypes stay local
+        send = user32.SendMessageTimeoutW
+        send.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_uint,
+                         ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t))
+        send.restype = ctypes.c_ssize_t
+        user32.IsHungAppWindow.argtypes, user32.IsHungAppWindow.restype = (ctypes.c_void_p,), ctypes.c_int
+        started = time.monotonic()
+        passes, last = 0, None
+        while True:
+            passes += 1
+            self.assertIsNone(child.poll(), f'the waiting window exited early with {child.returncode}')
+            windows, failed = self.top_level_windows(child.pid), []
+            for hwnd in windows:
+                answer = ctypes.c_size_t()
+                ctypes.set_last_error(0)
+                # WM_NULL with SMTO_ABORTIFHUNG: a window that stopped reading messages times out here.
+                if not send(hwnd, 0, 0, 0, 0x0002, 2000, ctypes.byref(answer)):
+                    # GetLastError 1460: timed out, 1400: the handle is gone; hung: IsHungAppWindow.
+                    failed.append({'hwnd': hwnd, 'GetLastError': ctypes.get_last_error(),
+                                   'hung': bool(user32.IsHungAppWindow(hwnd))})
+            if windows and not failed:
+                return
+            last = {'windows': len(windows), 'failed': failed}
+            if time.monotonic() - started >= seconds:
+                break
+            time.sleep(0.25)
+        self.fail(f'no pass where every window answered in {time.monotonic() - started:.1f} s '
+                  f'({passes} passes); last pass: {last}')
+
     def test_waiting_window_answers_messages_and_exits_when_the_pipe_closes(self):
         vault = Path(tempfile.mkdtemp(prefix='v3-yakala-hazir-'))
         self.addCleanup(shutil.rmtree, vault, True)
@@ -207,11 +242,7 @@ class WarmWindowTest(unittest.TestCase):
         self.addCleanup(stop_child)
         self.assertTrue(wait_until(lambda: self.top_level_windows(child.pid), 30), 'Tk never created a window')
         time.sleep(0.5)  # well past start-up: from here on it only waits for the key
-        user32 = ctypes.windll.user32
-        for hwnd in self.top_level_windows(child.pid):
-            answer = ctypes.c_size_t()
-            # WM_NULL with SMTO_ABORTIFHUNG: a window that stopped reading messages times out here.
-            self.assertTrue(user32.SendMessageTimeoutW(ctypes.c_void_p(hwnd), 0, 0, 0, 0x0002, 2000, ctypes.byref(answer)))
+        self.assert_windows_answer(child)
         child.stdin.close()
         self.assertEqual(child.wait(15), 0)
 
