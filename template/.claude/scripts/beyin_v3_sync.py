@@ -1377,11 +1377,29 @@ class SyncEngine:
 
         An index-only scan leaves journal replay and vault writes to an explicit sync.
         """
+        adoption = self._adopt_homepages()
         with ExitStack() as note_locks:
             result = self._sync(full, recover_views, note_locks, index_only)
+        if adoption:
+            result.setdefault('warnings', []).append({'source': 'state', 'reason': adoption})
+            if result.get('status') == 'succeeded':
+                result['status'] = 'degraded'
         if not index_only and not getattr(self, '_homepage_busy', False):
             self._refresh_homepages(result)
         return result
+
+    def _adopt_homepages(self):
+        """Before any scan: once per state, the homepages already indexed keep write-back."""
+        if _MODULE_DIR not in sys.path:
+            sys.path.insert(0, _MODULE_DIR)
+        try:
+            from beyin_v3_homepages import adopt_existing
+        except ImportError:
+            return None  # An interrupted update left the older module, which keeps no selections.
+        try:
+            return adopt_existing(self)
+        except (OSError, ValueError) as exc:  # Nothing in the old index may block the scan.
+            return 'existing homepages not adopted: ' + str(exc)
 
     def _refresh_homepages(self, result, *, on_write=None):
         if getattr(self, '_homepage_busy', False):
