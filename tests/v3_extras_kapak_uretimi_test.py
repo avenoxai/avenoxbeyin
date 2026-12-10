@@ -263,6 +263,8 @@ me = running / str(os.getpid())
 me.write_text("x")
 (state / "peaks").mkdir(exist_ok=True)
 (state / "peaks" / f"{os.getpid()}").write_text(str(len(list(running.iterdir()))))
+(state / "env").mkdir(exist_ok=True)
+(state / "env" / f"{os.getpid()}").write_text("OPENAI_API_KEY" in os.environ and "leaked" or "clean")
 time.sleep(0.3)
 me.unlink()
 def listed(name):
@@ -273,6 +275,8 @@ if listed("FAKE_AGY_GARBAGE"):
     print("not json")
     sys.exit(0)
 conv = str(uuid.uuid4())
+if listed("FAKE_AGY_PREFIX"):
+    print("note: a new agy version is available")
 if listed("FAKE_AGY_FAIL"):
     print(json.dumps({"conversation_id": conv, "status": "ERROR", "error": "quota exhausted, resets in 3h"}))
     sys.exit(1)
@@ -720,6 +724,13 @@ class AgyPathTest(Base):
         self.assertEqual(code, 0)
         self.assertEqual(len(list((self.state / "calls").iterdir())), 6)
 
+    def test_openai_key_is_not_passed_to_agy_and_extra_stdout_line_is_tolerated(self):
+        code, stdout, stderr = self.run_agy(self.tmp / "o", OPENAI_API_KEY=FAKE_KEY,
+                                            FAKE_AGY_PREFIX="close-up,top-down,side view")
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertEqual({f.read_text() for f in (self.state / "env").iterdir()}, {"clean"})
+        self.assertNotIn(FAKE_KEY, stdout + stderr)
+
     def test_duplicates_are_marked(self):
         code, stdout, _ = self.run_agy(self.tmp / "o", FAKE_AGY_DUP="top-down,side view")
         self.assertEqual(code, 1)
@@ -844,6 +855,14 @@ class KontrolTest(Base):
         self.assertIn("yanıt vermiyor", codex["fix"])
         self.assertEqual(code, 1)
 
+    def test_agy_cmd_wrapper_is_not_reported_ready(self):
+        wrapper = self.tmp / "agy.cmd"; wrapper.write_text("@echo off", encoding="utf-8")
+        code, report, _ = self.kontrol([self.tmp], "--agy-bin", str(wrapper))
+        agy = next(c for c in report["checks"] if c["name"] == "agy")
+        self.assertEqual(agy["status"], "error")
+        self.assertIn("--agy-bin", agy["fix"])
+        self.assertNotIn("agy", report["summary"]["hazir_yollar"])
+
     def test_agy_found_logged_out_and_hanging(self):
         bin_dir = self.tmp / "bin"; bin_dir.mkdir()
         script = self.tmp / "fake_agy.py"; script.write_text(FAKE_AGY, encoding="utf-8")
@@ -853,6 +872,9 @@ class KontrolTest(Base):
         else:
             (bin_dir / "agy").write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
             (bin_dir / "agy").chmod(0o755)
+        patcher = mock.patch.object(uret, "cmd_mi", return_value=False)  # the fake launcher is a .cmd on Windows
+        patcher.start()
+        self.addCleanup(patcher.stop)
         code, report, _ = self.kontrol([bin_dir], FAKE_AGY_STATE=str(state))
         agy = next(c for c in report["checks"] if c["name"] == "agy")
         self.assertEqual(agy["status"], "ok", agy)

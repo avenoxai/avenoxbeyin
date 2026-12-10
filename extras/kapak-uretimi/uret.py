@@ -88,7 +88,7 @@ ORTAM_API_MODEL = 'KAPAK_API_MODEL'
 ORTAM_CODEX_MODEL = 'KAPAK_CODEX_MODEL'
 ORTAM_CODEX_BIN = 'KAPAK_CODEX_BIN'
 AGY_VARSAYILAN_MODEL = 'gemini-4-neon-low'  # ana ajan modeli; görseli agy'nin image-generator alt ajanı çizer (9 Aralık 2026)
-AGY_OLCUM = {'tarih': '2026-12-09', 'sn': 75, 'donen_boyut': '1344x756'}  # tek ölçüm, Windows
+AGY_OLCUM = {'tarih': '2026-12-09', 'sn': 44, 'donen_boyut': '1344x756'}  # tek ölçüm, Windows
 ORTAM_AGY_MODEL = 'KAPAK_AGY_MODEL'
 ORTAM_AGY_BIN = 'KAPAK_AGY_BIN'
 ORTAM_AGY_BRAIN = 'KAPAK_AGY_BRAIN'
@@ -967,6 +967,29 @@ def agy_istegi(job):
             + 'When done, reply with one short line.\n\nIMAGE PROMPT (follow it as written):\n' + job['prompt'] + '\n')
 
 
+def cmd_mi(binary):
+    """Windows'ta .cmd/.bat sarmalayıcı istek metnini (tırnak, &, %) cmd.exe'ye yorumlatır; kapak yazısı bozulur."""
+    return Path(binary).suffix.lower() in ('.cmd', '.bat')
+
+
+def agy_ortami():
+    """agy'ye geçen ortam: agy yolunun OpenAI anahtarına ihtiyacı yok, alt sürece verilmez."""
+    return {k: v for k, v in os.environ.items() if k != 'OPENAI_API_KEY'}
+
+
+def son_json(out):
+    """agy'nin JSON sonucu. Önünde ya da arkasında ek bir satır basarsa son JSON satırı alınır."""
+    text = out.decode('utf-8', 'replace')
+    for candidate in [text] + text.splitlines()[::-1]:
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise ValueError('JSON yok')
+
+
 def agy_komutu(binary, model, zaman_asimi, istem):
     """Testler bu fonksiyonu sahtesiyle değiştirir (Windows'ta sahte bir .exe yazılamaz)."""
     return [binary, '--model', model, '--output-format', 'json', '--print-timeout', f'{int(zaman_asimi)}s',
@@ -1027,7 +1050,7 @@ def cmd_agy(args):
     if not binary:
         die('agy bulunamadı. Kurulum: https://antigravity.google (sonra terminalde bir kez `agy` çalıştırıp '
             'oturum aç). Önce `uret.py kontrol` çalıştır.')
-    if Path(binary).suffix.lower() in ('.cmd', '.bat'):
+    if cmd_mi(binary):
         die('agy bir .cmd/.bat sarmalayıcısı: cmd.exe istek metnini bozabilir. agy.exe yolunu --agy-bin ile ver.')
     (cikti.out / 'kayit').mkdir(parents=True, exist_ok=True)
     brain = agy_brain()
@@ -1048,7 +1071,7 @@ def cmd_agy(args):
         try:
             with log_path.open('wb') as log:
                 proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
-                                        cwd=str(cikti.out / 'kayit'), **_ayri_grup())
+                                        cwd=str(cikti.out / 'kayit'), env=agy_ortami(), **_ayri_grup())
                 with CANLI_KILIT:
                     CANLI.add(proc)
                     if KESILDI.is_set():
@@ -1070,9 +1093,7 @@ def cmd_agy(args):
         row['sure_sn'] = round(time.monotonic() - started, 1)
         (cikti.out / 'kayit' / f"{job['id']}.json").write_bytes(out)
         try:
-            result = json.loads(out.decode('utf-8', 'replace'))
-            if not isinstance(result, dict):
-                raise ValueError
+            result = son_json(out)
         except ValueError:
             tail = log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-3:]
             row.update(durum='hata', hata=f'agy çıkış kodu {proc.returncode}, çıktı JSON değil: '
@@ -1147,6 +1168,9 @@ def kontrol_agy(explicit, timeout):
         return {'name': 'agy', 'status': 'missing', 'detail': 'bulunamadı',
                 'fix': 'Antigravity CLI kur (https://antigravity.google), sonra terminalde bir kez `agy` çalıştırıp '
                        'oturum aç.'}
+    if cmd_mi(binary):
+        return {'name': 'agy', 'status': 'error', 'detail': f'{binary}: .cmd/.bat sarmalayıcı',
+                'fix': '`uret.py agy` bunu reddeder (cmd.exe kapak yazısını bozar): agy.exe yolunu `--agy-bin` ile ver.'}
     try:
         returncode, text = kos_agac([binary, '--version'], timeout)
     except subprocess.TimeoutExpired:
