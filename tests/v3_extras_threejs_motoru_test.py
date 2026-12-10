@@ -156,7 +156,8 @@ class ToolTest(unittest.TestCase):
     def test_sunucu_serves_with_no_store_on_loopback(self):
         sunucu_mod = load_tool("sunucu")
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "sahne.mjs").write_text("export const a = 1;\n", encoding="utf-8")
+            # Bytes, not text: write_text would turn the newline into CRLF on Windows.
+            (Path(tmp) / "sahne.mjs").write_bytes(b"export const a = 1;\n")
             server = sunucu_mod.sunucu_kur(tmp, 0)  # port 0: the OS picks a free port
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
