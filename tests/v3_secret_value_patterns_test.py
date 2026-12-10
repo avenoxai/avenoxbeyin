@@ -475,6 +475,41 @@ class SecretValuePatternsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assert_text(json.dumps(text, ensure_ascii=False))
 
+    def test_possessive_turkish_labels_follow_the_same_value_rules(self):
+        # The label list decides what is a secret name; the value rule decides where the value
+        # ends. A possessive label (şifrem, parolası) is read with every value shape above.
+        values = ('"Xy7k`"' + PW + '"', '"Xy7k""' + PW + '"', "'Xy7k''" + PW + "'",
+                  '"Xy7k\\"' + PW + '"', "'Xy7k'\\''" + PW + "'", '"""Xy7k' + PW + '"""')
+        for label in ('şifrem: ', 'parolası = ', 'Wi-Fi şifresi: ', '$ŞİFRENİZ = ', 'sifremiz='):
+            for value in values:
+                text = label + value + '; npm start'
+                for depth in range(3):
+                    with self.subTest(text=text):
+                        self.assert_secret(text, (PW,))
+                    text = json.dumps({'command': text}, ensure_ascii=False)
+        for text, kept in (('{"şifrem":"Synth3ticValue99","user":"ahmet"}', '"user":"ahmet"'),
+                           ("{'parolası':'Synth3ticValue99','mode':'fast'}", "'mode':'fast'"),
+                           (json.dumps({'note': json.dumps({'şifreniz': 'Synth3ticValue99', 'role': 'x'},
+                                                           ensure_ascii=False)}, ensure_ascii=False),
+                            'role')):
+            with self.subTest(text=text):
+                self.assertIn(kept, self.assert_secret(text, ('Synth3ticValue99',)))
+        for text in ('Şifreniz:\nZorunludur.', '## Wi-Fi şifresi:\nModem arkasında yazar.',
+                     json.dumps('Parolası:\nSonraki satir 2024 tarihinde', ensure_ascii=False)):
+            with self.subTest(text=text):
+                self.assert_text(text)
+        for text in ('Şifrem:\nLone7Token99', 'parolası:\n  Ind3ntedValue99',
+                     json.dumps('Şifreniz:\nLone7Token99', ensure_ascii=False)):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state)[0].count('[REDACTED]'), 1)
+        # A recovery phrase quoted after its label is masked whole.
+        phrase = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
+        for text in ('mnemonic: "' + phrase + '"', json.dumps({'seed_phrase': phrase}),
+                     json.dumps(json.dumps({'mnemonic': phrase}))):
+            with self.subTest(text=text):
+                result = self.assert_secret(text, phrase.split()[1:2])
+                self.assertFalse(any(word in result for word in ('winner', 'sausage', 'yellow')))
+
     def test_masks_every_secret_character_that_3_24_masked(self):
         # Differential property against the 3.24.0 value rule, rebuilt from the same module
         # with only its quoted value and separator put back: whatever quoting a password uses,
@@ -488,9 +523,11 @@ class SecretValuePatternsTest(unittest.TestCase):
         gap = secrets._SPACE + '*(?::=|=>|[:=])' + secrets._VALUE_GAP
         value = ('(?:' + base_quoted + '|' + secrets._EMPTY_ASSIGNMENT + secrets._backtick_span()
                  + '|' + secrets._unquoted_value() + ')')
+        # The recovery-phrase rule is not a compiled pattern and holds no quoted value.
         base = [re.compile(p.pattern.replace(gap, r'\s*(?::=|=>|[:=])\s*')
                            .replace(secrets._SECRET_VALUE, value).replace(secrets._QUOTED_VALUE, base_quoted))
-                for p in secrets.BUILTIN_PATTERNS if secrets._QUOTED_ALTERNATIVES in p.pattern]
+                for p in secrets.BUILTIN_PATTERNS
+                if isinstance(getattr(p, 'pattern', None), str) and secrets._QUOTED_ALTERNATIVES in p.pattern]
         self.assertTrue(all(secrets._QUOTED_ALTERNATIVES not in p.pattern for p in base))
         self.assertEqual(len(base), 3)
 
@@ -526,7 +563,10 @@ class SecretValuePatternsTest(unittest.TestCase):
             ('', '', ('\\r', '\\R', '\\N', '\\t')))                         # unquoted, escapes
         labels = ('password=', 'PASSWORD: ', 'export DB_PASSWORD=', '$env:DB_PASSWORD = ',
                   '{"password":', '"api_key": ', 'setx API_KEY ', '--password ', 'token := ',
-                  'SetEnvironmentVariable("DB_PASSWORD", ', "os.environ['SECRET_KEY'] = ", 'parola: ')
+                  'SetEnvironmentVariable("DB_PASSWORD", ', "os.environ['SECRET_KEY'] = ", 'parola: ',
+                  # Possessive Turkish labels: the value rule is the same after them.
+                  'şifrem: ', 'parolası = ', 'Wi-Fi şifresi: ', '"şifreniz": ', 'PAROLAMIZ=',
+                  '$sifren = ')
         suffixes = ('', '; npm start', ' # yorum', ',"user":"bob"}', '}', ')', ' && echo ok', '\n',
                     ', "Machine")', 'x', 'Tail9', '.', '", "', "'", '"', '\\n', ',', ';x"', ')y')
 
