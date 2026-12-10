@@ -16,6 +16,7 @@ The page is served from this package and fetches nothing from the network.
 """
 import argparse
 from collections import Counter
+import errno
 import hashlib
 import hmac
 import html
@@ -54,6 +55,7 @@ RECEIPT_LIMIT = 30
 SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID')
 RUNNING = 'running.json'
 LAUNCH_FILES = 'ac-*.html'
+LINUX = sys.platform.startswith('linux')
 PROOF_LABEL = b'beyin-web-kimlik\0'
 LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
               '<meta http-equiv="refresh" content="0;url=/"><title>Beyin</title></head>'
@@ -599,6 +601,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 16 <= len(nonce) <= 128:
                 self._fail(400, 'Geçersiz kimlik sorusu')
                 return
+            if self._runtime_changed():  # an update left this one behind: it stops, so it is not running
+                return
             self._json(200, {'kanit': server_proof(self.server.token, nonce)})
             return
         session = self._session()
@@ -677,6 +681,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.stop_soon()
                 return
             if path == '/api/ac':
+                if self._runtime_changed():  # never hand the browser a page that shuts down at once
+                    return
                 self._json(200, {'token': self.server.new_launch_token()})
                 return
         session = self._session()
@@ -846,7 +852,9 @@ def server_state(running):
         return 'running' if _proven(running) else 'dead'
     except _BUSY_ERRORS:  # connect or read: indeterminate, and the record's process lives
         return 'busy'
-    except (OSError, http.client.HTTPException):
+    except OSError as exc:  # on macOS a reset that lands while the socket is set up reads EINVAL
+        return 'busy' if exc.errno == errno.EINVAL else 'dead'
+    except http.client.HTTPException:
         return 'dead'
 
 
@@ -893,6 +901,15 @@ def _manual_launch_help():
             'JSON adres alanı tek kullanımlık giriş bağlantısı içerir; paylaşmayın veya kaydetmeyin.')
 
 
+def _launch_file_help():
+    """Linux keeps the state folder under ~/.local, and a snap browser (Ubuntu's default) reads no
+    hidden folder under $HOME; a Windows browser under WSL cannot open a file:///home address."""
+    if not LINUX:
+        return ''
+    return ('\nTarayıcı açılış dosyasına erişemezse (snap paketli tarayıcı ya da WSL içinden Windows tarayıcısı): '
+            + _manual_launch_help())
+
+
 def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
     running = read_running(core.state)
     current = server_state(running) if running else 'dead'
@@ -906,7 +923,8 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
         # Don't expose launch token in human output (#691.1)
         display_url = f'http://127.0.0.1:{running["port"]}/'
         _say(as_json, {'durum': 'zaten_calisiyor', 'adres': url, 'salt_okunur': bool(running.get('read_only'))},
-             'Web görünümü zaten çalışıyor: ' + display_url + ('' if open_browser else '\n' + _manual_launch_help()))
+             'Web görünümü zaten çalışıyor: ' + display_url
+             + (_launch_file_help() if open_browser else '\n' + _manual_launch_help()))
         if open_browser:
             webbrowser.open(write_launch_file(core.state, url))
         return 0
@@ -920,7 +938,7 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
         _say(as_json, {'durum': 'basladi', 'adres': url, 'salt_okunur': server.read_only},
              '\n'.join(('Beyin web görünümü açıldı (yalnız bu bilgisayar).',
                          ('Tarayıcıda açılıyor: ' + display_url + ' (tek kullanımlık bağlantı, terminallerde gösterilmiyor)'
-                          if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
+                          + _launch_file_help() if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
                          'Mod: ' + ('salt okunur' if server.read_only else 'yazma açık (görev, eşitleme, sıkıştırma)'),
                          f'{IDLE_SECONDS // 60} dakika kullanılmazsa kapanır. Kapatmak için Ctrl+C ya da beyin.py web durdur.')))
     except BaseException:

@@ -6,8 +6,13 @@ running record is believed only when its listener proves it holds the record's t
 - A record whose writer is gone, or whose port now belongs to another program, is stale: no
   bearer token is sent to that listener and its answers never reach the browser.
 - A live server that resets a status probe (a full listen backlog on macOS) is busy, not dead.
+- A server left behind by an update or rollback is not running: its proof probe stops it, so
+  `web ac` starts the new code instead of opening a page that shuts down on its first request.
+- On Linux the human output names the manual path, since a confined browser (snap) cannot read
+  a file under a hidden folder and a Windows browser under WSL cannot reach file:///home.
 """
 import contextlib
+import errno
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import http.client
 import io
@@ -151,7 +156,7 @@ class Base(unittest.TestCase):
     def follow_launch_file(self, opened, folder, port):
         """What a browser does with the file the CLI opened: load it, follow its refresh."""
         self.assertTrue(opened.startswith('file:'), opened)
-        self.assertNotIn('token', opened)
+        self.assertNotIn('token=', opened)
         path = Path(urllib.request.url2pathname(urllib.parse.urlsplit(opened).path))
         self.assertEqual(path.parent, folder)
         if os.name != 'nt':
@@ -229,7 +234,7 @@ class WebLaunchTokenTest(Base):
         try:
             wait_for(record.exists)
             argv = wait_for(lambda: record.read_text(encoding='utf-8') and json.loads(record.read_text('utf-8')))
-            self.assertNotIn('token', ' '.join(argv))
+            self.assertNotIn('token=', ' '.join(argv))
             running = web.read_running(self.state)
             self.follow_launch_file(argv[-1], self.state / 'web', running['port'])
             self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
@@ -292,9 +297,84 @@ class WebLivenessTest(Base):
         code, lines = self.call('ac', '--no-browser')
         self.assertEqual((code, lines[0]['durum']), (1, 'hata'))
         self.assertEqual(web.read_running(self.state), record)  # no second server took over
+        # On macOS a reset that lands while the client sets up the socket reads EINVAL, not a reset.
+        with patch.object(http.client.HTTPConnection, 'connect', side_effect=OSError(errno.EINVAL, 'Invalid argument')):
+            self.assertEqual(self.call('durum'), (0, [{'durum': 'mesgul', 'port': resetter.port}]))
         # The same reset from a port whose writer is gone is a stale record.
         record = self.record(resetter.port, dead_pid())
         self.assertEqual(web.server_state(record), 'dead')
+
+
+class WebRuntimeChangeTest(Base):
+    def serve(self):
+        output = io.StringIO()
+        with patch('sys.stdout', output):
+            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
+            serving.start()
+            running = wait_for(lambda: output.getvalue().strip() and web.read_running(self.state))
+        self.addCleanup(serving.join, 20)
+        self.addCleanup(lambda: web.read_running(self.state) and web.stop(self.state))
+        self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')
+        return running, serving
+
+    def test_a_server_left_behind_by_an_update_is_not_running(self):
+        running, serving = self.serve()
+        self.assertEqual(web.server_state(running), 'running')
+        (self.vault / '.beyin-version').write_text('9.9.9\n', encoding='utf-8')  # an update replaced the code
+        self.assertEqual(web.server_state(running), 'dead')
+        serving.join(30)
+        self.assertFalse(serving.is_alive())  # the probe stopped it, as any request from the old code does
+        self.assertIsNone(web.read_running(self.state))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(web.main(['--json', 'durum'], vault=self.vault, state=self.state, cli=CLI), 0)
+        self.assertEqual(json.loads(output.getvalue())['durum'], 'calismiyor')
+        # `web ac` then starts the new code; a bearer may not mint a launch link on a stale server.
+        fresh, serving = self.serve()
+        (self.vault / '.beyin-version').write_text('9.9.10\n', encoding='utf-8')
+        status, _, body = request(fresh['port'], 'POST', '/api/ac', {'Authorization': 'Bearer ' + fresh['token'],
+                                                                      'Content-Type': 'application/json'}, b'{}')
+        self.assertEqual(status, 409)
+        self.assertNotIn('token', json.loads(body))
+        serving.join(30)
+        self.assertFalse(serving.is_alive())
+
+
+class ConfinedBrowserHintTest(Base):
+    """A snap browser (Ubuntu's default) reads no hidden folder under $HOME, and the state folder
+    is ~/.local/state on Linux; the human output names the manual path there."""
+
+    def human(self, main, args, module):
+        output = io.StringIO()
+        self.enterContext(patch('sys.stdout', output))
+        opened = self.enterContext(patch.object(module.webbrowser, 'open'))
+        thread = threading.Thread(target=main, args=(args,), kwargs=self.kwargs, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 20)
+        self.addCleanup(lambda: module.read_running(self.state) and module.stop(self.state))
+        wait_for(lambda: opened.called and module.read_running(self.state))
+        return output.getvalue()
+
+    def test_linux_names_the_manual_path_for_a_browser_that_cannot_read_the_file(self):
+        for linux in (True, False):
+            for module, main, args, kwargs in (
+                    (web, web.main, ['ac'], {'vault': self.vault, 'state': self.state, 'cli': CLI}),
+                    (panel, panel.main, ['ac', '--vault', str(self.vault), '--state', str(self.state),
+                                         '--projects-dir', str(self.root / 'projects')], {})):
+                with self.subTest(linux=linux, module=module.__name__):
+                    self.kwargs, expected = kwargs, linux
+                    with patch.object(module, 'LINUX', linux):
+                        text = self.human(main, args, module)
+                        self.assertNotIn('token=', text)
+                        self.assertEqual('--no-browser --json' in text, expected, text)
+                        if module is web:  # reopening a running view hands over a file the same way
+                            reopen = io.StringIO()
+                            with patch.object(web.webbrowser, 'open') as opened, contextlib.redirect_stdout(reopen):
+                                web.main(['ac'], vault=self.vault, state=self.state, cli=CLI)
+                            opened.assert_called_once()
+                            self.assertEqual('--no-browser --json' in reopen.getvalue(), expected, reopen.getvalue())
+                    self.assertEqual(module.stop(self.state)['durum'], 'durduruldu')
 
 
 class PanelLaunchTokenTest(Base):

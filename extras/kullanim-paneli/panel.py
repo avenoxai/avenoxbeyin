@@ -46,6 +46,7 @@ MAX_SESSIONS = 16
 INGEST_EVERY = 60
 RUNNING = 'running.json'
 LAUNCH_FILES = 'ac-*.html'
+LINUX = sys.platform.startswith('linux')
 PROOF_LABEL = b'kullanim-paneli-kimlik\0'
 LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
               '<meta http-equiv="refresh" content="0;url=/"><title>Kullanım Paneli</title></head>'
@@ -650,13 +651,23 @@ def _manual_launch_help():
             'JSON adres alanı tek kullanımlık giriş bağlantısı içerir; paylaşmayın veya kaydetmeyin.')
 
 
+def _launch_file_help():
+    """Linux'ta state klasörü ~/.local altındadır ve snap paketli tarayıcı (Ubuntu'nun varsayılanı)
+    $HOME altındaki gizli klasörleri okuyamaz; WSL içinden Windows tarayıcısı file:///home adresini açamaz."""
+    if not LINUX:
+        return ''
+    return ('\nTarayıcı açılış dosyasına erişemezse (snap paketli tarayıcı ya da WSL içinden Windows tarayıcısı): '
+            + _manual_launch_help())
+
+
 def serve(core, port=None, open_browser=True, as_json=False):
     running = read_running(core.state)
     if running and alive(running):
         url = launch_url(running)
         display_url = f'http://127.0.0.1:{running["port"]}/'
         _say(as_json, {'durum': 'zaten_calisiyor', 'adres': url},
-             'Kullanım paneli zaten çalışıyor: ' + display_url + ('' if open_browser else '\n' + _manual_launch_help()))
+             'Kullanım paneli zaten çalışıyor: ' + display_url
+             + (_launch_file_help() if open_browser else '\n' + _manual_launch_help()))
         if open_browser:
             webbrowser.open(write_launch_file(core.state, url))
         return 0
@@ -669,7 +680,7 @@ def serve(core, port=None, open_browser=True, as_json=False):
         _say(as_json, {'durum': 'basladi', 'adres': url},
              '\n'.join(('Kullanım paneli açıldı (yalnız bu bilgisayar, ham mesaj metni saklanmaz).',
                         ('Tarayıcıda açılıyor: ' + display_url + ' (tek kullanımlık bağlantı, terminallerde gösterilmiyor)'
-                         if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
+                         + _launch_file_help() if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
                         f'{IDLE_SECONDS // 60} dakika kullanılmazsa kapanır. Kapatmak için Ctrl+C ya da panel.py durdur.')))
     except BaseException:
         server.server_close()

@@ -70,7 +70,12 @@ Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kay
   süreçlerin komut satırını görebilir). Adres, state klasöründe yalnız senin okuyabildiğin
   `web/ac-*.html` dosyasına yazılır ve tarayıcı bu dosyayı açar; belirteç kullanılınca ya da
   sunucu kapanınca dosya silinir. Sunucu bu tek sayfa yüklemesini başka bir kaynaktan gelse de
-  kabul eder, çünkü oturumu yalnız belirteç açar.
+  kabul eder, çünkü oturumu yalnız belirteç açar. Linux'ta state klasörü `~/.local/state`
+  altındadır; snap paketli tarayıcılar (Ubuntu'da Firefox ve Chromium) gizli klasörlerdeki
+  dosyaları okuyamaz, WSL içinden açılan bir Windows tarayıcısı da `file:///home/...` adresine
+  ulaşamaz. Tarayıcı "erişim reddedildi" derse ayrı bir terminalde
+  `beyin.py web ac --no-browser --json` çalıştırıp JSON'daki adresi tarayıcıya yapıştır; `web ac`
+  Linux'ta bunu ekrana da yazar. Aynısı `panel.py ac` için geçerlidir.
 - `web durum`, `web durdur` ve `web ac`, kaydı yazan süreç artık yoksa kaydı eski sayar ve o
   porta hiç istek göndermez. Süreç yaşıyorsa portu tutan dinleyiciden önce belirteci bildiğini
   kanıtlamasını ister; belirteç ancak bu kanıttan sonra gönderilir. Başka bir program o portu
