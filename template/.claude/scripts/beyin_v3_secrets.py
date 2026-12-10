@@ -250,6 +250,11 @@ _SECRET_VALUE = (_SHORT_QUOTED_GUARD + "(?:" + _QUOTED_ALTERNATIVES + "|" + _EMP
 # rule above reads such a value exactly as 3.17.0 did.
 _SETX_FALLBACK = (r"""(?=[^\s,;]*\d)[^"\'\s,;](?=[^\s,;]{7})\S*?(?="""
                   + _AFTER_VALUE + ")")
+# How far a backtick setx value looks for its digit. SetEnvironmentVariable("NAME",value)
+# needs no space before the value, so one run without a space can hold a match start at
+# every repetition; an unbounded look to the end of the run made such a run quadratic.
+# A value with no digit in its first 1024 characters is not a key.
+_SETX_DIGIT_REACH = 1024
 
 
 # A quoted name may close a subscript: os.environ["NAME"] = "value". The
@@ -427,6 +432,26 @@ BUILTIN_PATTERNS = (
     # First: a label rule would otherwise take the first long word of a phrase alone
     # ("mnemonic: abstract absurd ...") and leave the rest of it below the run length.
     _RECOVERY_PHRASE,
+    # Private key armor runs before the label rules: a label rule would take the
+    # -----BEGIN word alone as its value (private_key: -----BEGIN ..., SSH_PRIVATE_KEY=,
+    # şifre:), and the armor rules would then find no header and leave the body.
+    # Complete blocks may appear as escaped strings or with internal whitespace.
+    # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
+    # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
+    # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
+    re.compile(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+               r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
+               r"-----END (?P=keytype)-----"),
+    # Match PEM body lines locally, independent of whether the trailer is present.
+    # A second header or a prose line cannot pull the scan into the next block.
+    # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
+    re.compile(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
+               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
+               r"|MessageID):[^\r\n]*){0,8}"
+               r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
+               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
+               r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
+               r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop
@@ -442,7 +467,7 @@ BUILTIN_PATTERNS = (
     re.compile(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
                r"""[ \t]+["\']?""" + _SECRET_NAME + r"""["\']?[ \t]+|setenvironmentvariable\([ \t]*["\']"""
                + _SECRET_NAME + r"""["\'][ \t]*,[ \t]*)"""
-               + "(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span() + "|"
+               + "(?:" + _QUOTED_VALUE + r"|(?=\S{0,%d}?\d)" % _SETX_DIGIT_REACH + _backtick_span() + "|"
                + _unquoted_value(start=r"(?=[^\s,;]*\d)", head_runs=True, suffix=False)
                + "|" + _SETX_FALLBACK + ")"),
     # A long command-line flag also separates the value with a space: mysql
@@ -495,23 +520,6 @@ BUILTIN_PATTERNS = (
     # or dash before the key, or a sentence-ending period after it, still redacts.
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
-    # Complete blocks may appear as escaped strings or with internal whitespace.
-    # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
-    # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
-    # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
-    re.compile(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
-               r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
-               r"-----END (?P=keytype)-----"),
-    # Match PEM body lines locally, independent of whether the trailer is present.
-    # A second header or a prose line cannot pull the scan into the next block.
-    # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
-    re.compile(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
-               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
-               r"|MessageID):[^\r\n]*){0,8}"
-               r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
-               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
-               r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
-               r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
     # A PuTTY .ppk file holds its private key as the base64 lines after
     # Private-Lines: N; the public lines and the MAC line stay.
     _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
@@ -544,7 +552,10 @@ BUILTIN_PATTERNS = (
     _prefixed(r"hooks\.slack\.com/", r"(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,120}(?![A-Za-z0-9+/])"),
     _prefixed(r"discord", r"(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,80}(?![A-Za-z0-9_-])"),
     # Telegram bot token: the bot id, a colon and 35 characters that start with A.
-    re.compile(r"(?<![A-Za-z0-9_:])[0-9]{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
+    # The Bot API writes the token right after bot in its URLs (api.telegram.org/bot<id>:...,
+    # /file/bot<id>:...), as curl lines, client logs and HTTP errors show it; a browser may
+    # copy the colon percent-encoded.
+    re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
     _prefixed(r"shp", r"(?:at|ca|pa|ss)_[a-fA-F0-9]{32}(?![A-Za-z0-9_])"),
     _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
     _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
