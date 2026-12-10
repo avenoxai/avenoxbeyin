@@ -1146,10 +1146,30 @@ def _quote(text):
 # ---------------------------------------------------------------- extraction
 
 def _which(*names):
+    """The first of `names` found in an absolute PATH folder, as a full path; None without one.
+
+    `isle` runs from the vault root, so a program there must never be chosen: Windows (and
+    shutil.which there, even with path=) looks in the current folder before PATH, and an empty or
+    relative PATH entry does the same on every platform. Each absolute PATH folder is therefore
+    asked by full path and the current folder never is. The rule lives here and is not imported,
+    because the hotkey listener runs this file alone."""
+    windows = sys.platform == 'win32'
+    folders = []
+    for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
+        folder = folder.strip().strip('"') if windows else folder
+        if folder and os.path.isabs(folder) and folder not in folders:
+            folders.append(folder)
+    suffixes = [ext for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext]
     for name in names:
-        found = shutil.which(name)
-        if found:
-            return found
+        if windows and not any(name.lower().endswith(ext.lower()) for ext in suffixes):
+            candidates = [name + ext for ext in suffixes]  # 3.11's which() skips PATHEXT for a full path
+        else:
+            candidates = [name]
+        for folder in folders:
+            for candidate in candidates:
+                found = shutil.which(os.path.join(folder, candidate))
+                if found:
+                    return found
     return None
 
 
@@ -1199,15 +1219,77 @@ def _windows_safe_command(command):
     return command
 
 
-def _run(command, timeout, cwd=None):
+class _HelperOutputLimit(OSError):
+    """A helper wrote more than its `limit` and was stopped; `output` holds the text before it."""
+
+    def __init__(self, output):
+        super().__init__('Yardimci aracin ciktisi sinira ulasti.')
+        self.output = output
+
+
+def _head_text(data, encoding='utf-8', errors='replace', final=False):
+    """Text of a byte string cut at a limit; a character split at the cut is dropped, not replaced."""
+    import codecs
+    return codecs.getincrementaldecoder(encoding)(errors).decode(data, final=final)
+
+
+def _wait_bounded(process, timeout, out, limit):
+    """process.wait(timeout) that also returns True as soon as the file `out` grows past `limit`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if os.fstat(out.fileno()).st_size > limit:
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        try:
+            process.wait(timeout=min(0.05, left))
+            return os.fstat(out.fileno()).st_size > limit
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _posix_run_bounded(command, timeout, cwd, env, limit):
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
+                                   cwd=cwd, env=env, creationflags=NO_WINDOW)
+        try:
+            exceeded = _wait_bounded(process, timeout, out, limit)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+        out.seek(0)
+        err.seek(0)
+        if exceeded:
+            raise _HelperOutputLimit(_head_text(out.read(limit)))
+        return process.returncode, out.read().decode('utf-8', 'replace'), err.read(limit).decode('utf-8', 'replace')
+
+
+def _run(command, timeout, cwd=None, limit=None):
+    """(returncode, stdout, stderr) of one helper.
+
+    Without `cwd` the helper starts in a new empty private folder, never in the caller's: `isle`
+    runs from the vault root, and yt-dlp (yt-dlp.conf), npm (node_modules, .npmrc, package.json) and
+    Windows' own program and DLL search read files from the working folder. `limit` bounds stdout
+    in bytes: past it the helper is stopped and _HelperOutputLimit carries the text before it."""
     if os.name == 'nt':
         command = _windows_safe_command(command)
+    if cwd is None:
+        with tempfile.TemporaryDirectory(prefix='beyin-yakala-arac-', ignore_cleanup_errors=True) as private:
+            return _launch(command, timeout, private, limit)
+    return _launch(command, timeout, cwd, limit)
+
+
+def _launch(command, timeout, cwd, limit):
     env = dict(os.environ, PYTHONIOENCODING='utf-8', NO_COLOR='1')
     guard = getattr(_HELPER_NETWORK, 'guard', None)
     if guard is not None:  # a network helper inside `with _HelperNetwork()`
         env = _guarded_env(env, guard.url)
     if os.name == 'nt' and sys.platform == 'win32':
-        return _windows_run(command, timeout, cwd, env)
+        return _windows_run(command, timeout, cwd, env, **({'limit': limit} if limit is not None else {}))
+    if limit is not None:
+        return _posix_run_bounded(command, timeout, cwd, env, limit)
     result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
@@ -1280,10 +1362,11 @@ def _windows_resume(pid):
         kernel32.CloseHandle(snapshot)
 
 
-def _windows_run(command, timeout, cwd, env):
+def _windows_run(command, timeout, cwd, env, limit=None):
     import ctypes
     kernel32, job = _windows_job()
     process = None
+    exceeded = False
     try:
         # Files avoid inherited-pipe EOF waits when a helper leaves descendants behind.
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -1293,7 +1376,10 @@ def _windows_run(command, timeout, cwd, env):
                 if not kernel32.AssignProcessToJobObject(job, int(process._handle)):
                     raise ctypes.WinError(ctypes.get_last_error())
                 _windows_resume(process.pid)  # no helper code can run before assignment
-                process.wait(timeout=timeout)
+                if limit is None:
+                    process.wait(timeout=timeout)
+                else:
+                    exceeded = _wait_bounded(process, timeout, out, limit)
             finally:
                 kernel32.CloseHandle(job)
                 job = None
@@ -1303,7 +1389,10 @@ def _windows_run(command, timeout, cwd, env):
                     process.wait(timeout=5)
             out.seek(0)
             err.seek(0)
-            return process.returncode, out.read().decode('utf-8', 'replace'), err.read().decode('utf-8', 'replace')
+            if exceeded:
+                raise _HelperOutputLimit(_head_text(out.read(limit)))
+            return (process.returncode, out.read().decode('utf-8', 'replace'),
+                    err.read(-1 if limit is None else limit).decode('utf-8', 'replace'))
     finally:
         if job:
             kernel32.CloseHandle(job)
@@ -1398,9 +1487,13 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
         return None
     _safe_network_url(url)
     try:
-        with _HelperNetwork() as guard:  # Defuddle reads ALL_PROXY for the page and each redirect
-            code, out, _ = _run([found['npx'], '-y', DEFUDDLE, 'parse', '--json', '--markdown']
-                                + (['--lang', lang] if lang else []) + ['--', url], timeout=180)
+        # npm takes its project (node_modules, .npmrc, package.json) from the working folder or the
+        # first parent that has one. An empty private folder that is also named as the prefix leaves
+        # it none, so only the npm cache or the user's registry can supply the pinned Defuddle.
+        with tempfile.TemporaryDirectory(prefix='beyin-defuddle-', ignore_cleanup_errors=True) as project, \
+                _HelperNetwork() as guard:  # Defuddle reads ALL_PROXY for the page and each redirect
+            code, out, _ = _run([found['npx'], '--prefix', project, '-y', DEFUDDLE, 'parse', '--json', '--markdown']
+                                + (['--lang', lang] if lang else []) + ['--', url], timeout=180, cwd=project)
         if info is not None and guard is not None and guard.blocked:
             info['ag_engeli'] = True
         data = json.loads(out) if code == 0 else {}
@@ -1466,6 +1559,16 @@ def _spoken(data, recognised):
     return str(spoken) if spoken and LANGUAGE.fullmatch(str(spoken)) else None, dubbed
 
 
+def _ytdlp(executable, guard, *args):
+    """yt-dlp argv for `isle`. yt-dlp also takes options from config files, one of them in its
+    working folder; such a file could add --exec or a --proxy, and a --proxy outranks the guard's
+    ALL_PROXY. No config file is read, --exec is cleared and the guard is named on the command line.
+    A proxy the user set still applies: the guard chains to it. The guard address carries no secret;
+    if it ever gains a credential it must move off argv, which other local users can read."""
+    url = getattr(guard, 'url', None)
+    return [executable, '--ignore-config', '--no-exec', *(['--proxy', url] if isinstance(url, str) else []), *args]
+
+
 def youtube_tracks(url, found, workdir):
     """One yt-dlp metadata request: {'dil': spoken language or None, 'dublaj': bool, 'adaylar': [(track, automatic), ...]}.
 
@@ -1480,8 +1583,8 @@ def youtube_tracks(url, found, workdir):
         return None
     _safe_network_url(url)
     try:
-        with _HelperNetwork(system=True):
-            _, out, _ = _run([found['yt_dlp'], '--skip-download', '--no-playlist', '-J', '--', url], timeout=180)
+        with _HelperNetwork(system=True) as guard:
+            _, out, _ = _run(_ytdlp(found['yt_dlp'], guard, '--skip-download', '--no-playlist', '-J', '--', url), timeout=180)
         data = json.loads(out)
         if isinstance(data, dict) and isinstance(data.get('entries'), list):  # a playlist address: its first video
             data = data['entries'][0] if data['entries'] else None
@@ -1515,12 +1618,12 @@ def youtube_tracks(url, found, workdir):
 
 def via_subtitles(found, workdir, track, automatic):
     """One track per request: asking for every `-orig` track at once is what YouTube answers with HTTP 429."""
-    command = [found['yt_dlp'], '--load-info-json', str(Path(workdir) / YT_INFO), '--skip-download',
+    options = ['--load-info-json', str(Path(workdir) / YT_INFO), '--skip-download',
                '--write-auto-subs' if automatic else '--write-subs', '--sub-langs', track, '--sub-format', 'vtt',
                '-o', str(Path(workdir) / 'sub.%(ext)s')]
     try:
-        with _HelperNetwork(system=True):
-            _run(command, timeout=120)
+        with _HelperNetwork(system=True) as guard:
+            _run(_ytdlp(found['yt_dlp'], guard, *options), timeout=120)
         text = vtt_text((Path(workdir) / ('sub.' + track + '.vtt')).read_text(encoding='utf-8', errors='replace'))
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1563,8 +1666,9 @@ def via_audio(url, found, workdir, lang=None, problems=None):
     _safe_network_url(url)
     audio = Path(workdir) / 'ses'
     try:
-        with _HelperNetwork(system=True):
-            _run([found['yt_dlp'], '-f', 'bestaudio/best', '--no-playlist', '-o', str(audio) + '.%(ext)s', '--', url], timeout=900)
+        with _HelperNetwork(system=True) as guard:
+            _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist', '-o', str(audio) + '.%(ext)s', '--', url),
+                 timeout=900)
         files = sorted(Path(workdir).glob('ses.*'))
         if not files:
             return None
@@ -2064,6 +2168,11 @@ def _docx_reader():
     return module
 
 
+# Text taken from one attached file: a text file or what pdftotext prints. A 9 KB PDF can inflate to
+# gigabytes; past this the start is kept and the card says the rest is for the agent to read.
+FILE_TEXT_LIMIT = 2 * 1024 * 1024
+
+
 def extract(vault, card, found, allow_audio=True, info=None, state=None):
     """Return (text, method, note). Prefer what is already captured, then the cheapest fetch."""
     meta, body = card['meta'], card['body']
@@ -2098,19 +2207,28 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             path = _card_file(vault_root, card, link)
             if path.suffix.lower() in ('.md', '.txt', '.csv', '.json', '.html', '.srt', '.vtt'):
                 try:
-                    content = path.read_text(encoding='utf-8-sig')
+                    with path.open('rb') as source:
+                        data = source.read(FILE_TEXT_LIMIT + 1)
+                    cut = len(data) > FILE_TEXT_LIMIT
+                    content = _head_text(data[:FILE_TEXT_LIMIT], 'utf-8-sig', 'strict', final=not cut)
+                    content = content.replace('\r\n', '\n').replace('\r', '\n')  # as read_text did
                 except UnicodeDecodeError:
                     warnings.append(f'{path.name}: okunamadı (UTF-8)')
                 else:
                     parts.append('## ' + path.name + '\n\n' + content)
+                    if cut:
+                        document_issues.append(path.name + ': output_text_limit')
             elif path.suffix.lower() == '.pdf' and found['pdftotext']:
                 try:
-                    code, out, _ = _run([found['pdftotext'], '-layout', str(path), '-'], timeout=120)
-                    if code == 0 and out.strip():
-                        parts.append('## ' + path.name + '\n\n' + out)
-                        continue
+                    code, out, _ = _run([found['pdftotext'], '-layout', str(path), '-'], timeout=120, limit=FILE_TEXT_LIMIT)
+                except _HelperOutputLimit as cut:  # a small PDF can inflate to gigabytes of text: keep the start
+                    code, out = 0, cut.output
+                    document_issues.append(path.name + ': output_text_limit')
                 except (OSError, subprocess.TimeoutExpired):
-                    pass
+                    code, out = None, ''
+                if code == 0 and out.strip():
+                    parts.append('## ' + path.name + '\n\n' + out)
+                    continue
             elif path.suffix.lower() == '.docx':
                 reader = _docx_reader()
                 if reader is None:
@@ -10627,7 +10745,7 @@ def _agent_executable(client, configured=None):
         found = supplied
     else:
         names = (client + '.exe', client + '.cmd', client) if windows else (client,)
-        found = next((value for name in names if (value := shutil.which(name))), None)
+        found = _which(*names)  # PATH folders only, never the current folder
     if not found:
         raise FileNotFoundError('Ajan istemcisi bulunamadi: ' + client)
     if windows and str(found).startswith(('\\\\', '//')):
@@ -10653,7 +10771,7 @@ def _agent_executable(client, configured=None):
     script = launcher.parent.joinpath('node_modules', *scripts[client])
     node_name = 'node.exe' if windows else 'node'
     sibling = launcher.with_name(node_name)
-    node_found = str(sibling) if sibling.is_file() else shutil.which(node_name)
+    node_found = str(sibling) if sibling.is_file() else _which(node_name)
     if not script.is_file() or not node_found:
         raise FileNotFoundError('Bilinen npm ajan duzeni ya da Node bulunamadi.')
     node = Path(node_found).absolute()
