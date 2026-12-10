@@ -1,0 +1,285 @@
+"""Agent bridge fetches and the yakala address gate.
+
+- An IPv6 address that carries an IPv4 address inside it (NAT64 64:ff9b::/96, IPv4-compatible,
+  IPv4-translated) is public only when that IPv4 address is public; deprecated site-local is never.
+- `fetch_source` and `download` have one total deadline: name lookup, connection, response head,
+  body and every redirect count against it, so a source that sends a byte every few moments
+  cannot hold the bridge.
+- `fetch_source` decodes only with web text encodings; another codec named by the source falls
+  back to UTF-8.
+
+No request leaves the machine: names come from a stub resolver and the only listeners are on
+127.0.0.1. Run from the repository root:
+python -m unittest discover -s tests -p v3_yakala_agent_fetch_test.py -v
+"""
+from pathlib import Path
+import socket
+import sys
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_yakala as yakala  # noqa: E402
+from v3_package_helpers import isolate_user_state  # noqa: E402
+isolate_user_state(yakala)  # card locks stay out of the real user state root
+
+BUDGET = 1  # seconds, patched in for the bridge's fetch deadline so the tests stay short
+SLOW = 8  # seconds a hostile stub keeps a request alive; well above BUDGET
+LIMIT = 6  # seconds a bounded call may take on a loaded machine, still clearly below SLOW
+
+# Embedded IPv4 targets that must stay unreachable, written in every IPv6 family that carries one.
+PRIVATE_V4 = ('10.0.0.1', '127.0.0.1', '169.254.169.254', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1')
+PUBLIC_V4 = '8.8.8.8'
+
+
+def embedded(v4):
+    packed = int(yakala.ipaddress.IPv4Address(v4))
+    # The upper 96 bits of each family; the IPv4 address is the low 32 bits.
+    return [str(yakala.ipaddress.IPv6Address((prefix << 32) | packed)) for prefix in (
+        0x0064ff9b << 64,  # NAT64 well-known prefix 64:ff9b::/96, RFC 6052
+        0,  # IPv4-compatible ::a.b.c.d, deprecated
+        0xffff << 16,  # IPv4-translated (SIIT) ::ffff:0:a.b.c.d
+        0xffff)]  # IPv4-mapped ::ffff:a.b.c.d
+
+
+def dns(table):
+    def resolve(host, port, family=0, type=0, proto=0, flags=0):
+        try:
+            address = str(yakala.ipaddress.ip_address(host))  # a literal answers for itself
+        except ValueError:
+            if host not in table:
+                raise socket.gaierror('test resolver: unknown name') from None
+            address = table[host]
+        family = socket.AF_INET6 if ':' in address else socket.AF_INET
+        endpoint = (address, int(port), 0, 0) if family == socket.AF_INET6 else (address, int(port))
+        return [(family, socket.SOCK_STREAM, 6, '', endpoint)]
+    return resolve
+
+
+class EmbeddedIPv4GateTest(unittest.TestCase):
+    def test_literal_urls_with_a_private_embedded_ipv4_are_refused(self):
+        for v4 in PRIVATE_V4:
+            for v6 in embedded(v4):
+                with self.subTest(address=v6), self.assertRaises(yakala._LocalAddress):
+                    yakala._safe_source_url('http://[%s]/' % v6)
+        with self.assertRaises(yakala._LocalAddress):
+            yakala._safe_source_url('http://[fec0::1]/')  # deprecated site-local
+
+    def test_nat64_of_a_public_ipv4_stays_usable(self):
+        # On an IPv6-only network with DNS64 every IPv4-only site looks like this.
+        nat64 = embedded(PUBLIC_V4)[0]
+        self.assertEqual(yakala._safe_source_url('https://[%s]/' % nat64), 'https://[%s]/' % nat64)
+        with patch('socket.getaddrinfo', side_effect=dns({'ornek.example': nat64})):
+            self.assertEqual(yakala._safe_network_url('https://ornek.example/'), 'https://ornek.example/')
+            parsed, addresses = yakala._agent_public_addresses('https://ornek.example/')
+        self.assertEqual(addresses, [(socket.AF_INET6, nat64, 443)])
+
+    def test_dns64_answers_for_private_ipv4_are_refused_before_any_connection(self):
+        table = {'v4-%d.example' % index: v6 for index, v6 in enumerate(
+            v6 for v4 in PRIVATE_V4 for v6 in embedded(v4))}
+        table['site-local.example'] = 'fec0::1'
+        with patch('socket.getaddrinfo', side_effect=dns(table)), patch('socket.socket') as channel, \
+                patch('socket.create_connection') as dial:
+            for name in table:
+                with self.subTest(name=name, answer=table[name]):
+                    with self.assertRaises(ValueError):
+                        yakala._safe_network_url('https://%s/' % name)
+                    with self.assertRaises(ValueError):
+                        yakala._agent_fetch_source('https://%s/' % name)
+        channel.assert_not_called()
+        dial.assert_not_called()
+
+    def test_egress_guard_refuses_a_dns64_private_target(self):
+        """Defuddle and yt-dlp reach the network only through this guard."""
+        real_dial = socket.create_connection
+        dialled = []
+
+        def dial(address, *args, **kwargs):
+            if address[0] == '127.0.0.1':
+                return real_dial(address, *args, **kwargs)
+            dialled.append(address[0])
+            raise OSError('test: outbound dial recorded, not made')
+
+        guard = yakala._EgressGuard({})
+        self.addCleanup(guard.close)
+        port = int(guard.url.rsplit(':', 1)[1])
+        table = {'imds.example': embedded('169.254.169.254')[0], 'intranet.example': embedded('10.0.0.1')[0]}
+        with patch('socket.getaddrinfo', side_effect=dns(table)), patch('socket.create_connection', side_effect=dial):
+            for target in (b'imds.example:443', b'intranet.example:80', b'[64:ff9b::a00:1]:443'):
+                client = real_dial(('127.0.0.1', port), 10)
+                try:
+                    client.settimeout(10)
+                    client.sendall(b'CONNECT ' + target + b' HTTP/1.1\r\nHost: ' + target + b'\r\n\r\n')
+                    reply = client.recv(200)
+                finally:
+                    client.close()
+                with self.subTest(target=target):
+                    self.assertTrue(reply.startswith(b'HTTP/1.1 403'), reply[:80])
+        self.assertEqual(dialled, [])
+
+
+class SlowSource:
+    """A loopback stand-in for a public source that answers as slowly as it likes."""
+
+    def __init__(self, test, reply):
+        self.reply, self.stop = reply, threading.Event()
+        self.listener = socket.socket()
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(8)
+        self.port = self.listener.getsockname()[1]
+        test.addCleanup(self.listener.close)
+        test.addCleanup(self.stop.set)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while not self.stop.is_set():
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.answer, args=(client,), daemon=True).start()
+
+    def answer(self, client):
+        try:
+            client.settimeout(SLOW + 5)
+            client.recv(65536)
+            self.reply(client, self.stop)
+        except OSError:
+            pass
+        finally:
+            client.close()
+
+    def addresses(self, url):
+        # The real resolver refuses loopback; this stands in for a public answer.
+        return urlparse(url), [(socket.AF_INET, '127.0.0.1', self.port)]
+
+
+def drip(data, client, stop, until):
+    for byte in data:
+        if time.monotonic() > until or stop.wait(0.2):
+            return False
+        client.sendall(bytes([byte]))
+    return True
+
+
+class TotalDeadlineTest(unittest.TestCase):
+    def fetch(self, reply, call=None):
+        source = SlowSource(self, reply)
+        started = time.monotonic()
+        with patch.object(yakala, '_AGENT_FETCH_SECONDS', BUDGET, create=True), \
+                patch.object(yakala, '_agent_public_addresses', side_effect=source.addresses):
+            try:
+                outcome = (call or yakala._agent_fetch_source)('http://kaynak.example/')
+            except Exception as exc:  # the type is asserted below
+                outcome = exc
+        return outcome, time.monotonic() - started
+
+    def test_a_response_head_sent_a_byte_at_a_time_hits_the_deadline(self):
+        def reply(client, stop):
+            until = time.monotonic() + SLOW
+            if drip(b'HTTP/1.1 200 OK\r\nX-Pad: ' + b'a' * 1000, client, stop, until):
+                return
+            client.sendall(b'\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok')
+
+        outcome, elapsed = self.fetch(reply)
+        self.assertIsInstance(outcome, TimeoutError, outcome)
+        self.assertLess(elapsed, LIMIT)
+
+    def test_a_redirect_chain_shares_one_deadline(self):
+        def reply(client, stop):
+            # Each hop stays inside any per-hop budget, the chain as a whole does not.
+            if stop.wait(0.7):
+                return
+            client.sendall(b'HTTP/1.1 302 Found\r\nLocation: http://kaynak.example/sonraki\r\n'
+                           b'Content-Length: 0\r\nConnection: close\r\n\r\n')
+
+        outcome, elapsed = self.fetch(reply)
+        self.assertIsInstance(outcome, TimeoutError, outcome)
+        self.assertLess(elapsed, LIMIT)
+
+    def test_a_body_without_length_that_stalls_is_a_timeout_not_partial_text(self):
+        def reply(client, stop):
+            client.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nbas')
+            drip(b'x' * 100, client, stop, time.monotonic() + SLOW)
+
+        outcome, elapsed = self.fetch(reply)
+        self.assertIsInstance(outcome, TimeoutError, outcome)
+        self.assertLess(elapsed, LIMIT)
+
+    def test_download_has_the_same_deadline(self):
+        def reply(client, stop):
+            drip(b'HTTP/1.1 200 OK\r\nX-Pad: ' + b'a' * 1000, client, stop, time.monotonic() + SLOW)
+
+        def download(url):
+            sink = type('Sink', (), {'write': lambda self, data: None})()
+            return yakala._agent_public_get(url, byte_limit=yakala._AGENT_MEDIA_BYTES, output=sink)
+
+        outcome, elapsed = self.fetch(reply, download)
+        self.assertIsInstance(outcome, TimeoutError, outcome)
+        self.assertLess(elapsed, LIMIT)
+
+    def test_a_stalled_name_lookup_hits_the_deadline(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled(*args, **kwargs):
+            release.wait(SLOW)
+            raise socket.gaierror('test resolver: gave up')
+
+        started = time.monotonic()
+        with patch.object(yakala, '_AGENT_FETCH_SECONDS', BUDGET, create=True), \
+                patch('socket.getaddrinfo', side_effect=stalled), patch('socket.socket') as channel:
+            with self.assertRaises(TimeoutError):
+                yakala._agent_fetch_source('https://yavas-dns.example/')
+        self.assertLess(time.monotonic() - started, LIMIT)
+        channel.assert_not_called()
+
+    def test_a_prompt_source_still_answers(self):
+        page = b'<html><title>Baslik</title><p>Metin</p></html>'
+
+        def reply(client, stop):
+            client.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\n'
+                           b'Connection: close\r\n\r\n%s' % (len(page), page))
+
+        outcome, elapsed = self.fetch(reply)
+        self.assertIsInstance(outcome, dict, outcome)
+        self.assertEqual(outcome['title'], 'Baslik')
+        self.assertIn('Metin', outcome['text'])
+
+
+class SourceCharsetTest(unittest.TestCase):
+    def fetch(self, body, content_type):
+        fetched = {'url': 'https://kaynak.example/sayfa', 'body': body, 'bytes': len(body),
+                   'sha256': '0' * 64, 'content_type': content_type}
+        with patch.object(yakala, '_agent_public_get', return_value=fetched):
+            return yakala._agent_fetch_source(fetched['url'])['text']
+
+    def test_a_codec_that_is_not_a_web_text_encoding_falls_back_to_utf8(self):
+        for charset, body in (('punycode', b'abc-def'), ('utf-7', b'+AGEAYgBj-'), ('unicode_escape', b'\\u0041'),
+                              ('raw_unicode_escape', b'\\u0041'), ('idna', b'xn--abc'), ('rot13', b'nop'),
+                              ('hex', b'4142'), ('base64', b'QUJD')):
+            with self.subTest(charset=charset):
+                self.assertEqual(self.fetch(body, 'text/plain; charset=' + charset), body.decode('utf-8'))
+
+    def test_a_large_punycode_body_is_not_decoded_as_punycode(self):
+        body = b'-' + b'9' * (yakala._AGENT_NOTE_BYTES - 1)
+        self.assertEqual(self.fetch(body, 'text/plain; charset="punycode"'), body.decode('ascii'))
+
+    def test_web_encodings_are_still_honored(self):
+        for charset, body, text in (('windows-1254', b'\xfd\xfe\xf0', 'ışğ'), ('ISO-8859-9', b'\xfd', 'ı'),
+                                    ('utf-8', 'çay'.encode('utf-8'), 'çay'), ('latin1', b'caf\xe9', 'café'),
+                                    ('shift_jis', 'テスト'.encode('shift_jis'), 'テスト'),
+                                    ('koi8-r', 'мир'.encode('koi8-r'), 'мир'),
+                                    ('UTF-16LE', 'ab'.encode('utf-16-le'), 'ab'),
+                                    ('gb18030', '中文'.encode('gb18030'), '中文')):
+            with self.subTest(charset=charset):
+                self.assertEqual(self.fetch(body, 'text/plain; charset=' + charset), text)
+        self.assertEqual(self.fetch('çay'.encode('utf-8'), 'text/plain; charset=yok-boyle-bir-kod'), 'çay')
+
+
+if __name__ == '__main__':
+    unittest.main()

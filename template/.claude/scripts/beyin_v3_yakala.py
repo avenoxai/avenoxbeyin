@@ -62,6 +62,28 @@ class _LocalAddress(ValueError):
     """A well-formed HTTP(S) URL whose host is a local or private network address (#486)."""
 
 
+# IPv6 forms that carry an IPv4 address in their low 32 bits: NAT64 (RFC 6052 well-known prefix),
+# IPv4-compatible, IPv4-mapped and IPv4-translated. A NAT64 gateway or translator delivers the
+# connection to that IPv4 address, and Python judges only the IPv6 prefix.
+_EMBEDDED_IPV4 = tuple(ipaddress.ip_network(net) for net in ('64:ff9b::/96', '::/96', '::ffff:0:0/96',
+                                                               '::ffff:0:0:0/96'))
+_SITE_LOCAL = ipaddress.ip_network('fec0::/10')  # deprecated, yet Python calls it global
+
+
+def _public_ip(address):
+    """True only for a global unicast address; an embedded IPv4 address must be public too."""
+    if isinstance(address, str):
+        address = ipaddress.ip_address(address)
+    if not address.is_global or address.is_multicast:
+        return False
+    if address.version == 6:
+        if address in _SITE_LOCAL:
+            return False
+        if any(address in net for net in _EMBEDDED_IPV4):
+            return _public_ip(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+    return True
+
+
 def _safe_source_url(url):
     """Accept a public HTTP(S) URL, never a helper option or a local file address.
 
@@ -95,7 +117,7 @@ def _safe_source_url(url):
                 ('.localhost', '.local', '.lan', '.internal', '.home.arpa')):
             raise _LocalAddress('Yakala yerel ag ve localhost adreslerini islemez.')
     else:
-        if not address.is_global or address.is_multicast:
+        if not _public_ip(address):
             raise _LocalAddress('Yakala ozel veya yerel IP adreslerini islemez.')
     return url
 
@@ -104,9 +126,7 @@ def _public_answers(host, port):
     """DNS answers for host, all of them public, or ValueError."""
     try:
         answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        if not answers or any(not ipaddress.ip_address(item[4][0].split('%')[0]).is_global or
-                              ipaddress.ip_address(item[4][0].split('%')[0]).is_multicast
-                              for item in answers):
+        if not answers or any(not _public_ip(item[4][0].split('%')[0]) for item in answers):
             raise ValueError('Yakala adresi herkese acik bir IP adresine cozulmuyor.')
     except OSError as exc:
         raise ValueError('Yakala DNS adresi cozumlenemedi.') from exc
@@ -12359,7 +12379,7 @@ def _agent_public_addresses(url):
     addresses = []
     for family, kind, proto, _name, endpoint in answers:
         address = ipaddress.ip_address(endpoint[0].split('%')[0])
-        if not address.is_global or address.is_multicast or '%' in endpoint[0]:
+        if not _public_ip(address) or '%' in endpoint[0]:
             raise ValueError('A source resolves to a private or non-public address.')
         if family not in (socket.AF_INET, socket.AF_INET6):
             raise ValueError('Unsupported source address family.')
@@ -12371,105 +12391,210 @@ def _agent_public_addresses(url):
     return parsed, addresses[:4]
 
 
+_AGENT_FETCH_SECONDS = 10  # one fetch_source/download call: every lookup, connection, head, body and redirect
+
+
+def _agent_public_addresses_until(url, deadline):
+    """_agent_public_addresses, but a stalled OS resolver cannot outlast the call's deadline.
+
+    getaddrinfo cannot be cancelled portably, so it runs in a daemon thread. The lookup slots are
+    shared with the music tools: at most four lookups linger per process, and a call finding no free
+    slot fails closed instead of queueing threads.
+    """
+    if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
+        raise TimeoutError('Source name lookup exceeded its time or concurrency limit.')
+    ready, result = threading.Event(), []
+
+    def resolve():
+        try:
+            result.append((True, _agent_public_addresses(url)))
+        except Exception as exc:
+            result.append((False, exc))
+        finally:
+            _AGENT_MUSIC_DNS_SLOTS.release()
+            ready.set()
+
+    threading.Thread(target=resolve, name='beyin-yakala-dns', daemon=True).start()
+    if not ready.wait(max(0, deadline - time.monotonic())):
+        raise TimeoutError('Source name lookup exceeded its time limit.')
+    if result[0][0]:
+        return result[0][1]
+    raise result[0][1]
+
+
 def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
     """A bounded public GET: no proxy, cookies, auth, shell or second DNS lookup after validation.
 
     Revalidate every redirect and preserve TLS hostname/certificate checking while pinning
     the socket destination. Content-Encoding is refused so a compressed bomb cannot expand.
+    One deadline covers the whole call: name lookups, connections, TLS handshakes, response
+    heads, bodies and redirects. Socket timeouts bound one read only, so a watchdog also shuts
+    the open socket at the deadline; a source that sends a byte every few seconds cannot hold
+    the bridge, and a transfer cut there is a timeout, never a shorter body.
     """
     import hashlib
     import http.client
     import ssl
-    import time
     from urllib.parse import quote, urljoin
 
+    if not isinstance(url, str) or len(url) > 8192:
+        raise ValueError('Source URL is missing or too long.')
+    deadline = time.monotonic() + _AGENT_FETCH_SECONDS
+    watch, watch_lock = {'expired': False, 'channel': None}, threading.Lock()
+
+    def timeout():
+        return TimeoutError('Public source transfer exceeded ten seconds.')
+
+    def left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or watch['expired']:
+            raise timeout()
+        return remaining
+
+    def watched(channel):
+        with watch_lock:
+            expired = watch['expired']
+            if not expired:
+                watch['channel'] = channel
+        if expired:
+            raise timeout()
+
+    def expire():
+        with watch_lock:
+            watch['expired'] = True
+            channel = watch['channel']
+        if channel is not None:
+            try:
+                channel.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     class Pinned(http.client.HTTPConnection):
-        def __init__(self, parsed, address, timeout):
-            super().__init__(parsed.hostname, address[2], timeout=timeout)
+        def __init__(self, parsed, address):
+            super().__init__(parsed.hostname, address[2], timeout=left())
             self.address, self.tls = address, parsed.scheme.lower() == 'https'
 
         def connect(self):
             family, address, port = self.address
             channel = socket.socket(family, socket.SOCK_STREAM)
             try:
-                channel.settimeout(self.timeout)
+                watched(channel)
+                channel.settimeout(left())
                 channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
-                self.sock = ssl.create_default_context().wrap_socket(channel, server_hostname=self.host) if self.tls else channel
-                self.transport = self.sock
+                if self.tls:
+                    # The handshake runs after the watchdog knows the TLS socket: wrap_socket detaches
+                    # the plain one, and shutting that down would no longer reach the connection.
+                    channel = ssl.create_default_context().wrap_socket(channel, server_hostname=self.host,
+                                                                        do_handshake_on_connect=False)
+                    watched(channel)
+                    channel.settimeout(left())
+                    channel.do_handshake()
+                channel.settimeout(left())
+                self.sock = channel
             except BaseException:
                 channel.close()
                 raise
 
-    if not isinstance(url, str) or len(url) > 8192:
-        raise ValueError('Source URL is missing or too long.')
-    for redirect in range(6):
-        parsed, addresses = _agent_public_addresses(url)
-        target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
-        if parsed.query:
-            target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
-        connection, response, failure = None, None, None
-        deadline = time.monotonic() + 10
-        for address in addresses:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            connection = Pinned(parsed, address, remaining)
-            try:
-                # HTTPConnection chooses the correct IPv6 Host brackets. No ambient headers are copied.
-                connection.request('GET', target, headers={'User-Agent': 'avenoxbeyin-yakala/1',
-                                   'Accept': '*/*', 'Accept-Encoding': 'identity', 'Connection': 'close'})
-                response = connection.getresponse()
-                break
-            except (OSError, http.client.HTTPException) as exc:
-                failure = exc
-                connection.close()
-                connection = None
-        if response is None:
-            raise OSError('Public source connection failed: ' + type(failure).__name__)
-        try:
-            if response.status in (301, 302, 303, 307, 308):
-                destination = response.getheader('Location')
-                if not destination or redirect == 5:
-                    raise ValueError('Source has a missing or excessive redirect.')
-                following = urljoin(url, destination)
-                if parsed.scheme.lower() == 'https' and urlparse(following).scheme.lower() != 'https':
-                    raise ValueError('HTTPS-to-HTTP redirects are not allowed.')
-                _safe_source_url(following)
-                url = following
-                continue
-            if not 200 <= response.status < 300:
-                raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
-            if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
-                raise ValueError('Compressed source bodies are not accepted by the background downloader.')
-            size = response.getheader('Content-Length')
-            if size and (not size.isdecimal() or int(size) > byte_limit):
-                raise ValueError('Source exceeds the background transfer limit.')
-            pieces, total, digest = [], 0, hashlib.sha256()
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError('Public source transfer exceeded ten seconds.')
-                # HTTPConnection may relinquish self.sock when response.will_close is true;
-                # HTTPResponse's file object still holds this transport open until response.close().
-                connection.transport.settimeout(remaining)
-                chunk = response.read1(min(65536, byte_limit + 1 - total))
-                if not chunk:
+    guard = threading.Timer(_AGENT_FETCH_SECONDS, expire)
+    guard.daemon = True
+    guard.start()
+    try:
+        for redirect in range(6):
+            parsed, addresses = _agent_public_addresses_until(url, deadline)
+            target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
+            if parsed.query:
+                target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
+            connection, response, failure = None, None, None
+            for address in addresses:
+                connection = Pinned(parsed, address)
+                try:
+                    # HTTPConnection chooses the correct IPv6 Host brackets. No ambient headers are copied.
+                    connection.request('GET', target, headers={'User-Agent': 'avenoxbeyin-yakala/1',
+                                       'Accept': '*/*', 'Accept-Encoding': 'identity', 'Connection': 'close'})
+                    response = connection.getresponse()
                     break
-                total += len(chunk)
-                if total > byte_limit:
+                except (OSError, http.client.HTTPException) as exc:
+                    failure = exc
+                    connection.close()
+                    connection = None
+                    left()
+            if response is None:
+                raise OSError('Public source connection failed: ' + type(failure).__name__)
+            try:
+                if response.status in (301, 302, 303, 307, 308):
+                    destination = response.getheader('Location')
+                    if not destination or redirect == 5:
+                        raise ValueError('Source has a missing or excessive redirect.')
+                    following = urljoin(url, destination)
+                    if parsed.scheme.lower() == 'https' and urlparse(following).scheme.lower() != 'https':
+                        raise ValueError('HTTPS-to-HTTP redirects are not allowed.')
+                    _safe_source_url(following)
+                    url = following
+                    continue
+                if not 200 <= response.status < 300:
+                    raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
+                if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
+                    raise ValueError('Compressed source bodies are not accepted by the background downloader.')
+                size = response.getheader('Content-Length')
+                if size and (not size.isdecimal() or int(size) > byte_limit):
                     raise ValueError('Source exceeds the background transfer limit.')
-                digest.update(chunk)
-                if output is None:
-                    pieces.append(chunk)
-                else:
-                    output.write(chunk)
-            return {'url': url, 'content_type': response.getheader('Content-Type', '')[:512],
-                    'body': b''.join(pieces) if output is None else None,
-                    'bytes': total, 'sha256': digest.hexdigest()}
-        finally:
-            response.close()
-            connection.close()
-    raise ValueError('Source exceeded the redirect limit.')
+                pieces, total, digest = [], 0, hashlib.sha256()
+                while True:
+                    left()
+                    # Each read keeps the socket timeout set at connect, never more than the time left
+                    # then; the watchdog ends a read still waiting at the deadline. The socket is not
+                    # touched here: http.client closes it once a Content-Length body is complete.
+                    try:
+                        chunk = response.read1(min(65536, byte_limit + 1 - total))
+                    except (OSError, http.client.HTTPException) as exc:
+                        if watch['expired']:
+                            raise timeout() from exc
+                        raise
+                    if not chunk:
+                        if watch['expired']:
+                            raise timeout()
+                        break
+                    total += len(chunk)
+                    if total > byte_limit:
+                        raise ValueError('Source exceeds the background transfer limit.')
+                    digest.update(chunk)
+                    if output is None:
+                        pieces.append(chunk)
+                    else:
+                        output.write(chunk)
+                return {'url': url, 'content_type': response.getheader('Content-Type', '')[:512],
+                        'body': b''.join(pieces) if output is None else None,
+                        'bytes': total, 'sha256': digest.hexdigest()}
+            finally:
+                response.close()
+                connection.close()
+        raise ValueError('Source exceeded the redirect limit.')
+    finally:
+        guard.cancel()
+
+
+# Python codec names of the web's text encodings (the WHATWG Encoding Standard, plus UTF-32 and
+# ASCII). All of them decode in linear time; iso8859-1..16 and cp1250..1258 are matched below.
+_WEB_CHARSETS = frozenset((
+    'utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'utf-32', 'utf-32-le', 'utf-32-be', 'ascii', 'cp866',
+    'cp874', 'koi8-r', 'koi8-u', 'mac-roman', 'mac-cyrillic', 'tis-620', 'gbk', 'gb2312', 'gb18030',
+    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp'))
+
+
+def _web_charset(name):
+    """The codec for a charset a source names, or utf-8 when it is not a web text encoding.
+
+    The name comes from the source, and Python resolves it to any codec: punycode decodes in
+    quadratic time, while utf-7, idna and unicode_escape rewrite or reject the text.
+    """
+    import codecs
+    try:
+        codec = codecs.lookup(name).name
+    except (LookupError, TypeError, ValueError):
+        return 'utf-8'
+    if codec in _WEB_CHARSETS or re.fullmatch(r'iso8859-(?:[1-9]|1[0-6])|cp125[0-8]', codec):
+        return codec
+    return 'utf-8'
 
 
 def _agent_fetch_source(url):
@@ -12480,10 +12605,7 @@ def _agent_fetch_source(url):
     if mime and not (mime.startswith('text/') or mime in ('application/xhtml+xml', 'application/json', 'application/xml')):
         raise ValueError('This source is not text; use download for a media file.')
     charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
-    try:
-        text = fetched['body'].decode(charset.group(1) if charset else 'utf-8', 'replace')
-    except LookupError:
-        text = fetched['body'].decode('utf-8', 'replace')
+    text = fetched['body'].decode(_web_charset(charset.group(1) if charset else 'utf-8'), 'replace')
     if '\0' in text:
         raise ValueError('The source body is not plain text.')
 
