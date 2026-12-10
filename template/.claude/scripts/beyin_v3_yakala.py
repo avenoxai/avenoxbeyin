@@ -843,6 +843,23 @@ def _parse_card_text(text):
     return meta, text[end + 4:].lstrip('\n')
 
 
+_LINE_ENDS = {0x85: '\\u0085', 0x2028: '\\u2028', 0x2029: '\\u2029'}
+
+
+def _json_line(value):
+    """A frontmatter value as JSON that stays on one line for every reader.
+
+    json.dumps escapes the ASCII controls but leaves NEL, U+2028 and U+2029 raw; str.splitlines(),
+    which the card parser and sync use, ends a line at each of them. Such a character in page text
+    would start a new key. JSON allows them only inside strings, so the escape keeps the value.
+    """
+    return json.dumps(value, ensure_ascii=False).translate(_LINE_ENDS)
+
+
+def _field_line(key, value):
+    return key + ': ' + _json_line(value) + '\n'
+
+
 def _dump(meta, body, original=None):
     """Card text. With the card's current text, an unchanged field keeps its own lines.
 
@@ -851,8 +868,7 @@ def _dump(meta, body, original=None):
     """
     lines = _kept_header(meta, original) if original is not None else None
     if lines is None:
-        lines = [key + ': ' + json.dumps(value, ensure_ascii=False) + '\n'
-                 for key, value in meta.items() if value is not None and value != '']
+        lines = [_field_line(key, value) for key, value in meta.items() if value is not None and value != '']
     header = ''.join(lines)
     if header and not header.endswith('\n'):
         header += '\n'  # a kept line can end in U+2028 or NEL; the closing --- must start its own line
@@ -890,9 +906,9 @@ def _kept_header(meta, original):
         if type(value) is type(before.get(key)) and value == before.get(key):
             lines.extend(chunk)
         elif key not in seen and value is not None and value != '':
-            lines.append(key + ': ' + json.dumps(value, ensure_ascii=False) + '\n')
+            lines.append(_field_line(key, value))
         seen.add(key)
-    lines.extend(key + ': ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in meta.items()
+    lines.extend(_field_line(key, value) for key, value in meta.items()
                  if key not in seen and value is not None and value != '')
     return lines
 
@@ -1760,6 +1776,23 @@ def _prompt_defuddle_approval(state):
     return False
 
 
+PAGE_META_CHARS = 160  # page title, author, site and date: a label, not a place for page text
+PAGE_META_KEYS = (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
+
+
+def _page_meta(value):
+    """A page label on one line (any line break or control folds to a space), short."""
+    return ' '.join(str(value).split())[:PAGE_META_CHARS]
+
+
+def _page_meta_copy(value, page):
+    """Whether a card's field is a copy of this run's page value (as an earlier release wrote it).
+
+    A value the user or their Web Clipper template wrote differs and stays on the card.
+    """
+    return bool(page) and isinstance(value, str) and _page_meta(value) == page
+
+
 def via_defuddle(url, found, info=None, lang=None, state=None):
     """Main text as Markdown; title, author, date and language go into `info` when given.
 
@@ -1796,8 +1829,10 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
     if info is not None:
-        info.update({key: str(data[key]).strip() for key in ('title', 'author', 'published', 'site', 'language')
-                     if data.get(key) and str(data[key]).strip()})
+        # The page sets these: one line each (any line break or control folds to a space), short.
+        page = {key: _page_meta(data[key]) for key in
+                ('title', 'author', 'published', 'site', 'language') if data.get(key)}
+        info.update({key: value for key, value in page.items() if value})
     text = str(data.get('content') or '').strip()
     return text if len(text) > 80 else None
 
@@ -2397,7 +2432,10 @@ def _clipper_text(vault, card, clipped):
     head = stored.split('\n---\n', 1)[0] + '\n'
     kart = card['path'].relative_to(vault).as_posix()
     boundary = re.search(r'^<!-- yakala-kaynak:([0-9a-f]{32}):baslangic -->\n', stored, re.M)
-    if not boundary or '\nkart: ' + json.dumps(kart, ensure_ascii=False) + '\n' not in head \
+    # This release writes the card path with _json_line; 3.25.0 and earlier wrote json.dumps (the two
+    # differ only when the name holds NEL, U+2028 or U+2029).
+    if not boundary or not any('\nkart: ' + form + '\n' in head
+                               for form in (_json_line(kart), json.dumps(kart, ensure_ascii=False))) \
             or '\nyontem: "web-clipper"\n' not in head:
         return '', None  # not this card's clipped intro: the old fallback, the raw file stays as it is
     closing = '\n<!-- yakala-kaynak:' + boundary.group(1) + ':bitis -->'
@@ -2714,15 +2752,22 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             if info.get('title') and (not meta.get('baslik') or str(meta.get('baslik')).startswith(('http://', 'https://'))):
                 body = re.sub(r'^# .*$', lambda _m: '# ' + _first_line(info['title'], 160), body, count=1, flags=re.M)
                 meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
-            meta.update({target: info[source] for source, target in (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
-                         if info.get(source)})
             if text:
                 raw = _local_only(vault, card['path'].parent / RAW) / (card['id'] + '.md')
-                header = ['---', 'tur: yakala-ham', 'kart: ' + json.dumps(entry['kart'], ensure_ascii=False),
-                          'baslik: ' + json.dumps(meta.get('baslik') or '', ensure_ascii=False),
-                          'url: ' + json.dumps(meta.get('url') or '', ensure_ascii=False),
+                # The page's author, date and site are page text: they go to the private record that is
+                # marked untrusted, after its own markers, never into the internal card.
+                page = [_field_line(target, info[source]).rstrip('\n') for source, target in PAGE_META_KEYS
+                        if info.get(source)]
+                header = ['---', 'tur: yakala-ham', 'kart: ' + _json_line(entry['kart']),
+                          'baslik: ' + _json_line(meta.get('baslik') or ''),
+                          'url: ' + _json_line(meta.get('url') or ''),
                           'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(now().isoformat(timespec='seconds')),
-                          'visibility: private', 'kaynak_guveni: guvenilmeyen', '---', '']
+                          'visibility: private', 'kaynak_guveni: guvenilmeyen', 'trust: untrusted', *page, '---', '']
+                for source, target in PAGE_META_KEYS:
+                    # Drop only the copy an earlier release put on the card (it is in the record now);
+                    # the user's own value, or a Web Clipper template property, stays.
+                    if _page_meta_copy(meta.get(target), info.get(source)):
+                        meta.pop(target, None)
                 boundary = secrets.token_hex(16)
                 opening = '<!-- yakala-kaynak:' + boundary + ':baslangic -->'
                 closing = '<!-- yakala-kaynak:' + boundary + ':bitis -->'
@@ -10464,6 +10509,21 @@ def _agent_owns_card(meta, job):
     return meta.get('ajan_isi') == job['id'] and meta.get('durum') == 'ajanda'
 
 
+class _AgentText(str):
+    """Text the agent or its CLI wrote (a result summary, an error line): it can echo the page.
+
+    The job record and the private result note keep it; the card gets the host's own pointer.
+    """
+
+
+def _agent_card_note(job, status):
+    where = ('ozel sonuc notunda: ' + job['outcome'] if job.get('outcome') else
+             'is kaydinda (python3 beyin.py yakala ajan --json).')
+    return {'completed': 'Ajan isi tamamlandi; ozeti ',
+            'approval_required': 'Ajan onay veya inceleme istiyor; gerekcesi ',
+            }.get(status, 'Ajan isi tamamlanamadi; bildirdigi neden ') + where
+
+
 def _agent_update_card(vault, job, status, reason='', **fields):
     with _WindowsCommitLock(vault):
         path = _agent_card_path(vault, job)
@@ -11050,7 +11110,8 @@ def _agent_events(path, client):
                     # An error result keeps subtype 'success' and puts the reason in 'result'
                     # (e.g. a usage limit); show that reason, not the word 'success'.
                     reason = item.get('result') if item.get('is_error') and isinstance(item.get('result'), str) else None
-                    result['error'] = str(reason or item.get('error') or item.get('subtype') or 'Claude tamamlanmadi')[:300]
+                    result['error'] = _AgentText(str(reason or item.get('error') or item.get('subtype') or
+                                                     'Claude tamamlanmadi')[:300])
             result['denied'] |= (item.get('type') == 'permission_denied' or
                                  (item.get('type') == 'system' and item.get('subtype') == 'permission_denied'))
         else:
@@ -11059,7 +11120,7 @@ def _agent_events(path, client):
                 result['ok'] = True
             if item.get('type') in ('turn.failed', 'error'):
                 result['ok'] = False
-                result['error'] = str(item.get('error') or item.get('message') or 'Codex tamamlanmadi')[:300]
+                result['error'] = _AgentText(str(item.get('error') or item.get('message') or 'Codex tamamlanmadi')[:300])
         if sid:
             try:
                 sid = _agent_uuid(sid)
@@ -11217,7 +11278,7 @@ def _agent_finalize(vault, state, job):
     job.update(receipt=receipt, outcome=outcome.relative_to(vault).as_posix())
     _agent_json(folder / 'job.json', job)
     _agent_write_journal(vault, state, job, terminal)
-    return terminal, summary
+    return terminal, _AgentText(summary)
 
 
 def _agent_write_journal(vault, state, job, terminal):
@@ -11316,10 +11377,15 @@ def _agent_end(vault, state, job, status, reason):
     if status == 'cancelled':
         return _agent_end_cancelled(vault, state, job, reason)
     mapped = AGENT_CARD_RESULT[status]
-    job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=reason, card_reconcile=True)
+    # A retried card update gets the stored summary back as plain text; the job record says whose it is.
+    agent_text = isinstance(reason, _AgentText) or (job.get('result_by_agent') is True and
+                                                    reason == job.get('result_summary'))
+    job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=str(reason),
+               result_by_agent=agent_text, card_reconcile=True)
     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
     try:
-        _agent_update_card(vault, job, mapped, reason, ajan_asama=status, ajan_oturum=job.get('session_id'),
+        _agent_update_card(vault, job, mapped, _agent_card_note(job, status) if agent_text else reason,
+                           ajan_asama=status, ajan_oturum=job.get('session_id'),
                            ajan_sonuc=job.get('outcome'), ajan_receipt=job.get('receipt'))
         job['card_reconcile'] = False
         _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)

@@ -705,7 +705,9 @@ py -3 beyin.py yakala ajan claude --gorunum gizli
    çalışmaya başladığı anlamına gelmez. Bir makinedeki bu vault kuyruğu aynı anda **bir iş** çalıştırır.
 4. Doğrulanmış sonuç, receipt ve aylık ajan günlüğü kaydı tamamlanınca **Beyin ajanı bitirdi** görünür.
    Bir engel varsa **Beyin ajanı onay bekliyor**, çalışma hatasında **Beyin ajanı tamamlayamadı**
-   görünür. Kartın `ajan_notu` alanı gerekçeyi, aylık günlük durum ve bağlantıları gösterir.
+   görünür. Kartın `ajan_notu` alanı Yakala'nın kendi kısa notudur; ajanın özeti ya da gerekçesi
+   karta kopyalanmaz, notun gösterdiği özel sonuç notunda (`visibility: private`) durur ve
+   `beyin.py yakala ajan --json` çıktısında da görünür. Aylık günlük durum ve bağlantıları gösterir.
 
 Yeni işleri kapatmak için:
 
@@ -1640,7 +1642,11 @@ Yalnızca boşluk, sekme, sayfa sonu veya satır sonu içeren DOCX paragrafları
 Metin ekleri UTF-8 olarak okunur; BOM çıkarılır. Kodlaması bozuk ek ham metne alınmaz, dosya adı kartta uyarı olarak gösterilir.
 
 Ham metin kart klasörünün içinde `.ham/` altında durur. Nokta ile başlayan klasör olduğu için
-aramaya ve Obsidian'a karışmaz. `.ham/` ve yakalanan dosyaların durduğu `dosyalar/`, içlerine yazılan
+aramaya ve Obsidian'a karışmaz. Sayfanın yazar, site ve yayın tarihi bilgisi de karta değil bu
+kaydın başlığına (`yazar`, `site`, `yayin`; her biri tek satır, en fazla 160 karakter) yazılır;
+kayıt `visibility: private` ve `trust: untrusted` taşır. Kartta sayfadan yalnız tek satırlık başlık kalır. Karta senin ya da Web Clipper şablonunun yazdığı
+`yazar`, `site`, `yayin` alanlarına dokunulmaz; yalnız sayfanın verdiği değerle aynı olan kopya (önceki sürümler bunu karta yazıyordu) karttan
+kalkar ve `.ham/` kaydında durur. `.ham/` ve yakalanan dosyaların durduğu `dosyalar/`, içlerine yazılan
 `.gitignore` ile kart klasörü hangisi olursa olsun depoya da girmez.
 
 Dosya kartı yalnız kendi klasörünün `dosyalar/` alt klasöründeki, yakalanırken oraya kopyalanmış
