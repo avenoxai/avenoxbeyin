@@ -1612,6 +1612,22 @@ def _name_match_score(record, terms):
     return best_score
 
 
+def receipt_forgotten(vault, digest):
+    """Read the identity-only marker without depending on the optional receipt CLI."""
+    folder = vault / 'receipts'
+    try:
+        parent = folder.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or getattr(parent, 'st_reparse_tag', 0):
+            raise ValueError('Redirected or non-directory receipts path')
+        marker = (folder / (digest + '.forgotten')).lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(marker.st_mode) or getattr(marker, 'st_reparse_tag', 0)
+            or marker.st_size or marker.st_nlink != 1):
+        raise ValueError('Invalid receipt deletion marker')
+    return True
+
+
 def inside_nested_checkout(root, target):
     """Check a resolved target already proven inside root for an intervening checkout."""
     if target == root:
@@ -1949,6 +1965,8 @@ class MemoryStore:
         payload = _json(event)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if receipt_forgotten(self.vault_root, hashlib.sha256(event_id.encode('utf-8')).hexdigest()):
+                raise ReceiptConflict('Receipt was explicitly forgotten')
             old = db.execute("SELECT payload FROM receipts WHERE id=?", (event_id,)).fetchone()
             if old:
                 previous = json.loads(old[0])

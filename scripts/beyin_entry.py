@@ -1885,7 +1885,7 @@ def load_cli(directory):
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
 _ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
-                                   'observation'))  # observation: the id, reading, quote and code stay together
+                                   'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
 
 
 def _scan_leading_argv(argv):
@@ -2000,7 +2000,7 @@ def main(argv=None):
                 pinned_state = Path(raw_state).expanduser().resolve()
             except (OSError, ValueError, RuntimeError):
                 pinned_state = None
-            if state != pinned_state and command == 'receipt-forget-preview':
+            if state != pinned_state and command in ('receipt-forget-preview', 'receipt-forget'):
                 print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
             elif state != pinned_state:
                 print('Uyari: yabanci varsayilan state yolu bu makinenin yerel state klasorune cozumlendi: ' +
@@ -2014,7 +2014,7 @@ def main(argv=None):
             # so on stderr (#205): stdout stays the command's own result, JSON included.
             cli = load_cli(directory)
             state = cli.default_state(vault)
-            if command == 'receipt-forget-preview':
+            if command in ('receipt-forget-preview', 'receipt-forget'):
                 print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
             else:
                 print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
@@ -2103,7 +2103,7 @@ def main(argv=None):
         return code
     except Exception as exc:
         error = {'error': type(exc).__name__, 'message': str(exc)}
-        if command == 'receipt-forget-preview':
+        if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
         if human:
             print_human(human_result(error, command, installed_version), sys.stderr)
