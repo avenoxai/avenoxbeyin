@@ -22,7 +22,8 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
 
 - `SKILL.md`: haftalık akış, ajan görevi ve aylık stratejik rüya.
 - `ozet.py`: Claude Code dökümlerinden modelsiz özet. Yalnız kullanıcı mesajı ve asistan metni;
-  araç çıktısı, hook metni ve alt ajan dökümü atlanır, sık görülen anahtar biçimleri maskelenir.
+  araç çıktısı, hook metni ve alt ajan dökümü atlanır. Gizli değerler kasanın çekirdek sır filtresiyle
+  (çekirdeğin kayıtta ve gönderimde kullandığı filtre), ardından paketin ek maskesiyle gizlenir.
 - `jev_onele.py`: isteğe bağlı Jev ön elemesi. Varsayılan kapalı; yalnız ölçer, rüyayı değiştirmez.
 
 ## Ne okunur, nereye yazılır, ne zaman silinir
@@ -72,7 +73,14 @@ Sonra ajanına **"rüyaya başla"** de. Bir projenin ilk koşusu son 7 güne bak
 - `ozet.py` şimdilik yalnız Claude Code dökümlerini okur. Diğer istemciler için girdi olarak
   `chat-trace` kayıtları düşünülebilir; henüz yazılmadı.
 - Jev ön elemesi `TYPESAFE_API_KEY` ister ve onayladığın önizlemedeki mesajları Jev'e gönderir (en
-  çok 1500 karakter, maskeli). Açmadan önce [JEV.md](../../docs/v3/JEV.md) gizlilik bölümünü oku.
+  çok 1500 karakter, çekirdek sır filtresinden geçmiş). Gönderimden hemen önce her satır yeniden
+  taranır; sır filtresine takılan satır gönderilmez, filtreye takılan bir cevap da önceki cevap
+  olarak gitmez. Paketin eski bir sürümüyle ya da kasanın çekirdek motoru ve state klasörü
+  bulunamadan alınmış özetin önizlemesi ve gönderimi yapılmaz; motor yerindeyken yeni bir özet oluştur. Çekirdek Jev istemcisinin kuralları burada da
+  geçerlidir: `BEYIN_JEV_DISABLE=1` ya da state klasöründeki `jev.disabled` gönderimi durdurur,
+  `TYPESAFE_BASE_URL` yalnız https ya da bu makinedeki http olabilir, yönlendirme izlenmez. Kasanın
+  çekirdek motoru bulunamazsa gönderim yapılmaz. Örüntü taraması garanti değildir; önizlemeyi oku.
+  Açmadan önce [JEV.md](../../docs/v3/JEV.md) gizlilik bölümünü oku.
 - Paket içe aktarıldıktan sonra senindir. Güncelleme onu ezmez.
 
 ## Saha ölçümü
