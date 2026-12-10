@@ -261,7 +261,8 @@ class GateTest(SohbetFixture):
                                 ('beyin_ac', {'proje': 'baska'}),
                                 ('beyin_yakala', {'metin': 'x', 'klasor': 'notes'}),
                                 ('beyin_yakala', {'metin': 'x', 'neden': 'kullanıcı istedi'}),
-                                ('beyin_ara', {'sorgu': 'Papatya', 'sinir': 500}),
+                                ('beyin_ara', {'sorgu': 'Papatya', 'sinir': 0}),
+                                ('beyin_ara', {'sorgu': 'Papatya', 'sinir': 2.5}),
                                 ('beyin_ara', {'sorgu': 'Papatya', 'sinir': True}),
                                 ('beyin_ara', {'sorgu': 'Papatya\x00gizli'}),
                                 ('beyin_oku', {'id': 'x', 'baslangic': -1}),
@@ -1215,6 +1216,60 @@ class SecondRoundTest(SohbetFixture):
         result = self.call('beyin_ac')
         self.assertLess(time.monotonic() - started, 5)
         self.assertIn('SONKART7731', json.dumps(result, ensure_ascii=False))
+
+
+class LiveRunTest(SohbetFixture):
+    """The final live run with Claude Code and Codex (R3c): routing, limits and citation wording."""
+
+    ROUTE = 'beyin_ara does not return the last-session card or the open threads'
+
+    def test_where_we_left_off_is_routed_to_the_opening_in_both_modes(self):
+        for read_only in (False, True):
+            server = sohbet.Server(self.vault, self.state, CLI, read_only=read_only)
+            tools = {tool['name']: tool for tool in server.tools()}
+            with self.subTest(read_only=read_only):
+                opening = tools['beyin_ac']['description']
+                self.assertTrue(opening.startswith('Call this when the user asks where they left off'))
+                self.assertIn('nerede kalmıştık', opening)
+                search = tools['beyin_ara']['description']
+                self.assertIn('does not return the last-session card or the open threads', search)
+                self.assertIn('beyin_ac', search)
+                self.assertIn('beyin_gorevler', search)
+                self.assertIn(self.ROUTE, server.instructions)
+                self.assertIn('call beyin_ac', server.instructions)
+                if read_only:
+                    for word in ('beyin_yakala', 'Yakala', 'capture'):
+                        self.assertNotIn(word, server.instructions + json.dumps(server.tools(), ensure_ascii=False))
+
+    def test_a_count_above_the_maximum_is_lowered_not_refused(self):
+        for number in range(12):
+            self.write(f'notes/sayi-{number}.md', f'Papatya SAYIM7731 not {number}.\n')
+        self.server._sync_at = None
+        found = self.call('beyin_ara', {'sorgu': 'SAYIM7731', 'sinir': 10})['structured']['sonuclar']
+        self.assertEqual(len(found), sohbet.SEARCH_MAX)
+        self.assertTrue(self.call('beyin_gorevler', {'sinir': 500, 'kapalilar': True})['structured']['gorevler'])
+        for name, value in (('beyin_ara', 0), ('beyin_ara', -3), ('beyin_ara', 1.5), ('beyin_ara', True),
+                            ('beyin_ara', '3'), ('beyin_gorevler', 0), ('beyin_gorevler', 2.0)):
+            arguments = {'sinir': value}
+            if name == 'beyin_ara':
+                arguments['sorgu'] = 'Papatya'
+            with self.subTest(name=name, value=value), self.assertRaises(wire.InvalidArguments):
+                self.call(name, arguments)
+        with self.assertRaises(wire.InvalidArguments):
+            self.call('beyin_oku', {'id': 'k' + '0' * 24, 'baslangic': sohbet.OFFSET_MAX + 1})  # an offset, not a count
+
+    def test_the_source_label_is_asked_for_as_plain_text(self):
+        results = {'beyin_ac': self.call('beyin_ac'), 'beyin_ara': self.call('beyin_ara', {'sorgu': 'Papatya'})}
+        results['beyin_oku'] = self.call('beyin_oku', {'id': results['beyin_ara']['structured']['sonuclar'][0]['id']})
+        for name, result in results.items():
+            with self.subTest(name=name):
+                for where in (result['structured']['not'], result['text']):
+                    self.assertIn('düz metin', where)
+                    self.assertIn('bağlantı yapma', where)
+        tools = {tool['name']: tool for tool in self.server.tools()}
+        for name in ('beyin_ac', 'beyin_ara', 'beyin_oku'):
+            self.assertIn('plain text, not as a link', tools[name]['description'])
+        self.assertIn('plain text, not as a link', self.server.instructions)
 
 
 class InstalledVault(unittest.TestCase):
