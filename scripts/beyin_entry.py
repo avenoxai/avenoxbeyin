@@ -779,6 +779,12 @@ def unreadable_note_reason(reason):
         return 'dosya kasanın dışında ya da bulunamadı'
     if 'source changed while scanning' in low:
         return 'tarama sırasında değişti; beyin.py sync ile tekrar deneyin'
+    if 'source too large to index' in low or 'record too large to store' in low:
+        return 'dosya indekslenemeyecek kadar büyük; bölün ya da kasanın dışına taşıyın'
+    if 'frontmatter nested too deeply' in low:
+        return 'üst bilgi (frontmatter) çok derin iç içe; sadeleştirin'
+    if 'lone surrogate escape' in low:
+        return "üst bilgide geçersiz karakter kaçışı (ör. \\ud800); yerine asıl karakteri yazın"
     if 'invalid daily layout' in low:
         return '.beyin-daily-layout.json geçersiz; dosyayı düzeltin'
     if 'state regression detected' in low:

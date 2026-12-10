@@ -316,6 +316,21 @@ def parse(text):
 
 NOTE_CREATE_RESERVED_ROOTS = frozenset({'tasks', 'receipts', 'daily', 'raw'})
 WORKSPACE_CONFIG_MAX_BYTES = 1024 * 1024
+# A vault source above this size stays out of the index with a warning that names it, decided
+# from its size before it is read. Read whole and escaped into a record, such a file could pass
+# SQLite's value limit and fail every other source's sync, or exhaust memory. Far above any
+# written note.
+SOURCE_MAX_BYTES = 16 * 1024 * 1024
+SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it out of the vault'
+# Scan refusals of a value meant to gate visibility or trust (`visibility: gizli`, a nested
+# `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
+# title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
+_PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
+
+
+def _check_source_size(size):
+    if size > SOURCE_MAX_BYTES:
+        raise ValueError(SOURCE_TOO_LARGE)
 
 
 def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
@@ -911,8 +926,8 @@ class SyncEngine:
                         # edited view. Omitting it also retires its owned record and
                         # signature through sync's normal stale-source cleanup.
                         continue
+                    st = os.stat(resolved)
                     if cache is not None:
-                        st = os.stat(resolved)
                         id = cache.lookup(relative, st)
                         if id is not None:
                             # Not decoded: sync leaves an unchanged indexed record as it is.
@@ -921,7 +936,9 @@ class SyncEngine:
                             source_ids[relative] = id
                             records[id] = None
                             continue
+                    _check_source_size(st.st_size)
                     raw = path.read_bytes()
+                    _check_source_size(len(raw))  # grew after the stat
                     text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
                     if _has_conflict_markers(text):
                         raise ValueError('unresolved git conflict markers; resolve the merge before sync')
@@ -940,6 +957,13 @@ class SyncEngine:
                     record = self.store._validate(record, _resolved_source=resolved)
                     if record['source_sha256'] != _hash(raw):
                         raise ValueError('source changed while scanning')
+                    # The raw bytes are valid UTF-8, but a JSON escape such as "\ud800" decodes to
+                    # text SQLite cannot bind: checked here, where the warning names this source.
+                    try:
+                        _json(record).encode('utf-8')
+                    except UnicodeEncodeError:
+                        raise ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
+                                         'write the intended character instead') from None
                     for reason in privacy_warnings:
                         warnings.append({'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason})
                     if record['id'] in records:
@@ -948,13 +972,22 @@ class SyncEngine:
                     records[record['id']] = record
                     if cache is not None and not privacy_warnings:
                         cache.read(relative, st, record['id'])
-                except (ValueError, OSError, UnicodeError) as exc:
-                    warnings.append({'source': relative, 'reason': str(exc)})
+                except (ValueError, OSError, UnicodeError, RecursionError) as exc:
+                    # Whatever this source's bytes cause stays this source's warning; deeply
+                    # nested frontmatter JSON raises RecursionError, not ValueError.
+                    reason = 'frontmatter nested too deeply' if isinstance(exc, RecursionError) else str(exc)
+                    warnings.append({'source': relative, 'kind': 'privacy_refused', 'reason': reason}
+                                    if _PRIVACY_REFUSAL.match(reason) else {'source': relative, 'reason': reason})
                     unreadable.add(relative)
         self.source_ids = source_ids
         for id in sorted(duplicate):
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
+        if duplicate:
+            # Every copy leaves the index, so none has a known visibility any more: like an
+            # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
+            # that copies a private note's id would open that note's receipts.
+            unreadable.update(source for source, id in source_ids.items() if id in duplicate)
         return records, warnings, conflicts
 
     def _copy_candidate(self, directory, name, original):
@@ -966,6 +999,8 @@ class SyncEngine:
             # never follow an external sibling symlink merely to compare its contents.
             copy_path, _ = self._scan_path(candidate['source'])
             original_path, _ = self._scan_path(candidate['original'])
+            _check_source_size(copy_path.stat().st_size)  # never read an oversized file whole
+            _check_source_size(original_path.stat().st_size)
             candidate['same_content'] = copy_path.read_bytes() == original_path.read_bytes()
         except (OSError, ValueError):
             candidate['same_content'] = None
@@ -1024,6 +1059,7 @@ class SyncEngine:
     def _receipt_event(self, relative, expected_summary=None):
         """Rebuild a receipts row from its immutable source; ValueError when the file is not a valid receipt."""
         path = self._path(relative, existing=True)
+        _check_source_size(path.stat().st_size)
         # Keep legacy bytes available for exact reconstruction of old generated views.
         text = path.read_bytes().decode('utf-8')
         if _has_conflict_markers(text):
@@ -1118,8 +1154,10 @@ class SyncEngine:
                                           'reason': 'receipt source differs from indexed receipt; event_id reused on another device'})
                     continue
                 db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
-            except (ValueError, OSError, UnicodeError) as exc:
-                warnings.append({'source': rel, 'reason': str(exc)})
+            except (ValueError, OSError, UnicodeError, RecursionError, sqlite3.DataError) as exc:
+                # One statement, so a refused INSERT wrote nothing; nested JSON raises RecursionError.
+                warnings.append({'source': rel, 'reason': 'frontmatter nested too deeply'
+                                 if isinstance(exc, RecursionError) else str(exc)})
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
         if not warnings and time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
@@ -1296,10 +1334,21 @@ class SyncEngine:
                 payload = _json(record)
                 if previous_payload is not None and id not in old_owned and previous_payload != payload:
                     conflicts.append({'id': id, 'reason': 'id already owned by another record'})
+                    # Not indexed, so its visibility is unknown: its receipts stay withheld.
+                    self.unreadable_sources.add(record['source'])
                     continue
                 if previous_payload != payload:
                     event_type = 'update' if previous_payload is not None else 'ingest'
-                    db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
+                    try:
+                        db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
+                    except sqlite3.DataError:
+                        # SQLite refused this one value (its length limit) and the statement wrote
+                        # nothing. The source stays out like an unreadable one, instead of failing
+                        # every source's sync; an earlier version left indexed reads as stale.
+                        warnings.append({'source': record['source'],
+                                         'reason': 'record too large to store; split the note or move it out of the vault'})
+                        self.unreadable_sources.add(record['source'])
+                        continue
                     db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
                 if old_sources.get(id) != record['source']:
                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
@@ -1928,7 +1977,7 @@ class SyncEngine:
                 # Local state was reset: adopt the on-disk receipt instead of reporting a false conflict.
                 try:
                     old = self._receipt_event(source)
-                except (ValueError, OSError, UnicodeError) as exc:
+                except (ValueError, OSError, UnicodeError, RecursionError) as exc:
                     raise ReceiptConflict('receipt source manually changed') from exc
                 db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event_id, _json(old)))
                 row = (_json(old),)

@@ -248,10 +248,17 @@ def agent_sync_warnings(warnings):
     sync warnings (context, recap, history, note/task writes, receipts, doctor) reaches agents
     and carries the count instead, as it never names a `visibility: private` note. Without such
     a warning the list is returned as it was, so those outputs stay as released.
+
+    A privacy_refused warning names a note sync refused because its visibility or trust value
+    could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
+    meant to hide it. It stays in the list, counted and actionable, without its path.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
-    return kept, len(warnings) - len(kept)
+    withheld = len(warnings) - len(kept)
+    kept = [{key: value for key, value in w.items() if key != "source"}
+            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else w for w in kept]
+    return kept, withheld
 
 
 def _in_package_container(pinned: str) -> bool:
