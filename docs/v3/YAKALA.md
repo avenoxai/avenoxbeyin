@@ -1322,7 +1322,8 @@ ve acik isteklerini yazar; her uyenin isi mevcut `jobs/<is-UUID>/job.json`
 duzeninde kalir. Son asamada tek worker uyandirma cagrisi yapilir. Manifest,
 kartlar ve isler yerel dosyalardir; istekler vault disindaki mevcut makine
 durumunda saklanir. Manifest okuma siniri 4 MiB, tek kart okuma siniri 200 KiB'dir.
-Bu siniri asan veya UTF-8 olmayan bir not secilmez; onizlemenin `atlanan` listesinde
+Bu siniri asan, UTF-8 olmayan veya dosya adi ajan isine uygun olmayan (`:` iceren ya da
+`nul`, `con` gibi bir Windows aygit adi tasiyan) bir not secilmez; onizlemenin `atlanan` listesinde
 gorunur ve diger kartlarin gonderimini engellemez. Kimligiyle acikca secilirse hata verir.
 Sembolik baglar ve Windows junction/reparse yollarina izin verilmez. Okunamayan
 bir is kaydi varsa kapasite bilinmiyor sayilir ve yeni toplu gonderim reddedilir;
