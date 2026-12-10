@@ -15,15 +15,18 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 import tracemalloc
+import types
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SIDES = ('.agents', '.claude', '.kiro')
 OLD = time.time_ns() - 3600 * 10**9  # Written an hour ago: outside any timestamp-granularity window.
+FUTURE = time.time_ns() + 365 * 24 * 3600 * 10**9  # A date an archive, a copy or a fast clock can set.
 
 
 def module():
@@ -54,6 +57,27 @@ class SkillTreeHashTest(unittest.TestCase):
             path.write_text(text, encoding='utf-8', newline='\n')
             os.utime(path, ns=(OLD, OLD))
         return folder
+
+    @contextmanager
+    def later(self):
+        """The mirroring module's clock a minute ahead: files just written have settled."""
+        ahead = types.SimpleNamespace(time_ns=lambda: time.time_ns() + 60 * 10**9)
+        with mock.patch.object(self.m, 'time', ahead):
+            yield
+
+    def lock_probe(self, record):
+        db_path = self.state / 'skills.sqlite3'
+
+        def try_lock(path):
+            other = sqlite3.connect(db_path, timeout=0, isolation_level=None)
+            try:
+                other.execute('BEGIN IMMEDIATE')
+                other.execute('ROLLBACK')
+            except sqlite3.OperationalError:
+                record.append(path)
+            finally:
+                other.close()
+        return try_lock
 
     @contextmanager
     def opened_vault_files(self, on_open=None):
@@ -94,9 +118,12 @@ class SkillTreeHashTest(unittest.TestCase):
                 self.skill()
                 first = self.m.sync_skills(self.vault, self.state, mode=mode)
                 self.assertEqual((first['synced'], first['conflicts']), (['sample'], []))
-                self.m.sync_skills(self.vault, self.state, mode=mode)  # Mirrors made by the first pass are seen once.
-                with self.opened_vault_files() as seen:
-                    steady = self.m.sync_skills(self.vault, self.state, mode=mode)
+                # Copies made by the first pass are new files; once their timestamps settle they
+                # are seen once more and remembered.
+                with self.later():
+                    self.m.sync_skills(self.vault, self.state, mode=mode)
+                    with self.opened_vault_files() as seen:
+                        steady = self.m.sync_skills(self.vault, self.state, mode=mode)
                 self.assertEqual((steady['synced'], steady['conflicts']), (['sample'], []))
                 self.assertEqual(seen, [], 'an unchanged skill was read again')
 
@@ -210,7 +237,121 @@ class SkillTreeHashTest(unittest.TestCase):
             result = self.m.sync_skills(self.vault, self.state, mode='symlink')
         self.assertEqual(result['conflicts'], [])
         self.assertTrue(lock_free)
-        self.assertTrue(lock_free[0], 'skill files were read while the skills database was locked')
+        self.assertTrue(all(lock_free), 'skill files were read while the skills database was locked')
+
+    def test_future_dated_file_is_remembered_and_never_read_under_the_lock(self):
+        """Vault content sets mtimes: a date in the future must not make a skill unrememberable."""
+        for mode in ('symlink', 'copy'):
+            with self.subTest(mode=mode):
+                for folder in (*(self.vault / side for side in SIDES), self.state):
+                    shutil.rmtree(folder, ignore_errors=True)
+                self.state.mkdir()
+                folder = self.skill()
+                with open(folder / 'assets/model.bin', 'wb') as handle:
+                    handle.write(b'weights' * 4096)
+                os.utime(folder / 'assets/model.bin', ns=(FUTURE, FUTURE))
+                first = self.m.sync_skills(self.vault, self.state, mode=mode)
+                self.assertEqual((first['synced'], first['conflicts']), (['sample'], []))
+                locked = []
+                # Right after mirroring, before the timestamps settle: read again, but never
+                # while the skills database is locked.
+                with self.opened_vault_files(on_open=self.lock_probe(locked)):
+                    self.m.sync_skills(self.vault, self.state, mode=mode)
+                with self.later():
+                    with self.opened_vault_files(on_open=self.lock_probe(locked)):
+                        self.m.sync_skills(self.vault, self.state, mode=mode)
+                    with self.opened_vault_files() as seen:
+                        steady = self.m.sync_skills(self.vault, self.state, mode=mode)
+                self.assertEqual(locked, [], 'skill files were read while the skills database was locked')
+                self.assertEqual((steady['synced'], steady['conflicts']), (['sample'], []))
+                self.assertEqual(seen, [], 'a future-dated skill file was read again')
+                # A later edit sets a current mtime and is still mirrored.
+                (folder / 'assets/model.bin').write_bytes(b'edited')
+                edited = self.m.sync_skills(self.vault, self.state, mode=mode)
+                self.assertEqual((edited['synced'], edited['conflicts']), (['sample'], []))
+                self.assertEqual((self.vault / '.claude/skills/sample/assets/model.bin').read_bytes(), b'edited')
+
+    @unittest.skipIf(os.name == 'nt', 'Windows reports creation time as st_ctime')
+    def test_just_changed_file_is_not_remembered_until_it_settles(self):
+        """A file changed moments ago can change again within the same timestamp tick."""
+        self.skill()  # Old mtime, but the change time is now.
+        self.m.sync_skills(self.vault, self.state, mode='symlink')
+        with closing(sqlite3.connect(self.state / 'skills.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM skill_trees').fetchone(), (0,))
+        with self.later():
+            self.m.sync_skills(self.vault, self.state, mode='symlink')
+        with closing(sqlite3.connect(self.state / 'skills.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM skill_trees').fetchone(), (1,))
+
+    def test_flat_folder_past_the_file_bound_is_not_listed_whole(self):
+        folder = self.skill('many', {'SKILL.md': 'skill\n'})
+        (folder / 'cache').mkdir()
+        for i in range(60):
+            (folder / 'cache' / f'{i}.bin').touch()
+        listed = []
+        real_scandir = os.scandir
+
+        class counting_scandir:
+            def __init__(self, path='.'):
+                self.listing = real_scandir(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.listing.close()
+
+            def close(self):
+                self.listing.close()
+
+            def __iter__(self):
+                for entry in self.listing:
+                    listed.append(entry.name)
+                    yield entry
+        with mock.patch.object(self.m, 'MAX_SKILL_FILES', 10), mock.patch.object(os, 'scandir', counting_scandir):
+            result = self.m.sync_skills(self.vault, self.state, mode='symlink')
+        self.assertEqual(result.get('too_large'), ['many'])
+        self.assertLess(len(listed), 40, 'the whole folder was listed before the bound applied')
+
+    def test_skill_folder_name_that_is_not_utf8_keeps_sync_working(self):
+        """On Linux a folder name is bytes; one that is not UTF-8 reaches the code as a surrogate."""
+        for name in ('good', 'weird'):
+            self.skill(name)
+        real = self.m._real
+
+        def as_on_linux(path):
+            found = real(path)
+            return Path(str(found).replace(os.sep + 'weird', os.sep + 'w\udcffird')) if found is not None else found
+        with mock.patch.object(self.m, '_real', as_on_linux):
+            first = self.m.sync_skills(self.vault, self.state, mode='symlink')
+            with self.later():
+                self.m.sync_skills(self.vault, self.state, mode='symlink')
+                with self.opened_vault_files() as seen:
+                    steady = self.m.sync_skills(self.vault, self.state, mode='symlink')
+        self.assertEqual((sorted(first['synced']), first['conflicts']), (['good', 'weird'], []))
+        self.assertEqual((sorted(steady['synced']), steady['conflicts']), (['good', 'weird'], []))
+        self.assertEqual(seen, [], 'the skill with that name was read again')
+        with closing(sqlite3.connect(self.state / 'skills.sqlite3')) as db:
+            self.assertEqual(sorted(db.execute('SELECT name FROM skills')), [('good',), ('weird',)])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'only Linux file systems keep names that are not UTF-8')
+    def test_real_non_utf8_folder_name_does_not_stop_other_skills(self):
+        self.skill('good')
+        weird = os.path.join(os.fsencode(self.vault / '.agents/skills'), b'w\xffird')
+        try:
+            os.mkdir(weird)
+        except OSError as exc:
+            self.skipTest(f'this file system refuses the name: {exc}')
+        with open(os.path.join(weird, b'SKILL.md'), 'wb') as handle:
+            handle.write(b'---\nname: weird\ndescription: t\n---\n')
+        result = self.m.sync_skills(self.vault, self.state, mode='symlink')
+        self.assertIn('good', result['synced'])
+        self.assertNotIn('skill-sync', result['conflicts'])
+        with self.later():
+            again = self.m.sync_skills(self.vault, self.state, mode='symlink')
+        self.assertIn('good', again['synced'])
+        with closing(sqlite3.connect(self.state / 'skills.sqlite3')) as db:
+            self.assertIn(('good',), list(db.execute('SELECT name FROM skills')))
 
 
 if __name__ == '__main__':

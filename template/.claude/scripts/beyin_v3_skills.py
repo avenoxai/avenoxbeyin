@@ -42,13 +42,30 @@ def _inside(path, vault):
 MAX_SKILL_BYTES = 512 * 1024 * 1024
 MAX_SKILL_FILES = 20000
 _CHUNK = 1 << 20
-# A file changed within this window of its recorded mtime can look unchanged to a coarse
-# file system clock, so its hash is not remembered yet.
+# A file whose timestamps lie within this window of now can change again in the same tick
+# of a coarse file system clock and still look unchanged, so its hash is not remembered yet.
 _RACY_NS = 2 * 10**9
 
 
 class SkillTooLarge(ValueError):
     """A skill over the mirroring bounds."""
+
+
+def _entries(path):
+    """Every entry below path, links not followed, yielded while each folder is still being
+    listed: a folder with a huge number of names stops at the bound instead of being listed whole."""
+    pending = [path]
+    while pending:
+        try:
+            listing = os.scandir(pending.pop())
+        except PermissionError:
+            continue  # As rglob did: an unreadable folder adds nothing.
+        with listing:
+            for entry in listing:
+                child = Path(entry.path)
+                yield child
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
 
 
 def _files(path, vault):
@@ -58,7 +75,7 @@ def _files(path, vault):
     if not path.is_dir() or not (path / 'SKILL.md').is_file():
         raise ValueError('skill must contain SKILL.md')
     files, total = [], 0
-    for count, p in enumerate(path.rglob('*'), 1):
+    for count, p in enumerate(_entries(path), 1):
         if count > MAX_SKILL_FILES:
             raise SkillTooLarge('skill has too many files to mirror')
         info = p.lstat()
@@ -104,6 +121,30 @@ def _digest(path, files):
     return digest.hexdigest(), stable
 
 
+def _racy(files, started, finished):
+    """Whether a timestamp is too close to now to tell a same-tick change apart.
+
+    Only a window around now counts: a date far in the past or the future (archives, copies
+    that keep dates, a device with a fast clock) changes to the current time on any later
+    write. On POSIX the change time, which only the kernel sets, is checked as well.
+    """
+    low, high = started - _RACY_NS, finished + _RACY_NS
+    for _, info in files:
+        stamps = (info.st_mtime_ns,) if os.name == 'nt' else (info.st_mtime_ns, info.st_ctime_ns)
+        if any(low <= value <= high for value in stamps):
+            return True
+    return False
+
+
+def _key(path):
+    """The cache key of a skill folder: its real path as bytes, so any folder name fits."""
+    real = _real(path)
+    try:
+        return None if real is None else os.fsencode(real)
+    except ValueError:
+        return None
+
+
 def _tree(path, vault, cache=None, fresh=False):
     if cache is not None:
         return cache.tree(path, vault, fresh)
@@ -118,16 +159,22 @@ class _TreeCache:
     """
 
     def __init__(self, db):
-        self.db, self.rows, self.dirty, self.seen, self.fresh = db, {}, {}, set(), {}
+        self.db, self.rows, self.dirty, self.seen, self.fresh, self.walked = db, {}, {}, set(), {}, {}
         try:
-            db.execute('CREATE TABLE IF NOT EXISTS skill_trees(path TEXT PRIMARY KEY, signature TEXT NOT NULL, hash TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS skill_trees(path BLOB PRIMARY KEY, signature TEXT NOT NULL, hash TEXT NOT NULL)')
             self.rows = {key: (signature, value) for key, signature, value in
                          db.execute('SELECT path, signature, hash FROM skill_trees')}
         except sqlite3.Error:
             self.db = None
 
+    def begin(self):
+        """The write lock is taken: walk every skill again, but keep what was read before it."""
+        self.fresh.clear()
+
     def tree(self, path, vault, fresh=False):
-        key = str(_real(path))
+        key = _key(path)
+        if key is None:
+            return _tree(path, vault)
         if not fresh and key in self.fresh and _inside(path, vault):
             if isinstance(self.fresh[key], SkillTooLarge):
                 raise self.fresh[key]
@@ -140,12 +187,20 @@ class _TreeCache:
             raise
         signature = _signature(path, files)
         self.seen.add(key)
-        known = self.rows.get(key)
-        if known and known[0] == signature:
-            value = known[1]
+        # A hash read earlier in this sync is reused while the walk finds every file as it
+        # was, so nothing is read under the write lock unless it changed in between. The
+        # concurrency rechecks before a copy (fresh) trust only settled, remembered hashes.
+        for known in (self.rows.get(key), None if fresh else self.walked.get(key)):
+            if known and known[0] == signature:
+                value = known[1]
+                break
         else:
             value, stable = _digest(path, files)
-            if stable and all(info.st_mtime_ns < started - _RACY_NS for _, info in files):
+            if stable:
+                self.walked[key] = (signature, value)
+            else:
+                self.walked.pop(key, None)
+            if stable and not _racy(files, started, time.time_ns()):
                 self.rows[key] = self.dirty[key] = (signature, value)
             else:
                 self.rows.pop(key, None)
@@ -153,8 +208,9 @@ class _TreeCache:
         return value
 
     def forget(self, path):
-        key = str(_real(path))
-        self.fresh.pop(key, None);self.rows.pop(key, None);self.dirty.pop(key, None)
+        key = _key(path)
+        for known in (self.fresh, self.rows, self.dirty, self.walked):
+            known.pop(key, None)
 
     def save(self):
         if self.db is None:
@@ -164,8 +220,8 @@ class _TreeCache:
                                 [(key, *row) for key, row in self.dirty.items() if key in self.rows])
             stale = [row for row in self.db.execute('SELECT path FROM skill_trees') if row[0] not in self.seen]
             self.db.executemany('DELETE FROM skill_trees WHERE path=?', stale)
-        except sqlite3.Error:
-            pass
+        except (sqlite3.Error, ValueError):
+            pass  # Only a cache: the skills table is committed either way.
 
 
 # Harnesses load every folder under a skills root that holds a SKILL.md, dot-named or
@@ -300,7 +356,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                 try:cache.tree(entry,vault)
                 except (ValueError,OSError):pass
         db.execute('BEGIN IMMEDIATE')
-        cache.fresh.clear()
+        cache.begin()
         if skill_import is not None:
             source,name=skill_import
             for root,harness in zip(roots,('.agents','.claude','.kiro')):
