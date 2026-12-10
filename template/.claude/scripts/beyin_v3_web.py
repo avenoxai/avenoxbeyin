@@ -3,9 +3,10 @@
 
 Only `beyin.py web` starts it; install, update and hooks never do. It listens on 127.0.0.1
 alone and answers only when the Host names this listener (DNS rebinding) and any Origin or
-Sec-Fetch-Site is this listener. A single-use launch token opens one browser session: the session
-cookie is HttpOnly and SameSite=Strict, and every write also carries that session's CSRF
-token. No CORS header is ever sent.
+Sec-Fetch-Site is this listener (the one exception is the top-level load of the launch link,
+which the browser reaches from a private redirect file). A single-use launch token opens one
+browser session: the session cookie is HttpOnly and SameSite=Strict, and every write also
+carries that session's CSRF token. No CORS header is ever sent.
 
 Reads come from the core index through MemoryStore's own gates (visibility, trust, sensitive
 folders, index exclusions, source freshness, supersession), so a private or excluded note is
@@ -15,7 +16,9 @@ The page is served from this package and fetches nothing from the network.
 """
 import argparse
 from collections import Counter
+import hashlib
 import hmac
+import html
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
@@ -50,6 +53,11 @@ RECEIPT_LIMIT = 30
 # Agent shells export these to subprocesses; the CLI marks that session's edit with them (#212).
 SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID')
 RUNNING = 'running.json'
+LAUNCH_FILES = 'ac-*.html'
+PROOF_LABEL = b'beyin-web-kimlik\0'
+LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
+              '<meta http-equiv="refresh" content="0;url=/"><title>Beyin</title></head>'
+              '<body><p><a href="/">Beyin web görünümüne geç</a></p></body></html>\n')
 
 SECURITY_HEADERS = (
     ('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -502,7 +510,19 @@ class Handler(BaseHTTPRequestHandler):
     def _authorities(self):
         return {f'127.0.0.1:{self.server.port}', f'localhost:{self.server.port}'}
 
-    def _guard(self):
+    def _launch_navigation(self, url):
+        """A top-level page load of the one-time launch link. The CLI hands the browser a private
+        file that redirects here, and a page from file:// navigates cross-site; only the token
+        opens a session, so this one navigation may come from any site."""
+        return (url.path == '/' and 'token' in urllib.parse.parse_qs(url.query)
+                and (self.headers.get('Sec-Fetch-Mode') or '').strip().lower() == 'navigate'
+                and (self.headers.get('Sec-Fetch-Dest') or '').strip().lower() == 'document')
+
+    def _cross_site(self):
+        site = self.headers.get('Sec-Fetch-Site')
+        return site is not None and site.strip().lower() not in ('same-origin', 'none')
+
+    def _guard(self, launch=False):
         """Host, Origin and Sec-Fetch-Site must all name this listener; checked before anything else."""
         hosts = self.headers.get_all('Host') or []
         if len(hosts) != 1 or hosts[0].strip().lower() not in self._authorities():
@@ -512,8 +532,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin is not None and origin.strip().lower() not in {'http://' + a for a in self._authorities()}:
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
-        site = self.headers.get('Sec-Fetch-Site')
-        if site is not None and site.strip().lower() not in ('same-origin', 'none'):
+        if self._cross_site() and not launch:
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
         return True
@@ -562,9 +581,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- GET -------------------------------------------------------------
     def do_GET(self):
-        if not self._guard():
-            return
         url = urllib.parse.urlsplit(self.path)
+        if not self._guard(self._launch_navigation(url)):
+            return
         if url.path in STATIC:
             content_type, text = STATIC[url.path]
             self._send(200, text.encode('utf-8'), content_type)
@@ -574,6 +593,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not url.path.startswith('/api/'):
             self._fail(404, 'Bulunamadı')
+            return
+        if url.path == '/api/kimlik':  # before any credential: the server proves itself first
+            nonce = urllib.parse.parse_qs(url.query).get('n', [''])[0]
+            if not 16 <= len(nonce) <= 128:
+                self._fail(400, 'Geçersiz kimlik sorusu')
+                return
+            self._json(200, {'kanit': server_proof(self.server.token, nonce)})
             return
         session = self._session()
         if not (session or self._bearer()):
@@ -608,12 +634,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(401, ui.unlock_page(True).encode('utf-8'), 'text/html; charset=utf-8')
                 return
             self.server.launch_token = None
+            clear_launch_files(self.server.core.state)  # every token they hold is spent now
             cookie = self.server.new_session()
             self.server.touch()
+            set_cookie = ('Set-Cookie', f'beyin_web_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/')
+            if self._cross_site():
+                # A redirect would keep the cross-site start, and the Strict cookie would not go with
+                # it: the next load starts from this page, so it is same-origin.
+                self._send(200, LAUNCH_HOP.encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
+                return
             # The token leaves the address bar at once; the session lives only in the HttpOnly cookie.
-            self._send(303, b'', 'text/plain; charset=utf-8', (
-                ('Set-Cookie', f'beyin_web_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/'),
-                ('Location', '/')))
+            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', '/')))
             return
         session = self._session()
         if not session:
@@ -730,10 +761,49 @@ def clear_running(state, token=None):
         pass
 
 
-def _request(running, method, path, timeout=2.0):
+def server_proof(token, nonce):
+    """What only the holder of the record's token can answer to a fresh question."""
+    return hmac.new(token.encode('utf-8'), PROOF_LABEL + nonce.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def _launch_page(url):
+    target = html.escape(url, quote=True)
+    return ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
+            '<meta name="referrer" content="no-referrer">'
+            f'<meta http-equiv="refresh" content="0;url={target}"><title>Beyin web görünümü</title></head>'
+            f'<body><p>Beyin web görünümü açılıyor. Açılmazsa <a href="{target}" rel="noreferrer">bu bağlantıyı</a> '
+            'kullanın.</p></body></html>\n')
+
+
+def clear_launch_files(state):
+    for path in (Path(state) / 'web').glob(LAUNCH_FILES):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def write_launch_file(state, url):
+    """The one-time link goes into a file only this user can read, never onto a command line:
+    a browser launcher's arguments are visible to every local user on Linux (/proc/*/cmdline).
+    Returns the file:// address to open; minting a link spends every earlier one, so older
+    files go."""
+    folder = Path(state) / 'web'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    clear_launch_files(state)
+    path = folder / f'ac-{secrets.token_hex(8)}.html'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    with os.fdopen(os.open(path, flags, 0o600), 'wb') as stream:
+        stream.write(_launch_page(url).encode('utf-8'))
+    return path.resolve().as_uri()
+
+
+def _request(running, method, path, timeout=2.0, bearer=True):
     connection = http.client.HTTPConnection(HOST, running['port'], timeout=timeout)
     try:
-        headers = {'Host': f"127.0.0.1:{running['port']}", 'Authorization': 'Bearer ' + running['token']}
+        headers = {'Host': f"127.0.0.1:{running['port']}"}
+        if bearer:  # only to a listener that proved it holds the token (server_state)
+            headers['Authorization'] = 'Bearer ' + running['token']
         if method == 'POST':
             headers.update({'Content-Type': 'application/json', 'Content-Length': '2'})
         connection.request(method, path, body=b'{}' if method == 'POST' else None, headers=headers)
@@ -743,25 +813,41 @@ def _request(running, method, path, timeout=2.0):
         connection.close()
 
 
+def _proven(running):
+    """True when the listener proves it holds the record's token; the token itself is not sent."""
+    nonce = secrets.token_urlsafe(24)
+    status, body = _request(running, 'GET', '/api/kimlik?n=' + nonce, bearer=False)
+    try:
+        proof = json.loads(body).get('kanit') if status == 200 else None
+    except (ValueError, AttributeError):
+        proof = None
+    return isinstance(proof, str) and hmac.compare_digest(proof.encode(), server_proof(running['token'], nonce).encode())
+
+
 def alive(running):
     try:
-        status, _ = _request(running, 'GET', '/api/durum')
-        return status == 200
+        return _proven(running)
     except (OSError, http.client.HTTPException):
         return False
 
 
+# A full listen backlog resets new connections on macOS instead of queueing them.
+_BUSY_ERRORS = (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
+
+
 def server_state(running):
-    """'running' answers; 'busy' takes the connection but does not answer in time (the server
-    serves one request at a time) while the process that wrote the record lives; 'dead' refuses
-    the connection, answers as another program, or its writer is gone."""
+    """'running' proves it holds the record's token; 'busy' takes the connection but does not
+    answer in time or resets it (the server serves one request at a time) while the process that
+    wrote the record lives; 'dead' when that process is gone, the port refuses, or the listener
+    is another program."""
+    if not _owner_alive(running):
+        return 'dead'  # never ask a port whose writer is gone: another program may hold it now
     try:  # one probe: each extra connection would wait in the single-threaded server's queue
-        status, _ = _request(running, 'GET', '/api/durum')
-    except TimeoutError:  # connect or read: indeterminate, decided by the record's process
-        return 'busy' if _owner_alive(running) else 'dead'
+        return 'running' if _proven(running) else 'dead'
+    except _BUSY_ERRORS:  # connect or read: indeterminate, and the record's process lives
+        return 'busy'
     except (OSError, http.client.HTTPException):
         return 'dead'
-    return 'running' if status == 200 else 'dead'
 
 
 def _owner_alive(running):
@@ -822,12 +908,13 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
         _say(as_json, {'durum': 'zaten_calisiyor', 'adres': url, 'salt_okunur': bool(running.get('read_only'))},
              'Web görünümü zaten çalışıyor: ' + display_url + ('' if open_browser else '\n' + _manual_launch_help()))
         if open_browser:
-            webbrowser.open(url)
+            webbrowser.open(write_launch_file(core.state, url))
         return 0
     server = bind(core, port, read_only)
     try:
         write_running(core.state, server)
         url = f'http://127.0.0.1:{server.port}/?token={server.launch_token}'
+        launch = write_launch_file(core.state, url) if open_browser else None
         # Don't expose launch token in human output (#691.1); it's single-use and consumed on first browser visit
         display_url = f'http://127.0.0.1:{server.port}/'
         _say(as_json, {'durum': 'basladi', 'adres': url, 'salt_okunur': server.read_only},
@@ -840,9 +927,10 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
         # A server that never got announced never serves: no open port, no stale running record.
         server.server_close()
         clear_running(core.state, server.token)
+        clear_launch_files(core.state)
         raise
-    if open_browser:
-        webbrowser.open(url)
+    if launch:
+        webbrowser.open(launch)
 
     def watchdog():
         while not stopped.wait(15):
@@ -859,6 +947,7 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
         stopped.set()
         server.server_close()
         clear_running(core.state, server.token)
+        clear_launch_files(core.state)
     if not as_json:
         _say(False, None, 'Web görünümü kapandı.')
     return 0
