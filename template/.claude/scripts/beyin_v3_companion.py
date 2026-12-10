@@ -1536,12 +1536,21 @@ _INVISIBLE = ('\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f'
 _LEAD = rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])*'
 _HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed context',
                  "This session's own handoff card", 'Project rules [', 'Referenced writes at submission:')
+
+
+def _phrase_pattern(phrase):
+    # The phrase as a reader sees it: an invisible character may follow any of its characters,
+    # and a space may be any run of blank or invisible characters (a no-break space reads the same).
+    return ''.join(rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])+' if ch == ' ' else re.escape(ch) + rf'[{_INVISIBLE}]*'
+                   for ch in phrase)
+
+
 # A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
 # opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
 _LABEL_LINE = re.compile(
     rf'(?:^|(?<=[{_BREAK_CLASS}]))({_LEAD})'
     rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{_LEAD}(?:[{_BREAK_CLASS}]|\Z)|'
-    + '|'.join(re.escape(phrase) for phrase in _HEADER_LINES) + ')'
+    + '|'.join(_phrase_pattern(phrase) for phrase in _HEADER_LINES) + ')'
     r'.')
 _ONE_LINE = str.maketrans(dict.fromkeys(_BREAKS, ' '))
 
