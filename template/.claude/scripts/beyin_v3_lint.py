@@ -18,6 +18,7 @@ import unicodedata
 import urllib.parse
 
 from beyin_v3_index import dir_key
+from beyin_v3_source_paths import EXCLUDED_FILES as EXCLUDED_FILE_NAMES
 
 # ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
 # Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
@@ -26,11 +27,6 @@ WIKILINK_PATTERN = re.compile(r"!?\[\[([^\[\]\r\n]{1,500})\]\]")
 EXCLUDED_DIR_NAMES = {
     ".git", ".claude", ".agents", ".gemini", ".codex", ".kiro", ".omp", ".opencode",
     ".obsidian", ".trash", "node_modules", "__pycache__", "receipts",
-}
-
-EXCLUDED_FILE_NAMES = {
-    "agents.md", "claude.md", "gemini.md", "skill.md", "hooks.md", "config.md",
-    "settings.md", "instructions.md", "codex.md", "setup.md", "install.md",
 }
 
 MOC_START_MARKER = "<!-- beyin-moc:start -->"
