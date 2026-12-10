@@ -25,10 +25,12 @@ before any word match so a rule cannot silently stop applying on a real
 folder name.
 """
 from datetime import datetime
+from itertools import chain
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -287,12 +289,12 @@ def companion_names(vault, state=None):
 
 def _words(text):
     """Whitespace word count without the frontmatter block."""
-    return len(FRONT.sub('', text, count=1).split())
+    return len(FRONT.sub('', text.lstrip('\ufeff'), count=1).split())
 
 
 def _front_header(text):
     lines = text.splitlines()
-    if not lines or lines[0].strip() != '---':
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return None, []
     end = next((index for index in range(1, len(lines)) if lines[index].strip() == '---'), None)
     if end is None:
@@ -308,7 +310,8 @@ def _front_values(text, keys):
     if header.startswith('{'):
         try:
             data = json.loads(header)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # One pathologically nested header must not take the whole report down.
             return {}
         return {key: fold(data[key]).strip() for key in keys if isinstance(data, dict) and isinstance(data.get(key), str)}
     found = {}
@@ -677,6 +680,22 @@ def promotion(vault, state, days=30, limit=8):
             'cold': cold[:limit], 'truncated': len(cold) > limit}
 
 
+def _only_entry_bytecode(cache):
+    """Recognize a nonempty root cache containing only CPython bytecode for beyin.py."""
+    try:
+        info = cache.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+            return False
+        with os.scandir(cache) as entries:
+            first = next(entries, None)
+            if first is None:
+                return False
+            return all(re.fullmatch(r'beyin\.cpython-[0-9]+(?:\.opt-[A-Za-z0-9]+)?\.pyc', entry.name)
+                       and entry.is_file(follow_symlinks=False) for entry in chain((first,), entries))
+    except OSError:
+        return False
+
+
 def boundary(vault):
     """Repository and vault-root boundary checks; information for the doctor.
 
@@ -721,6 +740,9 @@ def boundary(vault):
             continue
         for name in folders:
             if name in CODE_DIRS:
+                if (relative_dir == '.' and name == '__pycache__' and 'beyin.py' in files
+                        and _only_entry_bytecode(vault / name)):
+                    continue
                 code.append(name if relative_dir == '.' else relative_dir + '/' + name)
         # Never descend into hidden folders or code trees: they are the finding, and a
         # node_modules walk would cost the doctor its latency on exactly the vault it warns about.
@@ -783,7 +805,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 modified = path.stat().st_mtime
                 if modified > cutoff:
                     continue
-                text = path.read_text(encoding='utf-8', errors='replace')
+                text = path.read_text(encoding='utf-8-sig', errors='replace')
             except (OSError, ValueError):
                 continue
             if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
@@ -816,7 +838,7 @@ def _capture_time(path):
     if fold(path.stem) in ('inbox', 'index', 'gelenkutusu'):
         return None
     modified = path.stat().st_mtime
-    with path.open(encoding='utf-8', errors='replace') as handle:
+    with path.open(encoding='utf-8-sig', errors='replace') as handle:
         head = handle.read(4096)
     values = _front_values(head, ('created', 'tur', 'durum', 'yakalandi', 'type', 'kind'))
     if values.get('type') == 'index' or values.get('kind') == 'index' or values.get('tur') == 'indeks':

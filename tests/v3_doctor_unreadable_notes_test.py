@@ -12,7 +12,6 @@ from unittest import mock
 from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
 
 CLI = ROOT / 'scripts/beyin_v3.py'
-HOOK = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
 ENTRY_PATH = ROOT / 'scripts/beyin_entry.py'
 SCRIPTS = ROOT / 'template/.claude/scripts'
 

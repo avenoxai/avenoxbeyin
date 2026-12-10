@@ -189,6 +189,33 @@ class LearningListErrorsTest(unittest.TestCase):
         target.unlink()
         self.assertEqual(learning.list_candidates(self.state, strict=True), [])
 
+    def test_invalid_utf8_ledger_is_best_effort_for_hooks_and_sanitized_for_strict_reads(self):
+        corrupt = self.original + b'\xff\xfe\n'
+        self.ledger.write_bytes(corrupt)
+        self.assertEqual(learning.list_candidates(self.state), [])
+        self.assertFalse(learning.has_candidates(self.state))
+        with self.assertRaisesRegex(OSError, '^learning candidate listing failed$'):
+            learning.list_candidates(self.state, strict=True)
+        with self.assertRaisesRegex(OSError, '^learning candidate listing failed$'):
+            learning.open_candidates_summary(self.state)
+        vault = self.root / 'vault'
+        vault.mkdir()
+        env = isolated_env(self.root / 'home')
+        installed = install(vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        for prefix in ([], ['--json'], ['--human']):
+            with self.subTest(prefix=prefix):
+                result = run_python(vault / 'beyin.py', prefix + ['learn', '--list'], vault, env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, b'')
+                if prefix == ['--human']:
+                    self.assertEqual(result.stderr.decode('utf-8').splitlines(),
+                                     ['Islem tamamlanamadi: learning candidate listing failed'])
+                else:
+                    self.assertEqual(json.loads(result.stderr),
+                                     {'error': 'OSError', 'message': 'learning candidate listing failed'})
+        self.assertEqual(self.ledger.read_bytes(), corrupt)
+
 
 if __name__ == '__main__':
     unittest.main()

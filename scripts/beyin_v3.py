@@ -33,6 +33,7 @@ def default_state(vault: Path) -> Path:
 
 SOURCE_WRITE_COMMANDS = ("note-create", "note-edit", "homepage-create", "task-create", "task-update")
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
+RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 # Commands that add caller-supplied content to the vault. Run from a folder outside the vault
 # while secret_filter is off, such a request is refused before anything is read from state or
 # written if any string in it holds a recognized secret (refuse_outside_secret). Nothing is
@@ -191,11 +192,13 @@ def writes_source(args):
 
 
 def write_log_client():
-    """Only Claude or Pi alone can attribute a CLI write; nested client identities are ambiguous."""
-    claude, pi = os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("PI_SESSION_ID")
-    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or bool(claude) == bool(pi):
-        return None
-    return ("claude", claude) if claude else ("pi", pi)
+    """Only one client identity may attribute a CLI write; nested client identities are ambiguous."""
+    clients = [(harness, os.environ.get(name)) for harness, name in (
+        ("claude", "CLAUDE_CODE_SESSION_ID"),
+        ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+        ("pi", "PI_SESSION_ID"),
+    ) if os.environ.get(name)]
+    return clients[0] if len(clients) == 1 else None
 
 
 def log_session_write(sync, vault=None) -> None:
@@ -1681,7 +1684,7 @@ OBSERVATION_USAGE = ("observation usage: add --type tendency|reaction|correction
                      "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID --confirm CODE | reject ID --reason TEXT")
 
 
-def parser(note_namespace=None, is_json=False):
+def parser(note_namespace=None, is_json=False, embedded=True):
     class ResultParser(argparse.ArgumentParser):
         def error(self, message):
             # argparse assigns the root command before parsing the subparser.
@@ -1697,6 +1700,24 @@ def parser(note_namespace=None, is_json=False):
             if is_json:
                 raise ArgumentParsingError(message)
             super().error(message)
+
+        def print_help(self, file=None):
+            # argparse writes the help inside parse_args, before any output path reaches
+            # utf8_output(), and the text is not ASCII (an emoji in a path, a curly apostrophe).
+            # Same rule as the installed entry's human output: a pipe or a file gets UTF-8, an
+            # interactive terminal keeps its encoding and replaces what it cannot show. Hooked
+            # here, not on the argument list, so an abbreviated --hel is covered as well.
+            # embedded: a call with return_result leaves the caller's streams as they are.
+            stream = sys.stdout if file is None else file
+            if not embedded and hasattr(stream, "reconfigure"):
+                try:
+                    if stream.isatty():
+                        stream.reconfigure(errors="replace")
+                    else:
+                        stream.reconfigure(encoding="utf-8")
+                except (OSError, ValueError):
+                    pass  # the stream keeps its encoding
+            super().print_help(file)
 
     root = ResultParser(description=__doc__)
     root.add_argument("--vault", required=True, type=Path, help="Existing vault directory")
@@ -1942,7 +1963,7 @@ def parser(note_namespace=None, is_json=False):
     selector.add_argument("--hash", help="64-digit SHA-256 receipt filename stem")
     receipt = sub.add_parser("receipt", help="Submit an idempotent source-linked receipt")
     receipt.add_argument("--file", help="JSON input path, or - for stdin (default without receipt flags)")
-    receipt.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot"), default="codex")
+    receipt.add_argument("--harness", choices=RECEIPT_HARNESSES, default=None)
     receipt.add_argument("--event-id", help="Required receipt event identifier in flag mode")
     receipt.add_argument("--summary", help="Receipt summary text, preserving literal newlines")
     receipt.add_argument("--summary-file", type=Path, metavar="PATH", help="Read the receipt summary from a UTF-8 file")
@@ -1960,7 +1981,8 @@ def parser(note_namespace=None, is_json=False):
     who = writes.add_mutually_exclusive_group(required=True)
     who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
     who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
-    who.add_argument("--harness", choices=["claude", "pi"], help="This client's own session from the environment")
+    who.add_argument("--harness", choices=["claude", "antigravity", "pi"],
+                     help="This client's own session from the environment")
     who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
     writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
     undo = sub.add_parser("session-undo", help="Plan only: notes of one client session that could be restored, from which backup")
@@ -2095,7 +2117,7 @@ def main(argv=None, return_result=False, outside_check=True):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
     args = argparse.Namespace()
-    argument_parser = parser(note_namespace=args, is_json="--json" in args_list)
+    argument_parser = parser(note_namespace=args, is_json="--json" in args_list, embedded=return_result)
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
         receipt_flags = args.command == "receipt" and any(
@@ -2172,6 +2194,17 @@ def main(argv=None, return_result=False, outside_check=True):
 
         def request_json(filename):
             return inputs.pop("--file") if "--file" in inputs else read_json(filename)
+
+        if args.command == "receipt":
+            harness = args.harness or "codex"
+            if args.harness is None and not receipt_flags:
+                # Reject an invalid JSON harness before opening the writable index.
+                payload = request_json(args.file if args.file is not None else "-")
+                if isinstance(payload, dict) and "harness" in payload:
+                    raw_harness = payload["harness"]
+                    if not isinstance(raw_harness, str) or raw_harness not in RECEIPT_HARNESSES:
+                        raise ValueError("invalid receipt harness")
+                    harness = raw_harness
         if read_only_context and args.jev:
             raise ValueError("context --no-sync cannot be combined with --jev")
         if args.command == "context" and args.list_mode and args.jev:
@@ -2912,7 +2945,7 @@ def main(argv=None, return_result=False, outside_check=True):
             try:  # information only: the opt-in multi-device layout
                 _ensure_scripts_path()
                 import beyin_v3_devices as devices_mod
-                result['devices'] = devices_mod.doctor(state)
+                result['devices'] = devices_mod.doctor(state, vault=vault)
             except Exception as exc:
                 result['devices'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['status'] = ('needs_attention' if effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts'] or result.get('instruction_conflicts') or result['hook-error.json'] or result['quarantined_hook_events'] or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error') or result['validity']['ignored_rejection_count'] or result['validity'].get('error') or result.get('project_scopes', {}).get('status') in ('error', 'warning') else 'pending' if result['pending_events'] else 'observed_metadata' if result['acknowledged_events'] else 'never_seen')
@@ -3111,7 +3144,9 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.harness:
                 if client is not None:
                     raise ValueError("--harness already names the client; --client needs --session or --session-key")
-                raw = os.environ.get("CLAUDE_CODE_SESSION_ID" if args.harness == "claude" else "PI_SESSION_ID")
+                env_name = {"claude": "CLAUDE_CODE_SESSION_ID", "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+                            "pi": "PI_SESSION_ID"}[args.harness]
+                raw = os.environ.get(env_name)
                 if not raw:
                     raise ValueError("no " + args.harness + " session ID in this environment")
                 key, client = write_log.session_key(raw, vault, state=state, harness=args.harness), args.harness
@@ -3346,14 +3381,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = devices_mod.apply(vault, state, options)
             elif args.sync_once:
                 def _run_local_sync():
-                    eng = load_sync()(vault, state)
-                    try:
-                        return eng.sync()
-                    finally:
-                        try:
-                            eng.store.conn.close()
-                        except Exception:
-                            pass
+                    return load_sync()(vault, state).sync()
                 result = devices_mod.sync_once(vault, state, push=bool(args.push), sync_callback=_run_local_sync)
             else:
                 result = devices_mod.status(vault, state)
@@ -3471,9 +3499,11 @@ def main(argv=None, return_result=False, outside_check=True):
 
             covered = set()
             for record in result.get('records', []):
+                keys = ('text', 'title', 'facts', 'aliases')
+                if not args.jev and engine._is_task(record):
+                    keys += engine.TASK_SEARCH_FIELDS
                 covered.update(engine._tokens(' '.join(
-                    delivered_text(record.get(key, ''))
-                    for key in ('text', 'title', 'facts', 'aliases'))))
+                    delivered_text(record.get(key, '')) for key in keys)))
             def unmatched(wording):
                 return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
                                if engine._stem(word) not in engine.STOPWORDS | covered})
@@ -3534,15 +3564,16 @@ def main(argv=None, return_result=False, outside_check=True):
                     payload["session"] = args.session
                 if args.link:
                     payload["links"] = args.link
-            else:
+            elif args.harness is not None:
+                # An explicit harness needs no preflight read for client selection.
                 payload = request_json(args.file if args.file is not None else "-")
             _ensure_scripts_path()
             explicit = payload.get('session')
-            log_key = write_log_session(vault, args.harness, explicit, state)
-            if 'session' not in payload and env_session(args.harness):
-                payload['session'] = env_session(args.harness)
+            log_key = write_log_session(vault, harness, explicit, state)
+            if 'session' not in payload and env_session(harness):
+                payload['session'] = env_session(harness)
             result = sync.receipt(payload["event_id"], payload["summary"],
-                                  payload.get('refs'), args.harness, session=payload.get('session'),
+                                  payload.get('refs'), harness, session=payload.get('session'),
                                   links=payload.get('links'), write_session=log_key,
                                   evidence=payload.get('evidence'), reason=payload.get('reason'))
             import beyin_v3_writelog as write_log
