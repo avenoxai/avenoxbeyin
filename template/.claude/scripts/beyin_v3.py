@@ -408,9 +408,11 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
     return resolved
 # Privacy must work in the contracted standalone core/no-sync checkout too.
 # Hygiene imports this same predicate instead of making retrieval depend on it.
+# A vowel-final stem (kasa, şifre, fatura, müşteri) takes -m, -n, -sı, -mız, -nız for
+# the possessive (Kasam, Wi-Fi Şifresi), a consonant-final one -im, -in, -i, -imiz, -iniz.
 SENSITIVE_WORDS = re.compile(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
-    r'(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?'
+    r'(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|(?:private|secret|password|credential)s?')
 _SENSITIVE_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
 
@@ -421,7 +423,7 @@ def sensitive_fold(name):
 
 
 # "Yazar kasa" is a cash register, not a vault (#1207); the joined "yazarkasa" already passed.
-_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')
 
 
 def sensitive_words(words):
