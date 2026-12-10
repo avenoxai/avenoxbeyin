@@ -235,15 +235,18 @@ def _prefixed(prefix, rest):
 # whoever reads it holds the wallet. A run of at least twelve list words is masked whole.
 # A word may be lower, upper or title case (a phone keyboard capitalizes the first word
 # of every line). Between two words only list filler counts: spaces of any kind, the
-# separators , ; . / | and quotes, brackets, bullets (- * + •), up to two line breaks
-# and one list number, so a numbered list, a Markdown table or a JSON array keeps the
-# run. Code operators (= _ : < >) break it. Prose breaks such a run quickly: a short
-# word (a, to, is, the) or any Turkish word is not on the list.
+# separators , ; . / | and quotes, brackets, bullets and dashes (- * + • – — · ◦ ▪), up
+# to two line breaks, each followed by any quote marks (> of a blockquote or callout),
+# and one list number (with a colon, as in a YAML map), so a numbered list, a Markdown
+# table, a callout or a JSON array keeps the run. Code operators (= _ < >, a colon
+# that is not after a number) break it. Prose breaks such a run quickly: a short word
+# (a, to, is, the) or any Turkish word is not on the list.
 # Only a candidate run reaches the word check, so ordinary text costs one regex scan.
 _PHRASE_WORD = r"(?<![^\W_])(?:[a-z]{3,8}|[A-Z][a-z]{2,7}|[A-Z]{3,8})(?![^\W_])"
-_PHRASE_FILL = r"""(?:[^\S\r\n]|[,;./|"'`()\[\]*+•#-]){0,16}"""
-_PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_FILL + r"){0,2}"
-               r"(?:\d{1,3}" + _PHRASE_FILL + r")?)")
+_PHRASE_FILL = r"""(?:[^\S\r\n]|[,;./|"'`()\[\]*+•–—·◦▪#-]){0,16}"""
+_PHRASE_QUOTE = r"(?:[^\S\r\n]{0,16}>){0,8}"
+_PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHRASE_FILL
+               + r"){0,2}(?:\d{1,3}:?" + _PHRASE_FILL + r")?)")
 _PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
 _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 _PHRASE_MIN_WORDS = 12
@@ -838,7 +841,31 @@ def secret_field(value, state, field, key=None):
             found = secret_field(item, state, f'{field}[{index}]', key)
             if found:
                 return found
+        # A secret split over the elements (a recovery phrase, one word each) is only
+        # visible when the list is read as one text.
+        joined = list_text(value)
+        if joined is not None:
+            return secret_field(joined, state, field, key)
     return None
+
+
+def list_text(items):
+    """The string elements of a list, nested lists included, one per line; None for fewer than two.
+
+    A detector that needs several words together (a recovery phrase) reads a list through this,
+    in the outside-the-vault check and in the metadata filter alike."""
+    strings = []
+
+    def collect(value):
+        for item in value:
+            if isinstance(item, str):
+                if item.strip():  # an empty element must not space the words apart
+                    strings.append(item)
+            elif isinstance(item, (list, tuple)):
+                collect(item)
+
+    collect(items)
+    return '\n'.join(strings) if len(strings) > 1 else None
 
 
 # The BIP39 English wordlist (2048 words, bitcoin/bips bip-0039/english.txt). Its

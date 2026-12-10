@@ -50,6 +50,18 @@ def redact_secrets(text, state, *, preserve_status=False):
     return redact(text, state, preserve_status=preserve_status)
 
 
+def _secret_list_text(items):
+    if _MODULE_DIR not in sys.path:
+        sys.path.insert(0, _MODULE_DIR)
+    from beyin_v3_secrets import list_text
+    return list_text(items)
+
+
+def _mask_list_strings(items):
+    return [('[REDACTED]' if isinstance(item, str) else
+             _mask_list_strings(item) if isinstance(item, list) else item) for item in items]
+
+
 def _hash(data):
     return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
 
@@ -601,7 +613,7 @@ class SyncEngine:
                     elif isinstance(v, dict):
                         result[k] = _walk_facts(v)
                     elif isinstance(v, list):
-                        new_list = []
+                        new_list, masked_before = [], total_redacted
                         for item in v:
                             if isinstance(item, str):
                                 item_redacted, count = _redact_scalar(item, k)
@@ -613,6 +625,15 @@ class SyncEngine:
                                 new_list.append(_walk_facts({k: item})[k])
                             else:
                                 new_list.append(item)
+                        # A secret split over the elements (a recovery phrase, one word each) is
+                        # only visible in the whole list; then every string in it is masked. A list
+                        # with an element already masked is not read again, so nothing counts twice.
+                        joined = _secret_list_text(new_list) if total_redacted == masked_before else None
+                        if joined is not None:
+                            _, count = _redact_scalar(joined, k)
+                            if count:
+                                new_list = _mask_list_strings(new_list)
+                                total_redacted += count
                         result[k] = new_list
                     else:
                         result[k] = v

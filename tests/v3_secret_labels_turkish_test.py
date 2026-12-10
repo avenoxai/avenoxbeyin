@@ -75,6 +75,20 @@ COPIED_LAYOUTS = (
     '; '.join(_WORDS_12),
     ' | '.join(_WORDS_12),
     ' / '.join(_WORDS_12),
+    # An Obsidian callout or a blockquote starts every line with `>`.
+    ('> [!warning] Cüzdan kurtarma kelimeleri\n> ' + ' '.join(_WORDS_12[:6]) + '\n> '
+     + ' '.join(_WORDS_12[6:])),
+    '\n'.join(f'> {n}. {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '\n'.join('> > ' + word for word in _WORDS_12),
+    '\n'.join('>' + word for word in _WORDS_12),
+    '\r\n'.join('> - ' + word for word in _WORDS_12),
+    # A number with a colon (a YAML map), and typographic dashes and bullets.
+    'kelimeler:\n' + '\n'.join(f'  {n}: {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '\n'.join(f'{n} – {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '\n'.join(f'{n} — {word}' for n, word in enumerate(_WORDS_12, 1)),
+    ' · '.join(_WORDS_12),
+    '\n'.join('◦ ' + word for word in _WORDS_12),
+    '\n'.join('▪ ' + word for word in _WORDS_12),
 )
 SEED_PROSE = (
     # Eleven wordlist words, one short of a phrase, in any case or layout.
@@ -196,6 +210,108 @@ class RecoveryPhraseTest(unittest.TestCase):
         for text in SEED_PROSE:
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
+
+
+class RecoveryPhraseListTest(unittest.TestCase):
+    """A phrase sent as a list inside a structured request, one word per element."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.root = root
+        self.vault = root / 'vault'
+        self.vault.mkdir()
+        self.state = root / 'state'
+        self.engine = SyncEngine(self.vault, self.state)
+
+    def facts_cases(self):
+        title = [word.title() for word in _WORDS_12]
+        return (
+            {'kurtarma_kelimeleri': list(_WORDS_12)},
+            {'seed': title},
+            {'yedek': [{'kelimeler': list(_WORDS_12)}]},
+            {'yedek': [[*_WORDS_12[:6]], [*_WORDS_12[6:]]]},
+            {'kelimeler': [f'{n}. {word}' for n, word in enumerate(_WORDS_12, 1)]},
+        )
+
+    def test_the_outside_write_check_reads_a_list_as_one_text(self):
+        for facts in self.facts_cases():
+            request = {'source': 'notes/c.md', 'text': 'Cüzdan yedeği.', 'metadata': {'facts': facts}}
+            with self.subTest(facts=facts):
+                found = secret_field(request, self.state, '')
+                self.assertIsNotNone(found)
+                self.assertTrue(found.startswith('metadata.facts.'), found)
+        self.assertEqual(secret_field(list(_WORDS_12), self.state, '--tag'), '--tag')
+        self.assertEqual(secret_field(tuple(_WORDS_12), self.state, 'stdin'), 'stdin')
+
+    def test_the_write_filter_masks_a_facts_list(self):
+        save(self.vault, {'secret_filter': True})
+        for n, facts in enumerate(self.facts_cases()):
+            with self.subTest(facts=facts):
+                result = self.engine.note_create(f'notes/liste-{n}.md', 'Cüzdan yedeği.\n',
+                                                 metadata={'facts': facts})
+                stored = (self.vault / result['source']).read_text(encoding='utf-8')
+                for word in ('sausage', 'useful', 'yellow'):
+                    self.assertNotIn(word, stored.lower())
+                self.assertIn('[REDACTED]', stored)
+                self.assertGreaterEqual(result['redacted'], 1)
+
+    def test_the_refuse_policy_refuses_a_facts_list(self):
+        from beyin_v3_secrets import OutsideSecretRefused
+        self.engine.secret_policy = 'refuse'
+        for n, facts in enumerate(self.facts_cases()):
+            with self.subTest(facts=facts):
+                with self.assertRaises(OutsideSecretRefused):
+                    self.engine.note_create(f'notes/ret-{n}.md', 'Cüzdan yedeği.\n',
+                                            metadata={'facts': facts})
+                self.assertFalse((self.vault / f'notes/ret-{n}.md').exists())
+
+    def test_short_lists_and_ordinary_tags_stay(self):
+        save(self.vault, {'secret_filter': True})
+        facts = {'etiketler': list(_WORDS_12[:11]), 'renkler': ['red', 'blue', 'green'],
+                 'sayilar': [1, 2, 3]}
+        self.assertIsNone(secret_field({'metadata': {'facts': facts}}, self.state, ''))
+        result = self.engine.note_create('notes/etiket.md', 'Etiketler.\n', metadata={'facts': facts})
+        self.assertEqual(result['redacted'], 0)
+        stored = (self.vault / result['source']).read_text(encoding='utf-8')
+        self.assertIn('sausage', stored)
+
+    def test_the_cli_refuses_or_masks_callouts_and_facts_lists(self):
+        import json
+        import subprocess
+        from v3_package_helpers import inherited_env, isolated_env
+        env = inherited_env(**isolated_env(self.root / 'home'), BEYIN_V3_SKIP='1',
+                            BEYIN_V3_INTERNAL='1')
+        outside = self.root / 'elsewhere'
+        outside.mkdir()
+        cli = [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+               '--state', str(self.state), '--json']
+        callout = COPIED_LAYOUTS[14]
+        self.assertTrue(callout.startswith('> [!warning]'))
+        payloads = (('callout', {'text': callout}),
+                    ('facts', {'text': 'Cüzdan yedeği.',
+                               'metadata': {'facts': {'kurtarma_kelimeleri': list(_WORDS_12)}}}))
+
+        def create(name, cwd, payload):
+            done = subprocess.run(cli + ['note-create'], cwd=cwd, env=env, capture_output=True,
+                                  input=json.dumps(dict(payload, source=f'notes/{name}.md')).encode(),
+                                  timeout=300)
+            path = self.vault / 'notes' / f'{name}.md'
+            return done, path.read_text(encoding='utf-8') if path.exists() else None
+
+        for name, payload in payloads:
+            with self.subTest(where='outside, filter off', payload=name):
+                done, stored = create(name + '-out', outside, payload)
+                self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIsNone(stored)
+        save(self.vault, {'secret_filter': True})
+        for name, payload in payloads:
+            with self.subTest(where='inside, filter on', payload=name):
+                done, stored = create(name + '-in', self.vault, payload)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn('sausage', stored)
+                self.assertIn('[REDACTED]', stored)
 
 
 if __name__ == '__main__':
