@@ -32,10 +32,27 @@ TARAYICI_IPUCU = "Google Chrome ya da Microsoft Edge kur; bak.mjs tarayıcı ind
 PAKET_IPUCU = "Proje klasöründe: npm install three playwright-core  (kullanıcıya sormadan çalıştırma)"
 
 
+def mutlak_girdi(girdi):
+    """PATH girdisi mutlak mı? Boş, göreli ve (Windows'ta) sürücüsüz girdiler bulunduğun klasör demektir."""
+    girdi = girdi.strip().strip('"')
+    return bool(girdi) and os.path.isabs(girdi) and (os.name != "nt" or bool(os.path.splitdrive(girdi)[0]))
+
+
 def calistir(komut, sure=20):
-    """Komutu çalıştır, (kod, çıktı) döndür. Araç yoksa ya da çalışmazsa (None, '')."""
+    """Komutu çalıştır, (kod, çıktı) döndür. Araç yoksa ya da çalışmazsa (None, '').
+
+    Araç kendi klasöründe çalışır, proje ya da not kasası klasöründe değil: npm.cmd gibi bir
+    sarmalayıcı çıplak `node` başlatır (Windows'ta cmd.exe onu önce bulunduğu klasörde arar, göreli
+    PATH girdisi de o klasörü gösterir) ve npm bulunduğu klasördeki .npmrc'yi okur. Çocuğun PATH'inden
+    göreli girdiler çıkar, Windows'ta NoDefaultCurrentDirectoryInExePath de verilir."""
+    ortam = dict(os.environ)
+    if "PATH" in ortam:
+        ortam["PATH"] = os.pathsep.join(g for g in ortam["PATH"].split(os.pathsep) if mutlak_girdi(g))
+    if os.name == "nt":
+        ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
-        sonuc = subprocess.run(komut, capture_output=True, text=True, timeout=sure, check=False)
+        sonuc = subprocess.run(komut, capture_output=True, text=True, timeout=sure, check=False,
+                               cwd=os.path.dirname(komut[0]) or None, env=ortam)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None, ""
     return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
@@ -63,7 +80,7 @@ def yoldan_bul(ad):
         burasi = None
     adlar = [ad]
     if os.name == "nt":
-        uzantilar = [u for u in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
+        uzantilar = [u for u in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
         if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
             adlar = [ad + u for u in uzantilar]
     for girdi in yol_listesi.split(os.pathsep):

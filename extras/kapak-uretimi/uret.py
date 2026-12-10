@@ -235,7 +235,7 @@ def yoldan_bul(ad):
         burasi = None
     adlar = [ad]
     if os.name == 'nt':
-        uzantilar = [u for u in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if u.strip()]
+        uzantilar = [u for u in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if u.strip()]
         if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
             adlar = [ad + u for u in uzantilar]
     for girdi in yol_listesi.split(os.pathsep):
@@ -860,7 +860,9 @@ def surec_oldur(proc):
         return
     try:
         if os.name == 'nt':
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)], capture_output=True, check=False)
+            # Tam yol: çıplak `taskkill` System32'den önce bulunduğun klasörde (not kasası) aranır.
+            taskkill = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'taskkill.exe')
+            subprocess.run([taskkill, '/F', '/T', '/PID', str(proc.pid)], capture_output=True, check=False)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
     except (OSError, ProcessLookupError):
@@ -938,14 +940,38 @@ def _ayri_grup():
             else {'start_new_session': True})
 
 
+def mutlak_girdi(girdi):
+    """PATH girdisi mutlak mı? Boş, göreli ve (Windows'ta) sürücüsüz girdiler bulunduğun klasör demektir."""
+    girdi = girdi.strip().strip('"')
+    return bool(girdi) and os.path.isabs(girdi) and (os.name != 'nt' or bool(os.path.splitdrive(girdi)[0]))
+
+
+def cocuk_ortami(ortam=None):
+    """Alt sürecin ortamı. npm'in codex/agy sarmalayıcısı yanında node yoksa çıplak `node` başlatır:
+    Windows'ta cmd.exe onu önce bulunduğu klasörde (not kasası ya da iş klasörü) arar, her yerde göreli
+    PATH girdisi de o klasörü gösterir. Çocuğun PATH'inden göreli girdiler çıkar, Windows'ta
+    NoDefaultCurrentDirectoryInExePath bu aramayı kapatır."""
+    ortam = dict(os.environ if ortam is None else ortam)
+    if 'PATH' in ortam:
+        ortam['PATH'] = os.pathsep.join(g for g in ortam['PATH'].split(os.pathsep) if mutlak_girdi(g))
+    if os.name == 'nt':
+        ortam['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return ortam
+
+
 def kos_agac(command, timeout, cwd=None, yalniz_stdout=False):
     """(çıkış kodu, metin). Zaman aşımında süreci ÇOCUKLARIYLA durdurur ve TimeoutExpired yükseltir.
     subprocess.run yalnız doğrudan çocuğu öldürür: npm sarmalayıcısının başlattığı asıl codex
     POSIX'te sahipsiz kalır, Windows'ta run() boruyu tutan torunu bekleyip takılır.
-    yalniz_stdout: uyarılar (stderr) ayrıştırılacak çıktıya karışmasın."""
+    yalniz_stdout: uyarılar (stderr) ayrıştırılacak çıktıya karışmasın.
+    cwd verilmezse program kendi klasöründe çalışır, bulunduğun klasörde (not kasası) değil: sarmalayıcının
+    çıplak adla başlattığı node oradan alınmasın."""
+    if cwd is None and os.path.dirname(command[0]):
+        command = [os.path.abspath(command[0]), *command[1:]]
+        cwd = os.path.dirname(command[0])
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL if yalniz_stdout else subprocess.STDOUT, cwd=cwd,
-                            **_ayri_grup())
+                            env=cocuk_ortami(), **_ayri_grup())
     try:
         with CANLI_KILIT:  # durdurma isteği (SIGTERM, Ctrl-C) bu süreci de durdursun
             CANLI.add(proc)
@@ -1273,7 +1299,7 @@ def cmd_codex(args):
             try:
                 with log_path.open('wb') as log:
                     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
-                                            cwd=str(klasor), **_ayri_grup())
+                                            cwd=str(klasor), env=cocuk_ortami(), **_ayri_grup())
                     with CANLI_KILIT:
                         CANLI.add(proc)
                         if KESILDI.is_set():  # durdurma Popen ile bu satır arasına denk geldiyse
@@ -1352,7 +1378,7 @@ def cmd_mi(binary):
 
 def agy_ortami():
     """agy'ye geçen ortam: agy yolunun OpenAI anahtarına ihtiyacı yok, alt sürece verilmez."""
-    return {k: v for k, v in os.environ.items() if k != 'OPENAI_API_KEY'}
+    return cocuk_ortami({k: v for k, v in os.environ.items() if k != 'OPENAI_API_KEY'})
 
 
 def son_json(out):
