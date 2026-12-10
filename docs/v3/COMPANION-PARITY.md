@@ -125,7 +125,8 @@ devam eder.
 Kapsamlı kurallar (#333, [#375](https://github.com/avenoxai/avenoxbeyin/issues/375)): tek bir
 projeye ya da alana ait düzeltme `projects/<proje>/Kurallar.md` dosyasına yazılır; global
 `Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık işaretçi kalır. Etiket
-`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır),
+`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır;
+bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşluklu ad köşeli parantez ister),
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
 ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok

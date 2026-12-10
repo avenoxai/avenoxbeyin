@@ -1258,7 +1258,11 @@ RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
 FENCE = re.compile(r'[ \t]{0,3}(`{3,}|~{3,})')
 # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
 # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
-SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
+# An unbracketed name is any run of Unicode word characters, hyphens and combining marks
+# (Şirket, İnşaat, decomposed text), with inner dots; a sentence-ending dot is not part of it.
+_SCOPE_NAME = r'[\w\-̀-ͯ]+(?:\.[\w\-̀-ͯ]+)*'
+SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*('
+                       + _SCOPE_NAME + r'(?:\s*,\s*' + _SCOPE_NAME + r')*))')
 
 
 def scope_key(value):
