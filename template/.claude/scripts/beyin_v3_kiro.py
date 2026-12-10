@@ -1,4 +1,9 @@
 """Adapt Kiro's plain-text command hooks to the shared V3 lifecycle handler."""
+import sys
+if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray json.py
+    # must not replace the standard library.
+    sys.path.append(sys.path.pop(0))
 import argparse
 import json
 import os

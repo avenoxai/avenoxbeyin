@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Project-local lifecycle adapter; persists metadata, never transcript text."""
+import sys
+if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray json.py
+    # must not replace the standard library; sibling modules still import from the end of the path.
+    sys.path.append(sys.path.pop(0))
 import argparse
 import errno
 import hashlib
