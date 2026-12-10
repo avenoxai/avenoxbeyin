@@ -8565,7 +8565,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     if (vault / 'beyin.py').is_file():
         prefix = 'python3 beyin.py yakala'
     elif vault in script.parents:
-        prefix = 'python3 ' + script.relative_to(vault).as_posix() + ' --vault .'
+        prefix = 'python3 ' + _shell_arg(script.relative_to(vault).as_posix()) + ' --vault .'
     else:
         prefix = 'python3 ' + _shell_arg(script) + ' --vault .'
     # The folder name is vault content: shown on one line and outside no code span of the skill.

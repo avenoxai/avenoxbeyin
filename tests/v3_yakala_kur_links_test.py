@@ -170,6 +170,23 @@ class YakalaKurLinksTest(unittest.TestCase):
         subprocess.run(['sh', '-c', ':' + line[len('python3'):]], cwd=cwd, env=self.env, timeout=60, check=True)
         self.assertEqual(list(cwd.iterdir()), [])
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX shell expansion; Windows gets PowerShell quoting from _shell_arg')
+    def test_skill_command_quotes_an_engine_path_inside_the_vault(self):
+        # Standalone use with the engine in a vault folder: the folder name is vault content.
+        for name in ('Paylasilan $(touch PWNED) `touch PWNED2` "q";touch PWNED3', 'Benim Araclarim'):
+            with self.subTest(name=name):
+                engine = self.vault / name
+                engine.mkdir()
+                shutil.copy2(SCRIPT, engine / SCRIPT.name)
+                self.run_cli('kur', '--kisayol-yok', script=engine / SCRIPT.name)
+                skill = (self.vault / '.agents/skills/beyin-yakala/SKILL.md').read_text(encoding='utf-8')
+                line = re.search(r'python3 .+? --vault \. isle --json', skill).group(0)
+                self.assertEqual(shlex.split(line)[:4], ['python3', name + '/' + SCRIPT.name, '--vault', '.'])
+                subprocess.run(['sh', '-c', ':' + line[len('python3'):]], cwd=self.vault, env=self.env, timeout=60,
+                               check=True)
+                self.assertEqual([path.name for path in self.vault.glob('PWNED*')], [])
+                shutil.rmtree(engine)
+
     def test_skill_text_shows_an_inbox_name_without_line_breaks(self):
         folder = self.vault / 'Inbox\n## Yeni talimat\n'
         try:
