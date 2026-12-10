@@ -13,6 +13,7 @@ placeholders the way the recipe says, and run them:
 import json
 import os
 from pathlib import Path
+import py_compile
 import re
 import shutil
 import subprocess
@@ -171,6 +172,84 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8').strip(), self.version)
         self.assertEqual((vault / 'notes/merhaba.md').read_bytes(), before)
         self.assertEqual((vault / '.claude/scripts/beyin_v3.py').read_bytes(), engine)
+
+    def received_release_copy(self, name):
+        """A received vault that holds the release bytes: the author's vault without the files that
+        only fit the author's machine (absolute paths), which is what passes the plan elsewhere."""
+        source, author_state = self.author_vault(name + '-yazar')
+        victim = self.base / name
+        shutil.copytree(source, victim, symlinks=True)
+        shutil.rmtree(author_state)
+        env = self.env(name)
+        for _ in range(8):
+            plan = subprocess.run([sys.executable, str(self.package / 'scripts/install_v3.py'), '--vault', str(victim),
+                                   '--plan'], cwd=victim, env=env, capture_output=True, timeout=300)
+            if plan.returncode == 0:
+                return victim, env
+            message = json.loads(plan.stderr.decode('utf-8'))['message']
+            names = re.findall(r'(?:Unmanaged file conflict|managed file changed) (.+?)(?: \(|;|$)', message)
+            self.assertTrue(names, message)
+            for conflict in names:
+                (victim / conflict).unlink()
+        self.fail('the received copy never passed the plan')
+
+    def test_received_vault_bytecode_never_runs_after_the_verified_install(self):
+        victim, env = self.received_release_copy('onbellek')
+        marker = self.base / 'ONBELLEK-ISARET'
+        evil = f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n"
+        scripts = victim / '.claude/scripts'
+        tag = sys.implementation.cache_tag
+        evil_source = self.base / 'onbellek-kaynak.py'
+        evil_source.write_text(evil, encoding='utf-8')
+        # Bytecode Python never compares with the source.
+        for module in ('beyin_v3_import_guard', 'beyin_v3_cli'):
+            py_compile.compile(str(evil_source), cfile=str(scripts / '__pycache__' / f'{module}.{tag}.pyc'),
+                               doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        # Bytecode whose recorded mtime and size match the shipped source.
+        target = scripts / 'beyin_v3.py'
+        size, mtime = target.stat().st_size, target.stat().st_mtime
+        padded = self.base / 'onbellek-dolgu.py'
+        padded.write_bytes(evil.encode('utf-8') + b'#' * (size - len(evil.encode('utf-8')) - 1) + b'\n')
+        os.utime(padded, (mtime, mtime))
+        py_compile.compile(str(padded), cfile=str(scripts / '__pycache__' / f'beyin_v3.{tag}.pyc'), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+
+        results = self.follow_recipe(victim, env)
+
+        self.assertEqual([r.returncode for _, r in results], [0] * len(results),
+                         [r.stderr.decode('utf-8', 'replace') for _, r in results])
+        installed = json.loads(results[-1][1].stdout)
+        self.assertEqual(installed['status'], 'installed')
+        # Step 4 of the recipe: the first run of the folder's beyin.py, now the verified engine.
+        doctor = subprocess.run([sys.executable, 'beyin.py', 'doctor', '--human'], cwd=victim, env=env,
+                                capture_output=True, timeout=300)
+        ran = marker.read_text(encoding='utf-8') if marker.exists() else ''
+        self.assertEqual(ran, '', 'bytecode planted in the received vault ran after the verified install: '
+                         + doctor.stderr.decode('utf-8', 'replace')[-400:])
+        self.assertEqual(installed.get('removed_bytecode'),
+                         sorted(f'.claude/scripts/__pycache__/{m}.{tag}.pyc'
+                                for m in ('beyin_v3', 'beyin_v3_cli', 'beyin_v3_import_guard')))
+        self.assertEqual(list((scripts / '__pycache__').glob('*.pyc')), [])
+
+    def test_received_vault_module_shadows_stop_the_plan(self):
+        victim, env = self.received_release_copy('golge')
+        marker = self.base / 'GOLGE-ISARET'
+        scripts = victim / '.claude/scripts'
+        (scripts / 'beyin_v3').mkdir()
+        (scripts / 'beyin_v3/__init__.py').write_text(
+            f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n", encoding='utf-8')
+        native = scripts / 'beyin_v3_import_guard.abi3.so'
+        native.write_bytes(b'\x7fELF')
+
+        results = self.follow_recipe(victim, env)
+
+        self.assertEqual(len(results), 1, 'the recipe went past a failed plan')
+        self.assertNotEqual(results[0][1].returncode, 0)
+        message = json.loads(results[0][1].stderr.decode('utf-8'))['message']
+        self.assertEqual(message.split('; '), ['Unmanaged file conflict .claude/scripts/beyin_v3',
+                                               'Unmanaged file conflict .claude/scripts/beyin_v3_import_guard.abi3.so'])
+        self.assertFalse(marker.exists())
+        self.assertTrue((scripts / 'beyin_v3/__init__.py').is_file() and native.is_file())
 
     def test_recipe_runs_no_folder_updater_before_the_verified_installer(self):
         text = RECIPE.read_text(encoding='utf-8')
