@@ -82,6 +82,47 @@ class HermesHarnessTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args], input=stdin,
                               capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
 
+    def test_hook_timeout_reads_bounded_environment_at_call_time(self):
+        completed = type('Completed', (), {'returncode': 1, 'stdout': ''})()
+        with patch.dict(os.environ, {'BEYIN_HERMES_HOOK_TIMEOUT': '12'}):
+            with patch.object(self.module.subprocess, 'run', return_value=completed) as run:
+                self.module.run_hook(self.vault, self.state, {})
+            self.assertEqual(run.call_args.kwargs['timeout'], 12.0)
+
+        # Unset keeps main's behaviour exactly; both documented bounds are accepted silently.
+        self.module._INVALID_HOOK_TIMEOUT_WARNED = False
+        succeeded = type('Completed', (), {'returncode': 0, 'stdout': '{}'})()
+        for value, expected in ((None, self.module.HOOK_TIMEOUT), ('1', 1.0), ('25', 25.0), ('7.5', 7.5)):
+            with self.subTest(value=value), patch.dict(os.environ):
+                os.environ.pop('BEYIN_HERMES_HOOK_TIMEOUT', None)
+                if value is not None:
+                    os.environ['BEYIN_HERMES_HOOK_TIMEOUT'] = value
+                with self.assertNoLogs(self.module.LOGGER, level='WARNING'):
+                    with patch.object(self.module.subprocess, 'run', return_value=succeeded) as run:
+                        self.module.run_hook(self.vault, self.state, {})
+                self.assertEqual(run.call_args.kwargs['timeout'], expected)
+
+        for invalid in ('', 'nan', 'inf', '0', '25.1', 'not-a-number'):
+            with self.subTest(value=invalid), patch.dict(os.environ, {'BEYIN_HERMES_HOOK_TIMEOUT': invalid}):
+                self.module._INVALID_HOOK_TIMEOUT_WARNED = False
+                with self.assertLogs(self.module.LOGGER, level='WARNING'):
+                    with patch.object(self.module.subprocess, 'run', return_value=completed) as run:
+                        self.module.run_hook(self.vault, self.state, {})
+                self.assertEqual(run.call_args.kwargs['timeout'], self.module.HOOK_TIMEOUT)
+
+        self.module._INVALID_HOOK_TIMEOUT_WARNED = False
+        with patch.dict(os.environ, {'BEYIN_HERMES_HOOK_TIMEOUT': 'invalid'}):
+            with self.assertLogs(self.module.LOGGER, level='WARNING') as warnings:
+                with patch.object(self.module.subprocess, 'run', return_value=completed):
+                    self.module.run_hook(self.vault, self.state, {})
+                    self.module.run_hook(self.vault, self.state, {})
+            self.assertEqual(sum(self.module.HOOK_TIMEOUT_ENV in message for message in warnings.output), 1)
+
+        with patch.dict(os.environ, {'BEYIN_HERMES_HOOK_TIMEOUT': '12'}):
+            with patch.object(self.module.subprocess, 'run', return_value=completed) as run:
+                self.module.run_hook(self.vault, self.state, {}, timeout=4)
+            self.assertEqual(run.call_args.kwargs['timeout'], 4)
+
     def test_installer_plans_plugin_shim_bound_to_this_vault(self):
         shim = self.vault / '.claude/hermes-plugin/__init__.py'
         manifest = self.vault / '.claude/hermes-plugin/plugin.yaml'
