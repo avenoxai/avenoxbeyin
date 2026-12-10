@@ -1607,14 +1607,17 @@ def own_card_span(text, short):
         return None
     starts = headings(text, 2)
     for index, start in enumerate(starts):
-        # Only the heading line: slicing the rest of the text for every heading is quadratic.
-        stop = text.find('\n', start)
-        line = CHECKPOINT_HEADING_MARKER.sub('', text[start:stop if stop >= 0 else len(text)].rstrip())
+        # Only the heading line, searched inside this card: looking past the card for every
+        # heading is quadratic. headings() also ends a line at '\r', U+2028 and the other
+        # splitlines() ends, so a card without '\n' takes its first such line.
+        end = starts[index + 1] if index + 1 < len(starts) else len(text)
+        stop = text.find('\n', start, end)
+        line = text[start:stop] if stop >= 0 else (text[start:end].splitlines() or [''])[0]
+        line = CHECKPOINT_HEADING_MARKER.sub('', line.rstrip())
         if not stamp(line) or not line.endswith('· ' + short):
             continue
         if index == 0:
             return None  # already the card the opening shows
-        end = starts[index + 1] if index + 1 < len(starts) else len(text)
         return text[start:end].rstrip()
     return None
 

@@ -190,6 +190,20 @@ class CheckpointHeadingScanTest(unittest.TestCase):
                 self.assertLess(elapsed, FAST)
                 self.assertEqual(card, tail.rstrip('\n') + '\n')
 
+    def test_many_headings_with_other_line_ends_stay_linear(self):
+        # headings() splits on every str.splitlines() line end, not only '\n' (a CR-only file
+        # from another tool, a pasted U+2028); the heading line must still end at the card's end.
+        for sep in ('\r', ' ', '\x0c', '\x85'):
+            for tail in (f'## 2026-11-01 10:00 · iş · abcdef12{sep}OWN{sep}', '## 2026-11-01 10:00 · iş · abcdef12'):
+                text = '# Son oturum' + sep * 2 + f'## 2026-12-01 10:00 · iş{sep}' * 8000 + tail
+                with self.subTest(sep=sep, tail=tail):
+                    card, elapsed = timed(companion.own_handoff_card, text, 'abcdef12')
+                    self.assertLess(elapsed, FAST)
+                    self.assertEqual(card, tail.rstrip() + '\n')
+        # A card that is not this session's stays unmatched, wherever it sits.
+        text = '# Son oturum\r\r' + '## 2026-12-01 10:00 · iş\r' * 3 + '## 2026-11-01 10:00 · iş · 12345678\rX\r'
+        self.assertIsNone(companion.own_handoff_card(text, 'abcdef12'))
+
     def test_same_heading_as_before(self):
         marker = '<!-- beyin-checkpoint:' + 'a' * 64 + ':' + 'b' * 64 + ' -->'
         rng = random.Random(1210)
