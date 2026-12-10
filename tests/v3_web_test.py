@@ -243,6 +243,101 @@ class WebGuardTest(WebFixture):
 
 
 class WebPrivacyTest(WebFixture):
+    def test_usage_tab_discovers_installed_extra_without_loading_it(self):
+        cookie, _ = self.login()
+        status, page = self.request('GET', '/', {'Cookie': cookie})
+        self.assertEqual(status.status, 200)
+        self.assertIn(b'data-gorunum="kullanim"', page)
+        self.assertIn(b'data-gorunum="envanter"', page)
+        self.assertEqual(self.request('GET', '/api/kullanim')[0].status, 401)
+        folder = self.vault.resolve() / 'scripts/kullanim-paneli'
+        self.assertEqual(self.get_json('/api/kullanim', cookie), (200, {'kurulu': False, 'hedef': str(folder)}))
+        for name in ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js'):
+            self.write('scripts/kullanim-paneli/' + name, "raise RuntimeError('must never import')")
+        status, result = self.get_json('/api/kullanim', cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(result['kurulu'])
+        self.assertIn(str(folder / 'panel.py'), result['komut'])
+        self.assertIn('--state', result['komut'])
+        self.assertIn(str(self.state.resolve()), result['komut'])
+        self.assertEqual(Path(result['ambar']), self.state.resolve() / 'kullanim-paneli.sqlite3')
+        self.assertFalse(Path(result['ambar']).exists())
+
+    def test_inventory_omits_shared_files_from_names_configuration_and_previews(self):
+        from urllib.parse import urlencode
+        self.write('.agents/skills/shared/SKILL.md', 'Fixture text')
+        source = self.vault.resolve() / '.agents/skills/shared/SKILL.md'
+        self.write('.claude/settings.json', '{"hooks":{"SharedFixture":[]}}')
+        try:
+            os.link(source, self.vault.parent / 'second-name.md')
+            os.link(self.vault / '.claude/settings.json', self.vault.parent / 'second-config.json')
+        except OSError as exc:
+            self.skipTest('Fixture needs a filesystem with hardlink support: ' + str(exc))
+        cookie, _ = self.login()
+        status, result = self.get_json('/api/envanter', cookie)
+        self.assertEqual(status, 200)
+        self.assertNotIn(str(source), str(result))
+        self.assertNotIn('SharedFixture', str(result))
+        query = urlencode({'yol': str(source)})
+        self.assertEqual(self.get_json('/api/envanter/onizle?' + query, cookie), (200, {'metin': None}))
+
+    def test_inventory_lists_vault_scoped_mcp_servers_from_claude_json(self):
+        """Claude Code keys ~/.claude.json projects by a forward-slash path on Windows too
+        (D:/notes/vault). The lookup used str(vault), so a Windows vault lost its MCP servers."""
+        from beyin_v3_web_inventory import inventory
+        home = self.vault.parent / 'home'
+        home.mkdir()
+        vault = self.vault.resolve()
+        (home / '.claude.json').write_text(json.dumps({
+            'mcpServers': {'user-mcp': {}},
+            'projects': {vault.as_posix(): {'mcpServers': {'vault-mcp': {}}},
+                         (vault.parent / 'other').as_posix(): {'mcpServers': {'other-mcp': {}}}}}),
+            encoding='utf-8')
+        environment = {key: value for key, value in os.environ.items() if key != 'CLAUDE_CONFIG_DIR'}
+        environment.update(HOME=str(home), USERPROFILE=str(home))
+        with patch.dict(os.environ, environment, clear=True):
+            rows = inventory(vault, self.state)['kategoriler']['MCP']
+        self.assertEqual(sorted((row['grup'], row['ad']) for row in rows),
+                         [('Claude Code', 'user-mcp'), ('Kasa', 'vault-mcp')])
+
+    def test_inventory_authentication_sources_and_withheld_previews(self):
+        from urllib.parse import urlencode
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        (client / 'settings.json').write_text(json.dumps({
+            'hooks': {'Stop': [{'command': 'private-hook-argument'}]},
+            'mcpServers': {'fixture-mcp': {'env': {'KEY': 'private-key-value'}}},
+            'enabledPlugins': {'fixture-plugin': True}}), encoding='utf-8')
+        self.write('.agents/skills/demo/SKILL.md', '')
+        (self.vault / '.agents/skills/demo/SKILL.md').write_bytes(b'# Demo\r\nSkill preview.')
+        self.write('.claude/commands/private.md', '---\nvisibility: private\n---\nsecret command')
+        self.write('notes/acik.md', 'A broken [[missing target]].')
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            cookie, _ = self.login()
+            self.assertEqual(self.request('GET', '/api/envanter')[0].status, 401)
+            status, result = self.get_json('/api/envanter', cookie)
+            self.assertEqual(status, 200)
+            self.assertEqual(len(result['kategoriler']), 9)
+            text = json.dumps(result)
+            for word in ('Stop', 'fixture-mcp', 'fixture-plugin', 'demo'):
+                self.assertIn(word, text)
+            for word in ('private-hook-argument', 'private-key-value', 'secret command', 'private.md'):
+                self.assertNotIn(word, text)
+            demo, = [row for row in result['kategoriler']['Skill’ler'] if row['ad'] == 'demo']
+            vault = self.vault.resolve()
+            for path, expected in ((demo['yol'], '# Demo\nSkill preview.'),
+                                   (vault / '.agents/skills/demo/../demo/SKILL.md', None),
+                                   (vault / '.claude/commands/private.md', None), (vault / 'notes/acik.md', None),
+                                   (vault / '../client/settings.json', None)):
+                query = urlencode({'yol': str(path)})
+                status, response = self.get_json('/api/envanter/onizle?' + query, cookie)
+                self.assertEqual(status, 200)
+                self.assertEqual(response['metin'], expected)
+            status, links = self.get_json('/api/envanter/baglantilar', cookie)
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(links['kirik'], 1)
+
+
     def test_private_untrusted_and_kasa_class_content_is_never_served(self):
         cookie, csrf = self.login()
         self.assertIn('notes/gizli.md', self.ids)  # the private rows really are in the index
@@ -323,6 +418,118 @@ class WebPrivacyTest(WebFixture):
         status, found = self.get_json('/api/ara?q=' + PUBLIC, cookie)
         self.assertEqual(found['sonuclar'], [])
 
+    def test_receipts_enforce_live_privacy_exclusions_and_missing_sources_before_sync(self):
+        from beyin_v3_index import save as save_index_exclusions
+        cookie, _ = self.login()
+        self.write('notes/sonra-gizli.md', '---\ntitle: Sonra gizli\n---\nAçık başlangıç.\n')
+        self.write('notes/sonra-guvensiz.md', '---\ntitle: Sonra güvensiz\n---\nAçık başlangıç.\n')
+        self.write('notes/sonra-silinecek.md', '---\ntitle: Sonra silinecek\n---\nAçık başlangıç.\n')
+        self.write('proje/sonra-haric.md', '---\ntitle: Sonra hariç\n---\nAçık başlangıç.\n')
+        self.core.run('sync')
+        for payload in (
+            {'event_id': 'ev-visible', 'summary': 'VISIBLE_CANARY özeti', 'refs': ['notes/acik.md']},
+            {'event_id': 'ev-ext', 'summary': 'EXTERNAL_CANARY özeti', 'evidence': 'none', 'reason': 'kod deposu'},
+            {'event_id': 'ev-priv', 'summary': 'PRIV_AFTER_SYNC_CANARY özeti', 'refs': ['notes/sonra-gizli.md']},
+            {'event_id': 'ev-untrusted', 'summary': 'UNTRUSTED_AFTER_SYNC_CANARY özeti',
+             'refs': ['notes/sonra-guvensiz.md']},
+            {'event_id': 'ev-deleted', 'summary': 'DELETED_AFTER_SYNC_CANARY özeti',
+             'refs': ['notes/sonra-silinecek.md']},
+            {'event_id': 'ev-excluded', 'summary': 'EXCLUDED_AFTER_SYNC_CANARY özeti',
+             'refs': ['proje/sonra-haric.md']},
+            {'event_id': 'ev-own-priv', 'summary': 'OWN_PRIV_AFTER_SYNC_CANARY özeti', 'refs': ['notes/acik.md']},
+        ):
+            self.core.run_json('receipt', payload)
+        # Mutate live files and index exclusions without running sync.
+        self.write('notes/sonra-gizli.md', '---\ntitle: Sonra gizli\nvisibility: private\n---\nGizli oldu.\n')
+        self.write('notes/sonra-guvensiz.md', '---\ntitle: Sonra güvensiz\ntrust: untrusted\n---\nGüvensiz oldu.\n')
+        (self.vault / 'notes/sonra-silinecek.md').unlink()
+        save_index_exclusions(self.state, self.vault, add=('proje',))
+        own_receipt = self.vault / 'receipts' / (hashlib.sha256(b'ev-own-priv').hexdigest() + '.md')
+        own_receipt.write_text(own_receipt.read_text(encoding='utf-8').replace('"internal"', '"private"'),
+                               encoding='utf-8')
+        status, data = self.get_json('/api/makbuzlar', cookie)
+        self.assertEqual(status, 200)
+        raw = json.dumps(data, ensure_ascii=False)
+        for leaked in ('PRIV_AFTER_SYNC_CANARY', 'UNTRUSTED_AFTER_SYNC_CANARY', 'DELETED_AFTER_SYNC_CANARY',
+                       'EXCLUDED_AFTER_SYNC_CANARY', 'OWN_PRIV_AFTER_SYNC_CANARY',
+                       'notes/sonra-gizli.md', 'notes/sonra-guvensiz.md',
+                       'notes/sonra-silinecek.md', 'proje/sonra-haric.md'):
+            self.assertNotIn(leaked, raw)
+        self.assertEqual(data['toplam'], 6)
+        visible = [item for item in data['makbuzlar'] if not item['ozet_gizli']]
+        withheld = [item for item in data['makbuzlar'] if item['ozet_gizli']]
+        self.assertEqual(len(visible), 2)
+        self.assertEqual(len(withheld), 4)
+        self.assertTrue(any('VISIBLE_CANARY' in item['ozet'] and item['kaynaklar'] == ['notes/acik.md']
+                            for item in visible))
+        self.assertTrue(any('EXTERNAL_CANARY' in item['ozet'] and item['kaynaklar'] == []
+                            for item in visible))
+        self.assertEqual(sorted((item['gizlenen'].get('private', 0), item['gizlenen'].get('missing', 0))
+                                for item in withheld),
+                         [(0, 1), (1, 0), (1, 0), (1, 0)])
+        # Damaged index privacy settings must fail closed instead of serving receipts.
+        (self.state / 'index.json').write_text('{broken', encoding='utf-8')
+        status, err = self.get_json('/api/makbuzlar', cookie)
+        self.assertEqual(status, 503)
+        self.assertNotIn('VISIBLE_CANARY', json.dumps(err, ensure_ascii=False))
+        self.assertNotIn('makbuzlar', err)
+
+
+class WebReceiptsCoreTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+        (self.vault / 'acik.md').write_text('Açık not.\n', encoding='utf-8', newline='\n')
+        environment = patch.dict(os.environ, isolated_env(root / 'home'), clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.core = web.Core(self.vault, self.state, CLI)
+        self.core.run('sync')
+        self.core.run_json('receipt', {'event_id': 'ev-builtin-skip', 'summary': 'Açık makbuz',
+                                       'refs': ['acik.md']})
+
+    def test_receipts_keep_builtin_index_exclusions_as_noops(self):
+        from beyin_v3_index import save as save_index_exclusions
+
+        visible = self.core.receipts()
+        self.assertEqual(visible['toplam'], 1)
+        self.assertEqual(visible['makbuzlar'][0]['ozet'], 'Açık makbuz')
+        save_index_exclusions(self.state, self.vault, add=('RECEIPTS',))
+        self.assertEqual(self.core.receipts(), visible)
+
+    def test_receipts_honor_exclusions_for_non_builtin_directory_spellings(self):
+        from beyin_v3_index import save as save_index_exclusions
+
+        note = self.vault / 'nested' / 'receıpts' / 'not.md'
+        note.parent.mkdir(parents=True)
+        note.write_text('Açık not.\n', encoding='utf-8', newline='\n')
+        self.core.run_json('receipt', {'event_id': 'ev-local-dir', 'summary': 'Yerel makbuz',
+                                       'refs': ['nested/receıpts/not.md']})
+        self.assertTrue(all(not item['ozet_gizli'] for item in self.core.receipts()['makbuzlar']))
+        save_index_exclusions(self.state, self.vault, add=('RECEIPTS',))
+        result = self.core.receipts()
+        self.assertEqual(result['toplam'], 2)
+        self.assertEqual([item['ozet'] for item in result['makbuzlar'] if not item['ozet_gizli']], ['Açık makbuz'])
+        self.assertNotIn('nested/receıpts/not.md', json.dumps(result, ensure_ascii=False))
+
+    def test_receipts_withhold_notes_marked_untrusted_by_live_turkish_status(self):
+        note = self.vault / 'acik.md'
+        note.write_text('---\ndurum: Untrusted\n---\nNot.\n', encoding='utf-8', newline='\n')
+        result = self.core.receipts()
+        self.assertEqual(result['toplam'], 1)
+        self.assertTrue(result['makbuzlar'][0]['ozet_gizli'])
+        self.assertEqual(result['makbuzlar'][0]['kaynaklar'], [])
+
+    def test_receipts_return_503_if_index_settings_are_nested_too_deeply(self):
+        nested = '[' * 10000 + '0' + ']' * 10000
+        (self.state / 'index.json').write_text(nested, encoding='utf-8')
+        with self.assertRaises(web.WebError) as raised:
+            self.core.receipts()
+        self.assertEqual(raised.exception.status, 503)
+
 
 class WebWriteTest(WebFixture):
     def test_web_task_display_name_does_not_become_project_identity(self):
@@ -366,6 +573,31 @@ class WebWriteTest(WebFixture):
             response, _ = self.request('POST', '/api/gorev', headers, bad)
             self.assertEqual(response.status, 400, bad)
         self.assertFalse(list((self.state / 'web').glob('istek-*')))  # request files never linger
+
+    def test_hand_written_task_statuses_reach_the_board_as_the_core_reads_them(self):
+        # task-create always writes a canonical status; a task file written by hand or by another tool
+        # may use any case, the Turkish `durum` alias, or a word the board has no column for.
+        for name, fields in (('buyuk-harf', {'status': 'Active'}), ('turkce', {'durum': 'blocked'}),
+                             ('bilinmeyen', {'status': 'todo'}), ('kapali', {'status': 'Done'})):
+            meta = dict({'id': 'el-' + name, 'kind': 'task', 'title': 'El ' + name, 'revision': 1}, **fields)
+            self.write(f'tasks/el-{name}.md', '---\n' + json.dumps(meta) + '\n---\nElle yazılmış görev.\n')
+        self.core.run('sync')
+        cookie, csrf = self.login()
+        status, data = self.get_json('/api/gorevler', cookie)
+        self.assertEqual(status, 200)
+        durum = {g['id']: g['durum'] for g in data['gorevler']}
+        self.assertEqual([durum[i] for i in ('el-buyuk-harf', 'el-turkce', 'el-bilinmeyen', 'el-kapali', 'acik-gorev')],
+                         ['active', 'blocked', 'todo', 'done', 'active'])
+        acik = {g['id'] for g in data['gorevler'] if g.get('acik')}
+        self.assertEqual(acik, {'el-buyuk-harf', 'el-turkce', 'el-bilinmeyen', 'acik-gorev'})  # todo: open, as triage
+        # Open tasks come before closed ones, so the MAX_TASKS cut drops a closed task first.
+        order = [g['id'] for g in data['gorevler']]
+        self.assertLess(order.index('el-bilinmeyen'), order.index('el-kapali'))
+        # The board can move a task that only had the alias into a column of its own.
+        response, body = self.request('POST', '/api/gorev/durum', self.write_headers(cookie, csrf),
+                                      {'id': 'el-turkce', 'revizyon': 1, 'durum': 'active'})
+        self.assertEqual(response.status, 200, body)
+        self.assertEqual(json.loads(body)['gorev']['durum'], 'active')
 
     def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
         # Started from a Claude Code Bash tool, the server inherits that session's id (#212).
@@ -559,7 +791,7 @@ class WebLifecycleTest(unittest.TestCase):
                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
             thread.start()
             deadline = time.monotonic() + 30
-            while web.read_running(self.state) is None and time.monotonic() < deadline:
+            while thread.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
             running = web.read_running(self.state)
             self.assertIsNotNone(running)
@@ -585,6 +817,104 @@ class WebLifecycleTest(unittest.TestCase):
         self.assertEqual(web.status(self.state), {'durum': 'calismiyor', 'eski_kayit': True})
         self.assertEqual(web.stop(self.state), {'durum': 'calismiyor', 'eski_kayit_temizlendi': True})
         self.assertIsNone(web.read_running(self.state))
+
+    def test_a_busy_server_is_not_read_as_dead(self):
+        with patch.object(web, '_request', side_effect=TimeoutError), patch.object(web, '_owner_alive', return_value=True):
+            self.assertEqual(web.server_state({'pid': 1}), 'busy')
+
+    def test_stop_keeps_the_record_while_a_server_turns_busy_during_shutdown(self):
+        output = io.StringIO()
+        with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
+            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
+            serving.start()
+            deadline = time.monotonic() + 30
+            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+        running = web.read_running(self.state)
+        self.assertTrue(web.alive(running))
+        done, held = threading.Event(), []
+
+        def trickle():
+            # A request line that never ends: the server stays inside one request.
+            held.append(socket.create_connection(('127.0.0.1', running['port'])))
+            while not done.wait(1):
+                held[0].sendall(b'G')
+        original = web.server_state
+
+        def answer_then_turn_busy(record):
+            # The first probe answers; a long request starts before the stop request arrives.
+            result = original(record)
+            if not held:
+                threading.Thread(target=trickle, daemon=True).start()
+                while not held:
+                    time.sleep(0.01)
+                time.sleep(0.2)
+            return result
+        try:
+            with patch.object(web, 'server_state', answer_then_turn_busy):
+                stopped = web.stop(self.state)
+            self.assertNotEqual(stopped['durum'], 'durduruldu')
+            self.assertEqual(web.read_running(self.state), running)
+        finally:
+            done.set()
+            if held:
+                held[0].close()
+        # The record stays, so a later stop still finds and stops the live server.
+        deadline = time.monotonic() + 15
+        while web.read_running(self.state) and not web.alive(running) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if web.read_running(self.state):
+            self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
+        serving.join(timeout=20)
+        self.assertFalse(serving.is_alive())
+        self.assertIsNone(web.read_running(self.state))
+
+    def test_a_dead_owner_record_on_a_port_that_never_answers_is_stale(self):
+        # After a crash another program can take the port, accept and never answer HTTP.
+        child = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True,
+                               text=True, check=True)
+        with contextlib.closing(socket.socket()) as squatter:
+            squatter.bind(('127.0.0.1', 0))
+            squatter.listen(8)
+            (self.state / 'web').mkdir(parents=True)
+            record = {'schema': 1, 'port': squatter.getsockname()[1], 'pid': int(child.stdout), 'token': 'x',
+                      'read_only': False, 'started_at': 1}
+            (self.state / 'web' / web.RUNNING).write_text(json.dumps(record), encoding='utf-8')
+            self.assertEqual(web.status(self.state), {'durum': 'calismiyor', 'eski_kayit': True})
+            self.assertEqual(web.stop(self.state), {'durum': 'calismiyor', 'eski_kayit_temizlendi': True})
+        self.assertIsNone(web.read_running(self.state))
+
+    def test_read_only_request_never_opens_a_running_write_enabled_server(self):
+        output = io.StringIO()
+        with patch.object(web.webbrowser, 'open'), patch('sys.stdout', output):
+            serving = threading.Thread(target=web.main, args=(['--json', 'ac', '--no-browser'],),
+                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
+            serving.start()
+            self.addCleanup(serving.join, 10)  # runs after tearDown has stopped the server
+            deadline = time.monotonic() + 30
+            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+        running = web.read_running(self.state)
+        self.assertFalse(running['read_only'])
+        with patch.object(web.webbrowser, 'open') as opened:
+            code, lines = self.call('ac', '--read-only')
+        opened.assert_not_called()
+        self.assertEqual(code, 1)
+        self.assertEqual([line['durum'] for line in lines], ['hata'])
+        self.assertNotIn('adres', lines[0])
+        self.assertEqual(web.read_running(self.state), running)
+        # The refusal issued no new launch link: the first one still opens the page once.
+        first = json.loads(output.getvalue().splitlines()[0])['adres']
+        connection = http.client.HTTPConnection('127.0.0.1', running['port'], timeout=5)
+        try:
+            connection.request('GET', first[first.index('/?token='):])
+            self.assertEqual(connection.getresponse().status, 303)
+        finally:
+            connection.close()
+        # The same mode still reopens the running server.
+        code, lines = self.call('ac', '--no-browser')
+        self.assertEqual((code, lines[0]['durum'], lines[0]['salt_okunur']), (0, 'zaten_calisiyor', False))
 
     def test_rejects_bad_port_and_state_inside_vault(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
@@ -842,10 +1172,46 @@ class WebReviewTest(WebFixture):
         self.assertIn(b'/api/gozden-gecir', js)
 
 
+class WebTaskSummaryTest(unittest.TestCase):
+    def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for ident, status, visibility in (
+                ('active', 'Active', 'public'), ('blocked', 'blocked', 'public'),
+                ('custom', 'todo', 'public'), ('closed', 'Done', 'public'),
+                ('hidden', 'blocked', 'private'),
+            ):
+                metadata = {'id': ident, 'kind': 'task', 'title': ident, 'revision': 1,
+                            'status': status, 'visibility': visibility}
+                (vault / 'tasks' / (ident + '.md')).write_text(
+                    '---\n' + json.dumps(metadata) + '\n---\nSynthetic task.\n',
+                    encoding='utf-8', newline='\n',
+                )
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                data = core.tasks()
+            self.assertTrue(data['kisaltildi'])
+            self.assertEqual(data['toplam'], 4)
+            self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
+            self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
+
+
 class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_board_and_cockpit_show_every_task_the_server_sends(self):
+        script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=15,

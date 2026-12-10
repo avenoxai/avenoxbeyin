@@ -18,11 +18,97 @@ from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict,
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
 from beyin_v3_parallel import receipt_session
-from beyin_v3_sync import parse
 import beyin_v3_chat_trace
 
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
+
+
+class HiddenThread(ValueError):
+    """A next step would land outside the Threads section the opening shows (#1407)."""
+
+
+def _hidden_thread(error):
+    return {"status": "needs_attention", "message": str(error)}
+
+def goal_setting(state, setting=None):
+    path = Path(state) / 'session-goal.enabled'
+    if setting == 'on':
+        try:
+            with path.open('xb'):
+                pass
+        except FileExistsError:
+            pass
+    if setting == 'off':
+        path.unlink(missing_ok=True)
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(entry.st_mode) and not getattr(entry, 'st_reparse_tag', 0) and entry.st_size == 0
+
+
+def session_goal(store, harness, key, text=None, *, replace=False, history=False):
+    """Keep short filtered goals in the machine-local, vault-bound session log."""
+    from beyin_v3_secrets import redact
+    from beyin_v3_writelog import connect_bound_database
+    from beyin_v3_hook import has_opt_out
+    if not key or not harness or not goal_setting(store.state_dir):
+        return None
+    suppressed = has_opt_out(text)
+    # The hook already caps its entire JSON payload at one million characters.
+    # Keep the explicit update limit; filter complete automatic input before cutting
+    # so clipping cannot turn a recognized secret into an unrecognized fragment.
+    if text is not None and not suppressed and (not isinstance(text, str) or len(text) > (12000 if replace else 1000000)):
+        return None
+    if not re.fullmatch('[0-9a-f]{32}', store.index_id or ''):
+        return None
+    path = store.state_dir / ('session-goals-' + store.index_id + '.sqlite3')
+    with connect_bound_database(store, path, write=text is not None) as db:
+        if text is not None:
+            db.execute('CREATE TABLE IF NOT EXISTS session_goals '
+                       '(client TEXT, session TEXT, revision INTEGER, goal TEXT, created_at INTEGER, '
+                       'PRIMARY KEY(client, session, revision))')
+            db.execute("DELETE FROM session_goals WHERE created_at < CAST(strftime('%s','now','-30 days') AS INTEGER)")
+        elif db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_goals'").fetchone():
+            return None
+        if suppressed:
+            # Only an empty marker survives the opted-out prompt. Never pass its
+            # text to redaction, SQLite, the opening context, or a checkpoint.
+            db.execute("INSERT OR REPLACE INTO session_goals VALUES (?,?,0,'',CAST(strftime('%s','now') AS INTEGER))",
+                       (harness, key))
+            return None
+        rows = db.execute('SELECT revision, goal FROM session_goals WHERE client=? AND session=? '
+                          'ORDER BY revision DESC', (harness, key)).fetchall()
+        if rows and rows[-1][0] == 0:
+            if replace:
+                raise ValueError('session goal suppressed by [kaydetme]')
+            return None
+        if text is not None:
+            if rows and not replace:
+                return None
+            clean, _ = redact(text, store.state_dir)
+            text = ' '.join(clean.split())[:240].strip()
+            if not text:
+                return None
+            if rows and rows[0][1] == text:
+                return text
+            revision = rows[0][0] + 1 if rows else 1
+            db.execute("INSERT INTO session_goals VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER))",
+                       (harness, key, revision, text))
+            return text
+        return [row[1] for row in reversed(rows)] if history else rows[0][1] if rows else None
+
+
+def goal_review(goal, observations):
+    """List only notes not named in the goal when at least one note is identifiable."""
+    paths = [row['source'] for row in observations.get('notes', [])]
+    named = {path for path in paths if re.search(r'(?<!\w)' + re.escape(Path(path).stem) + r'(?!\w)',
+                                                  goal, re.IGNORECASE)}
+    others = [path for path in paths if path not in named] if named else []
+    return {'text': goal, 'other_named_sources': others, 'matched_source': bool(named),
+            'more': observations.get('more', 0)}
+
 
 def _step_key(session, step, *content):
     data = json.dumps([session, step, *content], ensure_ascii=False, separators=(",", ":"))
@@ -165,6 +251,7 @@ def _update_card(sync, source, card, session, now):
 
 
 def _prepare_threads(content, threads, session):
+    from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
     applied = set(re.findall(r"^<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->\r?$",
                              content, re.MULTILINE))
@@ -204,6 +291,20 @@ def _prepare_threads(content, threads, session):
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
             if matches:
+                try:
+                    _, body = parse(content)
+                except ValueError:
+                    body = content
+                offset = len(content) - len(body)
+                opening, closed = thread_section(body)
+                at = matches[0].start() - offset
+                # The opening shows body[opening:closed] (excerpt); a step elsewhere, as under
+                # a closed heading, would be reported written yet never seen. The user closed
+                # that thread, so it is not reopened here either.
+                if opening is not None and not (opening <= at and (closed is None or at < closed)):
+                    raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
+                                       "the opening shows (e.g. under Closed Threads); "
+                                       "no Threads step of this request was written")
                 start = matches[0].end()
                 boundaries = starts + headings(content, 2) + headings(content, 1)
                 end = min((pos for pos in boundaries if pos >= start), default=len(content))
@@ -270,6 +371,7 @@ def _update_threads(sync, source, threads, session):
 
 
 def _learning_source(sync, source):
+    from beyin_v3_sync import parse
     path = sync._path(source, existing=True)
     relative = path.resolve().relative_to(sync.root).as_posix()
     sync._refuse_excluded(relative)
@@ -321,6 +423,24 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # 1. Last-Session card update
     card_data = request.get("card")
+    review = None
+    if log_key and goal_setting(state):
+        try:
+            from beyin_v3 import MemoryStore
+            goal_store = sync.store if sync is not None else MemoryStore(state, vault, read_only=True)
+            goal = session_goal(goal_store, harness, log_key)
+            if goal:
+                observed = touched(goal_store, vault, log_key, harness)
+                review = goal_review(goal, observed)
+        except Exception:
+            pass  # Unavailable optional state must never prevent a checkpoint.
+    if review and isinstance(card_data, dict) and card_data.get('include_goal') is True:
+        # Sharing private machine-local text into a portable card is a separate choice.
+        lines = ['Oturum hedefi: ' + review['text']]
+        if review['other_named_sources']:
+            lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
+        lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
+        card_data = dict(card_data, body='\n'.join(lines) + '\n' + (card_data.get('body') or ''))
     if card_data:
         if dry_run:
             steps["card"] = "planned"
@@ -362,12 +482,16 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     updated, _ = _prepare_threads(content, threads_data, session)
                     if updated is not None and updated != content:
                         preview_overrides["Threads.md"] = updated
+                except HiddenThread as exc:
+                    steps["threads"] = _hidden_thread(exc)
                 except (ValueError, TypeError, AttributeError, NoteConflict, OSError, UnicodeError):
                     pass
         else:
             try:
                 threads_rel = (companion_dir / "Threads.md").relative_to(vault).as_posix()
                 steps["threads"] = _update_threads(sync, threads_rel, threads_data, session)
+            except HiddenThread as exc:
+                steps["threads"] = _hidden_thread(exc)
             except Exception as exc:
                 steps["threads"] = {"status": "error", "message": str(exc)}
 
@@ -407,7 +531,40 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     except Exception as exc:
         steps["compact"] = {"status": "error", "message": str(exc)}
 
-    # 4. Learn candidates
+    # 4. Receipt submission — runs before staging new learn candidates so this
+    # checkpoint's receipt resolves only previously staged candidates for its
+    # refs instead of immediately marking its own freshly staged ones distilled.
+    receipt_data = request.get("receipt")
+    if receipt_data:
+        if dry_run:
+            steps["receipt"] = "planned"
+        else:
+            try:
+                event_id = receipt_data.get("event_id")
+                summary = receipt_data.get("summary")
+                refs = receipt_data.get("refs")
+                links = receipt_data.get("links")
+                harness_val = harness or "manual"
+                sess_id = session or None
+                if isinstance(sess_id, str) and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sess_id):
+                    # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
+                    # `Receipt session=`. Accepted IDs are passed on unchanged, as before.
+                    sess_id = receipt_session(sess_id)
+
+                receipt_res = sync.receipt(
+                    event_id=event_id,
+                    summary=summary,
+                    refs=refs,
+                    harness=harness_val,
+                    session=sess_id,
+                    links=links, write_session=log_key, evidence=receipt_data.get("evidence"), reason=receipt_data.get("reason")
+                )
+                steps["receipt"] = receipt_res.get("status", "succeeded")
+                evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
+            except Exception as exc:
+                steps["receipt"] = {"status": "error", "message": str(exc)}
+
+    # 5. Learn candidates
     learn_data = request.get("learn")
     if learn_data:
         if dry_run:
@@ -430,33 +587,6 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             except Exception:
                 steps["learn"] = {"status": "error", "message":
                                   "Learning candidate was not confirmed; check its text and source visibility."}
-
-    # 5. Receipt submission
-    receipt_data = request.get("receipt")
-    if receipt_data:
-        if dry_run:
-            steps["receipt"] = "planned"
-        else:
-            try:
-                event_id = receipt_data.get("event_id")
-                summary = receipt_data.get("summary")
-                refs = receipt_data.get("refs")
-                links = receipt_data.get("links")
-                harness_val = harness or "manual"
-                sess_id = session or None
-
-                receipt_res = sync.receipt(
-                    event_id=event_id,
-                    summary=summary,
-                    refs=refs,
-                    harness=harness_val,
-                    session=sess_id,
-                    links=links, write_session=log_key
-                )
-                steps["receipt"] = receipt_res.get("status", "succeeded")
-                evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
-            except Exception as exc:
-                steps["receipt"] = {"status": "error", "message": str(exc)}
 
     # 6. Chat trace
     chat_trace_data = request.get("chat_trace")
@@ -487,6 +617,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         "steps": steps,
         "session": session or "cli"
     }
+    if review is not None:
+        response["goal"] = review
     if evidence is not None:
         response["evidence"] = evidence  # read-time receipt evidence (#967), apart from the step status
     if sync is not None and not dry_run:

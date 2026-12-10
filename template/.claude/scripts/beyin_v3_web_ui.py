@@ -172,10 +172,9 @@ APP_JS = r"""
       alan.append(kart('Doktor', 'Okunamadı', el('span', { class: 'rozet kotu', text: sonuclar[0].reason.message })));
     }
     if (sonuclar[1].status === 'fulfilled') {
-      const sayim = {};
-      sonuclar[1].value.gorevler.forEach(function (g) { sayim[g.durum] = (sayim[g.durum] || 0) + 1; });
-      const acik = (sayim.inbox || 0) + (sayim.active || 0) + (sayim.waiting || 0) + (sayim.blocked || 0);
-      alan.append(kart('Açık görev', String(acik), el('span', { class: 'rozet', text: (sayim.active || 0) + ' aktif · ' + (sayim.blocked || 0) + ' engellenmiş' })));
+      const sayim = sonuclar[1].value.acik_sayilari;
+      alan.append(kart('Açık görev', String(sayim.toplam),
+        el('span', { class: 'rozet', text: sayim.aktif + ' aktif · ' + sayim.engellenmis + ' engellenmiş' })));
     }
     const liste = bosalt($('kokpit-makbuzlar'));
     if (sonuclar[2].status === 'fulfilled') {
@@ -191,6 +190,11 @@ APP_JS = r"""
   let gorevVerisi = null;
   function durumSecici(secili, durumlar) {
     const secim = el('select', { 'aria-label': 'Durum', disabled: SALT_OKUNUR });
+    if (durumlar.indexOf(secili) < 0) {
+      // Python's str.strip also treats U+001C through U+001F and U+0085 as whitespace.
+      const etiket = secili && /[^\s\u001c-\u001f\u0085]/.test(secili) ? secili : 'durum yok';
+      secim.append(el('option', { value: '', text: etiket, selected: true, disabled: true }));
+    }
     durumlar.forEach(function (d) { secim.append(el('option', { value: d, text: DURUM[d] || d, selected: d === secili })); });
     return secim;
   }
@@ -216,12 +220,18 @@ APP_JS = r"""
     if (!gorevVerisi) { return; }
     const filtre = $('proje-filtre').value;
     const pano = bosalt($('gorev-pano'));
-    gorevVerisi.durumlar.forEach(function (d) {
-      const kartlar = gorevVerisi.gorevler.filter(function (g) { return g.durum === d && (!filtre || g.proje === filtre); });
-      const sutun = el('div', { class: 'sutun' }, el('h3', {}, el('span', { text: DURUM[d] || d }), el('span', { text: String(kartlar.length) })));
-      kartlar.forEach(function (g) { sutun.append(gorevKarti(g, gorevVerisi.durumlar)); });
+    const durumlar = gorevVerisi.durumlar;
+    function sutunCiz(baslik, kartlar) {
+      const sutun = el('div', { class: 'sutun' }, el('h3', {}, el('span', { text: baslik }), el('span', { text: String(kartlar.length) })));
+      kartlar.forEach(function (g) { sutun.append(gorevKarti(g, durumlar)); });
       pano.append(sutun);
+    }
+    const gorunen = gorevVerisi.gorevler.filter(function (g) { return !filtre || g.proje === filtre; });
+    durumlar.forEach(function (d) {
+      sutunCiz(DURUM[d] || d, gorunen.filter(function (g) { return g.durum === d; }));
     });
+    const diger = gorunen.filter(function (g) { return durumlar.indexOf(g.durum) < 0; });
+    if (diger.length) { sutunCiz('Diğer', diger); }
   }
   async function gorevler() {
     try { gorevVerisi = await api('/api/gorevler'); }
@@ -306,6 +316,55 @@ APP_JS = r"""
   }
 
   // --- hafıza -----------------------------------------------------------
+  async function kullanim() {
+    const alan = bosalt($('kullanim-kurulum'));
+    const veri = await api('/api/kullanim');
+    if (!veri.kurulu) {
+      alan.append(el('p', { text: 'Kurmak için kaynak depodaki extras/kullanim-paneli klasörünün tamamını şu konuma kopyalayın, ardından bu sekmeyi yeniden açın.' }),
+        el('pre', { class: 'onizleme', text: veri.hedef }));
+      return;
+    }
+    alan.append(el('p', { text: 'Paneli açmak için şu komutu çalıştırın (' + veri.kabuk + ').' }),
+      el('pre', { class: 'onizleme', text: veri.komut }),
+      el('p', { text: 'Paneli çalıştırınca özet sayaçlar bu SQLite dosyasında birikir: ' + veri.ambar }));
+  }
+  async function envanter() {
+    const alan = bosalt($('envanter-kategoriler'));
+    const veri = await api('/api/envanter');
+    Object.entries(veri.kategoriler).forEach(function ([ad, ogeler]) {
+      const kart = el('details', { class: 'kart' }, el('summary', { text: ad + ' (' + ogeler.length + ')' }));
+      const gruplar = new Map();
+      ogeler.forEach(function (oge) {
+        if (!gruplar.has(oge.grup)) {
+          const grup = el('details', {}, el('summary', { text: oge.grup }));
+          gruplar.set(oge.grup, grup);
+          kart.append(grup);
+        }
+        const detay = el('details', {}, el('summary', { text: oge.ad }),
+          el('p', { text: oge.yol }), el('p', { text: oge.bilgi }));
+        if (oge.yol.toLowerCase().endsWith('.md')) {
+          const metin = el('pre', { class: 'onizleme' });
+          detay.append(metin);
+          detay.addEventListener('toggle', async function () {
+            if (!detay.open) { return; }
+            try {
+              const yanit = await api('/api/envanter/onizle?yol=' + encodeURIComponent(oge.yol));
+              metin.textContent = yanit.metin ?? 'Önizleme kapalı.';
+            } catch (error) { metin.textContent = error.message; }
+          });
+        }
+        gruplar.get(oge.grup).append(detay);
+      });
+      alan.append(kart);
+    });
+  }
+  $('envanter-baglantilar').addEventListener('click', async function () {
+    try {
+      const sonuc = await api('/api/envanter/baglantilar');
+      $('envanter-sonuc').textContent = sonuc.taranan + ' dosya tarandı, ' + sonuc.kirik + ' kırık bağlantı.';
+    } catch (error) { bildir(error.message, true); }
+  });
+
   async function hafiza() {
     const liste = bosalt($('hafiza-listesi'));
     try {
@@ -425,7 +484,7 @@ APP_JS = r"""
   }
 
   // --- gezinme ------------------------------------------------------------
-  const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza };
+  const YUKLE = { kokpit: kokpit, gorevler: gorevler, 'gozden-gecir': gozgecir, arama: null, makbuzlar: makbuzlar, hafiza: hafiza, envanter: envanter, kullanim: kullanim };
   function goster() {
     let ad = window.location.hash.replace('#', '');
     if (!(ad in YUKLE)) { ad = 'kokpit'; }
@@ -505,6 +564,8 @@ _INDEX = """<!DOCTYPE html>
       <a href="#gozden-gecir" data-gorunum="gozden-gecir">Gözden geçir</a>
       <a href="#arama" data-gorunum="arama">Arama</a>
       <a href="#makbuzlar" data-gorunum="makbuzlar">Receipt'ler</a>
+      <a href="#kullanim" data-gorunum="kullanim">Kullanım</a>
+      <a href="#envanter" data-gorunum="envanter">Envanter</a>
       <a href="#hafiza" data-gorunum="hafiza">Hafıza</a>
     </nav>
     <div class="alt">
@@ -570,6 +631,19 @@ _INDEX = """<!DOCTYPE html>
       <h1>Receipt'ler</h1>
       <p id="makbuz-notu" class="aciklama"></p>
       <ul id="makbuz-listesi" class="liste"></ul>
+    </section>
+    <section id="gorunum-kullanim" class="gorunum" hidden>
+      <h1>Kullanım</h1>
+      <p>İsteğe bağlı yerel panel, başlatıldığında Claude Code dökümlerindeki kullanım sayaçlarını okur.
+      API token sayıları ölçülür. Araç çıktısı, hook ve açılış yükü karakter sayısından tahmin edilir.
+      Ham mesaj metni ambara kaydedilmez.</p>
+      <div id="kullanim-kurulum"></div>
+    </section>
+    <section id="gorunum-envanter" class="gorunum" hidden>
+      <h1>Envanter</h1>
+      <div id="envanter-kategoriler"></div>
+      <p><button id="envanter-baglantilar" type="button">Kırık bağlantıları denetle</button></p>
+      <p id="envanter-sonuc" aria-live="polite"></p>
     </section>
     <section id="gorunum-hafiza" class="gorunum" hidden>
       <h1>Hafıza</h1>

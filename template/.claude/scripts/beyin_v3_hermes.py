@@ -47,7 +47,6 @@ LOGGER = logging.getLogger(__name__)
 # start warns about "missing receipts" for work that was never receipt-shaped. Hermes
 # reports a generic platform at finalize, so the platform seen on the first turn is kept.
 DEFAULT_UNATTENDED_PLATFORMS = frozenset({"a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"})
-UNATTENDED_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS
 # Gateway context (see ``make_hooks``): the callback's own platform is one
 # of Hermes' built-in messaging channels (gateway/config.py ``Platform``, minus the ones Hermes
 # itself counts as non-messaging: ``local``, ``api_server``, ``msgraph_webhook``; ``webhook``
@@ -59,7 +58,6 @@ MESSAGING_PLATFORMS = frozenset({"telegram", "discord", "whatsapp", "whatsapp_cl
 GATEWAY_PLATFORMS = DEFAULT_UNATTENDED_PLATFORMS | MESSAGING_PLATFORMS
 LOCAL_PLATFORMS = frozenset({"cli", "tui", "gui", "desktop", "acp", "tool", "oneshot", "local"})
 SETTINGS_FILE = "hermes-platforms.json"
-VAULT_SETTINGS_FILE = ".beyin-hermes.json"
 # Same cadence as the V2 nudge: remind a long interactive session to write a receipt.
 REMINDER_EVERY = 15
 REMINDER = "[Hafıza] {n}. mesaj. Anlamlı iş bittiyse `beyin.py receipt --harness hermes` ile kaynak bağlantılı makbuz yaz."
@@ -394,6 +392,34 @@ def _runtime(vault):
     return state
 
 
+LOCAL_CONTEXT_FILE = "hermes-local-context.json"
+
+
+def record_local_context(state, enabled):
+    """Remember whether this Hermes revision lets the plugin serve the local CLI/TUI (#1085).
+
+    Only a Hermes that passes ``is_viewer_submission`` and ``submission_cwd`` (the packaged
+    compatibility patch) gets local context; ``doctor`` reads this file. Best effort: a
+    state that cannot be written never affects Hermes or the hooks.
+    """
+    import tempfile
+    try:
+        state = Path(state)
+        fd, temporary = tempfile.mkstemp(prefix=".hermes-local-context-", dir=state)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"enabled": bool(enabled), "at": time.time()}, handle)
+            os.replace(temporary, state / LOCAL_CONTEXT_FILE)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
 def hook_command(vault, state, python=None):
     hook = Path(vault) / ".claude/scripts/beyin_v3_hook.py"
     return [python or sys.executable, str(hook), "--vault", str(vault), "--state", str(state), "--harness", "hermes"]
@@ -549,6 +575,8 @@ def register(ctx, vault=None, state=None):
         return
     for name, hook in hooks.items():
         ctx.register_hook(name, hook)
+    record_local_context(state or _runtime(vault), callable(getattr(ctx, "is_viewer_submission", None))
+                         and callable(getattr(ctx, "submission_cwd", None)))
 
 
 def plan_plugin(vault, state):

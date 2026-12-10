@@ -111,6 +111,16 @@ class BoundaryTest(unittest.TestCase):
         for name in ('📦 900-Archive', 'Arşiv', '🏰 300-Projects', '🔮 850-Companion', 'Kasaba', 'Özellikler'):
             self.assertFalse(hygiene.sensitive_excluded(name), name)
 
+    def test_cash_register_compound_is_not_kasa(self):
+        # #1207: "Yazar Kasa" is a cash register, not a vault; the joined form already passed.
+        for name in ('Yazar Kasa', 'yazar-kasa', 'YAZAR KASA', '🏰 Yazar Kasalar', 'yazarkasa'):
+            self.assertFalse(hygiene.sensitive_excluded(name), name)
+        # Another kasa-class word in the same name, or kasa not right after "yazar", still excludes.
+        for name in ('Yazar Kasa Şifreleri', 'Kasa Yazar', '🔐 Kasa', 'Yazar Notları Kasa', 'Müşteri Yazar Kasa'):
+            self.assertTrue(hygiene.sensitive_excluded(name), name)
+        self.assertFalse(hygiene.sensitive_source('Projects/yazar-kasa/yazar-kasa.md'))
+        self.assertTrue(hygiene.sensitive_source('Kasa/yazar-kasa/yazar-kasa.md'))
+
     def test_walk_stops_at_code_trees_and_nested_repositories(self):
         (self.vault / '.obsidian').mkdir()
         (self.vault / 'app/node_modules/pkg/.git').mkdir(parents=True)
@@ -153,6 +163,14 @@ class ClosedTasksTest(unittest.TestCase):
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/alt/bitti.md', 'tasks/alt/iptal.md'])
         self.assertEqual(before, {path: path.stat().st_mtime_ns for path in self.vault.rglob('*')}, 'report only, never a move')
 
+    def test_upper_case_md_task_is_listed_like_sync_reads_it(self):
+        path = self.vault / 'tasks/Eski.MD'
+        path.write_text('---\nid: e\nstatus: done\n---\n# eski\n', encoding='utf-8')
+        now = time.time()
+        os.utime(path, (now - 40 * 86400, now - 40 * 86400))
+        report = hygiene.closed_tasks(self.vault, days=30, now=now)
+        self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/Eski.MD'])
+
     def test_body_line_is_not_a_status(self):
         path = self.vault / 'tasks/not.md'
         path.write_text('---\nid: n\nstatus: active\n---\nstatus: done\n', encoding='utf-8')
@@ -185,6 +203,17 @@ class ClosedTasksTest(unittest.TestCase):
         os.utime(old, (now - 45 * 86400, now - 45 * 86400))
         report = hygiene.closed_tasks(self.vault, days=30, now=now)
         self.assertEqual([entry['source'] for entry in report['closed']], ['tasks/eski-tr.md'])
+
+    def test_closed_status_with_words_after_it_is_recognized(self):
+        # The core rule: the first status word decides (done ✅, Tamamlandı - teslim edildi).
+        now = time.time()
+        for name, status in (('emoji', 'done ✅'), ('turkish', 'Tamamlandı - teslim edildi'), ('kapali', 'kapalı')):
+            path = self.vault / f'tasks/{name}.md'
+            path.write_text(f'---\nid: {name}\nstatus: {status}\n---\n# {name}\n', encoding='utf-8')
+            os.utime(path, (now - 45 * 86400, now - 45 * 86400))
+        report = hygiene.closed_tasks(self.vault, days=30, now=now)
+        self.assertEqual(sorted(entry['source'] for entry in report['closed']),
+                         ['tasks/emoji.md', 'tasks/kapali.md', 'tasks/turkish.md'])
 
     def test_active_tasks_never_listed_and_missing_folder_is_empty(self):
         active = self.vault / 'tasks/aktif.md'
@@ -339,6 +368,21 @@ class HandoffAdviceTest(unittest.TestCase):
         self.assertIn('Arsiv/', text)
         self.assertNotIn('Bolum SINYALI', text)
 
+    def test_upper_case_threads_md_gets_the_same_archive_advice(self):
+        threads = self.project / 'Threads.MD'
+        threads.write_text('konu ' * 600, encoding='utf-8')
+        text = self.warn(threads)
+        self.assertIn('Buyuk devir dosyasi: "projects/ornek/Threads.MD" 600 kelime', text)
+        self.assertNotIn('Bolum SINYALI', text)
+
+    def test_hidden_note_gets_no_cap_warning_like_the_cap_scan(self):
+        for name in ('.HiddenDraft.MD', '.taslak.md'):
+            hidden = self.project / name
+            hidden.write_text('konu ' * 900, encoding='utf-8')
+            self.assertEqual(self.warn(hidden), '')
+            self.assertIsNone(hygiene.file_over_cap(self.vault, hidden))
+        self.assertEqual(hygiene.cap_scan(self.vault)['over'], [])
+
     def test_other_long_notes_keep_split_advice(self):
         plan = self.project / 'Plan.md'
         plan.write_text('konu ' * 600, encoding='utf-8')
@@ -396,6 +440,15 @@ class RealLayoutTest(unittest.TestCase):
         cold = [entry['folder'] for entry in hygiene.promotion(self.vault, self.state)['cold']]
         self.assertEqual(cold, ['Makaleler'])
 
+    def test_cap_check_reads_an_upper_case_md_note_like_sync(self):
+        # Sync indexes Rapor.MD as a note (source_paths.scan_skips_file folds the name); the cap
+        # scan and the post-edit check skipped it, so a long .MD note never got a warning.
+        for name in ('Makaleler/uzun.md', 'Makaleler/Rapor.MD'):
+            (self.vault / name).write_text('kelime ' * 900, encoding='utf-8')
+        self.assertEqual(sorted(entry['file'] for entry in hygiene.cap_scan(self.vault)['over']),
+                         ['Makaleler/Rapor.MD', 'Makaleler/uzun.md'])
+        self.assertEqual(hygiene.file_over_cap(self.vault, self.vault / 'Makaleler/Rapor.MD'), (900, True))
+
     def test_cap_scan_skips_code_trees_kasa_and_nested_repositories(self):
         for relative in ('node_modules/pkg/README.md', '🔐 Kasa/hesap.md', 'clone/.git/x.md', 'clone/big.md'):
             (self.vault / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -412,6 +465,51 @@ class RealLayoutTest(unittest.TestCase):
             (self.vault / 'Makaleler' / name).write_text(text, encoding='utf-8')
             measured = hygiene.file_over_cap(self.vault, self.vault / 'Makaleler' / name)
             self.assertEqual(None if measured is None else measured[1], expected, name)
+
+    def test_utf8_bom_frontmatter_strips_header_and_respects_archive_markers(self):
+        done = self.vault / 'Makaleler/done-bom.md'
+        done.write_text('---\r\nstatus: done\r\n---\r\n' + 'kelime ' * 600, encoding='utf-8-sig', newline='')
+        archive = self.vault / 'Makaleler/arsiv-bom.md'
+        archive.write_text('---\n{"durum": "Arşiv"}\n---\n' + 'kelime ' * 600, encoding='utf-8-sig', newline='')
+        under = self.vault / 'Makaleler/under-bom.md'
+        under.write_text('---\r\ntitle: Bom Test Note Title\r\nstatus: active\r\n---\r\n' + 'kelime ' * 498,
+                         encoding='utf-8-sig', newline='')
+        over = self.vault / 'Makaleler/over-bom.md'
+        over.write_text('---\ntitle: Bom Over Cap Title\nstatus: active\n---\n' + 'kelime ' * 505,
+                        encoding='utf-8-sig', newline='')
+        self.assertIsNone(hygiene.file_over_cap(self.vault, done))
+        self.assertIsNone(hygiene.file_over_cap(self.vault, archive))
+        self.assertEqual(hygiene.file_over_cap(self.vault, under), (498, False))
+        self.assertEqual(hygiene.file_over_cap(self.vault, over), (505, True))
+        scanned = hygiene.cap_scan(self.vault)
+        self.assertEqual(scanned['checked'], 2)
+        self.assertEqual(scanned['over'], [{'file': 'Makaleler/over-bom.md', 'words': 505}])
+        for path in (done, archive, under):
+            payload = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(path)}}
+            self.assertEqual(hygiene.hook_cap_warning(self.vault, payload, harness='claude'), '', path.name)
+        over_payload = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(over)}}
+        self.assertIn('505 kelime - 5 kelime tavan uzerinde',
+                      hygiene.hook_cap_warning(self.vault, over_payload, harness='claude'))
+        self.assertEqual(hygiene._words('\ufeff---\nstatus: active\n---\nbir iki'), 2)
+        self.assertEqual(hygiene._words('\ufeff'), 0)
+        self.assertEqual(hygiene._front_values('\ufeff---\ncreated: 2020-01-01\n---\nbody', ('created',)),
+                         {'created': '2020-01-01'})
+
+    def test_deeply_nested_json_frontmatter_is_ignored_with_and_without_bom(self):
+        header = '{"durum": ' + '[' * 20000 + ']' * 20000 + '}'
+        for prefix in ('', '\ufeff'):
+            with self.subTest(bom=bool(prefix)):
+                text = f'{prefix}---\n{header}\n---\ngövde\n'
+                self.assertEqual(hygiene._front_values(text, ('durum', 'status')), {})
+
+    def test_incomplete_utf8_bom_prefix_counts_as_replacement_character(self):
+        note = self.vault / 'Makaleler' / 'partial-bom.md'
+        for fragment in (b'\xef', b'\xef\xbb'):
+            with self.subTest(fragment=fragment):
+                note.write_bytes(fragment)
+                self.assertEqual(hygiene.file_over_cap(self.vault, note), (1, False))
+                self.assertEqual(hygiene.cap_scan(self.vault, cap=0)['over'],
+                                 [{'file': 'Makaleler/partial-bom.md', 'words': 1}])
 
     def test_nfd_companion_and_root_files_never_enter_the_touch_log(self):
         companion = unicodedata.normalize('NFD', 'Aklım Özü')
@@ -515,6 +613,24 @@ class InboxReportTest(unittest.TestCase):
         (folder / 'kopya.md').unlink()
         rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
         self.assertEqual(rows['Inbox']['oldest_days'], 0, 'a malformed date falls back to the mtime')
+
+    def test_utf8_bom_frontmatter_in_inbox_excludes_processed_and_keeps_created_age(self):
+        folder = self.vault / 'Inbox'
+        folder.mkdir()
+        created = time.strftime('%Y-%m-%d', time.localtime(self.now - 20 * 86400))
+        (folder / 'islendi.md').write_text(
+            '---\r\ntur: yakala\r\ndurum: islendi\r\ncreated: ' + created + '\r\n---\r\n# islendi\r\n',
+            encoding='utf-8-sig', newline='')
+        (folder / 'indeks.md').write_text('---\n{"type": "index"}\n---\n# indeks\n', encoding='utf-8-sig', newline='')
+        (folder / 'bekleyen.md').write_text('---\r\ncreated: ' + created + '\r\n---\r\n# bekleyen\r\n',
+                                            encoding='utf-8-sig', newline='')
+        rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
+        self.assertEqual((rows['Inbox']['notes'], rows['Inbox']['oldest_days']), (1, 20))
+        self.assertTrue(rows['Inbox']['attention'])
+        self.assertEqual(self.cli('preferences', '--inbox-report', 'on').returncode, 0)
+        doctor_rows = {row['folder']: row for row in json.loads(self.cli('doctor').stdout)['inbox']['folders']}
+        self.assertEqual((doctor_rows['Inbox']['notes'], doctor_rows['Inbox']['oldest_days']), (1, 20))
+        self.assertTrue(doctor_rows['Inbox']['attention'])
 
     def test_doctor_shows_it_only_after_opt_in_and_keeps_hygiene_json_untouched(self):
         default = json.loads(self.cli('doctor').stdout)

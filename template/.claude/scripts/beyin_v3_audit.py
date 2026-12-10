@@ -79,10 +79,13 @@ def _stems(words):
 
 _STATUS_STEMS = [(_stems(positive), _stems(negative)) for positive, negative in STATUS_ANTIPAIRS]
 
-SYSTEM_EXCLUDED_DIRS = {
+_ARCHIVE_TEMPLATE_DIRS = {'templates', 'sablon', 'sablonlar', 'archive', 'archives', 'arsiv', 'arsivler'}
+SYSTEM_EXCLUDED_DIRS = _ARCHIVE_TEMPLATE_DIRS | {
     '.obsidian', '.git', '.claude', '.agents', '.kiro', 'node_modules', '.venv', 'venv', '__pycache__',
-    'templates', 'sablon', 'sablonlar', 'archive', 'archives', 'arsiv', 'arsivler', 'raw', 'receipts', 'daily'
+    'raw', 'receipts', 'daily'
 }
+# The official template numbers and decorates its folders: "📦 900-Archive", "📋 Templates".
+_LEADING_NON_LETTERS = re.compile(r'^[\W\d_]+')
 
 SYSTEM_EXCLUDED_FILES = {
     'claude.md', 'agents.md', 'readme.md', 'core.md', 'soul.md', 'kurallar.md', 'last-session.md',
@@ -127,22 +130,16 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
     return meta, body
 
 
-# Fenced blocks (``` or ~~~, any fence length) and inline code spans quote links, they do not make them.
-# A closing fence may end in \r: notes written on Windows keep CRLF line endings.
-_CODE_RE = re.compile(r'(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[`~]*[ \t\r]*$|(`+)[^\n]*?\2')
-
-
 def _link_keys_from_body(body: str, rel_path: str) -> tuple[tuple[bool, str], ...]:
     """(is_wikilink, folded vault key) for each link in the note body outside code.
 
-    Parsing is the core's (`_link_keys`, the same reader `rejected_dependents` uses) so
+    Parsing and skipping code are the core's (`_link_keys`, the same reader `rejected_dependents` uses) so
     [[note|alias]], [[note#heading]], [[note^block]], .md suffixes, URL-encoded and
     folder-relative Markdown paths read the same everywhere; keys are NFC + casefold so an
     NFD (macOS/iCloud) file name still matches the link a person typed.
     """
-    text = _CODE_RE.sub(' ', body)
     keys = []
-    for raw, key in _link_keys({'text': text, 'source': rel_path}):
+    for raw, key in _link_keys({'text': body, 'source': rel_path}):
         folded = _link_fold(key)
         if folded:
             keys.append((raw.startswith('[['), folded))
@@ -381,11 +378,12 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
 
 def parse_date_to_timestamp(val: str | None) -> float | None:
     """Compare whole ISO dates/timestamps; timezone-free values retain the UTC default."""
+    # The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
     if not isinstance(val, str):
         return None
     val_str = val.strip()
     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}'
-                        r'(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?', val_str):
+                        r'(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?', val_str):
         return None
     try:
         dt = datetime.fromisoformat(val_str.replace('Z', '+00:00'))
@@ -419,13 +417,16 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
         pruned_dirs = []
         for d in dirs:
             dfold = fold(d)
-            if d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS or sensitive_excluded(d) or is_index_excluded(d):
+            if (d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS
+                    or _LEADING_NON_LETTERS.sub('', dfold) in _ARCHIVE_TEMPLATE_DIRS
+                    or sensitive_excluded(d) or is_index_excluded(d)):
                 pruned_dirs.append(d)
         for d in pruned_dirs:
             dirs.remove(d)
 
         for f in files:
-            if not f.endswith('.md'):
+            # A hidden .note is skipped like the cap scan skips it.
+            if not f.lower().endswith('.md') or f.startswith('.'):
                 continue
             if fold(f) in SYSTEM_EXCLUDED_FILES:
                 continue

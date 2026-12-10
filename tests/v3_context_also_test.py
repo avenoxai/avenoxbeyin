@@ -65,6 +65,55 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertIn(b'The boiler is serviced in October.', human.stdout)
 
+    def test_installed_note_language_hint_is_independent_of_hidden_notes(self):
+        def command(*args):
+            result = run_python(self.vault / 'beyin.py', list(args), self.vault, self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        query = 'Kombi bakımı ne zaman'
+        self.assertNotIn('hint', self.search(query))
+        self.assertEqual(command('preferences', '--note-language', 'en')['note_language'], 'en')
+        self.assertEqual(command('doctor')['note_language'], 'en')
+        self.note('schedule', 'The boiler is serviced in October.')
+        empty = self.search(query)
+        self.assertIn('note language is en', empty['hint'])
+        self.assertIn(b'--also', self.cli(query, '--human').stdout)
+        doctor = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertIn(b'Not dili: en', doctor.stdout)
+        self.note('hidden', query, visibility='private')
+        self.assertEqual(self.search(query), empty)
+        found = self.search(query, '--also', 'boiler service')
+        self.assertEqual([item['id'] for item in found['records']], ['schedule'])
+        self.assertNotIn('hint', found)
+        command('preferences', '--note-language', '')
+        self.assertNotIn('hint', self.search(query))
+
+    def test_explicit_near_name_and_user_dictation(self):
+        self.note('manual', '# Zorblat pump manual\n\nIrrigation requirements.')
+        near = self.search('Tell me about the Xorblat pump', '--near-name')
+        self.assertEqual(near['query_corrections'], [{'from': 'xorblat', 'to': 'zorblat', 'by': 'near_title'}])
+        self.assertNotIn('query_corrections', self.search('Xorblat'))
+        self.note('hidden', 'Sensitive.', title='Yorblat', visibility='private')
+        self.assertEqual(self.search('Tell me about the Xorblat pump', '--near-name'), near)
+        self.assertEqual(self.search('Tell me about the Zorbat pump', '--near-name')['query_corrections'][0]['to'],
+                         'zorblat')
+        self.note('similar', 'Second pump.', title='Zorblet')
+        self.assertNotIn('query_corrections', self.search('Tell me about the Zorbat pump', '--near-name'))
+        self.note('other', 'Second.', title='Yorblat')
+        self.assertNotIn('query_corrections', self.search('Xorblat', '--near-name'))
+        path = self.vault / 'knowledge/v3/query-aliases.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"gardenword": "zorblat", "zor": "zorblat"}', encoding='utf-8')
+        self.note('unrelated', 'gardenword is also ordinary vocabulary.')
+        short = self.search('zor')
+        self.assertEqual([row['id'] for row in short['records']], ['manual'])
+        self.assertEqual(short['query_corrections'], [{'from': 'zor', 'to': 'zorblat', 'by': 'dictation'}])
+        found = self.search('gardenword')
+        self.assertEqual([row['id'] for row in found['records']], ['manual'])
+        self.assertEqual(found['query_corrections'], [{'from': 'gardenword', 'to': 'zorblat', 'by': 'dictation'}])
+        self.assertNotIn('query_corrections', self.search('gardenword', '--budget-chars', '0'))
+
     def test_alternate_correction_names_only_its_delivered_evidence(self):
         self.note('pump', 'Zorblat is the irrigation pump in the east field.')
         self.note('heating', 'Boiler service takes place in October.')

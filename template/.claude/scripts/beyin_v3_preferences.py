@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import tempfile
@@ -17,6 +18,7 @@ PROFILES = {
 CONTEXT_SHARE_FILE = 'context-share.json'
 CONTEXT_SHARE_MODES = ('top', 'balanced')
 _CONTEXT_SHARE_MAX_BYTES = 4096
+_PERSON_TEMPLATE_MAX_BYTES = 1024
 
 
 def validate(value):
@@ -45,17 +47,48 @@ def preferences_path(vault):
 def _load(path):
     """A settings file that does not parse names itself (#587); the exception type is kept."""
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except json.JSONDecodeError as exc:
-        raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+        # Decode first so an incomplete BOM still raises UnicodeDecodeError.
+        text = path.read_text(encoding='utf-8')
     except UnicodeDecodeError as exc:
         raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
                                  exc.reason + ' (' + path.name + ' is not UTF-8)') from None
+    text = text.removeprefix('\ufeff')
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+    except RecursionError:
+        raise json.JSONDecodeError(path.name + ' is not valid JSON: nesting is too deep', text, 0) from None
 
 
 def read(vault):
     path = preferences_path(vault)
     return validate(_load(path) if path.exists() else {})
+
+
+def note_language_tag(value):
+    if not isinstance(value, str) or (value and not re.fullmatch(r'[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,5}', value)):
+        raise ValueError('note-language requires a language tag such as en or pt-BR, or an empty string')
+    return value
+
+
+def read_note_language(vault):
+    path = Path(vault) / '.beyin-note-language.json'
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return ''
+    if _is_redirected_or_nonregular(info) or info.st_size > 1024:
+        raise ValueError('Invalid .beyin-note-language.json')
+    return note_language_tag(_load(path))
+
+
+def save_note_language(vault, tag):
+    from beyin_v3_sync import atomic
+    read_note_language(vault)
+    path = Path(vault) / '.beyin-note-language.json'
+    atomic(path, json.dumps(note_language_tag(tag)) + '\n')
+    return tag
 
 
 def _daily_layout_path(vault):
@@ -74,15 +107,15 @@ def read_daily_layout(vault):
     value = _load(path)
     if (not isinstance(value, dict) or set(value) != {'schema', 'daily_layout'} or
             type(value['schema']) is not int or value['schema'] != 1 or
-            value['daily_layout'] not in ('flat', 'v3')):
-        raise ValueError('Invalid daily layout; expected schema 1 and daily_layout flat or v3')
+            value['daily_layout'] not in ('flat', 'v3', 'off')):
+        raise ValueError('Invalid daily layout; expected schema 1 and daily_layout flat, v3 or off')
     return value['daily_layout']
 
 
 def save_daily_layout(vault, layout):
     read_daily_layout(vault)  # never overwrite malformed user settings
-    if layout not in ('flat', 'v3'):
-        raise ValueError('daily_layout must be flat or v3')
+    if layout not in ('flat', 'v3', 'off'):
+        raise ValueError('daily_layout must be flat, v3 or off')
     path = _daily_layout_path(vault)
     fd, temporary = tempfile.mkstemp(prefix='.beyin-daily-layout-', dir=path.parent)
     try:
@@ -96,9 +129,78 @@ def save_daily_layout(vault, layout):
     return layout
 
 
+def _person_template_path(vault):
+    # Vault-owned and separate from .beyin-exclusions.json and the strict preferences schema:
+    # releases up to 3.20.0 reject an unknown component name or key in those files, but never
+    # read this one, so a rollback ignores it (and seeds the template again) without an error.
+    return Path(vault) / '.beyin-person-template.json'
+
+
+def read_person_template(vault):
+    """Missing file -> 'seed'. Present but redirected, non-regular, oversized or invalid -> ValueError."""
+    path = _person_template_path(vault)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return 'seed'
+    if _is_redirected_or_nonregular(info) or info.st_size > _PERSON_TEMPLATE_MAX_BYTES:
+        raise ValueError('Person template setting must be a small regular vault-local file')
+    with path.open('rb') as handle:
+        raw = handle.read(_PERSON_TEMPLATE_MAX_BYTES + 1)
+    if len(raw) > _PERSON_TEMPLATE_MAX_BYTES:
+        raise ValueError('Person template setting must be a small regular vault-local file')
+    try:
+        value = json.loads(raw.decode('utf-8-sig'))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError(path.name + ' is not valid UTF-8 JSON') from None
+    if (not isinstance(value, dict) or set(value) != {'schema', 'person_template'} or
+            type(value['schema']) is not int or value['schema'] != 1 or
+            value['person_template'] not in ('seed', 'off')):
+        raise ValueError('Invalid person template setting; expected schema 1 and person_template seed or off')
+    return value['person_template']
+
+
+def save_person_template(vault, mode):
+    read_person_template(vault)  # never overwrite malformed user settings
+    if mode not in ('seed', 'off'):
+        raise ValueError('person_template must be seed or off')
+    path = _person_template_path(vault)
+    fd, temporary = tempfile.mkstemp(prefix='.beyin-person-template-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            json.dump({'schema': 1, 'person_template': mode}, out, indent=2)
+            out.write('\n'); out.flush(); os.fsync(out.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return mode
+
+
 def _is_redirected_or_nonregular(info):
     return (stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
             or not stat.S_ISREG(info.st_mode))
+
+
+def receipt_notice(state, setting=None):
+    """An empty local marker opts into the client-visible missing-receipt notice."""
+    path = Path(state) / 'receipt-notice.enabled'
+    if setting == 'on':
+        try:
+            with path.open('xb'):
+                pass
+        except FileExistsError:
+            pass
+    elif setting == 'off':
+        path.unlink(missing_ok=True)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    valid = not _is_redirected_or_nonregular(info) and info.st_size == 0
+    if setting == 'on' and not valid:
+        raise ValueError('receipt-notice.enabled must be an empty regular file')
+    return valid
 
 
 def read_context_share(state):
@@ -116,7 +218,7 @@ def read_context_share(state):
     try:
         if _is_redirected_or_nonregular(info) or info.st_size > _CONTEXT_SHARE_MAX_BYTES:
             return 'top', False
-        with path.open('r', encoding='utf-8') as handle:
+        with path.open('r', encoding='utf-8-sig') as handle:
             raw = handle.read(_CONTEXT_SHARE_MAX_BYTES + 1)
         if len(raw) > _CONTEXT_SHARE_MAX_BYTES:
             return 'top', False
@@ -126,7 +228,7 @@ def read_context_share(state):
                 data.get('context_share') not in CONTEXT_SHARE_MODES):
             return 'top', False
         return data['context_share'], True
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return 'top', False
 
 

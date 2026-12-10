@@ -6,7 +6,7 @@ import sys
 
 PLUGIN = r'''// Beyin V3 Pi extension; installer-owned, removed by rollback and uninstall.
 import { execFile } from "node:child_process"
-import { readFileSync, realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 
 const PYTHON = process.env.BEYIN_PYTHON || __PYTHON__
@@ -74,6 +74,7 @@ export default function (pi) {
   if (!state) return
   let pinned = ""
   let firstPromptSeen = false
+  let compactedSession = null
 
   function scope(ctx) {
     if (getFlag("beyin-no-memory") === true) return null
@@ -145,6 +146,7 @@ export default function (pi) {
 
   pi.on("session_start", async (_event, ctx) => {
     firstPromptSeen = false
+    compactedSession = null
     pinned = context(await send("SessionStart", ctx))
   })
 
@@ -154,7 +156,7 @@ export default function (pi) {
     let text = context(await send("UserPromptSubmit", ctx, { prompt: event.prompt }))
     if (!firstPromptSeen) {
       firstPromptSeen = true
-      text = pinned + (pinned && text ? "\n\n" : "") + text
+      if (pinned && pinned !== text) text = pinned + (text ? "\n\n" + text : "")
       pinned = ""
     }
     if (text) return { message: { customType: "beyin-v3-context", content: text, display: false } }
@@ -180,6 +182,22 @@ export default function (pi) {
 
   pi.on("session_before_compact", async (_event, ctx) => {
     await send("PreCompact", ctx)
+  })
+
+  pi.on("session_compact", (_event, ctx) => {
+    const target = scope(ctx)
+    compactedSession = target && !target.external && existsSync(join(state, "session-goal.enabled")) ? sessionOf(ctx) : null
+  })
+
+  pi.on("context", async (event, ctx) => {
+    const session = sessionOf(ctx)
+    if (!compactedSession || compactedSession !== session) return
+    compactedSession = null
+    const target = scope(ctx)
+    if (!target || target.external || !Array.isArray(event.messages)) return
+    const text = context(await send("SessionStart", ctx, { source: "compact", goal_replay_only: true }))
+    if (text) return { messages: [...event.messages, { role: "custom", customType: "beyin-v3-goal",
+      content: text, display: false, timestamp: Date.now() }] }
   })
 
   pi.on("session_shutdown", async (_event, ctx) => {

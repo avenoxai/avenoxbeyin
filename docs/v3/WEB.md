@@ -31,6 +31,9 @@ reddeder ve kapanır; yeni sürümle `beyin.py web ac` ile yeniden açılır.
 | Receipt'ler | son 14 günün receipt'leri | yok |
 | Hafıza | `companion-compact --dry-run` planı | `companion-compact` (eski girdileri arşive aynen taşır, silmez) |
 
+Görevler panosu, standart sütunlara uymayan durumları **Diğer** sütununda gösterir.
+Pano 500 görevle sınırlansa da Kokpit, görünmeye uygun açık görevlerin tamamını sayar.
+
 Üst köşedeki **Eşitle** düğmesi `beyin.py sync` ile aynı işi yapar. Web görünümü vault'a kendi
 başına dosya yazmaz: her yazma, CLI komutunun kendisi aynı süreçte çalıştırılarak yapılır; revizyon
 denetimi, kilitler, sır süzgeci ve projeksiyon doğrulaması CLI'dakiyle aynıdır. Eşzamanlı bir
@@ -45,9 +48,12 @@ gösterilir. Gelen Kutusu bu görünümde notları tek tek değil, klasör bazı
 Okumalar çekirdek dizinin kendi kapısından geçer: `visibility: private` notlar ve görevler,
 `trust: untrusted` kayıtlar, kasa sınıfı klasörler (Kasa, Şifre, Müşteri, Finans...), dizinden
 hariç tutulan klasörler ve kaynağı dizinden sonra değişmiş notlar arama sonuçlarında, görev
-listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez. Gizli bir
-kaynağa bağlı receipt özeti gösterilmez. Herhangi bir vault yolu doğrudan istenemez; önizleme
-yalnız dizindeki bir kaydın kimliğiyle açılır.
+listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez.
+Receipt listesi eşitlemeyi beklemeden güncel gizlilik ve dizin dışlama ayarlarını uygular,
+gizli, güvenilmeyen, dışlanan veya silinen kaynakların yollarını ve ilgili özetleri gizler.
+Kaynaklar için son eşitlemede kayda geçmiş kısıtlamalar da geçerliliğini korur. Receipt dosyasının
+kendisi gizliyse listeden çıkar, dizin gizlilik ayarları okunamıyorsa liste geçici olarak kullanılamaz.
+Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kaydın kimliğiyle açılır.
 
 ## Güvenlik
 
@@ -74,3 +80,32 @@ yalnız dizindeki bir kaydın kimliğiyle açılır.
   her zaman düz metin olarak yazılır.
 
 Python standart kütüphanesi dışında bağımlılık yoktur; dış ağa bağlanmaz.
+
+### Envanter
+
+Web menüsündeki **Envanter**, sekmeyi açtığınızda kasanın ve Claude Code'un kurallarını,
+skill'lerini, hook olaylarını, MCP sunucu adlarını, eklentilerini, ajanlarını ve komutlarını
+listeler. Kategoriyi, kaynağı ve öğeyi açarak yolu ve ayrıntısını görebilirsiniz.
+Claude Code ayarları için `CLAUDE_CONFIG_DIR` veya varsayılan `~/.claude` kullanılır.
+Zamanlanmış işlerde macOS kullanıcı LaunchAgents dosyaları, Linux kullanıcı systemd
+timer tanımları veya Windows Tasks kökündeki okunabilir tanımlar ve son Beyin denetimi
+gösterilir. Bir tanım dosyasının varlığı görevin etkin olduğunu kanıtlamaz.
+
+Hafıza katmanlarında açılış zamanı ve yapılandırılmış dosya sınırı yer alır. Kırık
+bağlantı denetimi düğmesine basıldığında kasa için mevcut lint taraması çalışır.
+Özel olarak işaretlenmiş, bağlantılı, okunamayan veya 64 KiB üzerindeki Markdown
+dosyaları kategorilerde listelenmez. İzin verilen dosyanın metin önizlemesi öğeye tıklanınca açılır. Özel notlar, ayar değerleri, hook komutları ve sağlayıcı kimlikleri gösterilmez.
+Token ve gecikme ölçümü için bağımsız `extras/kullanim-paneli` kullanılır.
+
+Envanter bölümünün kaynak ve kategori tasarımı @fahriburakaydin'in #1029 önerisinden gelir.
+
+
+### Kullanım
+
+**Kullanım** sekmesi bağımsız paneli başlatma komutunu gösterir. Paket yoksa
+kaynak depodaki `extras/kullanim-paneli/` dizininin tamamını sekmede gösterilen kasa
+yoluna kopyalayın. Sekmeyi tekrar açıp işletim sisteminize uygun komutu çalıştırın.
+Panel kendi yerel tarayıcı oturumunu açar. Web sekmesi yalnız paket dosyalarının
+varlığını kontrol eder. Dökümler kullanıcı paneli başlattığında okunur ve
+ölçülen sayaçlar ile karakterden tahmin edilen değerler ayrı etiketlenir.
+Kullanıcının başlattığı panelin SQLite ambarı kasa dışındaki state dizinindedir.

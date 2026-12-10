@@ -1,0 +1,201 @@
+"""Read-only inventory for the optional web view. Only project known metadata fields."""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+from beyin_v3_bridge import _global_json_stamp
+from beyin_v3_recap import _is_link_or_reparse
+import beyin_v3_companion as companion
+import beyin_v3_scheduled as scheduled
+
+LAYERS = {
+    'Core.md': 'Kimlik ve çalışma biçimi · oturum açılışında',
+    'Soul.md': 'Kimlik ve çalışma biçimi · oturum açılışında',
+    'Kurallar.md': 'Çalışma kuralları · oturum açılışında',
+    'Last-Session.md': 'Son oturum kartları · oturum açılışında',
+    'Threads.md': 'Açık işler · oturum açılışında',
+    'Journal.md': 'Öğrenimler · oturum açılış bütçesine göre',
+}
+
+
+def safe_entry(root, path, directory=False):
+    """Reject links and Windows reparse points at every component below the selected root."""
+    try:
+        current = root
+        for name in ('', *path.relative_to(root).parts):
+            current = current / name
+            info = current.lstat()
+            if _is_link_or_reparse(info):
+                return False
+        return stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    except (ValueError, OSError):
+        return False
+
+
+def bounded_read(root, path, limit):
+    """Check the selected name, opened file, and final name before accepting the bytes."""
+    if not safe_entry(root, path):
+        return None
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    try:
+        initial = path.lstat()
+        if initial.st_nlink != 1 or not stat.S_ISREG(initial.st_mode) or initial.st_size > limit:
+            return None
+        stamp = _global_json_stamp(initial)
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            if _global_json_stamp(os.fstat(stream.fileno())) != stamp:
+                return None
+            data = stream.read(limit + 1)
+            if len(data) != initial.st_size or _global_json_stamp(os.fstat(stream.fileno())) != stamp:
+                return None
+            if safe_entry(root, path) and _global_json_stamp(path.lstat()) == stamp:
+                return data
+    except OSError:
+        pass
+    return None
+
+
+def configuration(root, path):
+    try:
+        content = bounded_read(root, path, 1024 * 1024)
+        data = json.loads(content) if content else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def client_root():
+    return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').absolute()
+
+
+def markdown_paths(vault, state):
+    client = client_root()
+    comp = companion.directory(vault)
+    limits, _ = companion.read_limits(state)
+    if comp:
+        for name, detail in LAYERS.items():
+            path = comp / name
+            if safe_entry(vault, path):
+                limit = limits.get(name)
+                if limit is not None:
+                    detail += f' · {limit} karakter' if limit else ' · sınır kapalı'
+                yield vault, 'Hafıza', 'Companion', name, path, detail
+                if name == 'Kurallar.md':
+                    yield vault, 'Kurallar', 'Companion', name, path, detail
+
+    for label, root, config in (('Kasa', vault, vault / '.claude'), ('Claude Code', client, client)):
+        rule = root / 'CLAUDE.md'
+        if safe_entry(root, rule):
+            yield root, 'Kurallar', label, rule.name, rule, 'Claude Code talimatları'
+        groups = [('Skill’ler', config / 'skills', True), ('Alt ajanlar', config / 'agents', False),
+                  ('Komutlar', config / 'commands', False), ('Kurallar', config / 'rules', False)]
+        if root == vault:
+            groups.append(('Skill’ler', vault / '.agents/skills', True))
+        for category, folder, skills in groups:
+            if not safe_entry(root, folder, directory=True):
+                continue
+            for item in sorted(folder.iterdir()):
+                path = item / 'SKILL.md' if skills else item
+                if path.suffix.lower() == '.md' and safe_entry(root, path):
+                    yield root, category, label, item.name, path, None
+
+
+def markdown_items(vault, state, selected=None):
+    from beyin_v3 import _untrusted, effective_visibility, sensitive_source
+    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_lint import _withheld_metadata
+    from beyin_v3_sync import parse
+
+    excluded, report = exclusions(state, vault)
+    if report and report.get('error'):
+        return
+    for root, category, label, name, path, detail in markdown_paths(vault, state):
+        if selected is not None and str(path) != selected:
+            continue
+        relative = path.relative_to(root)
+        if sensitive_source(relative.as_posix()) or any(dir_key(p) in excluded for p in relative.parts[:-1]):
+            continue
+        data = bounded_read(root, path, 65536)
+        if data is None:
+            continue
+        try:
+            text = data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+            metadata, body = parse(text)
+            if (_withheld_metadata(metadata) or effective_visibility(metadata) not in ('internal', 'public')
+                    or _untrusted(metadata)):
+                continue
+        except (ValueError, TypeError, RecursionError):
+            continue
+        yield body, category, label, name, path, detail or f'{len(data)} bayt'
+
+
+def inventory(vault, state):
+    client = client_root()
+    categories = {name: [] for name in ('Hafıza', 'Kurallar', 'Skill’ler', 'Zamanlanmış işler',
+                                        'Hook’lar', 'MCP', 'Eklentiler', 'Alt ajanlar', 'Komutlar')}
+
+    def add(category, group, name, path, detail):
+        categories[category].append({'grup': group, 'ad': name, 'yol': str(path), 'bilgi': detail})
+
+    for _, category, label, name, path, detail in markdown_items(vault, state):
+        add(category, label, name, path, detail)
+
+    for label, root, config in (('Kasa', vault, vault / '.claude'), ('Claude Code', client, client)):
+        for path in (config / 'settings.json', config / 'settings.local.json', root / '.mcp.json'):
+            data = configuration(root, path)
+            for key, category in (('hooks', 'Hook’lar'), ('mcpServers', 'MCP'), ('enabledPlugins', 'Eklentiler')):
+                entries = data.get(key)
+                if isinstance(entries, dict):
+                    for name, value in sorted(entries.items()):
+                        detail = key
+                        if key == 'enabledPlugins':
+                            detail = 'Etkin' if value is True else 'Kapalı'
+                        add(category, label, name, path, detail)
+
+    # Claude Code stores user-scoped MCP server names beside the default configuration directory.
+    if client == Path.home() / '.claude':
+        path = Path.home() / '.claude.json'
+        data = configuration(Path.home(), path)
+        projects = data.get('projects')
+        # Windows keys use forward slashes (D:/notes/vault); Path equality also ignores case there.
+        project = next((value for key, value in projects.items() if Path(key) == Path(vault)),
+                       {}) if isinstance(projects, dict) else {}
+        for label, config in (('Claude Code', data), ('Kasa', project)):
+            servers = config.get('mcpServers') if isinstance(config, dict) else {}
+            if isinstance(servers, dict):
+                for name in sorted(servers):
+                    add('MCP', label, name, path, 'mcpServers')
+
+    home = Path.home()
+    if sys.platform == 'darwin':
+        timers = home / 'Library/LaunchAgents'
+        suffix = '.plist'
+    elif os.name == 'nt':
+        timers = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/Tasks'
+        suffix = ''
+    else:
+        timers = home / '.config/systemd/user'
+        suffix = '.timer'
+    if safe_entry(timers.parent, timers, directory=True):
+        try:
+            for path in sorted(timers.iterdir()):
+                if path.suffix == suffix and safe_entry(timers, path):
+                    add('Zamanlanmış işler', 'Zamanlayıcı tanımları', path.name, path, 'Yerel görev tanımı')
+        except PermissionError:
+            add('Zamanlanmış işler', 'Zamanlayıcı tanımları', timers.name, timers, 'Okuma izni yok')
+    status = scheduled.doctor(state)
+    add('Zamanlanmış işler', 'Beyin', 'scheduled-check', Path(state) / scheduled.RECORD_FILE,
+        status.get('finished_at', 'Henüz koşu kaydı yok') + ' · ' + status['status'])
+    return {'kategoriler': categories}
+
+
+def preview(vault, state, selected):
+    """Use the same admission and privacy checks for listings and individual previews."""
+    from beyin_v3_secrets import redact
+    if not selected:
+        return None
+    for body, *_ in markdown_items(vault, state, selected):
+        return redact(body, state)[0][:2000]
+    return None

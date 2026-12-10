@@ -157,6 +157,31 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertNotIn("[Hafıza geri bildirimi]", self.hook("session-a", "a3", ""))
         self.assertNotIn("[Hafıza geri bildirimi]", self.hook("session-a", "a4", "yanlış"))
 
+    def test_replayed_empty_turn_preserves_later_feedback_target(self):
+        self.note("knowledge/Artemis.md", "artemis", "Artemis calibration owner")
+        self.note("knowledge/Zephyr.md", "zephyr", "Zephyr propulsion engineer")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        session = "feedback-replay"
+        self.assertIn("artemis", self.hook(session, "first", "Artemis calibration owner"))
+        self.hook(session, "empty-1", "")
+        self.hook(session, "empty-2", "")
+        self.assertIn("zephyr", self.hook(session, "latest", "Zephyr propulsion engineer"))
+        self.hook(session, "empty-2", "")
+        self.assertIn("knowledge/Zephyr.md", self.hook(session, "hint", "yanlış"))
+
+        result = self.cli("feedback", "zephyr", "ok", CLAUDE_CODE_SESSION_ID=session)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["feedback"]["ok"], 1)
+
+        database = self.state_path / beyin_v3_usage.DATABASE
+        counts = "SELECT (SELECT COUNT(*) FROM turns), (SELECT COUNT(*) FROM deliveries)"
+        with closing(sqlite3.connect(database)) as db:
+            before_counts = db.execute(counts).fetchone()
+            before_bytes = database.read_bytes()
+            self.hook("untracked-session", "u-empty", "")
+            self.assertEqual(db.execute(counts).fetchone(), before_counts)
+            self.assertEqual(database.read_bytes(), before_bytes)
+
     def test_feedback_auto_resolves_antigravity_conversation_id(self):
         artemis = "knowledge/Artemis Guide.md"
         self.note(artemis, "artemis", "Artemis calibration owner: synthetic antigravity note")
@@ -176,6 +201,10 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
                 input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=60, env=env,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
+            if event == "SessionStart":
+                self.assertNotIn("synthetic antigravity note", res.stdout)
+            else:
+                self.assertIn("synthetic antigravity note", res.stdout)
         before = self.snapshot()
         # Ambiguous outer Claude + Antigravity identities must fail without writing.
         ambiguous = self.cli("feedback", artemis, "ok",
@@ -339,6 +368,179 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
             self.assertIn("artemis", self.hook("session-a", "a2", "Artemis calibration owner"))
         self.assertEqual(self.rows(), {"artemis": (1, 0, 0, 0, 0)})
         self.assertFalse((self.state_path / "hook-error.json").exists())
+
+    def test_session_start_reports_notes_marked_wrong_or_stale_and_lists_them(self):
+        # A note marked wrong was delivered unchanged and only doctor showed a total (#786, #787).
+        artemis, zephyr, vega = "knowledge/Artemis.md", "knowledge/Zephyr.md", "knowledge/Vega.md"
+        self.note(artemis, "artemis", "Artemis calibration owner: synthetic note body A")
+        self.note(zephyr, "zephyr", "Zephyr propulsion engineer: synthetic note body B")
+        self.note(vega, "vega", "Vega telemetry archive: synthetic note body C")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        for session, prompt, target, verdicts in (
+                ("session-a", "Artemis calibration owner", artemis, ("wrong", "stale")),
+                ("session-b", "Zephyr propulsion engineer", zephyr, ("wrong", "ok")),
+                ("session-c", "Vega telemetry archive", vega, ("wrong",))):
+            self.assertIn(target, self.hook(session, session + "-1", prompt))
+            for verdict in verdicts:
+                result = self.cli("feedback", target, verdict, CLAUDE_CODE_SESSION_ID=session)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.note(vega, "vega", "Vega telemetry archive: synthetic note body C", visibility="private")
+        self.assertEqual(self.cli("sync").returncode, 0)
+
+        opening = self.hook("session-d", "d-1", "", event="SessionStart")
+        self.assertIn("Notes marked wrong or stale more often than ok: 1. "
+                      "List them with beyin.py feedback --list.", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(json.loads(listed.stdout)["notes"],
+                         [{"id": "artemis", "source": artemis, "ok": 0, "wrong": 1, "stale": 1}])
+
+    def flag(self, count, body=""):
+        """count synthetic notes, indexed and marked wrong once; returns their sources."""
+        sources = [f"knowledge/Flagged{index:03}.md" for index in range(count)]
+        for index, source in enumerate(sources):
+            self.note(source, f"flagged{index:03}", f"Flagged synthetic note {index}{body}")
+        SyncEngine(self.vault_path, self.state_path).sync()
+        records = [{"id": f"flagged{index:03}", "source": source, "visibility": "public"}
+                   for index, source in enumerate(sources)]
+        beyin_v3_usage.record_injected(self.state_path, records, session="session", turn="one")
+        with closing(sqlite3.connect(self.state_path / beyin_v3_usage.DATABASE)) as db, db:
+            db.execute("UPDATE notes SET wrong = 1")
+        return sources
+
+    def test_session_start_bounds_the_flagged_note_check_and_never_shows_a_partial_count(self):
+        # The opening hashes each flagged note's live file (_eligible); it needs a note-count and
+        # a byte budget like the learning candidate scan (#1126). Over budget: no count at all.
+        from beyin_v3 import MemoryStore
+        limit = getattr(beyin_v3_usage, "OPENING_MAX_FLAGGED_NOTES", 64)  # the line must hold on main too
+        sources = self.flag(limit + 1)
+        opening = self.hook("session-o", "o-1", "", event="SessionStart")
+        self.assertNotIn("Notes marked wrong or stale", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(len(json.loads(listed.stdout)["notes"]), limit + 1)  # the manual list stays exact
+
+        reads = []
+        original = Path.read_bytes
+
+        def counting(path):
+            reads.append(path.name)
+            return original(path)
+
+        store = MemoryStore(self.state_path, self.vault_path, read_only=True)
+        self.addCleanup(store.close)
+        with patch.object(Path, "read_bytes", counting):
+            self.assertIsNone(beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit,
+                                                           max_bytes=10 ** 9))
+            self.assertEqual([name for name in reads if name.startswith("Flagged")], [])
+            exact = beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit + 1, max_bytes=10 ** 9)
+            self.assertEqual(len(exact), limit + 1)
+            reads.clear()
+            total = sum((self.vault_path / source).stat().st_size for source in sources)
+            self.assertIsNone(beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit + 1,
+                                                           max_bytes=total - 1))
+            self.assertEqual([name for name in reads if name.startswith("Flagged")], [])
+            # A file that grew after the last sync: its index payload is small, the live file is not.
+            (self.vault_path / sources[0]).write_bytes(b"x" * (2 * 1024 * 1024))
+            self.assertIsNone(beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=limit + 1,
+                                                           max_bytes=1024 * 1024))
+            self.assertEqual([name for name in reads if name.startswith("Flagged")], [])
+
+    def test_a_note_that_grows_after_the_size_check_is_read_only_up_to_the_budget(self):
+        # The size check is a stat; the freshness gate opens the file later. A file that grows in
+        # between must not be read past the budget, and the result is still no count.
+        import beyin_v3
+        from beyin_v3 import MemoryStore
+        source, = self.flag(1)
+        store = MemoryStore(self.state_path, self.vault_path, read_only=True)
+        self.addCleanup(store.close)
+        budget = 64 * 1024
+        read = []
+        real_read_bytes, real_open, real_policy = Path.read_bytes, open, MemoryStore._homepage_policy
+
+        def grow_then_policy(self_store, records, available=None):
+            (self.vault_path / source).write_bytes(b"x" * (4 * budget))  # after the size check
+            return real_policy(self_store, records, available)
+
+        def counting_read_bytes(path):
+            data = real_read_bytes(path)
+            read.append((path.name, len(data)))
+            return data
+
+        class Counting:
+            def __init__(self, handle, name):
+                self.handle, self.name = handle, name
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.handle.close()
+
+            def read(self, size=-1):
+                data = self.handle.read(size)
+                read.append((self.name, len(data)))
+                return data
+
+        def counting_open(path, mode="r", *args, **kwargs):
+            handle = real_open(path, mode, *args, **kwargs)
+            return Counting(handle, Path(path).name) if "b" in mode else handle
+
+        with patch.object(MemoryStore, "_homepage_policy", grow_then_policy), \
+                patch.object(Path, "read_bytes", counting_read_bytes), \
+                patch.object(beyin_v3, "open", counting_open, create=True):
+            result = beyin_v3_usage.flagged_notes(self.state_path, store, max_notes=8, max_bytes=budget)
+        self.assertLessEqual(sum(size for name, size in read if name == Path(source).name), budget + 1)
+        self.assertIsNone(result)
+
+    def test_the_opening_flagged_check_skips_a_homepage_dependency_that_reads_the_whole_index(self):
+        # A real homepage made by homepage-create (the boundaries fixture) is resolved against the
+        # whole index (_homepage_policy -> self._records()); the opening must not start that read.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import v3_homepage_boundaries_test as fixtures
+        from beyin_v3 import MemoryStore
+        fixture = fixtures.HomepageBoundariesTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.create()
+        fixture.cli("sync")
+        store = MemoryStore(fixture.state, fixture.vault, read_only=True)
+        self.addCleanup(store.close)
+        page, = [record for record in store._records() if record.get("source") == fixture.page]
+        self.assertIsNot(page.get("trusted"), False)  # a valid homepage, not a withheld copy
+        beyin_v3_usage.record_injected(fixture.state, [page], session="session", turn="one")
+        with closing(sqlite3.connect(fixture.state / beyin_v3_usage.DATABASE)) as db, db:
+            db.execute("UPDATE notes SET wrong = 1")
+        self.assertEqual([item["id"] for item in beyin_v3_usage.flagged_notes(fixture.state, store)], [page["id"]])
+        with patch.object(MemoryStore, "_records", side_effect=AssertionError("whole index read")):
+            self.assertIsNone(beyin_v3_usage.flagged_notes(fixture.state, store, max_notes=8, max_bytes=10 ** 6))
+
+    def test_session_start_omits_the_flagged_count_when_the_notes_exceed_the_byte_budget(self):
+        self.flag(1, body=" " + "x" * getattr(beyin_v3_usage, "OPENING_MAX_FLAGGED_BYTES", 512 * 1024))
+        opening = self.hook("session-p", "p-1", "", event="SessionStart")
+        self.assertNotIn("Notes marked wrong or stale", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual([item["id"] for item in json.loads(listed.stdout)["notes"]], ["flagged000"])
+
+    def test_flagged_note_renamed_to_a_name_usage_never_tracks_is_not_listed(self):
+        # The id survives a rename; the new name is one the usage counters reject.
+        ordinary, renamed = "knowledge/Ordinary.md", "knowledge/private-plan.md"
+        self.note(ordinary, "ordinary", "Ordinary harbor schedule: synthetic note body", visibility="internal")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        self.assertIn(ordinary, self.hook("session-a", "a-1", "Ordinary harbor schedule"))
+        result = self.cli("feedback", ordinary, "wrong", CLAUDE_CODE_SESSION_ID="session-a")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.cli("feedback", "--list").stdout)["notes"],
+                         [{"id": "ordinary", "source": ordinary, "ok": 0, "wrong": 1, "stale": 0}])
+        (self.vault_path / ordinary).unlink()
+        self.note(renamed, "ordinary", "Ordinary harbor schedule: synthetic note body", visibility="internal")
+        self.assertEqual(self.cli("sync").returncode, 0)
+
+        opening = self.hook("session-b", "b-1", "", event="SessionStart")
+        self.assertNotIn("Notes marked wrong or stale", opening)
+        listed = self.cli("feedback", "--list")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(json.loads(listed.stdout)["notes"], [])
 
     def test_default_internal_visibility_tracks_injection_citation_and_feedback(self):
         internal_explicit = "knowledge/InternalGuide.md"

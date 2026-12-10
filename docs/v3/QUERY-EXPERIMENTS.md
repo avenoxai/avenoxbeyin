@@ -19,7 +19,8 @@ python scripts/compare_v3_queries.py --fixture tests/fixtures/v3/turkish_query_p
   biçimindedir. **Bütün sorular** tam bir kez bulunmalıdır; değiştirmediğiniz
   kontrol sorularını da aynı metinle yazın. Eksik/ek/yinelenen kimlik, boş sorgu
   veya etiketi değiştirme girişimi reddedilir. Böylece yalnız iyileşen soruları
-  seçerek bir karşılaştırma üretilemez.
+  seçerek bir karşılaştırma üretilemez. `--variants` dosyası UTF-8 olarak,
+  BOM ile veya BOM olmadan kaydedilebilir.
 - İki kol aynı geçici korpus ve hedef etiketleriyle çalışır. Runtime, kayıt
   tokenizasyonu, kalıcı ayarlar veya canlı kasa değiştirilmez. Model çağrısı yoktur.
 - `non_strict`, normal not düzeyi aramayı; `context`, ortak strict passage
@@ -58,7 +59,8 @@ kapısı henüz yok. Kaynak repo üzerinden mevcut passage değerlendirmesi kull
 python scripts/evaluate_v3_passages.py --vault /kasanizin/yolu --questions /ozel/konum/sorular.json
 ```
 
-Windows'ta da tam yolları tırnak içine alabilirsiniz. Soru dosyasının biçimi:
+Windows'ta da tam yolları tırnak içine alabilirsiniz. `--questions` dosyası
+UTF-8 olarak, BOM ile veya BOM olmadan kaydedilebilir. Soru dosyasının biçimi:
 
 ```json
 {

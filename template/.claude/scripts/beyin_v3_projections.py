@@ -11,7 +11,8 @@ import time
 import tempfile
 import math
 
-from beyin_v3 import _receipt_lf, effective_visibility
+from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
+                      _status_word, _untrusted, effective_visibility, inside_nested_checkout)
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -75,7 +76,7 @@ def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
 
 
-def _hidden_ref_sources(db, refs):
+def _hidden_ref_sources(db, refs, vault=None):
     """Sources that default internal context never shows: indexed records behind the _eligible
     visibility/trust gate, every path under a directory the last sync kept out of the index, and
     every source the last sync could not read or parse.
@@ -94,6 +95,15 @@ def _hidden_ref_sources(db, refs):
         return '/'.join(dir_key(part) for part in ref.replace('\\', '/').split('/'))
 
     hidden = {ref for ref in refs if sensitive_source(ref)}
+    if vault is not None:
+        root = Path(vault).resolve()
+        for ref in refs:
+            try:
+                target = (root / ref).resolve()
+                if not target.is_relative_to(root) or inside_nested_checkout(root, target):
+                    hidden.add(ref)
+            except (OSError, RuntimeError, ValueError):
+                hidden.add(ref)
     # View provenance survives removal of its indexed privacy/trust metadata.
     # All claimed paths and proven aliases are withheld, including in fresh state.
     try:
@@ -133,8 +143,7 @@ def _hidden_ref_sources(db, refs):
                 rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
         for source, payload in rows:
             record = json.loads(payload)
-            if (effective_visibility(record) not in ('public', 'internal') or record.get('trust') == 'untrusted' or
-                    record.get('trusted') is False or record.get('status') == 'untrusted' or record.get('kind') == 'untrusted'):
+            if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
                 hidden.add(source)
     return hidden
 
@@ -152,6 +161,104 @@ def _withheld_view_receipts(db):
         return {row[0] for row in db.execute('SELECT id FROM receipt_view_receipts')}
     return set()
 
+
+def render(metadata, body):
+    return '---\n' + json.dumps(metadata, ensure_ascii=False, indent=2) + '\n---\n' + body
+
+
+def _receipt_harness(event):
+    """Receipt source fields naming the client; RECEIPT_CLIENTS persist as manual + client (#385).
+
+    Released 3.12.0 and older reject an unknown `harness` in a receipt source, so a receipt
+    written here would degrade their sync after a rollback or on another device that shares the
+    vault. They ignore `client`. The runtime index keeps the client name as the harness, so the
+    receipt still closes that client's checkpoint and Stop reminder.
+    """
+    harness = event['harness']
+    if harness in RECEIPT_CLIENTS:
+        return {'harness': 'manual', 'client': harness}
+    fields = {'harness': harness}
+    if isinstance(event.get('client'), str):
+        fields['client'] = event['client']
+    return fields
+
+
+EXTERNAL_REASON_PREFIX = 'Kasa dışı iş gerekçesi: '
+
+
+def external_work_reason(event):
+    """Portable external declaration: the sole legacy ref is this receipt itself."""
+    ident, summary = event.get('event_id'), event.get('summary')
+    if (not isinstance(ident, str) or not isinstance(summary, str)
+            or event.get('refs') != ['receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md']):
+        return None
+    first, separator, _ = summary.partition('\n\n')
+    if separator and first.startswith(EXTERNAL_REASON_PREFIX):
+        return first[len(EXTERNAL_REASON_PREFIX):].strip() or None
+    return None
+
+
+def render_receipt(event):
+    """A receipt source as receipt() writes it; SessionStart compares an indexed event with it."""
+    metadata = {'kind': 'receipt', 'event_id': event['event_id'], **_receipt_harness(event),
+                'refs': event['refs'], 'visibility': 'internal'}
+    for field in ('links', 'created_at', 'session'):
+        if event.get(field):
+            metadata[field] = event[field]
+    return render(metadata, event['summary'] + '\n')
+
+
+def review_health(store, today=None, source_verified=False):
+    """Notes whose own `review_at` date has come: an idea to revisit, not a task to do.
+
+    Only notes that set `review_at` are decoded (the payload is prefiltered in SQLite, so a
+    vault without the field pays no whole-index read); a retired note (by status or by another
+    note's supersedes) or a rejected one is not listed. A date in the rejected_at/due_at grammar
+    (time and offset ignored) on or before today (local) is due, oldest first; any other value
+    is listed apart instead of being guessed. An empty property (`review_at:` left by Obsidian)
+    or a Templater placeholder is not a date yet and is skipped. Information only.
+    """
+    today = today or datetime.now().date()
+    with store._connect() as db:
+        # _json() writes compact keys, so every record that sets the field contains this text.
+        records = [json.loads(row[0]) for row in db.execute(
+            'SELECT payload FROM records WHERE instr(payload, ?) > 0 ORDER BY id', ('"review_at":',))]
+    # Triage is a source-facing read without sync: never advertise stale/private
+    # indexed metadata. Doctor retains its existing diagnostic index view.
+    stale_count = 0
+    if source_verified:
+        records, stale_count = store._eligible(records=records)
+    candidates = []
+    for record in records:
+        value = record.get('review_at')
+        if ('review_at' not in record or value is None or (isinstance(value, str) and (
+                not value.strip() or re.fullmatch(r'\{\{[^{}\n]*\}\}', value.strip()))) or
+                _rejected_inference(record) or _status_word(record) in RETIRED_STATUSES):
+            continue
+        candidates.append(record)
+    superseded = store._superseded_ids() if candidates else set()
+    due, invalid = [], []
+    for record in candidates:
+        if record.get('id') in superseded:
+            continue
+        value = record['review_at']
+        try:
+            when = (datetime.strptime(value[:10], '%Y-%m-%d').date()
+                    if isinstance(value, str) and REJECTED_AT.fullmatch(value) else None)
+        except ValueError:
+            when = None
+        if when is None:
+            invalid.append({'id': record.get('id'), 'source': record.get('source'), 'review_at': value})
+        elif when <= today:
+            due.append({'id': record.get('id'), 'source': record.get('source'), 'review_at': when.isoformat(),
+                        'days_overdue': (today - when).days})
+    due.sort(key=lambda entry: (-entry['days_overdue'], entry['source'] or ''))
+    invalid.sort(key=lambda entry: entry['source'] or '')
+    result = {'due_count': len(due), 'due': due[:20], 'invalid_count': len(invalid), 'invalid': invalid[:20],
+              'truncated': len(due) > 20 or len(invalid) > 20}
+    if source_verified:
+        result['stale_count'] = stale_count
+    return result
 
 def latest_receipts(db, vault, sessions=None):
     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
@@ -188,7 +295,7 @@ def latest_receipts(db, vault, sessions=None):
             refs = [ref for ref in event.get('refs') or [] if isinstance(ref, str)] if isinstance(event.get('refs'), list) else []
             if not (vault / source).is_symlink() and _vault_file(vault, source):
                 readable.append((index, source, event, [source, *refs]))
-        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs])
+        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault)
         for index, source, event, refs in readable:
             if not hidden.intersection(refs):
                 position, batch_size = index + 1, 1
@@ -216,7 +323,7 @@ def _within(bound, stamp, day, lower):
 
 
 def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, until=None, *,
-                    source_allowed=None, include_session=False):
+                    source_allowed=None, include_session=False, evidence_status=None):
     """A bounded, source-linked activity view; summaries remain agent claims.
 
     With a vault, receipts whose own source file is gone are omitted, and refs that no longer
@@ -290,9 +397,11 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
     shown = [(stamp, source, event, day, [ref for ref in event.get('refs') or [] if isinstance(ref, str)]
               if isinstance(event.get('refs'), list) else []) for stamp, _, source, event, day in matches[:limit]]
-    hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs]) if vault is not None else set()
+    hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault) if vault is not None else set()
     items = []
     for stamp, source, event, day, refs in shown:
+        if external_work_reason(event):
+            refs = []  # The compatibility self-reference is never evidence of a changed note.
         kept, private, missing = [], 0, 0
         for ref in refs:
             if ref in hidden:
@@ -306,6 +415,8 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
         withhold = private or (source_allowed is not None and missing)
         item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if withhold else event['summary'],
                 'source': source, 'refs': kept}
+        if evidence_status is not None and not withhold:
+            item['write_evidence'] = evidence_status(event)
         if include_session:
             item.update(session=event.get('session'), client=event.get('client') or event.get('harness'))
         if withhold:
@@ -673,17 +784,21 @@ def is_receipt_view_conflict(item):
             item.get('reason') in RECEIPT_VIEW_REASONS)
 
 
+def is_informational_sync_warning(item):
+    """True for a warning whose source is indexed: it keeps the sync succeeded and blocks no write.
+
+    Numbered copy, missing-receipt-source and privacy-frontmatter (#963) warnings are these."""
+    return isinstance(item, dict) and (str(item.get('reason', '')).startswith('possible file sync copy') or
+                                       item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter'))
+
+
 def is_actionable_sync_warning(item):
     """True for sync warnings that excluded or flagged a note/source, excluding info-only and receipt views.
 
     A privacy_frontmatter warning (#963) is not one: its note is indexed as private and the sync
     stays succeeded, and its path must not reach doctor's sync_warnings or the SessionStart count
     (agent_sync_warnings withholds it everywhere but `sync`)."""
-    if not isinstance(item, dict):
-        return False
-    reason = str(item.get('reason', ''))
-    if (reason.startswith('possible file sync copy') or
-            item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter')):
+    if not isinstance(item, dict) or is_informational_sync_warning(item):
         return False
     if item.get('kind') == 'receipt_view' or is_receipt_view_conflict(item):
         return False
@@ -880,6 +995,9 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
     _hash, _, render = engine.projection_helpers()
     from beyin_v3_preferences import read_daily_layout
     layout = read_daily_layout(engine.root)
+    if layout == 'off' and not include_human_daily:
+        return {}
+    # Comparison can still reproduce a prior view; it never grants write authority.
     tracked = {row[0] for row in receipt_view_rows(db)}
     migration = engine.state/'v2-migration.json'
     previous = json.loads(migration.read_text(encoding='utf-8')) if migration.exists() else {}
@@ -890,7 +1008,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
     # An ownership proof selects a few linked receipts; skip parsing the rest.
     events = [json.loads(payload) for event_id, payload in rows
               if receipt_sources is None or 'receipts/' + _hash(event_id) + '.md' in receipt_sources]
-    hidden = set() if released_format else _hidden_ref_sources(db, [ref for event in events for ref in _event_refs(event)])
+    hidden = set() if released_format else _hidden_ref_sources(db, [ref for event in events for ref in _event_refs(event)], engine.root)
     for event in events:
         source = 'receipts/' + _hash(event['event_id']) + '.md'
         if source in historical or not event.get('created_at'):
@@ -1077,6 +1195,8 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
                 discovered[relative] = _hash(raw)
         except (ValueError, OSError, UnicodeError):
             continue  # the scan already reported unsafe paths; no new ownership
+    from beyin_v3_preferences import read_daily_layout
+    layout_off = read_daily_layout(engine.root) == 'off' if discovered else False
     comparison_views = None
     for relative, observed_hash in discovered.items():
         if relative in desired:
@@ -1087,7 +1207,7 @@ def _adopt_stale_receipt_views(engine, db, desired, _hash):
         alternate = ('daily/' + relative[len('daily/v3/'):] if relative.startswith('daily/v3/')
                      else 'daily/v3/' + relative[len('daily/'):] if relative.startswith('daily/') else None)
         expected = desired.get(alternate)
-        if expected is None and alternate is not None:
+        if expected is None and alternate is not None and not layout_off:
             # A human-owned target is absent from the write plan, but its
             # deterministic receipt bytes can still prove the old view unchanged.
             if comparison_views is None:
@@ -1249,7 +1369,10 @@ def _retire_stale_views(engine, db, desired, _hash, recover_views=False, recover
 _FRONTMATTER_KEY = r'(?:^|[\s{,])["\']?%s["\']?\s*[:=]\s*'
 _FRONTMATTER_GENERATED = re.compile(_FRONTMATTER_KEY % 'generated' + r'true\b', re.M)
 _FRONTMATTER_UPDATED = re.compile(_FRONTMATTER_KEY % '(?:updated|modified)' +
-                                  r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?)', re.M)
+                                  r'["\']?([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?'
+                                  r'(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?)'
+                                  # Don't salvage a shorter date/time prefix from an invalid timestamp.
+                                  r'(?![0-9T:.+\-]| [0-9])', re.M)
 
 
 # Agent concepts live in knowledge/; the official template keeps human-curated notes in 500-Knowledge/.
@@ -1261,8 +1384,29 @@ NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
-    return (relative.startswith(DISTILLATION_ROOTS) and relative.endswith('.md') and
-            not any(relative == item or relative.startswith(item) for item in NOT_DISTILLATION))
+    # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
+    # an old INDEX.MD or LOG.MD seed stays a seed.
+    folded = relative.casefold()
+    return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
+            not any(folded == item or folded.startswith(item) for item in NOT_DISTILLATION))
+
+
+def _note_frontmatter(path):
+    """Frontmatter text from a note's first 4096 bytes ('' without one); raises OSError."""
+    with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
+        head = handle.read(4096).decode('utf-8-sig', errors='ignore')
+    end_idx = head.find('\n---', 3) if head.startswith('---') else -1
+    return head[3:end_idx] if end_idx != -1 else ''
+
+
+def is_distillation(vault, relative):
+    """A distilled note whose frontmatter does not mark it generated: doctor and the Stop hook agree."""
+    if not is_distilled_note(relative):
+        return False
+    try:
+        return not _FRONTMATTER_GENERATED.search(_note_frontmatter(Path(vault) / relative))
+    except OSError:
+        return False
 
 
 def knowledge_freshness(vault, db, now=None):
@@ -1277,7 +1421,7 @@ def knowledge_freshness(vault, db, now=None):
         knowledge_dir = vault / root
         if not knowledge_dir.is_dir():
             continue
-        for path in sorted(knowledge_dir.rglob('*.md')):
+        for path in sorted(knowledge_dir.rglob('*')):  # '*.md' is case-sensitive on Linux; is_distilled_note filters
             if path.is_symlink() or not path.is_file():
                 continue
             try:
@@ -1288,12 +1432,9 @@ def knowledge_freshness(vault, db, now=None):
                 continue
             try:
                 mtime = path.stat().st_mtime
-                with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
-                    head = handle.read(4096).decode('utf-8', errors='ignore')
+                frontmatter = _note_frontmatter(path)
             except OSError:
                 continue
-            end_idx = head.find('\n---', 3) if head.startswith('---') else -1
-            frontmatter = head[3:end_idx] if end_idx != -1 else ''
             if _FRONTMATTER_GENERATED.search(frontmatter):
                 continue
             # git checkout, clone and iCloud restore reset mtime; a recorded updated/modified date wins.
@@ -1301,7 +1442,8 @@ def knowledge_freshness(vault, db, now=None):
             # A bare date keeps the same-day mtime, so receipts earlier that day do not count as later.
             if m and not (len(m.group(1)) == 10 and datetime.fromtimestamp(mtime).date().isoformat() == m.group(1)):
                 try:
-                    mtime = datetime.fromisoformat(m.group(1).replace(' ', 'T')).timestamp()
+                    # Z or an offset fixes the instant; a bare time stays local wall time, as before.
+                    mtime = datetime.fromisoformat(m.group(1).replace(' ', 'T').replace('Z', '+00:00')).timestamp()
                 except (ValueError, OverflowError, OSError):
                     pass
             if latest_mtime is None or mtime > latest_mtime:

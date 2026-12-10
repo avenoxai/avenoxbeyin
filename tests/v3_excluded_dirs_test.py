@@ -415,6 +415,64 @@ class ArchiveHintTest(unittest.TestCase):
         self.assertIsNone(index_settings.archive_hint(records))
         self.assertIsNone(index_settings.archive_hint([]))
 
+    def test_private_notes_under_archive_directories_are_not_pointed_at(self):
+        # Private notes never reach automatic context, so the advice to retire or exclude them
+        # has nothing to fix. companion-compact writes its monthly archives with exactly this
+        # metadata under the companion folder's `Arşiv/` directory.
+        records = [
+            {'source': '🔮 850-Companion/Arşiv/Last-Session-2026-12.md', 'kind': 'note', 'visibility': 'private',
+             'title': 'Last-Session.md arşivi 2026-12'},
+            {'source': '🔮 850-Companion/Arşiv/Threads-2026-11.md', 'kind': 'note', 'visibility': 'private',
+             'title': 'Threads.md arşivi 2026-11'},
+            {'source': '📦 900-Archive/gizli.md', 'visibility': 'private', 'status': 'active'},
+        ]
+        self.assertIsNone(index_settings.archive_hint(records))
+        records.append({'source': '📦 900-Archive/acik.md', 'visibility': 'internal'})
+        records.append({'source': 'archive/kamu.md', 'visibility': 'public'})
+        hint = index_settings.archive_hint(records)
+        self.assertEqual(hint['notes'], 2)
+        self.assertEqual(hint['dirs'], [{'dir': 'archive', 'notes': 1}, {'dir': '📦 900-Archive', 'notes': 1}])
+        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-private-') as tmp:
+            self.assertNotIn('archive_hint', index_settings.doctor(Path(tmp), None, records=records[:3]))
+
+    def test_visibility_uses_the_engine_classifier_for_current_and_older_rows(self):
+        # doctor reads the stored payloads as JSON. Rows written before #963 can still hold
+        # `visibility: internal` next to a privacy flag, tag or case-variant key; the engine's
+        # effective_visibility() counts those as private, and so must the hint.
+        private_rows = [
+            {'source': '📦 900-Archive/guncel.md', 'visibility': 'private'},
+            {'source': '📦 900-Archive/bayrak.md', 'visibility': 'internal', 'private': True},
+            {'source': '📦 900-Archive/gizli.md', 'visibility': 'internal', 'gizli': 'evet'},
+            {'source': '📦 900-Archive/etiket.md', 'visibility': 'internal', 'tags': ['private']},
+            {'source': '📦 900-Archive/anahtar.md', 'visibility': 'internal', 'Visibility': 'Private'},
+        ]
+        open_rows = [
+            {'source': '📦 900-Archive/acik.md', 'visibility': 'internal'},
+            {'source': '📦 900-Archive/kamu.md', 'visibility': 'public'},
+            {'source': '📦 900-Archive/varsayilan.md'},  # no visibility -> internal
+            {'source': '📦 900-Archive/hayir.md', 'visibility': 'internal', 'private': 'hayır'},  # explicit no
+        ]
+        retired_rows = [
+            {'source': '📦 900-Archive/emekli.md', 'visibility': 'internal', 'status': 'archived'},
+            {'source': '📦 900-Archive/eski.md', 'visibility': 'public', 'status': 'superseded'},
+        ]
+        rows = [json.loads(json.dumps(row)) for row in private_rows + open_rows + retired_rows]
+        self.assertEqual(index_settings.archive_hint(rows)['notes'], len(open_rows))
+        self.assertIsNone(index_settings.archive_hint(private_rows + retired_rows))
+        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-legacy-') as tmp:
+            report = index_settings.doctor(Path(tmp), None, records=rows)
+            self.assertEqual(report['archive_hint']['dirs'], [{'dir': '📦 900-Archive', 'notes': len(open_rows)}])
+
+    def test_path_only_inputs_keep_their_behaviour(self):
+        # Without payloads there is no visibility to read: plain paths count, and a
+        # (source, retired) pair is skipped only when it says retired.
+        self.assertEqual(index_settings.archive_hint(['📦 900-Archive/a.md', 'notes/b.md'])['notes'], 1)
+        pairs = [('📦 900-Archive/a.md', True), ('📦 900-Archive/b.md', False), ('archive/c.md',)]
+        self.assertEqual(index_settings.archive_hint(pairs)['notes'], 2)
+        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-paths-') as tmp:
+            report = index_settings.doctor(Path(tmp), None, ['📦 900-Archive/a.md', 'archive/b.md'])
+            self.assertEqual(report['archive_hint']['notes'], 2)
+
     def test_doctor_leaves_out_what_the_list_already_covers(self):
         with tempfile.TemporaryDirectory(prefix='beyin-index-archive-hint-') as tmp:
             state = Path(tmp)
@@ -429,6 +487,28 @@ class ArchiveHintTest(unittest.TestCase):
             self.assertEqual(report['archive_hint']['names'], ['archive'])
             (state / 'index.json').write_bytes(json.dumps({'excluded_dirs': ['📦 900-Archive', 'archive']}).encode('utf-8'))
             self.assertNotIn('archive_hint', index_settings.doctor(state, None, records=records))
+
+    def test_doctor_excludes_tuple_records_and_handles_missing_dict_source(self):
+        with tempfile.TemporaryDirectory(prefix='beyin-index-tuple-') as tmp:
+            state = Path(tmp)
+            records = [
+                ('📦 900-Archive/not1.md', False),
+                ('archive/not2.md', False),
+                ('archive/retired.md', True),
+            ]
+            report = index_settings.doctor(state, None, records=records)
+            self.assertEqual(report['archive_hint']['names'], ['archive', '📦 900-Archive'])
+            self.assertEqual(report['archive_hint']['notes'], 2)
+
+            (state / 'index.json').write_bytes(json.dumps({'excluded_dirs': ['📦 900-Archive']}).encode('utf-8'))
+            report = index_settings.doctor(state, None, records=[*records, ()])
+            self.assertEqual(report['archive_hint']['names'], ['archive'])
+            self.assertEqual(report['archive_hint']['notes'], 1)
+
+            (state / 'index.json').write_bytes(json.dumps({'excluded_dirs': ['📦 900-Archive', 'archive']}).encode('utf-8'))
+            self.assertNotIn('archive_hint', index_settings.doctor(
+                state, None, records=[('📦 900-Archive/not1.md', False), ['archive/not2.md', False], {'source': None}],
+            ))
 
     def test_doctor_human_formatting_includes_archive_hint(self):
         entry = load_file('beyin_entry_archive_probe', ROOT / 'scripts/beyin_entry.py')

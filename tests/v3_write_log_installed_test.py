@@ -19,11 +19,12 @@ from v3_package_helpers import install, isolated_env  # noqa: E402
 # Loaded only by a child that names this folder in PYTHONPATH: it slows the reads of one note,
 # as a slow or remote disk would, without touching the installed runtime.
 SLOW_READ = '''
-import os, pathlib, time
+import os, pathlib, sys
 _real = pathlib.Path.read_bytes
 def read_bytes(self):
     if self.name == os.environ.get('SLOW_NOTE'):
-        time.sleep(float(os.environ['SLOW_SECONDS']))
+        pathlib.Path(os.environ['READER_READY']).touch()
+        sys.stdin.buffer.read()  # The parent closes the pipe after the write.
     return _real(self)
 pathlib.Path.read_bytes = read_bytes
 '''
@@ -77,12 +78,18 @@ class InstalledWriteLogTest(unittest.TestCase):
         inject = self.root / 'inject'
         inject.mkdir()
         (inject / 'sitecustomize.py').write_text(SLOW_READ, encoding='utf-8')
-        # Longer than the index's own busy timeout: a reader holding its lock this long cost the write.
+        ready = self.root / 'reader-ready'
+        # Keep hashing suspended until the independent write finishes.
         reader = subprocess.Popen([sys.executable, str(self.vault / 'beyin.py'), 'session-writes', '--session', 'reader-s'],
-                                  cwd=str(self.vault), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                  env=dict(self.env, PYTHONPATH=str(inject), SLOW_NOTE='slow.md', SLOW_SECONDS='12'))
+                                  cwd=str(self.vault), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  env=dict(self.env, PYTHONPATH=str(inject), SLOW_NOTE='slow.md',
+                                           READER_READY=str(ready)))
         self.addCleanup(reader.kill)
-        time.sleep(3)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and reader.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready.exists(), 'reader did not reach the slow note')
         self.assertIsNone(reader.poll(), 'the reader should still be hashing the slow note')
         started = time.monotonic()
         self.create('notes/during.md', 'written while the reader hashes')
@@ -270,7 +277,8 @@ class InstalledWriteLogTest(unittest.TestCase):
     def test_a_receipt_alone_creates_the_log_file_without_a_write_table(self):
         self.create('notes/plain.md', 'written outside any client')
         self.assertFalse((self.state / 'writes.sqlite3').exists())
-        self.receipt('receipt-only', ['notes/plain.md'], 'only-a-receipt')
+        receipt = self.receipt('receipt-only', ['notes/plain.md'], 'only-a-receipt')
+        self.assertEqual(receipt['evidence']['status'], 'unknown')
         with closing(sqlite3.connect(self.state / 'writes.sqlite3')) as db:
             tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual(tables, {'log_binding', 'receipt_write_context'})

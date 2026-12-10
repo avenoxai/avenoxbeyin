@@ -3,6 +3,7 @@
 The persistent OS lock is vault-local: an MSIX AppData redirect can split even a
 pinned state path between clients. Uncooperative editors do not take this lock.
 """
+from collections import Counter
 from contextlib import contextmanager
 import hashlib
 import base64
@@ -93,8 +94,8 @@ def decode_utf8(raw, what='source'):
                              '(lone surrogates and CESU-8 are rejected)') from exc
 
 
-def require_utf8_text(value, what):
-    """Reject a str holding surrogate code points; other types are left to the caller.
+def require_utf8_text(value, what, *, allow_nul=False):
+    """Reject surrogates and (by default) NUL bytes; other types are left to the caller.
 
     A str only keeps surrogates that could not form a character: JSON decodes a valid
     \\ud83d\\ude00 escape pair to one character. Adjacent high/low code points came from
@@ -105,6 +106,11 @@ def require_utf8_text(value, what):
         return value
     match = _SURROGATE.search(value)
     if match is None:
+        if not allow_nul:
+            nul = value.find('\x00')
+            if nul != -1:
+                raise ValueError(what + ' cannot contain NUL byte (U+0000 at character %d); '
+                                 'nothing was written' % nul)
         return value
     at = match.start()
     where = 'character %d' % at
@@ -153,7 +159,7 @@ def _require_request_text(request):
         for index, edit in enumerate(edits):
             if isinstance(edit, dict):
                 for key in ('old', 'new'):
-                    require_utf8_text(edit.get(key), 'edits[%d].%s' % (index, key))
+                    require_utf8_text(edit.get(key), 'edits[%d].%s' % (index, key), allow_nul=(key == 'old'))
 
 
 def _unlinked(path):
@@ -703,6 +709,7 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
 
 # A line break in an edit anchor: a whole CRLF pair or a bare LF, never the LF half of a pair.
 _ANCHOR_LINE_BREAK = r'(?:\r\n|(?<!\r)\n)'
+_RULE_CHANGE_CONTEXT_BUDGET = 2 * 1024 * 1024
 
 
 def _anchor_matches(text, old, crlf):
@@ -727,6 +734,223 @@ def _anchor_matches(text, old, crlf):
     pattern = _ANCHOR_LINE_BREAK.join(re.escape(piece) for piece in re.split(r'\r?\n', old))
     return [(match.start(), match.start() + len(match.group(1)))
             for match in re.finditer('(?=(%s))' % pattern, text)]
+
+
+def _replace_anchor(text, start, end, new, crlf):
+    # A whole-note replacement states its exact bytes. Only partial edits inherit CRLF.
+    if crlf and (start, end) != (0, len(text)):
+        new = new.replace('\r\n', '\n').replace('\n', '\r\n')
+    return text[:start] + new + text[end:]
+
+
+def _rule_lines(text, *, body_only=False):
+    from beyin_v3_companion import FENCE, RULE
+    from beyin_v3_sync import parse
+    if not body_only:
+        _, text = parse(text)
+    fence = None
+    for line in text.splitlines():
+        marker = FENCE.match(line)
+        if marker:
+            delimiter = marker.group(1)
+            if fence is None:
+                fence = delimiter
+            elif delimiter.startswith(fence):
+                fence = None
+        elif fence is None and len(line) <= 1000 and RULE.match(line):
+            yield line.strip()
+
+
+def _replaced_rules(original, edits, removed, added, *, in_context=False):
+    """(old line, new line) pairs that one targeted edit replaced: the old line is in that edit's
+    matched lines and leaves the file, the new line is in what the same edit wrote.
+
+    The response verifies unambiguous pairs against each edit's Markdown context.
+    Repeat counts retain their original matching rules.
+    """
+    crlf = '\r\n' in original
+    text = original
+    context_budget = _RULE_CHANGE_CONTEXT_BUDGET
+    pairs = set()
+    for edit in edits or ():
+        old, new = (edit.get('old'), edit.get('new')) if isinstance(edit, dict) else (None, None)
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            continue
+        matches = _anchor_matches(text, old, crlf)
+        if len(matches) != 1:
+            continue
+        start, end = matches[0]
+        first = text.rfind('\n', 0, start) + 1
+        last = text.find('\n', end)
+        last = len(text) if last < 0 else last
+        before_text = text[first:last]
+        after_text = text[first:start] + new + text[end:last]
+        if in_context and first == 0:
+            before_text = before_text.removeprefix('\ufeff')
+            after_text = after_text.removeprefix('\ufeff')
+        before = {line.strip() for line in before_text.splitlines()}
+        after = {line.strip() for line in after_text.splitlines()}
+        gone, written = (before - after) & removed, (after - before) & added
+        if in_context:
+            if new == old:
+                continue
+            previous, text = text, _replace_anchor(text, start, end, new, crlf)
+            if not gone or not written:
+                continue
+            # Confirm the candidates as rules in context. A fenced copy can share their text.
+            prefix = previous[:first].removeprefix('\ufeff')
+            needs_prefix = prefix.lstrip().startswith('---') or any(
+                marker in prefix for marker in ('```', '~~~', '<<<<<<<'))
+            scope_start = 0 if needs_prefix else first
+            before_scope = previous[scope_start:last]
+            after_end = last + len(text) - len(previous)
+            after_scope = text[scope_start:after_end]
+            context_budget -= len(before_scope) + len(after_scope)
+            if context_budget < 0:
+                return set()  # Bound optional parsing under the writer lock.
+            if scope_start == 0:
+                before_scope = before_scope.removeprefix('\ufeff')
+                after_scope = after_scope.removeprefix('\ufeff')
+            try:
+                before_counts = Counter(_rule_lines(before_scope, body_only=bool(scope_start)))
+                after_counts = Counter(_rule_lines(after_scope, body_only=bool(scope_start)))
+            except ValueError:
+                continue  # An intermediate edit may temporarily leave invalid frontmatter.
+            gone = {line for line in gone if after_counts[line] < before_counts[line]}
+            written = {line for line in written if after_counts[line] > before_counts[line]}
+            if len(gone) != 1 or len(written) != 1:
+                continue  # A block replacement does not establish individual pairs.
+        pairs.update((old_line, new_line) for old_line in gone for new_line in written)
+    return pairs
+
+
+def _rule_change(original, updated, edits):
+    """Unambiguous rule replacements in Kurallar.md, as {'old', 'new'}, in file order.
+
+    Only informs: whether the new wording reverses the old one is not decided here, and nothing
+    is rejected. Pairs come from the same edit and do not depend on similarity.
+    """
+    old = Counter(_rule_lines(original.removeprefix('\ufeff')))
+    new = Counter(_rule_lines(updated.removeprefix('\ufeff')))
+    added = new - old
+    if len(old) > 1000 or sum(added.values()) > 20:
+        return None  # the same bound as the repeat diagnostics
+    removed = {line for line in old if not new[line]}
+    if not removed or not added:
+        return None
+    pairs = _replaced_rules(original, edits, removed, set(added), in_context=True)
+    old_order = {line: index for index, line in enumerate(old)}
+    new_order = {line: index for index, line in enumerate(new)}
+    ordered = sorted(pairs, key=lambda pair: (old_order[pair[0]], new_order[pair[1]]))
+    return [{'old': gone, 'new': line} for gone, line in ordered] or None
+
+
+def _similar_rule(engine, source, original, updated, edits=None):
+    """Repeat counts for Kurallar.md and a hint about one newly added rule.
+
+    Word overlap cannot tell a repeat, a reversal and an independent rule apart, so similarity
+    is only a hint and changes no count. A count grows only for an exact repeat of a rule line,
+    and moves to a new wording only when one edit replaced the old line with it.
+    """
+    from beyin_v3 import _tokens
+    from beyin_v3_companion import rule_scopes, SCOPE_TAG
+    from beyin_v3_writelog import connect_log, source_key
+    old = Counter(_rule_lines(original))
+    new = Counter(_rule_lines(updated))
+    added = new - old
+    # Bound diagnostics for huge rewrites without delaying the actual edit.
+    if len(old) > 1000 or sum(added.values()) > 20:
+        return
+
+    def similarity(line, existing):
+        if line == existing:
+            return 1.0
+        terms, old_terms = _tokens(SCOPE_TAG.sub('', line)), _tokens(SCOPE_TAG.sub('', existing))
+        common = terms & old_terms
+        if rule_scopes(line) != rule_scopes(existing) or len(common) < 2:
+            return None
+        score = len(common) / len(terms | old_terms)
+        return score if score >= 1 / 3 else None
+
+    repeats = [line for line in added if old[line]]
+    removed = {line for line in old if not new[line]}
+    moves = {}
+    for score, gone, line in sorted(((similarity(line, gone), gone, line) for gone, line
+                                     in _replaced_rules(original, edits, removed, set(added))
+                                     if similarity(line, gone)), reverse=True):
+        if gone not in moves and line not in moves.values():
+            moves[gone] = (line, score)
+    best = None
+    for line in added:
+        for existing in old:
+            score = similarity(line, existing) if new[existing] else None
+            if score and (best is None or score > best[0]):
+                best = (score, existing, line)
+    if not repeats and not moves and best is None:
+        return
+    source = source_key(source)
+    count_of = 'SELECT count FROM repeated_rules WHERE source=? AND rule=?'
+    hint = None
+    with connect_log(engine.store, write=True) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS repeated_rules '
+                   '(source TEXT, rule TEXT, count INTEGER, last_at REAL, PRIMARY KEY(source, rule))')
+        for line in repeats:
+            db.execute('INSERT INTO repeated_rules VALUES (?,?,2,?) ON CONFLICT(source,rule) '
+                       'DO UPDATE SET count=count+1,last_at=excluded.last_at',
+                       (source, hashlib.sha256(line.encode()).hexdigest(), time.time()))
+        for gone, (line, score) in moves.items():
+            old_key = hashlib.sha256(gone.encode()).hexdigest()
+            row = db.execute(count_of, (source, old_key)).fetchone()
+            if row is None:
+                continue  # nothing stored to move
+            key = hashlib.sha256(line.encode()).hexdigest()
+            db.execute('DELETE FROM repeated_rules WHERE source=? AND rule=?', (source, old_key))
+            db.execute('INSERT INTO repeated_rules VALUES (?,?,?,?) ON CONFLICT(source,rule) '
+                       'DO UPDATE SET count=max(count,excluded.count),last_at=excluded.last_at',
+                       (source, key, row[0], time.time()))
+            count, = db.execute(count_of, (source, key)).fetchone()
+            if hint is None or score > hint['similarity']:
+                hint = {'existing': gone, 'similarity': round(score, 3), 'count': count,
+                        'suggestion': 'Eski satır bu düzenlemede değiştirildi; tekrar sayısı yeni yazıma taşındı.'}
+        if hint is None and best is not None:
+            score, existing, line = best
+            row = db.execute(count_of, (source, hashlib.sha256(existing.encode()).hexdigest())).fetchone()
+            hint = {'existing': existing, 'similarity': round(score, 3), 'count': row[0] if row else 1,
+                    'suggestion': ('Aynı kural yeniden yazıldı; tekrar sayısı arttı.' if existing == line else
+                                   'Benzer bir kural var; sayı değişmedi. Yeni kural eskisini tersine '
+                                   'çeviriyorsa eskisini aynı düzenlemede yeni yazımla değiştirin; aynı '
+                                   'kuralın tekrarıysa ikisini birleştirin; ikisi de geçerliyse ikisini bırakın.')}
+    return hint
+
+
+def repeated_rules(store, vault, state):
+    from beyin_v3_recap import source_filter
+    from beyin_v3_writelog import authorized, connect_log
+    with connect_log(store) as db:
+        if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
+            return []
+        rows = db.execute('SELECT source, rule, count FROM repeated_rules ORDER BY count DESC, source, rule').fetchall()
+    allowed = source_filter(vault, state)
+    keys = {source for source, _, _ in rows}
+    visible = authorized(store, vault, keys, 'internal')
+    by_source = {}
+    matched = []
+    for source_hash, key, count in rows:
+        record = visible.get(source_hash)
+        if not record:
+            continue
+        source = record[0]
+        if source not in by_source:
+            lines = {}
+            if Path(source).name == 'Kurallar.md' and allowed(source):
+                raw = (Path(vault) / source).read_bytes()
+                if hashlib.sha256(raw).hexdigest() == record[2]:
+                    for line in _rule_lines(decode_utf8(raw)):
+                        lines[hashlib.sha256(line.encode()).hexdigest()] = line
+            by_source[source] = lines
+        if key in by_source[source]:
+            matched.append({'line': by_source[source][key], 'count': count})
+    return matched
 
 
 def _apply(engine, request, committed, finalize=None):
@@ -797,14 +1021,13 @@ def _apply(engine, request, committed, finalize=None):
                 raise ValueError('edits must be a list of {old, new} objects')
             if not request.get('edits'):
                 raise ValueError('existing source requires nonempty targeted edits')
-            text = decode_utf8(raw)
+            original = text = decode_utf8(raw)
             _human(text)
             # Like checkpoint: any CRLF makes new edit text CRLF, so a note mixed by an older
             # LF edit heals instead of mixing further. A note without CRLF keeps exact bytes.
             # The line endings are read once, from the note as it stood before this request:
             # both how anchors match and how new text is written follow that one reading.
             crlf = '\r\n' in text
-            newline = '\r\n' if crlf else '\n'
             for edit in request['edits']:
                 if not isinstance(edit, dict):
                     raise ValueError('each edit must be an object')
@@ -821,12 +1044,7 @@ def _apply(engine, request, committed, finalize=None):
                     raise NoteConflict(f'edit anchor occurs {len(matches)} times; must occur exactly once')
                 if new != old:  # An exact no-op leaves the matched bytes, line endings included.
                     start, end = matches[0]
-                    # A whole-note replacement states its exact bytes: the mutation queue,
-                    # checkpoint, chat trace and homepages verify or replay them as sent.
-                    # Only a partial edit takes the note's line endings.
-                    if newline == '\r\n' and (start, end) != (0, len(text)):
-                        new = new.replace('\r\n', '\n').replace('\n', '\r\n')
-                    text = text[:start] + new + text[end:]
+                    text = _replace_anchor(text, start, end, new, crlf)
         _human(text)  # Do not create a managed source or convert a human note into one.
         updated = text.encode('utf-8')  # Keeps BOM and untouched CRLF bytes exactly.
         if updated == raw:
@@ -894,8 +1112,27 @@ def _apply(engine, request, committed, finalize=None):
         # Derived homepage cells may update this source again. Finish them under
         # the writer lock before publishing the keyed operation's final hash.
         _finalize_write(finalize, written_details, idempotency_file, fingerprint)
+        change = None
+        if raw is not None and Path(source).name == 'Kurallar.md':
+            try:
+                similar = _similar_rule(engine, source, original, text, request.get('edits'))
+            except Exception:
+                similar = None  # Optional local diagnostics cannot invalidate a committed write.
+            try:
+                change = _rule_change(original, text, request.get('edits'))
+            except Exception:
+                change = None
+            try:
+                if (similar or change) and engine._protect(original)[1]:
+                    similar = change = None  # Do not echo a secret the edit removed.
+            except Exception:
+                similar = change = None
+            if similar:
+                written_details['similar_rule'] = similar
         if idempotency_file:
             _seal_idempotency(idempotency_file, written_details, fingerprint, written_details)
+        if change:
+            written_details['rule_change'] = change  # Return rule text only in the live response.
     if refs:
         written_details['evidence_refs'] = refs
     return engine._write_diagnostics(written_details, result)

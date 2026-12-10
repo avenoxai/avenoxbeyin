@@ -14,6 +14,7 @@ companion-compact, sync) under the CLI's locks; this module never writes a vault
 The page is served from this package and fetches nothing from the network.
 """
 import argparse
+from collections import Counter
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -130,9 +131,16 @@ def _text(value):
 
 
 def task_view(record):
+    # Read the status as the core does (`durum` alias, case and Turkish letters folded): a hand-written
+    # `Active` sits in its column, and `acik` counts an unknown word (`todo`) as open like triage does.
+    from beyin_v3 import _is_closed_task, _status_value, _status_word
+    from beyin_v3_sync import TASK_STATUSES
+    word = _status_word(record)
     priority = record.get('priority')
     return {
-        'id': record['id'], 'baslik': _title(record), 'durum': _text(record.get('status')),
+        'id': record['id'], 'baslik': _title(record),
+        'durum': word if word in TASK_STATUSES else _text(_status_value(record)),
+        'acik': not _is_closed_task(record),
         'proje': _text(record.get('project')), 'sorumlu': _text(record.get('owner')),
         'oncelik': None if priority is None or isinstance(priority, (dict, list)) else str(priority)[:40],
         'bitis': _text(record.get('due_at')), 'revizyon': record.get('revision'),
@@ -231,10 +239,15 @@ class Core:
         superseded = store._superseded_ids(records)
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
         eligible, stale = store._eligible('internal', records=tasks)
+        from beyin_v3 import _is_closed_task, _status_word
         order = {status: index for index, status in enumerate(self.statuses)}
-        eligible.sort(key=lambda r: (order.get(r.get('status'), len(order)), str(r.get('due_at') or '9999'),
-                                     _title(r).casefold()))
+        # Cut closed tasks before open ones, including open tasks with a custom status.
+        eligible.sort(key=lambda r: (_is_closed_task(r), order.get(_status_word(r), len(order)),
+                                     str(r.get('due_at') or '9999'), _title(r).casefold()))
+        open_counts = Counter(_status_word(r) for r in eligible if not _is_closed_task(r))
         return {'gorevler': [task_view(r) for r in eligible[:MAX_TASKS]], 'toplam': len(eligible),
+                'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
+                                 'engellenmis': open_counts['blocked']},
                 'kisaltildi': len(eligible) > MAX_TASKS, 'eski': stale, 'durumlar': list(self.statuses)}
 
     def search(self, query):
@@ -259,9 +272,16 @@ class Core:
 
     def receipts(self):
         store = self.store()
-        from beyin_v3_projections import recent_receipts  # withholds private and missing refs itself
+        from beyin_v3_projections import recent_receipts
+        from beyin_v3_recap import source_filter
+        from beyin_v3_source_paths import EXCLUDED_DIRS
+        try:
+            allowed = source_filter(self.vault, self.state, index_walk_skips=EXCLUDED_DIRS)
+        except (ValueError, RecursionError) as exc:
+            raise WebError(503, 'Dizin gizlilik ayarları okunamadı.') from exc
         with store._connect() as db:
-            result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault)
+            result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
+                                     source_allowed=allowed)
         items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
                   'gizlenen': item.get('refs_withheld') or {}} for item in result.get('items', [])]
@@ -311,6 +331,40 @@ class Core:
                 'otomatik_model': bool(result.get('automatic_model_calls')),
                 'kati_gorev_sorunu': completion.get('strict_issue_count', 0),
                 'hafiza': {'durum': _text(hygiene.get('status')), 'asan': list(hygiene.get('over_limit') or [])}}
+
+    def usage_panel(self):
+        """Show how to launch an installed extra. No import, transcript access or process startup."""
+        import shlex
+        from beyin_v3_web_inventory import safe_entry
+        installed = self.vault / 'scripts/kullanim-paneli'
+        files = ('panel.py', 'usage.py', 'jev.py', 'static/panel.css', 'static/panel.js')
+        for folder in (installed, self.vault / 'extras/kullanim-paneli'):
+            if all(safe_entry(self.vault, folder / name) for name in files):
+                break
+        else:
+            return {'kurulu': False, 'hedef': str(installed)}
+        if self.state.is_relative_to(self.vault):
+            raise WebError(400, 'Kullanım ambarı için kasa dışında bir state klasörü gerekli.')
+        args = [sys.executable, '-I', str(folder / 'panel.py'), 'ac', '--state', str(self.state)]
+        if os.name == 'nt':
+            command = '& ' + ' '.join("'" + arg.replace("'", "''") + "'" for arg in args)
+        else:
+            command = shlex.join(args)
+        return {'kurulu': True, 'komut': command, 'kabuk': 'PowerShell' if os.name == 'nt' else 'Terminal',
+                'ambar': str(self.state / 'kullanim-paneli.sqlite3')}
+
+    def inventory(self):
+        from beyin_v3_web_inventory import inventory
+        return inventory(self.vault, self.state)
+
+    def inventory_preview(self, selected):
+        from beyin_v3_web_inventory import preview
+        return {'metin': preview(self.vault, self.state, selected)}
+
+    def inventory_links(self):
+        from beyin_v3_lint import lint_vault
+        result = lint_vault(self.vault, state=self.state)
+        return {'taranan': result['scanned_files_count'], 'kirik': result['broken_links_count']}
 
     def memory(self):
         result = self.run('companion-compact', '--dry-run')
@@ -539,6 +593,10 @@ class Handler(BaseHTTPRequestHandler):
             '/api/kayit': lambda: core.record(query.get('id', [''])[0]),
             '/api/makbuzlar': core.receipts,
             '/api/hafiza': core.memory,
+            '/api/envanter': core.inventory,
+            '/api/kullanim': core.usage_panel,
+            '/api/envanter/onizle': lambda: core.inventory_preview(query.get('yol', [''])[0]),
+            '/api/envanter/baglantilar': core.inventory_links,
             '/api/gozden-gecir': core.review,
         }
         self._route(routes.get(url.path))
@@ -693,6 +751,33 @@ def alive(running):
         return False
 
 
+def server_state(running):
+    """'running' answers; 'busy' takes the connection but does not answer in time (the server
+    serves one request at a time) while the process that wrote the record lives; 'dead' refuses
+    the connection, answers as another program, or its writer is gone."""
+    try:  # one probe: each extra connection would wait in the single-threaded server's queue
+        status, _ = _request(running, 'GET', '/api/durum')
+    except TimeoutError:  # connect or read: indeterminate, decided by the record's process
+        return 'busy' if _owner_alive(running) else 'dead'
+    except (OSError, http.client.HTTPException):
+        return 'dead'
+    return 'running' if status == 200 else 'dead'
+
+
+def _owner_alive(running):
+    """False only when the record's process is gone; a process the system cannot read counts as alive."""
+    from beyin_v3_yakala import _agent_process_identity  # OS process table; never a signal
+    try:
+        return _agent_process_identity(running.get('pid')) is not None
+    except OSError:
+        return True
+
+
+def _busy_message(running):
+    return (f"Web görünümü meşgul (port {running['port']}): bir istek sürüyor. Biraz sonra tekrar deneyin "
+            'ya da terminalindeki sunucuyu Ctrl+C ile kapatın.')
+
+
 def launch_url(running):
     status, body = _request(running, 'POST', '/api/ac')
     if status != 200:
@@ -724,7 +809,13 @@ def _manual_launch_help():
 
 def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
     running = read_running(core.state)
-    if running and alive(running):
+    current = server_state(running) if running else 'dead'
+    if current == 'busy':
+        raise WebError(409, _busy_message(running))  # a second server would orphan the first
+    if current == 'running':
+        if read_only and not running.get('read_only'):
+            # The mode is fixed at start: reopening would hand out a write-enabled page.
+            raise WebError(409, 'Yazma açık bir web görünümü çalışıyor; salt okunur açmak için önce beyin.py web durdur')
         url = launch_url(running)
         # Don't expose launch token in human output (#691.1)
         display_url = f'http://127.0.0.1:{running["port"]}/'
@@ -775,9 +866,12 @@ def serve(core, port=None, read_only=False, open_browser=True, as_json=False):
 
 def status(state):
     running = read_running(state)
-    if running and alive(running):
+    current = server_state(running) if running else 'dead'
+    if current == 'running':
         return {'durum': 'calisiyor', 'adres': f"http://127.0.0.1:{running['port']}/", 'port': running['port'],
                 'salt_okunur': bool(running.get('read_only'))}
+    if current == 'busy':
+        return {'durum': 'mesgul', 'port': running['port']}
     return {'durum': 'calismiyor', 'eski_kayit': running is not None}
 
 
@@ -785,15 +879,25 @@ def stop(state):
     running = read_running(state)
     if not running:
         return {'durum': 'calismiyor'}
-    if alive(running):
+    current = server_state(running)
+    if current == 'busy':
+        return {'durum': 'mesgul', 'port': running['port']}  # live: keep its record
+    if current == 'running':
         try:
             _request(running, 'POST', '/api/kapat')
         except (OSError, http.client.HTTPException):
             pass
         deadline = time.monotonic() + 5
-        while alive(running) and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            record = read_running(state)
+            if record is None or record['token'] != running['token']:
+                return {'durum': 'durduruldu', 'port': running['port']}  # the server removed its own record
+            if (current := server_state(running)) == 'dead':
+                break
             time.sleep(0.1)
-        if alive(running):
+        if current == 'busy':
+            return {'durum': 'mesgul', 'port': running['port']}  # live: keep its record
+        if current == 'running':
             return {'durum': 'durdurulamadi', 'port': running['port']}
         clear_running(state, running['token'])
         return {'durum': 'durduruldu', 'port': running['port']}
@@ -807,6 +911,8 @@ def _human(result):
         return 'Web görünümü çalışıyor: ' + result['adres'] + (' (salt okunur)' if result.get('salt_okunur') else '')
     if state == 'durduruldu':
         return 'Web görünümü durduruldu.'
+    if state == 'mesgul':
+        return _busy_message(result)
     if state == 'durdurulamadi':
         return 'Web görünümü durdurulamadı (port ' + str(result['port']) + '); terminalindeki sunucuyu Ctrl+C ile kapat.'
     return 'Web görünümü çalışmıyor.' + (' Eski çalışma kaydı temizlendi.' if result.get('eski_kayit_temizlendi') else '')
@@ -864,7 +970,7 @@ def main(argv=None, vault=None, state=None, cli=None):
             state = Path(state or args.state or _state_for(vault, cli)).resolve()
             result = status(state) if args.komut == 'durum' else stop(state)
             _say(args.json, result, _human(result))
-            return 0 if result['durum'] != 'durdurulamadi' else 1
+            return 1 if result['durum'] == 'durdurulamadi' or (args.komut == 'durdur' and result['durum'] == 'mesgul') else 0
         cli = cli or load_cli()
         state = Path(state or args.state or _state_for(vault, cli)).resolve()
         if state == vault or vault in state.parents:

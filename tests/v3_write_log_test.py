@@ -137,6 +137,53 @@ class WriteLogTest(unittest.TestCase):
         self.run_cli('note-create', {'source': 'notes/m.md', 'text': 'pi body'}, extra_env={'PI_SESSION_ID': 'only-pi'})
         self.assertEqual([(r[0], r[1]) for r in self.rows()], [(session_key('only-pi'), 'pi')])
 
+    def test_antigravity_cli_writes_are_logged_and_verify_receipt(self):
+        ag_env = {'ANTIGRAVITY_CONVERSATION_ID': 'only-antigravity'}
+        self.run_cli('note-create', {'source': 'notes/ag.md', 'text': 'first ag body'}, extra_env=ag_env)
+        first_sha = self.digest('notes/ag.md')
+        self.run_cli('note-edit', {'source': 'notes/ag.md', 'expected_sha256': first_sha,
+                                   'edits': [{'old': 'first ag body', 'new': 'second ag body'}]}, extra_env=ag_env)
+        self.assertEqual(self.rows(), [
+            (session_key('only-antigravity'), 'antigravity', 'cli', session_key('notes/ag.md'), None, first_sha),
+            (session_key('only-antigravity'), 'antigravity', 'cli', session_key('notes/ag.md'), first_sha,
+             self.digest('notes/ag.md')),
+        ])
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID',
+                     'BEYIN_V3_NO_RECEIPT_REMINDER'):
+            env.pop(name, None)
+        env.update(ag_env)
+        listed = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), 'session-writes', '--harness', 'antigravity'],
+                                text=True, encoding='utf-8', capture_output=True, timeout=60, env=env,
+                                cwd=str(self.vault))
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        writes = json.loads(listed.stdout)['writes']
+        self.assertEqual([(w['source'], w['harness'], w['kind']) for w in writes],
+                         [('notes/ag.md', 'antigravity', 'cli'), ('notes/ag.md', 'antigravity', 'cli')])
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'receipt', '--harness', 'antigravity', '--file', '-'],
+                              input=json.dumps({'event_id': 'ag-cli-ev', 'summary': 'synthetic ag cli write',
+                                                'refs': ['notes/ag.md']}),
+                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env,
+                              cwd=str(self.vault))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        receipt = json.loads(done.stdout)
+        self.assertEqual((receipt['status'], receipt['evidence']['status']), ('succeeded', 'verified'))
+
+    def test_scoped_session_infers_antigravity_when_harness_omitted(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as write_log
+        project = Path(self.temp.name) / 'ext-proj'
+        project.mkdir()
+        captured = []
+        with patch.dict(os.environ, {'ANTIGRAVITY_CONVERSATION_ID': 'ag-raw', 'CLAUDE_CODE_SESSION_ID': '',
+                                     'PI_SESSION_ID': ''}), \
+                patch('beyin_v3_kapi.read_links', side_effect=lambda s, v, h: (captured.append(h), [])[1]):
+            scoped = write_log.scoped_session('ag-raw', self.vault, cwd=project, state=self.state)
+        self.assertEqual(captured, ['antigravity'])
+        self.assertEqual(scoped, json.dumps([str(project.resolve()), 'ag-raw']))
+
     def test_a_keyed_replay_into_a_fresh_state_claims_nothing(self):
         create = {'source': 'notes/k1.md', 'text': 'keyed body', 'idempotency_key': 'create-key'}
         self.run_cli('note-create', create, session='session-first')
@@ -223,7 +270,8 @@ class WriteLogTest(unittest.TestCase):
         request = Path(self.temp.name) / 'request.json'
         request.write_text(json.dumps({'source': source, 'expected_sha256': None, 'content': 'replacement'}),
                            encoding='utf-8')
-        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'partial-s', 'PI_SESSION_ID': ''}), \
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'partial-s', 'PI_SESSION_ID': '',
+                                     'ANTIGRAVITY_CONVERSATION_ID': ''}), \
                 patch.object(beyin_v3_notes, '_fsync_parent', side_effect=OSError('after replace')):
             result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
                                      'note-edit', '--file', str(request)], return_result=True)
@@ -765,6 +813,23 @@ class ReceiptEvidenceTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return json.loads(done.stdout)
 
+    def test_explicit_outside_work_is_its_own_category_without_vault_edits(self):
+        from beyin_v3_writelog import receipt_evidence_for, snapshot_status
+        from beyin_v3_projections import recent_receipts
+        from beyin_v3_recap import source_filter
+        engine = SyncEngine(self.vault, self.state)
+        args = ('external-case', 'Reviewed a remote report', [], 'claude')
+        result = engine.receipt(*args, evidence='none', reason='Remote report')
+        self.assertEqual(receipt_evidence_for(engine, self.vault, result['source'])['status'], 'external')
+        with engine.store._connect() as db:
+            shown = recent_receipts(db, vault=self.vault, source_allowed=source_filter(self.vault, self.state),
+                                    evidence_status=lambda event: snapshot_status(engine.store, event))
+        self.assertEqual(shown['items'][0]['refs'], [])
+        self.assertEqual(shown['items'][0]['write_evidence'], 'external')
+        self.assertIn('Remote report', shown['items'][0]['summary'])
+        with self.assertRaises(ValueError):
+            engine.receipt(*args, evidence='none', reason='')
+
     def test_external_receipt_evidence_stays_in_the_original_project_on_replay(self):
         project = Path(self.temp.name) / 'project'
         project.mkdir()
@@ -818,6 +883,8 @@ class ReceiptEvidenceTest(unittest.TestCase):
         sync = SyncEngine(self.vault, self.state)
         event = sync._receipt_event(first['source'])
         self.assertEqual(write_log.receipt_evidence(sync.store, self.vault, event)['status'], 'claim_only')
+        from beyin_v3_hook import receipt_context
+        self.assertIn('Referenced writes at submission: claim_only', receipt_context(self.vault, self.state))
         for field, value in [('created_at', datetime.now(timezone.utc).isoformat()),
                              ('session', session_key('another-session')), ('harness', 'pi'),
                              ('summary', 'different claim')]:

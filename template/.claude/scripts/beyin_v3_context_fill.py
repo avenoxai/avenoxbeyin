@@ -125,7 +125,8 @@ def _usage_tokens(usage):
 
 def _has_optout_text(value):
     if isinstance(value, str):
-        return "[kaydetme]" in value.casefold()
+        from beyin_v3_hook import has_opt_out
+        return has_opt_out(value)
     if isinstance(value, list):
         return any(_has_optout_text(item.get("text") if isinstance(item, dict) else item) for item in value)
     return False
@@ -206,7 +207,7 @@ def _extract_context_tokens(payload, transcript_session=None):
                 content = row["message"].get("content")
                 texts = ([content] if isinstance(content, str) else
                          [part.get("text", "") for part in content if isinstance(part, dict)])
-                if any(isinstance(text, str) and "[kaydetme]" in text for text in texts):
+                if any(_has_optout_text(text) for text in texts):
                     return 0
                 break
             if not tokens and row.get("type") == "assistant" and not row.get("isApiErrorMessage"):
@@ -216,9 +217,38 @@ def _extract_context_tokens(payload, transcript_session=None):
         return tokens
     transcript = payload.get("transcript")
     if isinstance(transcript, list):
+        tokens = 0
+        seen_turn = False
         for row in reversed(transcript):
-            if isinstance(row, dict) and row.get("role") == "assistant" and not row.get("isSidechain"):
-                return _usage_tokens(row.get("usage"))
+            if not isinstance(row, dict) or row.get("isSidechain"):
+                continue
+            if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+                seen_turn = True
+                break
+            role = row.get("role")
+            if role == "user":
+                if row.get("isMeta") and "origin" not in row:
+                    continue
+                content = row.get("content")
+                if not isinstance(content, (str, list)):
+                    continue
+                if isinstance(content, list) and any(
+                    isinstance(part, dict) and part.get("type") == "tool_result" for part in content
+                ):
+                    continue
+                texts = (content,) if isinstance(content, str) else (
+                    part.get("text") if isinstance(part, dict) else part for part in content
+                )
+                if any(isinstance(text, str) and _has_optout_text(text) for text in texts):
+                    return 0
+                seen_turn = True
+                break
+            if role == "assistant":
+                seen_turn = True
+                if not tokens and not row.get("isApiErrorMessage"):
+                    tokens = _usage_tokens(row.get("usage"))
+        if tokens or seen_turn:
+            return tokens
     return _usage_tokens(payload.get("usage"))
 
 
@@ -304,11 +334,11 @@ def context_fill_reminder(payload, state_dir, harness, event, *, transcript_sess
 
         # Check for [kaydetme] opt-out in prompt (same as receipt_reminder)
         prompt = payload.get("prompt") or ""
-        if _has_optout_text(prompt) or (prompt and "[kaydetme]" in str(prompt).casefold()):
+        if _has_optout_text(prompt) or (prompt and _has_optout_text(str(prompt))):
             return None
         if harness == "antigravity":
             last_input = payload.get("lastUserInput") or ""
-            if _has_optout_text(last_input) or (last_input and "[kaydetme]" in str(last_input).casefold()):
+            if _has_optout_text(last_input) or (last_input and _has_optout_text(str(last_input))):
                 return None
 
         # Extract context tokens from the last model response
