@@ -720,15 +720,51 @@ def _value(raw):
     if raw.startswith(('"', '[')):
         try:
             return json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):  # frontmatter JSON nested too deep stays text
             return raw.strip('"')
     if raw.startswith("'") and raw.endswith("'") and len(raw) > 1:
         return raw[1:-1].replace("''", "'")
     return raw
 
 
+CARD_BYTES = 16 * 1024 * 1024  # a card is a note; a larger inbox file is not read as one
+
+
+def _card_bytes(path, limit):
+    """At most limit + 1 bytes of a regular card file, read without following a link.
+
+    A cloned or synced vault can put a link, pipe, device or huge file under a card name.
+    Such an entry raises OSError before any read, so no reader blocks or streams without end.
+    """
+    import stat
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError('Kart normal bir dosya degil: ' + str(path))
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) |
+                         getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError('Kart normal bir dosya degil: ' + str(path))
+        if info.st_size > CARD_BYTES:  # the head readers skip what the card list skips
+            raise OSError('Kart okuma sinirini asiyor: ' + str(path))
+        return stream.read(limit + 1)
+
+
+def _card_head(path):
+    """The first 600 characters of a card, as SessionStart reads them."""
+    text = _card_bytes(path, 2400)[:2400].decode('utf-8', 'ignore')
+    return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
+
+
+def _card_text(path):
+    raw = _card_bytes(path, CARD_BYTES)
+    if len(raw) > CARD_BYTES:
+        raise OSError('Kart okuma sinirini asiyor: ' + str(path))
+    return raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+
+
 def read_card(path):
-    return _parse_card_text(Path(path).read_text(encoding='utf-8'))
+    return _parse_card_text(_card_text(path))
 
 
 def _parse_card_text(text):
@@ -746,13 +782,56 @@ def _parse_card_text(text):
     return meta, text[end + 4:].lstrip('\n')
 
 
-def _dump(meta, body):
-    lines = ['---']
-    for key, value in meta.items():
-        if value is None or value == '':
+def _dump(meta, body, original=None):
+    """Card text. With the card's current text, an unchanged field keeps its own lines.
+
+    The card parser reads one line per field. An Obsidian list or flow property (tags,
+    aliases, a private tag) or a comment would otherwise be lost on every status update.
+    """
+    lines = _kept_header(meta, original) if original is not None else None
+    if lines is None:
+        lines = [key + ': ' + json.dumps(value, ensure_ascii=False) + '\n'
+                 for key, value in meta.items() if value is not None and value != '']
+    return '---\n' + ''.join(lines) + '---\n\n' + body.rstrip() + '\n'
+
+
+def _kept_header(meta, original):
+    if not original.startswith('---'):
+        return None
+    end = original.find('\n---', 3)
+    if end < 0:
+        return None
+    before, _ = _parse_card_text(original)
+    raw = original[3:end].splitlines(keepends=True)
+    if raw and not raw[0].strip():
+        raw = raw[1:]  # the rest of the opening line
+    groups = []  # [field or None, its lines]; an indented or list line belongs to the field above it
+    for line in raw:
+        content = line.splitlines()[0]
+        line += '\n' if line == content else ''  # the last line before the closing ---
+        match = re.match(r'^([A-Za-z_][\w-]*):\s?(.*)$', content)
+        if match:
+            groups.append([match.group(1), [line]])
+        elif groups and groups[-1][0] is not None and line[:1] in (' ', '\t', '-'):
+            groups[-1][1].append(line)
+        else:
+            groups.append([None, [line]])
+    lines, seen = [], set()
+    for key, chunk in groups:
+        if key is None:
+            lines.extend(chunk)
             continue
-        lines.append(key + ': ' + json.dumps(value, ensure_ascii=False))
-    return '\n'.join(lines) + '\n---\n\n' + body.rstrip() + '\n'
+        if key not in meta:
+            continue  # the caller removed this field
+        value = meta[key]
+        if type(value) is type(before.get(key)) and value == before.get(key):
+            lines.extend(chunk)
+        elif key not in seen and value is not None and value != '':
+            lines.append(key + ': ' + json.dumps(value, ensure_ascii=False) + '\n')
+        seen.add(key)
+    lines.extend(key + ': ' + json.dumps(value, ensure_ascii=False) + '\n' for key, value in meta.items()
+                 if key not in seen and value is not None and value != '')
+    return lines
 
 
 def _atomic_text(path, text, prefix='.yakala-'):
@@ -775,14 +854,12 @@ def _atomic_text(path, text, prefix='.yakala-'):
 
 
 def write_card(path, meta, body):
-    if os.name == 'nt':
-        return _atomic_text(path, _dump(meta, body))
-    # Preserve the existing non-Windows write path; this PR hardens Windows capture.
-    path = Path(path)
-    fd, temp = tempfile.mkstemp(prefix='.yakala-', dir=path.parent)
-    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
-        handle.write(_dump(meta, body))
-    os.replace(temp, path)
+    """Replace a card; the fields the caller did not change keep their original lines."""
+    try:
+        original = _card_text(path)
+    except (OSError, ValueError):
+        original = None  # a new card, or one that is not a readable regular file
+    return _atomic_text(path, _dump(meta, body, original))
 
 
 def cards(vault, state=None, folder=None):
@@ -793,7 +870,7 @@ def cards(vault, state=None, folder=None):
     for path in sorted(folder.glob('*.md')):
         try:
             meta, body = read_card(path)
-        except (OSError, UnicodeDecodeError):
+        except (OSError, ValueError):  # a link, pipe, oversized or non-UTF-8 file is not a card
             continue
         if meta.get('tur') == 'yakala':
             found.append({'path': path, 'id': path.stem, 'meta': meta, 'body': body})
@@ -827,10 +904,9 @@ def pending(vault, state=None):
     except OSError:
         return 0
     for entry in entries:
-        if entry.name.endswith('.md') and entry.is_file():
+        if entry.name.endswith('.md'):
             try:
-                with open(entry.path, encoding='utf-8', errors='ignore') as handle:
-                    head = handle.read(600)
+                head = _card_head(entry.path)
             except OSError:
                 continue
             if _card_head_status(head) == 'bekliyor':
@@ -2328,12 +2404,11 @@ def session_notice(vault, state=None):
     if folder.is_dir():
         for path in folder.glob('*.md'):
             try:
-                with path.open(encoding='utf-8', errors='ignore') as stream:
-                    head = stream.read(600)
-                status = _card_head_status(head)
+                # A link, pipe or device under a card name is skipped before any read.
+                status = _card_head_status(_card_head(path))
                 # pending() counts only regular files with the literal .md suffix;
                 # glob also finds .MD on Windows for the other two notices.
-                if status == 'bekliyor' and path.name.endswith('.md') and path.is_file():
+                if status == 'bekliyor' and path.name.endswith('.md'):
                     count += 1
                 active += status == 'ajanda'
                 approval += status == 'onay-bekliyor'
