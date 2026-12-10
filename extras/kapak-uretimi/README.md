@@ -62,9 +62,13 @@ bir örnek iş: [ornek](ornek/).
   görselleri referans verirken bunu bil.
 - Anahtar yalnız `OPENAI_API_KEY` ortam değişkeninden okunur. Hiçbir dosyaya, loga ya da manifest'e
   yazılmaz; API'nin hata mesajındaki anahtar parçaları da silinir. Anahtarı sohbete yapıştırma.
-- Codex yolu ajanı `workspace-write` ile çalıştırır: ajan yalnız çıktı klasörüne ve geçici klasöre
-  yazabilir, kabuk komutları ağa çıkamaz. Codex'te "bir daha sorma" ile eklediğin izin kuralları bu kipte
-  uygulanmaz (`--ignore-rules`): böyle bir kurala uyan komut sandbox dışında çalışırdı. İstek metni
+- Codex yolu ajanı `workspace-write` ile çalıştırır: ajanın kabuk komutları yalnız çıktı klasörüne ve
+  geçici klasöre yazabilir, ağa çıkamaz. Bu sandbox yalnız kabuk komutlarını kapsar; dışında çalışan yollar
+  bu koşu için kapatılır: yükseltme isteği (`approval_policy=never`, ayarındaki otomatik gözden geçirici de
+  onaylayamaz), Codex ayarlarındaki MCP sunucuları, eklentiler, uygulama bağlayıcıları, tarayıcı ve alt
+  ajanlar. Kapandıkları doğrulanamazsa ajan hiç başlamaz. Ayar dosyana dokunulmaz. Codex'te "bir daha
+  sorma" ile eklediğin izin kuralları bu kipte uygulanmaz (`--ignore-rules`): böyle bir kurala uyan komut
+  sandbox dışında çalışırdı. İstek metni
   ajana komut olarak değil, çizilecek resmin tarifi olarak verilir; referans görseller üretilmiş
   adlarla geçici bir kopyadan gider.
   `--sandbox danger-full-access` iş süresince diskte tam erişim verir; yalnız istek ve referanslara

@@ -59,6 +59,25 @@ from pathlib import Path
 
 state = Path(os.environ["FAKE_CODEX_STATE"])
 args = sys.argv[1:]
+off = {a.split(".")[1] for a in args if a.startswith("mcp_servers.") and a.endswith(".enabled=false")}
+if os.environ.get("FAKE_CODEX_MCP_IGNORES_OVERRIDE"):
+    off = set()
+disabled = {args[i + 1] for i, a in enumerate(args) if a == "--disable"}
+if args[-2:] == ["features", "list"]:
+    features = json.loads(os.environ.get("FAKE_CODEX_FEATURES") or json.dumps(
+        {"apps": True, "plugins": True, "browser_use": True, "computer_use": True, "image_generation": True,
+         "shell_tool": True, "memories": False}))
+    for name, on in features.items():
+        stage = "under development" if name == "memories" else "stable"
+        print(f"{name:<40} {stage:<18} {str(on and name not in disabled).lower()}")
+    sys.exit(0)
+if args[-3:] == ["mcp", "list", "--json"]:
+    if os.environ.get("FAKE_CODEX_MCP_FAIL"):
+        print("Error: failed to load configuration", file=sys.stderr)
+        sys.exit(1)
+    servers = json.loads(os.environ.get("FAKE_CODEX_MCP") or "[]")
+    print(json.dumps([dict(s, enabled=s["enabled"] and s["name"] not in off) for s in servers]))
+    sys.exit(0)
 prompt = sys.stdin.read()
 target = next(line[len("TARGET: "):] for line in prompt.splitlines() if line.startswith("TARGET: "))
 job = Path(target).stem
@@ -118,10 +137,10 @@ class Base(unittest.TestCase):
         jobs.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         return jobs
 
-    def run_codex(self, jobs, *extra, codex=None):
+    def run_codex(self, jobs, *extra, codex=None, **env):
         codex = codex or make_fake_codex(self.bin)
         return run_main(["codex", "--jobs", str(jobs), "--out", str(self.tmp / "o"), "--codex-bin", str(codex),
-                         *extra], env={"FAKE_CODEX_STATE": str(self.state)})
+                         *extra], env={"FAKE_CODEX_STATE": str(self.state), **env})
 
     def call(self, job):
         return json.loads((self.state / "calls" / f"{job}.json").read_text(encoding="utf-8"))
@@ -150,6 +169,60 @@ class SandboxTest(Base):
         self.assertNotIn("--ignore-rules", argv)  # no sandbox to escape: the user's forbid rules still apply
         self.assertIn("danger-full-access", stderr)
         self.assertIn("uyarı", stderr)
+
+
+class UserConfigTest(Base):
+    """workspace-write limits shell commands only. What the user's own Codex config adds (MCP servers it
+    lets run without asking, an automatic reviewer for escalation requests, plugins, a browser) runs
+    outside that sandbox, so the narrow mode switches those off for the run."""
+    SERVERS = [{"name": "marker", "enabled": True}, {"name": "fetch_2", "enabled": True},
+               {"name": "already-off", "enabled": False}]
+
+    def test_agent_cannot_escalate_and_gets_no_user_mcp_server_or_bridge_tool(self):
+        code, stdout, stderr = self.run_codex(self.write_jobs({"id": "k1", "prompt": "a calm desk"}),
+                                              FAKE_CODEX_MCP=json.dumps(self.SERVERS))
+        self.assertEqual(code, 0, stdout + stderr)
+        argv = self.call("k1")["argv"]
+        overrides = [argv[i + 1] for i, a in enumerate(argv) if a == "-c"]
+        # An escalation request goes to the user's reviewer (approvals_reviewer) unless the policy is never.
+        self.assertIn("approval_policy=never", overrides)
+        self.assertIn("mcp_servers.marker.enabled=false", overrides)
+        self.assertIn("mcp_servers.fetch_2.enabled=false", overrides)
+        self.assertNotIn("mcp_servers.already-off.enabled=false", overrides)
+        disabled = {argv[i + 1] for i, a in enumerate(argv) if a == "--disable"}
+        self.assertEqual(disabled, {"apps", "plugins", "browser_use", "computer_use"})
+        self.assertNotIn("image_generation", disabled)  # the tool the agent is there for
+        self.assertNotIn("--approve-for-me", argv)
+        self.assertLess(argv.index("approval_policy=never"), argv.index("--"))
+
+    def test_full_access_leaves_the_users_config_alone(self):
+        code, stdout, stderr = self.run_codex(self.write_jobs({"id": "k1", "prompt": "a calm desk"}),
+                                              "--sandbox", "danger-full-access",
+                                              FAKE_CODEX_MCP=json.dumps(self.SERVERS))
+        self.assertEqual(code, 0, stdout + stderr)
+        argv = self.call("k1")["argv"]
+        self.assertFalse(any(a.startswith("mcp_servers.") for a in argv), argv)
+        self.assertNotIn("--disable", argv)
+
+    def test_run_is_refused_when_the_users_tools_cannot_be_switched_off(self):
+        cases = {
+            "name that is not a plain key": {"FAKE_CODEX_MCP": json.dumps([{"name": "a.b", "enabled": True}])},
+            "override ignored by this codex": {"FAKE_CODEX_MCP": json.dumps(self.SERVERS),
+                                               "FAKE_CODEX_MCP_IGNORES_OVERRIDE": "1"},
+            "list unreadable": {"FAKE_CODEX_MCP_FAIL": "1"},
+            "state unknown": {"FAKE_CODEX_MCP": json.dumps([{"name": "x"}])},
+            "feature table unreadable": {"FAKE_CODEX_FEATURES": "{}"},
+        }
+        for case, env in cases.items():
+            with self.subTest(case=case):
+                state = Path(tempfile.mkdtemp(dir=self.tmp))
+                code, stdout, stderr = run_main(
+                    ["codex", "--jobs", str(self.write_jobs({"id": "k1", "prompt": "desk"})), "--out",
+                     str(Path(tempfile.mkdtemp(dir=self.tmp)) / "o"), "--codex-bin", str(make_fake_codex(self.bin))],
+                    env={"FAKE_CODEX_STATE": str(state), **env})
+                self.assertEqual(code, 2, stdout + stderr)
+                self.assertFalse((state / "calls").exists(), "the agent was started anyway")
+                self.assertIn("kapatılamadı", stderr)
 
 
 class PromptAsDataTest(Base):
@@ -343,8 +416,13 @@ class StopTest(Base):
         self.assertFalse((out / "b.png").exists())
 
     def test_a_second_signal_ends_the_run_without_waiting(self):
-        # The API path has no child to kill: the first SIGTERM waits for the request in flight (up to
-        # --zaman-asimi). A second one must not be ignored.
+        # The API path has no child to kill: the first stop waits for the request in flight (up to
+        # --zaman-asimi). A second one must not be ignored. A double Ctrl-C is how a person force-quits.
+        for signame, expected in (("SIGTERM", 143), ("SIGINT", 130)):
+            with self.subTest(signal=signame):
+                self.check_second_signal(getattr(signal, signame), expected)
+
+    def check_second_signal(self, signum, expected):
         release = threading.Event()
         posted = threading.Event()
 
@@ -372,27 +450,53 @@ class StopTest(Base):
             server.shutdown()
             server.server_close()
         self.addCleanup(stop_server)
-        prompts = self.tmp / "prompts"; prompts.mkdir()
+        work = Path(tempfile.mkdtemp(dir=self.tmp))
+        prompts = work / "prompts"; prompts.mkdir()
         (prompts / "a.txt").write_text("thumbnail a\n", encoding="utf-8")
         env = inherited_env(OPENAI_API_KEY="sk-test-not-a-real-key", PYTHONDONTWRITEBYTECODE="1")
-        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "api", "--prompts", str(prompts),
-                                 "--out", str(self.tmp / "o"), "--api-url",
-                                 f"http://127.0.0.1:{server.server_port}/v1", "--zaman-asimi", "90",
-                                 "--paralel", "1"],
-                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+        # A suite started in the background ignores SIGINT, and an ignored signal stays ignored across
+        # exec. A Python handler is reset to the default across exec, so install one for the spawn.
+        previous = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "api", "--prompts", str(prompts),
+                                     "--out", str(work / "o"), "--api-url",
+                                     f"http://127.0.0.1:{server.server_port}/v1", "--zaman-asimi", "90",
+                                     "--paralel", "1"],
+                                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGINT, previous)
         self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
         self.assertTrue(posted.wait(60), "the request was not sent")
-        os.killpg(proc.pid, signal.SIGTERM)
+        os.killpg(proc.pid, signum)
         time.sleep(1)
         self.assertIsNone(proc.poll(), "the first signal waits for the request in flight")
-        os.killpg(proc.pid, signal.SIGTERM)
+        os.killpg(proc.pid, signum)
         try:
             proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
-            self.fail("a second SIGTERM was ignored while the run waited for a request")
-        # 143 from the handler; -SIGTERM if the run had already finished its cleanup and restored the default
-        self.assertIn(proc.returncode, (143, -signal.SIGTERM))
+            self.fail(f"a second {signal.Signals(signum).name} was ignored while the run waited for a request")
+        # 128+n from the handler; -n if the run had already finished its cleanup and restored the default
+        self.assertIn(proc.returncode, (expected, -signum))
+
+
+class ImmediateExitTest(Base):
+    def test_the_immediate_exit_removes_the_reference_copies(self):
+        # A second stop signal exits without the normal cleanup; the copied (possibly private) reference
+        # images must not stay behind in the temp folder.
+        copies = self.tmp / "kapak-ref-x"; copies.mkdir()
+        (copies / "ref-01.png").write_bytes(png_bytes(4, 4))
+        script = ("import importlib.util, sys\n"
+                  "spec = importlib.util.spec_from_file_location('u', sys.argv[1])\n"
+                  "u = importlib.util.module_from_spec(spec); spec.loader.exec_module(u)\n"
+                  "u.GECICI_KLASORLER.append(sys.argv[2])\n"
+                  "u._hemen_cik(15)\n")
+        done = subprocess.run([sys.executable, "-c", script, str(PACK / "uret.py"), str(copies)],
+                              env=inherited_env(PYTHONDONTWRITEBYTECODE="1"), capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 143, done.stderr)
+        self.assertFalse(copies.exists(), "the reference copies were left in the temp folder")
 
 
 def _read(path):

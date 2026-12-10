@@ -147,9 +147,12 @@ Kullanıcı seçmeden "bitti" deme. Teslimden sonra `denetle` teslim kopyaların
 - Gerçek kişilerin yüzü, tescilli logo ve karakter içeren isteklerde kullanıcıyı uyar.
 - Anahtarı yalnız ortam değişkeninden oku. Sohbete, dosyaya, loga, manifest'e yazma; kullanıcı
   sohbete yapıştırırsa iptal edip yenilemesini öner.
-- Codex yolu varsayılan olarak `workspace-write` ile çalışır: ajan yalnız çıktı klasörüne ve geçici
-  klasöre yazabilir, ağa çıkamaz. Kullanıcının Codex izin kuralları bu kipte uygulanmaz
-  (`--ignore-rules`), çünkü bir izin kuralı komutu sandbox dışında çalıştırır. Brif, not ya da
+- Codex yolu varsayılan olarak `workspace-write` ile çalışır: ajanın kabuk komutları yalnız çıktı
+  klasörüne ve geçici klasöre yazabilir, ağa çıkamaz. Sandbox'ın dışında çalışan yollar o koşu için
+  kapatılır: yükseltme isteği (`approval_policy=never`), kullanıcının Codex ayarlarındaki MCP sunucuları,
+  eklentiler, uygulama bağlayıcıları, tarayıcı ve alt ajanlar; kapatılamazsa ajan başlamaz ve betik
+  nedenini yazar. Kullanıcının Codex izin kuralları bu kipte uygulanmaz (`--ignore-rules`), çünkü bir
+  izin kuralı komutu sandbox dışında çalıştırır. Brif, not ya da
   başkasının görseli dışarıdan gelebilir; `--sandbox danger-full-access` diskte tam erişim verir,
   yalnız kullanıcı açıkça isterse ve istek ile referanslar ona aitse kullan, kullanıcıya söyle.
 

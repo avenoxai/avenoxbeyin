@@ -104,7 +104,7 @@ DURDURMA = {'basladi': False}
 
 
 class Sonlandirildi(KeyboardInterrupt):
-    """SIGTERM, SIGHUP (Windows'ta SIGBREAK): Ctrl-C ile aynı temizlik yolundan geçer."""
+    """Koşu sırasında gelen Ctrl-C, SIGTERM, SIGHUP (Windows'ta SIGBREAK): aynı temizlik yolundan geçer."""
 
     def __init__(self, signum):
         super().__init__(signum)
@@ -586,7 +586,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             return row
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, paralel))
-    futures, eski_isleyiciler, kesinti = {}, {}, None
+    futures, eski_isleyiciler, kesinti, durduruluyor = {}, {}, None, False
     try:
         eski_isleyiciler = _sonlandirmayi_yakala()
         futures = {pool.submit(guvenli, job): job for job in todo}
@@ -599,6 +599,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
                 f", {row['usd']} $" if row.get('usd') is not None else '')
             print(f"  [{rows_done}/{len(todo)}] {row['id']}: {row['durum']} {temizle(tail)}", flush=True)
     except KeyboardInterrupt:
+        durduruluyor = True
         durdur_hepsi()
         try:  # terminal kapandıysa (SIGHUP) yazmak hata verir; temizlik yine sürmeli
             print('durduruluyor: yeni istek gönderilmez, yolda olanlar bitince çıkılır. Biten işler kaydedilir, '
@@ -611,6 +612,8 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             try:
                 pool.shutdown(wait=True, cancel_futures=True)
             except KeyboardInterrupt as exc:
+                if durduruluyor:  # durdurma zaten sürüyordu: yolda olanı yeniden bekleme
+                    raise
                 # Başka bir hatadan sonra (kapanan stdout, dolu disk) işler beklenirken gelen durdurma:
                 # ajanları durdur, kalan kaydı yine yaz, sonra durdurmayı bildir.
                 kesinti = exc
@@ -801,6 +804,7 @@ def cmd_api(args):
 # ---------------------------------------------------------------------------------------------
 CANLI = set()
 CANLI_KILIT = threading.Lock()
+GECICI_KLASORLER = []  # koşunun geçici referans kopyaları; ikinci durdurmada da silinir
 
 
 def surec_oldur(proc):
@@ -838,14 +842,17 @@ def _hemen_cik(signum):
             kalan = []
     for proc in kalan:
         surec_oldur(proc)
+    for folder in list(GECICI_KLASORLER):  # referans kopyaları geçicide birikmesin
+        shutil.rmtree(folder, ignore_errors=True)
     os._exit(128 + signum)
 
 
 def _sonlandirmayi_yakala():
     """SIGTERM ve SIGHUP'u (Windows'ta SIGBREAK) Ctrl-C gibi ele al: alt süreçler kendi oturumlarında
     çalıştığı için betiğin grubuna giden sinyal onlara ulaşmaz; temizlenmezlerse sahipsiz kalırlar.
-    Durdurma sürerken gelen ikinci sinyal beklemeden çıkar. Eski işleyicileri döndürür. Yok sayılan bir
-    sinyale (nohup) dokunmaz."""
+    Ctrl-C de aynı işleyiciden geçer: durdurma sürerken gelen ikinci sinyal, hangisi olursa olsun, beklemeden
+    çıkar (yoksa çıkışta yolda olan istek beklenirdi). Eski işleyicileri döndürür. Yok sayılan bir sinyale
+    (nohup, arka plan) dokunmaz."""
     if threading.current_thread() is not threading.main_thread():
         return {}
 
@@ -857,7 +864,7 @@ def _sonlandirmayi_yakala():
         durdur_hepsi()
         raise Sonlandirildi(signum)
     eski = {}
-    for ad in ('SIGTERM', 'SIGHUP', 'SIGBREAK'):
+    for ad in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'):
         sig = getattr(signal, ad, None)
         if sig is None:
             continue
@@ -884,11 +891,13 @@ def _ayri_grup():
             else {'start_new_session': True})
 
 
-def kos_agac(command, timeout):
+def kos_agac(command, timeout, cwd=None, yalniz_stdout=False):
     """(çıkış kodu, metin). Zaman aşımında süreci ÇOCUKLARIYLA durdurur ve TimeoutExpired yükseltir.
     subprocess.run yalnız doğrudan çocuğu öldürür: npm sarmalayıcısının başlattığı asıl codex
-    POSIX'te sahipsiz kalır, Windows'ta run() boruyu tutan torunu bekleyip takılır."""
-    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    POSIX'te sahipsiz kalır, Windows'ta run() boruyu tutan torunu bekleyip takılır.
+    yalniz_stdout: uyarılar (stderr) ayrıştırılacak çıktıya karışmasın."""
+    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL if yalniz_stdout else subprocess.STDOUT, cwd=cwd,
                             **_ayri_grup())
     try:
         out, _ = proc.communicate(timeout=timeout)
@@ -926,6 +935,69 @@ def cmd_sorunu(command):
             return (f'codex bir .cmd sarmalayıcısı ve komut satırında cmd.exe için özel karakter var ({shown}); '
                     'güvenle başlatılamaz. Yolu ya da model adını değiştir, ya da --codex-bin ile codex.exe göster')
     return ''
+
+
+# Dar kipte kapatılan Codex özellikleri: uygulama bağlayıcıları, eklentiler (paketli olanlar tarayıcı ve
+# bilgisayar kullanımı getirir), tarayıcı, alt ajanlar, hedefler. Kapak bunları kullanmaz; görsel aracı
+# (image_generation) ve kopyalama için kabuk açık kalır. Bu Codex'te olmayan ad verilmez: bilinmeyen ad hata.
+KAPALI_OZELLIKLER = ('apps', 'plugins', 'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external',
+                     'in_app_browser', 'multi_agent', 'multi_agent_v2', 'goals')
+
+
+def codex_kisitlari(binary, cwd, timeout=60):
+    """workspace-write yalnız ajanın kabuk komutlarını sınırlar. Kullanıcının Codex ayarlarından gelen şu
+    yollar o sandbox'ın dışında çalışır: sormadan çalışmasına izin verilmiş MCP sunucuları, yükseltme
+    isteklerini onaylayan otomatik gözden geçirici (approvals_reviewer), eklentiler ve tarayıcı. Bu koşu için
+    hepsini kapatan bayrakları döndürür; kullanıcının ayar dosyasına dokunmaz. Kapandıkları doğrulanamazsa
+    ValueError (Türkçe neden) yükseltir: ajan hiç başlamaz."""
+    bayraklar = ['-c', 'approval_policy=never']  # yükseltme istenemez, gözden geçiriciye de gitmez
+
+    def oku(*komut):
+        command = [binary, *bayraklar, *komut]
+        sorun = cmd_sorunu(command)
+        if sorun:
+            raise ValueError(sorun)
+        try:
+            code, text = kos_agac(command, timeout, cwd=cwd, yalniz_stdout=True)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"`codex {' '.join(komut)}` çalışmadı ({type(exc).__name__})") from exc
+        if code != 0:
+            raise ValueError(f"`codex {' '.join(komut)}` çıkış kodu {code}")
+        return text
+
+    def acik_ozellikler():
+        found = {}
+        for line in oku('features', 'list').splitlines():
+            m = re.fullmatch(r'\s*([a-z][a-z0-9_.]*)\s+(\S.*?)\s+(true|false)\s*', line)
+            if m and m[2] != 'removed':  # kaldırılmış bir bayrak bir şey açmaz, kapatılamaz da
+                found[m[1]] = m[3] == 'true'
+        if not found:
+            raise ValueError('özellik listesi okunamadı')
+        return [name for name in KAPALI_OZELLIKLER if found.get(name)]
+
+    def acik_mcp():
+        try:
+            items = json.loads(oku('mcp', 'list', '--json'))
+        except json.JSONDecodeError:
+            items = None
+        if not isinstance(items, list) or any(not isinstance(i, dict) or not isinstance(i.get('enabled'), bool)
+                                              for i in items):
+            raise ValueError('MCP sunucu listesi okunamadı')
+        return [i.get('name') for i in items if i['enabled']]
+
+    for name in acik_ozellikler():
+        bayraklar += ['--disable', name]
+    kalan = acik_ozellikler()
+    if kalan:
+        raise ValueError('özellikler açık kaldı: ' + ', '.join(kalan))
+    for name in acik_mcp():
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name):
+            raise ValueError('MCP sunucusunun adı güvenle kapatılamıyor: ' + _tek_satir(repr(name)))
+        bayraklar += ['-c', f'mcp_servers.{name}.enabled=false']  # -c mcp_servers={} birleşir, kapatmaz
+    kalan = acik_mcp()
+    if kalan:
+        raise ValueError('MCP sunucuları açık kaldı: ' + _tek_satir(', '.join(map(str, kalan))))
+    return bayraklar
 
 
 def _tek_satir(text, limit=80):
@@ -998,6 +1070,14 @@ def cmd_codex(args):
               'çıkabilir. İstek ya da referans görseller dışarıdan geldiyse (paket, paylaşılan not, başkasının '
               'görseli) kullanma.', file=sys.stderr)
     (cikti.out / 'kayit').mkdir(parents=True, exist_ok=True)
+    kisitlar = []
+    if args.sandbox == 'workspace-write':
+        try:
+            kisitlar = codex_kisitlari(binary, str(cikti.out))
+        except ValueError as exc:
+            die(f'Codex\'in sandbox dışında çalışan araçları bu koşu için kapatılamadı: {exc}. Ajan '
+                'başlatılmadı. `codex mcp list` ve `codex features list` çıktısına bak; Codex\'i güncellemek '
+                'çoğu zaman çözer. İsteğe ve referanslara güveniyorsan --sandbox danger-full-access')
     ref_kopyalari, ref_kilit, ref_klasoru = {}, threading.Lock(), []
 
     def guvenli_ref(ref):
@@ -1007,6 +1087,7 @@ def cmd_codex(args):
             if ref not in ref_kopyalari:
                 if not ref_klasoru:
                     ref_klasoru.append(Path(tempfile.mkdtemp(prefix='kapak-ref-')))
+                    GECICI_KLASORLER.append(ref_klasoru[0])
                 ext = Path(ref).suffix.lower()
                 ext = ext if re.fullmatch(r'\.[a-z0-9]{1,5}', ext) else ''
                 hedef = ref_klasoru[0] / f'ref-{len(ref_kopyalari) + 1:02d}{ext}'
@@ -1026,13 +1107,14 @@ def cmd_codex(args):
         if KESILDI.is_set():
             row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
             return row
-        # Varsayılan workspace-write: ajan çıktı klasörüne (cwd) ve geçici klasöre yazar, ağa çıkamaz.
-        # İstek ve referanslar dışarıdan gelebilir. --ignore-rules: kullanıcının Codex "allow" kuralına
-        # uyan bir komut sandbox dışında, sorusuz çalışır; dar kipte kullanıcının kuralları uygulanmaz.
+        # Varsayılan workspace-write: ajanın kabuk komutları çıktı klasörüne (cwd) ve geçici klasöre yazar,
+        # ağa çıkamaz. İstek ve referanslar dışarıdan gelebilir. --ignore-rules: kullanıcının Codex "allow"
+        # kuralına uyan bir komut sandbox dışında, sorusuz çalışır; dar kipte kullanıcının kuralları
+        # uygulanmaz. kisitlar: sandbox dışında çalışan yükseltme, MCP sunucuları ve eklentiler kapalı.
         # danger-full-access'te aşılacak bir sandbox yok: orada kullanıcının yasak kuralları geçerli kalır.
         command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox]
         if args.sandbox == 'workspace-write':
-            command += ['--ignore-rules', '-c', 'sandbox_workspace_write.network_access=false']
+            command += ['--ignore-rules', '-c', 'sandbox_workspace_write.network_access=false', *kisitlar]
         command += ['-m', args.model, '-c', f'model_reasoning_effort={args.efor}', '-c', 'fast_default_opt_out=true',
                     '--color', 'never']
         try:
@@ -1092,6 +1174,8 @@ def cmd_codex(args):
     finally:
         for folder in ref_klasoru:
             shutil.rmtree(folder, ignore_errors=True)
+            if folder in GECICI_KLASORLER:
+                GECICI_KLASORLER.remove(folder)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1407,7 +1491,8 @@ def main(argv=None):
     p.add_argument('--efor', default='high', choices=('low', 'medium', 'high', 'xhigh'))
     p.add_argument('--sandbox', default='workspace-write',
                    choices=('workspace-write', 'danger-full-access'),
-                   help='workspace-write (varsayılan): ajan çıktı ve geçici klasör dışına yazamaz, ağa çıkamaz; '
+                   help='workspace-write (varsayılan): ajanın komutları çıktı ve geçici klasör dışına yazamaz, '
+                        'ağa çıkamaz; Codex ayarlarındaki MCP sunucuları ve eklentiler bu koşuda kapalı; '
                         'danger-full-access diskin tamamına erişim verir, yalnız istek ve referanslara güveniyorsan')
     p.set_defaults(func=cmd_codex)
 

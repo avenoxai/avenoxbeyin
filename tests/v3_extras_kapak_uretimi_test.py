@@ -175,6 +175,12 @@ if args[:1] == ["--version"]:
 if args[:2] == ["login", "status"]:
     print("Logged in")
     sys.exit(0)
+if args[-2:] == ["features", "list"]:  # the narrow mode reads what it has to switch off
+    print("image_generation                         stable             true")
+    sys.exit(0)
+if args[-3:] == ["mcp", "list", "--json"]:
+    print("[]")
+    sys.exit(0)
 assert args[0] == "exec", args
 assert args[-2:] == ["--", "-"], args            # prompt comes from stdin, never argv
 assert "-m" in args and "--skip-git-repo-check" in args
