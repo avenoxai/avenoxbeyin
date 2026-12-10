@@ -154,6 +154,38 @@ class RuntimePinReaderTest(unittest.TestCase):
             with self.subTest(reader=reader):
                 self.assertEqual(Path(picked[reader]).resolve(), Path(picked['default']).resolve())
 
+    def make_deeply_nested(self):
+        # Under the size cap, nested past the json decoder's limit (RecursionError on python3.11),
+        # the case beyin_v3.load_json turns into malformed JSON for every other vault file.
+        depth = 30000
+        self.pin.write_bytes(b'{"state": ' + b'[' * depth + b']' * depth + b'}')
+        self.assertLessEqual(self.pin.stat().st_size, 64 * 1024)
+
+    def test_python_readers_treat_a_deeply_nested_pin_as_malformed(self):
+        self.make_deeply_nested()
+        picked = self.python_readers()
+        for reader in ('web', 'panel', 'yakala', 'notice'):
+            with self.subTest(reader=reader):
+                self.assertEqual(Path(picked[reader]).resolve(), Path(picked['default']).resolve())
+        self.assertEqual(picked['doctor_pin'], 'unreadable')
+
+    def test_cli_names_a_deeply_nested_pin_instead_of_crashing(self):
+        result = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state)],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, encoding='utf-8',
+                                timeout=600)
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        self.make_deeply_nested()
+        for command in (['doctor'], ['context', 'x']):
+            with self.subTest(command=command[0]):
+                result = subprocess.run([sys.executable, 'beyin.py', '--json', *command], cwd=self.vault,
+                                        env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=600)
+                output = result.stdout + result.stderr
+                self.assertNotIn('RecursionError', output)
+                # python3.11 cannot decode it: the named-file error. A newer decoder reads a list,
+                # which is no state path, so the local default is used and the command succeeds.
+                if result.returncode:
+                    self.assertIn('Kurulum ayari okunamadi: .beyin-runtime.json', output)
+
     @unittest.skipUnless(POSIX_FIFO, 'named pipes at a vault path exist only on POSIX')
     def test_python_readers_do_not_block_on_a_pipe(self):
         self.make_fifo()

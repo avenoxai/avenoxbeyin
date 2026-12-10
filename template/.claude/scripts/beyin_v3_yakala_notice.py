@@ -242,7 +242,7 @@ def _runtime_pin(vault):
 
     Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
     the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
-    Raises OSError or ValueError.
+    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
     """
     import stat
     path = os.path.join(vault, '.beyin-runtime.json')
@@ -255,7 +255,10 @@ def _runtime_pin(vault):
         data = stream.read(RUNTIME_PIN_BYTES + 1)
     if len(data) > RUNTIME_PIN_BYTES:
         raise ValueError('.beyin-runtime.json beklenenden buyuk')
-    return json.loads(data.decode('utf-8-sig'))
+    try:
+        return json.loads(data.decode('utf-8-sig'))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 def resolve_state(vault):
     try:
