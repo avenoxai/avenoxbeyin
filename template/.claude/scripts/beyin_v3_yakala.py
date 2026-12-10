@@ -615,24 +615,38 @@ def find_inbox(vault, state=None):
     folder '📥 000-Inbox' included) already holds 'Yakala/', that one; else the starter folder
     when the vault has it; else the only top-level folder named like an inbox. Anything less
     certain is not guessed: the starter path is used, as before. An inbox is told by word; dot
-    folders, links, archives and kasa-class names are never picked.
+    folders, links (symlinks, junctions, also below the top level), archives and kasa-class names
+    are never picked. The fallback starter path may still be a link; writers refuse it then.
     """
     vault = Path(vault)
+
+    def real_folder(relative):  # every part a folder, none a link that may lead out of the vault
+        path = vault
+        for part in relative.split('/'):
+            path = path / part
+            try:
+                if path.is_symlink() or getattr(os.lstat(path), 'st_reparse_tag', 0) & 0x20000000 or \
+                        not path.is_dir():
+                    return False
+            except OSError:
+                return False
+        return True
+
     saved = _saved_inbox(vault, state)
     if saved:
         return saved
-    if (vault / DEFAULT_INBOX).is_dir():
+    if real_folder(DEFAULT_INBOX):
         return DEFAULT_INBOX  # in use: alone it is the one, beside another used inbox the starter wins
     try:
         with os.scandir(vault) as entries:
             names = sorted(entry.name for entry in entries if not entry.name.startswith('.') and
-                           not entry.is_symlink() and entry.is_dir() and _inbox_name(entry.name))
+                           entry.is_dir() and _inbox_name(entry.name) and real_folder(entry.name))
     except OSError:
         names = []
-    used = [name for name in names if (vault / name / CARDS).is_dir()]
+    used = [name for name in names if real_folder(name + '/' + CARDS)]
     if len(used) == 1:
         return used[0] + '/' + CARDS
-    if (vault / STARTER).is_dir():
+    if real_folder(STARTER):
         return DEFAULT_INBOX
     return names[0] + '/' + CARDS if len(names) == 1 else DEFAULT_INBOX
 
@@ -838,25 +852,86 @@ def pending(vault, state=None):
     return count
 
 
-def _local_only(folder):
-    """Raw text and captured files stay out of a versioned vault, whichever folder holds the cards."""
-    folder.mkdir(parents=True, exist_ok=True)
-    ignore = folder / '.gitignore'
-    if not ignore.exists():
+class _LinkedFolder(ValueError):
+    """A Yakala write folder that is a link (symlink, junction), not a folder, or outside the vault."""
+
+
+def _is_link(info):
+    """A symlink, or on Windows any name-surrogate reparse point (junction); cloud placeholders are not links."""
+    import stat
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+
+
+def _confined_folder(vault, folder):
+    """`folder` as a real directory inside the vault, created when missing; _LinkedFolder otherwise.
+
+    Every part from the vault down is checked without following it: a symlink or junction that a
+    synced, cloned or shared vault carries (`.ham`, `dosyalar`, the inbox itself) never takes a
+    Yakala write outside the vault or onto another note. The vault folder itself may be a link;
+    that is the user's choice. Pair it with a writer that never follows the last name
+    (`_atomic_text` replaces it, `_new_file` refuses it).
+    """
+    given = Path(folder)
+    base, target = Path(vault).absolute(), given.absolute()
+    try:
+        parts = target.relative_to(base).parts
+    except ValueError:
+        parts = ()
+    if not parts or '..' in parts:
+        raise _LinkedFolder('Yakala klasoru vault\'un icinde olmali: ' + str(given))
+    import stat
+    current = base
+    for part in parts:
+        current = current / part
         try:
-            ignore.write_text('*\n', encoding='utf-8', newline='\n')
+            info = os.lstat(current)
+        except FileNotFoundError:
+            try:
+                current.mkdir()
+            except FileExistsError:
+                pass
+            info = os.lstat(current)
+        if _is_link(info) or not stat.S_ISDIR(info.st_mode):
+            raise _LinkedFolder('Yakala klasoru sembolik bag veya junction olamaz, yazilmadi: ' +
+                                Path(*parts).as_posix())
+    root = base.resolve()
+    real = target.resolve()
+    if real != root and root not in real.parents:
+        raise _LinkedFolder('Yakala klasoru vault\'un disina cikiyor, yazilmadi: ' + Path(*parts).as_posix())
+    return given
+
+
+def _new_file(path):
+    """Create a new file for binary writing; an existing name, a dangling link included, is never followed."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    return os.fdopen(os.open(str(path), flags, 0o666), 'wb')
+
+
+def _local_only(vault, folder):
+    """Raw text and captured files stay out of a versioned vault, whichever folder holds the cards.
+
+    The folder is a real one inside the vault (`_confined_folder`); its `.gitignore` is created,
+    never written through a planted link.
+    """
+    _confined_folder(vault, folder)
+    ignore = folder / '.gitignore'
+    if not os.path.lexists(ignore):
+        try:
+            with _new_file(ignore) as stream:
+                stream.write(b'*\n')
         except OSError:
             pass
     return folder
 
 
 def _unique(path):
+    """A free name; a dangling link is not free (a write there would follow it)."""
     path = Path(path)
-    if not path.exists():
+    if not os.path.lexists(path):
         return path
     for number in range(2, 1000):
         candidate = path.with_name(path.stem + '-' + str(number) + path.suffix)
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
     raise ValueError('Ayni adla cok fazla dosya var: ' + path.name)
 
@@ -948,6 +1023,7 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, 
 
 def _write_capture_card(path, meta, body, vault, copied):
     try:
+        _confined_folder(vault, Path(path).parent)  # a linked inbox never receives the card
         write_card(path, meta, body)
     except BaseException:
         if os.name == 'nt':
@@ -1107,8 +1183,13 @@ def _capture_files(vault, folder, files):
             target = None
             if not source.is_file():
                 raise ValueError('Dosya bulunamadi: ' + str(source))
-            target = _unique(_local_only(folder / FILES) / source.name)
-            shutil.copy2(source, target)
+            candidate = _unique(_local_only(vault, folder / FILES) / source.name)
+            with open(source, 'rb') as reader:
+                writer = _new_file(candidate)  # the copy2 result, without following a planted name
+                target = candidate  # created here: a failed capture may remove it
+                with writer:
+                    shutil.copyfileobj(reader, writer)
+            shutil.copystat(source, target)
             copied.append(target.relative_to(vault).as_posix())
         return copied
     except BaseException:
@@ -2160,10 +2241,8 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
 
 
 def _write_raw(path, text, encoding='utf-8', newline='\n'):
-    if os.name == 'nt':
-        _atomic_text(path, text, '.yakala-ham-')
-    else:
-        path.write_text(text, encoding=encoding, newline=newline)
+    """Replace `.ham/<id>.md` on every system: a planted link there is replaced, never written through."""
+    _atomic_text(path, text, '.yakala-ham-')
 
 
 def _extracted_unicode(text):
@@ -2220,7 +2299,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             meta.update({target: info[source] for source, target in (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
                          if info.get(source)})
             if text:
-                raw = _local_only(card['path'].parent / RAW) / (card['id'] + '.md')
+                raw = _local_only(vault, card['path'].parent / RAW) / (card['id'] + '.md')
                 header = ['---', 'tur: yakala-ham', 'kart: ' + json.dumps(entry['kart'], ensure_ascii=False),
                           'baslik: ' + json.dumps(meta.get('baslik') or '', ensure_ascii=False),
                           'url: ' + json.dumps(meta.get('url') or '', ensure_ascii=False),
@@ -2276,9 +2355,16 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                     entry.update(durum='hata', not_='Kart islenirken degisti; uzerine yazilmadi.')
                     entry['not'] = entry.pop('not_')
                 else:
+                    _confined_folder(vault, card['path'].parent)  # checked again right before writing
                     if raw_write:
+                        _confined_folder(vault, raw_write[0].parent)
                         _write_raw(*raw_write, encoding='utf-8', newline='\n')
                     write_card(card['path'], meta, body)
+        except _LinkedFolder as exc:  # one linked folder must not stop the queue; nothing was written
+            for key in ('ham', 'yontem', 'karakter'):
+                entry.pop(key, None)
+            entry.update(durum='hata')
+            entry['not'] = str(exc)[:200]
         except OSError as exc:
             if os.name != 'nt':
                 raise
