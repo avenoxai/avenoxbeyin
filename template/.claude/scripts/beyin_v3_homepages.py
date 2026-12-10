@@ -325,6 +325,15 @@ def adopt_existing(engine):
     return warning
 
 
+def _selects_anything(engine):
+    """Without reading it: False when the file is missing or holds the empty selection this
+    module writes, so a vault without homepages reads nothing extra on a warm sync."""
+    try:
+        return os.stat(Path(engine.state) / SELECTIONS).st_size != len(_selections_text({}).encode('utf-8'))
+    except OSError:
+        return False
+
+
 def _page_gone(engine, page):
     try:
         return not source_path(engine, page).is_file()
@@ -572,7 +581,8 @@ def reconcile(engine, *, on_write=None):
     result = dict(updated=0, conflicts=[], warnings=[])
     # Also when the last homepage is gone, so nothing is left at its path to inherit.
     try:
-        _forget_gone_pages(engine)
+        if pages or _selects_anything(engine):
+            _forget_gone_pages(engine)
     except (OSError, NoteConflict) as exc:
         result['warnings'].append(dict(reason='homepage selections not pruned: ' + str(exc)))
     if not pages:
