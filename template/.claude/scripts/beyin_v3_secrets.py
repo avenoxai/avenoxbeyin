@@ -77,9 +77,17 @@ _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + 
 # CSV), PowerShell's backtick (`", also as the first character) and the
 # shell forms '"'"' and '\''. JSON never glues two strings, so an empty field
 # ("password":"","user":...) still ends at once.
-_QUOTED_VALUE = (r"""(?:\\{1,8}(?:"[^"\s]{8,}\\{0,8}"|'[^'\s]{8,}\\{0,8}')"""
+# A command kept as a JSON string (tasks.json, package.json scripts, an MCP or
+# hook config) writes the same escapes with the depth of its opening quote:
+# `\" , \"\" and \\\" at one level, more backslashes at each further level
+# (qe counts them). Only the same depth closes the value, so a short or empty
+# escaped field still ends at once.
+_QUOTED_VALUE = (r"""(?:(?P<qe>\\{1,8})(?:"(?:\x60(?P=qe)"|(?!(?P=qe)")[^"\s])"""
+                 r"""(?:\x60(?P=qe)"|(?P=qe)"(?P=qe)"|(?P=qe)(?P=qe)\\"|(?!(?P=qe)")[^"\s]){7,}"""
+                 r"""\\{0,8}"|'[^'\s]{8,}\\{0,8}')"""
                  r"""|"{1,3}(?:\x60"|[^"\\\s]|\\\S)(?:\x60"|[^"\\\s]|\\\S|""){7,}\\{0,8}"{1,3}"""
-                 r"""|'{1,3}(?:[^'\\\s]|\\\S)(?:[^'\\\s]|\\\S|''|'"'"'|'\\''){7,}\\{0,8}'{1,3})""")
+                 r"""|'{1,3}(?:[^'\\\s]|\\\S)(?:[^'\\\s]|\\\S|''|'\\{0,8}"'\\{0,8}"'|'\\{1,8}''){7,}"""
+                 r"""\\{0,8}'{1,3})""")
 
 
 def _unquoted_value(start="", head_runs=False, suffix=True):

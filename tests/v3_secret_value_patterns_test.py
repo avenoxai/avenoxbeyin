@@ -314,6 +314,37 @@ class SecretValuePatternsTest(unittest.TestCase):
         self.assertEqual(redact('`password="Xy7kL9amN2pQ"` ayarla', self.state),
                          ('`[REDACTED]` ayarla', 1))
 
+    def test_a_quoted_command_held_in_a_json_string_stays_masked(self):
+        # A command or config kept as a JSON string (tasks.json, package.json scripts, an MCP or
+        # hook config) writes each quote as \" and each backslash as \\: every quote escape the
+        # plain value keeps must stay inside the value in that form too, at any depth.
+        commands = (
+            '$env:DB_PASSWORD = "`"Xy7kL9amN2pQ"; npm start',
+            '$env:DB_PASSWORD = "Xy7k`"L9amN2pQ"; npm start',
+            '$env:DB_PASSWORD = "Xy7k""L9amN2pQ"; npm start',
+            'export DB_PASSWORD="Xy7k\\"L9amN2pQ"; npm start',
+            "export DB_PASSWORD='Xy7k'\\''L9amN2pQ'; npm start",
+            "export DB_PASSWORD='Xy7k'\"'\"'L9amN2pQ'; npm start",
+            'mysql --password "Xy7k`"L9amN2pQ" -h db')
+        save(self.vault, {'secret_filter': True})
+        engine = SyncEngine(self.vault, self.state)
+        for index, command in enumerate(commands):
+            once = json.dumps({'label': 'dev', 'command': command})
+            for text in (once, json.dumps({'args': [once]})):
+                with self.subTest(text=text):
+                    result = self.assert_secret(text, ('L9amN2pQ',))
+                    self.assertIn('"label', result)
+                    stored = engine.note_create(f'notes/gorev{index}-{len(text)}.md', text + '\n')
+                    stored = (self.vault / stored['source']).read_text(encoding='utf-8')
+                    self.assertNotIn('L9amN2pQ', stored)
+        # Short or empty fields in the same form stay text.
+        for text in (json.dumps({'command': 'Write-Host "`"done`""'}),
+                     json.dumps(json.dumps({'password': '', 'user': 'ahmetcanadmin12'})),
+                     json.dumps(json.dumps({'password': '`', 'user': 'ahmetcanadmin12'})),
+                     json.dumps({'command': "password='' ; echo 'tamamlandi bitti'"})):
+            with self.subTest(text=text):
+                self.assert_text(text)
+
     def test_any_space_but_a_line_break_may_surround_the_separator(self):
         for space in (' ', ' ', ' ', '　', '\x0b', '\x0c', '\x85', ' '):
             for text in ('password:' + space + 'Xy7kL9amN2pQ',
@@ -379,7 +410,10 @@ class SecretValuePatternsTest(unittest.TestCase):
                      'x://a@b:' + '#' * 50000 + '@', 'x://a@b:#' + ',x=' * 30000,
                      'x://u:p@db/' + ';x=' * 30000 + '@a.b',
                      'password: "a' + '`"' * 30000, 'x://u:p' + '@a.b"' * 30000,
-                     'x://u:p@a.b' + '"' * 50000 + '@'):
+                     'x://u:p@a.b' + '"' * 50000 + '@',
+                     'password: \\"a' + '\\"\\"' * 30000, 'password: \\"a' + '\\\\\\"' * 30000,
+                     'password: \\"' + '`\\"' * 30000, "password: 'a" + "'\\\\''" * 20000,
+                     ('password: \\"aaaa\\"\\"bbbbbbbb\\" ') * 20000):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 redact(text, self.state)
