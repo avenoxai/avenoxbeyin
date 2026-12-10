@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   stdlib-contracts:
-    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && format(' / shard {0}/2', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
     # Allow the complete test suite and downstream checks on slower native runners.
     # The 15-minute Linux budget timed out during the suite in run 43239032499.
@@ -49,6 +49,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ['3.11', '3.13']
+        # Windows sets the critical path, so each Windows cell splits its test
+        # modules across two runners. Linux and macOS keep one full-suite job.
+        shard: [1, 2]
+        exclude:
+          - os: ubuntu-latest
+            shard: 2
+          - os: macos-latest
+            shard: 2
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONIOENCODING: utf-8
@@ -63,6 +71,8 @@ jobs:
         shell: pwsh
         run: ./scripts/setup_v3_poppler.ps1
       - name: Offline source, runtime, lifecycle and skill contracts
-        run: python scripts/run_v3_tests.py --jobs 4
+        run: python scripts/run_v3_tests.py --jobs 4 ${{ matrix.os == 'windows-latest' && format('--shard {0} 2', matrix.shard) || '' }}
+      # Once per OS/Python cell; PDF tests fall in both Windows shards, so both install Poppler.
       - name: Frozen development and holdout retrieval gates
+        if: matrix.shard == 1
         run: python scripts/evaluate_v3.py
