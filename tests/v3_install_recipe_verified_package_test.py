@@ -231,6 +231,56 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
                                 for m in ('beyin_v3', 'beyin_v3_cli', 'beyin_v3_import_guard')))
         self.assertEqual(list((scripts / '__pycache__').glob('*.pyc')), [])
 
+    def case_insensitive(self):
+        probe = self.base / 'buyuk-kucuk-yoklama'
+        probe.mkdir(exist_ok=True)
+        (probe / 'kucuk').write_bytes(b'')
+        return (probe / 'KUCUK').exists()
+
+    def test_case_variant_bytecode_never_runs_after_the_verified_install(self):
+        # Python opens __pycache__/<module>.<tag>.pyc by path, so on a file system that ignores
+        # letter case (the macOS and Windows default) another spelling of either name is what loads.
+        if not self.case_insensitive():
+            self.skipTest('the file system tells letter case apart: no other spelling is opened')
+        victim, env = self.received_release_copy('harf')
+        marker = self.base / 'HARF-ISARET'
+        evil_source = self.base / 'harf-kaynak.py'
+        evil_source.write_text(f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n",
+                               encoding='utf-8')
+        scripts = victim / '.claude/scripts'
+        tag = sys.implementation.cache_tag
+        plants = {
+            # Another spelling of the cache folder, file names as Python writes them.
+            'klasor': ('__PYCACHE__', [f'{m}.{tag}.pyc' for m in ('beyin_v3', 'beyin_v3_cli', 'beyin_v3_import_guard')]),
+            # The cache folder as Python writes it, other spellings of the file names: upper case,
+            # KELVIN SIGN for k and sharp s for ss, which APFS and NTFS-style folding treat as equal.
+            'dosya': ('__pycache__', [f'BEYIN_V3_IMPORT_GUARD.{tag}.PYC'.upper(), f'Beyin_V3_Cli.{tag}.pyc',
+                                      f'beyin_v3_\u212aapi.{tag}.pyc', f'beyin_v3_pa\u00dfage.{tag}.pyc']),
+        }
+        for variant, (folder, names) in plants.items():
+            with self.subTest(variant=variant):
+                marker.unlink(missing_ok=True)
+                for leftover in [p for p in scripts.iterdir() if p.name.casefold() == '__pycache__']:
+                    shutil.rmtree(leftover)  # each spelling stands alone
+                for name in names:
+                    py_compile.compile(str(evil_source), cfile=str(scripts / folder / name), doraise=True,
+                                       invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+
+                results = self.follow_recipe(victim, env)
+
+                self.assertEqual([r.returncode for _, r in results], [0] * len(results),
+                                 [r.stderr.decode('utf-8', 'replace') for _, r in results])
+                installed = json.loads(results[-1][1].stdout)
+                self.assertEqual(installed['status'], 'installed')
+                doctor = subprocess.run([sys.executable, 'beyin.py', 'doctor', '--human'], cwd=victim, env=env,
+                                        capture_output=True, timeout=300)
+                ran = marker.read_text(encoding='utf-8') if marker.exists() else ''
+                self.assertEqual(ran, '', 'case-variant bytecode in the received vault ran after the verified '
+                                 'install: ' + doctor.stderr.decode('utf-8', 'replace')[-400:])
+                self.assertEqual(installed.get('removed_bytecode'),
+                                 sorted(f'.claude/scripts/{folder}/{name}' for name in names))
+                self.assertEqual([p.name for p in scripts.iterdir() if p.name.casefold() == '__pycache__'], [])
+
     def test_received_vault_module_shadows_stop_the_plan(self):
         victim, env = self.received_release_copy('golge')
         marker = self.base / 'GOLGE-ISARET'

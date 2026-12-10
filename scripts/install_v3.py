@@ -697,22 +697,28 @@ def import_bypasses(vault, names):
                    (entry_name.startswith(stem + ".") and entry_name.endswith((".so", ".pyd")))
                    for stem in by_name):
                 shadows.append(folder + "/" + entry_name)
-        cache = entries.get("__pycache__")
-        if cache is None or not cache.is_dir():
-            continue
-        # A linked cache folder (symlink or junction) is never entered: it may lead out of the vault.
-        expected = os.path.normcase(os.path.join(os.path.realpath(directory), "__pycache__"))
-        if cache.is_symlink() or os.path.normcase(os.path.realpath(cache.path)) != expected:
-            shadows.append(folder + "/__pycache__")
-            continue
-        try:
-            compiled = list(os.scandir(cache.path))
-        except OSError:
-            continue
-        for entry in compiled:
-            if entry.name.endswith(".pyc") and not entry.is_dir(follow_symlinks=False) and \
-                    any(entry.name.startswith(stem + ".") for stem in stems):
-                caches.append(Path(entry.path))
+        # Python opens <folder>/__pycache__/<stem>.<tag>.pyc by path. A file system that ignores
+        # letter case (the macOS and Windows default) resolves that path to any spelling of either
+        # name, so both are compared caseless; on one that does not, a wider match only drops
+        # bytecode Python rebuilds anyway.
+        prefixes = tuple(stem.casefold() + "." for stem in stems)
+        for cache_name, cache in sorted(entries.items()):
+            if cache_name.casefold() != "__pycache__" or not cache.is_dir():
+                continue
+            # A linked cache folder (symlink or junction) is never entered: it may lead out of the vault.
+            expected = os.path.normcase(os.path.join(os.path.realpath(directory), cache_name))
+            if cache.is_symlink() or os.path.normcase(os.path.realpath(cache.path)) != expected:
+                shadows.append(folder + "/" + cache_name)
+                continue
+            try:
+                compiled = list(os.scandir(cache.path))
+            except OSError:
+                continue
+            for entry in compiled:
+                caseless = entry.name.casefold()
+                if caseless.endswith(".pyc") and caseless.startswith(prefixes) and \
+                        not entry.is_dir(follow_symlinks=False):
+                    caches.append(Path(entry.path))
     return caches, shadows
 
 
