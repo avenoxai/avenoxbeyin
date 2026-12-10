@@ -1,5 +1,6 @@
 """extras/kullanim-paneli: bozuk ya da düşmanca transkript satırı paneli ve sonraki dosyaları düşürmesin."""
 import contextlib
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -292,6 +293,100 @@ class HostileTranscriptTest(unittest.TestCase):
             worker.join(30)
         self.assertFalse(hung, 'ingest bir FIFO üzerinde bekledi')
         self.assertEqual(box['result']['durum'], 'tamam')
+
+
+def _recent(minutes):
+    """Varsayılan 30 günlük pencerenin içinde kalan, testin çalıştığı ana göre bir zaman damgası."""
+    when = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    return when.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+def _assistant_at(ts, i):
+    return json.dumps({'type': 'assistant', 'timestamp': ts, 'requestId': f'r{i}', 'message': {
+        'id': f'm{i}', 'model': 'claude-x', 'usage': {'input_tokens': 100, 'output_tokens': 10}}})
+
+
+# Sözdizimi geçerli ama yerel saate çevrilince tarih aralığının dışına taşan zaman damgaları.
+OUT_OF_RANGE_TS = ('0001-01-01T00:00:00+01:00', '9999-12-31T23:59:59-14:00')
+
+
+class _WindowsLikeDatetime(datetime):
+    """Windows'ta localtime_s 1970 öncesini OverflowError değil OSError (EINVAL) ile reddeder."""
+
+    def astimezone(self, tz=None):
+        if self.year < 1970:
+            raise OSError(22, 'Invalid argument')
+        return super().astimezone(tz)
+
+
+class OutOfRangeTimestampTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _case(self, name, bad_ts):
+        case = self.tmp / name
+        proj = case / 'projects' / '-proj'
+        proj.mkdir(parents=True)
+        (proj / 'a-good.jsonl').write_text(_assistant_at(_recent(30), 1) + '\n', encoding='utf-8')
+        # Bozuk damga dosyanın ilk asistan satırında: açılış kaydının damgası olurdu.
+        (proj / 'b-hostile.jsonl').write_text(
+            _assistant_at(bad_ts, 2) + '\n' + _assistant_at(_recent(20), 4) + '\n', encoding='utf-8')
+        (proj / 'c-later.jsonl').write_text(_assistant_at(_recent(10), 3) + '\n', encoding='utf-8')
+        return case
+
+    def _assert_default_views(self, case):
+        state, projects = case / 'state', case / 'projects'
+        core = panel.PanelCore(state, projects_dir=projects)
+        out = core.usage_summary({})
+        self.assertEqual(out['toplam']['istek'], 3)
+        self.assertEqual(out['acilis']['oturum'], 2)
+        stats = usage.summary(state, days=30, projects_dir=projects)
+        self.assertEqual(stats['toplam']['istek'], 3)
+        for kwargs in ({'day': _recent(0)[:10]}, {'days': 30, 'hour': 3}):
+            usage.summary(state, projects_dir=projects, **kwargs)
+
+    def test_out_of_range_timestamp_does_not_break_default_view(self):
+        for i, bad in enumerate(OUT_OF_RANGE_TS):
+            with self.subTest(bad):
+                case = self._case(f'c{i}', bad)
+                self._assert_default_views(case)
+                with contextlib.closing(sqlite3.connect(usage.db_path(case / 'state'))) as con:
+                    stored = {r[0] for r in con.execute(
+                        'SELECT ts FROM startup UNION SELECT ts FROM requests '
+                        'UNION SELECT first_ts FROM sessions UNION SELECT last_ts FROM sessions')}
+                    files = sorted(Path(r[0]).name for r in con.execute('SELECT path FROM files'))
+                # Kullanılamayan damga ambara hiç yazılmaz; dosya ve iyi satırları sayılır.
+                self.assertNotIn(bad, stored)
+                self.assertEqual(files, ['a-good.jsonl', 'b-hostile.jsonl', 'c-later.jsonl'])
+
+    def test_out_of_range_timestamp_already_in_store_does_not_break_summary(self):
+        # Önceki sürümün ambara yazdığı bozuk açılış damgası, transkript silinse de paneli kilitlemez.
+        for i, bad in enumerate(OUT_OF_RANGE_TS):
+            with self.subTest(bad):
+                case = self._case(f's{i}', bad)
+                usage.ingest(case / 'state', projects_dir=case / 'projects')
+                with contextlib.closing(sqlite3.connect(usage.db_path(case / 'state'))) as con, con:
+                    con.execute("UPDATE startup SET ts=? WHERE session='b-hostile'", (bad,))
+                    self.assertEqual(con.total_changes, 1)
+                (case / 'projects' / '-proj' / 'b-hostile.jsonl').unlink()
+                self._assert_default_views(case)
+
+    def test_windows_style_oserror_from_timestamp_is_contained(self):
+        case = self._case('w', '1969-07-20T20:17:40Z')
+        with mock.patch.object(usage, 'datetime', _WindowsLikeDatetime):
+            result = usage.ingest(case / 'state', projects_dir=case / 'projects')
+            self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
+            with contextlib.closing(sqlite3.connect(usage.db_path(case / 'state'))) as con, con:
+                # Satır bazında atlanır, dosyanın iyi satırları kaybolmaz.
+                keys = sorted(r[0] for r in con.execute('SELECT key FROM requests'))
+                self.assertEqual(keys, ['m1:r1', 'm2:r2', 'm3:r3', 'm4:r4'])
+                con.execute("UPDATE startup SET ts='1969-07-20T20:17:40Z' WHERE session='b-hostile'")
+                self.assertEqual(con.total_changes, 1)
+            self._assert_default_views(case)
 
 
 if __name__ == '__main__':

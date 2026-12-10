@@ -166,10 +166,15 @@ def _json_len(value):
         return 0
 
 
+# Sözdizimi geçerli ama yerel saate çevrilemeyen zaman damgası: aralık dışı (OverflowError) ya da
+# Windows'ta 1970 öncesi (OSError).
+_TS_ERRORS = (ValueError, AttributeError, OverflowError, OSError)
+
+
 def _local_day(ts):
     try:
         return datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone().strftime('%Y-%m-%d')
-    except (ValueError, AttributeError, OverflowError):
+    except _TS_ERRORS:
         return None
 
 
@@ -260,6 +265,10 @@ def parse_file(path, session, project, agent_type):
             try:
                 kind = entry.get('type')
                 ts = _str(entry.get('timestamp')) or None
+                day = _local_day(ts) if ts else None
+                if not day:
+                    # Yerel güne çevrilemeyen damga hiç saklanmaz; yoksa özet süzgeci her açılışta patlar.
+                    ts = None
                 if ts:
                     first_ts = first_ts or ts
                     last_ts = ts
@@ -274,7 +283,7 @@ def parse_file(path, session, project, agent_type):
                         name = _str(att.get('hookName')) or _str(att.get('hookEvent')) or 'hook'
                         ident = _str(entry.get('uuid')) or f'{name}:{ts}:{len(hooks)}'
                         chars = _joined_len(att.get('content'))
-                        hooks[ident] = (_local_day(ts) or '', name, chars)
+                        hooks[ident] = (day or '', name, chars)
                         if not seen_assistant:
                             label = 'Hook bağlamı: ' + name
                             startup_parts[label] = startup_parts.get(label, 0) + chars
@@ -297,7 +306,7 @@ def parse_file(path, session, project, agent_type):
                                 use_id = _str(part.get('tool_use_id'))
                                 ident = use_id or f'{ts}:{len(tools)}'
                                 name = tool_names.get(use_id, 'bilinmeyen')
-                                tools[ident] = (_local_day(ts) or '', name, _text_len(part.get('content')))
+                                tools[ident] = (day or '', name, _text_len(part.get('content')))
                     if entry.get('isMeta') or entry.get('isCompactSummary'):
                         continue
                     if _has_user_prompt(message):
@@ -324,7 +333,7 @@ def parse_file(path, session, project, agent_type):
                 cc5 = _count(cache.get('ephemeral_5m_input_tokens'))
                 if cc5 + cc1h != cc_total:
                     cc5 = max(cc_total - cc1h, 0)
-                row = [ts, _local_day(ts) or '', model, max(prompt_idx, 0), 0,
+                row = [ts, day or '', model, max(prompt_idx, 0), 0,
                        _count(usage.get('input_tokens')), _count(usage.get('output_tokens')),
                        cc5, cc1h, _count(usage.get('cache_read_input_tokens'))]
             except _LINE_ERRORS:
@@ -554,7 +563,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             def _in_filter(ts):
                 try:
                     local = datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone()
-                except (ValueError, AttributeError):
+                except _TS_ERRORS:
                     return False
                 local_day = local.strftime('%Y-%m-%d')
                 if cutoff and local_day < cutoff:
