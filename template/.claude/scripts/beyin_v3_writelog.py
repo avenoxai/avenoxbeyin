@@ -667,10 +667,17 @@ def _undo_paths(engine, folder, row):
     return path, before, archive
 
 
-def _rollback_restore(engine, folder, selection):
-    """Compensate only from known postimages. A foreign edit stops recovery with the backup intact."""
-    failures = []
-    for row in reversed(selection['entries']):
+def _rollback_restore(engine, folder, saved):
+    """Compensate only from known postimages. A foreign edit stops recovery with the backup intact.
+
+    The pending journal then names only the notes still to compensate: a retry must not revert a note
+    that this rollback already restored and a newer reviewed plan has changed since."""
+    from beyin_v3_sync import atomic
+    remaining = saved.get('remaining')
+    failures, kept = [], []
+    for row in reversed(saved['selection']['entries']):
+        if remaining is not None and row['source'] not in remaining:
+            continue
         try:
             path, original, archive = _undo_paths(engine, folder, row)
             if row['action'] == 'archive':
@@ -687,6 +694,9 @@ def _rollback_restore(engine, folder, selection):
                 _rewrite(engine, row['source'], current, _checked_bytes(original, row['before']))
         except (OSError, RuntimeError, ValueError) as exc:
             failures.append(exc)
+            kept.append(row['source'])
+    if failures:
+        atomic(folder / 'transaction.json', json.dumps(dict(saved, remaining=sorted(kept))))
     engine.sync()
     if failures:
         raise ValueError('rollback preserved a changed source; backups and pending journal remain in '
@@ -715,7 +725,7 @@ def apply_restore(engine, key, client, audience, note, token):
             if saved['status'] == 'committed':
                 return {'applied': True, 'status': 'already_applied', 'plan_id': token}
             if saved['status'] == 'pending':
-                _rollback_restore(engine, folder, selected)
+                _rollback_restore(engine, folder, saved)
                 atomic(journal, json.dumps(dict(saved, status='rolled_back')))
                 return {'applied': False, 'status': 'rolled_back', 'plan_id': token}
             if saved['status'] != 'rolled_back':
@@ -766,7 +776,7 @@ def apply_restore(engine, key, client, audience, note, token):
                     raise ValueError('restore could not be verified in the index')
             atomic(journal, json.dumps(dict(saved, status='committed')))
         except Exception:
-            _rollback_restore(engine, folder, selected)
+            _rollback_restore(engine, folder, saved)
             atomic(journal, json.dumps(dict(saved, status='rolled_back')))
             raise
         return {'applied': True, 'status': 'committed', 'plan_id': token,

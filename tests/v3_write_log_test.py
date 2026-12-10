@@ -766,6 +766,39 @@ log.apply_restore(engine, log.session_key('crash-session'), 'claude', 'internal'
         self.assertEqual(result['status'], 'rolled_back')
         self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
 
+    def test_a_stuck_rollback_never_reverts_a_note_a_newer_plan_restored(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        for name in ('a', 'b', 'c'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'changed', 'stuck')
+        session = {path: path.read_bytes() for path in (self.vault / 'notes').glob('*.md')}
+        engine = SyncEngine(self.vault, self.state)
+        key = session_key('stuck')
+        token = self.plan('--session', 'stuck')['plan_id']
+        rewrite = log._rewrite
+        def interrupt(*args):
+            rewrite(*args)
+            raise KeyboardInterrupt  # like a killed process: no in-process rollback
+        with patch.object(log, '_rewrite', side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        untouched = sorted(path for path, raw in session.items() if path.read_bytes() == raw)
+        self.assertEqual(len(untouched), 2)
+        with untouched[0].open('ab') as out:
+            out.write(b'hand edit\n')
+        hand = untouched[0].read_bytes()
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        newer = self.plan('--session', 'stuck')['plan_id']
+        self.assertEqual(self.plan('--session', 'stuck', '--apply', newer)['status'], 'committed')
+        restored = {path: path.read_bytes() for path in session if path != untouched[0]}
+        self.assertTrue(all(raw != session[path] for path, raw in restored.items()))
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        self.assertEqual(untouched[0].read_bytes(), hand)
+        self.assertTrue(all(path.read_bytes() == raw for path, raw in restored.items()))
+
     def test_reviewed_plan_restores_two_notes_and_archives_created_note(self):
         before = {}
         for name in ('a', 'b'):
