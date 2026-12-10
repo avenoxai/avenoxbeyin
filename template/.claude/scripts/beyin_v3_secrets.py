@@ -71,8 +71,14 @@ _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + 
 # plain opening quote a backslash escapes the next character ("Xy7\"kL9amN2").
 # An escaped opening quote (\" in the JSON form Jev scans) ends at the next
 # quote, so an empty field there cannot run on into the next one.
+# A plain value may open and close with up to three quotes (Python and TOML
+# """...""", cmd.exe ""...""), and the escapes that keep a quote inside a
+# value of the same quote are part of it: a doubled quote (PowerShell, YAML,
+# CSV) and the shell forms '"'"' and '\''. JSON never glues two strings, so
+# an empty field ("password":"","user":...) still ends at once.
 _QUOTED_VALUE = (r"""(?:\\{1,8}(?:"[^"\s]{8,}\\{0,8}"|'[^'\s]{8,}\\{0,8}')"""
-                 r"""|"(?:[^"\\\s]|\\\S){8,}\\{0,8}"|'(?:[^'\\\s]|\\\S){8,}\\{0,8}')""")
+                 r"""|"{1,3}(?:[^"\\\s]|\\\S)(?:[^"\\\s]|\\\S|""){7,}\\{0,8}"{1,3}"""
+                 r"""|'{1,3}(?:[^'\\\s]|\\\S)(?:[^'\\\s]|\\\S|''|'"'"'|'\\''){7,}\\{0,8}'{1,3})""")
 
 
 def _unquoted_value(start="", head_runs=False, suffix=True):
@@ -187,19 +193,28 @@ _SETX_FALLBACK = (r"""(?=[^\s,;]*\d)[^"\'\s,;](?=[^\s,;]{7})\S*?(?="""
 # quote is required so a Markdown reference link [token]: url stays text.
 # Go short declarations (:=) and Ruby/PHP/Perl hash rockets (=>) follow the
 # same key and value rules as : and =.
-# The name, the separator and the value share a line. The value may move to
-# the next line only when that line is indented, as in YAML, and then it needs
-# a digit, as a space-separated setx value does: a heading or label that ends
-# its line ("## API key:", "Token:"), a setext underline and a definition list
-# ("Password\n: ...") keep the next line. Jev scans the JSON form, where a line
-# break is \n, so that form is read the same way and a value never starts with
-# an escaped line break.
-_LINE_BREAK = r"(?:\r?\n|(?:\\{1,8}r)?\\{1,8}n)"
-_VALUE_GAP = (r"[ \t]*(?:" + _LINE_BREAK + r"[ \t]+(?=(?:[^\s\\]|\\(?![nrt]))*\d))?"
-              r"(?!\\{1,8}[nr])")
+# The name, the separator and the value share a line. Any space that is not a
+# line break may stand around the separator (a no-break space from macOS
+# Option+Space or a web copy, the narrow space French puts before a colon).
+# The value may move to the next line, or past blank lines, only when it
+# has a digit, as a space-separated setx value does, and either that line is
+# indented, as in YAML, or the value is the only word on it, as a password
+# copied under its label is. A heading or label that ends its line ("## API
+# key:", "Token:") keeps a next line of prose, and a setext underline and a
+# definition list ("Password\n: ...") keep theirs. Jev scans the JSON form,
+# where a line break is \n and a tab \t, so that form is read the same way and
+# a value never starts with an escaped line break.
+_SPACE = r"[^\S\r\n]"
+_LINE_BREAK = r"(?:\r\n?|\n|(?:\\{1,8}r)?\\{1,8}n)"
+_NEXT_WORD = r"(?:[^\s\\]|\\(?![nrt]))"
+_VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK + ")*"
+              + r"(?=(?:" + _SPACE + r"|\\{1,8}t)*" + _NEXT_WORD + r"*\d)"
+              + "(?:(?:" + _SPACE + r"|\\{1,8}t)+|(?=" + _NEXT_WORD + "+" + _SPACE + "*(?:"
+              + _LINE_BREAK + r"|\Z))))?(?!\\{1,8}[nr])")
 _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
-    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))[ \t]*(?::=|=>|[:=])""" + _VALUE_GAP + _SECRET_VALUE)
+    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|[:=])""" + _VALUE_GAP
+    + _SECRET_VALUE)
 
 # XML secret elements (<password>...</password>, <api_key>...</api_key>,
 # <passphrase>...</passphrase>, with optional namespace/prefix and attributes,
@@ -277,16 +292,25 @@ BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
                + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
-    # URL userinfo. A pasted connection string often holds a raw #, ? or / in
-    # the password; that branch reads on to an @ that a host follows, and the
-    # host must end at a port, a path, a space or the end. A port before a
-    # path ("localhost:3000/@vite/client") and an IPv6 host stay text: the
-    # branch needs a character other than a digit before the first /, ? or #.
-    # A user part that holds @ is an scp-style git address there
-    # (git@host:org/repo.git@v1), so that branch takes no @ before the colon.
-    re.compile(r"(?<=://)(?!\[)(?:[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+)"
-               r"|[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])\S{1,256}?"
-               r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z)))"),
+    # URL userinfo. A pasted connection string often holds a raw @, #, ? or /
+    # in the password (P@ss#2024); those branches read on to an @ that a host
+    # follows, and the host must end at a port, a path, a space or the end.
+    # The first @ whose host looks like one (a dot, localhost or a port) ends
+    # the password, so a later @ in the path or query (repo.git@v2, ?email=a@b)
+    # stays text; otherwise the last @ in the word does. A port before a path
+    # ("localhost:3000/@vite/client") and an IPv6 host stay text: the branch
+    # needs a character other than a digit before the first /, ? or #. A path
+    # segment that opens with @ (/@vite, /@user) is never part of a password,
+    # whatever stands in the port (:PORT, :${PORT}). A user part that holds @
+    # is an scp-style git address there (git@host:org/repo.git@v1), so these
+    # branches take no @ before the colon.
+    re.compile(r"(?<=://)(?!\[)(?:"
+               r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])(?:(?!/@)\S){1,256}?(?<!/)"
+               r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
+               r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
+               r"|[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])(?:(?!/@)\S){1,256}(?<!/)"
+               r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
+               r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))"),
     re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
     # Hugging Face access token: hf_ plus exactly 34 letters or digits. A fixed length
