@@ -6,8 +6,8 @@ mesajlar git nesnelerinden doğrudan okunur, yeni mesaj doğrudan nesne olarak y
 depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar ve dosya adı oyunları
 bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz. Uzak depo bu makinedeki bir klasörse
 (tam yol ya da `file://`) push'u alan git de burada çalışır: betik onu o deponun hook'ları ve komut
-çalıştıran ayarları kapalı başlatır; kendi ayarlarında hook tanımı ya da include olan, ya da adresinde
-bulunamayan bir depoya hiç yazmaz.
+çalıştıran ayarları kapalı başlatır; git'in o adresten açacağı depoda hook tanımı ya da include varsa,
+ya da orada bir depo bulunamazsa hiç yazmaz.
 
 Bu betik model çağırmaz. Ağa `git` ile çıkar; `guncelle` dışında yalnız kovanın uzak deposuna:
 `guncelle` paketin resmi deposundan indirir, kovana dokunmaz. `kur`, `durum`, `oku`, `anahtar`
@@ -297,7 +297,10 @@ _hook_uyarildi = []
 
 def file_adresi_yolu(adres):
     """git'in `file://` adresinden açtığı klasör: adres önce çözülür, sunucu kısmı atlanır; yol yoksa None."""
-    yol = os.fsdecode(urllib.parse.unquote_to_bytes(adres[len("file://"):]))
+    try:
+        yol = os.fsdecode(urllib.parse.unquote_to_bytes(adres[len("file://"):]))
+    except ValueError:  # Windows'ta geçersiz UTF-8 kaçışı: git de bu yolu açamaz
+        return None
     sunucu_sonu = 0  # git: `[..]` (önünde `kullanıcı@` olabilir) içindeki '/' sunucu adına aittir
     kose = yol.find("@[") + 1 if "@[" in yol else 0
     if yol[kose:kose + 1] == "[" and "]" in yol[kose:]:
@@ -312,7 +315,8 @@ def file_adresi_yolu(adres):
 
 
 def yerel_uzak_yollari(adres):
-    """Adres bu makinedeki bir klasörse git'in onu açarken deneyebileceği yollar; sunucu adresiyse None."""
+    """Adres bu makinedeki bir klasörse git'in onu açarken başladığı yol (sondaki '/' atılmış, '~' açılmış);
+    sunucu adresiyse None."""
     if adres.startswith("file://"):
         yol = file_adresi_yolu(adres) or ""
         adaylar = [yol, yol[1:]] if re.match(r"/[A-Za-z]:", yol) else [yol]
@@ -325,7 +329,45 @@ def yerel_uzak_yollari(adres):
         if iki_nokta >= 0 and not 0 <= egik < iki_nokta and not surucu:
             return None
         adaylar = [adres]
-    return [yol + ek for yol in adaylar if yol for ek in ("/.git", "", ".git/.git", ".git")]
+    # git (enter_repo) önce sondaki '/' işaretlerini atar (tek '/' kalır), sonra '~' ile başlayanı açar.
+    adaylar = [yol.rstrip("/") or yol[:1] for yol in adaylar if yol]
+    return [os.path.expanduser(yol) if yol.startswith("~") else yol for yol in adaylar]
+
+
+def git_acacagi_depo(taban):
+    """git'in `enter_repo` kuralı: ekler bu sırayla denenir, düzenli dosya ya da git deposu olan ilk aday
+    açılır. O aday; hiçbiri değilse "" (git de açamaz); bir aday denetlenemezse None."""
+    for ek in ("/.git", "", ".git/.git", ".git"):
+        yol = taban + ek
+        try:
+            bilgi = os.stat(yol)
+        except (OSError, ValueError):
+            continue
+        if stat.S_ISREG(bilgi.st_mode):
+            return yol
+        if not stat.S_ISDIR(bilgi.st_mode):
+            continue
+        try:
+            sonuc = subprocess.run(["git", "--git-dir=" + yol, "rev-parse", "--git-dir"], capture_output=True,
+                                   env=git_ortami(), timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if not sonuc.returncode:
+            return yol
+        if b"not a git repository" not in sonuc.stderr:
+            return None  # depo ama açılamıyor: denetlenemeyen depoya yazılmaz
+    return ""
+
+
+def eski_git():
+    """`config --show-scope` (git 2.26) öncesi bir git mi? O sürümler ayarla tanımlanan hook'u da bilmez."""
+    try:
+        sonuc = subprocess.run(["git", "version"], capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
+                               stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    surum = re.search(rb"git version (\d+)\.(\d+)", sonuc.stdout)
+    return bool(surum) and (int(surum.group(1)), int(surum.group(2))) < (2, 26)
 
 
 def gonderim_adresi(kovan):
@@ -338,12 +380,15 @@ def gonderim_adresi(kovan):
     return "" if sonuc.returncode else sonuc.stdout.decode("utf-8", errors="replace").strip()
 
 
-def uzak_ayar_hooklari(yollar):
-    """Yerel uzak deponun kendi ayarlarındaki hook ve include anahtarları; denetlenemezse None.
-    Adreste git'in açabileceği hiçbir yol yoksa da None: denetlenemeyen depoya yazılmaz."""
+def uzak_ayar_hooklari(tabanlar):
+    """Yerel uzak deponun, git'in push sırasında açacağı deponun kendi ayarlarındaki hook ve include
+    anahtarları; denetlenemezse None. git'in açabileceği bir depo yoksa da None: denetlenemeyen depoya yazılmaz."""
     bulunan, denetlendi = [], False
-    for yol in yollar:
-        if not os.path.lexists(yol):
+    for taban in tabanlar:
+        yol = git_acacagi_depo(taban)
+        if yol is None:
+            return None
+        if not yol:
             continue
         try:
             sonuc = subprocess.run(["git", "--git-dir=" + yol, "config", "--show-scope", "--no-includes",
@@ -351,8 +396,8 @@ def uzak_ayar_hooklari(yollar):
                                    timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             return None
-        if sonuc.returncode in (1, 129):
-            # 1: tanım yok; 129: --show-scope'u bilmeyen eski git, ayarla tanımlanan hook'u da bilmez
+        if sonuc.returncode == 1 or (sonuc.returncode == 129 and eski_git()):
+            # 1: tanım yok (yolun bir depo olduğu yukarıda doğrulandı); 129: --show-scope'u bilmeyen eski git
             denetlendi = True
             continue
         if sonuc.returncode:
@@ -1220,7 +1265,8 @@ def yayinla(kovan, commit, hedef):
     "belirsiz": yanıt gelmedi ya da anlaşılmadı; uzak depo kabul etmiş de olabilir.
     """
     ek = []
-    yollar = yerel_uzak_yollari(gonderim_adresi(kovan))
+    adres = gonderim_adresi(kovan)
+    yollar = yerel_uzak_yollari(adres)
     if yollar is not None:
         hooklar = uzak_ayar_hooklari(yollar)
         if hooklar != []:
@@ -1231,8 +1277,11 @@ def yayinla(kovan, commit, hedef):
                     "dosyadan ayar okuyan bir include var (%s); bu ayar push sırasında bu makinede komut "
                     "çalıştırabileceği için depoya yazılmadı. Kullanıcıya haber ver"
                     % tek_satir(", ".join(hooklar[:3]), 120) if hooklar else
-                    "kovanın uzak deposu bu makinedeki bir klasör gibi görünüyor ama bulunamadı ya da ayarlarında "
-                    "hook olup olmadığı denetlenemedi; depoya yazılmadı. Kullanıcıya haber ver"), file=sys.stderr)
+                    "kovanın uzak deposu bu makinedeki bir klasör gibi görünüyor ama orada bir git deposu "
+                    "bulunamadı ya da ayarlarında hook olup olmadığı denetlenemedi; depoya yazılmadı. Kullanıcıya "
+                    "haber ver" if adres else
+                    "kovanın uzak deposunun adresi okunamadı; depoya yazılmadı. Biraz sonra yeniden dene"),
+                      file=sys.stderr)
             return "red"
         ek = ["--receive-pack=" + ALICI]
     sonuc = git(kovan, "push", "--porcelain", *ek, "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,

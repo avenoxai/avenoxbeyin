@@ -232,6 +232,68 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
         self.assertEqual(self.ran(), "")
 
+    def point_origin(self, kovan, address):
+        self.git(self.base, "--git-dir=" + str(kovan), "config", "remote.origin.url", address)
+
+    def refused_and_silent(self, kovan, text, repo):
+        before = self.git(repo, "rev-parse", "refs/heads/main").stdout
+        result = self.send(kovan, text, ok=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("Gönderildi", result.stdout)
+        self.assertIn("kovanda değişiklik yok", result.stderr)
+        self.assertEqual(self.git(repo, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.ran(), "")
+
+    def test_a_trailing_slash_cannot_steer_the_check_to_another_folder(self):
+        # git drops trailing slashes and then tries <p>/.git, <p>, <p>.git/.git, <p>.git, opening the
+        # first that is a file or a repository. The check must look at that same repository: an empty
+        # folder in front of it is not a repository and does not count as checked.
+        if os.name == "nt":
+            self.skipTest("POSIX paths")
+        ortak = self.base / "ortak"
+        self.shared.rename(ortak / "kovan")
+        self.setup_both("file://%s/kovan/" % ortak.as_posix())
+        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
+        self.send(self.b, "merhaba")
+        (ortak / "kovan").rename(self.shared)  # the other member moves the repository aside
+        (ortak / "kovan").mkdir()
+        self.plant_settings_hook(via_include=False)
+        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        out, err = self.sentinel(self.a)
+        self.assertNotIn("Gönderildi", out, err)
+        self.assertIn("hook", err)
+        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.ran(), "")
+        for address in ("file://%s/kovan%%2F" % ortak.as_posix(), "file://localhost%s/kovan//" % ortak.as_posix(),
+                        str(ortak / "kovan") + "/"):
+            with self.subTest(address=address):
+                self.point_origin(self.a, address)
+                self.refused_and_silent(self.a, "kesik çizgi", self.shared)
+
+    def test_a_dot_segment_cannot_steer_the_check_to_a_repository_inside_the_folder(self):
+        # file://<p>/./ makes git try <p>/..git after <p>/.; writing inside the repository is enough.
+        if os.name == "nt":
+            self.skipTest("POSIX paths")
+        self.setup_both()
+        self.send(self.a, "ilk")
+        inner = self.shared / "..git"
+        self.git(self.base, "clone", "-q", "--bare", str(self.shared), str(inner))
+        with open(inner / "config", "a", encoding="utf-8") as handle:
+            handle.write('[hook "x"]\n\tcommand = echo ic >> \'%s\'\n\tevent = post-receive\n' % self.marker.as_posix())
+        (self.shared / "HEAD").rename(self.shared / "HEAD.eski")
+        self.point_origin(self.a, "file://%s/./" % self.shared.as_posix())
+        self.refused_and_silent(self.a, "nokta", inner)
+
+    def test_a_trailing_slash_still_reaches_a_clean_repository(self):
+        # The same rule keeps legitimate spellings working: <p>/ opens <p>.git when <p> does not exist.
+        if os.name == "nt":
+            self.skipTest("POSIX paths")
+        address = "file://%s/" % self.shared.with_suffix("").as_posix()
+        self.setup_both(address)
+        self.send(self.a, "eğik çizgili adres")
+        self.assertEqual(len(self.remote_files()), 2)
+        self.assertEqual(self.ran(), "")
+
     def test_a_local_address_whose_folder_cannot_be_found_is_not_pushed_to(self):
         module = load("hivemind_remote_exec_missing")
         addresses = ["", str(self.base / "yok" / "kovan.git"), "file://" + (self.base / "yok").as_posix()]
