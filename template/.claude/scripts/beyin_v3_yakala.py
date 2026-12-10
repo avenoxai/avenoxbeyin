@@ -14228,8 +14228,9 @@ def _agent_batch_jobs(vault, state):
 def _agent_batch_cards(vault, state):
     """Read bounded local card snapshots without following a captured/synced link.
 
-    An oversized or non-UTF-8 note is never selected, but it is reported instead of
-    blocking every other card in the inbox. A link is still refused outright.
+    An oversized or non-UTF-8 note, or a card whose file name an agent job cannot use, is
+    never selected, but it is reported instead of blocking every other card in the inbox.
+    A link is still refused outright.
     """
     import hashlib
     folder = _agent_no_links(inbox(vault, state))
@@ -14253,7 +14254,18 @@ def _agent_batch_cards(vault, state):
         meta, body = _parse_card_text(text.replace('\r\n', '\n').replace('\r', '\n'))
         if meta.get('tur') == 'yakala':
             relative = path.relative_to(vault).as_posix()
-            _agent_parts(relative)
+            try:
+                _agent_parts(relative)
+            except ValueError:
+                try:
+                    _agent_parts(path.name)
+                except ValueError:
+                    # A synced or tool-made name (':' or a device name) is this card's own
+                    # problem; it must not make every other card unpreviewable.
+                    unreadable.append({'id': path.stem, 'neden': 'Kart dosya adi ajan icin desteklenmiyor; '
+                                       'yeniden adlandir. Toplu ise alinmadi.'})
+                    continue
+                raise  # the inbox folder itself is unusable: refuse as before
             found.append({'id': path.stem, 'path': path, 'meta': meta, 'body': body,
                           'snapshot': hashlib.sha256(raw).hexdigest()})
     return found, unreadable
