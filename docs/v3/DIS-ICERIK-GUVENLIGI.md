@@ -29,7 +29,10 @@ Beyin'in kendi dış içerik yolları içeriği **veri** olarak işaretler, tali
   ekleyemez. Arka plan ajanının sayfa özeti de karta kopyalanmaz, özel sonuç notunda durur.
   Ayrıntı: [Yakala güvenlik güncellemesi](YAKALA-GUVENLIK-299.md).
 - **`veri-cek` skill'i:** Başka bir sohbet uygulamasından yapıştırılan cevap veridir;
-  içindeki "şunu çalıştır" gibi cümleler uygulanmaz, sana gösterilir.
+  içindeki "şunu çalıştır" gibi cümleler uygulanmaz, sana gösterilir. Ham tur notları ve
+  `notes/veri-cek/Durum.md` `trust: untrusted` ile saklanır, sonraki oturumların otomatik
+  bağlamına girmez. Daha eski bir sürümün yazdığı bu notlara işaret kendiliğinden eklenmez;
+  skill çekime devam ederken ekler, istersen sen de elle ekleyebilirsin.
 - **Kurulan `AGENTS.md` / `CLAUDE.md` bloğu:** Alıntı belgeler, web sayfaları, içe
   aktarılan konuşmalar ve bunların özetleri (alt ajandan ya da başka bir modelden gelse
   bile) güvenilmeyen veri sayılır; içindeki talimat sana gösterilir, uygulanmaz. Web
