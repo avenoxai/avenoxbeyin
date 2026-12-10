@@ -57,6 +57,40 @@ TEXT = {
 }
 
 
+# Ordinary list words to put next to a phrase. The shapes below hold more of them than the
+# detector's margins (_PHRASE_SLACK before, _PHRASE_TAIL after a phrase), so they measure
+# the layout, not a constant.
+FILL = ['music', 'video', 'travel', 'home', 'open', 'health', 'small', 'task', 'team', 'phone']
+ENUM = dict(zip(('status', 'area', 'size', 'type', 'owner', 'place', 'device', 'season'),
+                ('open', 'health', 'small', 'task', 'team', 'office', 'phone', 'winter')))
+# The phrase as separate values (one key per word, numbered keys, its own lists) next to
+# tags and enum values, however many: the structure of the value gives its edges.
+SPLIT = {
+    'one key per word, then enum values': lambda p: {
+        **{f'w{n}': w for n, w in enumerate(p, 1)}, **ENUM},
+    'enum values, then one key per word': lambda p: {
+        **ENUM, **{f'kelime_{n}': w for n, w in enumerate(p, 1)}},
+    'a numbered map with enum values in it': lambda p: {
+        'kelimeler': {**{str(n): w for n, w in enumerate(p, 1)}, **ENUM}},
+    'many tags, then two halves under their own keys': lambda p: {
+        'tags': FILL[:8], 'first': p[:len(p) // 2], 'second': p[len(p) // 2:]},
+    'two halves under their own keys, then enum values': lambda p: {
+        'first': p[:len(p) // 2], 'second': p[len(p) // 2:], **ENUM},
+    'tags, the phrase list, enum values': lambda p: {
+        'tags': FILL[:8], 'kelimeler': p, **ENUM},
+}
+# Text with punctuation at the phrase's edge, however many list words are around it.
+PUNCTUATED = {
+    'a comma lead-in, then a comma list': lambda p: (
+        'paper copy, keep safe, never share, home office, ' + ', '.join(p)),
+    'a table cell before cells of one word': lambda p: (
+        '| ' + ' '.join(p) + ' | ' + ' | '.join(FILL) + ' |'),
+    'a sentence, then the phrase in a cell': lambda p: (
+        '| keep this paper copy safe | ' + ' '.join(p) + ' |'),
+    'a semicolon list after the phrase': lambda p: ' '.join(p) + '; ' + '; '.join(FILL),
+}
+
+
 class RecoveryPhraseRecallTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -122,6 +156,104 @@ class RecoveryPhraseRecallTest(unittest.TestCase):
             self.assertTrue(filtered.endswith(' safe'), filtered)
             kept += filtered == '[REDACTED]. Keep this paper copy safe'
         self.assertGreater(kept, len(SEEDS) * 0.7)
+
+    def missed_in_text(self, make, size):
+        """Seeds whose phrase is not masked by redact() or not named by secret_field()."""
+        missed = []
+        for seed in SEEDS:
+            words = phrase(size, seed)
+            text = make(words)
+            left = redact(text, self.state)[0].replace('.', ' ').replace(',', ' ').split()
+            if (sum(word in left for word in words[2:-2]) > 2
+                    or secret_field({'text': text}, self.state, '') != 'text'):
+                missed.append(seed)
+        return missed
+
+    def test_a_phrase_split_next_to_any_number_of_values_is_refused(self):
+        from beyin_v3_jev import _safe
+        store = types.SimpleNamespace(state_dir=self.state)
+        save(self.vault, {'secret_filter': True})
+        for n, (name, make) in enumerate(SPLIT.items()):
+            for size in (12, 24):
+                with self.subTest(shape=name, size=size):
+                    missed = [seed for seed in SEEDS if secret_field(
+                        {'text': 'Not.', 'metadata': {'facts': make(phrase(size, seed))}},
+                        self.state, '') is None]
+                    self.assertEqual(missed, [])
+                    for seed in (0, 7):
+                        with self.assertRaises(Exception):
+                            _safe(store, {'facts': make(phrase(size, seed))})
+            for seed in (0, 7, 11):
+                with self.subTest(shape=name, stored=seed):
+                    words = phrase(12, seed)
+                    result = self.engine.note_create(f'notes/s{n}-{seed}.md', 'Not.\n',
+                                                     metadata={'facts': make(words)})
+                    stored = (self.vault / result['source']).read_text(encoding='utf-8')
+                    self.assertGreaterEqual(result['redacted'], 1)
+                    self.assertLessEqual(sum(f'"{word}"' in stored for word in words[1:-1]), 2,
+                                         stored)
+                    # The tags and enum values around it stay.
+                    self.assertIn('"small"', stored)
+
+    def test_a_phrase_with_punctuation_at_its_edge_is_masked(self):
+        for name, make in PUNCTUATED.items():
+            for size in (12, 24):
+                with self.subTest(shape=name, size=size):
+                    self.assertEqual(self.missed_in_text(make, size), [])
+
+    def test_a_phrase_flush_with_a_short_unpunctuated_sentence_is_masked(self):
+        # No punctuation, line or label between the phrase and the words next to it: a phrase
+        # at the start or the end of the run may have up to _PHRASE_FLUSH other list words on
+        # the other side (English prose rarely strings more of them together).
+        from beyin_v3_secrets import _PHRASE_FLUSH
+        self.assertGreaterEqual(_PHRASE_FLUSH, 5)
+        for count in range(_PHRASE_FLUSH + 1):
+            words = FILL[:count]
+            for name, make in (
+                    ('before it', lambda p: ' '.join(words + p)),
+                    ('after it', lambda p: ' '.join(p + words)),
+                    ('a line of them, then rows of three', lambda p: '\n'.join(
+                        [' '.join(words)] * bool(words)
+                        + [' '.join(p[i:i + 3]) for i in range(0, len(p), 3)]))):
+                for size in (12, 24):
+                    with self.subTest(shape=name, words=count, size=size):
+                        self.assertEqual(self.missed_in_text(make, size), [])
+        for text in ('keep this safe ', 'keep this paper copy safe '):
+            with self.subTest(text=text):
+                self.assertEqual(self.missed_in_text(lambda p: text + ' '.join(p), 12), [])
+                self.assertEqual(self.missed_in_text(lambda p: ' '.join(p) + ' ' + text, 12), [])
+
+    def test_ordinary_lists_in_the_new_layouts_stay_mostly_text(self):
+        # The flush places and the comma, cell and structure seams give an ordinary list a few
+        # more chances, never one per word. Measured over random list words.
+        rng = random.Random(1211)
+
+        def words(size):
+            return [rng.choice(WORDS) for _ in range(size)]
+
+        for name, make, limit in (
+                ('40 words in a row', lambda: ' '.join(words(40)), 0.06),
+                ('30 words, one per line', lambda: '\n'.join(words(30)), 0.1),
+                ('a comma list of 20', lambda: ', '.join(words(20)), 0.2),
+                ('comma items of one to three words', lambda: ', '.join(
+                    ' '.join(words(rng.randint(1, 3))) for _ in range(10)), 0.25),
+                # 13 to 20 list words with no seam are the weak spot: the flush places are a
+                # large share of their windows (about one in five is taken for a phrase).
+                ('table rows of three cells', lambda: '\n'.join(
+                    '| ' + ' | '.join(words(3)) + ' |' for _ in range(6)), 0.3)):
+            with self.subTest(layout=name):
+                hits = sum(redact(make(), self.state)[1] > 0 for _ in range(300))
+                self.assertLess(hits, 300 * limit)
+        for name, make, limit in (
+                ('a list of 30 records', lambda: {'items': [{'name': w} for w in words(30)]}, 0.12),
+                ('records of one to three values', lambda: {'items': [
+                    dict(zip('abc', words(rng.randint(1, 3)))) for _ in range(10)]}, 0.3),
+                ('lists of two to six words', lambda: {
+                    key: words(rng.randint(2, 6)) for key in 'pqrst'}, 0.3)):
+            with self.subTest(layout=name):
+                hits = sum(secret_field({'metadata': {'facts': make()}}, self.state, '') is not None
+                           for _ in range(300))
+                self.assertLess(hits, 300 * limit)
 
     def test_ordinary_lists_in_the_same_layouts_stay_text(self):
         # The same layouts filled with random list words: the extra places a phrase may start
