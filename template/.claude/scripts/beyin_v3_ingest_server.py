@@ -36,9 +36,13 @@ def _find_inbox_dir(vault: Path) -> Path:
     return target
 
 
+# Every character str.splitlines() treats as a line boundary; frontmatter readers split with it.
+_LINE_BREAKS_RE = re.compile('[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]+')
+
+
 def _clean_yaml_str(value: str) -> str:
     """Sanitize strings for YAML frontmatter to prevent multiline or separator injection."""
-    text = re.sub(r'[\r\n]+', ' ', str(value or '')).strip()
+    text = _LINE_BREAKS_RE.sub(' ', str(value or '')).strip()
     # JSON string escaping is a valid YAML quoted scalar, including backslashes.
     return json.dumps(text, ensure_ascii=False)
 
@@ -71,20 +75,21 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
         if not title:
             first_line = text.splitlines()[0][:60] if text else "Mobil Not"
             title = first_line.lstrip("# \t")
-        title = re.sub(r'[\r\n]+', ' ', title)
+        title = _LINE_BREAKS_RE.sub(' ', title)
         url = data.get("url")
         tags = data.get("tags") or ["mobil", "yakalama"]
         source = data.get("source") or "mobile-ingest"
 
     slug = _slugify(title)
     filename = f"{stamp}-{slug}.md"
-    # Build Markdown document with untrusted: true marker for V3 trust model
+    # Build Markdown document with untrusted: true marker for V3 trust model.
+    # The trust lines come before every client-supplied field.
     lines = [
         "---",
-        f"created_at: {now.isoformat()}",
-        f"source: {_clean_yaml_str(source)}",
         "untrusted: true",
         "trust: untrusted",
+        f"created_at: {now.isoformat()}",
+        f"source: {_clean_yaml_str(source)}",
     ]
     if url:
         lines.append(f"url: {_clean_yaml_str(url)}")
