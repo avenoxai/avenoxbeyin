@@ -9,7 +9,6 @@ opened read-only.
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
 import unittest
@@ -138,12 +137,60 @@ class RuntimeChangeTest(Fixture):
         self.assertTrue(self.runtime.version_changed())
 
 
+class VersionStampTest(Fixture):
+    def test_only_a_release_version_in_a_small_regular_file_is_read(self):
+        stamp = self.vault / '.beyin-version'
+        for content, expected in (('3.1.0\n', '3.1.0'), ('  3.24.10  \n', '3.24.10'), ('3.1\n', None),
+                                  ('3.1.0-dev\n', None), ('3.1.0\n<script>', None), ('x' * 100, None),
+                                  ('', None), ('\ufeff3.1.0', None), ('03.1.0', None)):
+            stamp.write_text(content, encoding='utf-8')
+            with self.subTest(content=content):
+                self.assertEqual(self.runtime.version(), expected)
+        stamp.unlink()
+        self.assertIsNone(self.runtime.version())
+        if os.name != 'nt':
+            (self.root / 'baska').write_text('9.9.9\n', encoding='utf-8')
+            os.symlink(self.root / 'baska', stamp)
+            self.assertIsNone(self.runtime.version())
+
+
+class IndexRefreshTest(Fixture):
+    def test_the_index_refresh_reads_markdown_and_writes_no_vault_file(self):
+        self.runtime.run('sync')
+        (self.vault / 'notes/yeni.md').write_text('Yeni TAZE7731 not.\n', encoding='utf-8')
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'oturum'
+        seen = {}
+        real = self.runtime.cli.load_sync
+
+        def load_sync():
+            engine = real()
+
+            class Watching(engine):
+                def sync(self, *arguments, **options):
+                    seen['options'] = options
+                    seen['session'] = os.environ.get('CLAUDE_CODE_SESSION_ID')
+                    return super().sync(*arguments, **options)
+            return Watching
+
+        before = snapshot(self.vault)
+        with patch.object(self.runtime.cli, 'load_sync', load_sync):
+            result = self.runtime.refresh_index()
+        self.assertEqual(result['status'], 'succeeded')
+        self.assertEqual(seen, {'options': {'index_only': True}, 'session': None})
+        self.assertEqual(os.environ['CLAUDE_CODE_SESSION_ID'], 'oturum')
+        self.assertEqual(snapshot(self.vault), before)
+        store = self.runtime.store()
+        self.assertTrue(any(record['source'] == 'notes/yeni.md' for record in store._records()))
+
+
 class PackagingTest(unittest.TestCase):
-    def test_new_module_names_pass_the_release_allowlist(self):
-        pattern = re.compile(r'template/\.claude/scripts/beyin_v3(?:_[a-z]+)*\.py')
+    def test_the_chat_modules_pass_the_updaters_own_allowlist(self):
+        import beyin_v3_update as updater
+        for name in ('beyin_v3_embedded.py', 'beyin_v3_sohbet.py', 'beyin_v3_mcp_wire.py', 'beyin_v3_sohbet_kur.py'):
+            self.assertTrue(updater.allowed('template/.claude/scripts/' + name), name)
         for name in ('beyin_v3_embedded.py', 'beyin_v3_sohbet.py'):
             self.assertTrue((SCRIPTS / name).is_file(), name)
-            self.assertRegex('template/.claude/scripts/' + name, pattern)
+        self.assertFalse(updater.allowed('template/.claude/scripts/beyin_v3_sohbet2.py'))
 
 
 if __name__ == '__main__':
