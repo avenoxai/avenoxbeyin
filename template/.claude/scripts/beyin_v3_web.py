@@ -35,8 +35,9 @@ import hashlib
 import hmac
 import html
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,10 @@ HOST = '127.0.0.1'
 PORTS = tuple(range(7373, 7394))
 IDLE_SECONDS = 30 * 60
 MAX_BODY = 64 * 1024
+# A whole request (request line, headers, body) must arrive within this many seconds, however
+# slowly its bytes drip in; a browser on this computer sends it at once.
+REQUEST_SECONDS = 10
+SOCKET_SECONDS = 10  # one blocking socket operation, also while the response is written
 MAX_SESSIONS = 16
 MAX_TASKS = 500
 MAX_RECORD_CHARS = 20000
@@ -204,7 +209,8 @@ class Core:
         CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, or PI_SESSION_ID, and the CLI would
         mark a write from this page as that agent session's edit (the Stop receipt reminder, #212).
         The page is a person's, not the session's, so these variables are out of view meanwhile;
-        the server is single-threaded, so no other command sees the gap.
+        the server runs one request's work at a time (WebServer.work_lock), so no other command
+        sees the gap.
         """
         sessions = {name: os.environ.pop(name) for name in SESSION_VARIABLES if name in os.environ}
         try:
@@ -444,9 +450,13 @@ class Core:
         return {'durum': _text(result.get('status')), 'dosyalar': moved, 'neden': _text(result.get('reason'))}
 
 
-class WebServer(HTTPServer):
+class WebServer(ThreadingHTTPServer):
+    """Each connection reads its request in its own thread, so a client that sends slowly holds
+    only itself; the work (the CLI, sessions, tokens) then runs one request at a time under
+    work_lock, as in a single-threaded server."""
     # SO_REUSEADDR lets a second Windows listener bind a port that is already in use.
     allow_reuse_address = os.name != 'nt'
+    request_queue_size = 64  # a page load's burst never overflows the listen backlog
 
     def __init__(self, port, core, read_only=False, token=None):
         self.core = core
@@ -455,6 +465,8 @@ class WebServer(HTTPServer):
         self.launch_token = secrets.token_urlsafe(32)
         self.sessions = {}
         self.last_activity = time.monotonic()
+        self.work_lock = threading.Lock()
+        self.closing = False
         super().__init__((HOST, port), Handler)
         self.port = self.server_address[1]
 
@@ -483,6 +495,34 @@ class WebServer(HTTPServer):
     def stop_soon(self):
         threading.Thread(target=self.shutdown, daemon=True).start()
 
+    def server_close(self):
+        """Work already running finishes before the listener goes; nothing new starts after."""
+        try:
+            with self.work_lock:
+                self.closing = True
+        except KeyboardInterrupt:  # a second Ctrl+C does not wait
+            self.closing = True
+        super().server_close()
+
+
+class _DeadlineSocketIO(socket.SocketIO):
+    """The request reader: every receive waits only for what is left of the request's deadline,
+    so a client that drips one byte at a time is cut off when the deadline passes."""
+
+    def __init__(self, handler):
+        super().__init__(handler.connection, 'rb')
+        self._handler = handler
+
+    def readinto(self, buffer):
+        left = self._handler.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('istek zamanında tamamlanmadı')
+        self._sock.settimeout(min(left, SOCKET_SECONDS))
+        try:
+            return super().readinto(buffer)
+        finally:
+            self._sock.settimeout(SOCKET_SECONDS)
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'BeyinWeb'
@@ -490,7 +530,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        self.connection.settimeout(10)
+        self.connection.settimeout(SOCKET_SECONDS)
+        self.deadline = time.monotonic() + REQUEST_SECONDS
+        self.rfile.close()  # the socket stays open; only the reader changes
+        self.rfile = io.BufferedReader(_DeadlineSocketIO(self))
+        self._working = False
+
+    def handle_one_request(self):
+        self.deadline = time.monotonic() + REQUEST_SECONDS
+        try:
+            super().handle_one_request()
+        finally:
+            if self._working:
+                self._working = False
+                self.server.work_lock.release()
+
+    def parse_request(self):
+        """The request is read in full here, beside other requests; only then does its work wait
+        for its turn, so a slow client never holds anyone else."""
+        if not super().parse_request():
+            return False
+        if self.command == 'POST':
+            self._buffer_body()
+        self.server.work_lock.acquire()
+        self._working = True
+        if self.server.closing:
+            self.close_connection = True
+            return False
+        return True
+
+    def _buffer_body(self):
+        """A body _read_body will accept is read now, within the request deadline; one it rejects
+        is left unread, as before."""
+        length = self.headers.get('Content-Length')
+        if (self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal()
+                or int(length) > MAX_BODY):
+            return
+        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(int(length)))
+        stream.close()
 
     def handle(self):
         try:

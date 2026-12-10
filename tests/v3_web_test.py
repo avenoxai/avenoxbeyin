@@ -833,13 +833,25 @@ class WebLifecycleTest(unittest.TestCase):
                 time.sleep(0.05)
         running = web.read_running(self.state)
         self.assertTrue(web.alive(running))
-        done, held = threading.Event(), []
+        done, held, working = threading.Event(), [], threading.Event()
+        serve_get = web.Handler.do_GET
+
+        def long_get(handler):
+            if handler.path == '/uzun-is':
+                working.set()
+                done.wait(30)
+            return serve_get(handler)
+        get_patch = patch.object(web.Handler, 'do_GET', long_get)
+        get_patch.start()
+        self.addCleanup(get_patch.stop)
+        self.addCleanup(done.set)
 
         def trickle():
-            # A request line that never ends: the server stays inside one request.
+            # A request whose work runs long: the server stays inside one request. (A client that
+            # only drips its request line no longer holds the server; v3_web_slow_client_test.)
             held.append(socket.create_connection(('127.0.0.1', running['port'])))
-            while not done.wait(1):
-                held[0].sendall(b'G')
+            held[0].sendall(f"GET /uzun-is HTTP/1.1\r\nHost: 127.0.0.1:{running['port']}\r\n\r\n".encode())
+            working.wait(10)
         original = web.server_state
 
         def answer_then_turn_busy(record):
@@ -849,6 +861,7 @@ class WebLifecycleTest(unittest.TestCase):
                 threading.Thread(target=trickle, daemon=True).start()
                 while not held:
                     time.sleep(0.01)
+                working.wait(10)
                 time.sleep(0.2)
             return result
         try:
