@@ -131,6 +131,73 @@ class LinkCardPageMetadataTest(unittest.TestCase):
         self.isle(saved['id'], page)
         self.assertNotIn(CANARY, card.read_text(encoding='utf-8'))
 
+    def test_users_own_author_site_and_date_stay_on_the_card(self):
+        own = {'yazar': 'Ayse', 'site': 'Benim etiketim', 'yayin': '2026-01-01'}
+        saved = yakala.capture(self.vault, url='https://example.com/kendi', why='', state=self.state)
+        card = self.vault / saved['path']
+        meta, body = yakala.read_card(card)
+        meta.update(own)
+        yakala.write_card(card, meta, body)
+        page = {'title': 'Sayfa', 'author': 'Sayfanin yazari', 'site': 'Sayfanin sitesi',
+                'published': '2020-02-02', 'content': 'Sayfanin govdesi. ' * 10}
+        entry = self.isle(saved['id'], page)
+        self.assertEqual(entry['durum'], 'cikarildi')
+        meta = sync.parse(card.read_text(encoding='utf-8'))[0]
+        self.assertEqual({key: meta.get(key) for key in own}, own)
+        raw_meta = sync.parse((self.vault / entry['ham']).read_text(encoding='utf-8'))[0]
+        self.assertEqual((raw_meta.get('yazar'), raw_meta.get('site'), raw_meta.get('yayin')),
+                         ('Sayfanin yazari', 'Sayfanin sitesi', '2020-02-02'))
+
+    def clipper_card(self, name, extra=''):
+        url = 'https://example.com/clip'
+        folder = self.vault / yakala.INBOX
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (name + '.md')
+        with open(path, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: ""\nbaslik: "Yazi"\nurl: "' + url + '"\n'
+                         'arac: web-clipper\nvisibility: internal\n' + extra + '---\n# Yazi\n\n## Neden\n\n\n\n'
+                         '## Kaynak\n\n' + url + '\n\n## Secim\n\n\n\n## Icerik\n\n'
+                         + 'Kirpilan metin, giris gerektiren sayfadan. ' * 10 + '\n')
+        return path
+
+    def isle_clipper(self, path, live=None):
+        with patch.object(yakala, 'tools', return_value={'npx': None, 'yt_dlp': None, 'whisper': None,
+                                                         'pdftotext': None, 'ffmpeg': None}), \
+                patch.object(yakala, '_safe_network_url', return_value=None), \
+                patch.object(yakala, '_safe_source_url', return_value=None), \
+                patch.object(yakala, 'via_defuddle', return_value=None), \
+                patch.object(yakala, 'via_stdlib', return_value=live):
+            return yakala.process(self.vault, [path.stem], state=self.state)['kartlar'][0]
+
+    def test_web_clipper_properties_stay_on_the_card(self):
+        own = {'yazar': 'Ayse', 'site': 'Benim etiketim', 'yayin': '2026-01-01'}
+        path = self.clipper_card('kendi-ozellikleri', ''.join(k + ': ' + json.dumps(v) + '\n' for k, v in own.items()))
+        entry = self.isle_clipper(path)
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'web-clipper'))
+        meta = sync.parse(path.read_text(encoding='utf-8'))[0]
+        self.assertEqual({key: meta.get(key) for key in own}, own)
+
+    def test_clipped_record_is_kept_when_the_card_name_has_a_line_separator(self):
+        live = 'CANLI SAYFA METNI. ' * 10
+        for separator in ('\x85', ' ', ' '):
+            for legacy in (False, True):
+                with self.subTest(separator=repr(separator), legacy=legacy):
+                    path = self.clipper_card('kirpik' + separator + 'yazi' + ('-eski' if legacy else ''))
+                    first = self.isle_clipper(path)
+                    self.assertEqual(first['yontem'], 'web-clipper')
+                    raw = self.vault / first['ham']
+                    if legacy:  # the record as 3.25.0 wrote it: the card path with the raw separator
+                        stored = raw.read_text(encoding='utf-8')
+                        kart = 'kart: ' + json.dumps(first['kart'], ensure_ascii=False)
+                        self.assertIn('kart: ' + yakala._json_line(first['kart']), stored)
+                        raw.write_text(stored.replace('kart: ' + yakala._json_line(first['kart']), kart, 1),
+                                       encoding='utf-8', newline='\n')
+                    second = self.isle_clipper(path, live)
+                    after = raw.read_text(encoding='utf-8')
+                    self.assertEqual(second['yontem'], 'web-clipper')
+                    self.assertIn('Kirpilan metin', after)
+                    self.assertNotIn('CANLI SAYFA', after)
+
 
 class AgentCardNoteTest(unittest.TestCase):
     """The background agent's summary of a page stays in its private result note, never on the card."""

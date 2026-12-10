@@ -1708,6 +1708,19 @@ PAGE_META_CHARS = 160  # page title, author, site and date: a label, not a place
 PAGE_META_KEYS = (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
 
 
+def _page_meta(value):
+    """A page label on one line (any line break or control folds to a space), short."""
+    return ' '.join(str(value).split())[:PAGE_META_CHARS]
+
+
+def _page_meta_copy(value, page):
+    """Whether a card's field is a copy of this run's page value (as an earlier release wrote it).
+
+    A value the user or their Web Clipper template wrote differs and stays on the card.
+    """
+    return bool(page) and isinstance(value, str) and _page_meta(value) == page
+
+
 def via_defuddle(url, found, info=None, lang=None, state=None):
     """Main text as Markdown; title, author, date and language go into `info` when given.
 
@@ -1745,7 +1758,7 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
         return None
     if info is not None:
         # The page sets these: one line each (any line break or control folds to a space), short.
-        page = {key: ' '.join(str(data[key]).split())[:PAGE_META_CHARS] for key in
+        page = {key: _page_meta(data[key]) for key in
                 ('title', 'author', 'published', 'site', 'language') if data.get(key)}
         info.update({key: value for key, value in page.items() if value})
     text = str(data.get('content') or '').strip()
@@ -2305,7 +2318,10 @@ def _clipper_text(vault, card, clipped):
     head = stored.split('\n---\n', 1)[0] + '\n'
     kart = card['path'].relative_to(vault).as_posix()
     boundary = re.search(r'^<!-- yakala-kaynak:([0-9a-f]{32}):baslangic -->\n', stored, re.M)
-    if not boundary or '\nkart: ' + json.dumps(kart, ensure_ascii=False) + '\n' not in head \
+    # This release writes the card path with _json_line; 3.25.0 and earlier wrote json.dumps (the two
+    # differ only when the name holds NEL, U+2028 or U+2029).
+    if not boundary or not any('\nkart: ' + form + '\n' in head
+                               for form in (_json_line(kart), json.dumps(kart, ensure_ascii=False))) \
             or '\nyontem: "web-clipper"\n' not in head:
         return '', None  # not this card's clipped intro: the old fallback, the raw file stays as it is
     closing = '\n<!-- yakala-kaynak:' + boundary.group(1) + ':bitis -->'
@@ -2628,8 +2644,11 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                           'url: ' + _json_line(meta.get('url') or ''),
                           'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(now().isoformat(timespec='seconds')),
                           'visibility: private', 'kaynak_guveni: guvenilmeyen', 'trust: untrusted', *page, '---', '']
-                for _source, target in PAGE_META_KEYS:
-                    meta.pop(target, None)  # a copy an earlier release put on the card
+                for source, target in PAGE_META_KEYS:
+                    # Drop only the copy an earlier release put on the card (it is in the record now);
+                    # the user's own value, or a Web Clipper template property, stays.
+                    if _page_meta_copy(meta.get(target), info.get(source)):
+                        meta.pop(target, None)
                 boundary = secrets.token_hex(16)
                 opening = '<!-- yakala-kaynak:' + boundary + ':baslangic -->'
                 closing = '<!-- yakala-kaynak:' + boundary + ':bitis -->'

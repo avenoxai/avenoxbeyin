@@ -1629,7 +1629,9 @@ Metin ekleri UTF-8 olarak okunur; BOM çıkarılır. Kodlaması bozuk ek ham met
 Ham metin kart klasörünün içinde `.ham/` altında durur. Nokta ile başlayan klasör olduğu için
 aramaya ve Obsidian'a karışmaz. Sayfanın yazar, site ve yayın tarihi bilgisi de karta değil bu
 kaydın başlığına (`yazar`, `site`, `yayin`; her biri tek satır, en fazla 160 karakter) yazılır;
-kayıt `visibility: private` ve `trust: untrusted` taşır. Kartta sayfadan yalnız tek satırlık başlık kalır. `.ham/` ve yakalanan dosyaların durduğu `dosyalar/`, içlerine yazılan
+kayıt `visibility: private` ve `trust: untrusted` taşır. Kartta sayfadan yalnız tek satırlık başlık kalır. Karta senin ya da Web Clipper şablonunun yazdığı
+`yazar`, `site`, `yayin` alanlarına dokunulmaz; yalnız sayfanın verdiği değerle aynı olan kopya (önceki sürümler bunu karta yazıyordu) karttan
+kalkar ve `.ham/` kaydında durur. `.ham/` ve yakalanan dosyaların durduğu `dosyalar/`, içlerine yazılan
 `.gitignore` ile kart klasörü hangisi olursa olsun depoya da girmez.
 
 Dosya kartı yalnız kendi klasörünün `dosyalar/` alt klasöründeki, yakalanırken oraya kopyalanmış
