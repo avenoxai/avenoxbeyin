@@ -399,6 +399,58 @@ class StopTest(Base):
         rows = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]
         self.assertEqual(sorted((r["id"], r["durum"]) for r in rows), [("a", "hata"), ("b", "hata")])
 
+    def test_terminating_an_agy_run_stops_its_agy_agents(self):
+        # The agy path (3.25.0) shares calistir and its stop handlers: its agents run in their own session
+        # too, so a SIGTERM to the script alone must still reach them.
+        state = self.tmp / "agy-state"; state.mkdir()
+        script = self.bin / "fake_agy.py"
+        script.write_text("import os, sys, time\nfrom pathlib import Path\n"
+                          "Path(os.environ['FAKE_AGY_STATE'], str(os.getpid())).write_text('x')\n"
+                          "time.sleep(40)\n", encoding="utf-8")
+        agy = self.bin / "agy"
+        agy.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
+        agy.chmod(0o755)
+        prompts = self.tmp / "agy-prompts"; prompts.mkdir()
+        for name in ("a", "b"):
+            (prompts / f"{name}.txt").write_text(f"thumbnail {name}\n", encoding="utf-8")
+        out = self.tmp / "agy-o"
+        env = inherited_env(FAKE_AGY_STATE=str(state), KAPAK_AGY_BRAIN=str(self.tmp / "brain"),
+                            PYTHONDONTWRITEBYTECODE="1")
+        for name in ("OPENAI_API_KEY", "KAPAK_AGY_BIN", "KAPAK_AGY_MODEL"):
+            env.pop(name, None)
+        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "agy", "--prompts", str(prompts),
+                                 "--out", str(out), "--agy-bin", str(agy), "--paralel", "2"],
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        pids = []
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 60
+        while len(list(state.iterdir())) < 2:
+            self.assertLess(time.monotonic(), deadline, "fake agy jobs did not start")
+            time.sleep(0.05)
+        pids += [int(p.name) for p in state.iterdir()]
+        os.kill(proc.pid, signal.SIGTERM)  # the script only: the agents are in their own sessions
+        proc.wait(timeout=60)
+        self.assertEqual(proc.returncode, 143)
+        deadline = time.monotonic() + 20
+        alive = list(pids)
+        while alive and time.monotonic() < deadline:
+            alive = [pid for pid in alive if _alive(pid)]
+            time.sleep(0.1)
+        self.assertEqual(alive, [], "agy agents kept running after the run was stopped")
+        rows = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]
+        self.assertEqual(sorted((r["id"], r["durum"]) for r in rows), [("a", "hata"), ("b", "hata")])
+
     def test_a_signal_while_the_run_winds_down_after_an_error_still_stops_the_agents(self):
         # The reader of stdout went away (`uret.py codex ... | head`): the progress line fails, the run
         # waits for the agents still working, and then the harness sends SIGTERM.
