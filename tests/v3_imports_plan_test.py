@@ -136,6 +136,7 @@ class AgreesWithImportTest(Base):
         if recorded:
             self.assertEqual(plan['tree_sha256'], recorded, label)
             self.assertEqual(plan['tree_sha256'], skills._tree(Path(source).resolve(), Path(source).resolve()))
+            self.assertEqual(plan['writes'][-1], imports.RECORD, 'the import record is a planned write')
             self.assertEqual([part_id for path in plan['part']['paths'] for part_id in parts.owners(path)],
                              ['jobs/skill-mirror'] * 3, 'today the skill mirror owns an imported folder')
         else:
@@ -157,6 +158,9 @@ class AgreesWithImportTest(Base):
         cases += [('root-file', ok, None, lambda v: write(v, {'.kiro/skills': 'x'}), False),
                   ('agents-file', ok, None, lambda v: write(v, {'.agents': 'x'}), False),
                   ('long-name', ok, 'a' * 256, None, False),
+                  ('damaged-record', ok, None, lambda v: write(v, {imports.RECORD: '{"version": 2}'}), False),
+                  ('known-record', ok, None, lambda v: write(v, {imports.RECORD: '{"version": 1, "imports": {}}'}),
+                   True),
                   ('long-name-roots', ok, 'b' * 256, lambda v: write(v, {'.agents/skills/x/SKILL.md': 'x'}), False)]
         if POSIX:
             linked = write(self.base / 'bagli', {'SKILL.md': skill_md(), 'gercek.txt': 'x'})
@@ -232,7 +236,7 @@ class NothingRunsTest(Base):
         tree_ = ast.parse(MODULE.read_text(encoding='utf-8'))
         imported = {alias.name for node in ast.walk(tree_) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module for node in ast.walk(tree_) if isinstance(node, ast.ImportFrom)}
-        self.assertEqual(imported, {'pathlib', 'errno', 'hashlib', 'json', 'os', 'stat', 'unicodedata',
+        self.assertEqual(imported, {'pathlib', 'errno', 'hashlib', 'json', 'os', 're', 'stat', 'unicodedata',
                                     'beyin_v3_managed'})
         names = {getattr(node, 'id', None) or getattr(node, 'attr', None) for node in ast.walk(tree_)}
         forbidden = {'subprocess', 'socket', 'urllib', 'importlib', 'http', 'ctypes', 'runpy', 'exec', 'eval',
@@ -361,8 +365,14 @@ class HostileTreeTest(Base):
         for source, bounds in ((many, {'MAX_ENTRIES': 20}), (deep, {'MAX_DEPTH': 3}), (heavy, {'MAX_TOTAL_BYTES': 1000})):
             result, codes = self.review(source, **bounds)
             self.assertIn('large_tree', codes)
+            # Past a bound the import refuses without --allow-large (M2), so the plan says so.
             self.assertEqual((result['importable'], result['tree_sha256'], result['totals']['complete']),
-                             (None, None, False))
+                             (False, None, False))
+            with mock.patch.multiple(imports, **bounds):
+                lifted = imports.review(source, allow_large=True)
+            self.assertIn('large_tree', {item['code'] for item in lifted['findings']})
+            self.assertEqual((lifted['importable'], lifted['tree_sha256'], lifted['totals']['complete']),
+                             (True, skills._tree(source, source), True))
 
     def test_big_file_odd_skill_md_and_frontmatter(self):
         big = write(self.base / 'buyuk', {'SKILL.md': skill_md(), 'veri.bin': b'\0' * (imports.LARGE_FILE + 1)})

@@ -6,12 +6,17 @@ the package reaches the report (descriptions, bodies, file contents, frontmatter
 they are text the package or caller chose, shown NFC, escaped to visible characters and cut, and
 marked as data (names_are_untrusted); a short name can still carry an instruction. `importable`
 mirrors import_skill's checks on the source, the name and the vault's skill roots; not advice.
+
+The same scan gives skill-import its pin and its record: `scan` hashes a folder exactly as the review
+reports it (tree_sha256), import_skill checks --expect-sha256 against it and records the bytes it
+copied in RECORD. `read_record` and `drift` only read that record and the vault.
 """
 from pathlib import Path
 import errno
 import hashlib
 import json
 import os
+import re
 import stat
 import unicodedata
 
@@ -27,10 +32,16 @@ MAX_PATH_CHARS = 200  # one path as shown
 MAX_NAME_BYTES = 255  # the usual file system limit for one name (UTF-16 units on Windows)
 HEAD_BYTES = 64 * 1024  # SKILL.md frontmatter and definition files are inspected no further
 CHUNK = 64 * 1024
-FINDINGS = ('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'frontmatter',
-            'frontmatter_capability', 'executable', 'hook_definition', 'mcp_definition', 'agent_definition',
-            'vcs_directory', 'env_file', 'large_file', 'large_tree', 'odd_path', 'unreadable')
-REFUSED = frozenset(('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'unreadable'))
+# The import record: vault-relative, synced with the vault, written only by beyin_v3_skills.import_skill.
+RECORD = '.beyin-imports.json'
+RECORD_VERSION = 1
+MAX_RECORD_BYTES = 64 * 1024 * 1024
+FINDINGS = ('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'import_record',
+            'frontmatter', 'frontmatter_capability', 'executable', 'hook_definition', 'mcp_definition',
+            'agent_definition', 'vcs_directory', 'env_file', 'large_file', 'large_tree', 'odd_path', 'unreadable')
+# large_tree refuses unless the caller passes allow_large (--allow-large).
+REFUSED = frozenset(('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'import_record',
+                     'large_tree', 'unreadable'))
 SCRIPT_SUFFIXES = frozenset(('.sh', '.bash', '.zsh', '.fish', '.command', '.py', '.pyw', '.js', '.mjs', '.cjs',
                              '.ts', '.rb', '.pl', '.php', '.lua', '.ps1', '.psm1', '.bat', '.cmd', '.vbs', '.exe',
                              '.dll', '.so', '.dylib', '.jar', '.appimage'))
@@ -41,6 +52,8 @@ CAPABILITY_KEYS = frozenset(('hooks', 'allowed-tools'))
 INVISIBLE = frozenset((0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, *range(0x180B, 0x1810),
                        *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)))
 FAILED = (OSError, RuntimeError, ValueError)  # RuntimeError: a symlink loop on Python 3.11
+SHOWN_ESCAPE = r'\\u[0-9a-f]{4}|\\U[0-9a-f]{8}'  # what _name emits for a character it hides
+HEX = frozenset('0123456789abcdef')
 
 
 class _Cut(Exception):
@@ -120,24 +133,30 @@ def _read(path, digests, budget, expect=None):
         return size, head
 
 
-def _walk(source, unreadable):
-    """Every entry under source, symlinks not followed; raises _Cut past MAX_ENTRIES or MAX_DEPTH."""
-    found, stack = [], [(source, 0)]
+def _walk(source, unreadable, bounded=True):
+    """(every entry under source, past a bound), symlinks not followed.
+
+    Past MAX_ENTRIES or MAX_DEPTH a bounded walk raises _Cut; an unbounded one goes on and says so."""
+    found, stack, over = [], [(source, 0)], False
     while stack:
         folder, depth = stack.pop()
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     if len(found) >= MAX_ENTRIES:
-                        raise _Cut()
+                        if bounded:
+                            raise _Cut()
+                        over = True
                     found.append(Path(entry.path))
                     if entry.is_dir(follow_symlinks=False):
                         if depth + 1 > MAX_DEPTH:
-                            raise _Cut()
+                            if bounded:
+                                raise _Cut()
+                            over = True
                         stack.append((Path(entry.path), depth + 1))
         except OSError:
             unreadable.append(folder)
-    return found
+    return found, over
 
 
 def _frontmatter(head):
@@ -207,67 +226,50 @@ def _vault_findings(vault, name, shown):
     return found + ([{'code': 'name_taken', 'path': shown}] if taken else []), taken
 
 
-def review(source, name=None, vault=None):
-    """The plan of `skill-import --source <source> [--name <name>]` into vault. Reads only, never raises."""
+def review(source, name=None, vault=None, allow_large=False):
+    """The plan of `skill-import --source <source> [--name <name>] [--allow-large]` into vault.
+
+    Reads only, never raises."""
     try:
-        return _review(source, name, vault)
+        return _review(source, name, vault, allow_large)
     except FAILED:  # an unforeseen file system error; its message may hold a package name, so it is dropped
         return _report(_name(str(name or ''))[0], None, 'unknown', None, [], [], [{'code': 'unreadable', 'path': None}],
-                       0, False, False, True)
+                       0, False, False, True, None)
 
 
-def _report(shown_name, taken, layout, digest, files, components, findings, total, complete, importable, odd_name):
-    writes = [] if importable is False or odd_name else [root + '/skills/' + shown_name + '/' for root in SKILL_ROOTS]
+def _report(shown_name, taken, layout, digest, files, components, findings, total, complete, importable, odd_name,
+            imported):
+    paths = [] if importable is False or odd_name else [root + '/skills/' + shown_name + '/' for root in SKILL_ROOTS]
     return {'id': {'name': shown_name, 'taken': taken}, 'layout': layout, 'tree_sha256': digest, 'files': files,
-            'components': components, 'writes': writes + [root + '/.skill-backups/' for root in SKILL_ROOTS] if writes else [],
+            'components': components,
+            'writes': paths + [root + '/.skill-backups/' for root in SKILL_ROOTS] + [RECORD] if paths else [],
             'state_writes': [] if importable is False else ['skills.sqlite3'],
-            'part': {'id': 'external/' + shown_name, 'kind': 'external', 'paths': writes} if writes else None,
+            'part': {'id': 'external/' + shown_name, 'kind': 'external', 'paths': paths} if paths else None,
             'findings': findings, 'totals': {'files': len(files), 'bytes': total, 'complete': complete},
-            'importable': importable, 'names_are_untrusted': True}
+            'imported': imported, 'importable': importable, 'names_are_untrusted': True}
 
 
-def _review(source, name, vault):
+def scan(folder, bounded=True):
+    """Walk and hash folder as the review reports it; the digest is the one import_skill pins and records.
+
+    Returns digest (None when the tree holds what the import cannot record: a symlink, an unreadable or
+    unencodable entry, or a bounded scan that was cut), files (shown paths), components, findings, total,
+    complete (False when a bounded scan was cut) and large (past MAX_ENTRIES, MAX_TOTAL_BYTES or MAX_DEPTH).
+    A bounded scan stops at the first bound; an unbounded one reads everything and only reports it."""
     findings, files, components = [], [], []
-    try:
-        source = Path(source).expanduser().resolve()  # as import_skill: a linked source folder is followed
-    except FAILED:
-        source = Path(os.path.abspath(Path(source).expanduser()))
-        findings.append({'code': 'unreadable', 'path': None})
-    name = name or source.name
-    shown_name, odd_name = _escape(name)
-    if odd_name:
-        findings.append({'code': 'odd_path', 'path': shown_name})
-    size = len(name) if os.name == 'nt' else len(name.encode('utf-8', 'surrogateescape'))
-    taken = None
-    if not _valid_name(name) or size > MAX_NAME_BYTES:
-        findings.append({'code': 'invalid_name', 'path': shown_name})
-    elif vault is not None:
-        found, taken = _vault_findings(vault, name, shown_name)
-        findings += found
-    layout, blocked, complete, total, digest = 'unknown', False, True, 0, hashlib.sha256()
-    is_dir = _is_dir(source)
-    info = _lstat(source / 'SKILL.md') if is_dir else None
-    if info and stat.S_ISREG(info.st_mode):
-        layout = 'single_skill'
-        try:
-            with _open(source / 'SKILL.md', info) as handle:
-                filled, capability = _frontmatter(handle.read(HEAD_BYTES))
-            findings += [{'code': code, 'path': 'SKILL.md'} for code, hit in
-                         (('frontmatter', not filled), ('frontmatter_capability', capability)) if hit]
-        except OSError:
-            pass  # reported as unreadable by the walk below
-    elif not (info and stat.S_ISLNK(info.st_mode)):
-        findings.append({'code': 'missing_skill_md', 'path': None})
+    complete, over, blocked, total, digest = True, False, False, 0, hashlib.sha256()
+    is_dir = _is_dir(folder)
     unreadable, entries = [], []
     if is_dir:
         try:
-            entries = sorted(_walk(source, unreadable))  # Path order, exactly as beyin_v3_skills._tree
+            found, over = _walk(folder, unreadable, bounded)
+            entries = sorted(found)  # Path order, exactly as beyin_v3_skills._tree
         except _Cut:
             complete = False
     for path in sorted(unreadable):
-        findings.append({'code': 'unreadable', 'path': _escape(path.relative_to(source).as_posix())[0]})
+        findings.append({'code': 'unreadable', 'path': _escape(path.relative_to(folder).as_posix())[0]})
     for path in entries if complete else ():
-        rel = path.relative_to(source)
+        rel = path.relative_to(folder)
         shown, odd = _escape(rel.as_posix())
         if odd:
             findings.append({'code': 'odd_path', 'path': shown})
@@ -287,10 +289,10 @@ def _review(source, name, vault):
         try:
             if not info or not stat.S_ISREG(info.st_mode):
                 raise OSError('not a regular file')  # copytree fails on these, so the import does too
-            if total + info.st_size > MAX_TOTAL_BYTES:
+            if bounded and total + info.st_size > MAX_TOTAL_BYTES:
                 raise _Cut()
             digest.update(label + b'\0')
-            size, head = _read(path, (digest, own), MAX_TOTAL_BYTES - total, info)
+            size, head = _read(path, (digest, own), MAX_TOTAL_BYTES - total if bounded else float('inf'), info)
         except _Cut:
             complete = False
             break
@@ -312,15 +314,177 @@ def _review(source, name, vault):
         findings += [{'code': code, 'path': shown} for code, hit in (
             ('env_file', lower in ('.env', '.envrc') or lower.startswith('.env.') or lower.endswith('.env')),
             ('large_file', size > LARGE_FILE)) if hit]
-    if not complete:
+    large = not complete or over or total > MAX_TOTAL_BYTES
+    if large:
         findings.append({'code': 'large_tree', 'path': None})
     codes = {finding['code'] for finding in findings}
-    importable = False if codes & REFUSED or blocked else True if complete else None
     hashed = complete and is_dir and not codes & {'symlink', 'unreadable'} and not blocked
+    return {'digest': digest.hexdigest() if hashed else None, 'files': files, 'components': components,
+            'findings': findings, 'total': total, 'complete': complete, 'large': large, 'blocked': blocked}
+
+
+def _review(source, name, vault, allow_large):
+    findings = []
+    try:
+        source = Path(source).expanduser().resolve()  # as import_skill: a linked source folder is followed
+    except FAILED:
+        source = Path(os.path.abspath(Path(source).expanduser()))
+        findings.append({'code': 'unreadable', 'path': None})
+    name = name or source.name
+    shown_name, odd_name = _escape(name)
+    if odd_name:
+        findings.append({'code': 'odd_path', 'path': shown_name})
+    size = len(name) if os.name == 'nt' else len(name.encode('utf-8', 'surrogateescape'))
+    taken, valid = None, _valid_name(name) and size <= MAX_NAME_BYTES
+    if not valid:
+        findings.append({'code': 'invalid_name', 'path': shown_name})
+    elif vault is not None:
+        found, taken = _vault_findings(vault, name, shown_name)
+        findings += found
+    if vault is not None:
+        try:
+            read_record(vault)
+        except FAILED:
+            findings.append({'code': 'import_record', 'path': RECORD})
+    layout = 'unknown'
+    info = _lstat(source / 'SKILL.md') if _is_dir(source) else None
+    if info and stat.S_ISREG(info.st_mode):
+        layout = 'single_skill'
+        try:
+            with _open(source / 'SKILL.md', info) as handle:
+                filled, capability = _frontmatter(handle.read(HEAD_BYTES))
+            findings += [{'code': code, 'path': 'SKILL.md'} for code, hit in
+                         (('frontmatter', not filled), ('frontmatter_capability', capability)) if hit]
+        except OSError:
+            pass  # reported as unreadable by the scan below
+    elif not (info and stat.S_ISLNK(info.st_mode)):
+        findings.append({'code': 'missing_skill_md', 'path': None})
+    scanned = scan(source, bounded=not allow_large)
+    findings += scanned['findings']
+    codes = {finding['code'] for finding in findings} - ({'large_tree'} if allow_large else set())
+    importable = not (codes & REFUSED or scanned['blocked'])
+    components = scanned['components']
     if layout == 'single_skill':
         components.insert(0, {'kind': 'skill', 'path': 'SKILL.md', 'executes_code': None})
-    return _report(shown_name, taken, layout, digest.hexdigest() if hashed else None, files, components, findings,
-                   total, complete, importable, odd_name)
+    imported = None
+    if vault is not None and valid and 'import_record' not in codes:
+        imported = drift(vault, name)
+        if imported is not None:
+            imported.pop('name')
+            imported.update(_file_changes(imported.pop('files'), scanned['files']))
+    return _report(shown_name, taken, layout, scanned['digest'], scanned['files'], components, findings,
+                   scanned['total'], scanned['complete'], importable, odd_name, imported)
+
+
+def parse_digest(text):
+    """--expect-sha256 as lower-case hex; ValueError (with no part of the input) when malformed."""
+    if not isinstance(text, str) or len(text) != 64 or not set(text.lower()) <= HEX:
+        raise ValueError('--expect-sha256 must be the 64 hexadecimal characters of tree_sha256 from --plan')
+    return text.lower()
+
+
+def record_key(name):
+    """The record's key for a skill name: the name itself when it shows as written, otherwise its shown
+    form and a digest of the real name, so names that escape or cut to one form never share a key."""
+    shown, odd = _escape(name)
+    if not odd and shown == name:
+        return name
+    return shown + '#' + hashlib.sha256(name.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
+
+
+def record_entry(name, source_name, scanned, origin, pinned, when):
+    """One import as the record keeps it: names shown as the review shows them, never package content."""
+    return {'name': _escape(name)[0], 'tree_sha256': scanned['digest'],
+            'files': [{'path': item['path'], 'size': item['size'], 'sha256': item['sha256']}
+                      for item in scanned['files']],
+            'imported_at': when, 'source': {'folder': _escape(source_name)[0], 'origin': origin}, 'pinned': pinned}
+
+
+def load_record(vault):
+    """(record, its exact bytes); (None, None) when absent. ValueError when it is not one this version
+    knows: unreadable, a link, past MAX_RECORD_BYTES, not JSON, or not {"version": 1, "imports": {...}}.
+    Fields and entries it does not know are kept, never refused."""
+    path = Path(vault) / RECORD
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None, None
+    except OSError:
+        raise ValueError('the import record ' + RECORD + ' cannot be read') from None
+    try:
+        if stat.S_ISLNK(info.st_mode):
+            raise OSError('a link')
+        with _open(path, info) as handle:
+            raw = handle.read(MAX_RECORD_BYTES + 1)
+        data = json.loads(raw.decode('utf-8')) if len(raw) <= MAX_RECORD_BYTES else None
+    except (OSError, ValueError, RecursionError):
+        data = None
+    if not (isinstance(data, dict) and type(data.get('version')) is int and data['version'] == RECORD_VERSION
+            and isinstance(data.get('imports'), dict)):
+        raise ValueError('the import record ' + RECORD + ' is damaged or from a newer version; it was left as it is')
+    return data, raw
+
+
+def read_record(vault):
+    return load_record(vault)[0]
+
+
+def _again(text):
+    """A string read back from the record: as written when it holds only what _escape emits, else
+    escaped again. The record lives in a synced vault, so it is read like any other outside text."""
+    if not isinstance(text, str):
+        return None
+    plain = re.sub(SHOWN_ESCAPE, '', text)
+    return text if len(text) <= MAX_PATH_CHARS + 3 and not _escape(plain)[1] else _escape(text)[0]
+
+
+def _digest_text(value):
+    return value if isinstance(value, str) and len(value) == 64 and set(value) <= HEX else None
+
+
+def _current(vault, folder, recorded):
+    """One skill root's copy against the recorded digest, links not followed."""
+    info = _lstat(folder)
+    if info is None:
+        return {'state': 'missing', 'tree_sha256': None}
+    if stat.S_ISLNK(info.st_mode):
+        return {'state': 'link', 'tree_sha256': None}  # a mirror link; the folder it names is checked itself
+    try:
+        inside = stat.S_ISDIR(info.st_mode) and folder.resolve().is_relative_to(vault)
+    except FAILED:
+        inside = False
+    digest = scan(folder, bounded=False)['digest'] if inside else None
+    return {'state': 'unreadable' if digest is None else 'same' if digest == recorded else 'changed',
+            'tree_sha256': digest}
+
+
+def drift(vault, name):
+    """The recorded import of skill name against the vault today; None when none is recorded or the
+    record cannot be read. Reads only: the record is never updated here or by the skill mirror."""
+    try:
+        vault = Path(vault).resolve()
+        record = read_record(vault)
+        entry = (record or {'imports': {}})['imports'].get(record_key(name))
+        if not isinstance(entry, dict):
+            return None
+        recorded = _digest_text(entry.get('tree_sha256'))
+        roots = {root + '/skills': _current(vault, vault / root / 'skills' / name, recorded) for root in SKILL_ROOTS}
+        files = entry.get('files') if isinstance(entry.get('files'), list) else []
+        return {'name': _escape(name)[0], 'tree_sha256': recorded, 'imported_at': _again(entry.get('imported_at')),
+                'pinned': entry.get('pinned') if isinstance(entry.get('pinned'), bool) else None, 'roots': roots,
+                'changed': any(item['state'] not in ('same', 'link') for item in roots.values()),
+                'files': [item for item in files if isinstance(item, dict) and isinstance(item.get('path'), str)]}
+    except FAILED:
+        return None
+
+
+def _file_changes(recorded, incoming):
+    """Files the incoming folder adds, drops or changes against the recorded import (shown paths)."""
+    before = {item['path']: item.get('sha256') for item in recorded}
+    after = {item['path']: item['sha256'] for item in incoming}
+    return {'files_added': [path for path in after if path not in before],
+            'files_removed': [_again(path) for path in before if path not in after],
+            'files_changed': [path for path in after if path in before and before[path] != after[path]]}
 
 
 def format_human(result):
@@ -339,10 +503,28 @@ def format_human(result):
                  'skill ve ajan metni okuyan ajanı yönlendirebilir)')
     lines.append('Bulgular (' + str(len(result['findings'])) + ')' + (':' if result['findings'] else '.'))
     lines += ['  ' + item['code'] + (': ' + item['path'] if item['path'] else '') for item in result['findings']]
+    imported = result.get('imported')
+    if imported:
+        states = {'same': 'kayıtla aynı', 'changed': 'kayıttan farklı', 'missing': 'yok', 'link': 'bağ',
+                  'unreadable': 'okunamadı'}
+        lines.append('Bu ad daha önce içe aktarılmış (' + (imported['imported_at'] or 'zaman bilinmiyor') +
+                     '); kayıttaki özet: ' + (imported['tree_sha256'] or 'okunamadı') + '.')
+        lines.append('Kasadaki hali: ' + ', '.join(root + ' ' + states[item['state']]
+                                                   for root, item in imported['roots'].items()) + '.')
+        changes = [str(len(imported[key])) + ' ' + label for key, label in
+                   (('files_added', 'eklenen'), ('files_removed', 'çıkan'), ('files_changed', 'değişen'))]
+        lines.append('Gelen klasör kayıttakiyle ' + ('aynı.' if result['tree_sha256'] == imported['tree_sha256']
+                                                     else 'aynı değil: ' + ', '.join(changes) + ' dosya.'))
+        lines += ['  ' + label + ': ' + path for key, label in
+                  (('files_added', 'eklenen'), ('files_removed', 'çıkan'), ('files_changed', 'değişen'))
+                  for path in imported[key]]
     verdict = {True: 'kabul eder', False: 'reddeder', None: 'bilinmiyor (tarama kesildi)'}[result['importable']]
     lines.append('Bugünkü skill-import bu klasörü ' + verdict + '. Bu bir öneri değildir.')
     if result['writes']:
         lines.append('İçe aktarılırsa bu skill için yazılacak yollar: ' + ', '.join(result['writes']) +
                      '; ayrıca bütün skill\'ler eşitlenir ve durum klasörüne skills.sqlite3 yazılır.')
+    if result['tree_sha256'] and result['importable']:
+        lines.append('Klasörü yalnız incelendiği haliyle almak için içe aktarmaya şunu ekle: --expect-sha256 ' +
+                     result['tree_sha256'])
     lines.append('Bulgu çıkmaması paketin zararsız olduğu anlamına gelmez; karar senindir.')
     return '\n'.join(lines)

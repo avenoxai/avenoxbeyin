@@ -1,9 +1,12 @@
 """Shared vault skills; no third-party packages or global skill imports."""
+from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import uuid
 
@@ -61,7 +64,9 @@ def _relocate_parked(skills_root):
     return moved
 
 
-def _copy(source, target, expected, vault, source_root=None):
+def _copy(source, target, expected, vault, source_root=None, before_rename=None):
+    """Copy source over target through a stage beside the root. before_rename(stage), for a new target
+    only, runs once the stage is complete and returns an undo for a rename that then fails."""
     if target.exists() and _tree(target, vault) != expected:
         raise ValueError('skill changed concurrently')
     backup_root = _backup_root(target.parent)
@@ -78,7 +83,12 @@ def _copy(source, target, expected, vault, source_root=None):
             try: stage.rename(target)
             except BaseException:
                 backup.rename(target);raise
-        else: stage.rename(target)
+        else:
+            undo = before_rename(stage) if before_rename else None
+            try: stage.rename(target)
+            except BaseException:
+                if undo: undo()
+                raise
     finally:
         if stage.exists():shutil.rmtree(stage)
 
@@ -113,12 +123,12 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         db.execute('CREATE TABLE IF NOT EXISTS skills(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
         if skill_import is not None:
-            source,name=skill_import
+            source,name,before_rename=skill_import
             for root,harness in zip(roots,('.agents','.claude','.kiro')):
                 if _entry_identity(root/name) is not None:
                     suffix='' if harness=='.agents' else ' in '+harness
                     raise ValueError('skill name already exists'+suffix)
-            _copy(source,roots[0]/name,None,vault,source_root=source)
+            _copy(source,roots[0]/name,None,vault,source_root=source,before_rename=before_rename)
             # Only an accepted import can replace the stale baseline.
             db.execute('DELETE FROM skills WHERE name=?',(name,))
         # Under the lock, so two syncs never race for the same parked folder.
@@ -197,12 +207,88 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     return result
 
 
-def import_skill(vault, state, source, name=None, mode=None):
-    """Copy only an explicitly selected skill; never scan global skill stores."""
+def _write_atomic(path, data):
+    fd, temporary = tempfile.mkstemp(prefix='.beyin-imports-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try: os.unlink(temporary)
+        except OSError: pass
+        raise
+
+
+def _record(vault, imports, key, entry):
+    """Add one import to the record, atomically; return an undo that puts the previous bytes back."""
+    path = vault / imports.RECORD
+    data, previous = imports.load_record(vault)  # again, under the skill lock: a damaged record stops here
+    data = data if data is not None else {'version': imports.RECORD_VERSION, 'names_are_untrusted': True, 'imports': {}}
+    data['imports'][key] = entry  # a new import of a name whose skill is gone replaces its old entry
+    _write_atomic(path, (json.dumps(data, ensure_ascii=True, indent=2) + '\n').encode('ascii'))
+
+    def undo():
+        try:
+            if previous is None: path.unlink()
+            else: _write_atomic(path, previous)
+        except OSError as exc:
+            raise ValueError('skill import failed after ' + imports.RECORD + ' was written, and restoring it '
+                             'failed too; remove the entry for this skill by hand') from exc
+    return undo
+
+
+def import_skill(vault, state, source, name=None, mode=None, *, expect_sha256=None, origin=None, allow_large=False):
+    """Copy only an explicitly selected skill; never scan global skill stores (docs/v3/DIS-PARCALAR.md).
+
+    Before anything is written: the pin (expect_sha256, the review's tree_sha256), the size bounds
+    (lifted by allow_large) and a readable import record. The bytes copied into the vault are scanned
+    again before they take the skill's place: what the record keeps, and what the pin is held to, is
+    what was written, so a folder changed after the first check is refused there. The record is
+    written before that rename and put back if the rename fails."""
     vault=Path(vault).resolve();state=Path(state).resolve();source=Path(source).expanduser().resolve()
     if state.is_relative_to(vault):raise ValueError('skill state must be outside vault')
     name=name or source.name
     if not name or name.startswith('.') or '/' in name or '\\' in name or name in ('.','..'):
         raise ValueError('invalid skill name')
+    directory = str(Path(__file__).resolve().parent)
+    if directory not in sys.path:  # loaded by file path: keep the adjacent modules importable
+        sys.path.insert(0, directory)
+    import beyin_v3_imports as imports
+    expected = None if expect_sha256 is None else imports.parse_digest(expect_sha256)
+    if origin is not None:
+        if not isinstance(origin, str) or not origin.strip():
+            raise ValueError('--origin must be nonempty text')
+        from beyin_v3_secrets import secret_field
+        if secret_field(origin, state, '--origin'):
+            raise ValueError('--origin holds what looks like a secret; nothing was written')
+        origin = imports._escape(origin)[0]
+    imports.read_record(vault)  # a damaged or newer record is never overwritten
+    bounded = not allow_large
+    scanned = imports.scan(source, bounded)
+    if scanned['large'] and bounded:
+        raise ValueError('skill folder is past the review bounds (2000 entries, 64 MiB, depth 24); '
+                         'review it and pass --allow-large to import it; nothing was written')
+    if expected is not None and scanned['digest'] != expected:
+        raise ValueError('skill folder does not match --expect-sha256; nothing was written')
     _tree(source,source)  # Reject all nested symlinks before importing assets.
-    return _sync_skills(vault,state,mode,skill_import=(source,name))
+    done = {}
+
+    def record(stage):
+        copied = imports.scan(stage, bounded)  # the bytes now in the vault, not the source
+        if copied['digest'] is None or (copied['large'] and bounded) or (
+                expected is not None and copied['digest'] != expected):
+            raise ValueError('skill folder changed during import' +
+                             (' and no longer matches --expect-sha256' if expected is not None else '') +
+                             '; nothing was imported')
+        when = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        entry = imports.record_entry(name, source.name, copied, origin, expected is not None, when)
+        undo = _record(vault, imports, imports.record_key(name), entry)
+        done.update(name=entry['name'], tree_sha256=entry['tree_sha256'], pinned=entry['pinned'],
+                    record=imports.RECORD)
+        return undo
+
+    result = _sync_skills(vault,state,mode,skill_import=(source,name,record))
+    result['imported'] = done
+    return result

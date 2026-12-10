@@ -1,0 +1,457 @@
+"""skill-import --expect-sha256, the import record (.beyin-imports.json), drift and the size bounds.
+
+docs/v3/DIS-PARCALAR.md, "Sabitleme ve köken kaydı". The folder is hostile input: a pin that does
+not match writes nothing, the record holds what was really written, never package content, and is
+never overwritten when this version cannot read it; the plan and drift only read.
+"""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import unicodedata
+import unittest
+from unittest import mock
+
+from v3_imports_plan_test import (PORTABLE_MARK, POSIX, ROOT, TEXT_MARK, Base, imports, parts, skill_md, skills,
+                                  strings, tree, write)
+from v3_package_helpers import INSTALLER, inherited_env, isolated_env, run_python
+
+SOURCE_CLI = ROOT / 'scripts/beyin_v3.py'
+WHEN = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
+SKILL_ROOTS = ('.agents/skills', '.claude/skills', '.kiro/skills')
+
+
+def record(vault):
+    return json.loads((Path(vault) / imports.RECORD).read_text(encoding='ascii'))
+
+
+def hidden(text):
+    return any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in text)
+
+
+def listing(folder):
+    """The record's file list, computed again from what is in the vault."""
+    found = []
+    for path in sorted(Path(folder).rglob('*')):
+        if path.is_file():
+            data = path.read_bytes()
+            found.append({'path': imports._escape(path.relative_to(folder).as_posix())[0], 'size': len(data),
+                          'sha256': hashlib.sha256(data).hexdigest()})
+    return found
+
+
+class Fixture(Base):
+    def package(self, label='ornek', extra=None):
+        return write(self.base / label, {'SKILL.md': skill_md(label), 'notlar/a.txt': 'a', 'b.md': TEXT_MARK,
+                                         **(extra or {})})
+
+    def snapshot(self, *roots):
+        return tuple(tree(root) for root in roots)
+
+    def no_stage_left(self, vault):
+        for root in ('.agents', '.claude', '.kiro'):
+            backups = vault / root / '.skill-backups'
+            self.assertEqual([p.name for p in backups.iterdir() if p.name.startswith('.v3-skill-')]
+                             if backups.is_dir() else [], [])
+
+
+class PinTest(Fixture):
+    """A, B, C and I: a matching pin imports and records the written bytes; anything else writes nothing."""
+
+    def test_matching_digest_imports_and_records_the_written_bytes(self):
+        source = self.package()
+        vault, state = self.fresh('pin')
+        plan = imports.review(source, vault=vault)
+        self.assertEqual((plan['importable'], plan['writes'][-1], plan['imported']), (True, imports.RECORD, None))
+        result = skills.import_skill(vault, state, source, expect_sha256=plan['tree_sha256'].upper(),
+                                     origin='ornek depo, 1.2 sürümü')
+        self.assertEqual(result['imported'], {'name': 'ornek', 'tree_sha256': plan['tree_sha256'], 'pinned': True,
+                                              'record': imports.RECORD})
+        data = record(vault)
+        self.assertEqual((data['version'], data['names_are_untrusted'], list(data['imports'])), (1, True, ['ornek']))
+        entry = data['imports']['ornek']
+        target = vault / '.agents/skills/ornek'
+        self.assertEqual(entry['tree_sha256'], skills._tree(target, vault))  # recomputed from the vault
+        self.assertEqual(entry['tree_sha256'], plan['tree_sha256'])
+        self.assertEqual(entry['files'], listing(target))
+        self.assertEqual(entry['source'], {'folder': 'ornek', 'origin': 'ornek depo, 1.2 sürümü'})
+        self.assertEqual((entry['name'], entry['pinned']), ('ornek', True))
+        self.assertRegex(entry['imported_at'], WHEN)
+        text = (vault / imports.RECORD).read_text(encoding='ascii')
+        self.assertNotIn(TEXT_MARK, text)
+        self.assertNotIn(str(self.base.name), text)  # no local path, only the folder's last name
+        self.assertEqual(parts.owners(imports.RECORD), ['core/runtime'])
+
+    def test_without_flags_the_import_writes_what_it_wrote_before(self):
+        source = self.package()
+        vault, state = self.fresh('yeni')
+        old_vault, old_state = self.fresh('eski')
+        result = skills.import_skill(vault, state, source)
+        # The import before this slice: the same sync with no pin and no record.
+        old = skills._sync_skills(old_vault, old_state, None, skill_import=(source.resolve(), 'ornek', None))
+        self.assertEqual({key: value for key, value in result.items() if key != 'imported'}, old)
+        written = tree(vault)
+        self.assertEqual(set(written) - set(tree(old_vault)), {imports.RECORD})
+        self.assertEqual({key: value for key, value in written.items() if key != imports.RECORD}, tree(old_vault))
+        for folder in (state, old_state):
+            with contextlib.closing(sqlite3.connect(folder / 'skills.sqlite3')) as db:
+                self.assertEqual(db.execute('SELECT name, hash FROM skills').fetchall(),
+                                 [('ornek', record(vault)['imports']['ornek']['tree_sha256'])])
+        self.assertIs(record(vault)['imports']['ornek']['pinned'], False)
+
+    def test_mismatch_writes_nothing(self):
+        vault, state = self.fresh('ret')
+        skills.import_skill(vault, state, self.package('onceki'))  # a vault with a record and a state folder
+        source = self.package()
+        digest = imports.review(source, vault=vault)['tree_sha256']
+        before = self.snapshot(vault, state, source)
+        cases = ['0' * 64, digest[:-1], digest + '0', 'g' * 64, ' ' + digest[1:], digest[:-1] + '\n', '',
+                 'İ' * 64, '‮' + digest[1:]]
+        for value in cases:
+            with self.subTest(repr(value)):
+                with self.assertRaises(ValueError) as raised:
+                    skills.import_skill(vault, state, source, expect_sha256=value)
+                if value:
+                    self.assertNotIn(value.strip(), str(raised.exception))
+                self.assertEqual(self.snapshot(vault, state, source), before)
+        # Changed between the review and the import: refused before anything is written.
+        (source / 'notlar/a.txt').write_text('degisti', encoding='utf-8')
+        before = self.snapshot(vault, state, source)
+        with self.assertRaisesRegex(ValueError, 'does not match --expect-sha256; nothing was written'):
+            skills.import_skill(vault, state, source, expect_sha256=digest)
+        self.assertEqual(self.snapshot(vault, state, source), before)
+        # A first import into an empty vault: not even the state folder is made.
+        empty, missing = self.fresh('bos')
+        with self.assertRaises(ValueError):
+            skills.import_skill(empty, missing, source, expect_sha256=digest)
+        self.assertEqual((os.listdir(empty), missing.exists()), ([], False))
+
+    def test_a_folder_changed_during_the_import_is_refused_by_the_copied_bytes(self):
+        """The pin is checked against the bytes in the vault's stage, after the copy, before the rename."""
+        real_scan, real_tree = imports.scan, skills._tree
+        for pinned in (True, False):
+            with self.subTest(pinned=pinned):
+                source = self.package('yaris' + str(pinned))
+                vault, state = self.fresh('yaris' + str(pinned))
+                digest = imports.review(source, vault=vault)['tree_sha256']
+                changed = source / 'notlar/a.txt'
+                seen = []
+
+                def swap_after_check(folder, bounded=True):
+                    found = real_scan(folder, bounded)
+                    if Path(folder) == source.resolve():  # the source passed its check; now it changes
+                        changed.write_text('sonradan', encoding='utf-8')
+                    return found
+
+                def restore_after_copy(path, root):
+                    found = real_tree(path, root)
+                    seen.append(Path(path))
+                    # The copy compared itself with the changed source; the source now looks reviewed again,
+                    # so only the bytes in the stage can tell.
+                    if pinned and seen.count(source.resolve()) == 2:
+                        changed.write_text('a', encoding='utf-8')
+                    return found
+
+                with mock.patch.object(imports, 'scan', side_effect=swap_after_check), \
+                        mock.patch.object(skills, '_tree', side_effect=restore_after_copy):
+                    if pinned:
+                        with self.assertRaisesRegex(ValueError, 'changed during import and no longer matches'):
+                            skills.import_skill(vault, state, source, expect_sha256=digest)
+                    else:
+                        skills.import_skill(vault, state, source)
+                name = source.name
+                if pinned:
+                    for root in SKILL_ROOTS:
+                        self.assertFalse(os.path.lexists(vault / root / name), root)
+                    self.assertFalse((vault / imports.RECORD).exists())
+                else:  # unpinned, the record still tells the truth: the changed bytes that were written
+                    entry = record(vault)['imports'][name]
+                    self.assertEqual(entry['tree_sha256'], skills._tree(vault / '.agents/skills' / name, vault))
+                    self.assertNotEqual(entry['tree_sha256'], digest)
+                self.no_stage_left(vault)
+
+
+class RecordFileTest(Fixture):
+    """C: atomic, forward compatible, never overwritten when unreadable; a failure leaves no half import."""
+
+    def test_a_damaged_or_newer_record_is_never_overwritten(self):
+        source = self.package()
+        contents = [b'not json', b'[]', b'{"version": 2, "imports": {}}', b'{"version": 1, "imports": []}',
+                    b'{"version": true, "imports": {}}', b'{"imports": {}}', b'\xff\xfe', b'']
+        cases = [(content, None) for content in contents] + [(None, 'folder')]
+        if POSIX:
+            cases.append((None, 'link'))
+        for content, kind in cases:
+            with self.subTest(content=content, kind=kind):
+                vault, state = self.fresh('bozuk' + str(len(os.listdir(self.base))))
+                path = vault / imports.RECORD
+                if kind == 'folder':
+                    write(vault, {imports.RECORD + '/x': 'x'})
+                elif kind == 'link':
+                    good = write(self.base / ('dis' + str(len(os.listdir(self.base)))),
+                                 {'r.json': '{"version": 1, "imports": {}}'})
+                    path.symlink_to(good / 'r.json')
+                else:
+                    path.write_bytes(content)
+                before = self.snapshot(vault, state, source)
+                plan = imports.review(source, vault=vault)
+                self.assertIs(plan['importable'], False)
+                self.assertIn({'code': 'import_record', 'path': imports.RECORD}, plan['findings'])
+                self.assertEqual((plan['writes'], plan['imported']), ([], None))
+                with self.assertRaisesRegex(ValueError, 'damaged or from a newer version|cannot be read'):
+                    skills.import_skill(vault, state, source)
+                self.assertEqual(self.snapshot(vault, state, source), before)
+                self.assertIsNone(imports.drift(vault, 'ornek'))
+
+    def test_unknown_fields_and_entries_are_kept(self):
+        vault, state = self.fresh('ileri')
+        future = {'version': 1, 'gelecek': {'alan': [1, 2]}, 'imports': {
+            'baska': {'yeni_alan': True, 'tree_sha256': 'x'}, 'garip': 5}}
+        (vault / imports.RECORD).write_text(json.dumps(future), encoding='utf-8')
+        skills.import_skill(vault, state, self.package())
+        data = record(vault)
+        self.assertEqual((data['gelecek'], data['imports']['baska'], data['imports']['garip']),
+                         (future['gelecek'], future['imports']['baska'], 5))
+        self.assertEqual(set(data['imports']), {'baska', 'garip', 'ornek'})
+
+    def test_a_record_that_cannot_be_written_leaves_no_skill(self):
+        vault, state = self.fresh('yazilamaz')
+        skills.import_skill(vault, state, self.package('onceki'))
+        before = (vault / imports.RECORD).read_bytes()
+        with mock.patch('os.replace', side_effect=OSError(28, 'no space')):
+            with self.assertRaises(OSError):
+                skills.import_skill(vault, state, self.package())
+        self.assertEqual((vault / imports.RECORD).read_bytes(), before)
+        for root in SKILL_ROOTS:
+            self.assertFalse(os.path.lexists(vault / root / 'ornek'), root)
+        self.assertEqual([name for name in os.listdir(vault) if name.startswith('.beyin-imports-')], [])
+        self.no_stage_left(vault)
+        with contextlib.closing(sqlite3.connect(state / 'skills.sqlite3')) as db:
+            self.assertEqual([row[0] for row in db.execute('SELECT name FROM skills')], ['onceki'])
+
+    def test_a_failed_rename_puts_the_record_back(self):
+        real = Path.rename
+
+        def fail_into_place(path, target):
+            if Path(target).name == 'ornek' and Path(target).parent.name == 'skills':
+                raise OSError(13, 'denied')
+            return real(path, target)
+
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                vault, state = self.fresh('ad' + str(existing))
+                if existing:
+                    skills.import_skill(vault, state, self.package('onceki' + str(existing)))
+                before = (vault / imports.RECORD).read_bytes() if existing else None
+                with mock.patch.object(Path, 'rename', fail_into_place), self.assertRaises(OSError):
+                    skills.import_skill(vault, state, self.package())
+                self.assertEqual((vault / imports.RECORD).read_bytes() if existing else
+                                 os.path.lexists(vault / imports.RECORD), before if existing else False)
+                self.no_stage_left(vault)
+        # If putting it back fails too, the error says so instead of hiding a record without its skill.
+        real_write = skills._write_atomic
+        calls = []
+
+        def write_once(path, data):
+            calls.append(path)
+            if len(calls) > 1:
+                raise OSError(28, 'no space')
+            return real_write(path, data)
+
+        vault, state = self.fresh('geri-alinamaz')
+        skills.import_skill(vault, state, self.package('ilk'))
+        with mock.patch.object(Path, 'rename', fail_into_place), mock.patch.object(skills, '_write_atomic', write_once):
+            with self.assertRaisesRegex(ValueError, 'restoring it failed too'):
+                skills.import_skill(vault, state, self.package())
+
+    def test_reimport_after_removal_replaces_the_entry(self):
+        vault, state = self.fresh('yeniden')
+        skills.import_skill(vault, state, self.package())
+        first = record(vault)['imports']['ornek']
+        for root in SKILL_ROOTS:
+            path = vault / root / 'ornek'
+            if path.is_symlink():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+        source = self.package('ornek2', {'yeni.txt': 'yeni'})
+        skills.import_skill(vault, state, source, name='ornek', origin='ikinci')
+        second = record(vault)['imports']['ornek']
+        self.assertNotEqual(second['tree_sha256'], first['tree_sha256'])
+        self.assertEqual(second['source'], {'folder': 'ornek2', 'origin': 'ikinci'})
+
+
+class DriftTest(Fixture):
+    """D and F: an edit in the vault never updates the record; drift and the plan say so and write nothing."""
+
+    def test_an_edit_is_reported_not_recorded(self):
+        for mode in ('copy', 'symlink') if POSIX else ('copy',):
+            with self.subTest(mode=mode):
+                source = self.package('surum' + mode)
+                name = source.name
+                vault, state = self.fresh('sapma' + mode)
+                skills.import_skill(vault, state, source, mode=mode)
+                recorded = (vault / imports.RECORD).read_bytes()
+                digest = record(vault)['imports'][name]['tree_sha256']
+                clean = imports.drift(vault, name)
+                self.assertFalse(clean['changed'])
+                self.assertEqual({root: item['state'] for root, item in clean['roots'].items()},
+                                 {root: 'same' if mode == 'copy' or root == '.agents/skills' else 'link'
+                                  for root in SKILL_ROOTS})
+                (vault / '.agents/skills' / name / 'SKILL.md').write_text(skill_md(name) + 'Kendi ekim.\n',
+                                                                          encoding='utf-8')
+                self.assertEqual(skills.sync_skills(vault, state, mode)['conflicts'], [])  # the mirror follows
+                self.assertEqual((vault / imports.RECORD).read_bytes(), recorded)  # the record does not
+                before = self.snapshot(vault, state, source)
+                found = imports.drift(vault, name)
+                self.assertEqual(self.snapshot(vault, state, source), before)
+                self.assertTrue(found['changed'])
+                self.assertEqual(found['tree_sha256'], digest)
+                self.assertEqual(found['roots']['.agents/skills']['state'], 'changed')
+                self.assertEqual(found['roots']['.agents/skills']['tree_sha256'],
+                                 skills._tree(vault / '.agents/skills' / name, vault))
+                # A newer version of the package: the plan shows the record, the vault and the difference.
+                (source / 'b.md').write_text('degisti', encoding='utf-8')
+                (source / 'notlar/a.txt').unlink()
+                write(source, {'scripts/kur.sh': '#!/bin/sh\n'})
+                before = self.snapshot(vault, state, source)
+                plan = imports.review(source, vault=vault)
+                self.assertEqual(self.snapshot(vault, state, source), before)
+                self.assertIs(plan['importable'], False)  # the name is taken: an update is a new import
+                self.assertEqual((plan['imported']['tree_sha256'], plan['imported']['changed']), (digest, True))
+                self.assertEqual((plan['imported']['files_added'], plan['imported']['files_removed'],
+                                  plan['imported']['files_changed']), (['scripts/kur.sh'], ['notlar/a.txt'], ['b.md']))
+                human = imports.format_human(plan)
+                self.assertIn('Bu ad daha önce içe aktarılmış', human)
+                self.assertIn('1 eklenen, 1 çıkan, 1 değişen dosya', human)
+                json.dumps(plan)
+        vault = self.fresh('kayitsiz')[0]
+        self.assertIsNone(imports.drift(vault, 'yok'))
+        self.assertIsNone(imports.review(self.package('baska'), vault=vault)['imported'])
+
+
+class NamesTest(Fixture):
+    """E: names, --name and --origin reach the record escaped and bounded; file content never does."""
+
+    def test_invisible_characters_in_names_and_origin(self):
+        folder = 'paket' + PORTABLE_MARK
+        source = write(self.base / folder, {'SKILL.md': skill_md(), 'gizli' + PORTABLE_MARK + 'ad.md': TEXT_MARK})
+        name = 'ad' + PORTABLE_MARK
+        origin = 'depo' + PORTABLE_MARK + '/' + 'u' * 300
+        vault, state = self.fresh('adlar')
+        digest = imports.review(source, name=name, vault=vault)['tree_sha256']
+        result = skills.import_skill(vault, state, source, name=name, expect_sha256=digest, origin=origin)
+        text = (vault / imports.RECORD).read_text(encoding='ascii')
+        data = json.loads(text)
+        # The sync's own lists (synced, conflicts) name skills as before this slice; the import's summary is shown.
+        for value in (*strings(data), *strings(result['imported'])):
+            self.assertFalse(hidden(value), repr(value[:80]))
+            self.assertNotIn(TEXT_MARK, value)
+        key = imports.record_key(name)
+        self.assertEqual(list(data['imports']), [key])
+        self.assertTrue(key.startswith('ad\\u202e\\u200b#'), key)
+        entry = data['imports'][key]
+        self.assertEqual(entry['name'], imports._escape(name)[0])
+        self.assertEqual(entry['source']['folder'], imports._escape(folder)[0])
+        self.assertEqual(entry['source']['origin'], imports._escape(origin)[0])
+        self.assertLessEqual(len(entry['source']['origin']), imports.MAX_PATH_CHARS + 3)
+        self.assertIn('gizli\\u202e\\u200bad.md', [item['path'] for item in entry['files']])
+        self.assertEqual(result['imported']['name'], imports._escape(name)[0])
+        self.assertEqual(imports.drift(vault, name)['roots']['.agents/skills']['state'], 'same')
+        self.assertIsNone(imports.drift(vault, 'ad'))  # a name that shows alike is another key
+
+    def test_a_tampered_record_is_read_as_outside_text(self):
+        """The record is synced with the vault: what the plan shows from it is escaped again."""
+        vault = self.fresh('kurcalanmis')[0]
+        (vault / imports.RECORD).write_text(json.dumps({'version': 1, 'imports': {'ornek': {
+            'tree_sha256': 'not a digest', 'imported_at': '\x1b[31m' + PORTABLE_MARK, 'pinned': 'evet',
+            'files': [{'path': 'eski' + PORTABLE_MARK + '.md', 'sha256': 'x'}, 'garip', {'path': 3}]}}}),
+            encoding='utf-8')
+        plan = imports.review(self.package(), vault=vault)
+        imported = plan['imported']
+        self.assertEqual((imported['tree_sha256'], imported['pinned']), (None, None))
+        self.assertEqual(imported['files_removed'], ['eski\\u202e\\u200b.md'])
+        for value in (*strings(plan), *imports.format_human(plan).split('\n')):
+            self.assertFalse(hidden(value), repr(value[:80]))
+
+    def test_an_origin_with_a_secret_is_refused(self):
+        source = self.package()
+        vault, state = self.fresh('gizli')
+        for origin in ('https://kullanici:' + 'Parola' + '123456@ornek.example/paket', 'AKIA' + 'SYNTHETICKEY0042',
+                       '', '   '):
+            with self.subTest(origin=origin[:10]):
+                with self.assertRaises(ValueError) as raised:
+                    skills.import_skill(vault, state, source, origin=origin)
+                if origin.strip():
+                    self.assertNotIn(origin, str(raised.exception))
+                self.assertEqual((os.listdir(vault), state.exists()), ([], False))
+
+
+class BoundsTest(Fixture):
+    """The size bounds refuse without --allow-large; plan and import agree in both cases."""
+
+    def test_bounds_refuse_without_the_flag(self):
+        source = self.package('buyuk', {'f%02d.txt' % i: 'x' for i in range(12)})
+        for bounds in ({'MAX_ENTRIES': 8}, {'MAX_TOTAL_BYTES': 40}, {'MAX_DEPTH': 0}):
+            with self.subTest(bounds), mock.patch.multiple(imports, **bounds):
+                vault, state = self.fresh('sinir' + str(len(os.listdir(self.base))))
+                plan = imports.review(source, vault=vault)
+                self.assertEqual((plan['importable'], plan['tree_sha256']), (False, None))
+                with self.assertRaisesRegex(ValueError, 'past the review bounds'):
+                    skills.import_skill(vault, state, source)
+                self.assertEqual((os.listdir(vault), state.exists()), ([], False))
+                lifted = imports.review(source, vault=vault, allow_large=True)
+                self.assertIs(lifted['importable'], True)
+                self.assertIn('large_tree', {item['code'] for item in lifted['findings']})
+                skills.import_skill(vault, state, source, allow_large=True, expect_sha256=lifted['tree_sha256'])
+                self.assertEqual(record(vault)['imports']['buyuk']['tree_sha256'], lifted['tree_sha256'])
+
+    def test_extras_packages_fit_the_bounds(self):
+        for package in sorted(p for p in (ROOT / 'extras').iterdir() if p.is_dir()):
+            with self.subTest(package.name):
+                found = imports.scan(package)
+                self.assertEqual((found['large'], found['complete']), (False, True))
+
+
+class InstalledCliTest(Fixture):
+    """The installed beyin.py: plan, pinned import, refusal, the plan/import flag split, human drift."""
+
+    def test_installed_flow(self):
+        vault, state = self.base / 'Örnek Kasa', self.base / 'state'
+        vault.mkdir()
+        env = inherited_env(**isolated_env(self.base / 'home'))
+        done = run_python(INSTALLER, ['--vault', vault, '--state', state], ROOT, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        source = self.package()
+
+        def beyin(*args, code=0):
+            done = run_python(vault / 'beyin.py', args, vault, env)
+            self.assertEqual(done.returncode, code, done.stderr.decode('utf-8', errors='replace'))
+            return done.stdout.decode('utf-8').replace('\r\n', '\n'), done.stderr.decode('utf-8')
+
+        # Any hook turn builds the index; the CLI opens it for every command that writes, before skill-import runs.
+        beyin('--json', 'sync')
+        plan = json.loads(beyin('--json', 'skill-import', '--source', source, '--plan')[0])
+        self.assertIn('--expect-sha256 ' + plan['tree_sha256'],
+                      beyin('--human', 'skill-import', '--source', source, '--plan')[0])
+        before = self.snapshot(vault, state)
+        out, err = beyin('--json', 'skill-import', '--source', source, '--expect-sha256', '0' * 64, code=1)
+        self.assertIn('does not match --expect-sha256', out + err)
+        beyin('--json', 'skill-import', '--source', source, '--plan', '--expect-sha256', plan['tree_sha256'], code=1)
+        self.assertEqual(self.snapshot(vault, state), before)
+        result = json.loads(beyin('--json', 'skill-import', '--source', source, '--expect-sha256',
+                                  plan['tree_sha256'], '--origin', 'ornek depo')[0])
+        self.assertEqual(result['imported']['tree_sha256'], plan['tree_sha256'])
+        self.assertEqual(record(vault)['imports']['ornek']['source'], {'folder': 'ornek', 'origin': 'ornek depo'})
+        (vault / '.agents/skills/ornek/b.md').write_text('kendi ekim', encoding='utf-8')
+        human = beyin('--human', 'skill-import', '--source', source, '--plan')[0]
+        self.assertIn('.agents/skills kayıttan farklı', human)
+        self.assertIn('Gelen klasör kayıttakiyle aynı.', human)
+
+
+if __name__ == '__main__':
+    unittest.main()

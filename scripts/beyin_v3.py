@@ -1860,6 +1860,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     skill.add_argument("--name")
     skill.add_argument("--plan", action="store_true",
                        help="Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing")
+    skill.add_argument("--expect-sha256", dest="expect_sha256",
+                       help="Import only if the folder's digest is this tree_sha256 from --plan; otherwise write nothing")
+    skill.add_argument("--origin", help="Where the folder came from, kept as data in .beyin-imports.json (bounded)")
+    skill.add_argument("--allow-large", dest="allow_large", action="store_true",
+                       help="Accept a folder past the review bounds (2000 entries, 64 MiB, depth 24)")
     ingest = sub.add_parser("ingest", help="Ingest one JSON record or a JSON list")
     ingest.add_argument("--file", default="-", help="JSON input path, or - for stdin")
     note = sub.add_parser("note-create", help="Create a semantic Markdown source without overwriting")
@@ -3009,11 +3014,15 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "skill-sync":
             result = load_skills().sync_skills(vault, state)
         elif skill_plan:
+            if args.expect_sha256 is not None or args.origin is not None:
+                raise ValueError("--expect-sha256 and --origin apply to the import, not to --plan")
             _ensure_scripts_path()
             import beyin_v3_imports as imports
-            result = imports.review(args.source, name=args.name, vault=vault)
+            result = imports.review(args.source, name=args.name, vault=vault, allow_large=args.allow_large)
         elif args.command == "skill-import":
-            result = load_skills().import_skill(vault, state, args.source, name=args.name)
+            result = load_skills().import_skill(vault, state, args.source, name=args.name,
+                                                expect_sha256=args.expect_sha256, origin=args.origin,
+                                                allow_large=args.allow_large)
         elif args.command == "project-scope":
             _ensure_scripts_path()
             import beyin_v3_projects as projects
