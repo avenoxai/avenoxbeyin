@@ -132,7 +132,9 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result['off'], [])
         if linked:
             self.assertIn('symbolic link', result['error'])
-            self.assertEqual(os.readlink(self.path), str(target))
+            # The link itself is untouched. os.readlink is not compared: Windows answers with a \\?\ prefix.
+            self.assertTrue(self.path.is_symlink())
+            self.assertEqual(self.path.resolve(), target.resolve())
         else:
             self.assertIsNone(result['error'])
         self.assertEqual(json.loads(target.read_text(encoding='utf-8')), OFF)
