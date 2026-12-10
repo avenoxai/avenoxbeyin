@@ -19,6 +19,7 @@ several candidates inside one state would hide the later ones. This adapter ther
 Nothing here writes files or reads credentials; the client passes LAYA_API_KEY if set.
 """
 import hashlib
+import http.client
 import json
 import math
 import queue
@@ -325,7 +326,8 @@ def health(base_url, timeout=1.0):
     """One GET /health on the configured loopback server. Returns only bounded fields.
 
     `timeout` is the total deadline for connecting, the headers and the body. A reply nested
-    too deeply to parse is response_invalid, like any other malformed reply.
+    too deeply to parse, or one that is not valid HTTP, is response_invalid like any other
+    malformed reply.
     """
     started = time.monotonic()
     result = dict(reachable=False)
@@ -350,6 +352,11 @@ def health(base_url, timeout=1.0):
             result['code'] = 'deadline_exceeded'
         else:
             result['code'] = 'response_invalid' if result['reachable'] else 'request_failed'
+        return result
+    except http.client.HTTPException:
+        # The peer answered, but not with HTTP: a bad status line, oversized or too many header
+        # lines, a broken chunk. A peer that closed without answering is an OSError above.
+        result.update(reachable=True, code='response_invalid')
         return result
     status, device, loaded = data.get('status'), data.get('device'), data.get('loaded')
     result.update(status=status if isinstance(status, str) and re.fullmatch(r'[a-z_]{1,16}', status) else None,

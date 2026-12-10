@@ -102,6 +102,21 @@ class LayaProbeTest(unittest.TestCase):
                 self.assertEqual((result['checked'], result['reachable'], result['code']), (True, True, 'response_invalid'))
                 self.assertNotIn('status', result)
 
+    def test_malformed_http_reply_is_reported_as_invalid_not_raised(self):
+        # http.client raises HTTPException subclasses for these, and HTTPException is not an OSError.
+        head = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+        replies = dict(
+            bad_status_line=b'garbage\r\n\r\n',
+            header_line_too_long=head + b'X: ' + b'a' * 70000 + b'\r\n\r\n{}',
+            too_many_headers=head + b''.join(b'X%d: y\r\n' % i for i in range(150)) + b'\r\n{}',
+            bad_chunk_size=head + b'Transfer-Encoding: chunked\r\n\r\nzz\r\n{}\r\n0\r\n\r\n',
+        )
+        for name, data in replies.items():
+            with self.subTest(name):
+                result, _ = self.probe(RawServer(self, lambda conn, stop, data=data: conn.sendall(data)))
+                self.assertEqual((result['checked'], result['reachable'], result['code']), (True, True, 'response_invalid'))
+                self.assertNotIn('status', result)
+
     def test_dribbling_server_cannot_stretch_the_one_second_probe(self):
         result, elapsed = self.probe(RawServer(self, dribble_reply))
         # The dribbled header alone takes about 15 s; generous slack for a loaded CI runner.
