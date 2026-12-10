@@ -88,14 +88,16 @@ def _quoted_values():
 
     A value opened by one quote closes with a run of 1 or 3, one opened by
     a run of three (a Python or TOML string) only with a run of 3; any other
-    opening run is read as in 3.17.0. An even run of backslashes may stand
-    before the closing quote (escaped backslashes, in pairs of the depth's
-    width in the JSON form): every language reads that quote as a closing one,
-    whatever stands before the run. A short value is one that 3.17.0 would
-    not mask had it ended there: fewer than eight characters between the
-    outer quotes, the backslashes of the closing quote included. The short
-    rule knows every closing quote of a one-quote value, so the first one
-    after it is at least eight characters away.
+    opening run is read as in 3.17.0. No backslash may stand before the
+    closing quote: an even run looks like escaped backslashes, but an outer
+    string literal doubles a backslash too (a single quote JSON leaves as it
+    is, a JSON text inside a JavaScript or Python single-quoted string), so
+    the quote after it may be an escaped one, and the value is read as in
+    3.17.0. A short value is one that 3.17.0 would not mask had it ended
+    there: fewer than eight characters between the outer quotes, the
+    backslashes of the closing quote included. The short rule knows every
+    closing quote of a one-quote value, so the first one after it is at least
+    eight characters away.
     """
     values, short = [], []
     marks = [(quote, 0, _STRUCTURAL_END) for quote in '"\'']
@@ -105,16 +107,13 @@ def _quoted_values():
     # backslash more than a quote one level up (\n beside \", \\n beside \\\"),
     # and a quote with fewer backslashes ends the enclosing string.
     marks += [(r"\\{%d}" % depth + '"', depth,
-               r"(?=[,;)\]}]|\s|\Z|\\{%d}[nrt]|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")')
+               r"(?=[,;)\]}]|\s|\Z|\\{%d}(?-i:[nrt])|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")')
               for depth in (1, 3, 7)]
     for mark, depth, end in marks:
-        single, alone, pair = mark + "(?!" + mark + ")", "(?!" + mark + ")", r"\\{%d}" % (2 * depth + 2)
+        single, alone = mark + "(?!" + mark + ")", "(?!" + mark + ")"
 
-        def close(closing, pairs=None):
-            run = ("(?:" + pair + ")*" if pairs is None else pair * pairs)
-            before = (_FREE_QUOTE + closing + "|" + r"(?<!\\)(?:" + pair + ")+" + closing
-                      if pairs is None else (r"(?<!\\)" if pairs else _FREE_QUOTE) + run + closing)
-            return "(?:" + before + ")" + alone + end
+        def close(closing):
+            return _FREE_QUOTE + closing + alone + end
 
         triple = mark * 3
         values.append(single + r"\S*?" + close(mark + "(?:" + mark * 2 + ")?"))
@@ -127,12 +126,11 @@ def _quoted_values():
         # string ("""",...), so it is read as above.
         short.append("(?:" + mark + "){2,24}" + alone + (
             r"(?=\s|\Z)" if not depth else
-            r"(?=\s|\Z|\\{%d}[nrt]|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")'))
+            r"(?=\s|\Z|\\{%d}(?-i:[nrt])|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")'))
         for closing, extra in ((mark, 0), (triple, 2 * depth + 2)):
-            for pairs in range(4):
-                room = 7 - depth - extra - pairs * (2 * depth + 2)
-                if room >= 0:
-                    short.append(single + r"\S{0,%d}?" % room + close(closing, pairs))
+            room = 7 - depth - extra
+            if room >= 0:
+                short.append(single + r"\S{0,%d}?" % room + close(closing))
     return "(?!(?:" + "|".join(short) + "))", "|".join(values) + "|" + _BASE_QUOTED_VALUE
 
 
@@ -262,14 +260,16 @@ _SETX_FALLBACK = (r"""(?=[^\s,;]*\d)[^"\'\s,;](?=[^\s,;]{7})\S*?(?="""
 # key:", "Token:") keeps a next line of prose, and a setext underline and a
 # definition list ("Password\n: ...") keep theirs. Jev scans the JSON form,
 # where a line break is \n and a tab \t, so that form is read the same way and
-# a value never starts with an escaped line break.
+# a value never starts with an escaped line break (\n or \r\n). JSON writes
+# these escapes in lower case, and a lone \r is a backslash and an r as
+# written, so a value that opens with \r, \R or \N is the value itself.
 _SPACE = r"[^\S\r\n]"
-_LINE_BREAK = r"(?:\r\n?|\n|(?:\\{1,8}r)?\\{1,8}n)"
-_NEXT_WORD = r"(?:[^\s\\]|\\(?![nrt]))"
+_LINE_BREAK = r"(?:\r\n?|\n|(?-i:(?:\\{1,8}r)?\\{1,8}n))"
+_NEXT_WORD = r"(?:[^\s\\]|\\(?!(?-i:[nrt])))"
 _VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK + ")*"
-              + r"(?=(?:" + _SPACE + r"|\\{1,8}t)*" + _NEXT_WORD + r"*\d)"
-              + "(?:(?:" + _SPACE + r"|\\{1,8}t)+|(?=" + _NEXT_WORD + "+" + _SPACE + "*(?:"
-              + _LINE_BREAK + r"|\Z))))?(?!\\{1,8}[nr])")
+              + r"(?=(?:" + _SPACE + r"|(?-i:\\{1,8}t))*" + _NEXT_WORD + r"*\d)"
+              + "(?:(?:" + _SPACE + r"|(?-i:\\{1,8}t))+|(?=" + _NEXT_WORD + "+" + _SPACE + "*(?:"
+              + _LINE_BREAK + r"|\Z))))?(?!(?-i:\\{1,8}n|\\{1,8}r\\{1,8}n))")
 _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
     r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|[:=])""" + _VALUE_GAP

@@ -433,6 +433,48 @@ class SecretValuePatternsTest(unittest.TestCase):
                     (self.vault / result['source']).unlink()
                     self.assertNotIn(PW, stored)
 
+    def test_an_outer_literal_backslash_before_the_quote_stays_in_the_value(self):
+        # A backslash doubled by an outer string literal (a Python, JS or PHP single-quoted
+        # string, a single quote that JSON does not escape) is not an escaped backslash of the
+        # value: the quote after it does not close the value early, whatever the head length.
+        sources = ("password = 'Xy7k\\'," + PW + "'",
+                   "const password = 'Xy7k\\');" + PW + "';",
+                   "$password = 'Xy7k\\'];" + PW + "';",
+                   "password = 'Xy7kL9am\\'," + PW + "'",
+                   "const cfg = JSON.parse('{\"password\":\"Xy7k\\\\\"," + PW + "\",\"user\":\"bob\"}');",
+                   "cfg = json.loads('{\"password\": \"Xy7kL9am\\\\\"," + PW + "\"}')",
+                   "run('export DB_PASSWORD=\"Xy7k\\\\\";" + PW + "\"')")
+        save(self.vault, {'secret_filter': True})
+        engine = SyncEngine(self.vault, self.state)
+        for index, source in enumerate(sources):
+            once = json.dumps({'code': source})
+            cell = json.dumps({'cell_type': 'code', 'source': [source]})
+            for text in (source, once, '```json\n' + once + '\n```', '```json\n' + cell + '\n```'):
+                with self.subTest(text=text):
+                    self.assert_secret(text, (PW,))
+                    stored = engine.note_create(f'notes/kod{index}-{len(text)}.md', text + '\n')
+                    stored = (self.vault / stored['source']).read_text(encoding='utf-8')
+                    self.assertNotIn(PW, stored)
+
+    def test_an_unquoted_value_that_opens_with_a_backslash_stays_masked(self):
+        # JSON escapes are lower case and a lone \r is a backslash and r as written: a value
+        # that opens with \r, \R or \N is the value, not a line break after its label.
+        for text in ('export API_KEY=\\rT9x' + PW, 'DB_PASSWORD=\\Rk' + PW + '7',
+                     'set "DB_PASSWORD=\\N<3' + PW + '" && echo ok', 'API_KEY: \\R' + PW + '7 # prod',
+                     'environment:\n  - DB_PASSWORD=\\Rk7' + PW + '\n  - TZ=UTC'):
+            save(self.vault, {'secret_filter': True})
+            for form in (text, json.dumps({'command': text})):
+                with self.subTest(text=form):
+                    self.assert_secret(form, (PW,))
+                    result = SyncEngine(self.vault, self.state).note_create('notes/env.md', form + '\n')
+                    stored = (self.vault / result['source']).read_text(encoding='utf-8')
+                    (self.vault / result['source']).unlink()
+                    self.assertNotIn(PW, stored)
+        # The JSON form of a label that ends its line keeps its next line of prose.
+        for text in ('Token:\nSonraki satir 2024 tarihinde', 'Password:\r\nZorunludur ve gizli.'):
+            with self.subTest(text=text):
+                self.assert_text(json.dumps(text, ensure_ascii=False))
+
     def test_masks_every_secret_character_that_3_24_masked(self):
         # Differential property against the 3.24.0 value rule, rebuilt from the same module
         # with only its quoted value and separator put back: whatever quoting a password uses,
@@ -478,7 +520,10 @@ class SecretValuePatternsTest(unittest.TestCase):
             ('"', '"', ('""', '^', '\\', "'")),                             # cmd
             ("'", "'", ("''", '\\', '"')),                                  # YAML, single
             ('"', '"', ('\\"', '\\\\', "'")),                               # YAML and JSON
-            ('"""', '"""', ('"x', '\\"', "'", '\\\\')))                     # Python, triple
+            ('"""', '"""', ('"x', '\\"', "'", '\\\\')),                     # Python, triple
+            ("'", "'", ("\\'", '"', '\\\\')),                               # Python, JS, PHP single
+            ('"', '"', ('\\\\"', "'")),                  # JSON text inside a single-quoted literal
+            ('', '', ('\\r', '\\R', '\\N', '\\t')))                         # unquoted, escapes
         labels = ('password=', 'PASSWORD: ', 'export DB_PASSWORD=', '$env:DB_PASSWORD = ',
                   '{"password":', '"api_key": ', 'setx API_KEY ', '--password ', 'token := ',
                   'SetEnvironmentVariable("DB_PASSWORD", ', "os.environ['SECRET_KEY'] = ", 'parola: ')
@@ -549,7 +594,9 @@ class SecretValuePatternsTest(unittest.TestCase):
                      'password: "' + 'a"x' * 50000, 'password: "abcdefgh' + '\\\\' * 50000 + 'x',
                      'password: \\"abcdefgh' + '\\\\\\\\' * 30000 + 'x', 'password="' * 20000,
                      'password = """' + 'a"' * 50000, 'password=' + '"""""""a' * 20000,
-                     '{"password":"ab","user":"x"}' * 10000):
+                     '{"password":"ab","user":"x"}' * 10000,
+                     "password = 'Xy7k" + "\\\\'," * 30000, 'API_KEY=' + '\\R' * 50000,
+                     'password:' + '\\N' * 50000 + 'x1'):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 redact(text, self.state)
