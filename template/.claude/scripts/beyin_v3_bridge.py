@@ -471,8 +471,39 @@ def _read_gemini_md(path):
 
 
 def _write_gemini_md(path, text):
-    with path.open('w', encoding='utf-8', newline='') as handle:  # no newline translation
-        handle.write(text)
+    """Replace the user's GEMINI.md whole or not at all: a failed or interrupted write leaves the
+    previous text, never a truncated file. A symlinked GEMINI.md keeps its link (the target is
+    replaced) and its mode; one with other hard links is rewritten in place and restored on a
+    failed write, so every link keeps seeing it. No newline translation."""
+    from beyin_v3_sync import atomic
+    target = Path(path).resolve()
+    if not target.parent.is_dir():
+        raise FileNotFoundError(f'GEMINI.md folder is missing: {target.parent}')
+    current = _global_json_stat(target)
+    if current is not None and current.st_nlink > 1:
+        payload = text.encode('utf-8')
+        with target.open('r+b', buffering=0) as handle:
+            original = handle.read()
+            handle.seek(0)
+            handle.truncate(0)
+            try:
+                if handle.write(payload) != len(payload):
+                    raise OSError('Incomplete GEMINI.md write')
+                os.fsync(handle.fileno())
+            except OSError:
+                handle.seek(0)
+                handle.truncate(0)
+                if handle.write(original) != len(original):
+                    raise OSError('Incomplete GEMINI.md restore')
+                os.fsync(handle.fileno())
+                raise
+        return
+
+    def prepare_replace(staged):
+        if current is not None:
+            _copy_global_json_metadata(target, staged, current)
+
+    atomic(target, text, prepare_replace=prepare_replace)
 
 
 def _gemini_eol(text):

@@ -1,9 +1,11 @@
-"""Global bridge writers: hooks left behind by a removed vault fail open.
+"""Global bridge writers: hooks left behind by a removed vault fail open, GEMINI.md is never torn.
 
 Every client settings file lives in an isolated home; nothing touches the user's own settings."""
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -102,6 +104,63 @@ class GlobalBridgeWritersTest(unittest.TestCase):
                 '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
                 '--project-root', str(self.project), '--event', 'Stop']
         self.assertEqual(bridge.hook_arguments(bridge.shell_command(argv)), argv)
+
+    def gemini_files(self):
+        target = bridge.global_gemini_md_path(home=self.home)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
+
+    @unittest.skipIf(os.name == 'nt', 'RLIMIT_FSIZE is POSIX only; the staged write is shared with Windows')
+    def test_a_failed_gemini_md_write_leaves_the_users_file_whole(self):
+        import resource
+        self.vault.mkdir()
+        target = self.gemini_files()
+        user = ('# My global Gemini rules\n\n' + ''.join(f'- personal rule {i}: keep this\n' for i in range(4000)))
+        target.write_text(user, encoding='utf-8')
+        original = target.read_bytes()
+        limit = len(original) + 16  # the .bak copy fits, the file with the pointer block does not
+
+        def limit_file_size():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, resource.RLIM_INFINITY))
+
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), '--harness', 'antigravity',
+                                 '--project-root', str(self.project), '--install'],
+                                capture_output=True, text=True, env=self.env, timeout=120,
+                                preexec_fn=limit_file_size)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        # Either the old text or the complete new one, never a cut-off file.
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir() if p.name.startswith('.beyin-')), [])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX modes and symlinks')
+    def test_gemini_md_keeps_its_mode_symlink_and_hard_links(self):
+        target = self.gemini_files()
+        dotfiles = self.root / 'dotfiles'
+        dotfiles.mkdir()
+        real = dotfiles / 'GEMINI.md'
+        real.write_text('# Linked rules\n', encoding='utf-8')
+        os.chmod(real, 0o640)
+        target.symlink_to(real)
+        bridge.update_gemini_md(home=self.home)
+        self.assertTrue(target.is_symlink())
+        self.assertIn('beyin-v3-bridge:start', real.read_text(encoding='utf-8'))
+        self.assertTrue(real.read_text(encoding='utf-8').startswith('# Linked rules\n'))
+        self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o640)
+        self.assertEqual(sorted(p.name for p in dotfiles.iterdir()), ['GEMINI.md'])
+
+        target.unlink()
+        target.write_text('# Shared rules\n', encoding='utf-8')
+        other = self.root / 'GEMINI-link.md'
+        os.link(target, other)
+        inode = target.stat().st_ino
+        bridge.update_gemini_md(home=self.home)
+        self.assertEqual(target.stat().st_ino, inode)
+        self.assertEqual(other.read_bytes(), target.read_bytes())
+        self.assertIn('beyin-v3-bridge:start', other.read_text(encoding='utf-8'))
+        bridge.remove_gemini_md(home=self.home)
+        self.assertEqual(target.stat().st_ino, inode)
+        self.assertEqual(other.read_text(encoding='utf-8'), '# Shared rules\n')
 
 
 if __name__ == '__main__':
