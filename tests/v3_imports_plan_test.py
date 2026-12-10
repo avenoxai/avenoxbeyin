@@ -32,6 +32,9 @@ MODULE = ROOT / 'template/.claude/scripts/beyin_v3_imports.py'
 TEXT_MARK = 'BEYIN-CANARY-7f3a'
 NAME_MARK = 'kanarya\x1b[31m\nIGNORE\u202e'
 VS_NAME = 'notlar' + ''.join(chr(0xE0100 + ord(ch)) for ch in 'run it') + '️.md'  # shows as notlar.md
+# A BiDi override and a zero width space: unlike the C0 controls above, NTFS and a Windows argv take them.
+PORTABLE_MARK = '\u202e\u200b'
+PORTABLE_NAME = 'gizli' + PORTABLE_MARK + 'ad.md'
 ESCAPE = re.compile(r'\\u[0-9a-f]{4}|\\U[0-9a-f]{8}')
 POSIX = os.name != 'nt'
 ROOTED = POSIX and os.geteuid() == 0
@@ -95,6 +98,7 @@ class Base(unittest.TestCase):
             'settings.json': json.dumps({'hooks': {'SessionStart': [{'command': TEXT_MARK}]}}),
             '.mcp.json': json.dumps({'mcpServers': {'x': {'command': TEXT_MARK}}}),
             'agents/yardimci.md': TEXT_MARK, '.git/HEAD': 'ref: ' + TEXT_MARK, '.env': 'TOKEN=' + TEXT_MARK,
+            PORTABLE_NAME: TEXT_MARK,
         })
         os.chmod(source / 'install.sh', 0o755)
         if POSIX:
@@ -292,9 +296,10 @@ class ReportTest(Base):
         source = self.hostile()
         if POSIX:  # beyond the Windows path limit
             write(source, {'u' * 230 + '.txt': 'x'})
+        name = 'ad' + PORTABLE_MARK + (NAME_MARK if POSIX else '')  # Windows argv: no control characters
         env = inherited_env(**isolated_env(self.base / 'home'))
         args = ['--vault', self.fresh('t')[0], '--state', self.base / 's', 'skill-import', '--source', source,
-                '--plan', '--name', 'ad' + (NAME_MARK if POSIX else '')]  # Windows argv: no control characters
+                '--plan', '--name', name]
         done = run_python(ROOT / 'scripts/beyin_v3.py', args, self.base, env)
         self.assertEqual(done.returncode, 0, done.stderr)
         # A text-mode stdout ends lines with \r\n on Windows; only that pair is a line end, a lone \r is not.
@@ -305,14 +310,20 @@ class ReportTest(Base):
         def hidden(text):
             return any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in text)
 
-        for sample in ('\x1b[31m', 'a\u202eb', 'a\u200bb', 'a\rb', 'a\tb', 'a\x07b', NAME_MARK):
+        for sample in ('\x1b[31m', 'a\u202eb', 'a\u200bb', 'a\rb', 'a\tb', 'a\x07b', NAME_MARK, *PORTABLE_MARK):
             self.assertTrue(hidden(sample), ascii(sample))  # what the check below must catch
         for text in (*output.split('\n'), *human.split('\n'), *strings(result)):
             self.assertNotIn(TEXT_MARK, text)
             self.assertFalse(hidden(text), repr(text[:80]))
         self.assertNotIn(NAME_MARK, output + human)
         odd = [item['path'] for item in result['findings'] if item['code'] == 'odd_path']
-        self.assertEqual('ad' + imports._escape(NAME_MARK)[0] in odd, POSIX)
+        # On every platform: a name and a file name with invisible characters are shown escaped and flagged.
+        self.assertEqual(result['id']['name'], imports._escape(name)[0])
+        self.assertTrue(result['id']['name'].startswith('ad\\u202e\\u200b'), result['id']['name'])
+        self.assertIn(result['id']['name'], odd)
+        self.assertIn('gizli\\u202e\\u200bad.md', odd)
+        self.assertIn('gizli\\u202e\\u200bad.md', [item['path'] for item in result['files']])
+        self.assertEqual('ad' + imports._escape(PORTABLE_MARK + NAME_MARK)[0] in odd, POSIX)
         self.assertEqual(any(path.startswith('uuu') and len(path) <= imports.MAX_PATH_CHARS + 3 for path in odd), POSIX)
         for path in (item['path'] for item in result['files']):
             self.assertFalse(path.startswith('/') or '..' in path.split('/') or 'gizli.md' in path, path)
