@@ -146,8 +146,66 @@ untrack_ignored_pycache() {
 
 record() { printf '%s\n' "$1" >> "$MANIFEST"; }
 
+unsafe_paths_report() {
+  # unsafe_paths_report <relpath>... : prints one line per path the upgrade must not write to.
+  # cp, chmod and shell redirection all follow links, so a link at a managed path or at any folder
+  # above it (a cloned or synced vault can carry one) would carry the write outside the vault.
+  # Every managed path is a regular file; anything else at its place (a FIFO would hang cp) is
+  # refused too.
+  python3 - "$V" "$@" <<'PY'
+import os, stat, sys
+vault = sys.argv[1]
+seen = set()
+for rel in sys.argv[2:]:
+    parts = [part for part in rel.split("/") if part]
+    current = vault
+    for index, part in enumerate(parts):
+        current = os.path.join(current, part)
+        shown = "/".join(parts[:index + 1])
+        try:
+            mode = os.lstat(current).st_mode
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            problem = "okunamadı (%s)" % exc.__class__.__name__
+        else:
+            if stat.S_ISLNK(mode):
+                problem = "bağlantı"
+            elif index < len(parts) - 1 and not stat.S_ISDIR(mode):
+                problem = "klasör olmalı"
+            elif index == len(parts) - 1 and not stat.S_ISREG(mode):
+                problem = "normal dosya olmalı"
+            else:
+                continue
+        if shown not in seen:
+            seen.add(shown)
+            print("%s: %s" % (shown, problem))
+        break
+PY
+}
+
+assert_writes_stay_in_vault() {
+  set -- ".beyin-version" ".gitignore" ".claude/settings.json" ".claude/settings.local.json" \
+         ".claude/scripts/.state/upgrade-manifest.txt" ".claude/scripts/.state/upgrade-stage" \
+         ".claude/scripts/.state/.gitkeep" "daily/.gitkeep" "knowledge/concepts/.gitkeep" \
+         "knowledge/connections/.gitkeep" "knowledge/index.md" "knowledge/log.md" \
+         "$MEM_NAME/Kurallar.md" "$BEYIN_MEMORY_DIR_NAME/Kurallar.md" \
+         ".codex/hooks.json" ".agents/hooks.json"
+  for F in $BEYIN_SCRIPT_FILES; do set -- "$@" ".claude/scripts/$F"; done
+  for H in $BEYIN_HOOK_FILES; do set -- "$@" ".claude/hooks/$H"; done
+  for S in $BEYIN_SKILL_DIRS; do set -- "$@" ".claude/skills/$S/SKILL.md"; done
+  UNSAFE=$(unsafe_paths_report "$@") || die "vault yolları denetlenemedi"
+  [ -n "$UNSAFE" ] || return 0
+  say "Yükseltmenin yazacağı şu yollar güvenli değil:"
+  printf '%s\n' "$UNSAFE" | sed 's/^/  /'
+  say "Bir bağlantı (symlink) yazmayı vault dışına taşır. Bu yolları vault içinde normal dosya ve"
+  say "klasörlerle değiştir ya da sil, sonra yükseltmeyi tekrar çalıştır."
+  die "vault içinde dışarıyı gösterebilecek bağlantı ya da beklenmeyen dosya türü var, hiçbir şey değiştirilmedi"
+}
+
 copy_file() {
   # copy_file <src-abs> <dst-abs> <manifest-relpath>
+  [ ! -L "$2" ] || die "hedef bir bağlantı, üzerine yazılmadı: $2"
   cp "$1" "$2" || die "kopyalanamadı: $1 -> $2"
   [ -s "$2" ] || die "kopya boş çıktı: $2"
   record "$3"
@@ -265,6 +323,9 @@ case "$CUR_VERSION" in
   ""|2.0.0|2.1.0|2.2.0|"$BEYIN_TARGET_VERSION") ;;
   *) die "uyumsuz sürüm damgası: '$CUR_VERSION' (desteklenen: boş v1, 2.0.0, 2.1.0, 2.2.0 veya $BEYIN_TARGET_VERSION)" ;;
 esac
+
+# Every stage, check included, so the user hears about a link before anything changes.
+assert_writes_stay_in_vault
 
 NEED_RENAME=0
 [ "$MEM_NAME" = "$BEYIN_MEMORY_DIR_NAME" ] || NEED_RENAME=1
@@ -632,7 +693,12 @@ done
 for F in $BEYIN_SCRIPT_FILES; do
   R="ok"
   if [ ! -s "$V/.claude/scripts/$F" ]; then R="dosya yok veya boş"
-  elif ! python3 -m py_compile "$V/.claude/scripts/$F" >/dev/null 2>&1; then R="derlenmiyor"
+  # Compile in memory only: py_compile would write bytecode into .claude/scripts/__pycache__,
+  # and a link there would carry that write outside the vault.
+  elif ! python3 -c 'import sys
+with open(sys.argv[1], "rb") as f:
+    compile(f.read(), sys.argv[1], "exec", dont_inherit=True)' "$V/.claude/scripts/$F" >/dev/null 2>&1
+  then R="derlenmiyor"
   fi
   gate "script $F" "$R"
 done
@@ -818,8 +884,16 @@ else
 fi
 
 step "sürüm damgası (son işlem, atomik)"
-STAMP_TMP="$V/.beyin-version.tmp.$$"
-printf '%s\n' "$BEYIN_TARGET_VERSION" > "$STAMP_TMP" || die "damga geçici dosyası yazılamadı"
+# mktemp creates a new file and never opens one that already exists, so nothing planted at a
+# guessable name can redirect this write.
+# mv into a link to a folder would drop the file inside that folder, so the stamp itself must be a
+# regular file or missing (assert_writes_stay_in_vault checked it; check again right here).
+if [ -L "$V/.beyin-version" ] || { [ -e "$V/.beyin-version" ] && [ ! -f "$V/.beyin-version" ]; }; then
+  die ".beyin-version normal bir dosya değil (bağlantı ya da klasör), damga yazılmadı"
+fi
+STAMP_TMP=$(mktemp "$V/.beyin-version.tmp.XXXXXX") || die "damga geçici dosyası oluşturulamadı"
+chmod 644 "$STAMP_TMP" 2>/dev/null || :
+printf '%s\n' "$BEYIN_TARGET_VERSION" > "$STAMP_TMP" || { rm -f "$STAMP_TMP"; die "damga geçici dosyası yazılamadı"; }
 mv -f "$STAMP_TMP" "$V/.beyin-version" || { rm -f "$STAMP_TMP"; die "damga yerine konamadı"; }
 [ "$(sed -n '1p' "$V/.beyin-version")" = "$BEYIN_TARGET_VERSION" ] || die "damga doğrulanamadı"
 say ".beyin-version = $BEYIN_TARGET_VERSION"

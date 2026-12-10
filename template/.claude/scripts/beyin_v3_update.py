@@ -420,42 +420,112 @@ def _runtime_health(state):
         connection.close()
 
 
+# No runtime has ever indexed these trees: the sync walk skips dot folders and node_modules.
+HOMEPAGE_GUARD_SKIPPED_DIRS = frozenset({'.git', '.ham', 'node_modules'})
+HOMEPAGE_GUARD_HEAD = 1024 * 1024
+HOMEPAGE_GUARD_MARKERS = (b'<!-- beyin-field:', b'<!-- beyin-homepage-create:')
+_HOMEPAGE_FLAG_KEY = re.compile(r'[ \t]*["\']?workspace_homepage["\']?[ \t]*:[ \t]*(?:true|True)')
+_HOMEPAGE_FLAG_ANY = re.compile(r'["\']?workspace_homepage["\']?\s*:\s*(?:true|True)')
+
+
+def _bound_homepage(source):
+    """Whether one open note is a bound homepage as the runtime reads it.
+
+    Mirrors beyin_v3_homepages.is_projection: `workspace_homepage: true` counts only as a
+    frontmatter key, a binding or creation marker only in the body, so a note that merely
+    quotes them does not count. A header the runtime cannot parse is searched whole, which
+    keeps a damaged homepage failing closed.
+    """
+    head = source.read(HOMEPAGE_GUARD_HEAD)
+    # surrogateescape keeps every byte, so the body offset below is exact.
+    lines = head.decode('utf-8', 'surrogateescape').splitlines(keepends=True)
+    body = head
+    if lines and lines[0].lstrip('\ufeff').strip() == '---':
+        # A line cut at the head boundary is not a delimiter.
+        last = len(lines) - (1 if len(head) == HOMEPAGE_GUARD_HEAD else 0)
+        end = next((index for index in range(1, last) if lines[index].strip() == '---'), None)
+        if end is None:
+            if _HOMEPAGE_FLAG_ANY.search(''.join(lines)):
+                return True
+        else:
+            header = ''.join(lines[1:end])
+            if header.strip().startswith('{'):
+                found = []
+                def pairs(items):
+                    found.extend(value is True for key, value in items if key == 'workspace_homepage')
+                    return dict(items)
+                try:
+                    json.loads(header, object_pairs_hook=pairs)
+                    flag = any(found)
+                except (ValueError, RecursionError):
+                    flag = _HOMEPAGE_FLAG_ANY.search(header) is not None
+            else:
+                flag = any(_HOMEPAGE_FLAG_KEY.match(line) for line in header.splitlines())
+            if flag:
+                return True
+            body = head[len(''.join(lines[:end + 1]).encode('utf-8', 'surrogateescape')):]
+    tail, data = b'', body
+    while True:
+        window = tail + data
+        if any(marker in window for marker in HOMEPAGE_GUARD_MARKERS):
+            return True
+        data = source.read(65536)
+        if not data:
+            return False
+        tail = window[-32:]
+
+
 def _homepage_rollback_guard(vault, operations):
     """Do not restore readers that forget copied facts' dependency policies.
 
     This preflight reads only this vault, never linked/granted directories. Unknown
     or unreadable Markdown fails closed; it does not rewrite or detach user notes.
+    Only regular files are read, opened without blocking, so a pipe or device named
+    `*.md` cannot stall it. A block names the pages so the user can act on them.
     """
     name = '.claude/scripts/beyin_v3_homepages.py'
     target = next((decode(item['new']) for item in operations
                    if item.get('scope') == 'vault' and item['name'] == name), None)
     if target is not None and b'HOMEPAGE_ROLLBACK_POLICY = 1' in target:
         return
-    def failed(error):
-        raise ValueError('cannot verify homepage safety before rollback') from error
+    def shown(path):
+        try:
+            relative = Path(path).relative_to(vault).as_posix()
+        except (TypeError, ValueError):
+            relative = os.path.basename(str(path))
+        return ''.join(char if char.isprintable() else '?' for char in relative)
+    def failed(error, path=None):
+        where = path if path is not None else getattr(error, 'filename', None)
+        raise ValueError('cannot verify homepage safety before rollback' +
+                         (': ' + shown(where) if where else '')) from error
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) |
+             getattr(os, 'O_NOFOLLOW', 0))
+    bound = []
     for directory, folders, files in os.walk(vault, followlinks=False, onerror=failed):
         # Linked trees are not indexed by this runtime and must not expand scope.
-        folders[:] = [folder for folder in folders if not _is_link(Path(directory) / folder)]
+        folders[:] = [folder for folder in folders
+                      if folder.casefold() not in HOMEPAGE_GUARD_SKIPPED_DIRS
+                      and not _is_link(Path(directory) / folder)]
         for filename in files:
             if not filename.lower().endswith('.md'):
                 continue
             path = Path(directory) / filename
-            if _is_link(path):
-                continue
             try:
-                with path.open('rb') as source:
-                    tail = b''
-                    while chunk := source.read(65536):
-                        data = tail + chunk
-                        if (b'<!-- beyin-field:' in data or
-                                b'<!-- beyin-homepage-create:' in data or
-                                re.search(rb'["\']?workspace_homepage["\']?\s*:\s*(?:true|True)', data)):
-                            raise ValueError('rollback blocked: bound homepage remains; the target runtime '
-                                             'cannot preserve source privacy. Keep the current runtime or '
-                                             'remove the derived copies from this vault before retrying.')
-                        tail = data[-256:]
+                if _is_link(path) or not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue
+                with os.fdopen(os.open(path, flags), 'rb') as source:
+                    if stat.S_ISREG(os.fstat(source.fileno()).st_mode) and _bound_homepage(source):
+                        bound.append(shown(path))
+            except FileNotFoundError:
+                continue  # removed during the walk: nothing left for an older reader
             except OSError as exc:
-                failed(exc)
+                failed(exc, path)
+    if bound:
+        bound.sort()
+        more = f' (+{len(bound) - 5} more)' if len(bound) > 5 else ''
+        raise ValueError('rollback blocked: bound homepage remains: ' + ', '.join(bound[:5]) + more +
+                         '; the target runtime cannot preserve source privacy. Keep the current runtime or '
+                         'remove the derived copies from this vault before retrying.')
 
 
 def _unlink_skill_mirrors(vault, journal):
@@ -488,6 +558,18 @@ def _unlink_skill_mirrors(vault, journal):
             raise ValueError('uninstall skill mirror is no longer a link: ' + name)
 
 
+def _planned_mode(new_mode, old_mode):
+    """Mode for a planned file: the plan's owner bits, group and other bits only where it had them.
+
+    Install and update merge into files the user owns (client configs that may hold credentials,
+    AGENTS.md). A file kept at 0600 stays private; a new file gets the planned mode as it is, and a
+    launcher still gets its execute bit back for its owner.
+    """
+    if new_mode is None or old_mode is None:
+        return new_mode
+    return (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
+
+
 def _apply(vault, state, journal, migration=None):
     finalized_bytes = None
     if journal['direction'] == 'uninstall':
@@ -511,6 +593,12 @@ def _apply(vault, state, journal, migration=None):
                 finalized_bytes = jbytes(journal)
                 atomic(state / 'update-journal.json', finalized_bytes)
         before, after = decode(operation['old']), decode(operation['new'])
+        new_mode = operation.get('new_mode')
+        if journal['direction'] == 'update':
+            # The recorded old mode, not the one on disk: a recovery after the replacement sees the
+            # temporary file's mode and must still land on the same result.
+            new_mode = _planned_mode(new_mode, operation.get('old_mode'))
+        # A rollback restores the mode recorded before the update, as it restores the bytes.
         actual = path.read_bytes() if path.exists() else None
         if actual != after:
             if actual != before:
@@ -528,11 +616,11 @@ def _apply(vault, state, journal, migration=None):
                 path.unlink(missing_ok=True)
             else:
                 atomic(path, after)
-                if operation.get('new_mode') is not None: path.chmod(operation['new_mode'])
+                if new_mode is not None: path.chmod(new_mode)
                 if read_only:
                     path.chmod(stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
-        if path.exists() and operation.get('new_mode') is not None and os.access(path, os.W_OK):
-            path.chmod(operation['new_mode'])
+        if path.exists() and new_mode is not None and os.access(path, os.W_OK):
+            path.chmod(new_mode)
         if path.exists() and operation.get('new_mtime') is not None:
             os.utime(path, (operation['new_mtime'], operation['new_mtime']))
         transaction_hook('after_replace', index)
@@ -661,9 +749,10 @@ def update(vault, state, package=None, check=False, *, preview=False):
             for name, content in sorted(plan['planned'].items()):
                 path = vault / name
                 previous = path.read_bytes() if path.exists() else None
+                current_mode = stat.S_IMODE(path.stat().st_mode) if previous is not None else None
                 mode_changed = (os.name != 'nt' and previous is not None and content is not None
                                 and name != '.beyin-version' and os.access(path, os.W_OK)
-                                and stat.S_IMODE(path.stat().st_mode) != plan.get('modes', {}).get(name, 0o644))
+                                and current_mode != _planned_mode(plan.get('modes', {}).get(name, 0o644), current_mode))
                 if previous == content and not mode_changed:
                     action = 'unchanged'
                 elif previous is None:

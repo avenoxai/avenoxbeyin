@@ -2,6 +2,11 @@
 """Vault-local entry point; configuration contains no credentials."""
 import sys
 
+if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
+    # Python put this script's folder, the vault root, first on sys.path. Nothing is imported from
+    # the notes folder, and a stray json.py there must not replace the standard library.
+    del sys.path[0]
+
 if __name__ == "__main__" and sys.version_info < (3, 11):
     import os
     import shlex
@@ -88,6 +93,12 @@ def openrouter_calibration_lines(result):
             'degistirmez. Olculen model: ' + measured + '.']
 
 
+def missing_policy_paths(policy):
+    """A mistyped .beyin-remote.json entry matches nothing; say so in the human line too."""
+    missing = len(policy.get('missing_folders') or []) + len(policy.get('missing_files') or [])
+    return '; bulunamayan: ' + str(missing) if missing else ''
+
+
 def jev_lines(result):
     """Shared by the jev command and the doctor summary; reads only reported fields."""
     lines = []
@@ -112,6 +123,14 @@ def jev_lines(result):
         lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
         lines += openrouter_calibration_lines(result)
+    policy = result.get('remote_policy') or {}
+    if policy.get('status') == 'error':
+        lines.append('Uzak paylasim kurali (.beyin-remote.json) gecersiz: ' + ascii_text(policy.get('error')) +
+                     '. Duzeltilene kadar Jev istegi yapilmaz.')
+    elif policy.get('status') == 'ok':
+        lines.append('Yalniz yerelde kalan (.beyin-remote.json): ' + str(len(policy.get('local_only_folders', []))) +
+                     ' klasor, ' + str(len(policy.get('local_only_files', []))) + ' dosya' +
+                     missing_policy_paths(policy) + '.')
     server = result.get('server')
     if isinstance(server, dict) and server.get('checked'):
         if server.get('reachable') and server.get('pinned_model_loaded'):
@@ -749,7 +768,7 @@ def unreadable_note_reason(reason):
     if 'invalid visibility' in low:
         return 'geçersiz visibility değeri; public, internal veya private kullanın'
     if 'positive revision required' in low:
-        return 'geçersiz revision değeri; 1 veya daha büyük bir tam sayı olmalı'
+        return 'geçersiz revision değeri; 1 ile 9007199254740991 arasında bir tam sayı olmalı'
     if 'facts must be an object' in low:
         return 'geçersiz facts alanı; anahtar-değer nesnesi olmalı'
     if low.endswith(' must be a string'):
@@ -779,6 +798,14 @@ def unreadable_note_reason(reason):
         return 'dosya kasanın dışında ya da bulunamadı'
     if 'source changed while scanning' in low:
         return 'tarama sırasında değişti; beyin.py sync ile tekrar deneyin'
+    if 'source too large to index' in low or 'record too large to store' in low:
+        return 'dosya indekslenemeyecek kadar büyük; bölün ya da kasanın dışına taşıyın'
+    if 'frontmatter nested too deeply' in low or 'record nested too deeply' in low:
+        return 'üst bilgi (frontmatter) çok derin iç içe; sadeleştirin'
+    if 'file name is not valid utf-8' in low:
+        return 'dosya adı geçerli UTF-8 değil; dosyayı yeniden adlandırın'
+    if 'lone surrogate escape' in low:
+        return "üst bilgide geçersiz karakter kaçışı (ör. \\ud800); yerine asıl karakteri yazın"
     if 'invalid daily layout' in low:
         return '.beyin-daily-layout.json geçersiz; dosyayı düzeltin'
     if 'state regression detected' in low:
@@ -1271,6 +1298,8 @@ def human_result(result, command, installed_version=None):
                              cm + "' modunda. Etkinleştirmek için: " + py_cmd + ' beyin.py preferences --context-mode turn')
         if jev.get('config_valid') is False:
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
+        if (jev.get('remote_policy') or {}).get('status') == 'error':
+            lines.append('Uzak paylaşım kuralı (.beyin-remote.json) bozuk; düzeltilene kadar Jev isteği yapılmaz.')
         # Context-fill reminder (issue #685)
         ctx_fill = result.get('context_fill') or {}
         if ctx_fill.get('enabled'):
@@ -1859,6 +1888,34 @@ def print_error(error):
         print(json.dumps(error, ensure_ascii=True), file=sys.stderr)
 
 
+def _guard_scripts_folder(directory):
+    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
+
+    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
+    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
+    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
+    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
+    after the standard library instead."""
+    folder = str(directory)
+    path = Path(directory) / 'beyin_v3_import_guard.py'
+    try:
+        guard = sys.modules.get('beyin_v3_import_guard')
+        known = getattr(guard, '__file__', None)
+        if not known or Path(known).resolve() != path.resolve():
+            guard = type(sys)('beyin_v3_import_guard')
+            guard.__file__ = str(path)  # read by path, never written back as a bytecode cache
+            exec(compile(path.read_bytes(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        protected = guard.protect(folder) is True
+    except Exception:  # an older runtime folder without the guard
+        protected = False
+    if protected:
+        sys.modules['beyin_v3_import_guard'] = guard
+        if sys.path[:1] != [folder]:
+            sys.path.insert(0, folder)
+    elif folder not in sys.path:
+        sys.path.append(folder)
+
+
 def load_cli(directory):
     """The installed CLI module, loaded from its file like every other entry-point command."""
     spec = importlib.util.spec_from_file_location('beyin_installed_cli', directory / 'beyin_v3_cli.py')
@@ -1869,7 +1926,7 @@ def load_cli(directory):
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
 _ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
-                                   'observation'))  # observation: the id, reading, quote and code stay together
+                                   'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
 
 
 def _scan_leading_argv(argv):
@@ -1932,6 +1989,13 @@ def _print_version(as_json):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] in (['launcher'], ['user-launch']):
+        vault = Path(__file__).resolve().parent
+        module_path = vault / '.claude/scripts/beyin_v3_user_launcher.py'
+        spec = importlib.util.spec_from_file_location('beyin_user_launcher', module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.entry(vault, argv if argv[0] == 'launcher' else argv[1:])
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
@@ -1967,7 +2031,7 @@ def main(argv=None):
         except ValueError as exc:  # JSONDecodeError or UnicodeDecodeError: name the file (#587)
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
-        sys.path.insert(0, str(directory))
+        _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
         if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():
@@ -1977,7 +2041,7 @@ def main(argv=None):
                 pinned_state = Path(raw_state).expanduser().resolve()
             except (OSError, ValueError, RuntimeError):
                 pinned_state = None
-            if state != pinned_state and command == 'receipt-forget-preview':
+            if state != pinned_state and command in ('receipt-forget-preview', 'receipt-forget'):
                 print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
             elif state != pinned_state:
                 print('Uyari: yabanci varsayilan state yolu bu makinenin yerel state klasorune cozumlendi: ' +
@@ -1991,7 +2055,7 @@ def main(argv=None):
             # so on stderr (#205): stdout stays the command's own result, JSON included.
             cli = load_cli(directory)
             state = cli.default_state(vault)
-            if command == 'receipt-forget-preview':
+            if command in ('receipt-forget-preview', 'receipt-forget'):
                 print("Receipt preview uses this machine's default state directory.", file=sys.stderr)
             else:
                 print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
@@ -2080,7 +2144,7 @@ def main(argv=None):
         return code
     except Exception as exc:
         error = {'error': type(exc).__name__, 'message': str(exc)}
-        if command == 'receipt-forget-preview':
+        if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
         if human:
             print_human(human_result(error, command, installed_version), sys.stderr)

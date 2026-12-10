@@ -26,7 +26,7 @@ def render(source):
     names = """json os Path re sys unicodedata DEFAULT_INBOX STARTER CARDS STATE_FILE
                INBOX_WORDS SENSITIVE_WORDS ARCHIVE_WORDS _KASA_WORD _TR_FOLD
                _name_words _inbox_name chosen_inbox _saved_inbox find_inbox
-               _value _parse_card_text _card_head_status session_notice
+               _value _parse_card_text CARD_BYTES _card_bytes _card_head _card_head_status session_notice
                _state_path default_state resolve_state""".split()
     selected = {definitions[name] for name in names}
     lines = source.splitlines(keepends=True)

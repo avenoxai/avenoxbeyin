@@ -117,6 +117,17 @@ retired. A kept path must exist and must not already be retired. The same path
 cannot be both kept and accepted in one run, and keeping one path does not keep
 any other.
 
+Only Beyin's own handlers are retired from those files: a V2 runner of this
+vault (the `$CLAUDE_PROJECT_DIR` form, a path relative to the vault or an
+absolute path into it), a V2 Codex runner whose absolute path no longer exists
+(a vault moved from another place), and the V3 hook
+`.claude/scripts/beyin_v3_hook.py` wherever it lives. A handler that only shares
+a file name, such as your own `~/.claude/hooks/session-start.sh` or a script
+whose name merely contains `beyin_v3_hook.py`, stays wired. A Beyin handler that
+named another location is listed as `retired_foreign_hooks` in the installer
+result. Uninstall puts back the handlers install retired as the install record
+shows them, so a disk mounted or a link removed in between changes nothing.
+
 The choice is recorded as `kept_legacy` in the install manifest, so a later
 `update`, which takes no flags, or a reinstall without the flag does not ask for
 the same review again and finalization does not demand a retirement marker for
@@ -156,7 +167,8 @@ view shows the event id instead of the hash file name; `[`, `]`, `|`, `#` and `^
 in an id become spaces and the alias stops at 80 characters. Views written
 before this change are regenerated on the next sync unless they were edited.
 A receipt whose summary is withheld because it cites a private, untrusted,
-unreadable or index-excluded source keeps the bare `[[receipts/<hash>.md]]`
+unreadable or index-excluded source, or one that was renamed, moved or deleted
+(a path reached only through a symlink counts as moved), keeps the bare `[[receipts/<hash>.md]]`
 link: the agent-chosen event id usually names the same work, and `recap`
 shows no event id either.
 

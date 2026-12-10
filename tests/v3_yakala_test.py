@@ -1059,7 +1059,9 @@ class YakalaUnitTest(unittest.TestCase):
                 patch.object(yakala, '_try', return_value=(0, 'tek satir neden\n')) as ask:
             result = yakala._popup_fallback(self.vault, {'metin': 'kopyalanan paragraf'})
         self.assertEqual(ask.call_args[0][0][0], '/usr/bin/kdialog')
-        self.assertIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        # argv is readable by every local account: the dialog names the kind and length, not the text.
+        self.assertNotIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        self.assertIn('Panodaki metin (19 karakter)', ask.call_args[0][0][4])
         self.assertEqual(result['status'], 'yakalandi')
         card = yakala.cards(self.vault)[0]
         self.assertIn('kopyalanan paragraf', card['body'])
@@ -1071,13 +1073,17 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(yakala._popup_fallback(self.vault, {'metin': 'x'}), {'status': 'vazgecildi'})
         self.assertEqual(yakala.cards(self.vault), [])
 
-    def _linux_context(self, clip, code=0, wayland=True, missing=()):
-        """gather_context() on Linux; `clip` is what the clipboard helper prints. -> (context, commands run)."""
+    def _linux_context(self, clip, code=0, wayland=True, missing=(), targets=None):
+        """gather_context() on Linux; `clip` is what the clipboard helper prints. -> (context, commands run).
+
+        `targets`: what the helper lists as offered clipboard targets (by default the same `clip`).
+        """
         commands = []
 
         def run(command, **kwargs):
             commands.append(command)
-            return subprocess.CompletedProcess(command, code, clip if isinstance(clip, bytes) else clip.encode('utf-8'), b'')
+            out = targets if targets is not None and ('--list-types' in command or command[-1] == 'TARGETS') else clip
+            return subprocess.CompletedProcess(command, code, out if isinstance(out, bytes) else out.encode('utf-8'), b'')
         with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}), \
                 patch.object(yakala, 'linux_browser_context', return_value={}), \
                 patch.object(yakala, '_which', lambda *names: next(('/usr/bin/' + n for n in names if n not in missing), None)), \
@@ -1104,12 +1110,15 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(context.get('url') or context.get('metin'), clip.strip(), clip)
 
     def test_linux_context_reads_through_one_helper(self):
+        # The offered targets are listed first (a file list is only read from its own target), then the text.
         text = ['-o', '-selection', 'clipboard']
-        self.assertEqual(self._linux_context('duz')[1], [['/usr/bin/wl-paste', '--no-newline', '--type', 'text']])
+        wayland = [['/usr/bin/wl-paste', '--list-types'], ['/usr/bin/wl-paste', '--no-newline', '--type', 'text']]
+        x11 = [['/usr/bin/xclip'] + text + ['-t', 'TARGETS'], ['/usr/bin/xclip'] + text]
+        self.assertEqual(self._linux_context('duz')[1], wayland)
         # Only an image copied: wl-paste --type text exits 1. Nothing is taken; image bytes never become a note.
         self.assertEqual(self._linux_context(b'\x89PNG\r\n\x1a\n\x00\x00', code=1)[0], {})
-        self.assertEqual(self._linux_context('duz', wayland=False)[1], [['/usr/bin/xclip'] + text])
-        self.assertEqual(self._linux_context('duz', missing=('wl-paste',))[1], [['/usr/bin/xclip'] + text])
+        self.assertEqual(self._linux_context('duz', wayland=False)[1], x11)
+        self.assertEqual(self._linux_context('duz', missing=('wl-paste',))[1], x11)
         self.assertEqual(self._linux_context('duz', wayland=False, missing=('xclip',))[1], [['/usr/bin/xsel', '-ob']])
         self.assertEqual(self._linux_context('duz', wayland=False, missing=('xclip', 'xsel')), ({}, []))
         self.assertEqual(self._linux_context(b'caf\xe9 \xff')[0], {'metin': 'caf\ufffd \ufffd'})
@@ -1129,8 +1138,8 @@ class YakalaUnitTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'a Linux file manager copies POSIX paths')
     def test_linux_context_copied_files(self):
-        def context(clip):
-            return self._linux_context(clip)[0]
+        def context(clip):  # a file manager offers its copy as a text/uri-list target
+            return self._linux_context(clip, targets='text/plain\nUTF8_STRING\ntext/uri-list')[0]
         folder = Path(self.tmp.name).resolve()
         first, second = folder / 'a b.txt', folder / 'Şifre ığ %50.pdf'
         for item in (first, second):
@@ -1160,7 +1169,8 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_dialog_never_takes_clipboard_text_as_an_option(self):
         hostile = '--password\x00 <b>kalin</b> a_b C:\\new\\tab\n--geticon ' + 'x' * 300
-        shown = ('--password  <b>kalin</b> a_b C:\\new\\tab --geticon ' + 'x' * 300)[:120].replace('\\', '\\\\')
+        # The clipboard never reaches argv (other accounts read it): only its kind and length are shown.
+        shown = 'Panodaki metin (%d karakter)' % len(hostile)
         _, kdialog = self._linux_fallback({'metin': hostile})
         self.assertEqual(kdialog, ['/usr/bin/kdialog', '--title', 'Beyne at', '--inputbox', 'Neden kaydediyorsun?\n' + shown, ''])
         _, zenity = self._linux_fallback({'metin': hostile}, tools=('zenity',))

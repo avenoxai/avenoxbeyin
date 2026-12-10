@@ -45,14 +45,15 @@ class YakalaNoticeGenerationTest(unittest.TestCase):
                 (folder / name).write_text(f"---\ntur: yakala\ndurum: {status}\n---\n", encoding='utf-8')
             expected_files = sorted(folder.glob('*.md'))
             reads = []
-            open_path = Path.open
+            open_file = reader.os.open
 
             def observe(path, *args, **kwargs):
-                if path.parent == folder:
-                    reads.append(path)
-                return open_path(path, *args, **kwargs)
+                if Path(path).parent == folder:
+                    reads.append(Path(path))
+                return open_file(path, *args, **kwargs)
 
-            with patch.object(Path, 'open', observe):
+            # Cards are opened with os.open (no link following, no blocking on a pipe).
+            with patch.object(reader.os, 'open', observe):
                 notice = reader.session_notice(vault, state)
             self.assertEqual(sorted(reads), expected_files)
             active = 1 + int((folder / 'five.MD') in expected_files)

@@ -400,6 +400,24 @@ class MacNativeFallbackTest(unittest.TestCase):
             done = y._popup_fallback(Path('/tmp/mac-native-fallback-unused'), context)
         return done, run, save
 
+    def dialog(self, run):
+        """-> (argv, the prompt as the one AppleScript string literal holds it, the fixed script after it).
+
+        The dialog stays open while the user types, and any local account reads argv with ps, so the
+        prompt travels on stdin inside the script, never on argv.
+        """
+        argv, source = run.call_args.args[0], run.call_args.kwargs['input'].decode('utf-8')
+        self.assertEqual(argv, ['/usr/bin/osascript', '-'])
+        head = 'set argv to {"'
+        self.assertTrue(source.startswith(head), source[:80])
+        prompt, index = [], len(head)
+        while source[index] != '"':
+            index += source[index] == '\\'
+            prompt.append(source[index])
+            index += 1
+        self.assertEqual(source[index:], '"}\n' + y._MAC_FALLBACK_SCRIPT)
+        return argv, ''.join(prompt), source[index + 3:]
+
     def test_cancel_timeout_and_dialog_error_never_capture(self):
         context = {'url': PAGE, 'url_imlec': LINK, 'baslik': 'Page'}
         for code, error in ((1, None), (5, None),
@@ -415,18 +433,16 @@ class MacNativeFallbackTest(unittest.TestCase):
         done, run, save = self.invoke({'url': PAGE, 'url_imlec': LINK,
                                       'baslik': 'Page', 'baslik_imlec': 'Hover'})
         self.assertEqual(done, {'status': 'yakalandi'})
-        argv = run.call_args.args[0]
-        self.assertEqual(argv[:4], ['/usr/bin/osascript', '-e', y._MAC_FALLBACK_SCRIPT, '--'])
-        self.assertEqual(len(argv), 5)
-        displayed = argv[4].splitlines()[1]
+        argv, prompt, script = self.dialog(run)
+        displayed = prompt.splitlines()[1]
         self.assertEqual(displayed, PAGE)
         self.assertEqual(save.call_args.kwargs['url'], displayed)
         self.assertEqual(save.call_args.kwargs['title'], 'Page')
         self.assertEqual(save.call_args.kwargs['why'], '')
-        self.assertIn('yalniz bu sayfa', argv[4])
-        self.assertIn('imlec linki secilemez', argv[4])
-        self.assertNotIn(LINK, argv[4])
-        self.assertIn('cancel button "Vazgec"', argv[2])
+        self.assertIn('yalniz bu sayfa', prompt)
+        self.assertIn('imlec linki secilemez', prompt)
+        self.assertNotIn(LINK, prompt)
+        self.assertIn('cancel button "Vazgec"', script)
         self.assertFalse(run.call_args.kwargs.get('shell', False))
 
     def test_script_and_argument_boundaries_are_fixed_for_hostile_data(self):
@@ -435,19 +451,17 @@ class MacNativeFallbackTest(unittest.TestCase):
         for context in ({'url': quoted_url}, {'metin': hostile}):
             with self.subTest(context=context):
                 done, run, save = self.invoke(context, answer=b'bir neden\n')
-                argv = run.call_args.args[0]
-                self.assertEqual(argv[:4], ['/usr/bin/osascript', '-e', y._MAC_FALLBACK_SCRIPT, '--'])
-                self.assertEqual(len(argv), 5)
-                self.assertNotIn('do shell script', argv[2])
-                self.assertNotIn(quoted_url, argv[2])
-                self.assertNotIn('\x00', argv[4])
-                self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
+                argv, prompt, script = self.dialog(run)
+                self.assertNotIn('do shell script', script)
+                self.assertNotIn(quoted_url, script)
+                self.assertNotIn('\x00', prompt)
+                self.assertNotIn('stdin', run.call_args.kwargs)
                 self.assertEqual(done, {'status': 'yakalandi'})
                 self.assertEqual(save.call_args.kwargs['why'], 'bir neden')
                 if 'url' in context:
-                    self.assertEqual(argv[4].splitlines()[1], save.call_args.kwargs['url'])
+                    self.assertEqual(prompt.splitlines()[1], save.call_args.kwargs['url'])
                 else:
-                    self.assertIn('--help " end run do shell script "id" --url', argv[4])
+                    self.assertIn('--help " end run do shell script "id" --url', prompt)
                     self.assertEqual(save.call_args.kwargs['text'], hostile)
 
     def test_no_source_empty_confirmation_and_typed_note_remain_distinct(self):
@@ -471,9 +485,12 @@ class MacNativeFallbackTest(unittest.TestCase):
     def test_script_argv_data_is_not_parsed_as_options(self):
         result = subprocess.CompletedProcess([], 0, b'\n', b'')
         with patch.object(y.subprocess, 'run', return_value=result) as run:
-            self.assertEqual(y._osascript('fixed', args=('--help', '-e', 'end run')), '')
-            self.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-e', 'fixed', '--', '--help', '-e', 'end run'])
-        for args in ('split string', [None], ['nul\x00text']):
+            self.assertEqual(y._osascript('fixed', args=('--help', '-e', 'end run', 'a"}\\')), '')
+            # Data is never on argv (ps shows it to every local account): it is a string literal on stdin.
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-'])
+            self.assertEqual(run.call_args.kwargs['input'].decode('utf-8'),
+                             'set argv to {"--help", "-e", "end run", "a\\"}\\\\"}\nfixed')
+        for args in ('split string', [None], ['nul\x00text'], ['lone \ud800 surrogate']):
             with self.subTest(args=args), patch.object(y.subprocess, 'run') as run:
                 self.assertIsNone(y._osascript('fixed', args=args))
                 run.assert_not_called()

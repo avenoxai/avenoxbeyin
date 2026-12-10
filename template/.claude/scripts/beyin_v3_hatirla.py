@@ -484,13 +484,20 @@ def _which(name):
     return shutil.which(name)
 
 
+OSASCRIPT = '/usr/bin/osascript'
+# The text arrives on stdin, never as an argument: every local account can read another process's
+# argv on macOS (`ps -axww`), and the passage can come from a private note.
+_MAC_COPY = ['-e', 'set the clipboard to (read (POSIX file "/dev/stdin") as «class utf8»)']
+_MAC_CLEAR = ['-e', 'set the clipboard to ""']  # reading an empty stdin is an end-of-file error
+
+
 def _clipboard_command():
     """(argv, environment) for the platform's own copy tool, or None."""
     if sys.platform == 'darwin':
         # Not pbcopy: it publishes input that starts with an RTF or EPS header as that format, so a
         # rich-text app would paste a formatted document instead of the shown text. AppleScript's
-        # `set the clipboard to` with a string argument publishes plain text only.
-        return ['osascript', '-e', 'on run argv', '-e', 'set the clipboard to (item 1 of argv)', '-e', 'end run'], None
+        # `set the clipboard to` with a string publishes plain text only.
+        return [OSASCRIPT] + _MAC_COPY, None
     if os.environ.get('WAYLAND_DISPLAY') and _which('wl-copy'):
         return [_which('wl-copy')], None
     if _which('xclip'):
@@ -508,10 +515,11 @@ def set_clipboard(text):
     if not found:
         raise OSError(NO_CLIPBOARD_TOOL)
     argv, env = found
-    if argv[0] == 'osascript':  # the text is the script's argument; '--' keeps a leading '-' an argument
-        argv, data = argv + ['--', text.replace('\0', '')], None
-    else:
-        data = text.encode('utf-8')
+    if argv[0] == OSASCRIPT:
+        text = text.replace('\0', '')
+        if not text:
+            argv = [OSASCRIPT] + _MAC_CLEAR
+    data = text.encode('utf-8')
     # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
     done = subprocess.run(argv, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           env=env, timeout=CLIP_TIMEOUT)
@@ -574,7 +582,7 @@ def tell(message):
             import ctypes
             ctypes.WinDLL('user32').MessageBoxW(None, message, 'Hatırla', 0x40)  # MB_ICONINFORMATION
         elif sys.platform == 'darwin':
-            subprocess.run(['osascript', '-e', 'on run argv', '-e',
+            subprocess.run([OSASCRIPT, '-e', 'on run argv', '-e',
                             'display dialog (item 1 of argv) with title "Hatırla" buttons {"Tamam"} default button 1',
                             '-e', 'end run', message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
         elif _which('kdialog'):

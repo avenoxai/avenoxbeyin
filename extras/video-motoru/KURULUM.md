@@ -41,6 +41,10 @@ Kurulumdan sonra yeni bir terminal açılmadan `node` görünmeyebilir. Sürüm�
 
 Ayrı bir kurulum gerekmez, `npx` ilk çağrıda paketi indirir.
 
+Bu sayfadaki `npx hyperframes` komutlarını kasanın içinden çalıştırma; kasa dışındaki bir
+klasörden, tercihen iş klasörlerinin kökünden çalıştır. `npx` önce bulunduğun klasörde ve üst
+klasörlerde `node_modules/.bin` arar, kasada duran bir kopya varsa onu çalıştırır.
+
 ```text
 npx hyperframes doctor --json
 ```
