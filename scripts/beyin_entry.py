@@ -1139,11 +1139,16 @@ def human_result(result, command, installed_version=None):
                          else 'Birden fazla companion klasoru var; hicbir sey tasinmadi.')
         return '\n'.join(lines + ['Hicbir metin silinmedi; model cagrilmadi.'])
     if command == 'state-compact':
+        def vault_temp(count):
+            # Staging copies a killed write left beside a note; older engines do not report them.
+            return ', vault\'ta yarim kalmis yazim kopyasi: ' + str(count) if isinstance(count, int) else ''
+
         if status == 'planned':
             return ('Eski olay kaydi: ' + str(result.get('events_prunable', 0)) + ' (yaklasik ' +
                     megabytes(result.get('event_bytes_prunable', 0)) + ' MB), eski gecici dosya: ' +
                     str(result.get('stale_temp_files', 0)) + ', suresi dolmus Jev onbellegi: ' +
-                    str(result.get('expired_jev_cache', 0)) + '. Hicbir sey degismedi.')
+                    str(result.get('expired_jev_cache', 0)) + vault_temp(result.get('stale_vault_temp_files')) +
+                    '. Hicbir sey degismedi.')
         lines = ['Silinen eski olay kaydi: ' + str(result.get('events_removed', 0)) + ', eski gecici dosya: ' +
                  str(result.get('temp_files_removed', 0)) + ', suresi dolmus Jev onbellegi: ' +
                  str(result.get('jev_cache_removed', 0)) + '.']
@@ -1154,6 +1159,10 @@ def human_result(result, command, installed_version=None):
             lines.append('Indeks su an kullaniliyor; VACUUM yapilamadi. Acik oturumlar bitince tekrar dene.')
         else:
             lines.append('VACUUM tamamlanamadi: ' + ascii_text(result.get('vacuum')))
+        removed = result.get('vault_temp_files_removed')
+        if isinstance(removed, int) and removed > 0:
+            return '\n'.join(lines + ["Vault'ta yarim kalmis yazimlardan kalan gecici kopya silindi: " + str(removed) +
+                                       '. Notlara dokunulmadi.'])
         return '\n'.join(lines + ['Vault dosyalarina dokunulmadi.'])
     if command == 'feedback':
         if isinstance(result.get('notes'), list):
