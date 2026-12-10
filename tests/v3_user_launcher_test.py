@@ -86,6 +86,49 @@ class UserLauncherTest(unittest.TestCase):
                 self.assertEqual(profile.read_bytes(), b'# existing\n# later edit\n')
 
 
+@unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
+class ProfileRemovalTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.vault = self.home / 'vault'
+        self.vault.mkdir()
+        self.env = inherited_env(HOME=str(self.home), SHELL='/bin/zsh', CODEX_HOME=str(self.home / 'codex-profile'),
+                                 CLAUDE_CONFIG_DIR=str(self.home / 'claude-profile'),
+                                 XDG_CONFIG_HOME=str(self.home / 'config'), PYTHONIOENCODING='utf-8')
+
+    def run_ok(self, *argv):
+        result = subprocess.run(argv, env=self.env, cwd=self.home, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_removal_keeps_a_line_appended_after_the_block(self):
+        profile = self.home / '.zshrc'
+        profile.write_bytes(b'alias ll="ls -l"')
+        install = [sys.executable, ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.home / 'state']
+        self.run_ok(*install, '--launcher-default', 'codex', '--launcher-add-path')
+        self.assertEqual(profile.read_bytes().count(b'# Beyin user launcher'), 1)
+        with profile.open('ab') as stream:
+            stream.write(b'export EDITOR=vim\n')
+        self.run_ok(*install, '--uninstall')
+        self.assertEqual(profile.read_bytes(), b'alias ll="ls -l"\nexport EDITOR=vim\n')
+
+    def test_removal_keeps_a_profile_link_whose_target_was_missing(self):
+        self.run_ok(sys.executable, ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.home / 'state')
+        (self.home / 'dotfiles').mkdir()
+        target = self.home / 'dotfiles/zshrc'
+        profile = self.home / '.zshrc'
+        profile.symlink_to(target)
+        entry = [sys.executable, self.vault / 'beyin.py', 'launcher']
+        self.run_ok(*entry, 'install', '--default', 'codex', '--add-path')
+        self.assertEqual(target.read_bytes().count(b'# Beyin user launcher'), 1)
+        self.run_ok(*entry, 'uninstall')
+        self.assertTrue(profile.is_symlink())
+        self.assertEqual(os.readlink(profile), str(target))
+        self.assertNotIn(b'# Beyin user launcher', target.read_bytes())
+
+
 class LauncherRecoveryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -137,6 +180,26 @@ class LauncherRecoveryTest(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'# mine\nalias ll="ls -l"')
             self.assertEqual(target.stat().st_mode & 0o777, 0o640)
             self.assertTrue((home / '.zshrc').is_symlink())
+
+    @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
+    def test_profile_removal_restores_bytes_and_keeps_later_lines_apart(self):
+        from unittest.mock import patch
+        cases = [(None, b'', None), (b'', b'', b''), (b'a\n', b'', b'a\n'), (b'a', b'', b'a'),
+                 (b'a\n', b'b\n', b'a\nb\n'), (b'a', b'b\n', b'a\nb\n'), (b'a', b'b', b'a\nb'),
+                 (None, b'b\n', b'b\n')]
+        for before, later, expected in cases:
+            with self.subTest(before=before, later=later), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp).resolve()
+                profile = home / '.zshrc'
+                if before is not None:
+                    profile.write_bytes(before)
+                directory, config, data = home / '.local/bin', home / 'launcher.json', {}
+                with patch.dict(os.environ, {'HOME': str(home), 'SHELL': '/bin/zsh'}):
+                    self.launcher.update_path(directory, data, config)
+                    with profile.open('ab') as stream:
+                        stream.write(later)
+                    self.launcher.update_path(directory, data, config, remove=True)
+                self.assertEqual(profile.read_bytes() if profile.exists() else None, expected)
 
     def test_windows_user_path_uses_an_isolated_registry(self):
         from unittest.mock import MagicMock

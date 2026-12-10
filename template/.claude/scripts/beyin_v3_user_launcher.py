@@ -71,7 +71,10 @@ def update_path(directory, data, config, remove=False):
     current = path.read_bytes() if path.exists() else b''
     if remove:
         if current.count(block) == 1:
-            remaining = current.replace(block, b'', 1)
+            # The block's leading newline may end the user's last line; a line added after the
+            # block then needs it back. Nothing after the block: the profile returns byte for byte.
+            head, tail = current.split(block)
+            remaining = head + (b'\n' if head and tail and not head.endswith(b'\n') else b'') + tail
             if not remaining and data.get('created_profile'):
                 path.unlink()
             else:
@@ -82,7 +85,8 @@ def update_path(directory, data, config, remove=False):
     elif block not in current:
         path.parent.mkdir(parents=True, exist_ok=True)
         data['path_setup'] = profile
-        data.setdefault('created_profile', not path.exists())
+        # A link whose target is missing still belongs to the user: never record it as ours.
+        data.setdefault('created_profile', not os.path.lexists(path))
         save(config, data)
         with path.open('ab') as stream:
             stream.write(block)

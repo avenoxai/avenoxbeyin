@@ -999,8 +999,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
                        "result": result, "skill_mirrors": sorted({link.relative_to(vault).as_posix()
                                                                 for link in aliases.values()})}
-            # The user command bound to this vault goes first: a refusal (a changed command or
-            # profile) stops the uninstall before any vault file is touched.
+            # The user command bound to this vault goes first: a changed command is refused and
+            # stops the uninstall before any vault file is touched. A profile whose PATH block was
+            # edited is not refused; it is left as it is.
             user_launcher().uninstall_bound(vault)
             atomic(journal_path, jbytes(journal))
             updater._apply(vault, state, journal)
