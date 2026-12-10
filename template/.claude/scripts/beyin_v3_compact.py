@@ -87,6 +87,9 @@ OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ 
                        r'(?![^\W\d_])'
                        r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
 OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
+# Every break str.splitlines() makes besides LF. A carried item or card label keeps none of them:
+# headings() would read a heading after one, in the middle of a Threads.md line.
+LINE_BREAKS = re.compile('[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]')
 # A value that says there is nothing open (`**Açık:** yok.`, `(yok)`, `Açık iş yok!`), compared whole
 # after the Turkish dotted/dotless i is folded, trailing punctuation, enclosing parentheses and a
 # leading open-work label dropped; `yok şimdilik` is still carried.
@@ -790,7 +793,21 @@ def open_items(text, moved_lines, now):
                 found.append((heading, item))
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
+    found = [(heading, _one_line(item)) for heading, item in found]
     return [(heading, item) for heading, item in found if not _placeholder(item)]
+
+
+def _one_line(text):
+    return LINE_BREAKS.sub(' ', text).strip()
+
+
+def _line_starts(content, offsets):
+    """headings() offsets that begin a LF line (or follow a leading BOM), as thread_section reads them.
+
+    An offset after another splitlines() break is mid-line: inserting there would cut that line
+    and turn its tail into a real heading."""
+    return [pos for pos in offsets
+            if pos == 0 or content[pos - 1] == '\n' or (pos == 1 and content[0] == '\ufeff')]
 
 
 def _placeholder(item):
@@ -856,10 +873,10 @@ def _carry_open_items(target, vault, found, archive_relative):
     content = existing if existing is not None else STARTERS['Threads.md']
     newline = '\r\n' if '\r\n' in content else '\n'
     # A checkpoint card's heading ends in its writer marker; the opening needs only the card label.
-    labels = [HTML_COMMENT.sub('', heading.lstrip('#')).strip() for heading, _ in fresh]
+    labels = [_one_line(HTML_COMMENT.sub('', heading.lstrip('#'))) for heading, _ in fresh]
     lines = ''.join(f'- Açık: {item} (kart: {label}; arşiv: `{archive_relative}`)' + newline
                     for label, (_, item) in zip(labels, fresh))
-    starts = headings(content, 3)
+    starts = _line_starts(content, headings(content, 3))
     active, closed = thread_section(content)
     # Only the topic in the section the opening shows: one moved to the closed section stays closed.
     end_active = len(content) if closed is None else closed
@@ -868,7 +885,7 @@ def _carry_open_items(target, vault, found, archive_relative):
     if own:
         # Append to the topic's own lines, before the next heading of its level or higher.
         start = own[0]
-        boundaries = starts + headings(content, 2) + headings(content, 1)
+        boundaries = starts + _line_starts(content, headings(content, 2) + headings(content, 1))
         end = min((pos for pos in boundaries if pos > start), default=len(content))
         body = content[start:end]
         trimmed = body.rstrip('\r\n')
