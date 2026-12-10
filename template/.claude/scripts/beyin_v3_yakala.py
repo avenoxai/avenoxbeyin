@@ -196,7 +196,9 @@ def _public_opener(*handlers):
 # a loopback proxy as its only proxy: every connection it opens, every redirect hop included, names
 # its target here and goes through the same public-address gate as the stdlib path, dialled to the
 # checked IP. A proxy the user configured stays in use behind the guard (_proxy_open): the gate runs
-# first, then the user's proxy carries the connection.
+# first, then the user's proxy carries the connection. Loopback is shared by every local account and
+# process, so the guard serves only a client that presents its per-run login; the helper gets that
+# login through its environment or a private config file, never on a command line (`ps` shows those).
 _PROXY_VARIABLES = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY')
 _PROXY_SCHEMES = ('http', 'socks4', 'socks4a', 'socks5', 'socks5h')
 _HOP_HEADERS = frozenset(('connection', 'proxy-connection', 'keep-alive', 'proxy-authorization', 'te',
@@ -370,20 +372,50 @@ def _proxy_head(sock, limit=65536):
 
 def _proxy_reply(code, reason):
     text = 'Yakala: ' + reason
-    return ('HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s'
-            % (code, {403: 'Forbidden', 502: 'Bad Gateway'}[code], len(text), text)).encode('ascii')
+    challenge = 'Proxy-Authenticate: Basic realm="yakala"\r\n' if code == 407 else ''
+    return ('HTTP/1.1 %d %s\r\n%sContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s'
+            % (code, {403: 'Forbidden', 407: 'Proxy Authentication Required', 502: 'Bad Gateway'}[code],
+               challenge, len(text), text)).encode('ascii')
+
+
+def _proxy_login_matches(head, expected):
+    """Whether a proxy request head carries exactly one `Proxy-Authorization: Basic <expected>`
+    (`expected`: the base64 login as bytes), compared in constant time."""
+    values = [line.split(':', 1)[1].strip() for line in head.split('\r\n')[1:]
+              if line.split(':', 1)[0].strip().lower() == 'proxy-authorization']
+    if len(values) != 1:
+        return False
+    scheme, _, value = values[0].partition(' ')
+    return scheme.lower() == 'basic' and secrets.compare_digest(value.strip().encode('latin-1'), expected)
+
+
+def _ytdlp_proxy_file(folder, url, *options):
+    """A yt-dlp config file in `folder` (a private one) that sets each of `options` to `url`; its path,
+    for `--config-locations`, which yt-dlp reads even under --ignore-config. The proxy URL carries a
+    login, and a command line is readable by every local account. Created 0600, never replaced."""
+    if not re.fullmatch(r'[A-Za-z0-9:/@.\[\]_-]+', url):
+        raise ValueError('Yakala proxy adresi ayar dosyasina yazilamaz.')
+    handle, path = tempfile.mkstemp(prefix='vekil-', suffix='.conf', dir=folder)
+    with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as config:
+        config.write(''.join(option + ' ' + url + '\n' for option in options))
+    return path
 
 
 class _EgressGuard:
     """Loopback proxy for one helper run: CONNECT tunnels (TLS stays end to end) and plain HTTP
     GET/HEAD, one request per connection. Nothing reaches a local or private address. `proxies`
-    (_user_proxies) are the user's own: a target that passes the gate goes on through them."""
+    (_user_proxies) are the user's own: a target that passes the gate goes on through them.
+    `url` carries a per-run login; a request without it gets 407 before anything is opened."""
 
     def __init__(self, proxies=None):
+        import base64
         import socketserver
         guard = self
         self.proxies = dict(proxies or {})
         self.blocked, self.sockets, self.lock, self.closed = [], set(), threading.Lock(), False
+        self.folder = None  # private folder of the yt-dlp config file, made on first use
+        secret = secrets.token_hex(24)  # this run's login: only the helper learns it (see _ytdlp)
+        self.login = base64.b64encode(('yakala:' + secret).encode('ascii'))
 
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
@@ -393,10 +425,20 @@ class _EgressGuard:
             daemon_threads, block_on_close = True, False  # close() ends live relays; never wait on them
 
         self.server = Server(('127.0.0.1', 0), Handler)
-        self.url = 'http://127.0.0.1:%d' % self.server.server_address[1]
+        self.url = 'http://yakala:%s@127.0.0.1:%d' % (secret, self.server.server_address[1])
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05},
                                        name='yakala-egress', daemon=True)
         self.thread.start()
+
+    def ytdlp_config(self):
+        """Path of a private config file that names this guard, login included, as yt-dlp's --proxy."""
+        with self.lock:
+            if self.closed:  # close() already removed the folder; a new one would be left behind
+                raise OSError('Yakala koruma proxy\'si kapandi.')
+            if self.folder is None:
+                self.folder = tempfile.mkdtemp(prefix='beyin-yakala-vekil-')  # 0700
+            folder = self.folder
+        return _ytdlp_proxy_file(folder, self.url, '--proxy')
 
     def _track(self, sock, keep=True):
         with self.lock:
@@ -467,6 +509,9 @@ class _EgressGuard:
         try:
             client.settimeout(30)
             head, rest = _proxy_head(client)
+            if not _proxy_login_matches(head, self.login):  # another local account or process
+                client.sendall(_proxy_reply(407, 'bu proxy yalniz kendi yardimci aracina hizmet eder.'))
+                return
             try:
                 upstream, start, early = self._open(head)
             except ValueError:
@@ -530,6 +575,8 @@ class _EgressGuard:
         for sock in live:
             _socket_end(sock)
         self.thread.join(1)
+        if self.folder is not None:
+            shutil.rmtree(self.folder, ignore_errors=True)
 
 
 class _HelperNetwork:
@@ -1786,11 +1833,12 @@ def _spoken(data, recognised):
 def _ytdlp(executable, guard, *args):
     """yt-dlp argv for `isle`. yt-dlp also takes options from config files, one of them in its
     working folder; such a file could add --exec or a --proxy, and a --proxy outranks the guard's
-    ALL_PROXY. No config file is read, --exec is cleared and the guard is named on the command line.
-    A proxy the user set still applies: the guard chains to it. The guard address carries no secret;
-    if it ever gains a credential it must move off argv, which other local users can read."""
-    url = getattr(guard, 'url', None)
-    return [executable, '--ignore-config', '--no-exec', *(['--proxy', url] if isinstance(url, str) else []), *args]
+    ALL_PROXY. No config file of the user or the folder is read and --exec is cleared. The guard is
+    named as --proxy (which yt-dlp also hands to ffmpeg) in the guard's own private config file:
+    its address carries the run's login, and a command line is readable by other local users.
+    A proxy the user set still applies: the guard chains to it."""
+    config = guard.ytdlp_config() if isinstance(guard, _EgressGuard) else None
+    return [executable, '--ignore-config', '--no-exec', *(['--config-locations', config] if config else []), *args]
 
 
 def youtube_tracks(url, found, workdir):
@@ -13145,7 +13193,8 @@ class _AgentMusicProxy:
                         if not separator or key in headers:
                             return
                         headers[key] = value.strip()
-                    if not match or headers.get('proxy-authorization') != owner.auth:
+                    if not match or not secrets.compare_digest(
+                            headers.get('proxy-authorization', '').encode('ascii'), owner.auth.encode('ascii')):
                         self.request.sendall(b'HTTP/1.1 407 Proxy Authentication Required\r\nConnection: close\r\n\r\n')
                         return
                     if 'content-length' in headers or 'transfer-encoding' in headers:
@@ -13295,14 +13344,16 @@ def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
     executable = _agent_music_executable('yt-dlp', vault, state)
     folder = _agent_job_folder(vault, state, job['id'])
     cutoff = min(deadline, time.monotonic() + 18)
-    with _AgentMusicProxy(platform, cutoff) as proxy:
-        command = [executable, '--ignore-config', '--no-plugin-dirs', '--no-js-runtimes',
+    # The gateway's URL carries its login: yt-dlp reads it from a private 0600 file, not from argv.
+    with _AgentMusicProxy(platform, cutoff) as proxy, \
+            tempfile.TemporaryDirectory(prefix='beyin-muzik-vekil-', ignore_cleanup_errors=True) as private:
+        config = _ytdlp_proxy_file(private, proxy.url, '--proxy', '--geo-verification-proxy')
+        command = [executable, '--ignore-config', '--config-locations', config, '--no-plugin-dirs', '--no-js-runtimes',
                    '--no-remote-components', '--no-exec', '--no-playlist', '--simulate',
                    '--dump-single-json', '--no-warnings', '--no-progress', '--no-cache-dir',
                    '--no-cookies', '--no-cookies-from-browser', '--no-write-comments',
                    '--socket-timeout', '4', '--retries', '0', '--extractor-retries', '0',
                    '--fragment-retries', '0', '--no-check-formats', '--xff', 'never',
-                   '--proxy', proxy.url, '--geo-verification-proxy', proxy.url,
                    '--use-extractors', {'youtube': 'Youtube', 'instagram': 'Instagram',
                                          'tiktok': 'TikTok,TikTokVM'}[platform], '--', canonical]
         data = _agent_music_run(command, folder, max(0.01, cutoff - time.monotonic()), 4 * 1024 * 1024)
