@@ -730,10 +730,67 @@ def _project_companion_dirs(vault, state=None):
     return dirs
 
 
+# Front matter read to decide whether a handoff file is withheld; a longer one is withheld unread.
+FRONT_MATTER_READ = 65536
+
+
+def _front_matter_withheld(path):
+    """True when the file's own front matter keeps it out of automatic context, read now.
+
+    The index answers for the last sync; a note marked private or untrusted after it must not
+    wait for the next one. Missing front matter keeps the internal default. Front matter that
+    cannot be read or parsed has unknown visibility and is withheld like a private one."""
+    from beyin_v3 import _untrusted, effective_visibility
+    from beyin_v3_sync import parse
+    try:
+        with Path(path).open(encoding='utf-8', newline='') as source:
+            head = source.read(FRONT_MATTER_READ)
+        lines = head.splitlines(keepends=True)
+        if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+            return False
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
+        if end is None:
+            return True
+        meta, _ = parse(''.join(lines[:end + 1]))
+    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+        return True
+    return effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta)
+
+
+def _withheld_sources(vault, state, sources):
+    """Vault-relative companion files the opening must not name (F3, the #964 rule).
+
+    A file is withheld when the index keeps it out of default context (the visibility and
+    trust gate of _hidden_ref_sources, unreadable sources, excluded directories) or when its
+    current front matter does. Only over-limit files are asked, so a vault within its limits
+    costs no read. Any failure of the index read withholds every file asked about."""
+    sources = sorted(set(sources))
+    if not sources:
+        return set()
+    from beyin_v3_hygiene import sensitive_source
+    withheld = {source for source in sources if sensitive_source(source)}
+    if state is not None:
+        database = Path(state) / 'memory.sqlite3'
+        if database.is_file():
+            import sqlite3
+            from contextlib import closing
+            try:
+                from beyin_v3_projections import _hidden_ref_sources
+                with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+                    withheld |= _hidden_ref_sources(db, sources, vault)
+            except Exception:
+                return set(sources)
+    withheld |= {source for source in sources if source not in withheld
+                 and _front_matter_withheld(Path(vault) / source)}
+    return withheld
+
+
 def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False):
     """Read-only size report of the companion sources; limited files say whether they are over.
 
     If include_projects is True, also scan project directories that contain companion files.
+    An over-limit file the opening withholds (private, untrusted, excluded) carries
+    withheld=True; hygiene_notice counts it without a path and doctor still names it.
     """
     vault = Path(vault).resolve()
     target = directory(vault) if target is None else target
@@ -761,15 +818,23 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
             report['status'] = 'over_limit'
         return report
 
+    def mark_withheld(reports):
+        over = {(Path(r['directory']) / name).as_posix(): r['files'][name] for r in reports for name in r['over_limit']}
+        for source in _withheld_sources(vault, state, over):
+            over[source]['withheld'] = True
+
     # Main companion directory
     main_report = scan_dir(target, 'main')
     if not include_projects or main_report.get('status') == 'ambiguous_directory':
+        if main_report.get('status') != 'ambiguous_directory':
+            mark_withheld([main_report])
         return main_report
 
     project_dirs = _project_companion_dirs(vault, state=state)
     project_reports = []
     for pdir in project_dirs:
         project_reports.append(scan_dir(pdir, 'project'))
+    mark_withheld([main_report, *project_reports])
 
     # Combine reports
     combined = {
@@ -952,17 +1017,22 @@ def hygiene_notice(report, rules=None, *, parallel=False):
         rules = report['rules']
     lines = []
     if report and isinstance(report, dict):
+        # A file the opening withholds is counted, never named (#964): its path, like its body,
+        # stays out of automatic context. doctor, a local command, names it.
+        withheld = 0
         # Main companion directory over-limit files
         over = []
         for name in report.get('over_limit', []):
             # Skip project entries (they have directory/ prefix)
             if '/' not in name:
                 files = report.get('files', {})
-                if name in files:
+                if name in files and files[name].get('withheld'):
+                    withheld += 1
+                elif name in files:
                     over.append(f'{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
         if over:
             python = 'py -3' if sys.platform == 'win32' else 'python3'
-            if parallel and 'Last-Session.md' in report.get('over_limit', []):
+            if parallel and any(item.startswith('Last-Session.md is ') for item in over):
                 chars = report['files']['Last-Session.md']['chars']
                 suggested = ((chars + 999) // 1000) * 1000
                 if suggested <= LIMIT_RANGE[1]:
@@ -982,6 +1052,9 @@ def hygiene_notice(report, rules=None, *, parallel=False):
             for name in proj.get('over_limit', []):
                 if name not in files:
                     continue
+                if files[name].get('withheld'):
+                    withheld += 1
+                    continue
                 prefix = (f'Memory hygiene: {proj["directory"]}/{name} is {files[name]["chars"]} chars '
                           f'(limit {files[name]["limit"]}). ')
                 if parallel and name == 'Last-Session.md':
@@ -989,6 +1062,11 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                     lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
                 else:
                     lines.append(prefix + 'Move old entries verbatim to a separate archive note.\n')
+        if withheld:
+            noun = 'file is over its limit' if withheld == 1 else 'files are over their limits'
+            pronoun = 'it' if withheld == 1 else 'them'
+            lines.append(f'Memory hygiene: {withheld} private or untrusted handoff {noun}; '
+                         f'`beyin.py doctor --human` names {pronoun} locally.\n')
     if rules and rules.get('clipped'):
         share = rules.get('share', 0)
         chars = rules.get('chars', 0)
