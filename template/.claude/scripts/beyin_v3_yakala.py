@@ -719,13 +719,21 @@ def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
         # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
-        # reader and the card rewrite always agree on a field's type.
-        depth = deepest = 0
-        for token in re.findall(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', raw):
-            depth += (token in ('[', '{')) - (token in (']', '}'))
-            deepest = max(deepest, depth)
-        if deepest > 64:
-            return raw.strip('"')
+        # reader and the card rewrite always agree on a field's type. One pass over the line: each
+        # escape, quote and bracket is looked at once, so an unclosed string costs no more than json.
+        depth, quoted = 0, False
+        for match in re.finditer(r'\\.|["\[\]{}]', raw):
+            token = match.group()
+            if token == '"':
+                quoted = not quoted
+            elif quoted or token[0] == '\\':
+                continue
+            elif token in '[{':
+                depth += 1
+                if depth > 64:
+                    return raw.strip('"')
+            else:
+                depth -= 1
         try:
             return json.loads(raw)
         except (ValueError, RecursionError):  # frontmatter JSON nested too deep stays text

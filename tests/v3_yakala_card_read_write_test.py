@@ -46,7 +46,7 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         self.inbox.mkdir(parents=True)
         (self.inbox / 'gercek.md').write_text(card('gercek'), encoding='utf-8')
 
-    def run_reader(self, code):
+    def run_reader(self, code, blocked='card reader blocked on a non-regular inbox entry'):
         """Run a reader in a child, so a read that blocks fails the test instead of hanging it."""
         env = inherited_env(PYTHONPATH=str(SCRIPTS), PYTHONDONTWRITEBYTECODE='1', HOME=str(self.root / 'home'),
                             BEYIN_V3_NO_SPAWN='1')
@@ -55,7 +55,7 @@ class YakalaCardReadWriteTest(unittest.TestCase):
                                   capture_output=True, text=True, encoding='utf-8', env=env, timeout=60,
                                   stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            self.fail('card reader blocked on a non-regular inbox entry')
+            self.fail(blocked)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
@@ -113,6 +113,41 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         text = (self.inbox / 'derin.md').read_text(encoding='utf-8')
         self.assertIn(deep, text, 'the unparsed value is kept as it was')
         self.assertEqual(yakala.find_card(self.vault, 'derin', self.state)['meta']['durum'], 'islendi')
+
+    def test_unterminated_escaped_value_is_parsed_in_linear_time(self):
+        # A frontmatter value that opens a string and never closes it must cost one pass, like
+        # json.loads itself: every full-card reader parses every inbox note before it checks the type.
+        endless = '\\"' * 500000  # 1 MB of escaped quotes and no closing quote
+        (self.inbox / 'paylasilan-not.md').write_text(
+            '---\nbaslik: "' + endless + '\nliste: ["' + endless + '\n---\n\nnot\n', encoding='utf-8')
+        result = self.run_reader(
+            'import json, sys, beyin_v3_yakala as y, beyin_v3_yakala_notice as n\n'
+            'raw = \'["\' + \'\\\\"\' * 500000\n'
+            'kept = [len(y._value(raw)), len(n._value(raw))]\n'
+            'listed = [c["id"] for c in y.cards(sys.argv[1], sys.argv[2])]\n'
+            'added = y.capture(sys.argv[1], url="https://example.com/yazi", why="deneme", state=sys.argv[2])\n'
+            'print(json.dumps({"kept": kept, "cards": listed, "added": added["path"]}))\n',
+            blocked='an unterminated frontmatter value stalled the card readers')
+        self.assertEqual(result['kept'], [1000001, 1000001], 'the broken value stays text')
+        self.assertEqual(result['cards'], ['gercek'])
+        self.assertTrue(result['added'].endswith('.md'))
+
+    def test_nesting_cap_reads_strings_and_brackets_like_json(self):
+        cases = {
+            '"a [b"': 'a [b',
+            '["x]", 1]': ['x]', 1],
+            '["a\\"[[", {"b": "]}"}]': ['a"[[', {'b': ']}'}],
+            '["' + '[' * 100 + '"]': ['[' * 100],
+            '[' * 64 + ']' * 64: json.loads('[' * 64 + ']' * 64),
+            '[' * 65 + ']' * 65: '[' * 65 + ']' * 65,
+            '[{"a":' * 33 + '1' + '}]' * 33: '[{"a":' * 33 + '1' + '}]' * 33,
+            '["\\\\", [[1]]]': ['\\', [[1]]],
+            '"yarim': 'yarim',
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw[:40]):
+                self.assertEqual(yakala._value(raw), expected)
+                self.assertEqual(notice._value(raw), expected)
 
     def two_text_cards(self):
         (self.inbox / 'gercek.md').unlink()
