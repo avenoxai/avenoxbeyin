@@ -99,7 +99,8 @@ Linux'ta Claude Desktop için bilinen bir ayar dosyası yoktur; `kur` bunu söyl
 Codex'in dosyasını ChatGPT masaüstündeki Codex, Codex CLI ve IDE eklentisi birlikte okur. Yani
 bir kod ajanı, hangi klasörde çalışırsa çalışsın, bu araçları görür ve çağırabilir. Araçların
 yalnız okuyup en fazla gelen kutusuna yazmasının ve Codex'in salt okunur kaydedilmesinin nedeni
-budur. ChatGPT'nin sıradan sohbet ekranı bu kaydı kullanmaz.
+budur. ChatGPT'nin sıradan sohbet ekranı, OpenAI'ın belgelerine göre bu kaydı kullanmaz; bu
+ayrıca denenmedi.
 
 ## Sohbette ne denir
 
@@ -262,8 +263,8 @@ Son başlatma satırı uygulama sunucuya bağlandığında yazılır, araç kull
 başlatılmasında bir kez. Hangi uygulamanın son bağlandığını söyler, her uygulama için ayrı değildir.
 `durum` hiçbir ayarın içeriğini ya da ortam değişkenini yazmaz. Kayda elle dokunulmuşsa Python
 satırında "doğrulanmadı: kayıt kur'un yazdığıyla aynı değil" yazar ve kaydı yeniden yazma komutunu
-gösterir. Bu özelliğin daha önceki bir deneme yapımının bıraktığı kayıt "eski kayıt, kur'u yeniden
-çalıştır" diye görünür. Kayıt defteri okunamıyorsa ya da daha yeni bir sürümdense `durum` 1 döndürür.
+gösterir. Python kimliğini taşımayan eski biçimli bir kayıt "eski kayıt, kur'u yeniden çalıştır" diye
+görünür. Kayıt defteri okunamıyorsa ya da daha yeni bir sürümdense `durum` 1 döndürür.
 
 `kaldir`, `kur`un yazdığı kayıtları siler; `--istemci` vermezsen hepsini. Önce `--plan` ile neyin
 silineceğini görebilirsin. Silmeden önce yine bir yedek bırakır. Dosyayı `kur` oluşturduysa ve
@@ -379,11 +380,9 @@ defteri bilgisayara özeldir.
 Bu bölüm sürüm sürüm güncellenir. Burada yazmayan bir uygulama ya da sistem için "çalışıyor"
 denemez.
 
-- **Otomatik testler:** son yapımda beş test modülünde 242 test macOS'ta Python 3.11 ve 3.14 ile
-  geçti. Tam test takımı bir önceki yapımda 329 modül ve 6151 testle hatasız geçti; ondan sonraki
-  değişiklik yalnız araç açıklamalarını, sınır değerinin indirilmesini ve bazı cümleleri değiştirdi.
-  Beyin'in güncel ana dalıyla (3.25.0) deneme birleştirmesi çakışmasız oldu ve aynı 242 test orada
-  da geçti; o ağaçta tam takım bu belge yazılırken çalışıyordu.
+- **Otomatik testler:** Beyin'in 3.25.0 ana dalıyla birleştirilmiş bu ağaçta tam test takımı
+  macOS'ta Python 3.11 ile 337 modül ve 6382 testle hatasız geçti; sohbetin beş test modülündeki
+  242 test Python 3.11 ve 3.14 ile geçti.
 - **Elle, sahte ev klasöründe (macOS):** `kur`, `durum`, `kaldir` üç uygulamanın ayar dosyasında
   denendi; sunucu bir deneme istemcisiyle baştan sona konuşturuldu (arama, tutamakla okuma, gizli,
   talimat, büyük ve gizlilik değeri alışılmadık notların reddi, kart yazımı, sır reddi, yakalama
