@@ -683,6 +683,8 @@ _ENTRY_MODES = {'120000': 'link', '160000': 'submodule'}
 # At the vault root `beyin.py` puts the folder on Python's import path, and yt-dlp and npm read
 # their configuration from the folder they start in.
 _ROOT_LAUNCH_FILES = ('yt-dlp.conf', '.npmrc', 'package.json')
+_BYTECODE_SUFFIXES = ('.pyc', '.pyo')
+_ROOT_MODULE_SUFFIXES = ('.py', '.pyw', '.so', '.pyd') + _BYTECODE_SUFFIXES
 UNSAFE_LIST_LIMIT = 30
 
 
@@ -693,8 +695,11 @@ def _incoming_reason(path, added):
     # Yakala keeps raw text (`.ham`) and captured files (`<inbox>/Yakala/dosyalar`) on this machine.
     if '.ham' in parts or any(a == 'yakala' and b == 'dosyalar' for a, b in zip(parts, parts[1:])):
         return 'yakala_local'
-    if added and ('node_modules' in parts
-                  or (len(parts) == 1 and (parts[0].endswith('.py') or parts[0] in _ROOT_LAUNCH_FILES))):
+    if added and ('node_modules' in parts or '__pycache__' in parts or parts[-1].endswith(_BYTECODE_SUFFIXES)
+                  or (len(parts) == 1 and (parts[0].endswith(_ROOT_MODULE_SUFFIXES) or parts[0] in _ROOT_LAUNCH_FILES))
+                  or (len(parts) == 2 and parts[1].startswith('__init__.'))):
+        # Python started in the vault imports a root module in any of its forms (source, bytecode,
+        # extension, package), and runs cached bytecode in place of a script next to it.
         return 'launch_file'
     return None
 
@@ -832,7 +837,8 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'recovery_steps': [
                     'Inspect the incoming commits: git log --stat HEAD..@{u}',
                     'If the listed paths were not added on purpose, remove them on the device that pushed them.',
-                    'Keep installation files and Yakala .ham/ dosyalar/ folders out of Git (docs/v3/MULTI-MACHINE.md).',
+                    ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
+                     'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
                 ],
             }
             _write_last_sync(state, result)

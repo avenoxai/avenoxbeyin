@@ -157,6 +157,24 @@ class IncomingTreeTest(unittest.TestCase):
         for name in ("json.py", "yt-dlp.conf", ".npmrc", "package.json", "node_modules"):
             self.assertFalse(os.path.lexists(self.b / name), name)
 
+    def test_other_python_module_forms_are_refused(self):
+        # Python started in the vault imports a root package, a sourceless .pyc or an extension module
+        # just like a root .py, and a cached .pyc next to any script runs instead of that script.
+        files = ("json/__init__.py", "Csv/__INIT__.pyc", "jsonx.pyc", "jsony.pyo", "jsonw.pyw",
+                 "_speedups.cpython-311-darwin.so", "_speedups.cp311-win_amd64.pyd",
+                 "__pycache__/tool." + sys.implementation.cache_tag + ".pyc",
+                 "projeler/kod/__pycache__/README.md", "projeler/kod/eski.pyc", "projeler/kod/eski.PYO")
+        for rel in files:
+            path = self.a / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x = 1\n")
+        self.commit(self.a, "python module forms")
+        git(self.a, "push", "-q", "origin", "main")
+        payload = self.assert_refused(files)
+        self.assertTrue(all(item["reason"] == "launch_file" for item in payload["unsafe_paths"]), payload)
+        for name in ("json", "Csv", "jsonx.pyc", "__pycache__", "projeler"):
+            self.assertFalse(os.path.lexists(self.b / name), name)
+
     def test_local_only_yakala_and_ignored_machine_files_are_refused(self):
         for rel, text in ((INBOX + "/.ham/kart.md", "uzaktan gelen\n"),
                           (INBOX + "/dosyalar/kart/ek.pdf", "pdf\n"),
@@ -193,6 +211,9 @@ class IncomingTreeTest(unittest.TestCase):
         (self.a / "old.py").unlink()
         (self.a / "projeler/kod").mkdir(parents=True)
         (self.a / "projeler/kod/araclar.py").write_text("x = 1\n", encoding="utf-8")
+        # A package below the root, and root names that only look like Python files, are ordinary.
+        (self.a / "projeler/kod/__init__.py").write_text("", encoding="utf-8")
+        (self.a / "pycache-notlari.md").write_text("# __pycache__ ve .pyc\n", encoding="utf-8")
         (self.a / "notlar/dosyalar").mkdir(parents=True)
         (self.a / "notlar/dosyalar/liste.md").write_text("# Dosyalar\n", encoding="utf-8")
         (self.a / "notlar/package.json.md").write_text("# not\n", encoding="utf-8")
@@ -208,6 +229,8 @@ class IncomingTreeTest(unittest.TestCase):
         self.assertEqual((self.b / "tool.py").read_text(encoding="utf-8"), "print('changed on A')\n")
         self.assertFalse((self.b / "old.py").exists())
         self.assertTrue((self.b / "notlar/dosyalar/liste.md").exists())
+        self.assertTrue((self.b / "projeler/kod/__init__.py").exists())
+        self.assertTrue((self.b / "pycache-notlari.md").exists())
         self.assertTrue((self.b / "yerel.py").exists())
 
 
