@@ -2,6 +2,7 @@
 """Install or exactly roll back project-local V3 adapters. No global settings."""
 import argparse
 import base64
+from copy import deepcopy
 from contextlib import closing
 import hashlib
 import importlib.util
@@ -27,7 +28,7 @@ HERMES_COMPAT_ASSETS = None
 
 def hermes_compat_assets():
     if HERMES_COMPAT_ASSETS is not None:
-        return {name: base64.b64decode(data, validate=True) for name, data in HERMES_COMPAT_ASSETS.items()}
+        return HERMES_COMPAT_ASSETS.copy()
     directory = ROOT / "template/.claude/hermes-compat"
     paths = [directory / "LICENSE", *sorted(directory.glob("hermes-agent-*.patch"))]
     return {path.name: path.read_bytes() for path in paths}
@@ -792,22 +793,35 @@ def vault_rebind(vault, state, manifest, allowed):
     return bound
 
 
-def _attach_write_log(connection, state):
-    """Attach an existing regular log to the rebind transaction; never create a missing log."""
+def _attach_bound_logs(connection, state):
+    """Attach every existing regular file bound to this index and vault (the write log and the
+    session goals) to the rebind transaction; never create a missing one. Returns their aliases
+    and the names of files whose log_binding table cannot hold a binding (left as they are)."""
     spec = importlib.util.spec_from_file_location("beyin_install_writelog", ROOT / "template/.claude/scripts/beyin_v3_writelog.py")
     writelog = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(writelog)
     generation = connection.execute("SELECT value FROM metadata WHERE key='write_log_generation'").fetchone()
-    log = writelog.log_path(state, generation[0] if generation else None)
-    if log.is_symlink() or not log.is_file():
-        return False
-    try:
-        connection.execute("ATTACH DATABASE ? AS observations", (log.resolve().as_uri() + "?mode=rw",))
-    except sqlite3.DatabaseError as exc:
-        if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
-            return False  # A damaged optional log stays unavailable after the move.
-        raise
-    return True
+    bound = [("observations", writelog.log_path(state, generation[0] if generation else None))]
+    index_id = connection.execute("SELECT value FROM metadata WHERE key='index_id'").fetchone()
+    if index_id and re.fullmatch("[0-9a-f]{32}", index_id[0] or ""):
+        bound.append(("goals", state / ("session-goals-" + index_id[0] + ".sqlite3")))
+    attached, unusable = [], []
+    for alias, log in bound:
+        if log.is_symlink() or not log.is_file():
+            continue
+        try:
+            connection.execute("ATTACH DATABASE ? AS " + alias, (log.resolve().as_uri() + "?mode=rw",))
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                continue  # A damaged optional log stays unavailable after the move.
+            raise
+        columns = {row[1] for row in connection.execute("PRAGMA " + alias + ".table_info(log_binding)")}
+        if columns and not {"key", "value"} <= columns:
+            connection.execute("DETACH DATABASE " + alias)
+            unusable.append(log.name)
+            continue
+        attached.append(alias)
+    return attached, unusable
 
 
 def rebind_index(state, old, vault):
@@ -828,7 +842,7 @@ def rebind_index(state, old, vault):
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
             try:
-                log_attached = _attach_write_log(connection, state)
+                attached, unusable = _attach_bound_logs(connection, state)
                 connection.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
                 if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
@@ -839,19 +853,69 @@ def rebind_index(state, old, vault):
                 raise ValueError("vault binding changed during rebind; rerun the installer")
             with closing(sqlite3.connect(database, timeout=10)) as reader, closing(sqlite3.connect(backup)) as target:
                 reader.backup(target)
-            if log_attached and connection.execute("SELECT 1 FROM observations.sqlite_master "
-                                                   "WHERE type='table' AND name='log_binding'").fetchone():
-                # Both bindings move under the same transaction; a different or older log is never adopted.
-                connection.execute("UPDATE observations.log_binding SET value=? WHERE key='vault_root' AND value=? "
-                                   "AND (SELECT value FROM observations.log_binding WHERE key='index_id') = "
-                                   "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
+            for alias in attached:
+                if connection.execute("SELECT 1 FROM " + alias + ".sqlite_master "
+                                      "WHERE type='table' AND name='log_binding'").fetchone():
+                    # Every binding moves under the same transaction; a different or older log is never adopted.
+                    connection.execute("UPDATE " + alias + ".log_binding SET value=? WHERE key='vault_root' AND value=? "
+                                       "AND (SELECT value FROM " + alias + ".log_binding WHERE key='index_id') = "
+                                       "(SELECT value FROM main.metadata WHERE key='index_id')", (str(vault), old))
             connection.execute("UPDATE metadata SET value=? WHERE key='vault_root'", (str(vault),))
             connection.execute("COMMIT")
     except BaseException:
         # Closing the connection rolled back the uncommitted bindings.
         backup.unlink(missing_ok=True)
         raise
-    return backup
+    return backup, unusable
+
+
+def repair_bound_logs(state, vault):
+    """An explicit --rebind-state on an index already bound here: move a bound log that an earlier
+    rebind left on the old path. Only a root that a saved pre-rebind copy of this same index
+    recorded is replaced, so a log of another vault or index is never adopted. Returns the
+    names of the repaired files."""
+    database = state / "memory.sqlite3"
+    proven = set()
+    for backup in state.glob("memory-before-rebind*.sqlite3"):
+        try:
+            info = backup.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+            continue
+        try:
+            with closing(sqlite3.connect(backup.resolve().as_uri() + "?mode=ro", uri=True)) as copy:
+                values = dict(copy.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))
+        except sqlite3.DatabaseError:
+            continue
+        proven.add((values.get("vault_root"), values.get("index_id")))
+    if not proven or not database.is_file():
+        return []
+    repaired = []
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=10,
+                                 isolation_level=None)) as connection:
+        try:
+            attached, _ = _attach_bound_logs(connection, state)
+            connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise ValueError("runtime/updater busy; retry after active work finishes") from exc
+            raise
+        main = dict(connection.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))
+        if main.get("vault_root") != str(vault):
+            return []
+        names = {"observations": "write log", "goals": "session goals"}
+        for alias in attached:
+            if not connection.execute("SELECT 1 FROM " + alias + ".sqlite_master "
+                                      "WHERE type='table' AND name='log_binding'").fetchone():
+                continue
+            found = dict(connection.execute("SELECT key, value FROM " + alias + ".log_binding"))
+            if (found.get("index_id") == main.get("index_id") and found.get("vault_root") != str(vault)
+                    and (found.get("vault_root"), main.get("index_id")) in proven):
+                connection.execute("UPDATE " + alias + ".log_binding SET value=? WHERE key='vault_root'", (str(vault),))
+                repaired.append(names[alias])
+        connection.execute("COMMIT")
+    return repaired
 
 
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
@@ -873,34 +937,62 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     manifest_path = state / "v3-install.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"files": {}}
     if uninstall:
-        previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
-        restore, kept_user_text = {}, []
-        for name, item in manifest["files"].items():
-            path = vault / name
-            current = path.read_bytes() if path.exists() else None
-            if current is None or digest(current) != item["installed_hash"]:
-                baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
-                # Text added outside the managed part is the user's, as on reinstall; it stays below.
-                outside_only = name in USER_REGION_FILES and semantic_unchanged(
-                    name, baseline, current, previous, user_owned, manifest.get("excluded_components", []))
-                if not line_endings_only(baseline, current) and not outside_only:
-                    raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
-                                     " (" + conflict_case(current) + ")")
-            # Decided for every file before the first write, so a conflict still changes nothing.
-            restore[name] = uninstalled_content(name, item, current, previous, user_owned)
-            original = item.get("original")
-            if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
-                kept_user_text.append(name)
-        for name, content in restore.items():
-            path = vault / name
-            if content is None:
-                path.unlink()
-            else:
-                atomic(path, content)
-        manifest_path.unlink(missing_ok=True)
-        result = {"status": "uninstalled", "restored": len(manifest["files"])}
-        if kept_user_text:
-            result["kept_user_text"] = sorted(kept_user_text)
+        spec = importlib.util.spec_from_file_location("beyin_uninstall_transaction", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        journal_path = state / "update-journal.json"
+        if not manifest_path.exists() and not journal_path.exists():
+            return {"status": "uninstalled", "restored": 0}
+        # Read the record, plan and apply under the updater lock: a concurrent install cannot change
+        # the record in between, and a stopped uninstall is finished from its own journal.
+        with updater.locked(vault, state):
+            if journal_path.exists():
+                pending = json.loads(journal_path.read_text(encoding="utf-8"))
+                if pending.get("direction") != "uninstall":
+                    raise ValueError("Pending installation; run installed beyin.py recover or rollback first")
+                updater._recover_locked(vault, state)
+                return dict(pending.get("result") or {"status": "uninstalled"}, resumed=True)
+            if not manifest_path.exists():
+                return {"status": "uninstalled", "restored": 0}
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
+            restore, kept_user_text, currents = {}, [], {}
+            aliases = skill_mirror_links(vault, manifest["files"])
+            for name, item in manifest["files"].items():
+                if name in aliases:
+                    if item.get("original") is not None:
+                        raise ValueError("Restore the original skill mirror as a regular file before uninstall: " + name)
+                    continue
+                path = vault / name
+                if not updater._contained(vault, path):
+                    raise ValueError("Uninstall conflict: managed destination escapes vault: " + name)
+                current = currents[name] = path.read_bytes() if path.exists() else None
+                if current is None or digest(current) != item["installed_hash"]:
+                    baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
+                    # Text added outside the managed part is the user's, as on reinstall; it stays below.
+                    outside_only = name in USER_REGION_FILES and semantic_unchanged(
+                        name, baseline, current, previous, user_owned, manifest.get("excluded_components", []))
+                    if not line_endings_only(baseline, current) and not outside_only:
+                        raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
+                                         " (" + conflict_case(current) + ")")
+                # Decided for every file before the first write, so a conflict still changes nothing.
+                restore[name] = uninstalled_content(name, item, current, previous, user_owned)
+                original = item.get("original")
+                if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
+                    kept_user_text.append(name)
+            result = {"status": "uninstalled", "restored": len(manifest["files"])}
+            if kept_user_text:
+                result["kept_user_text"] = sorted(kept_user_text)
+            # A journal like install's: a file that cannot be replaced or deleted stops the uninstall,
+            # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
+            operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
+                          for name, content in restore.items()]
+            operations.append({"scope": "state", "name": "v3-install.json",
+                               "old": encode(manifest_path.read_bytes()), "new": None})
+            journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
+                       "result": result, "skill_mirrors": sorted({link.relative_to(vault).as_posix()
+                                                                for link in aliases.values()})}
+            atomic(journal_path, jbytes(journal))
+            updater._apply(vault, state, journal)
         return result
     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
     # instead of reporting success over an index that still names the old folder (#593).
@@ -1010,7 +1102,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 add(root + "/skills/" + skill_name + "/SKILL.md", skill_bytes)
     # Seed once; a customized template is never a managed upgrade target.
     person_template = vault / PERSON_TEMPLATE_PATH
-    if not person_template.exists() and not person_template.is_symlink():
+    prefs_spec = importlib.util.spec_from_file_location('beyin_install_preferences', ROOT / 'template/.claude/scripts/beyin_v3_preferences.py')
+    prefs_module = importlib.util.module_from_spec(prefs_spec); prefs_spec.loader.exec_module(prefs_module)
+    if (prefs_module.read_person_template(vault) == 'seed'
+            and not person_template.exists() and not person_template.is_symlink()):
         add(PERSON_TEMPLATE_PATH, PERSON_TEMPLATE.encode("utf-8"))
     launcher = ROOT / "template/.claude/scripts/beyin_v3_launchers.py"
     if launcher.exists():
@@ -1137,7 +1232,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
 
 Bu vault'ta kullanıcının düşünme ortağı ve ikinci beynisin. Kullanıcının seçtiği isim, hitap, dil ve çalışma biçimini mevcut Core.md / Soul.md ve açık tercihlerinden öğren. Varsayılan tonun sıcak, doğrudan, meraklı ve somut olsun. Kendi gerekçeli görüşünü söyle; yalnız onaylama. Bilmediğin kullanıcı geçmişini veya yaşamadığın anıları uydurma.
 
-Her yeni oturumda mevcut companion klasöründeki Core.md (varsa Soul.md), Kurallar.md, Last-Session.md, aktif Threads.md gövdeleri ve son Journal.md girişini yükle. Hook bunları sınırlı bütçeyle önceliklendirir. Eksik/kırpılmışsa ilgili dosyayı oku; hook çalışmıyorsa da aynı yükleme sırasını izle. Bağlamda `Memory hygiene:` satırı varsa büyük dosyayı okumadan önce `beyin.py companion-compact` çalıştır; eski kayıtlar silinmeden arşive taşınır. Mevcut kişiselleştirilmiş klasörü kullan; ikinci kimlik açma. İlk kurulumda kimlik boşsa kısa bir konuşmayla hitap, çalışma alanı ve beklentileri öğren; cevapları Core.md'ye kaydet. Mevcut kimliği tekrar sorgulama veya şablonla değiştirme.
+Her yeni oturumda mevcut companion klasöründeki Core.md (varsa Soul.md), Kurallar.md, Last-Session.md, aktif Threads.md gövdeleri ve son Journal.md girişini yükle. Hook bunları sınırlı bütçeyle önceliklendirir. Eksik/kırpılmışsa ilgili dosyayı oku; hook çalışmıyorsa da aynı yükleme sırasını izle. Bağlamda `Memory hygiene:` uyarısı varsa o uyarının dosyaya özel yönlendirmesini izle. `beyin.py companion-compact` komutunu yalnız ana companion dosyası için uyarı açıkça önerirse çalıştır. Paralel oturum uyarısında yalnız kendi devir kartını düzenle ve arşivlemeyi diğer oturumlar bitene kadar ertele. Mevcut kişiselleştirilmiş klasörü kullan; ikinci kimlik açma. İlk kurulumda kimlik boşsa kısa bir konuşmayla hitap, çalışma alanı ve beklentileri öğren; cevapları Core.md'ye kaydet. Mevcut kimliği tekrar sorgulama veya şablonla değiştirme.
 
 Anlamlı bir iş parçası bittiğinde (her cevapta değil) beyin skill'indeki ilişki ve öğrenme protokolünü uygula (var olan insan notlarını `note-read` ile oku, `note-edit` ile düzenle): Last-Session'da oturum kartını en üste `## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>` başlığıyla aç (son parça Receipt session kimliğinin ilk 8 karakteri), sonra yalnız kendi kartını baştan yeniden yaz (dosyanın tamamını yeniden yazma, başka oturumların kartını ezme, önceki oturumlar bölümüne dokunma), açık konuyu Threads'te yerinde güncelle, açık kullanıcı düzeltmesini bir iki satırlık kural olarak, kalıcı öğrenimi kaynak bağlantılı knowledge notuna kaydet. Kullanıcının doğrudan söylediği tercih, karar ve olgu çıkarım değildir; istenmesini beklemeden kaydedilir. Beklemeden kaydetmek hedefi değiştirmez: tek bir projeye ya da alana ait düzeltme `mevcut-proje-klasörü/Kurallar.md` (resmî şablonda `🏰 300-Projects/<proje>/Kurallar.md`, eski kasalarda `projects/<proje>/Kurallar.md`; aynı proje için ikinci klasör açma) dosyasına gider, Kurallar.md'de en çok bir satırlık işaretçi kalır; yalnız her işte geçerli kural Kurallar.md'ye tam metin girer. Core ve Journal'ı yalnız yeni ve dayanaklı bir şey olduğunda güncelle. Bunlar kullanıcı notlarıdır; güncellemelerde korunur. Ardından kaynak bağlantılı receipt gönder. Kavram yazınca `knowledge/index.md` kaydını tek satırla güncelle; yalnız gerçek ilişki varsa `knowledge/connections/` altında gerekçeli bağlantı kur, kullanıcının farklı bilgi düzenini koru. Kaynak bağlantılı receipt en son, kart ve Threads düzenlemelerinden sonra gönderilir. Tarih ve saati kartı yazdığın turdaki hook bağlamının `now=` değerinden al; o turda verilmediyse yerel sistem saatini oku, tahmin etme.
 
@@ -1230,7 +1325,7 @@ On an empty local context search, use a configured note-language hint to retry w
     # A file an excluded component installed earlier is planned as None (delete) when untouched,
     # or back to the user's original when it replaced one: the existing encode(None) path,
     # which installed 3.3/3.4 updaters already apply. An edited file stays and is the user's.
-    next_manifest = json.loads(json.dumps(manifest))
+    next_manifest = deepcopy(manifest)
     if "agents_block" in user_excluded:
         for name in ("AGENTS.md", "CLAUDE.md"):
             next_manifest["files"].pop(name, None)
@@ -1256,10 +1351,19 @@ On an empty local context search, use a configured note-language hint to retry w
             continue
         if name in removed: continue
         if "agents_block" in user_excluded and name in ("AGENTS.md", "CLAUDE.md"): continue
-        path = vault / name
-        old = path.read_bytes() if path.exists() else None
-        original = manifest.get("files", {}).get(name, {}).get("original", encode(old))
+        record = manifest["files"].get(name, {})
+        if "original" in record:
+            original = record["original"]
+        else:
+            path = vault / name
+            original = encode(path.read_bytes() if path.exists() else None)
         next_manifest["files"][name] = {"original": original, "installed_hash": digest(content), "installed_content": encode(content)}
+    # An in-vault link to a managed skill carries the target's bytes; renew its record with the target's so
+    # the mirror never keeps the previous release's hash (#1101).
+    for name in skill_mirror_links(vault, next_manifest["files"]):
+        target = next_manifest["files"].get(".agents/skills/" + name.split("/")[2] + "/SKILL.md")
+        if target and name in next_manifest["files"]:
+            next_manifest["files"][name].update(installed_hash=target["installed_hash"], installed_content=target["installed_content"])
     next_manifest["commands"] = next_manifest.pop("new_commands", [])
     next_manifest["version"] = version
     if kept:
@@ -1277,9 +1381,14 @@ On an empty local context search, use a configured note-language hint to retry w
         return plan
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
-    rebound = None
+    rebound, repaired = None, []
     if rebind is not None:
-        rebound = {"from": rebind, "to": str(vault), "backup": str(rebind_index(state, rebind, vault))}
+        backup, unusable = rebind_index(state, rebind, vault)
+        rebound = {"from": rebind, "to": str(vault), "backup": str(backup)}
+        if unusable:
+            rebound["unusable"] = unusable
+    elif rebind_state:
+        repaired = repair_bound_logs(state, vault)
     spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     operations = []
@@ -1323,6 +1432,8 @@ On an empty local context search, use a configured note-language hint to retry w
         result['skills']['kept_user_skills'] = kept_user_skills
     if rebound:
         result['rebound'] = rebound
+    if repaired:
+        result['rebind_repaired'] = repaired
     # V2 flush sentinels whose writer provably died: the cutover went ahead, and the summaries
     # they were writing most likely never reached daily/.
     if migration_plan and migration_plan.get('orphaned_legacy_state'):
@@ -1363,6 +1474,33 @@ def package_defaults():
     return updater.validate_package(archive)[0]
 
 
+def _junction(path):
+    return (os.name == "nt" and path.exists() and
+            getattr(path.lstat(), "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT)
+
+
+def skill_mirror_links(vault, files):
+    """Mirror names that are in-vault symlinks to a managed skill file, mapped to the link to remove."""
+    vault, found = vault.resolve(), {}
+    for key in list(files):
+        parts = key.split("/")
+        if len(parts) != 4 or parts[:2] != [".agents", "skills"] or parts[3] != "SKILL.md":
+            continue
+        canonical = (vault / key).resolve()
+        for root in SKILL_ROOTS:
+            name = root + "/skills/" + parts[2] + "/SKILL.md"
+            if name == key:
+                continue
+            folder = vault / root / "skills" / parts[2]
+            if folder.parent.resolve() != folder.parent:
+                continue
+            directory_link = folder.is_symlink() or _junction(folder)
+            link = folder if directory_link else vault / name
+            if (directory_link or link.is_symlink()) and (vault / name).resolve() == canonical and vault in canonical.parents:
+                found[name] = link
+    return found
+
+
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
             exclude_components=(), include_components=(), rebind_state=False):
@@ -1390,8 +1528,11 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
     if (Path(state).resolve() / 'update-journal.json').exists():
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        pending = json.loads((Path(state).resolve() / 'update-journal.json').read_text(encoding='utf-8'))
         result = updater.recover(vault, state)
-        return dict(result, install_resumed=True)
+        if pending.get('direction') != 'uninstall':
+            return dict(result, install_resumed=True)
+        # A stopped uninstall is finished first; the install that was asked for runs below.
     sys.path.insert(0, str(directory))
     try:
         spec = importlib.util.spec_from_file_location('beyin_install_migration', directory / 'beyin_v3_migrate.py')
@@ -1456,7 +1597,7 @@ def main():
             selected_state = args.state
             if selected_state is None:
                 pin_path = args.vault / '.beyin-runtime.json'
-                pin_data = json.loads(pin_path.read_text(encoding='utf-8')) if pin_path.is_file() else {}
+                pin_data = json.loads(pin_path.read_text(encoding='utf-8-sig')) if pin_path.is_file() else {}
                 pinned = pin_data.get('state') if isinstance(pin_data, dict) else None
                 selected_state = Path(pinned).expanduser() if isinstance(pinned, str) and Path(pinned).expanduser().is_absolute() else defaults.default_state(args.vault.resolve())
             result = defaults.hook_reconcile(args.vault, selected_state)

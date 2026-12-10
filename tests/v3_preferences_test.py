@@ -101,7 +101,8 @@ class PreferencesTest(unittest.TestCase):
     def test_human_preferences_shows_active_daily_layout(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
-        for layout, expected in (('flat', 'daily/YYYY-MM-DD.md'), ('v3', 'daily/v3/YYYY-MM-DD.md')):
+        for layout, expected in (('flat', 'daily/YYYY-MM-DD.md'), ('v3', 'daily/v3/YYYY-MM-DD.md'),
+                                 ('off', 'receipt gorunumleri kapali')):
             result = self.cli('preferences', '--daily-layout', layout)
             self.assertIn('Daily duzeni: ' + layout + ' (' + expected + ')',
                           beyin_entry.human_result(result, 'preferences'))
@@ -115,6 +116,53 @@ class PreferencesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prefs.save(self.vault, changes)
         self.assertEqual(before, (self.vault / '.beyin-preferences.json').read_bytes())
+
+    def test_refused_preferences_command_saves_no_component_exclusion(self):
+        exclusions = self.vault / '.beyin-exclusions.json'
+        settings = self.vault / '.beyin-preferences.json'
+        for broken in (None, '{broken'):
+            if broken is not None:
+                settings.write_text(broken, encoding='utf-8')
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
+                                     '--vault', str(self.vault), '--state', str(self.state), '--json',
+                                     'preferences', '--exclude-component', 'skills/beyin-doktor',
+                                     '--context-chars', '50' if broken is None else '4000'],
+                                    capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertFalse(exclusions.exists(), exclusions.read_text(encoding='utf-8') if exclusions.exists() else '')
+            if broken is not None:
+                self.assertEqual(settings.read_text(encoding='utf-8'), broken)
+
+    def test_damaged_receipt_marker_refuses_before_saving_an_exclusion(self):
+        self.state.mkdir()
+        (self.state / 'receipt-notice.enabled').write_text('not empty', encoding='utf-8')
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
+                                 '--vault', str(self.vault), '--state', str(self.state),
+                                 'preferences', '--exclude-component', 'skills/beyin-doktor', '--receipt-notice', 'on'],
+                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('receipt-notice.enabled', result.stderr)
+        self.assertFalse((self.vault / '.beyin-exclusions.json').exists())
+
+    def test_invalid_release_preferences_refuse_before_any_installed_cli_write(self):
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
+                            '--state', str(self.state)], capture_output=True, env=inherited_env(), timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        release = self.state / 'release-preferences.json'
+        release.write_bytes(b'{"schema":1,"notifications":"yes"}')
+        watched = [self.vault / '.beyin-preferences.json', self.vault / '.beyin-exclusions.json', release]
+        before = [path.read_bytes() if path.exists() else None for path in watched]
+        for extra in ((), ('--update-notifications', 'on')):
+            with self.subTest(extra=extra):
+                result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences', '--json',
+                                         '--exclude-component', 'skills/beyin-doktor', '--context-chars', '4600', *extra],
+                                        capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('invalid_update_preferences', result.stdout + result.stderr)
+                after = [path.read_bytes() if path.exists() else None for path in watched]
+                for path, data in zip(watched, before):  # each case starts from the same files
+                    path.unlink(missing_ok=True) if data is None else path.write_bytes(data)
+                self.assertEqual(after, before)
 
     def test_larger_opening_budget_is_machine_local_and_rollback_safe(self):
         # #140: the opening may use up to 24000 characters, but the vault preference range
@@ -439,6 +487,52 @@ class PreferencesTest(unittest.TestCase):
                 self.assertNotIn('BEYIN_V3_SESSION_ID', res.stdout)
                 self.assertNotIn('BEYIN_INGEST_TOKEN', res.stdout)
 
+    def test_help_is_written_as_utf8_on_a_legacy_code_page(self):
+        # The help of a piped Windows console used the ANSI code page: the emoji in the
+        # --person-template help raised UnicodeEncodeError (cp1252, cp1254).
+        for encoding in ("cp1252", "cp1254"):
+            with self.subTest(encoding=encoding):
+                res = subprocess.run([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", "--help"],
+                                     capture_output=True, env=inherited_env(PYTHONIOENCODING=encoding), timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+                self.assertIn("📋", res.stdout.decode("utf-8"))
+
+    def test_abbreviated_help_is_written_as_utf8_on_a_legacy_code_page(self):
+        # argparse also takes -h and any unambiguous prefix of --help.
+        for flag in ("-h", "--hel"):
+            with self.subTest(flag=flag):
+                res = subprocess.run([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", flag],
+                                     capture_output=True, env=inherited_env(PYTHONIOENCODING="cp1254"), timeout=20)
+                self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+                self.assertIn("📋", res.stdout.decode("utf-8"))
+
+    @unittest.skipIf(os.name == 'nt', 'requires a POSIX pseudo-terminal')
+    def test_help_keeps_the_encoding_of_an_interactive_terminal(self):
+        # Only redirected help becomes UTF-8. A terminal on a legacy code page still gets its
+        # own bytes, and a character it cannot show is replaced instead of raising.
+        import errno
+        import pty
+
+        reader, writer = pty.openpty()
+        with subprocess.Popen([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", "--help"],
+                              env=inherited_env(PYTHONIOENCODING="cp1254"),
+                              stdout=writer, stderr=subprocess.PIPE) as process:
+            os.close(writer)
+            chunks = []
+            try:
+                while chunk := os.read(reader, 65536):
+                    chunks.append(chunk)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+            finally:
+                os.close(reader)
+            _, stderr = process.communicate(timeout=20)
+        shown = b"".join(chunks)
+        self.assertEqual(process.returncode, 0, stderr.decode("utf-8", "replace"))
+        self.assertIn(b"--person-template", shown)
+        self.assertNotIn("📋".encode("utf-8"), shown)
+
     def test_preferences_reports_env_overrides_only_when_active(self):
         sys.path.insert(0, str(ROOT / 'scripts'))
         import beyin_entry
@@ -466,6 +560,98 @@ class PreferencesTest(unittest.TestCase):
         self.assertIn('Ortam ayarları (bilgi): ', human)
         self.assertIn('ABSTAIN_COVERAGE=0.6', human)
         self.assertNotIn('should-not-appear', human)
+
+    def test_utf8_bom_settings_files_are_accepted_and_invalid_bom_files_still_fail(self):
+        bom = b'\xef\xbb\xbf'
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.vault / '.beyin-preferences.json').write_bytes(
+            bom + b'{"auto_sync": false, "context_chars": 3000}\n')
+        (self.vault / '.beyin-daily-layout.json').write_bytes(
+            bom + b'{"schema": 1, "daily_layout": "flat"}\n')
+        (self.vault / '.beyin-note-language.json').write_bytes(bom + b'"en"\n')
+        (self.vault / '.beyin-person-template.json').write_bytes(
+            bom + b'{"schema": 1, "person_template": "off"}\n')
+        (self.state / 'context-share.json').write_bytes(
+            bom + b'{"schema": 1, "context_share": "balanced"}\n')
+
+        self.assertFalse(prefs.read(self.vault)['auto_sync'])
+        self.assertEqual(prefs.read(self.vault)['context_chars'], 3000)
+        self.assertEqual(prefs.read_daily_layout(self.vault), 'flat')
+        self.assertEqual(prefs.read_note_language(self.vault), 'en')
+        self.assertEqual(prefs.read_person_template(self.vault), 'off')
+        self.assertEqual(prefs.read_context_share(self.state), ('balanced', True))
+
+        cli_result = self.cli('preferences')
+        self.assertFalse(cli_result['preferences']['auto_sync'])
+        self.assertEqual(cli_result['preferences']['context_chars'], 3000)
+        self.assertEqual(cli_result['daily_layout'], 'flat')
+        self.assertEqual(cli_result['note_language'], 'en')
+        self.assertEqual(cli_result['person_template'], 'off')
+        self.assertEqual(cli_result['context_share'], 'balanced')
+        self.assertNotIn('context_share_notice', cli_result)
+
+        saved = prefs.save(self.vault, {'interval_minutes': 10})
+        self.assertEqual(saved['interval_minutes'], 10)
+        self.assertEqual(prefs.read(self.vault)['context_chars'], 3000)
+        self.assertFalse((self.vault / '.beyin-preferences.json').read_bytes().startswith(bom))
+
+        # Malformed JSON after a single BOM keeps the filename in JSONDecodeError and stays untouched.
+        broken_bom = bom + b'{"auto_sync": }'
+        (self.vault / '.beyin-preferences.json').write_bytes(broken_bom)
+        with self.assertRaises(json.JSONDecodeError) as caught:
+            prefs.read(self.vault)
+        self.assertIn('.beyin-preferences.json', str(caught.exception))
+        self.assertEqual((self.vault / '.beyin-preferences.json').read_bytes(), broken_bom)
+
+        # Double BOM must still be rejected across readers.
+        (self.vault / '.beyin-preferences.json').write_bytes(bom + bom + b'{"auto_sync": false}\n')
+        with self.assertRaises(json.JSONDecodeError):
+            prefs.read(self.vault)
+        (self.vault / '.beyin-person-template.json').write_bytes(
+            bom + bom + b'{"schema": 1, "person_template": "off"}\n')
+        with self.assertRaises(ValueError):
+            prefs.read_person_template(self.vault)
+        (self.state / 'context-share.json').write_bytes(
+            bom + bom + b'{"schema": 1, "context_share": "balanced"}\n')
+        self.assertEqual(prefs.read_context_share(self.state), ('top', False))
+
+        # Invalid non-UTF-8 bytes keep failing with their expected exception types.
+        (self.vault / '.beyin-preferences.json').write_bytes(b'\xff\xfe{')
+        with self.assertRaises(UnicodeDecodeError):
+            prefs.read(self.vault)
+        (self.vault / '.beyin-person-template.json').write_bytes(b'\xff\xfe{')
+        with self.assertRaises(ValueError):
+            prefs.read_person_template(self.vault)
+
+    def test_truncated_utf8_bom_preserves_decode_error(self):
+        cases = (('.beyin-preferences.json', prefs.read),
+                 ('.beyin-daily-layout.json', prefs.read_daily_layout),
+                 ('.beyin-note-language.json', prefs.read_note_language))
+        for name, read in cases:
+            path = self.vault / name
+            for raw in (b'\xef', b'\xef\xbb'):
+                with self.subTest(name=name, raw=raw):
+                    path.write_bytes(raw)
+                    with self.assertRaises(UnicodeDecodeError) as caught:
+                        read(self.vault)
+                    self.assertIn(name, str(caught.exception))
+
+    def test_deeply_nested_settings_are_reported_as_invalid(self):
+        self.state.mkdir()
+        nested = b'[' * 1200  # Malformed even on interpreters with a deeper JSON decoder.
+        cases = (('.beyin-preferences.json', prefs.read),
+                 ('.beyin-daily-layout.json', prefs.read_daily_layout))
+        for prefix in (b'', b'\xef\xbb\xbf'):
+            raw = prefix + nested
+            for name, read in cases:
+                with self.subTest(name=name, prefix=prefix):
+                    (self.vault / name).write_bytes(raw)
+                    with self.assertRaises(json.JSONDecodeError) as caught:
+                        read(self.vault)
+                    self.assertIn(name, str(caught.exception))
+            with self.subTest(name='context-share.json', prefix=prefix):
+                (self.state / 'context-share.json').write_bytes(raw)
+                self.assertEqual(prefs.read_context_share(self.state), ('top', False))
 
 
 class EnvOverrideAllowlistTest(unittest.TestCase):

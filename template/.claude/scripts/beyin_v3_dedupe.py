@@ -84,7 +84,7 @@ def read_settings(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(data, dict) or set(data) - {'schema', 'enabled'} or data.get('schema', 1) != 1 \
                 or type(data.get('enabled')) is not bool:
             raise ValueError('shape')
@@ -152,7 +152,7 @@ def _read_ledger(path, now=None):
             raw = handle.read(MAX_FILE_BYTES + 1)
         if len(raw) > MAX_FILE_BYTES:
             return {}, None, None
-        value = json.loads(raw.decode('utf-8'))
+        value = json.loads(raw.decode('utf-8-sig'))
         if not isinstance(value, dict) or value.get('version') != 1:
             return {}, None, None
         at = value.get('at')

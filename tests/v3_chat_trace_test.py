@@ -154,6 +154,63 @@ class TraceTest(unittest.TestCase):
         self.trace.hint(self.state, 'claude', other)
         self.assertIn(NOTICE, self.trace.hint(self.state, 'claude', dict(other, event_id='2')))
 
+    def test_english_opt_out_alias_suppresses_this_session(self):
+        self.enable()
+        self.hint(1, prompt='Keep this chat out [NOSAVE]')
+        for n in range(2, 25):
+            self.assertEqual(self.hint(n), '')
+        with self.assertRaisesRegex(ValueError, 'suppressed'):
+            self.write()
+
+    def test_unreadable_receipt_marker_keeps_trace_silent_and_refuses_the_write(self):
+        self.enable()
+        folder = (self.state / 'receipt-reminders').resolve()
+        folder.mkdir()
+        lstat = os.lstat
+        blocked = set()
+
+        def unreadable_marker(path, *args, **kwargs):
+            if isinstance(path, Path) and path.parent.resolve() / path.name in blocked:
+                raise PermissionError('synthetic marker access denied')
+            return lstat(path, *args, **kwargs)
+
+        for suffix, error in (('.optout', 'suppressed'), ('.done', 'cannot be read'),
+                              ('.kdone', 'cannot be read')):
+            with self.subTest(suffix=suffix):
+                raw = 'synthetic-unreadable' + suffix
+                digest = hashlib.sha256(raw.encode()).hexdigest()
+                marker = folder / (digest + suffix)
+                marker.touch()
+                blocked.add(marker)
+                with patch.object(os, 'lstat', side_effect=unreadable_marker):
+                    with self.subTest(operation='hint'):
+                        self.assertEqual([self.hint(n, session_id=raw) for n in (1, 2)], ['', ''])
+                    with self.subTest(operation='write'):
+                        with self.assertRaisesRegex(ValueError, error):
+                            self.trace.write(self.vault, self.state, 'claude', digest[:24], 'Sentetik özet.')
+                self.assertFalse((self.vault / 'knowledge/conversations').exists())
+                if suffix != '.optout':
+                    self.assertEqual(self.hint(3, session_id=raw), '')
+                    self.assertIn(NOTICE, self.hint(4, session_id=raw))
+
+        with patch.object(os, 'lstat', side_effect=unreadable_marker):
+            self.assertEqual(self.hint(1), '')
+            self.assertIn(NOTICE, self.hint(2))
+            self.assertEqual(self.write()['status'], 'written')
+
+    def test_receipt_optout_follows_filesystem_case_matching(self):
+        self.enable()
+        folder = self.state / 'receipt-reminders'
+        folder.mkdir()
+        digest = hashlib.sha256(b'synthetic-chat').hexdigest()
+        (folder / (digest.upper() + '.OPTOUT')).touch()
+        if (folder / (digest + '.optout')).is_file():
+            with self.assertRaisesRegex(ValueError, 'suppressed'):
+                self.write()
+            self.assertFalse((self.vault / 'knowledge/conversations').exists())
+        else:
+            self.assertEqual(self.write()['status'], 'written')
+
     def test_written_checkpoint_resets_gap_but_not_lifetime_notice_limit(self):
         self.enable()
         self.hint(1)
@@ -568,6 +625,48 @@ class InstalledTraceTest(unittest.TestCase):
                               cwd=self.vault, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
 
+    def test_kaydetme_said_while_trace_was_off_still_holds_after_it_is_turned_on(self):
+        # The receipt reminder hook marks [kaydetme] even while chat trace is off; backfill
+        # already honours that marker, so the live hint and write must not bypass it.
+        self.hook(1, prompt='Bu konuşmayı [kaydetme]')
+        self.hook(1, session_id='synthetic-quiet', prompt='Bunu da [kaydetme]')
+        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.optout'))), 2)
+        (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
+        for turn in range(2, 12):
+            self.assertNotIn(NOTICE, json.dumps(self.hook(turn)))
+        # The hinted session, and one whose summary is written without any further prompt.
+        for raw in (b'synthetic-chat', b'synthetic-quiet'):
+            session = hashlib.sha256(raw).hexdigest()[:24]
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'),
+                                   'chat-trace', 'write', '--harness', 'claude', '--session', session,
+                                   '--text', 'Bu oturum kaydedilmemeliydi.'],
+                                  capture_output=True, text=True, encoding='utf-8', env=self.env,
+                                  cwd=self.vault, timeout=30)
+            self.assertNotEqual(done.returncode, 0, done.stdout)
+            self.assertIn('suppressed', done.stderr + done.stdout)
+        self.assertFalse((self.vault / 'knowledge/conversations').exists())
+        # Another session is untouched.
+        self.hook(1, session_id='synthetic-open')
+        self.assertIn(NOTICE, json.dumps(self.hook(2, session_id='synthetic-open')))
+
+    def test_unreadable_opt_out_markers_refuse_the_write_without_blaming_kaydetme(self):
+        import beyin_v3_chat_trace as trace
+        (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
+        folder = (self.state / 'receipt-reminders').resolve()
+        folder.mkdir(exist_ok=True)
+        session = hashlib.sha256(b'synthetic-chat').hexdigest()[:24]
+        scandir = os.scandir
+
+        def unreadable_folder(path):
+            if isinstance(path, (str, os.PathLike)) and Path(path).resolve() == folder:
+                raise PermissionError('synthetic folder access denied')
+            return scandir(path)
+
+        with patch.object(os, 'scandir', side_effect=unreadable_folder):
+            with self.assertRaisesRegex(ValueError, 'cannot be read'):
+                trace.write(self.vault, self.state, 'claude', session, 'Sentetik özet.')
+        self.assertFalse((self.vault / 'knowledge/conversations').exists())
+
     def test_metadata_only_and_disabled_configuration_keep_output_unchanged(self):
         baseline = self.hook(1)
         (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":false}', encoding='utf-8')
@@ -619,21 +718,21 @@ class InstalledTraceTest(unittest.TestCase):
                                 cwd=self.vault, timeout=30)
         self.assertEqual(on_res.returncode, 0, on_res.stderr + on_res.stdout)
 
-        # SessionStart answers the first prompt; its matching PreInvocation is quiet.
-        ag_hook('SessionStart', lastUserInput='ilk soru')
-        self.assertEqual(ag_hook('PreInvocation', invocationNum=0, initialNumSteps=1, lastUserInput='ilk soru'), {})
+        # The native opening supplies companion context; actual user turns start at PreInvocation.
+        opening = ag_hook('SessionStart', lastUserInput='ilk soru')
+        self.assertNotIn(NOTICE, json.dumps(opening))
+        t1 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=1, lastUserInput='ilk soru')
+        self.assertNotIn(NOTICE, json.dumps(t1))
 
-        # Turn 2 (1st UserPromptSubmit): counted once, duplicate step does not double-count.
+        # The second actual user turn emits exactly one hint, even if the hook repeats the step.
         t2 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=3, lastUserInput='ikinci soru')
-        self.assertNotIn(NOTICE, json.dumps(t2))
-        t2_dup = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=3, lastUserInput='ikinci soru')
-        self.assertNotIn(NOTICE, json.dumps(t2_dup))
-
-        # Turn 3 (2nd UserPromptSubmit): emits [Sohbet izi] hint with --harness antigravity.
-        t3 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=5, lastUserInput='ucuncu soru')
-        ephemeral = t3.get('injectSteps', [{}])[0].get('ephemeralMessage', '')
+        ephemeral = t2.get('injectSteps', [{}])[0].get('ephemeralMessage', '')
         self.assertIn(NOTICE, ephemeral)
         self.assertIn('--harness antigravity --session ' + session, ephemeral)
+        t2_dup = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=3, lastUserInput='ikinci soru')
+        self.assertNotIn(NOTICE, json.dumps(t2_dup))
+        t3 = ag_hook('PreInvocation', invocationNum=0, initialNumSteps=5, lastUserInput='ucuncu soru')
+        self.assertNotIn(NOTICE, json.dumps(t3))
 
         # Wakeup turn after PLANNER_RESPONSE stays quiet.
         self.assertEqual(ag_hook('PreInvocation', invocationNum=0, initialNumSteps=6, lastUserInput='ucuncu soru'), {})

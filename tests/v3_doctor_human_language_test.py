@@ -154,6 +154,7 @@ ATTENTION_GRID = (
     ('scheduled check failed and a live fault', {'scheduled_check': {'status': 'error', 'age_hours': 3, 'error': 'RuntimeError'},
                                                  'skill_conflicts': ['beyin']}, 2),
     ('devices invalid', {'devices': {'valid': False}}, 1),
+    ('devices pending stash', {'devices': {'enabled': True, 'valid': True, 'level': 'computers', 'stash_count': 2}}, 1),
     ('devices unavailable', {'devices': {'status': 'unavailable', 'error': 'OSError'}}, 0),
     ('index scope unavailable', {'index_exclusions': {'status': 'unavailable', 'error': 'OSError'}}, 1),
     ('index json invalid', {'index_exclusions': {'status': 'ok', 'excluded_dirs': [], 'error': 'not valid JSON'}}, 1),
@@ -615,6 +616,41 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
 
 
 class DoctorHumanInstalledCliTest(unittest.TestCase):
+    def test_only_managed_root_bytecode_is_exempt_from_code_directory_warning(self):
+        with tempfile.TemporaryDirectory(prefix='v3-doctor-bytecode-') as tmp:
+            root = Path(tmp)
+            vault = root / 'vault'
+            vault.mkdir()
+            env = isolated_env(root / 'home')
+            installed = install(vault, root / 'state', env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            entry = vault / 'beyin.py'
+            compiled = run_python('-m', ['py_compile', str(entry)], vault, env)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            cache = vault / '__pycache__'
+            bytecode = list(cache.glob('beyin.cpython-*.pyc'))
+            self.assertEqual(len(bytecode), 1)
+
+            def boundary():
+                result = run_python(entry, ['doctor', '--json'], vault, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)['boundary']
+
+            clean = boundary()
+            self.assertEqual(clean['code_dirs'], [])
+            self.assertFalse(any(finding.startswith('code_inside_vault:') for finding in clean['findings']))
+            self.assertTrue(bytecode[0].is_file())
+
+            nested = vault / 'notes' / '__pycache__'
+            nested.mkdir(parents=True)
+            (nested / bytecode[0].name).touch()
+            self.assertEqual(boundary()['code_dirs'], ['notes/__pycache__'])
+
+            (cache / 'other.cpython-314.pyc').touch()
+            mixed = boundary()
+            self.assertEqual(mixed['code_dirs'], ['__pycache__', 'notes/__pycache__'])
+            self.assertTrue(any(finding.startswith('code_inside_vault:') for finding in mixed['findings']))
+
     def test_installed_doctor_human_vs_json_healthy_and_over_limit(self):
         with tempfile.TemporaryDirectory(prefix='v3-doctor-human-tr-') as tmp:
             root = Path(tmp)

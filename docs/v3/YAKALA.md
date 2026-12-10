@@ -24,6 +24,8 @@ Kurulum şunları yapar:
 
 Kısayol ek paket istemez; Python'un kendisiyle çalışır. Mac'te bir oturum açılış servisi
 (LaunchAgent), Windows'ta oturum açılışında başlayan küçük bir dinleyici tuşu dinler.
+Mac'te LaunchAgent hata çıktısı `~/Library/Logs/beyin-yakala.log` dosyasına yazılır; launchd bu dosyayı
+süreçten önce açtığı için kasa harici bir diskteyse bile yolu kasadan bağımsız kalır.
 Yalnız şablon ve skill istiyorsan: `python3 beyin.py yakala kur --kisayol-yok`.
 
 **Mevcut kurulum:** [#299 güvenlik güncellemesini](YAKALA-GUVENLIK-299.md) aldıktan sonra
@@ -31,6 +33,11 @@ vault klasöründe `python3 beyin.py yakala kur` komutunu bir kez yeniden çalı
 (Windows'ta `py -3 beyin.py yakala kur`). Böylece daha önce yazılmış `beyin-yakala` skill'i
 yeni güvenilmeyen içerik ve rastgele sınır kurallarını alır. Yalnız şablon/skill kullanıyorsan
 `--kisayol-yok` ekle; kullanıcının kendi işaretsiz skill'i korunur.
+
+Etkileşimli kart işleme tercihleriniz için yönetilen skill'i değiştirmek yerine
+vault kökünde `.agents/skills-local/beyin-yakala.md` kullanabilirsiniz. Yenilenen
+skill, ilk kartı işlemeden önce bu eki okumayı ister. Bu, açılış bağlamını büyütmez
+ve kısıtlı arka plan ajanına ek dosya izni vermez.
 
 ### Linux
 
@@ -363,7 +370,10 @@ uzun kaynak listesi fare tekerleği veya PgUp/PgDn ile kaydırılır. Not kutusu
 ipuçları yerinde kalır. Pencere görüntüsü kullanıcı seçmeden karta eklenmez; link ve görüntü
 birlikte kaydedilebilir.
 
-Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Sayfa kimliği her
+Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Kart `cikarildi`,
+`islendi` veya `hata` durumundaysa durum değişmez ve toplu `isle` kartı almaz; ilk ham çıktı
+(`.ham/<id>.md`) korunur. Çıktı durumu ve yeniden işleme komutunu kartın dosya adıyla (`yakala isle <id>.md`) bildirir.
+Sayfa kimliği her
 sistemde aynı kuralla hesaplanır (senkronlanan bir vault'u Mac ve Windows birlikte okuyabilir):
 aynı YouTube videosu (`youtu.be`, `watch?v=`, `shorts/`, `live/`, `embed/`, `music.youtube.com`)
 ve aynı X/Twitter gönderisi tek kartta toplanır; alan adı tam eşleşir (`notyoutube.com` YouTube
@@ -510,6 +520,7 @@ Ne yapar, ne yapmaz:
   sonra biraz daha sürebilir.
 - Kopyala bir dışarı verme işlemidir. Önce kaydın şimdi de aynı içerikle verilebilir olduğu
   denetlenir; not bulunduktan sonra değiştiyse ya da artık verilemiyorsa kopyalanmaz, yeniden ara.
+  Başka bir pencere kopyalama kaydını yazıyorsa Hatırla kilidin açılmasını en fazla 30 saniye bekler.
   Sonra bu makinede bir kayıt satırı açılır ve diske yazdırılır
   (`<durum klasörü>/hatirla/kopyalar.jsonl`); satır yazılamazsa hiçbir şey kopyalanmaz. Satır
   açıldıktan hemen sonra, metin çıkmadan önce kayıt bir kez daha denetlenir. Kopya
@@ -1583,6 +1594,8 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | Mail | Seçili metin; tamamı için ajanın Gmail/Outlook bağlantısı |
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
 | DOCX dosyası | Metin ve tablo hücreleri yerel olarak okunur; görsel, ek içerik veya metinsiz belge ajan incelemesine bırakılır, eksik kalan kısım kartın `uyari` alanında yazar |
+
+Yalnızca boşluk, sekme, sayfa sonu veya satır sonu içeren DOCX paragrafları yok sayılır. Kartın tek eki metin çıkarılamayan bir DOCX ise Yakala kartı `ajan-okusun` olarak işaretler.
 
 Metin ekleri UTF-8 olarak okunur; BOM çıkarılır. Kodlaması bozuk ek ham metne alınmaz, dosya adı kartta uyarı olarak gösterilir.
 

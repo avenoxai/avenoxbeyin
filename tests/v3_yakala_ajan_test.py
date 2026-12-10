@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 from v3_package_helpers import inherited_env, isolate_user_state
+from v3_yakala_pano_test import Entry as _PopupEntry, Label, StringVar
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1899,29 +1900,6 @@ class _PopupRoot(_Widget):
             handler(*args)
 
 
-class _PopupEntry(_Widget):
-    def __init__(self, root, **options):
-        self.text, self.handlers = '', {}
-        root.entry = self
-
-    def bind(self, sequence, handler, add=None):
-        self.handlers[sequence] = handler
-
-    def delete(self, first, last=None):
-        self.text = ''
-
-    def insert(self, index, text):
-        self.text += text
-
-    def get(self):
-        return self.text
-
-    def type(self, text):
-        self.handlers['<KeyPress>'](types.SimpleNamespace(char=text[0], keysym=text[0]))
-        self.insert('end', text)
-        self.handlers['<KeyRelease>'](None)
-
-
 class _PopupCanvas(_Widget):
     def __init__(self, root, **options):
         self.items = {}
@@ -1968,11 +1946,12 @@ def _host_lock_for_simulated_linux():
 
 
 class AgentPopupTest(AgentFiles):
-    def popup(self, script):
+    def popup(self, script, context=None):
         root = _PopupRoot(script)
         fake = types.ModuleType('tkinter')
         fake.Tk = lambda: root
         fake.Canvas, fake.Entry, fake.TclError = _PopupCanvas, _PopupEntry, RuntimeError
+        fake.Label, fake.StringVar = Label, StringVar
         fake.font = types.ModuleType('tkinter.font')
         fake.font.Font = lambda **options: types.SimpleNamespace(measure=lambda text: len(text) * 6)
         system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
@@ -1985,7 +1964,7 @@ class AgentPopupTest(AgentFiles):
                 patch.object(yakala, 'clipboard_image', return_value=None), \
                 patch.object(yakala, '_window_chrome'), \
                 patch.object(yakala, '_font', side_effect=lambda size, weight='normal': ('Segoe UI', size, weight)):
-            result = yakala.popup(self.vault, {}, state=self.state)
+            result = yakala.popup(self.vault, context or {}, state=self.state)
         return result, root
 
     def test_ctrl_enter_preserves_a_request_without_any_selected_source(self):
@@ -1999,6 +1978,19 @@ class AgentPopupTest(AgentFiles):
         self.assertEqual(card['meta']['durum'], 'ajanda')
         self.assertEqual(root.key_results['<Control-Return>'], 'break')
         self.spawned.assert_called_once()
+
+    def test_ctrl_enter_on_a_recaptured_finished_card_drops_the_reprocess_hint(self):
+        self.configure()
+        url = 'https://ornek.com/bitmis-yazi'
+        first = yakala.capture(self.vault, url=url, why='ilk neden', state=self.state)
+        yakala.finish(self.vault, first['id'], state=self.state)
+        result, _root = self.popup([('type', 'Bunu yeniden incele.'), ('key', '<Control-Return>')], {'url': url})
+        self.assertEqual((result['status'], result['id']), ('mevcut_karta_eklendi', first['id']))
+        self.assertEqual(yakala.find_card(self.vault, first['id'], self.state)['meta']['durum'], 'ajanda')
+        # The agent took the card: no stale state, no hint to run `isle` on an ajanda card.
+        self.assertNotIn('ipucu', result)
+        self.assertNotEqual(result.get('durum'), 'islendi')
+        self.assertNotIn('yakala isle', yakala.human(result, 'pencere'))
 
     def test_disabled_ctrl_enter_does_not_fall_through_to_plain_save(self):
         result, root = self.popup([('type', 'Bu yalnızca yazılan metin.'),

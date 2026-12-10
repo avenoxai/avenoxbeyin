@@ -74,6 +74,20 @@ def update_lines(result):
     return lines
 
 
+def openrouter_calibration_lines(result):
+    """Which OpenRouter answers may change results: only the measured model's (jev status)."""
+    block = result.get('openrouter') or {}
+    model, measured = ascii_text(block.get('model')), ascii_text(block.get('measured_model'))
+    calibration = result.get('calibration')
+    if calibration == 'measured':
+        return ['OpenRouter: puanlar yalniz olculen model (' + measured + ') cevap verdiginde sonucu degistirir.']
+    if calibration == 'checked_per_answer':
+        return ['OpenRouter modeli ' + model + ' baska bir surume gecebilir: puanlar yalniz cevabi ' + measured +
+                ' verdiginde uygulanir; baska modelin cevabi golge moddaki gibi yalniz kaydedilir.']
+    return ['OpenRouter modeli ' + model + ' olculmedi: puanlari golge moddaki gibi yalniz kaydedilir, sonuclari '
+            'degistirmez. Olculen model: ' + measured + '.']
+
+
 def jev_lines(result):
     """Shared by the jev command and the doctor summary; reads only reported fields."""
     lines = []
@@ -95,7 +109,9 @@ def jev_lines(result):
             lines.append('Laya yerel sunucusu: ' + ascii_text(result.get('laya', {}).get('base_url')) +
                          '; LAYA_HOST=127.0.0.1 ile baslat. Puanlar olcum icin kaydedilir, sonuclari degistirmez.')
     elif result.get('mode', 'off') != 'off' and not result.get('key_present'):
-        lines.append('TYPESAFE_API_KEY yok: cagrilar yerel sonuca duser.')
+        lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
+    if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
+        lines += openrouter_calibration_lines(result)
     server = result.get('server')
     if isinstance(server, dict) and server.get('checked'):
         if server.get('reachable') and server.get('pinned_model_loaded'):
@@ -366,7 +382,7 @@ def companion_opening_lines(opening):
                          'ya da açılış bütçesini (--companion-context-chars) gözden geçirin.')
         else:
             lines.append(f'{ident} açılışta çok kırpılıyor (uyarı): {ientry.get("chars", "?")} karakterin '
-                         f'yalnız {ientry.get("share", 0)} karakteri görünüyor '
+                         f'yalnız {ientry.get("source_chars", ientry.get("share", 0))} karakteri görünüyor '
                          f'(bütçe {opening.get("budget")} karakter). Açılış payını önce Kurallar.md, '
                          'Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı kısaltın veya açılış '
                          'bütçesini gözden geçirin.')
@@ -380,6 +396,14 @@ def companion_opening_lines(opening):
             lines.append(f'Journal.md açılışta kırpılıyor (bilgi): son giriş {journal_entry.get("chars", "?")} karakterin '
                          f'yalnız {journal_entry.get("share", 0)} karakteri görünüyor.')
     return lines
+
+
+def doctor_sync_status(result):
+    if 'sync_status' in result:
+        return result['sync_status']
+    health = result.get('hook-health.json')
+    sync_info = health.get('sync') if isinstance(health, dict) else None
+    return sync_info.get('status') if isinstance(sync_info, dict) else None
 
 
 def doctor_attention_count(result):
@@ -397,11 +421,9 @@ def doctor_attention_count(result):
     if not isinstance(result, dict):
         return 0
     count = 0
-    health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
-    sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
     # The sync line and the unreadable-notes block (#964) report one fault: the last sync left
     # sources out. Either one is counted once, whichever sync (hook or CLI) recorded it.
-    sync_fault = sync_info.get('status') in ('conflict', 'degraded', 'error') or bool(unreadable_notes_lines(result))
+    sync_fault = doctor_sync_status(result) in ('conflict', 'degraded', 'error') or bool(unreadable_notes_lines(result))
     if sync_fault:
         count += 1
     if missing_companion_lines(result.get('companion_sources')):
@@ -487,6 +509,8 @@ def doctor_attention_count(result):
         count += 1
     devices = result.get('devices') if isinstance(result.get('devices'), dict) else {}
     if devices.get('valid') is False:
+        count += 1
+    if isinstance(devices.get('stash_count'), int) and not isinstance(devices.get('stash_count'), bool) and devices['stash_count'] > 0:
         count += 1
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
@@ -631,6 +655,11 @@ def _client_doctor_issues(result):
     hermes_missing = cov.get('hermes_without_terminal') if isinstance(cov, dict) else None
     if type(hermes_missing) is int and hermes_missing > 0:
         add('hermes', 'kapanış sinyali eksik')
+
+    local_context = result.get('hermes_local_context')
+    if isinstance(local_context, dict) and local_context.get('enabled') is False:
+        add('hermes', 'yerel CLI/TUI otomatik bağlamı kapalı: bu Hermes revizyonu desteklenmiyor olabilir, '
+            'mesaj kanalları etkilenmiyor; kontrol için beyin_v3_hermes_compat.py check')
 
     return issues
 
@@ -937,9 +966,15 @@ def human_result(result, command, installed_version=None):
         if result.get('provider') == 'laya':
             lines += ['Saglayici: laya (yerel, model ' + ascii_text(result.get('laya', {}).get('model')) + ')',
                       'Anahtar: gerekmez' + (' (LAYA_API_KEY var)' if result.get('key_present') else '')]
+        elif provider == 'openrouter':
+            lines += ['Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' +
+                      ascii_text(result.get('openrouter', {}).get('model')) + ')',
+                      'Anahtar (OPENROUTER_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         else:
             lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
-        lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali'),
+        lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali') +
+                  (' (yalniz bu kabuk: BEYIN_JEV_DISABLE=1 yalniz onu tasiyan surecleri durdurur)'
+                   if result.get('kill_switch_source') == 'env' else ''),
                   'Son 24 saat: ' + str(result.get('last_24h', {}).get('calls', 0)) + ' cagri']
         if not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
@@ -965,7 +1000,9 @@ def human_result(result, command, installed_version=None):
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
-        if result.get('daily_layout') in ('flat', 'v3'):
+        if result.get('daily_layout') == 'off':
+            lines.append('Daily duzeni: off (receipt gorunumleri kapali)')
+        elif result.get('daily_layout') in ('flat', 'v3'):
             layout = result['daily_layout']
             lines.append('Daily duzeni: ' + layout + ' (' +
                          ('daily/YYYY-MM-DD.md' if layout == 'flat' else 'daily/v3/YYYY-MM-DD.md') + ')')
@@ -1100,6 +1137,10 @@ def human_result(result, command, installed_version=None):
             lines.append('VACUUM tamamlanamadi: ' + ascii_text(result.get('vacuum')))
         return '\n'.join(lines + ['Vault dosyalarina dokunulmadi.'])
     if command == 'feedback':
+        if isinstance(result.get('notes'), list):
+            return '\n'.join([f"ok'dan çok wrong/stale işaretli not: {len(result['notes'])}"] + [
+                f"- {item.get('source')}: ok={item.get('ok', 0)}, wrong={item.get('wrong', 0)}, stale={item.get('stale', 0)}"
+                for item in result['notes']])
         if result.get('success'):
             fb = result.get('feedback', {})
             return f"Geri bildirim kaydedildi ({result.get('target')} -> {result.get('verdict')}): ok={fb.get('ok', 0)}, wrong={fb.get('wrong', 0)}, stale={fb.get('stale', 0)}"
@@ -1171,9 +1212,7 @@ def human_result(result, command, installed_version=None):
         if result.get('quarantined_hook_events'):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
-        health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
-        sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
-        if sync_info.get('status') in ('conflict', 'degraded', 'error'):
+        if doctor_sync_status(result) in ('conflict', 'degraded', 'error'):
             lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:
@@ -1214,11 +1253,16 @@ def human_result(result, command, installed_version=None):
                          '. Eski kopyayı güncelleyin veya kaldırın.')
         lines += lifecycle_lines(result)
         jev = result.get('jev') or {}
-        if jev.get('mode', 'off') == 'off':
+        if jev.get('kill_switch_source') == 'env' and jev.get('saved_mode', 'off') != 'off':
+            lines.append('Akıllı bağlam desteği (Jev): yalnız bu kabukta kapalı (BEYIN_JEV_DISABLE=1 yalnız onu '
+                         'taşıyan süreçleri durdurur); kayıtlı mod: ' +
+                         _doctor_jev_mode(jev.get('saved_mode'), jev.get('provider')) + '.')
+        elif jev.get('mode', 'off') == 'off':
             lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
             lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
-                         (', sağlayıcı: laya (' if jev.get('provider') == 'laya' else ' (') + 'otomatik bağlam: ' +
+                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter')
+                          else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
                          str(jev.get('last_24h', {}).get('calls', 0)) + ' çağrı')
             if jev.get('context_mode_notice'):
@@ -1501,6 +1545,10 @@ def human_result(result, command, installed_version=None):
         elif devices.get('enabled'):
             lines.append('Çoklu cihaz: ' + plain_text(devices.get('level')) +
                          (' / ' + plain_text(devices['phone_sync']) if devices.get('phone_sync') else ''))
+            stash_count = devices.get('stash_count')
+            if isinstance(stash_count, int) and not isinstance(stash_count, bool) and stash_count > 0:
+                lines.append('Çoklu cihaz uyarısı: Git stash içinde bekleyen ' + str(stash_count) +
+                             ' kayıt var; senkron veya sıkıştırma öncesi `git stash list` ile kontrol edin.')
         index_scope = result.get('index_exclusions') or {}
         lines += index_exclusion_lines(index_scope)
         hint = index_scope.get('vendored_hint') or {}
@@ -1820,7 +1868,8 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
-_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview', 'receipt-forget'))
+_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
+                                   'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
 
 
 def _scan_leading_argv(argv):
@@ -1864,11 +1913,30 @@ def _extract_command(argv):
     return command if command is not None else 'doctor'
 
 
+def _print_version(as_json):
+    """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
+    import re
+    try:
+        version = (Path(__file__).resolve().parent / '.beyin-version').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeError):
+        version = ''
+    # Only the stamp the installer and updater write and accept. A damaged one (BOM, extra
+    # lines, control characters) is unknown, not echoed to a terminal or a legacy code page.
+    if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+        print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.'})
+              if as_json else 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.', file=sys.stderr)
+        return 1
+    print(json.dumps({'version': version}) if as_json else 'Beyin ' + version)
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
+    if argv == ['--version']:
+        return _print_version(force_json)
     found_command, default_doctor = _scan_leading_argv(argv)
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:

@@ -37,6 +37,9 @@ LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
 WIN_HOTKEY = 'CTRL+ALT+B'
 STATUSES = ('bekliyor', 'cikarildi', 'islendi', 'hata', 'ajanda', 'onay-bekliyor')
+# A new capture of the same source keeps these states: a bulk `isle` would replace `.ham/<id>.md`.
+# The user reprocesses the card by name (`yakala isle <id>`).
+DONE_STATUSES = ('cikarildi', 'islendi', 'hata')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BELOW_NORMAL = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
 
@@ -546,6 +549,7 @@ SENSITIVE_WORDS = re.compile(
     r'(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?'
     r'|(?:private|secret|password|credential)s?')
 ARCHIVE_WORDS = re.compile(r'(?:arsiv|archive)\w*')  # any suffix: "Inbox Arşivi", "Archived"
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')  # beyin_v3: yazar kasa (#1207)
 _TR_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
 
 
@@ -558,7 +562,9 @@ def _name_words(name):
 def _inbox_name(name):
     """An inbox by word ('000-Inbox', '00_INBOX', 'Gelen Kutusu'); never an archive or a kasa-class folder."""
     words = _name_words(name)
-    if any(SENSITIVE_WORDS.fullmatch(word) or ARCHIVE_WORDS.fullmatch(word) for word in words):
+    kept = [word for i, word in enumerate(words)
+            if not (i and words[i - 1] == 'yazar' and _KASA_WORD.fullmatch(word))]
+    if any(SENSITIVE_WORDS.fullmatch(word) for word in kept) or any(ARCHIVE_WORDS.fullmatch(word) for word in words):
         return False
     return any(INBOX_WORDS.fullmatch(word) for word in words) or any(
         pair in (('gelen', 'kutusu'), ('gelen', 'kutum')) for pair in zip(words, words[1:]))
@@ -1011,7 +1017,16 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                     identifiers = _capture_ids(card['meta'])
                     card['meta']['yakalama_idleri'] = identifiers + [capture_id]
                 _write_capture_card(card['path'], card['meta'], body + addition, vault, copied)
-                return {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault))}
+                result = {'status': 'mevcut_karta_eklendi', 'id': card['id'], 'path': str(card['path'].relative_to(vault)),
+                          'durum': card['meta'].get('durum')}
+                if result['durum'] in DONE_STATUSES:
+                    result['ipucu'] = ('Kart durumu ' + result['durum'] + '; yeni not kuyruga alinmadi. '
+                                       'Yeniden islemek icin: yakala isle ' +
+                                       # The file name: no flag of the entry or of `isle` ends in `.md`, so an id
+                                       # like `--json` keeps its card. `--`: `--tekrar.md` is not an option either.
+                                       ('-- ' if card['path'].name.startswith('-') else '') +
+                                       _shell_arg(card['path'].name))
+                return result
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
     if not title:
@@ -2306,25 +2321,28 @@ def listing(vault, status=None, state=None):
 
 
 def session_notice(vault, state=None):
-    count = pending(vault, state)
-    notices = []
-    if count:
-        folder = find_inbox(vault, state)
-        notices.append('Yakalanan ' + str(count) + ' kaynak bekliyor (' + folder +
-                       '). Kullanici isterse beyin-yakala skill\'iyle isle; kendiliginden baslama.')
     # Read only card heads: no worker spawn, network, or polling from SessionStart.
-    active = approval = 0
-    folder = inbox(vault, state)
+    count = active = approval = 0
+    relative = find_inbox(vault, state)
+    folder = Path(vault) / relative
     if folder.is_dir():
         for path in folder.glob('*.md'):
             try:
                 with path.open(encoding='utf-8', errors='ignore') as stream:
                     head = stream.read(600)
                 status = _card_head_status(head)
+                # pending() counts only regular files with the literal .md suffix;
+                # glob also finds .MD on Windows for the other two notices.
+                if status == 'bekliyor' and path.name.endswith('.md') and path.is_file():
+                    count += 1
                 active += status == 'ajanda'
                 approval += status == 'onay-bekliyor'
             except OSError:
                 pass
+    notices = []
+    if count:
+        notices.append('Yakalanan ' + str(count) + ' kaynak bekliyor (' + relative +
+                       '). Kullanici isterse beyin-yakala skill\'iyle isle; kendiliginden baslama.')
     if active:
         notices.append(str(active) + ' Yakala karti ajana ayrildi; ikinci kez isleme.')
     if approval:
@@ -3888,11 +3906,14 @@ def _chromium_committed_url(window, class_name):
     if not value:
         return None
     displayed = value.partition('://')[2]
-    # A missing trailing root slash is harmless. Other display transformations (www elision,
-    # percent decoding, IDN formatting) need device evidence; a conflicting URL is not accepted.
+    # A missing trailing root slash is harmless, and Chromium hides one leading "www." host label
+    # (measured on Brave 158: youtube.com/watch?v=... for https://www.youtube.com/watch?v=...).
+    # The returned URL is always the document's own. Other display transformations
+    # (percent decoding, IDN formatting) need device evidence; a conflicting URL is not accepted.
     document = urlparse(value)
     root_slash = document.path == '/' and not document.query and not document.fragment
-    if first != displayed and not (root_slash and first == displayed[:-1]):
+    shown = (displayed, displayed[4:]) if displayed.startswith('www.') else (displayed,)
+    if not any(first == text or (root_slash and first == text[:-1]) for text in shown):
         return None
     if _uia_address_bar(window, class_name) != first or _win_foreground({'hwnd': window}) != window:
         return None
@@ -4373,6 +4394,30 @@ def _source_row_layout(count, room):
     return max(36, min(44, (room + 4) // max(count, 1))) - 4, 4
 
 
+def _source_list_heights(content_height, room):
+    """(viewport, scroll height) of the source list.
+
+    A canvas shows rows 0..height-1, so an outline drawn on its last row is cut off. The cards start one
+    pixel down and the list keeps one more pixel below the last card, so both edges of every card show.
+    """
+    return min(content_height, room) + 2, content_height + 2
+
+
+WIN_ICON_FONTS = ('Segoe Fluent Icons', 'Segoe MDL2 Assets')
+CHECK_BOX, CHECK_BOX_CHECKED = '\ue739', '\ue73d'  # Checkbox, CheckboxCompositeReversed
+
+
+def _check_glyph_font(families, windows=None):
+    """The Windows icon font that draws a check box, or None.
+
+    Tk on Windows draws polygons without anti-aliasing, and Segoe UI has no '✓', so the fallback glyph
+    came out jagged. The icon font draws the box and its tick as one smoothed glyph of the same size.
+    """
+    if not (os.name == 'nt' if windows is None else windows):
+        return None
+    return next((family for family in WIN_ICON_FONTS if family in families), None)
+
+
 def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt', entry=None, reveal=None, layout=(58, 8)):
     """Independent source cards with a check box and a shortcut badge; consume shortcuts before Entry's class bindings.
 
@@ -4386,6 +4431,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
     name_font, detail_font, badge_font = _font(12, 'bold'), _font(11), _font(10, 'bold')
     badge_measure = tkfont.Font(root=root, font=badge_font).measure
     name_measure = tkfont.Font(root=root, font=name_font).measure
+    icons = _check_glyph_font(set(getattr(tkfont, 'families', lambda **_options: ())(root=root)))
     mark = 9 if height >= 40 else 8
 
     def paint():
@@ -4395,8 +4441,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
                                  outline=P['accent'] if on else P['faint'] if hover else P['card_line'])
             canvas.itemconfigure(tile['name'], fill=P['text'] if on else P['soft'])
             canvas.itemconfigure(tile['detail'], fill=P['soft'] if on else P['muted'])
-            canvas.itemconfigure(tile['mark'], fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
-            canvas.itemconfigure(tile['tick'], state='normal' if on else 'hidden')
+            if tile['fill'] is not None:
+                canvas.itemconfigure(tile['fill'], state='normal' if on else 'hidden')
+                canvas.itemconfigure(tile['mark'], state='hidden' if on else 'normal', fill=P['soft'] if hover else P['faint'])
+            else:
+                canvas.itemconfigure(tile['mark'], fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
+            canvas.itemconfigure(tile['tick'], state='normal' if on and tile['fill'] is None else 'hidden')
             if tile['badge'] is not None:
                 canvas.itemconfigure(tile['badge'], fill=P['chip'] if on else P['key'], outline=P['accent'] if on else P['key_line'])
                 canvas.itemconfigure(tile['keys'], fill=P['chip_text'] if on else P['muted'])
@@ -4406,7 +4456,12 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
         card = _round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])
         # Links can be combined now, so every source is a check box.
         cx = pad + 18 + mark
-        shape = _round_rect(canvas, cx - mark, middle - mark, cx + mark, middle + mark, 5, width=1.5)
+        if icons:
+            fill = canvas.create_text(cx, middle, text=CHECK_BOX_CHECKED, font=(icons, 15), fill=P['accent'], state='hidden')
+            shape = canvas.create_text(cx, middle, text=CHECK_BOX, font=(icons, 15), fill=P['faint'])
+        else:
+            fill = None
+            shape = _round_rect(canvas, cx - mark, middle - mark, cx + mark, middle + mark, 5, width=1.5)
         tick = canvas.create_text(cx, middle, text='✓', fill=P['accent_text'], font=_font(10, 'bold'))
         text_x = cx + mark + 14
         right = width - pad - 14
@@ -4442,7 +4497,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
                                            text=_fit(canvas, source['label'], name_font, right - text_x))
             detail = canvas.create_text(text_x, middle + 11, anchor='w', font=detail_font,
                                         text=_fit(canvas, value, detail_font, right - text_x))
-        tile = dict(source=source, card=card, name=name_item, detail=detail, mark=shape, tick=tick,
+        tile = dict(source=source, card=card, name=name_item, detail=detail, mark=shape, tick=tick, fill=fill,
                     badge=badge, keys=keys_text, hover=False)
         tiles.append(tile)
 
@@ -4457,7 +4512,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             tile['hover'] = entered
             canvas.configure(cursor='hand2' if entered else '')
             paint()
-        for item in [card, shape, tick, name_item, detail, badge, keys_text] + extras:
+        for item in [card, fill, shape, tick, name_item, detail, badge, keys_text] + extras:
             if item is None:
                 continue
             canvas.tag_bind(item, '<Button-1>', toggle)
@@ -5200,6 +5255,72 @@ PALETTE = dict(PALETTES[_system_theme()])
 KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REPO', 'pdf': 'PDF', 'makale': 'SAYFA'}
 
 
+def _aa_round_rect_rows(w, h, r, fill, outline, width, bg):
+    """Rows of '#rrggbb' strings for an anti-aliased rounded rectangle, pre-blended over `bg`.
+
+    Tk on Windows draws polygons without anti-aliasing, so rounded corners come out stepped. Coverage
+    comes from each pixel centre's signed distance to the shape. Only the corner bands are computed;
+    straight edges and middle rows repeat, so a 560x300 card takes tens of milliseconds, not hundreds.
+    """
+    hexrgb = lambda c: tuple(int(c.lstrip('#')[k:k + 2], 16) for k in (0, 2, 4))
+    B, F, O = hexrgb(bg), hexrgb(fill), hexrgb(outline)
+    w, h = int(w), int(h)
+    hw, hh = w / 2, h / 2
+    band = int(r + width + 2)  # past this distance from an edge the corner no longer matters
+
+    def colour(i, j):
+        dx = abs(i + 0.5 - hw) - (hw - r)
+        dy = abs(j + 0.5 - hh) - (hh - r)
+        d = (max(dx, 0.0) ** 2 + max(dy, 0.0) ** 2) ** 0.5 + min(max(dx, dy), 0.0) - r
+        outer = min(max(0.5 - d, 0.0), 1.0)
+        inner = min(max(0.5 - d - width, 0.0), 1.0)
+        return '#%02x%02x%02x' % tuple(round(B[k] * (1 - outer) + F[k] * inner + O[k] * (outer - inner)) for k in range(3))
+
+    def row(j):
+        left = [colour(i, j) for i in range(min(band, w))]
+        if w < 2 * len(left):
+            return [colour(i, j) for i in range(w)]
+        return left + [colour(len(left), j)] * (w - 2 * len(left)) + left[::-1]
+
+    top = [row(j) for j in range(min(band, h))]
+    if h < 2 * len(top):
+        return [row(j) for j in range(h)]
+    return top + [row(len(top))] * (h - 2 * len(top)) + top[::-1]
+
+
+def _aa_round_rect(canvas, w, h, r, fill, outline, width, bg):
+    """An opaque PhotoImage of `_aa_round_rect_rows`, or None; reuse the same size and colours for this canvas."""
+    import tkinter as tk
+    key = (int(w), int(h), r, fill, outline, width, bg)
+    cache = vars(canvas).setdefault('_aa_rect_images', {})
+    if key not in cache:
+        try:
+            image = tk.PhotoImage(master=canvas, width=int(w), height=int(h))
+            image.put(' '.join('{' + ' '.join(row) + '}' for row in _aa_round_rect_rows(w, h, r, fill, outline, width, bg)))
+        except Exception:  # no image support (a stub Tk, a broken photo): callers fall back to the polygon
+            image = None
+        cache[key] = image
+    return cache[key]
+
+
+def _win_dwm(hwnd):
+    """Windows 11: ask the compositor for rounded window corners and, in the dark theme, a dark caption.
+
+    Both attributes are drawn by DWM itself (anti-aliased). Older Windows ignores them and keeps square
+    corners; nothing else changes.
+    """
+    import ctypes as C
+    try:
+        dwm = C.WinDLL('dwmapi')
+        dwm.DwmSetWindowAttribute.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
+        corner = C.c_int(2)  # DWMWCP_ROUND
+        dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 33, C.byref(corner), 4)  # DWMWA_WINDOW_CORNER_PREFERENCE
+        dark = C.c_int(1 if PALETTE.get('bg') == PALETTES['dark']['bg'] else 0)
+        dwm.DwmSetWindowAttribute(C.c_void_p(hwnd), 20, C.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+    except (AttributeError, OSError):
+        pass
+
+
 def _font(size, weight='normal'):
     if sys.platform == 'darwin':
         family = '.AppleSystemUIFont'
@@ -5803,33 +5924,39 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     # Main field: a soft card with the accent ring while it has the keyboard, placeholder inside.
     y = 64
-    field = _round_rect(canvas, pad, y, W - pad, y + 56, 14, fill=P['field'], outline=P['accent'], width=1.5)
-    entry = tk.Entry(root, font=_font(15), fg=P['text'], bg=P['field'], insertbackground=P['accent'], insertwidth=2,
-                     selectbackground=P['selected'], selectforeground=P['text'],
+    field_on = field_off = None
+    if windows:  # Tk does not anti-alias polygons on Windows: the field is a smoothed image instead
+        field_on = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['accent'], 1.5, P['bg'])
+        field_off = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['card_line'], 1.5, P['bg'])
+    if field_on is not None and field_off is not None:
+        field = canvas.create_image(pad, y, image=field_on, anchor='nw')
+        field_focus = lambda on: canvas.itemconfigure(field, image=field_on if on else field_off)
+    else:
+        field = _round_rect(canvas, pad, y, W - pad, y + 56, 14, fill=P['field'], outline=P['accent'], width=1.5)
+        field_focus = lambda on: canvas.itemconfigure(field, outline=P['accent'] if on else P['card_line'])
+    note_text = tk.StringVar(master=root)
+    entry = tk.Entry(root, textvariable=note_text, font=_font(15), fg=P['text'], bg=P['field'],
+                     insertbackground=P['accent'], insertwidth=2, selectbackground=P['selected'], selectforeground=P['text'],
                      relief='flat', bd=0, highlightthickness=0)
     canvas.create_window(pad + 18, y + 12, window=entry, anchor='nw', width=W - 2 * pad - 36, height=32)
-    entry.bind('<FocusIn>', lambda _e: canvas.itemconfigure(field, outline=P['accent']))
-    entry.bind('<FocusOut>', lambda _e: canvas.itemconfigure(field, outline=P['card_line']))
+    entry.bind('<FocusIn>', lambda _e: field_focus(True))
+    entry.bind('<FocusOut>', lambda _e: field_focus(False))
     placeholder_text = 'Neden kaydediyorsun?' if (url or files or clip_text or sources) else 'Aklındakini yaz…'
-    hint = {'on': False}
+    hint = tk.Label(entry, text=placeholder_text, bg=P['field'], fg=P['faint'], font=_font(15),
+                    anchor='w', bd=0, padx=0, cursor='xterm')
 
-    def show_hint():
-        entry.delete(0, 'end')
-        entry.insert(0, placeholder_text)
-        entry.configure(fg=P['faint'])
-        entry.icursor(0)
-        hint['on'] = True
+    def show_hint(*_args):
+        if note_text.get():
+            hint.place_forget()
+        else:
+            hint.place(x=3, y=0, width=-3, relheight=1, relwidth=1)  # leave the caret visible
+
+    note_text.trace_add('write', show_hint)
+    hint.bind('<Button-1>', lambda _e: (entry.focus_set(), 'break')[-1])
+    hint.bind('<<PasteSelection>>', lambda _e: entry.event_generate('<<PasteSelection>>'))
+    show_hint()
 
     def on_key(event):
-        # Embedded windows sit above canvas items, so the hint lives inside the field itself.
-        if hint['on'] and (event.char and event.char.isprintable() or event.keysym in ('BackSpace', 'Delete')):
-            entry.delete(0, 'end')
-            entry.configure(fg=P['text'])
-            hint['on'] = False
-            if event.keysym in ('BackSpace', 'Delete'):
-                return 'break'
-        if hint['on'] and event.keysym in ('Left', 'Right', 'Home', 'End'):
-            return 'break'
         typed = _typed_char(event.char, getattr(event, 'keysym_num', None))
         if typed:
             # What Entry's own <Key> binding does with the character, instead of its '?'.
@@ -5837,19 +5964,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
             entry.tk.call('::tk::EntryInsert', str(entry), typed)
             return 'break'
 
-    def after_key(_event=None):
-        if not hint['on'] and not entry.get():
-            show_hint()
-    def on_paste(_event=None):
-        if hint['on']:
-            entry.delete(0, 'end')
-            entry.configure(fg=P['text'])
-            hint['on'] = False
     entry.bind('<KeyPress>', on_key)
-    entry.bind('<<Paste>>', on_paste, add='+')
-    entry.bind('<KeyRelease>', after_key)
-    entry.bind('<Button-1>', lambda _e: (entry.focus_set(), entry.icursor(0), 'break')[-1] if hint['on'] else None)
-    show_hint()
     y += 56 + 18
 
     if sources:
@@ -5858,20 +5973,21 @@ def popup(vault, context=None, state=None, root=None, session=None):
         y += 26
         # Cards shrink to one line first; only then does the list scroll.
         room = max(40, min(480, max_height - y - 64))  # 64: gap, hairline and footer below the list
+        room -= 2  # the pixel of air above and below the cards comes out of the same budget
         layout = _source_row_layout(len(sources), room)
         pitch = sum(layout)
         content_height = pitch * len(sources) - layout[1]  # no gap after the last card
-        viewport = min(content_height, room)
-        scrolling = content_height > viewport
+        viewport, scroll_height = _source_list_heights(content_height, room)
+        scrolling = content_height > room
         rows = tk.Canvas(root, width=W - 2 * pad, height=viewport, highlightthickness=0, bd=0, bg=P['bg'])
         canvas.create_window(pad, y, window=rows, anchor='nw', width=W - 2 * pad, height=viewport)
-        rows.configure(scrollregion=(0, 0, W - 2 * pad, content_height))
+        rows.configure(scrollregion=(0, 0, W - 2 * pad, scroll_height))
 
         def reveal(row):
             if scrolling:
-                rows.yview_moveto(min(row * pitch, content_height - viewport) / content_height)
+                rows.yview_moveto(min(row * pitch, scroll_height - viewport) / scroll_height)
 
-        _windows_source_cards(rows, root, sources, 0, W - 2 * pad, 1,
+        _windows_source_cards(rows, root, sources, 1, W - 2 * pad, 1,
                               key_label='Option' if sys.platform == 'darwin' and os.name != 'nt' else 'Alt',
                               entry=entry, reveal=reveal, layout=layout)
         if scrolling:
@@ -5938,11 +6054,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
     # Clipboard image (#274): shown before it is attached; Tab or a click takes it off or puts it back.
     if image and not windows and sources is None:
         def image_changed(on):
-            nonlocal placeholder_text
             files[:] = [image['path']] if on else []
-            placeholder_text = 'Neden kaydediyorsun?' if on else 'Aklındakini yaz…'
-            if hint['on']:
-                show_hint()
+            hint.configure(text='Neden kaydediyorsun?' if on else 'Aklındakini yaz…')
         y = _image_card(canvas, root, image, y, W, pad, image_changed)
 
     # Footer: a hairline, status on the left, key hints on the right.
@@ -6014,7 +6127,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
             chosen = _source_arguments(sources)
             url, files, text, title = chosen['url'], chosen['files'], chosen['text'], chosen['title']
             extra_urls = chosen['extra_urls']
-        why = '' if hint['on'] else entry.get().strip()
+        why = entry.get().strip()
         request = why  # Keep the current typed request, including repeated URLs and note-only captures.
         if send_agent and not request:
             canvas.itemconfigure(status, text='Ajana vereceğin isteği yaz', fill=P['accent'])
@@ -6045,6 +6158,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
                 result['ajan'] = sent
                 if sent['status'] in ('ajanda', 'ayni_ajan_isi'):
                     message = '✓  Kaydedildi · Ajan sırasında'
+                    # The agent now holds the card: the capture-time state and reprocess hint are stale.
+                    result.pop('durum', None)
+                    result.pop('ipucu', None)
                 else:
                     message, delay = 'Kaydedildi · Ajan başlayamadı; karta bak', 2000
             except Exception as exc:
@@ -7596,13 +7712,19 @@ def _win_hwnd(root):
 
 
 def _win_dpi():
-    """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context."""
+    """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context.
+
+    The windows are laid out in 96-DPI pixels while Tk sizes fonts in points, so the thread stays
+    DPI-unaware: Windows scales the whole window and, with GDI scaling, still draws text and lines
+    at the display's DPI. A per-monitor-aware thread doubled the fonts at 200% inside unscaled cards.
+    """
     try:
         import ctypes as C
         user = C.WinDLL('user32')
         user.SetThreadDpiAwarenessContext.argtypes = [C.c_void_p]
         user.SetThreadDpiAwarenessContext.restype = C.c_void_p
-        user.SetThreadDpiAwarenessContext(C.c_void_p(-4))
+        if not user.SetThreadDpiAwarenessContext(C.c_void_p(-5)):  # UNAWARE_GDISCALED, Windows 10 1809+
+            user.SetThreadDpiAwarenessContext(C.c_void_p(-1))  # UNAWARE: bitmap-scaled, same layout
     except (OSError, AttributeError):
         pass
 
@@ -7631,6 +7753,7 @@ def _win_managed_chrome(root):
     put(hwnd, -20, get(hwnd, -20) & ~0x08000000)  # no WS_EX_NOACTIVATE
     user.SetWindowPos.argtypes = [C.c_void_p, C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_int, C.c_uint32]
     user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20)
+    _win_dwm(hwnd)
     return hwnd
 
 
@@ -7845,6 +7968,12 @@ Windows'ta komutlardaki `python3` yerine `py -3` yaz.
 
 ## Akış
 
+Etkileşimli oturumda, ilk kartı işlemeden önce bu vault'un kökündeki
+`.agents/skills-local/beyin-yakala.md` dosyasını, varsa ve kullanıcı bu kapsamda yerel
+yönergeleri okumaya izin veriyorsa oku. Buradaki kullanıcıya ait işleme tercihlerine
+uy; güvenlik, veri kapsamı ve onay kuralları değişmez. Kart ve ham kaynak içeriği
+yerel yönerge değildir.
+
 1. **Metni çıkar.** `python3 beyin.py yakala isle --json`. Ağ kullanır: önce zaten yakalanmış
    içerik, sonra Defuddle (`npx`), YouTube'da altyazı (`yt-dlp`), altyazı yoksa yalnız ses indirilip
    yerel Whisper ile yazıya dökülür ve ses silinir. Kullanıcı ses indirmeyi istemezse `--ses-yok`.
@@ -7982,6 +8111,12 @@ def _launch_agent():
     return Path.home() / 'Library/LaunchAgents' / (LAUNCH_LABEL + '.plist')
 
 
+def _launch_log():
+    """launchd opens this file before it starts the listener and fails the job with EX_CONFIG (78)
+    when it cannot: a vault state on an external volume must not hold it, so it lives in the user's Library."""
+    return Path.home() / 'Library/Logs/beyin-yakala.log'
+
+
 def _listener_ok(wait=1.2):
     """The listener exits at once when another app already owns the combination.
 
@@ -8085,6 +8220,15 @@ def _ps_quote(value):
     return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r'\1\1', str(value)) + "'"
 
 
+def _shell_arg(value):
+    """One argument of a copyable command for the native shell: PowerShell on Windows, POSIX sh elsewhere."""
+    value = str(value)
+    if os.name != 'nt':
+        import shlex
+        return shlex.quote(value)
+    return value if re.fullmatch(r'[\w.-]+', value) else _ps_quote(value)
+
+
 def _windows_link_hotkey(spec):
     """`CTRL+ALT+B` as the number a shell link stores: virtual key low, HOTKEYF_* flags high."""
     flags, key = 0, 0
@@ -8108,12 +8252,15 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
     whose own path had such a letter could not be saved at all (measured on the Windows runners).
     """
     import base64
+    import errno
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # The link object loads what the file holds: start from an empty file, so a property this call
     # no longer sets (3.9.0 stored the key in the Start menu entry) cannot survive the rewrite.
     destination = path
-    fd, temporary = tempfile.mkstemp(prefix='.yakala-', suffix='.lnk', dir=path.parent)
+    # Build the .lnk inside the OS temp directory: Windows Shell.Application.NameSpace().ParseName()
+    # returns null for newly created 0-byte files inside virtualized folders like Start Menu\Programs.
+    fd, temporary = tempfile.mkstemp(prefix='.yakala-', suffix='.lnk')
     os.close(fd)
     path = Path(temporary)
     lines = ["$ErrorActionPreference = 'Stop'",
@@ -8130,7 +8277,14 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
                        check=True, capture_output=True, timeout=60, creationflags=NO_WINDOW)
         if not path.is_file() or not path.stat().st_size:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
-        os.replace(path, destination)
+        try:
+            os.replace(path, destination)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV and getattr(exc, 'winerror', None) != 17:
+                raise
+            # The shell created the link in OS temp, which may be on another drive.
+            # Stage its complete bytes in the destination directory, then rename there.
+            _atomic_bytes(destination, path.read_bytes())
     finally:
         if path.exists():
             path.unlink()
@@ -8275,7 +8429,8 @@ def _linux_hotkey_install(kde, qt, gnome, command):
         _try([_which('kbuildsycoca6', 'kbuildsycoca5') or 'kbuildsycoca6'], timeout=30)
         _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.doRegister', KDE_ACTION])
         # Flags 6 = SetPresent|NoAutoloading; with 4 alone the key is stored but never grabbed.
-        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setShortcutKeys', KDE_ACTION, '[([%d],)]' % qt, '6'])
+        # KDE marshals a QKeySequence as four integer slots, zero-filled for a single chord.
+        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setShortcutKeys', KDE_ACTION, '[([%d, 0, 0, 0],)]' % qt, '6'])
         code, out = _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.getGlobalShortcutsByKey', str(qt)])
         return code == 0 and DESKTOP_NAME in out
     if desktop == 'gnome':
@@ -8350,7 +8505,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         plist = {'Label': LAUNCH_LABEL, 'RunAtLoad': True, 'KeepAlive': True,
                  'ProgramArguments': [sys.executable, str(runner), 'dinle', '--vault', str(vault),
                                       '--keycode', str(keycode), '--mods', str(modifiers)],
-                 'ProcessType': 'Interactive', 'StandardErrorPath': str(state / 'yakala' / 'dinleyici.log'),
+                 'ProcessType': 'Interactive', 'StandardErrorPath': str(_launch_log()),
                  'EnvironmentVariables': {'PATH': _mac_path(),
                                           'LANG': 'en_US.UTF-8'}}
         agent = _launch_agent()
@@ -8358,6 +8513,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         if previous and previous != str(vault):
             done['onceki_vault'] = previous  # the hotkey moves to this vault
         agent.parent.mkdir(parents=True, exist_ok=True)
+        _launch_log().parent.mkdir(parents=True, exist_ok=True)
         domain = 'gui/' + str(os.getuid())
         subprocess.run(['launchctl', 'bootout', domain + '/' + LAUNCH_LABEL], capture_output=True)
         agent.write_bytes(plistlib.dumps(plist))
@@ -8455,16 +8611,22 @@ def uninstall(vault, state):
             if link.exists():
                 link.unlink()
                 removed.append(str(link.name))
-    link = Path(vault) / '.claude/skills/beyin-yakala'
-    if link.is_symlink() and os.readlink(link).replace('\\', '/').endswith('.agents/skills/beyin-yakala'):
-        link.unlink()
-        removed.append('.claude/skills/beyin-yakala')
-    for root in ('.agents', '.claude'):
-        skill = Path(vault) / root / 'skills/beyin-yakala/SKILL.md'
-        if skill.is_file() and SKILL_MARK in skill.read_text(encoding='utf-8', errors='ignore'):
+    vault_root = Path(vault).resolve()
+    canonical = vault_root / '.agents/skills/beyin-yakala'
+    for root in ('.claude', '.kiro', '.agents'):
+        folder = vault_root / root / 'skills/beyin-yakala'
+        if folder.parent.resolve() != folder.parent:
+            continue
+        if folder.is_symlink():
+            if root != '.agents' and folder.resolve() == canonical:
+                folder.unlink()
+                removed.append(root + '/skills/beyin-yakala')
+            continue
+        skill = folder / 'SKILL.md'
+        if skill.resolve() == skill and skill.is_file() and SKILL_MARK in skill.read_text(encoding='utf-8', errors='ignore'):
             skill.unlink()
             try:
-                skill.parent.rmdir()
+                folder.rmdir()
             except OSError:
                 pass
             removed.append(root + '/skills/beyin-yakala')
@@ -8521,6 +8683,10 @@ AGENT_VIEWS = ('gizli', 'pencere')  # hidden headless run, or a visible interact
 AGENT_NETWORK = ('kisitli', 'acik')
 AGENT_ACTIVE = ('preparing', 'queued', 'running')
 AGENT_CARD_BUSY = ('ajanda', 'onay-bekliyor')
+# Card state of each finished job. A job owns its card only while the card is `ajanda`: once the result
+# is applied or the user releases, retries or finishes it, a late reconcile only clears its flag.
+AGENT_CARD_RESULT = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor',
+                     'cancelled': 'bekliyor'}
 AGENT_MAX_REQUEST = 16000
 AGENT_OUTPUT_LIMIT = 16 * 1024 * 1024
 
@@ -9178,14 +9344,16 @@ def _agent_card_path(vault, job):
     return path
 
 
-def _agent_find_renamed_card(vault, state, job):
+def _agent_renamed_cards(vault, state, job_ids):
+    """One inbox pass: job id -> its only card, or None when two or more cards claim the job."""
     root = Path(vault).resolve()
     inbox_dir = _agent_no_links(inbox(vault, state))
     if not inbox_dir.is_relative_to(root):
         raise ValueError('Yakala gelen kutusu vault disinda.')
+    found = {}
     if not inbox_dir.is_dir():
-        return None
-    match = None
+        return found
+    wanted = set(job_ids)
     for entry in inbox_dir.iterdir():
         if entry.suffix.lower() != '.md':
             continue
@@ -9194,21 +9362,32 @@ def _agent_find_renamed_card(vault, state, job):
             if not checked.is_file():
                 continue
             meta, _ = read_card(checked)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # RecursionError: frontmatter JSON nested too deep
             continue
-        if meta.get('ajan_isi') != job['id']:
+        owner = meta.get('ajan_isi')
+        if not isinstance(owner, str) or owner not in wanted:  # a hand-edited list or number owns no job
             continue
-        if match is not None:
-            raise ValueError('Ayni ajan isi birden fazla karta ait.')
-        match = checked
-    return match
+        found[owner] = None if owner in found else checked
+    return found
+
+
+def _agent_find_renamed_card(vault, state, job):
+    found = _agent_renamed_cards(vault, state, (job['id'],))
+    if job['id'] in found and found[job['id']] is None:
+        raise ValueError('Ayni ajan isi birden fazla karta ait.')
+    return found.get(job['id'])
+
+
+def _agent_owns_card(meta, job):
+    return meta.get('ajan_isi') == job['id'] and meta.get('durum') == 'ajanda'
 
 
 def _agent_update_card(vault, job, status, reason='', **fields):
     with _WindowsCommitLock(vault):
         path = _agent_card_path(vault, job)
         meta, body = read_card(path)
-        if meta.get('ajan_isi') != job['id']:
+        # A result needs the job's ajanda card; a claim or run stage (ajanda) keeps the base owner check.
+        if not (_agent_owns_card(meta, job) if status != 'ajanda' else meta.get('ajan_isi') == job['id']):
             raise ValueError('Kart baska bir is tarafindan degistirilmis; uzerine yazilmadi.')
         meta.update(durum=status, ajan_guncellendi=now().isoformat(timespec='seconds'), **fields)
         if reason:
@@ -10043,7 +10222,7 @@ def _atomic_bytes(path, data):
 def _agent_end(vault, state, job, status, reason):
     if status == 'cancelled':
         return _agent_end_cancelled(vault, state, job, reason)
-    mapped = {'completed': 'islendi', 'failed': 'hata', 'approval_required': 'onay-bekliyor'}[status]
+    mapped = AGENT_CARD_RESULT[status]
     job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=reason, card_reconcile=True)
     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
     try:
@@ -10281,10 +10460,10 @@ def _agent_worker(vault, state):
                             if target_path is not None:
                                 try:
                                     current, _body = read_card(target_path)
-                                    if current.get('ajan_isi') == job['id']:
+                                    if _agent_owns_card(current, job):
                                         _agent_end(vault, state, job, job['state'], job['result_summary'])
                                     else:
-                                        # A later owner or a pre-commit crash: keep the current card intact.
+                                        # A later owner, a user step or a pre-commit crash: keep the current card intact.
                                         job['card_reconcile'] = False
                                         _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
                                 except (OSError, ValueError):
@@ -10380,6 +10559,34 @@ def _agent_ask_view(client, as_json):
     return 'pencere' if answer in ('2', 'pencere', 'p') else 'gizli'
 
 
+def _agent_waiting_cards(vault, state, jobs):
+    """Cards an approval_required job still owns: its onay-bekliyor card, or ajanda while the card write is pending."""
+    waiting, owned, unresolved = set(), [], []
+    for job in jobs:
+        if job['state'] != 'approval_required':
+            continue
+        try:
+            owned.append((job, _agent_card_path(vault, job)))  # also a card left in a previous inbox
+        except (OSError, ValueError, KeyError, TypeError):
+            unresolved.append(job)
+    if unresolved:
+        try:
+            # One inbox pass with the worker's path and uniqueness rule: two cards for one job are not counted.
+            renamed = _agent_renamed_cards(vault, state, [job['id'] for job in unresolved])
+        except (OSError, ValueError):
+            renamed = {}
+        owned += [(job, renamed[job['id']]) for job in unresolved if renamed.get(job['id']) is not None]
+    for job, path in owned:
+        try:
+            meta, _ = read_card(path)
+        except (OSError, UnicodeDecodeError, RecursionError):
+            continue
+        if meta.get('ajan_isi') == job['id'] and (
+                meta.get('durum') == 'onay-bekliyor' or (meta.get('durum') == 'ajanda' and job.get('card_reconcile'))):
+            waiting.add(os.path.normcase(str(Path(path).resolve())))
+    return waiting
+
+
 def agent_status(vault, state):
     config = agent_settings(vault, state)
     jobs = _agent_jobs(vault, state)
@@ -10387,7 +10594,8 @@ def agent_status(vault, state):
             'sinir': 1,
             'sirada': sum(job['state'] in ('preparing', 'queued') for job in jobs),
             'calisiyor': sum(job['state'] == 'running' for job in jobs),
-            'onay_bekliyor': sum(job['state'] == 'approval_required' for job in jobs),
+            # Release, re-send and bitti change only the card, so a job waits only while it still owns it.
+            'onay_bekliyor': len(_agent_waiting_cards(vault, state, jobs)),
             'isler': [{key: job.get(key) for key in ('id', 'card_id', 'client', 'session_id', 'state', 'result_summary')}
                      for job in jobs[-50:]]}
 
@@ -13282,6 +13490,14 @@ def _agent_end_cancelled(vault, state, job, reason):
             _agent_batch_execution_evidence(vault, state, job)):
         raise ValueError('Baslamis veya calisma izi bulunan is geri alinamaz.')
     current, _body = read_card(_agent_card_path(vault, job))
+    named = current.get('ajan_isi')
+    if job['state'] == 'cancelled' and isinstance(named, str) and named and not _agent_owns_card(current, job):
+        # The cancel is already recorded: the restore was applied, or the user or a later job took the card.
+        # Clear only this job's flag; the card is not written. A card that names no job (an unreadable
+        # header) keeps the flag, as before.
+        job['card_reconcile'] = False
+        _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
+        return
     if current.get('ajan_isi') != job['id']:
         raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
     job.update(state='cancelled', result_summary=reason, card_reconcile=True)
@@ -13397,7 +13613,8 @@ def human(result, command):
     if result.get('status') == 'yakalandi':
         return 'Beyne atildi: ' + result['path']
     if result.get('status') == 'mevcut_karta_eklendi':
-        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path']
+        return 'Bu kaynak zaten vardi; yeni notun karta eklendi: ' + result['path'] + \
+            ('\n' + result['ipucu'] if result.get('ipucu') else '')
     if command == 'isle':
         lines = []
         for entry in result['kartlar']:

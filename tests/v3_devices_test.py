@@ -24,7 +24,8 @@ GIT = shutil.which("git")
 
 
 def git(folder, *args):
-    env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    editor = '"' + sys.executable.replace("\\", "/") + '" -c pass'
+    env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_EDITOR=editor)
     done = subprocess.run([GIT, "-C", str(folder), *args], capture_output=True, text=True, env=env)
     if done.returncode != 0:
         raise AssertionError("git " + " ".join(args) + ": " + done.stderr)
@@ -73,7 +74,7 @@ class SettingsTest(Base):
 
     def test_explicit_solo_resets_a_file_this_version_cannot_read(self):
         vault, state = self.machine()
-        (state / devices.SETTINGS_FILE).write_text(json.dumps({"schema": 1, "level": "computers"}), encoding="utf-8")
+        (state / devices.SETTINGS_FILE).write_text(json.dumps({"schema": 1, "level": "unknown-level"}), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "--level solo"):
             devices.apply(vault, state, {"level": "phone", "phone_sync": "icloud"})
         self.assertEqual(devices.apply(vault, state, {"level": "solo"})["status"], "applied")
@@ -128,17 +129,31 @@ class DetectTest(Base):
         self.assertEqual(list(state.iterdir()), [])
         self.assertFalse(found["git"]["repository"])
         self.assertEqual(found["current_fit"], {"level": "solo", "phone_sync": None})
-        self.assertEqual(set(found["levels"]), {"solo", "phone"})
+        self.assertEqual(set(found["levels"]), {"solo", "phone", "computers"})
         self.assertEqual(found["levels"]["phone"]["needs_per_option"]["other"], [])
 
     def test_current_fit_suggests_the_phone_option_already_in_use(self):
         vault, state = self.machine()
         (vault / ".obsidian").mkdir()
-        (vault / ".obsidian/core-plugins.json").write_text('{"sync": true}', encoding="utf-8")
-        self.assertEqual(devices.detect(vault, state)["current_fit"], {"level": "phone", "phone_sync": "obsidian-sync"})
-        (vault / ".obsidian/core-plugins.json").unlink()
         (vault / ".stfolder").mkdir()
         self.assertEqual(devices.detect(vault, state)["current_fit"], {"level": "phone", "phone_sync": "other"})
+
+    def test_sync_core_plugin_alone_is_not_taken_as_an_obsidian_sync_subscription(self):
+        # core-plugins.json travels with the vault (git, iCloud), so a server or a second
+        # computer sees the flag although Sync was never set up there.
+        vault, state = self.machine()
+        (vault / ".obsidian").mkdir()
+        (vault / ".obsidian/core-plugins.json").write_text('{"sync": true}', encoding="utf-8")
+        found = devices.detect(vault, state)
+        self.assertTrue(found["obsidian"]["sync_plugin"])
+        self.assertEqual(found["current_fit"], {"level": "solo", "phone_sync": None})
+        needs = found["levels"]["phone"]["needs_per_option"]["obsidian-sync"]
+        self.assertEqual(len(needs), 1)
+        self.assertIn("subscription", needs[0])
+        self.assertIn("cannot see", needs[0])
+        (vault / ".obsidian/core-plugins.json").write_text('{"sync": false}', encoding="utf-8")
+        needs = devices.detect(vault, state)["levels"]["phone"]["needs_per_option"]["obsidian-sync"]
+        self.assertIn("core plugin turned on", needs[0])
 
     @unittest.skipUnless(GIT, "git required")
     def test_detect_reports_the_git_directory_also_through_a_symlink(self):
@@ -176,7 +191,8 @@ class PlanTest(Base):
                 ({"level": "phone"}, "needs --phone-sync"),
                 ({"level": "solo", "phone_sync": "icloud"}, "needs --level phone"),
                 ({"phone_sync": "icloud"}, "needs --level phone"),
-                ({"level": "computers"}, "--level must be one of"),
+                ({"level": "hub"}, "--level must be one of"),
+                ({"level": "computers", "phone_sync": "icloud"}, "needs --level phone"),
                 ({"level": "phone", "phone_sync": "dropbox"}, "--phone-sync must be one of")):
             with self.assertRaisesRegex(ValueError, message, msg=str(options)):
                 devices.plan(vault, state, options)
@@ -276,9 +292,12 @@ class CliTest(Base):
         code, _, err = self.run_cli(vault, state, "devices", "--level", "phone")
         self.assertEqual(code, 1)
         self.assertIn("only valid with --plan or --apply", err)
-        code, _, err = self.run_cli(vault, state, "devices", "--plan", "--level", "computers")
+        code, _, err = self.run_cli(vault, state, "devices", "--plan", "--level", "hub")
         self.assertNotEqual(code, 0)
         self.assertIn("invalid choice", err)
+        code, _, err = self.run_cli(vault, state, "devices", "--push")
+        self.assertEqual(code, 1)
+        self.assertIn("--push is only valid with --sync-once", err)
 
     def test_doctor_reports_the_layout(self):
         vault, state = self.machine()
@@ -291,6 +310,574 @@ class CliTest(Base):
         devices.apply(vault, state, {"level": "phone", "phone_sync": "icloud"})
         shown = doctor()["devices"]
         self.assertEqual((shown["enabled"], shown["level"], shown["phone_sync"]), (True, "phone", "icloud"))
+
+    def test_sync_once_leaves_store_ownership_to_the_engine(self):
+        vault, state = self.machine()
+        spec = importlib.util.spec_from_file_location("devices_cli_test", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        engine = mock.Mock(spec_set=["sync"])
+        expected = {"status": "succeeded", "indexed": 1}
+        engine.sync.return_value = expected
+        store = mock.PropertyMock(side_effect=AttributeError("store"))
+
+        def run_locally(vault, state, *, push, sync_callback):
+            return sync_callback()
+
+        with (
+            mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+            mock.patch.object(type(engine), "store", store, create=True),
+            mock.patch.object(cli, "load_sync", return_value=mock.Mock(return_value=engine)),
+            mock.patch.object(devices, "sync_once", side_effect=run_locally),
+        ):
+            result = cli.main(["--vault", str(vault), "--state", str(state), "devices", "--sync-once"],
+                              return_result=True)
+
+        self.assertEqual(result, (expected, 0))
+        engine.sync.assert_called_once_with()
+        store.assert_not_called()
+
+
+@unittest.skipUnless(GIT, "git required")
+class ComputersSyncTest(Base):
+    def run_cli(self, vault, state, *args):
+        env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home), GIT_CONFIG_GLOBAL=os.devnull,
+                            GIT_CONFIG_NOSYSTEM="1", PYTHONIOENCODING="utf-8")
+        done = subprocess.run([sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), *args],
+                              capture_output=True, encoding="utf-8", env=env)
+        return done.returncode, done.stdout, done.stderr
+
+    def setup_bare_pair(self):
+        bare = self.tmp / "remote.git"
+        git(self.tmp, "init", "--bare", "-q", "-b", "main", str(bare))
+
+        seed = self.tmp / "seed"
+        seed.mkdir()
+        git(seed, "init", "-q", "-b", "main")
+        git(seed, "config", "user.name", "Seed User")
+        git(seed, "config", "user.email", "seed@example.invalid")
+        (seed / ".gitattributes").write_text(
+            "receipts/** -text\n**/Last-Session.md merge=union\n**/Journal.md merge=union\n",
+            encoding="utf-8",
+        )
+        (seed / ".gitignore").write_text(
+            "daily/v3/\nknowledge/v3/\n.beyin-note-write/\n.presence/\n",
+            encoding="utf-8",
+        )
+        (seed / "Last-Session.md").write_text("# Last Session\n", encoding="utf-8")
+        (seed / "Threads.md").write_text("## Active Threads\n- [ ] Shared thread: pending\n", encoding="utf-8")
+        (seed / "shared.md").write_text("# Shared Note\ninitial line\n", encoding="utf-8")
+        git(seed, "add", ".")
+        git(seed, "commit", "-q", "-m", "init vault")
+        git(seed, "remote", "add", "origin", str(bare))
+        git(seed, "push", "-q", "-u", "origin", "main")
+
+        vault_a = self.tmp / "machine-alpha" / "vault-one"
+        state_a = self.tmp / "machine-alpha" / "state-one"
+        vault_b = self.tmp / "machine-beta" / "deep" / "vault-two"
+        state_b = self.tmp / "machine-beta" / "state-two"
+        vault_a.parent.mkdir(parents=True)
+        state_a.mkdir()
+        vault_b.parent.mkdir(parents=True)
+        state_b.mkdir()
+
+        git(self.tmp, "clone", "-q", str(bare), str(vault_a))
+        git(self.tmp, "clone", "-q", str(bare), str(vault_b))
+        for vault, name, email in ((vault_a, "Machine A", "a@example.invalid"),
+                                   (vault_b, "Machine B", "b@example.invalid")):
+            git(vault, "config", "user.name", name)
+            git(vault, "config", "user.email", email)
+        return bare, (vault_a, state_a), (vault_b, state_b)
+
+    def test_computers_detect_plan_apply_and_clean_uninstall_to_solo(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        before = self.tree(vault_a)
+        detected = devices.detect(vault_a, state_a)
+        self.assertTrue(detected["computers"]["repository"])
+        self.assertEqual(detected["computers"]["remotes"], ["origin"])
+        self.assertEqual(detected["computers"]["upstream"], "origin/main")
+        self.assertEqual(detected["current_fit"], {"level": "computers", "phone_sync": None})
+        self.assertEqual(devices.apply(vault_a, state_a, {"level": "computers"})["status"], "applied")
+        self.assertEqual(self.tree(vault_a), before)
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["status"], "up_to_date")
+        self.assertTrue((state_a / devices.LAST_SYNC_FILE).exists())
+
+        code, out, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        doc_dev = json.loads(out)["devices"]
+        self.assertEqual((doc_dev["enabled"], doc_dev["level"]), (True, "computers"))
+        self.assertEqual(doc_dev["last_sync"]["status"], "up_to_date")
+
+        self.assertEqual(devices.apply(vault_a, state_a, {"level": "solo"})["status"], "applied")
+        self.assertFalse((state_a / devices.LAST_SYNC_FILE).exists())
+        code, out, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["devices"], {"enabled": False})
+
+    def test_sync_once_requires_computers_level(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        code, _, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 1)
+        self.assertIn("requires --level computers", err)
+
+    def test_git_uses_the_selected_vault_even_when_called_from_another_git_process(self):
+        _, (vault, _), (other, _) = self.setup_bare_pair()
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"),
+                                          "GIT_WORK_TREE": str(other),
+                                          "GIT_INDEX_FILE": str(other / ".git" / "index")}):
+            selected = devices._git(vault, "rev-parse", "--show-toplevel")
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertEqual(Path(selected.stdout.strip()).resolve(), vault.resolve())
+
+    def test_push_updates_configured_upstream_when_local_name_differs(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        git(vault, "branch", "-m", "workstation")
+        git(vault, "commit", "--allow-empty", "-qm", "local receipt")
+        devices.apply(vault, state, {"level": "computers"})
+        code, out, err = self.run_cli(vault, state, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["pushed"])
+        self.assertEqual(git(bare, "rev-parse", "main"), git(vault, "rev-parse", "HEAD"))
+        self.assertEqual(git(bare, "branch", "--list", "workstation"), "")
+
+    def test_sync_once_refuses_dirty_worktree_without_mutating_files(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        devices.apply(vault_a, state_a, {"level": "computers"})
+        (vault_a / "shared.md").write_text("# Shared Note\nunsaved local edit\n", encoding="utf-8")
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "dirty_worktree")
+        self.assertFalse(payload["pushed"])
+        self.assertIn("unsaved local edit", (vault_a / "shared.md").read_text(encoding="utf-8"))
+
+    def test_two_machines_distinct_paths_offline_edits_receipts_and_union_merge(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        for v, s in ((vault_a, state_a), (vault_b, state_b)):
+            code, _, err = self.run_cli(v, s, "devices", "--apply", "--level", "computers")
+            self.assertEqual(code, 0, err)
+
+        # Offline work on Machine A (distinct path)
+        (vault_a / "note-alpha.md").write_text("# Alpha\nfrom machine A\n", encoding="utf-8")
+        ls_a = (vault_a / "Last-Session.md").read_text(encoding="utf-8")
+        (vault_a / "Last-Session.md").write_text(ls_a + "## 2026-12-02 01:00 · alpha · aaaaaaaa\n- A note\n", encoding="utf-8")
+        code, _, err = self.run_cli(
+            vault_a, state_a, "receipt",
+            "--harness", "codex",
+            "--event-id", "offline-alpha-aaaaaaaa",
+            "--ref", "note-alpha.md",
+            "--summary", "Machine A offline work",
+        )
+        self.assertEqual(code, 0, err)
+        git(vault_a, "add", "note-alpha.md", "Last-Session.md", "receipts")
+        git(vault_a, "commit", "-q", "-m", "offline work on A")
+
+        # Offline work on Machine B (distinct path)
+        (vault_b / "note-beta.md").write_text("# Beta\nfrom machine B\n", encoding="utf-8")
+        ls_b = (vault_b / "Last-Session.md").read_text(encoding="utf-8")
+        (vault_b / "Last-Session.md").write_text(ls_b + "## 2026-12-02 01:05 · beta · bbbbbbbb\n- B note\n", encoding="utf-8")
+        code, _, err = self.run_cli(
+            vault_b, state_b, "receipt",
+            "--harness", "codex",
+            "--event-id", "offline-beta-bbbbbbbb",
+            "--ref", "note-beta.md",
+            "--summary", "Machine B offline work",
+        )
+        self.assertEqual(code, 0, err)
+        git(vault_b, "add", "note-beta.md", "Last-Session.md", "receipts")
+        git(vault_b, "commit", "-q", "-m", "offline work on B")
+
+        # Sync A -> remote, then B -> rebase + sync + push, then A -> pull + sync
+        code, out_a1, err = self.run_cli(vault_a, state_a, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out_a1)["status"], "synced")
+
+        code, out_b, err = self.run_cli(vault_b, state_b, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 0, err)
+        res_b = json.loads(out_b)
+        self.assertEqual((res_b["status"], res_b["rebased"], res_b["pushed"]), ("synced", True, True))
+        self.assertEqual(res_b["sync"]["conflicts_count"], 0)
+
+        code, out_a2, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 0, err)
+        res_a2 = json.loads(out_a2)
+        self.assertEqual((res_a2["status"], res_a2["rebased"], res_a2["pushed"]), ("synced", True, False))
+        self.assertEqual(res_a2["sync"]["conflicts_count"], 0)
+
+        for v, s in ((vault_a, state_a), (vault_b, state_b)):
+            merged_ls = (v / "Last-Session.md").read_text(encoding="utf-8")
+            self.assertIn("alpha · aaaaaaaa", merged_ls)
+            self.assertIn("beta · bbbbbbbb", merged_ls)
+            code, recap_out, err = self.run_cli(v, s, "recap", "--days", "7")
+            self.assertEqual(code, 0, err)
+            self.assertIn("Machine A offline work", recap_out)
+            self.assertIn("Machine B offline work", recap_out)
+
+    def test_two_machines_distinct_paths_conflict_detection_and_recovery(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        for v, s in ((vault_a, state_a), (vault_b, state_b)):
+            code, _, err = self.run_cli(v, s, "devices", "--apply", "--level", "computers")
+            self.assertEqual(code, 0, err)
+
+        (vault_a / "Threads.md").write_text("## Active Threads\n- [ ] Shared thread: choice A\n", encoding="utf-8")
+        git(vault_a, "add", "Threads.md")
+        git(vault_a, "commit", "-q", "-m", "A changes thread")
+
+        (vault_b / "Threads.md").write_text("## Active Threads\n- [ ] Shared thread: choice B\n", encoding="utf-8")
+        git(vault_b, "add", "Threads.md")
+        git(vault_b, "commit", "-q", "-m", "B changes thread")
+
+        code, _, err = self.run_cli(vault_a, state_a, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 0, err)
+
+        # B hits rebase conflict and stops without pushing or discarding either change
+        code, out_b1, err = self.run_cli(vault_b, state_b, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 2, err)
+        res_b1 = json.loads(out_b1)
+        self.assertEqual((res_b1["status"], res_b1["phase"], res_b1["pushed"]), ("conflict", "rebase", False))
+        self.assertIn("Threads.md", res_b1["conflicts"])
+
+        # Re-running before resolution is caught in preflight
+        code, out_b2, err = self.run_cli(vault_b, state_b, "devices", "--sync-once")
+        self.assertEqual(code, 2, err)
+        self.assertEqual((json.loads(out_b2)["status"], json.loads(out_b2)["phase"]), ("conflict", "preflight"))
+
+        # Manual resolution + continue -> --sync-once --push succeeds
+        (vault_b / "Threads.md").write_text("## Active Threads\n- [ ] Shared thread: choice A + B\n", encoding="utf-8")
+        git(vault_b, "add", "Threads.md")
+        git(vault_b, "rebase", "--continue")
+
+        code, out_b3, err = self.run_cli(vault_b, state_b, "devices", "--sync-once", "--push")
+        self.assertEqual(code, 0, err)
+        res_b3 = json.loads(out_b3)
+        self.assertEqual((res_b3["status"], res_b3["pushed"]), ("synced", True))
+
+        code, out_a2, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 0, err)
+        self.assertIn("choice A + B", (vault_a / "Threads.md").read_text(encoding="utf-8"))
+
+    def test_sync_once_reports_busy_when_lock_is_held(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        devices.apply(vault_a, state_a, {"level": "computers"})
+        with devices._sync_lock(state_a):
+            code, out, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(json.loads(out)["status"], "busy")
+
+    def test_gitattributes_accepts_multimachine_rules_and_warns_on_archive_union(self):
+        vault_a, state_a = self.machine()
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Arşiv/*.md -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(attrs["receipts_no_text"])
+        self.assertTrue(attrs["archive_no_text"])
+        self.assertFalse(attrs["archive_union_conflict"])
+        self.assertEqual(attrs["missing_union_rules"], [])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        planned = json.loads(out)
+        self.assertEqual(planned["warnings"], [])
+        self.assertFalse(any(".gitattributes" in step for step in planned["manual_steps"]), planned["manual_steps"])
+
+        # Negative / legacy check: archive merge=union triggers explicit warning and Kararlar.md missing rule
+        (vault_a / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Arşiv/*.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        legacy_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertFalse(legacy_attrs["archive_no_text"])
+        self.assertTrue(legacy_attrs["archive_union_conflict"])
+        self.assertEqual(legacy_attrs["missing_union_rules"], ["**/Kararlar.md merge=union"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        legacy_plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md merge=union" in w for w in legacy_plan["warnings"]), legacy_plan["warnings"])
+        self.assertTrue(any("Kararlar.md" in s and "Arşiv/*.md -text" in s for s in legacy_plan["manual_steps"]),
+                        legacy_plan["manual_steps"])
+
+        # UTF-8 BOM on first line + combined "-text merge=union" still triggers warning
+        (vault_a / ".gitattributes").write_text(
+            "\ufeffreceipts/** -text\n"
+            "**/Arşiv/*.md -text merge=union\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        bom_attrs = json.loads(out)["computers"]["gitattributes"]
+        self.assertTrue(bom_attrs["receipts_no_text"])
+        self.assertTrue(bom_attrs["archive_no_text"])
+        self.assertTrue(bom_attrs["archive_union_conflict"])
+        self.assertEqual(bom_attrs["missing_union_rules"], [])
+
+    def test_gitattributes_archive_rules_stay_on_one_line(self):
+        vault, state = self.machine()
+        attrs = vault / ".gitattributes"
+        for other_rule in ("*.txt -text merge=union", "**/Arşİv/*.md -text merge=union"):
+            with self.subTest(other_rule=other_rule):
+                attrs.write_text("**/Arşiv/*.md\n" + other_rule + "\n", encoding="utf-8")
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertFalse(summary["archive_no_text"])
+                self.assertFalse(summary["archive_union_conflict"])
+
+        attrs.write_text('\t"**/Arşiv/*.md"\t-text merge=union\n', encoding="utf-8")
+        summary = devices.detect(vault, state)["computers"]["gitattributes"]
+        self.assertTrue(summary["archive_no_text"])
+        self.assertTrue(summary["archive_union_conflict"])
+
+    def test_gitattributes_archive_rules_use_git_line_boundaries(self):
+        vault, state = self.machine()
+        pattern = "**/Arşiv/*.md".encode("utf-8")
+        for content, matches in (
+            (pattern + b"\r-text merge=union\n", True),
+            (b"# comment\r" + pattern + b" -text merge=union\n", False),
+            (b'"' + pattern + b'"-text merge=union\n', True),
+        ):
+            with self.subTest(content=content):
+                (vault / ".gitattributes").write_bytes(content)
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertEqual(summary["archive_no_text"], matches)
+                self.assertEqual(summary["archive_union_conflict"], matches)
+
+    def test_gitattributes_receipt_rules_require_same_line_and_exact_attribute(self):
+        vault, state = self.machine()
+        for content, matches in (
+            (b"receipts/**\n*.txt -text\n", False),
+            (b"receipts/** example=eol=lf\n", False),
+            (b"receipts/**\reol=lf\n", True),
+            (b"receipts/**\tcustom -text\r\n", True),
+        ):
+            with self.subTest(content=content):
+                (vault / ".gitattributes").write_bytes(content)
+                summary = devices.detect(vault, state)["computers"]["gitattributes"]
+                self.assertEqual(summary["receipts_no_text"], matches)
+
+    def test_gitattributes_archive_union_warning_explains_scope_with_all_rules_present(self):
+        vault, state = self.machine()
+        (vault / ".gitattributes").write_text(
+            "receipts/** -text\n"
+            "**/Arşiv/*.md -text merge=union\n"
+            "**/Last-Session.md merge=union\n"
+            "**/Journal.md merge=union\n"
+            "**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_cli(vault, state, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        plan = json.loads(out)
+        self.assertFalse(any("Add the recommended rules" in step for step in plan["manual_steps"]))
+        warning, = plan["warnings"]
+        self.assertIn("root .gitattributes", warning)
+        self.assertIn("git check-attr text merge --", warning)
+
+    def test_gitattributes_archive_rule_requires_text_for_byte_preservation(self):
+        # Git normalizes CRLF archive bytes with `eol=lf` and preserves them with `-text`.
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        archive = vault_a / "Projeler" / "ornek" / "Arşiv" / "2026-12-04.md"
+        archive.parent.mkdir(parents=True)
+        crlf = b"## 2026-12-04\r\n- ornek kayit\r\n<!-- /beyin-compact-v1 -->\r\n"
+        archive.write_bytes(crlf)
+        rel = archive.relative_to(vault_a).as_posix()
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md eol=lf\n", encoding="utf-8", newline="\n")
+        git(vault_a, "add", "--", rel)
+        env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                              capture_output=True, check=True, timeout=20, env=env).stdout
+        self.assertEqual(blob, crlf.replace(b"\r\n", b"\n"))
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--detect")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["computers"]["gitattributes"]["archive_no_text"])
+
+        code, out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        plan = json.loads(out)
+        self.assertTrue(any("Arşiv/*.md -text" in step for step in plan["manual_steps"]), plan["manual_steps"])
+
+        (vault_a / ".gitattributes").write_text("**/Arşiv/*.md -text\n", encoding="utf-8", newline="\n")
+        # A racy index entry can compare raw CRLF worktree bytes with the old LF blob.
+        # Force removal of the index entry so the next add applies the new attribute.
+        git(vault_a, "rm", "-q", "-f", "--cached", "--", rel)
+        git(vault_a, "add", "--", rel)
+        blob = subprocess.run([GIT, "-C", str(vault_a), "cat-file", "blob", ":" + rel],
+                              capture_output=True, check=True, timeout=20, env=env).stdout
+        self.assertEqual(blob, crlf)
+
+    def test_pending_git_stash_is_warned_in_devices_sync_and_doctor_without_leaking_message(self):
+        _, (vault_a, state_a), _ = self.setup_bare_pair()
+        code, _, err = self.run_cli(vault_a, state_a, "devices", "--apply", "--level", "computers")
+        self.assertEqual(code, 0, err)
+
+        # Negative control: clean repo with no stash reports no stash warning
+        code, st_clean, err = self.run_cli(vault_a, state_a, "devices")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stash_count", json.loads(st_clean))
+
+        # Create a stashed local change with a private message that must never appear in outputs
+        secret_msg = "PRIVATE-STASH-SECRET-98765"
+        (vault_a / "Last-Session.md").write_text("## 2026-12-05 23:00 · stashed · a1b2c3d4\n- work\n", encoding="utf-8")
+        git(vault_a, "stash", "push", "-m", secret_msg)
+
+        # devices status warns and reports stash_count without leaking the stash message
+        code, st_out, err = self.run_cli(vault_a, state_a, "devices")
+        self.assertEqual(code, 0, err)
+        st_data = json.loads(st_out)
+        self.assertEqual(st_data.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in st_data.get("warnings", [])))
+        self.assertNotIn(secret_msg, st_out)
+
+        # devices --plan warns too
+        code, pl_out, err = self.run_cli(vault_a, state_a, "devices", "--plan", "--level", "computers")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(any("git stash list" in w for w in json.loads(pl_out).get("warnings", [])))
+        self.assertNotIn(secret_msg, pl_out)
+
+        # devices --sync-once succeeds on clean worktree but warns about the pending stash
+        code, so_out, err = self.run_cli(vault_a, state_a, "devices", "--sync-once")
+        self.assertEqual(code, 0, err)
+        so_data = json.loads(so_out)
+        self.assertEqual(so_data.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in so_data.get("warnings", [])))
+        self.assertNotIn(secret_msg, so_out)
+
+        # doctor reports stash_count and warning under devices (and never leaks stash message)
+        code, doc_out, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        doc_devices = json.loads(doc_out)["devices"]
+        self.assertEqual(doc_devices.get("stash_count"), 1)
+        self.assertTrue(any("git stash list" in w for w in doc_devices.get("warnings", [])))
+        self.assertNotIn(secret_msg, doc_out)
+
+        # Dropping the stash clears the warning in both status and doctor
+        git(vault_a, "stash", "drop")
+        code, doc_after, err = self.run_cli(vault_a, state_a, "doctor")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("stash_count", json.loads(doc_after)["devices"])
+        self.assertNotIn("warnings", json.loads(doc_after)["devices"])
+
+    def test_stash_count_ignores_git_log_signature_verification(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        (vault / "Last-Session.md").write_text("# Stashed work\n", encoding="utf-8", newline="\n")
+        git(vault, "stash", "push", "-m", "ordinary stash")
+
+        headers, message = git(vault, "cat-file", "commit", "refs/stash").split("\n\n", 1)
+        signed = self.tmp / "signed-commit"
+        signed.write_text(
+            headers + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n dGVzdA==\n"
+            " -----END PGP SIGNATURE-----\n\n" + message + "\n",
+            encoding="utf-8", newline="\n",
+        )
+        sha = git(vault, "hash-object", "-w", "-t", "commit", str(signed))
+        git(vault, "stash", "store", "-m", "signed stash fixture", sha)
+        git(vault, "config", "log.showSignature", "true")
+        git(vault, "config", "gpg.program", sys.executable)
+
+        self.assertEqual(devices.status(vault, state).get("stash_count"), 2)
+
+    def test_stash_probe_spawn_error_does_not_hide_sync_result(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        real_git = devices._git
+
+        def git_without_stash_probe(path, *args, **kwargs):
+            if args[:2] == ("stash", "list"):
+                raise FileNotFoundError("Git executable disappeared")
+            return real_git(path, *args, **kwargs)
+
+        with mock.patch.object(devices, "_git", side_effect=git_without_stash_probe):
+            result = devices.sync_once(vault, state)
+        self.assertEqual(result["status"], "up_to_date")
+        self.assertNotIn("stash_count", result)
+
+    def test_pending_stash_plan_and_early_sync_results_preserve_detect_shape(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        detect_before = devices.detect(vault, state)
+        with self.subTest("detect without stash"):
+            self.assertNotIn("stash_count", detect_before["computers"])
+
+        (vault / "Last-Session.md").write_text("# Work to revisit\n", encoding="utf-8", newline="\n")
+        git(vault, "stash", "push", "-m", "private work to revisit")
+        with self.subTest("detect with stash"):
+            self.assertEqual(devices.detect(vault, state), detect_before)
+        with self.subTest("plan counts stash"):
+            code, out, err = self.run_cli(vault, state, "devices", "--plan", "--level", "computers")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out).get("stash_count"), 1)
+
+        (vault / "new.md").write_text("# Unstashed work\n", encoding="utf-8", newline="\n")
+        with self.subTest("dirty worktree"):
+            code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+            self.assertEqual(code, 2, err)
+            result = json.loads(out)
+            self.assertEqual(result["status"], "dirty_worktree")
+            self.assertEqual(result.get("stash_count"), 1)
+            self.assertTrue(any("git stash list" in warning for warning in result["warnings"]))
+
+        with self.subTest("sync lock held"), devices._sync_lock(state):
+            code, out, err = self.run_cli(vault, state, "devices", "--sync-once")
+            self.assertEqual(code, 2, err)
+            result = json.loads(out)
+            self.assertEqual(result["status"], "busy")
+            self.assertEqual(result.get("stash_count"), 1)
+            self.assertTrue(any("git stash list" in warning for warning in result["warnings"]))
+
+    def test_busy_sync_uses_short_timeouts_for_optional_stash_checks(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        real_run = subprocess.run
+
+        for stalled_command in (("rev-parse", "--show-toplevel"), ("stash", "list")):
+            def run_with_stall(args, *, timeout, **kwargs):
+                if tuple(args[5:7]) == stalled_command:
+                    self.assertLess(timeout, 1, stalled_command)
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return real_run(args, timeout=timeout, **kwargs)
+
+            with self.subTest(command=stalled_command), devices._sync_lock(state):
+                with mock.patch.object(devices.subprocess, "run", side_effect=run_with_stall):
+                    result = devices.sync_once(vault, state)
+                self.assertEqual(result["status"], "busy")
+                self.assertNotIn("stash_count", result)
+
+    def test_stash_probe_disables_lazy_fetch_and_transport(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        (vault / "Last-Session.md").write_bytes(b"# Pending work\n")
+        git(vault, "stash", "push", "-m", "pending work")
+        real_run = subprocess.run
+
+        def check_stash_env(args, *, env, **kwargs):
+            if args[5:7] == ["stash", "list"]:
+                self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
+                self.assertEqual(env.get("GIT_ALLOW_PROTOCOL"), "")
+            return real_run(args, env=env, **kwargs)
+
+        with mock.patch.object(devices.subprocess, "run", side_effect=check_stash_env):
+            self.assertEqual(devices.status(vault, state).get("stash_count"), 1)
 
 
 if __name__ == "__main__":

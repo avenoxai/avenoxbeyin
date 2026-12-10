@@ -32,7 +32,7 @@ kopyalama talimatı değildir.
 | Yol | Git'e girer mi | Neden |
 |---|---|---|
 | Notlar ve companion dosyaları | evet | Markdown kaynak gerçektir. |
-| `.beyin-daily-layout.json` | evet | `preferences --daily-layout flat\|v3` vault'un ortak görünüm yolunu seçer. Aynı vault'a yazan makineler aynı tercihi ve bu seçeneği destekleyen motor sürümünü kullanmalıdır. |
+| `.beyin-daily-layout.json` | evet | `preferences --daily-layout flat\|v3\|off` vault'un ortak görünüm yolunu seçer. Aynı vault'a yazan makineler aynı tercihi ve bu seçeneği destekleyen motor sürümünü kullanmalıdır. |
 | `.beyin-exclusions.json` | evet | `--exclude-component` ve `--include-component` seçimleri kurucuda da `preferences` komutunda da bu dosyada saklanır ve vault'u paylaşan her makinede geçerlidir. Değişiklik öbür makineye pull ile geçip orada bir sonraki kurulumda ya da yeni sürüme güncellemede uygulanır. O zamana kadar `doctor` farkı `pending_exclusions` alanında gösterir. |
 | `.beyin-workspaces.json` | evet | `workspace` komutlarının üstverisidir (ad, tür, yaşam döngüsü, provision durumu). Klasör bağlantıları `.beyin-projects.json` içinde kalır; ikisi birlikte eşitlenmelidir. |
 | `🔮 850-Companion/Arşiv/` | evet | `companion-compact` metni canlı dosyadan çıkarıp arşive taşır ve yerine tek bir işaret satırı bırakır. Arşiv tek makinede kalırsa öbür makine içi boş bir işaret görür. Arşivdeki `visibility: private` otomatik bağlama girmez demektir, git dışı demek değildir. |
@@ -41,7 +41,7 @@ kopyalama talimatı değildir.
 | `.presence/` | yalnız `parallel-sessions` açıksa | Açık oturumlar için kısa ömürlü JSON işaretleridir. Oturum kimliği ve zaman damgaları taşır; istem metni ya da çalışma klasörü taşımaz. Git ya da bulut eşitlemesi, bu metadata'yı da taşır. |
 | `knowledge/conversations/` | yalnız chat trace açık ve özet yazılmışsa | Kullanıcı/ajan konuşmasından üretilen Markdown özetleridir; not metni gibi eşitlenir ve içerik taşıyabilir. |
 | `daily/v3/`, `knowledge/v3/` | hayır | Bu görünümler yerel veritabanındaki receipt'lerden üretilir (`beyin_v3_projections.py` `project_receipts()`). Receipt'ler eşitlendiyse aynı saat dilimindeki iki makinede aynı çıkar; dosya adı makinenin yerel günüdür, farklı saat dilimindeki makineler aynı receipt'i farklı güne koyabilir. Git'e alınırlarsa öbür makineden gelen dosya elle düzenlenmiş sayılır (`manual receipt view edit preserved`) ve o görünüm artık güncellenmez. |
-| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makinenin güncellemesi onu kendi bloğu sayar ve çakışma vermez. |
+| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makine **aynı sürüme** geçerken onu kendi bloğu sayar ve çakışma vermez; ancak ara sürüm atlanırsa (ör. ilk makine `3.20`'ye geçtikten sonra öbür makine doğrudan daha yeni bir bloğa sahip sürüme geçerse) kurucu bunu yönetilen blok değişikliği (`Reinstall conflict: managed file changed AGENTS.md`) olarak bildirir. Bu durumda `<!-- beyin-v3:start -->`...`<!-- beyin-v3:end -->` dışındaki kullanıcı metnini koruyarak ara sürümle hizalayın ya da bloğu güncelleyin. |
 | Kurulum dosyaları | hayır | Bir kısmı bu makinenin yollarını taşır (`.beyin-runtime.json`, hook dosyaları, Hermes ve OMP eklentileri); geri kalanı bu makinede kurulu sürüme aittir. Güncellemeyi önce yapan makinenin dosyaları git'le öbürüne geçerse o makinenin kurulum kaydıyla uyuşmaz; yeniden kurulum `Reinstall conflict: managed file changed` hatasıyla durur. |
 
 `--daily-layout flat` seçildiğinde üretilen günlükler `daily/YYYY-MM-DD.md` içindedir.
@@ -97,16 +97,19 @@ Beyni Guncelle.cmd
 .claude/settings.local.json
 .claude/scripts/
 .claude/hermes-plugin/
+.claude/hermes-compat/
 .claude/skills/beyin/
 .claude/skills/beyin-doktor/
 .claude/skills/beyin-guncelle/
 .claude/skills/beyin-kontrol/
+.claude/skills/beyin-yakala/
 .claude/skills/veri-cek/
 .agents/hooks.json
 .agents/skills/beyin/
 .agents/skills/beyin-doktor/
 .agents/skills/beyin-guncelle/
 .agents/skills/beyin-kontrol/
+.agents/skills/beyin-yakala/
 .agents/skills/veri-cek/
 .codex/config.toml
 .codex/hooks.json
@@ -115,6 +118,7 @@ Beyni Guncelle.cmd
 .kiro/skills/beyin-doktor/
 .kiro/skills/beyin-guncelle/
 .kiro/skills/beyin-kontrol/
+.kiro/skills/beyin-yakala/
 .kiro/skills/veri-cek/
 .opencode/plugins/beyin-v3.js
 .omp/hooks/pre/beyin-v3.ts
@@ -212,24 +216,31 @@ kurulumları bu garantinin dışındadır.
 ## Önerilen `.gitattributes`
 
 ```gitattributes
-# Receipt dosyaları bayt bayt karşılaştırılır: satır sonu dönüştürülmez
+# Receipt ve arşiv dosyaları bayt/uzunluk doğrulamalıdır: satır sonu dönüştürülmez
 receipts/** -text
+**/Arşiv/*.md -text
 # Kart ve kayıt düzenindeki companion dosyaları: iki makinenin eklemeleri birlikte kalır
 **/Last-Session.md merge=union
 **/Journal.md merge=union
-**/Arşiv/*.md merge=union
+**/Kararlar.md merge=union
 ```
 
-**`receipts/** -text`:** Git for Windows varsayılanı `core.autocrlf=true`, eşitlenen
-receipt kaynaklarını CRLF'ye çevirebilir. Güncel motor yalnız satır sonu farkını aynı
-receipt kabul eder; eski istemciler bayt karşılaştırması nedeniyle çakışma bildirebilir.
-Bu satır gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler; `eol=lf` de
-kullanılabilir.
+**`receipts/** -text` ve `**/Arşiv/*.md -text`:** Git for Windows varsayılanı `core.autocrlf=true`, eşitlenen
+receipt ve aylık arşiv kaynaklarını CRLF'ye çevirebilir. Güncel motor yalnız satır sonu farkını tolere etse de
+eski istemciler satır sonu değişiminde bayt/uzunluk uyuşmazlığı bildirebilir.
+`-text` gereksiz bayt değişikliklerini ve eski istemci sorunlarını önler. CRLF içeren arşivlerde
+`eol=lf` baytları LF'ye dönüştürür, bu yüzden arşivler için `-text` kullan. Receipt'ler için
+`eol=lf` de kullanılabilir.
 
 **`merge=union`:** Git iki tarafın satırlarını da tutar, çakışma çıkarmaz. Satır silmez ama
-çift bırakabilir. Bu yüzden yalnız yeni kaydın eklendiği dosyalar için uygundur:
-oturum başına kartlı `Last-Session.md`, `Journal.md` ve arşiv. `Threads.md`, `Kurallar.md`
-ve `Core.md` bilerek listede değil. Bu dosyalarda bir bilginin tek güncel hali vardır;
+çift bırakabilir ve ortak kapanış satırlarını tekilleştirebilir. Bu yüzden yalnız yeni kaydın eklendiği,
+sabit kapanış etiketi paylaşmayan dosyalar için uygundur:
+oturum başına kartlı `Last-Session.md`, `Journal.md` ve `<!-- beyin-decision: <özet> -->` anahtarlı `Kararlar.md`.
+`**/Arşiv/*.md` bilerek `merge=union` listesinde değildir: `companion-compact` her kaydı özdeş
+`<!-- /beyin-compact-v1 -->` kapanış satırı ve `chars`/`sha256` çerçevesiyle yazar; iki makinenin aynı ay
+sonuna eklediği kayıtlar `merge=union` ile birleştiğinde ortak kapanış satırı tekilleşir ve doğrulama
+sessizce bozulur. `Threads.md`, `Kurallar.md`
+ve `Core.md` de bilerek listede değil. Bu dosyalarda bir bilginin tek güncel hali vardır;
 iki makine aynı satırı değiştirirse görünür bir çakışma, sessizce yan yana kalan iki
 çelişkili satırdan iyidir.
 
@@ -250,8 +261,11 @@ göre sıralar, en yenisini korur.
   aynı vault'ta son 45 dakikada etkin başka bir oturum varsa ilk isteminde tek satırlık bir
   uyarı alır ([PREFERENCES.md](PREFERENCES.md#paralel-oturum-bildirimi)). Oturumlar vault kökündeki
   hafif `.presence/<session_id[:24]>.json` dosyaları ve makine-yerel runtime işaretleri ile
-  senkronize edilir; oturum kapandığında (`SessionEnd`) dosya temizce silinir, 45 dakikadan eski
-  işaretler otomatik elenir ([#205](https://github.com/avenoxai/avenoxbeyin/issues/205)).
+  senkronize edilir; oturum kapandığında (`SessionEnd`) dosya temizce silinir. Son 45 dakikada
+  istem almamış oturum uyarıda sayılmaz; kalan işaret dosyası 24 saat sonra silinir
+  ([#205](https://github.com/avenoxai/avenoxbeyin/issues/205)).
+  Oturumun kendi `.presence` kaydının zaman damgası ileri tarihliyse, bir sonraki gerçek istemde
+  kayıt cihazın o anki saatiyle yenilenir.
 - **Çakışma çözülmeden oturum açma:** `pull --rebase` çakışmada durduğunda dosyada
   `<<<<<<<`, `=======`, `>>>>>>>` işaretleri kalır. `sync` bu üç işareti sırayla taşıyan
   dosyayı (receipt dahil) indekslemez ve `unresolved git conflict markers` uyarısıyla `degraded`
@@ -265,6 +279,8 @@ göre sıralar, en yenisini korur.
   - Servisin kendi damgasını taşıyan kopya (`Not (… conflicted copy …).md`, `Not (Case Conflict).md`,
     `Not.sync-conflict-20261006-120000-ABCDEF7.md`) indekse alınmaz; `file sync conflict copy`
     uyarısıyla `degraded` döner. Asıl not normal indekslenir.
+    Dropbox'ın `…'s conflicted copy YYYY-MM-DD` damgası, cihaz adında `MacBook Pro (2)` gibi bir
+    parantez veya tarihten sonra `(1)` gibi bir tekrar numarası varsa da tanınır.
   - Numaralı ad (`Not 2.md`, `Not (1).md`) aynı klasörde `Not.md` varken yalnız listelenir:
     `sync_copy_candidates` alanında iki dosya ve içeriklerinin aynı olup olmadığı (`same_content`)
     görünür, ikisi de indekste kalır ve sync durumu değişmez. Böyle adlandırılmış gerçek bir not
@@ -551,7 +567,9 @@ Komutlar:
   `--replay` başka bir vault'a bağlı kaydı hiçbir şey yazmadan `failed` yapar. Bu alan
   eklenmeden önce kuyruğa girmiş kayıtlar eskisi gibi state'in kendi vault'una uygulanır.
 - `--list [--status pending|applied|conflict|failed|dismissed]`, `--replay`, `--clear-applied`
-  (uygulanan ve kapatılan kayıtları siler), `--retry <id>` (incelenmiş `conflict`/`failed`
+  (uygulanan ve kapatılan kayıtları siler; kimliklerini `<state>/mutation-tombstones.json`
+  dosyasında tutar, böylece silinen bir mutasyonun yeniden gönderilmesi de tek kayda iner ve
+  yeniden uygulanmaz; dosya en yeni 1024 kimliği tutar), `--retry <id>` (incelenmiş `conflict`/`failed`
   kaydı yeniden `pending` yapar), `--dismiss <id>`.
 
 Kuyruk `<state>/mutation-queue.jsonl`, kimlik `<state>/device.json` dosyasındadır. State her
@@ -571,6 +589,7 @@ Replay kuralları:
   (`sync` bunu uyarı olarak gösterir, indekslemez). Verilmeyen metadata korunur
   (`visibility`, `project` dahil). Açık sır süzgeci hem güncellemeye hem kopyaya uygulanır.
 - `note_create` ve `task_create` aynı içerik zaten diskteyse yeniden yazmaz, uygulanmış sayar.
+  Karşılaştırmada CRLF ve LF satır sonları eşdeğerdir. Diskteki satır sonları korunur.
   `receipt` aynı `event_id` için motorun kendi idempotens kuralına uyar.
 - `task_update` çakışmasında kopya açılmaz; kayıt `conflict` olarak incelemeye kalır.
 

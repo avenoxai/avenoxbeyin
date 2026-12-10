@@ -336,7 +336,9 @@ def notification(vault, state, now=None):
     if result['status'] != 'available': return ''
     try:
         with coordination(state) as db:
-            changed = db.execute('INSERT OR IGNORE INTO notices VALUES (?,?)', (vault_key(vault), result['version'])).rowcount
+            before = db.total_changes  # rowcount is -1 for INSERT under a Turkish locale on Python 3.12
+            db.execute('INSERT OR IGNORE INTO notices VALUES (?,?)', (vault_key(vault), result['version']))
+            changed = db.total_changes != before
         if not changed: return ''
         command = 'py -3' if os.name == 'nt' else 'python3'
         return ('Beyin ' + result['version'] + ' hazir. Surum notlari: ' + result['release_url'] +

@@ -44,6 +44,15 @@ class LearningCandidateLedgerTest(unittest.TestCase):
         self.assertEqual(learning.resolve_candidates(self.state, 'session'), 0)
         self.assertEqual(ledger.read_bytes(), raw)
 
+    def test_startup_budget_never_reports_a_partial_count(self):
+        first = learning.stage_candidate(self.state, 'one', 'First candidate')
+        ledger = self.state / learning.LEARNING_STATE_FILE
+        first_length = ledger.stat().st_size
+        second = learning.stage_candidate(self.state, 'two', 'Second candidate')
+        self.assertIsNone(learning.open_candidates_summary(self.state, max_bytes=first_length))
+        self.assertEqual(learning.open_candidates_summary(self.state, max_bytes=ledger.stat().st_size)[0], 2)
+        self.assertEqual({item["id"] for item in learning.list_candidates(self.state)}, {first["id"], second["id"]})
+
     def test_stage_and_list_candidates(self):
         session = "session-1234567890abcdef"
         rec = learning.stage_candidate(self.state, session, "WAL timeout must be at least 5s",
