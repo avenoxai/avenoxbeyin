@@ -1990,54 +1990,71 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
 
 CHECK_TIMEOUT = 15  # seconds per connect/read of the optional completeness check
 CHECK_BUDGET = 30  # seconds for its whole request: redirects and body reads stop after this
+FETCH_TIMEOUT = 30  # seconds per connect/read of the plain-HTTP fallback
+FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5 MB page
 
 
 def _fetch_html(url, complete=False, budget=None):
     """One bounded, guarded HTML request, shared by the check and the fallback.
 
-    With `budget` (the optional completeness check) the request also has a total deadline, so a
-    server that drips bytes just under the per-read timeout cannot hold `isle`; the answer is then
-    None (unknown), never partial evidence.
+    Every request has a total deadline (`budget`, FETCH_BUDGET unless the caller names one): name
+    lookup, the connection, every redirect, the headers and the body all count against it, so a
+    server that drips bytes just under the per-read timeout cannot hold `isle`. A request that runs
+    out of time answers None (unknown), never partial text or partial evidence.
     """
     from urllib.request import HTTPRedirectHandler, Request
 
-    deadline = None if budget is None else time.monotonic() + budget
+    budget = FETCH_BUDGET if budget is None else budget
+    deadline = time.monotonic() + budget
 
     def late():
-        return deadline is not None and time.monotonic() > deadline
+        return time.monotonic() > deadline
 
     class PublicRedirects(HTTPRedirectHandler):
         def redirect_request(self, request, fp, code, msg, headers, new_url):
-            _safe_network_url(new_url)
             if late():
-                raise TimeoutError('kaynak kontrolu suresi doldu')
+                raise TimeoutError('kaynak suresi doldu')
+            _safe_network_url(new_url)
             return super().redirect_request(request, fp, code, msg, headers, new_url)
 
-    _safe_network_url(url)
-    try:
+    def fetch():
         request = Request(url, headers={'User-Agent': 'Mozilla/5.0 (beyin-yakala)'})
-        timeout = 30 if budget is None else min(CHECK_TIMEOUT, budget)
+        timeout = min(CHECK_TIMEOUT if complete else FETCH_TIMEOUT, budget)  # complete: the check
         with _public_opener(PublicRedirects()).open(request, timeout=timeout) as response:
             if 'html' not in response.headers.get('Content-Type', 'text/html'):
                 return None
-            if deadline is None:
-                raw = response.read(5_000_000 + int(complete))
-            else:
-                parts, size = [], 0
-                while size <= 5_000_000:
-                    if late():
-                        return None
-                    part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
-                    if not part:
-                        break
-                    parts.append(part)
-                    size += len(part)
-                raw = b''.join(parts)
+            parts, size = [], 0
+            while size <= 5_000_000:
+                if late():
+                    return None
+                part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
+                if not part:
+                    break
+                parts.append(part)
+                size += len(part)
+            raw = b''.join(parts)
             if len(raw) > 5_000_000:
-                return None  # never compare headings from a truncated response
+                if complete:
+                    return None  # never compare headings from a truncated response
+                raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
             return raw.decode(response.headers.get_content_charset() or 'utf-8', 'replace')
-    except Exception:
-        return None
+
+    def run():
+        try:
+            answer.append(fetch())
+        except Exception:
+            pass
+
+    # urllib reads the status line and headers before any check above can run, and a byte every few
+    # seconds keeps each socket read alive, so only a wait outside the request bounds that phase. A
+    # request still running at the deadline is abandoned (a daemon thread): it stops at its next
+    # redirect or body read, or when the server stops sending.
+    _safe_network_url(url)
+    answer = []
+    worker = threading.Thread(target=run, name='beyin-yakala-fetch', daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    return answer[0] if answer else None
 
 
 def _completeness_check(html, markdown):
@@ -2224,7 +2241,7 @@ def via_stdlib(url):
             elif not self.depth:
                 self.parts.append(data)
 
-    html = _fetch_html(url)
+    html = _fetch_html(url, budget=FETCH_BUDGET)
     if html is None:
         return None
     parser = Text()
