@@ -154,30 +154,46 @@ def _plain_scalar(value):
     if scalar != value.rstrip():
         # A trailing comment must not change the type: `priority: 2 # high` stays a number.
         try:
-            return json.loads(scalar)
+            return _json_value(scalar)
         except json.JSONDecodeError:
             pass
     return scalar
 
 
+_FLOW_ITEM = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''')
+_SPACES = re.compile(r'\s*')
+
+
 def _yaml_sequence(value):
+    """An inline `[a, "b", 'c']` list, walked by index so a long list costs linear time."""
     if not value.endswith(']'):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-    remaining, items = value[1:-1].strip(), []
-    while remaining:
-        match = re.match(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''', remaining)
+    text, items = value[1:-1].strip(), []
+    pos, end = 0, len(text)
+    while pos < end:
+        match = _FLOW_ITEM.match(text, pos)
         if not match:
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
         item = match[0].strip()
         if item[0] not in '"\'' and any(char in item for char in '[]{}'):
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
         items.append(_yaml_scalar(item))
-        remaining = remaining[match.end():].strip()
-        if remaining:
-            if not remaining.startswith(',') or not remaining[1:].strip():
+        pos = _SPACES.match(text, match.end()).end()
+        if pos < end:
+            if text[pos] != ',':
                 raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-            remaining = remaining[1:].strip()
+            pos = _SPACES.match(text, pos + 1).end()
+            if pos == end:
+                raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     return items
+
+
+def _json_value(text):
+    """json.loads where nesting too deep for the parser is an ordinary per-note ValueError."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError('frontmatter nested too deeply') from None
 
 
 def _parse_yaml_value(value):
@@ -186,7 +202,7 @@ def _parse_yaml_value(value):
     if value[0] in '|>&*!':
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     try:
-        return json.loads(value)
+        return _json_value(value)
     except json.JSONDecodeError:
         if value.startswith("'") and value.endswith("'"):
             return value[1:-1].replace("''", "'")
@@ -343,7 +359,11 @@ def _parse_frontmatter(text):
 
 def parse(text):
     """Parse source text, rejecting an unresolved Git merge before ingest."""
-    metadata, body, _, _ = _parse_frontmatter(text)
+    try:
+        metadata, body, _, _ = _parse_frontmatter(text)
+    except RecursionError:
+        # JSON frontmatter nested past the decoder's limit fails like any other bad note.
+        raise ValueError('frontmatter nested too deeply') from None
     return metadata, body
 
 
