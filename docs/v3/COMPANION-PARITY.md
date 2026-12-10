@@ -303,13 +303,14 @@ Düzeltme dört parçadır:
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
   kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
 - **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
-  `**Open:**`; etiketi yalnız `iş`, `işler`, `kalan`, `items`, `work` sözcükleri uzatır; liste maddesi
+  `**Open:**`; etiketi yalnız `iş`, `işler`, `is`, `isler`, `kalan`, `item(s)`, `work`, `task(s)`, `görevler`,
+  `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi
   olabilir, kod bloğu içindekiler, `**Açıklama:**` ve `**Açık kaynak:**` sayılmaz) kart canlı
   dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
   başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
   yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Etiket liste işareti olmadan
-  tek başına duruyorsa hemen altındaki aynı girintideki maddeler de aktarılır; liste etiketin bir
-  sonraki satırında başlamalıdır (arada boş satır varsa liste yok sayılır), metni `**Alan:**` gibi bir
+  tek başına duruyorsa altındaki aynı girintideki maddeler de aktarılır (etiketle liste arasında boş
+  satır olabilir), metni `**Alan:**` gibi bir
   kart alanıyla başlayan madde ve `* * *`, `---` gibi yatay ayraç listeyi bitirir. Alt satıra sarılan
   madde metni bütün olarak alınır, iç içe alt madde üst maddesiyle arşivde kalır ve sonraki
   kardeş madde yine aktarılır. Değeri yalnız bir yer tutucu olan satır ya da madde (`yok`, `none`,
