@@ -174,6 +174,23 @@ class CommandLineTokenTest(Base):
         self.assertNotIn(token, proc.stdout + proc.stderr)
         self.assertIn('chmod 600', proc.stderr)
 
+    def test_directory_as_token_file_is_refused_without_traceback(self):
+        folder = self.root / 'token-klasoru'
+        folder.mkdir()
+        for json_mode in (False, True):
+            with self.subTest(json=json_mode):
+                command = [sys.executable, str(CLI)] + (['--json'] if json_mode else []) + [
+                    '--vault', str(self.vault), 'ingest-server', '--port', str(free_port()),
+                    '--token-file', str(folder)]
+                proc = subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
+                                      env=self.env, cwd=self.root, timeout=90)
+                output = proc.stdout + proc.stderr
+                self.assertEqual(proc.returncode, 2, output)
+                self.assertNotIn('Traceback', output)
+                self.assertIn('token dosyasi', output)
+                self.assertEqual(list(folder.iterdir()), [])
+                self.assertEqual(self.inbox_files(), [])
+
 
 class TokenStrengthTest(Base):
     WEAK = ('1', '0000', 'COK_GIZLI_PAROLANIZ', 'cok_gizli_parolaniz-2026-telefon-icin',

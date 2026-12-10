@@ -1777,8 +1777,10 @@ def ingest_token_file(value: str) -> str:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | binary)
         except OSError as exc:
             raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
+        # Inspect the descriptor before wrapping it: a directory opens fine on POSIX but cannot be
+        # wrapped or read, and every refusal must close the descriptor.
+        try:
+            info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 raise argparse.ArgumentTypeError(f"token dosyasi duz bir dosya olmali: {path}")
             if os.name != "nt" and info.st_uid != os.geteuid():
@@ -1786,7 +1788,14 @@ def ingest_token_file(value: str) -> str:
             if os.name != "nt" and info.st_mode & 0o077:
                 raise argparse.ArgumentTypeError(
                     f"token dosyasini baska hesaplar da okuyabiliyor; once su komutu calistirin: chmod 600 {path}")
-            raw = handle.read(INGEST_TOKEN_FILE_MAX_BYTES + 1)
+            with os.fdopen(fd, "rb") as handle:
+                fd = None
+                raw = handle.read(INGEST_TOKEN_FILE_MAX_BYTES + 1)
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+        finally:
+            if fd is not None:
+                os.close(fd)
         if len(raw) > INGEST_TOKEN_FILE_MAX_BYTES:
             raise argparse.ArgumentTypeError(f"token dosyasi cok buyuk: {path}")
         try:
