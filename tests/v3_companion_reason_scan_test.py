@@ -81,6 +81,66 @@ class ReasonScanTest(unittest.TestCase):
                                  [m.span() for m in OLD_REASON.finditer(text)])
 
 
+def backtick_ladder(size):
+    """Backtick runs of lengths k, k-1, ..., 1 on one line: no run has a partner of its length."""
+    k = int((2 * size) ** 0.5)
+    return ''.join('`' * j + 'a' for j in range(k, 0, -1))
+
+
+def old_inline_spans(line):
+    """The 3.24.0 span walk, kept as the reference for what the code masking finds."""
+    spans, i, n = [], 0, len(line)
+    while i < n:
+        if line[i] != '`':
+            i += 1
+            continue
+        end = i
+        while end < n and line[end] == '`':
+            end += 1
+        j, close = end, None
+        while j < n:
+            if line[j] != '`':
+                j += 1
+                continue
+            k = j
+            while k < n and line[k] == '`':
+                k += 1
+            if k - j == end - i:
+                close = k
+                break
+            j = k
+        if close is None:
+            i = end
+        else:
+            spans.append((i, close))
+            i = close
+    return spans
+
+
+class InlineCodeScanTest(unittest.TestCase):
+    """without_reasons masks inline code first; that walk must stay linear too."""
+
+    def test_unmatched_backtick_runs_stay_linear(self):
+        for text in ('- Örnek: ' + backtick_ladder(1000000) + '\n',
+                     '- a ' + backtick_ladder(1000000) + ' **neden:** y\n- b\n',
+                     '- ' + ''.join('`' * j + ' ' for j in range(1, 1415)) + '\n'):
+            with self.subTest(size=len(text)):
+                _, elapsed = timed(companion.without_reasons, text)
+                self.assertLess(elapsed, FAST)
+                # The pin check strips inline code the same way (#890).
+                pinned, elapsed = timed(companion._is_pinned, text.rstrip('\n') + ' <!-- beyin:pin -->')
+                self.assertLess(elapsed, FAST)
+                self.assertTrue(pinned)
+
+    def test_same_spans_as_before(self):
+        rng = random.Random(1210)
+        pieces = ('`', '``', '```', '````', 'a', ' ', 'kod', '**neden:**', '<!-- beyin:pin -->')
+        for _ in range(4000):
+            line = ''.join(rng.choice(pieces) for _ in range(rng.randrange(1, 20)))
+            with self.subTest(line=line):
+                self.assertEqual(companion._inline_spans(line), old_inline_spans(line))
+
+
 class ScopeTagScanTest(unittest.TestCase):
     def test_unclosed_tags_stay_linear(self):
         for text in ('[scope: ' * 10000, '- [kapsam:' + ' ' * 40000, '- [scope: a' + '[' * 20000,

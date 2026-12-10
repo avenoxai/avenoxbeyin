@@ -1261,36 +1261,29 @@ def rule_starts(text):
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
 PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
 ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+INLINE_RUN = re.compile(r'`+')
 
 
 def _inline_spans(line):
     """(start, end) of each Markdown inline code span (`...`, ``...``) on one line. A backtick
-    run with no run of the same length after it is a literal."""
-    spans, i, n = [], 0, len(line)
-    while i < n:
-        if line[i] != '`':
-            i += 1
-            continue
-        end = i
-        while end < n and line[end] == '`':
-            end += 1
-        j, close = end, None
-        while j < n:
-            if line[j] != '`':
-                j += 1
-                continue
-            k = j
-            while k < n and line[k] == '`':
-                k += 1
-            if k - j == end - i:
-                close = k
-                break
-            j = k
+    run with no run of the same length after it is a literal.
+
+    Each run's next run of the same length is found once, from the right, so a line of runs
+    that never close (lengths k, k-1, ..., 1) is not rescanned to its end for every opener."""
+    runs = [match.span() for match in INLINE_RUN.finditer(line)]
+    following, nearest = [None] * len(runs), {}
+    for index in range(len(runs) - 1, -1, -1):
+        size = runs[index][1] - runs[index][0]
+        following[index] = nearest.get(size)
+        nearest[size] = index
+    spans, index = [], 0
+    while index < len(runs):
+        close = following[index]
         if close is None:
-            i = end
+            index += 1
         else:
-            spans.append((i, close))
-            i = close
+            spans.append((runs[index][0], runs[close][1]))
+            index = close + 1
     return spans
 
 
