@@ -13,6 +13,17 @@ never served. Writes are the CLI's own commands run in-process (task-create, tas
 companion-compact, sync) under the CLI's locks; this module never writes a vault file itself.
 The page is served from this package and fetches nothing from the network.
 """
+import sys
+if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
+    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules.
+    sys.path.append(sys.path.pop(0))
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
 import argparse
 from collections import Counter
 import hmac

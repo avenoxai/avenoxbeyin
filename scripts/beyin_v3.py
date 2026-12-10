@@ -5,8 +5,14 @@
 import sys
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
     # Python put this script's folder first on sys.path. Installed, it sits in the vault, where a
-    # stray json.py must not replace the standard library; _ensure_scripts_path finds the siblings.
+    # stray json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules. The source tree has no guard module beside this file.
     sys.path.append(sys.path.pop(0))
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:
+        pass
 
 import argparse
 import base64
@@ -515,11 +521,16 @@ def _ensure_scripts_path():
     call this instead of load_sync(). In the source tree the directory must stay first so
     `beyin_v3` resolves to the runtime, never to this CLI file. Installed, this file is
     beyin_v3_cli.py beside the runtime and the folder is in the vault: it goes after the standard
-    library, where a stray json.py there cannot replace it."""
+    library and serves only Beyin's own modules, so a stray json.py or msvcrt.py there never runs."""
     adjacent = Path(__file__).resolve().parent
     if (adjacent / "beyin_v3_sync.py").exists():
         if str(adjacent) not in sys.path:
             sys.path.append(str(adjacent))
+        try:
+            import beyin_v3_import_guard
+            beyin_v3_import_guard.protect(str(adjacent))
+        except ImportError:  # an older runtime folder without the guard
+            pass
         return
     directory = str(Path(__file__).resolve().parents[1] / "template/.claude/scripts")
     if sys.path[:1] != [directory]:

@@ -1,9 +1,15 @@
 """Small, text-free stable release discovery. Never imports downloaded code."""
 import sys
 if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
-    # Python put this script's folder first on sys.path. It sits in the vault, where a stray json.py
-    # must not replace the standard library; sibling modules still import from the end of the path.
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
+    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules.
     sys.path.append(sys.path.pop(0))
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
 from contextlib import contextmanager
 import argparse
 import hashlib

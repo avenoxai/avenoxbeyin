@@ -3,9 +3,13 @@
 Python puts a script's own folder first on sys.path. The installed entry points live in the vault
 (`beyin.py` at its root, the hooks and helpers in `.claude/scripts/`), a folder other tools, synced
 devices and shared vaults can write to. A stray `json.py` there would otherwise replace the
-standard library inside every hook and every CLI call.
+standard library inside every hook and every CLI call. Putting the folder last is not enough: a
+name this OS does not provide (`msvcrt` on POSIX, `fcntl` on Windows) still falls through to it,
+so the folder may serve only Beyin's own modules.
 """
+import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +22,12 @@ from v3_package_helpers import INSTALLER, ROOT, inherited_env
 # and the __future__ import the CLI starts with.
 PLANTED = ('json', 'uuid', 'hashlib', 'tempfile', 'argparse', '__future__')
 PLANTED_PACKAGES = ('sqlite3',)
+# Names the standard library tries but this OS does not provide: subprocess, shutil, pathlib and
+# mimetypes probe them. Moving the folder to the end of sys.path is not enough for these, as the
+# search falls through to it. The last one is planted as a package.
+ABSENT = tuple(name for name in (('fcntl', 'pwd', '_posixsubprocess', 'grp') if os.name == 'nt' else
+                                 ('msvcrt', 'nt', '_winapi'))
+               if importlib.util.find_spec(name) is None)
 
 SHADOW = '''import os, sys
 with open({marker!r}, 'a', encoding='utf-8') as _mark:
@@ -32,6 +42,14 @@ _name = __name__
 del sys.modules[_name]
 __import__(_name)
 sys.path[:] = _saved
+'''
+
+# Behaves like the missing module (the caller's try/except carries on) after leaving its mark.
+ABSENT_SHADOW = '''import os, sys
+with open({marker!r}, 'a', encoding='utf-8') as _mark:
+    _mark.write(__name__ + ' <- ' + os.path.basename(sys.argv[0] if sys.argv else '?') + '\\n')
+del sys.modules[__name__]
+raise ModuleNotFoundError('No module named ' + repr(__name__), name=__name__)
 '''
 
 
@@ -65,6 +83,11 @@ class EntryStdlibShadowingTest(unittest.TestCase):
             for name in PLANTED_PACKAGES:
                 (folder / name).mkdir()
                 (folder / name / '__init__.py').write_text(SHADOW.format(marker=str(cls.marker)), encoding='utf-8')
+            for name in ABSENT[:-1]:
+                (folder / (name + '.py')).write_text(ABSENT_SHADOW.format(marker=str(cls.marker)), encoding='utf-8')
+            (folder / ABSENT[-1]).mkdir()
+            (folder / ABSENT[-1] / '__init__.py').write_text(ABSENT_SHADOW.format(marker=str(cls.marker)),
+                                                              encoding='utf-8')
 
     @classmethod
     def tearDownClass(cls):
@@ -113,11 +136,14 @@ class EntryStdlibShadowingTest(unittest.TestCase):
 
     def test_helper_scripts_run_by_path_ignore_planted_modules(self):
         # The release worker the session hook detaches, the bridge hook of linked projects, the
-        # capture tool the hotkey runs, and the CLI file a scheduled check spawns.
+        # capture tool the hotkey runs, the CLI file a scheduled check spawns, and the Hermes
+        # setup tool and web view the docs run by path.
         for argv in ([ '-B', self.scripts / 'beyin_v3_releases.py', '--help'],
                      [self.scripts / 'beyin_v3_bridge.py', '--help'],
                      [self.scripts / 'beyin_v3_yakala.py', '--help'],
-                     [self.scripts / 'beyin_v3_cli.py', '--help']):
+                     [self.scripts / 'beyin_v3_cli.py', '--help'],
+                     [self.scripts / 'beyin_v3_hermes_compat.py', '--help'],
+                     [self.scripts / 'beyin_v3_web.py', '--help']):
             with self.subTest(script=Path(argv[-2]).name):
                 result = self.run_entry(argv)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -126,6 +152,29 @@ class EntryStdlibShadowingTest(unittest.TestCase):
         result = self.run_entry([self.scripts / 'beyin_v3_cli.py', '--vault', self.vault, '--state', self.state,
                                  'sync'])
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_guard_holds_when_the_folder_is_added_again(self):
+        # The runtime puts its folder back at index 0 when it is loaded by path; under another
+        # spelling and after invalidate_caches() the folder must still serve only Beyin modules.
+        code = (
+            'import importlib, importlib.util, sys\n'
+            'scripts, alias, names = sys.argv[1], sys.argv[2], sys.argv[3:]\n'
+            'sys.path.append(scripts)\n'
+            'import beyin_v3_import_guard\n'
+            'beyin_v3_import_guard.protect(scripts)\n'
+            'sys.path.insert(0, alias)\n'
+            'importlib.invalidate_caches()\n'
+            'for name in names:\n'
+            '    try:\n'
+            '        __import__(name)\n'
+            '    except ImportError:\n'
+            '        pass\n'
+            'spec = importlib.util.find_spec("beyin_v3_sync")\n'
+            'print(spec.origin if spec else "")\n')
+        alias = str(self.scripts) + os.sep + '.'
+        result = self.run_entry(['-I', '-c', code, self.scripts, alias, *PLANTED, *ABSENT])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(result.stdout.strip()).resolve(), (self.scripts / 'beyin_v3_sync.py').resolve())
 
 
 if __name__ == '__main__':

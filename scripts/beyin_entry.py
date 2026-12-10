@@ -1972,9 +1972,15 @@ def main(argv=None):
         except ValueError as exc:  # JSONDecodeError or UnicodeDecodeError: name the file (#587)
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
-        # After the standard library: a stray json.py in the scripts folder must not replace it.
+        # After the standard library, serving only Beyin's own modules: a stray json.py or
+        # msvcrt.py in the scripts folder must not replace the standard library.
         if str(directory) not in sys.path:
             sys.path.append(str(directory))
+        try:
+            import beyin_v3_import_guard
+            beyin_v3_import_guard.protect(str(directory))
+        except ImportError:  # an older runtime folder without the guard
+            pass
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
         if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():
