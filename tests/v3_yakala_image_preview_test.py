@@ -94,7 +94,7 @@ class PreviewFallbackTest(unittest.TestCase):
 
     def test_nothing_reaches_the_decoder_outside_the_capture_limits(self):
         cases = {
-            'changed after capture': self.picture(png_bytes(40, 30), 4, 3, 'changed.png'),
+            'changed after capture': self.picture(png_bytes(5, 3), 4, 3, 'changed.png'),  # 15 pixels: under the limit
             'not a png': self.picture(b'GIF89a' + b'\x00' * 64, 4, 3, 'fake.png'),
             'broken crc': self.picture(png_bytes(4, 3)[:-1] + b'\x00', 4, 3, 'crc.png'),
             'missing': {'path': str(self.dir / 'yok.png'), 'width': 4, 'height': 3},
@@ -159,6 +159,11 @@ class ThumbnailClickTest(unittest.TestCase):
 
 class PreviewWindowTest(unittest.TestCase):
     def setUp(self):
+        # The preview is wired on Windows only. Elsewhere these tests would put a real, topmost,
+        # screen-sized window on the developer's desktop, so they need the same opt-in as the other
+        # real-window tests.
+        if os.name != 'nt' and not os.environ.get('BEYIN_TEST_PENCERE'):
+            self.skipTest('opens a real window: set BEYIN_TEST_PENCERE=1 on a machine with a display')
         try:
             import tkinter as tk
             self.root = tk.Tk()
