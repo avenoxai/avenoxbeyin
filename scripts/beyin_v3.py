@@ -425,18 +425,47 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     return report
 
 
+# Git variables that only say which of the user's own config files to read or how far up to look.
+# The receipt probe keeps them: core.autocrlf usually lives in the global or system config.
+_DOCTOR_GIT_USER_ENV = frozenset({'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM',
+                                  'GIT_CEILING_DIRECTORIES'})
+
+
+def doctor_git(vault, *args, timeout=2, user_config=False):
+    """Run one read-only doctor Git probe in `vault` and return the CompletedProcess (bytes).
+
+    Git comes from the absolute PATH entries only, never from the vault or the current folder
+    (on Windows a bare name is searched in the current folder first). The command line turns off
+    core.fsmonitor and core.untrackedCache, so an index read runs no program the repository's own
+    config names; inherited GIT_* variables cannot redirect the repository, index or config.
+    With user_config the user's global and system config stay readable. Raises
+    FileNotFoundError when no usable git exists, like a missing program would."""
+    _ensure_scripts_path()
+    from beyin_v3_devices import find_git
+    exe = find_git(vault)
+    if not exe:
+        raise FileNotFoundError(errno.ENOENT, 'git not found')
+    keep = _DOCTOR_GIT_USER_ENV if user_config else frozenset()
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith('GIT_') or key.upper() in keep}
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1',
+               GIT_ALLOW_PROTOCOL='', LC_ALL='C')
+    if not user_config:
+        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    if os.name == 'nt':
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return subprocess.run([exe, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                           '-C', str(vault), *args], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+
+
 def backup_advisory(vault: Path) -> dict:
     """Local configuration hint only; never contacts remotes or asserts a backup exists."""
     report = {'status': 'unknown', 'backup_verified': False, 'remote_configured': False,
               'guide': 'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/BACKUP.md'}
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
-    env.update(GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', LC_ALL='C')
-    command = ['git', '-c', 'core.fsmonitor=false', '-C', str(vault)]
 
     def run(*args):
-        return subprocess.run(command + list(args), env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+        return doctor_git(vault, *args)
 
     try:
         inside = run('rev-parse', '--is-inside-work-tree')
@@ -468,8 +497,8 @@ def receipt_line_endings(vault: Path) -> dict:
     Read-only, information only; a vault that is not a git work tree reports not_applicable.
     """
     def git(*args):
-        done = subprocess.run(("git", "-C", str(vault)) + args, capture_output=True, text=True, timeout=10)
-        return done.returncode, done.stdout.strip()
+        done = doctor_git(vault, *args, timeout=10, user_config=True)
+        return done.returncode, done.stdout.decode("utf-8", "replace").strip()
     try:
         code, inside = git("rev-parse", "--is-inside-work-tree")
         if code != 0 or inside != "true":
@@ -712,14 +741,9 @@ def tracked_machine_files(vault: Path) -> dict:
     Each command has a two-second timeout; no raw Git stderr reaches the report.
     """
     report = {'status': 'ok', 'tracked': [], 'coverage': 'fixed_machine_local_installation_paths'}
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
-    env.update(GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', LC_ALL='C')
-    command = ['git', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', str(vault)]
 
     def run(*args):
-        return subprocess.run(command + list(args), env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+        return doctor_git(vault, *args)
 
     try:
         inside = run('rev-parse', '--is-inside-work-tree')
