@@ -207,6 +207,35 @@ class DigestFramingTest(Fixture):
         self.assertNotEqual(imports.scan(plain)['digest'],
                             imports.scan(write(self.base / 'adli', {'SKILL.md': skill_md(), 'tool2': 'x'}))['digest'])
 
+    def test_the_copy_is_held_to_the_bounds_and_to_a_digest(self):
+        """D5 (M06, M21): a folder that grows past a bound after its check, or a copy that cannot be
+        digested, is refused even unpinned; nothing reaches the skill roots."""
+        real_scan = imports.scan
+        source = self.package('buyuyen')
+
+        def grow_after_check(folder, bounded=True):
+            found = real_scan(folder, bounded)
+            if Path(folder) == source.resolve():
+                write(source, {'ek%02d.txt' % i: 'x' for i in range(10)})
+            return found
+
+        def no_digest_for_the_copy(folder, bounded=True):
+            found = real_scan(folder, bounded)
+            return found if Path(folder) == source.resolve() else {**found, 'digest': None}
+
+        for label, fake, bounds in (('grows', grow_after_check, {'MAX_ENTRIES': 8}),
+                                    ('no-digest', no_digest_for_the_copy, {})):
+            with self.subTest(label):
+                vault, state = self.fresh('kopya-' + label)
+                with mock.patch.multiple(imports, **bounds) if bounds else contextlib.nullcontext(), \
+                        mock.patch.object(imports, 'scan', side_effect=fake):
+                    with self.assertRaisesRegex(ValueError, 'changed during import; nothing was imported'):
+                        skills.import_skill(vault, state, source)
+                for root in SKILL_ROOTS:
+                    self.assertFalse(os.path.lexists(vault / root / 'buyuyen'), root)
+                self.assertFalse((vault / imports.RECORD).exists())
+                self.no_stage_left(vault)
+
 
 class RecordFileTest(Fixture):
     """C: atomic, forward compatible, never overwritten when unreadable; a failure leaves no half import."""
@@ -266,7 +295,9 @@ class RecordFileTest(Fixture):
         """D3 and M18: a tampered record cannot make the plan process megabytes, nor show them."""
         vault = self.fresh('uzun')[0]
         (vault / imports.RECORD).write_text(json.dumps({'version': 1, 'imports': {'ornek': {
-            'imported_at': 'A' * 10 ** 6, 'files': [{'path': 'B' * 10 ** 6, 'sha256': 'x'}]}}}), encoding='utf-8')
+            'imported_at': 'A' * 10 ** 6, 'files': [{'path': 'B' * 10 ** 6, 'sha256': 'x'},
+                                                    # visible escapes only: long, yet nothing in it needs escaping
+                                                    {'path': '\\u200b' * 60, 'sha256': 'x'}]}}}), encoding='utf-8')
         seen = []
         real = imports._escape
 
@@ -278,7 +309,9 @@ class RecordFileTest(Fixture):
             plan = imports.review(self.package(), vault=vault)
         self.assertLessEqual(max(seen), 2 * imports.MAX_PATH_CHARS)
         self.assertLessEqual(len(plan['imported']['imported_at']), imports.MAX_PATH_CHARS + 3)
-        self.assertLessEqual(len(plan['imported']['files_removed'][0]), imports.MAX_PATH_CHARS + 3)
+        self.assertEqual(len(plan['imported']['files_removed']), 2)
+        for path in plan['imported']['files_removed']:
+            self.assertLessEqual(len(path), imports.MAX_PATH_CHARS + 3)
 
     def test_unknown_fields_and_entries_are_kept(self):
         vault, state = self.fresh('ileri')
