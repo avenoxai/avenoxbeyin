@@ -1742,10 +1742,16 @@ Hiçbiri zorunlu değil; varsa işleme genişler, yoksa elde olanla devam edilir
   `cublas64_12.dll` yok) ses bir kez CPU ile yeniden yazıya dökülür ve kartın uyarısı hatayı adıyla söyler.
   Hızlandırmak için eksik kütüphaneyi kur (ör. `pip install nvidia-cublas-cu12` ve klasörünü PATH'e ekle).
   Whisper hiç metin üretmezse kartta Whisper'ın kendi son hata satırı yazar.
+  Canlı ya da henüz başlamamış bir yayının sesi indirilmez (yayın bitmediği için indirme süre sınırına
+  kadar sürer ve metin çıkmaz); kart bunu söyler, yayın bitince `yakala isle <kart>` ile yeniden dene.
 - **pdftotext** (Poppler): PDF metni.
 
 Görüntü tabanlı PDF'den metin çıkmazsa dosya adı işlem sonucunda ve kartın uyarısında gösterilir.
 Diğer eklerden çıkarılan metin korunur; OCR yapılmaz.
+
+Bir aracın başlattığı alt süreçler (npx'in node'u, yt-dlp'nin ffmpeg'i, Whisper'ın işçileri) aracın
+işiyle birlikte biter: süre sınırı dolduğunda, çıktı sınırı aşıldığında ya da araç normal bittiğinde
+hiçbiri arkada çalışmaya devam etmez. `isle` Ctrl-C ile durdurulur ya da kapanırsa araçlar da durur.
 
 Windows'ta bu araçlar bir `.cmd`/`.bat` sarmalayici olarak kuruluysa, argumanlar komut
 yorumlayicidan (cmd.exe) gecmeden dogrudan calistirilir; bu mumkun degilse o arac atlanir ve

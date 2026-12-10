@@ -1482,10 +1482,69 @@ def _wait_bounded(process, timeout, out, limit):
             pass
 
 
-def _posix_run_bounded(command, timeout, cwd, env, limit):
+# Leader of one helper run's process group. It holds the group while the run lasts and ends it,
+# itself included, when its stdin closes: the engine closed it, or the engine itself ended.
+_HELPER_GROUP_LEADER = ('import os, signal\n'
+                        'def stop(*_):\n'
+                        '    raise SystemExit\n'
+                        'for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):\n'
+                        '    signal.signal(sig, stop)\n'
+                        'try:\n'
+                        '    while os.read(0, 512):\n'
+                        '        pass\n'
+                        'finally:\n'
+                        '    os.killpg(os.getpgrp(), signal.SIGKILL)\n')
+
+
+class _HelperGroup:
+    """POSIX: `with _HelperGroup() as options:` puts a helper started with `options` in a process
+    group of its own, and nothing in that group outlives the block: a timeout, a stopped output
+    flood or a normal exit ends npx's node, yt-dlp's ffmpeg and every other descendant too.
+
+    A small leader process owns the group. The group stays in the caller's session, so a closed
+    terminal still reaches the engine, and the engine's end (Ctrl-C, a kill) closes the leader's
+    stdin, so the leader ends the group. The leader is our unreaped child until the group is
+    killed, so its group ID can never belong to anyone else. Without a leader (no interpreter,
+    no process groups) the options are empty and the helper runs as before."""
+
+    def __init__(self):
+        self.leader = None
+
+    def __enter__(self):
+        if os.name == 'nt' or not hasattr(os, 'killpg'):
+            return {}
+        try:
+            self.leader = subprocess.Popen([sys.executable, '-I', '-S', '-c', _HELPER_GROUP_LEADER],
+                                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, process_group=0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+        return {'process_group': self.leader.pid}
+
+    def __exit__(self, *_):
+        leader, self.leader = self.leader, None
+        if leader is None:
+            return
+        import signal
+        try:
+            os.killpg(leader.pid, signal.SIGKILL)  # before the leader is reaped, never after
+        except OSError:
+            pass
+        try:
+            leader.stdin.close()
+        except OSError:
+            pass
+        try:
+            leader.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            leader.kill()
+            leader.wait()
+
+
+def _posix_run_bounded(command, timeout, cwd, env, limit, **group):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                   cwd=cwd, env=env, creationflags=NO_WINDOW)
+                                   cwd=cwd, env=env, creationflags=NO_WINDOW, **group)
         try:
             exceeded = _wait_bounded(process, timeout, out, limit)
         finally:
@@ -1521,10 +1580,11 @@ def _launch(command, timeout, cwd, limit):
         env = _guarded_env(env, guard.url)
     if os.name == 'nt' and sys.platform == 'win32':
         return _windows_run(command, timeout, cwd, env, **({'limit': limit} if limit is not None else {}))
-    if limit is not None:
-        return _posix_run_bounded(command, timeout, cwd, env, limit)
-    result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
-                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    with _HelperGroup() as group:  # the helper's descendants end with this run
+        if limit is not None:
+            return _posix_run_bounded(command, timeout, cwd, env, limit, **group)
+        result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
+                                stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, **group)
     return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
 
 
@@ -1888,9 +1948,27 @@ def _last_line(text, pattern=None):
     return lines[-1][:160] if lines else ''
 
 
+# yt-dlp --match-filter: not live, not yet started. The old option name is kept on purpose: older
+# yt-dlp releases know only `--match-filter`, today's take it as the prefix of `--match-filters`.
+LIVE_FILTER = '!is_live & live_status!=?is_upcoming'
+LIVE_SKIPPED = 'Canli ya da henuz baslamamis yayin; ses indirilmedi. Yayin bitince `yakala isle <kart>` ile yeniden dene.'
+
+
+def _live_stream(workdir):
+    """True when the metadata `youtube_tracks` wrote into `workdir` names a live or upcoming stream."""
+    try:
+        data = json.loads((Path(workdir) / YT_INFO).read_text(encoding='utf-8', errors='replace'))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and (data.get('is_live') is True or data.get('live_status') in ('is_live', 'is_upcoming'))
+
+
 def via_audio(url, found, workdir, lang=None, problems=None):
     """Last resort: download only the audio, transcribe locally, delete the audio.
 
+    A live or upcoming stream is never downloaded: it does not end, so the download would only spend
+    the whole helper budget pulling the stream and leave no transcript. The metadata `youtube_tracks`
+    wrote says so; without it yt-dlp's own filter skips such a video. The card then names the reason.
     `lang` is the spoken language when yt-dlp could tell it; see `_whisper_options`. whisper-ctranslate2
     picks CUDA by itself on an NVIDIA machine, and a CUDA library it cannot load (cuBLAS is not in the
     ctranslate2 wheel) fails the run while the tool still exits 0. That run is tried once more on the
@@ -1900,13 +1978,20 @@ def via_audio(url, found, workdir, lang=None, problems=None):
     if not (found['yt_dlp'] and found['whisper']):
         return None
     _safe_network_url(url)
+    if _live_stream(workdir):
+        if problems is not None:
+            problems.append(LIVE_SKIPPED)
+        return None
     audio = Path(workdir) / 'ses'
     try:
         with _HelperNetwork(system=True) as guard:
-            _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist', '-o', str(audio) + '.%(ext)s', '--', url),
-                 timeout=900)
+            _code, out, err = _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist',
+                                          '--match-filter', LIVE_FILTER, '-o', str(audio) + '.%(ext)s', '--', url),
+                                   timeout=900)
         files = sorted(Path(workdir).glob('ses.*'))
         if not files:
+            if 'does not pass filter' in out + err and problems is not None:
+                problems.append(LIVE_SKIPPED)
             return None
         whisper = Path(found['whisper']).name.lower()
         model, language = _whisper_options(lang)
