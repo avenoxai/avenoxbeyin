@@ -147,8 +147,10 @@ Kullanıcı seçmeden "bitti" deme. Teslimden sonra `denetle` teslim kopyaların
 - Gerçek kişilerin yüzü, tescilli logo ve karakter içeren isteklerde kullanıcıyı uyar.
 - Anahtarı yalnız ortam değişkeninden oku. Sohbete, dosyaya, loga, manifest'e yazma; kullanıcı
   sohbete yapıştırırsa iptal edip yenilemesini öner.
-- Codex yolu varsayılan olarak `danger-full-access` ile çalışır (görseli hedef yola kopyalayabilmesi
-  için). Bu, iş süresince Codex'e diskte tam erişim verir. Kullanıcıya söyle.
+- Codex yolu varsayılan olarak `workspace-write` ile çalışır: ajan yalnız çıktı klasörüne yazar, ağa
+  çıkamaz, kullanıcının Codex kuralları geçerli kalır. Brif, not ya da başkasının görseli dışarıdan
+  gelebilir; `--sandbox danger-full-access` diskte tam erişim verir, yalnız kullanıcı açıkça isterse
+  ve istek ile referanslar ona aitse kullan, kullanıcıya söyle.
 
 ## Model adları ve ölçümler
 

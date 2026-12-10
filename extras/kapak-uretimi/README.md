@@ -62,8 +62,11 @@ bir örnek iş: [ornek](ornek/).
   görselleri referans verirken bunu bil.
 - Anahtar yalnız `OPENAI_API_KEY` ortam değişkeninden okunur. Hiçbir dosyaya, loga ya da manifest'e
   yazılmaz; API'nin hata mesajındaki anahtar parçaları da silinir. Anahtarı sohbete yapıştırma.
-- Codex yolu, görseli istenen yola kopyalayabilmesi için Codex'i `danger-full-access` ile çalıştırır.
-  Bu, iş süresince Codex'e diskte tam erişim verir.
+- Codex yolu ajanı `workspace-write` ile çalıştırır: ajan yalnız çıktı klasörüne yazar, kabuk komutları
+  ağa çıkamaz ve senin Codex kuralların geçerli kalır. İstek metni ajana komut olarak değil, çizilecek
+  resmin tarifi olarak verilir; referans görseller üretilmiş adlarla geçici bir kopyadan gider.
+  `--sandbox danger-full-access` iş süresince diskte tam erişim verir; yalnız istek ve referanslara
+  güveniyorsan ve dar kip görseli kaydedemediyse kullan.
 
 ## Sınırlar
 
