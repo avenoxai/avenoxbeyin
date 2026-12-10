@@ -1143,7 +1143,10 @@ def without_v2_window(text):
 # A rule and the story of why it exists share one list item in the V2 format
 # (`- **kural:** ... **neden:** ...`). When the rules do not fit their share of the opening,
 # the reasons go first so more rules arrive whole (#177); the rule sentences stay verbatim.
-REASON = re.compile(r'(?:\n[ \t]*|[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
+# The blanks before the marker are taken from the start of their run only (`(?<![ \t])`): a
+# match found from inside a run would start earlier anyway, and retrying every offset of a long
+# run of blanks made one scan quadratic, long enough for the client to kill the opening hook.
+REASON = re.compile(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
                     r'.*?(?=\n[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#)|\n[ \t]*\n|\n?\Z)', re.S | re.I)
 
 
@@ -1173,7 +1176,9 @@ def without_reasons(text):
 
 RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
 FENCE = re.compile(r'[ \t]{0,3}(`{3,}|~{3,})')
-SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):\s*([^\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
+# A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
+# scanning to the end of the text again for every tag; rule_scopes strips the value itself.
+SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
 
 
 def scope_key(value):
