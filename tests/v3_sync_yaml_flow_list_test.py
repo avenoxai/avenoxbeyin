@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_sync.py'
 UNSUPPORTED = 'unsupported YAML metadata; use JSON frontmatter'
+TOO_DEEP = 'frontmatter nested too deeply (at most 64 levels)'
 
 
 def load_module():
@@ -110,6 +111,22 @@ class FlowListParseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.module.parse(text)
 
+    def test_one_depth_rule_whatever_the_decoder_reaches(self):
+        # The note is level 1: a flow or JSON value opens level 2, a nested mapping's value level 3.
+        # One bracket past the deepest accepted value, and far past the decoder's own limit, the
+        # reason is the same.
+        forms = ((63, lambda depth: note('[' * depth + ']' * depth)),
+                 (62, lambda depth: '---\nmeta:\n  key: ' + '[' * depth + ']' * depth + '\n---\nBody.\n'),
+                 (63, lambda depth: '---\n{"a": ' + '[' * depth + ']' * depth + '}\n---\nBody.\n'))
+        for deepest, form in forms:
+            with self.subTest(head=form(1)[:16], depth=deepest):
+                self.module.parse(form(deepest))
+            for depth in (deepest + 1, 100, 100_000):
+                with self.subTest(head=form(1)[:16], depth=depth):
+                    with self.assertRaises(ValueError) as caught:
+                        self.module.parse(form(depth))
+                    self.assertEqual(str(caught.exception), TOO_DEEP)
+
 
 class FlowListSyncTest(unittest.TestCase):
     def setUp(self):
@@ -125,14 +142,18 @@ class FlowListSyncTest(unittest.TestCase):
     def test_deeply_nested_note_is_one_source_warning(self):
         depth = 100_000
         (self.vault / 'notes/hostile.md').write_text(note('[' * depth + ']' * depth), encoding='utf-8')
+        # A JSON header the decoder cannot finish gets the same reason in the scan.
+        (self.vault / 'notes/hostile-json.md').write_text(
+            '---\n{"a": ' + '[' * depth + ']' * depth + '}\n---\nBody.\n', encoding='utf-8')
         (self.vault / 'notes/plain.md').write_text(note('[zirkon, test]', 'Zirkon flow canary.\n'),
                                                    encoding='utf-8')
         result = self.engine.sync()
         # One unreadable source degrades the run; it does not abort it.
         self.assertEqual(result['status'], 'degraded', json.dumps(result, default=str)[:400])
         self.assertEqual(result['indexed'], 1)
-        self.assertEqual(result['warnings'],
-                         [{'source': 'notes/hostile.md', 'reason': 'frontmatter nested too deeply'}])
+        self.assertEqual(sorted(result['warnings'], key=lambda warning: warning['source']),
+                         [{'source': 'notes/hostile-json.md', 'reason': TOO_DEEP},
+                          {'source': 'notes/hostile.md', 'reason': TOO_DEEP}])
         records = self.engine.store.retrieve('Zirkon flow canary')['records']
         self.assertTrue(any(record.get('source') == 'notes/plain.md' for record in records))
 

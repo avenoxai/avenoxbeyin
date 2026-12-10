@@ -42,11 +42,13 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
 try:
-    from beyin_v3 import MAX_REVISION, _check_record_depth  # the bounds MemoryStore._validate applies
+    # the bounds MemoryStore._validate applies
+    from beyin_v3 import MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth
 except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback): same bounds
+    MAX_RECORD_DEPTH = 64
     MAX_REVISION = 2 ** 53 - 1
 
-    def _check_record_depth(record, label='record', limit=64):
+    def _check_record_depth(record, label='record', limit=MAX_RECORD_DEPTH):
         stack = [(record, 1)]
         while stack:
             value, depth = stack.pop()
@@ -54,6 +56,11 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
                 raise ValueError('%s nested too deeply (at most %d levels)' % (label, limit))
             children = value.values() if isinstance(value, dict) else value
             stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+
+
+# One depth rule for frontmatter: the JSON decoder gives up (RecursionError) only far past
+# MAX_RECORD_DEPTH, so a note it cannot decode gets the same reason as one _check_record_depth refuses.
+FRONTMATTER_TOO_DEEP = 'frontmatter nested too deeply (at most %d levels)' % MAX_RECORD_DEPTH
 
 
 def redact_secrets(text, state, *, preserve_status=False):
@@ -206,7 +213,7 @@ def _json_value(text):
     try:
         return json.loads(text)
     except RecursionError:
-        raise ValueError('frontmatter nested too deeply') from None
+        raise ValueError(FRONTMATTER_TOO_DEEP) from None
 
 
 def _parse_yaml_value(value):
@@ -380,7 +387,7 @@ def parse(text):
     try:
         metadata, body, _, _ = _parse_frontmatter(text)
     except RecursionError:
-        raise ValueError('frontmatter nested too deeply') from None
+        raise ValueError(FRONTMATTER_TOO_DEEP) from None
     _check_record_depth(metadata, 'frontmatter')
     return metadata, body
 
@@ -1100,7 +1107,7 @@ class SyncEngine:
                 except (ValueError, OSError, UnicodeError, RecursionError) as exc:
                     # Whatever this source's bytes cause stays this source's warning; deeply
                     # nested frontmatter JSON raises RecursionError, not ValueError.
-                    reason = 'frontmatter nested too deeply' if isinstance(exc, RecursionError) else str(exc)
+                    reason = FRONTMATTER_TOO_DEEP if isinstance(exc, RecursionError) else str(exc)
                     warnings.append({'source': relative, 'kind': 'privacy_refused', 'reason': reason}
                                     if _PRIVACY_REFUSAL.match(reason) else {'source': relative, 'reason': reason})
                     unreadable.add(relative)
