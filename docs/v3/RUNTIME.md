@@ -379,6 +379,12 @@ Kurallar.md içindeki yeni bir liste maddesi aynı kapsamdaki mevcut bir maddeye
 
 Tanılama, eski notta en fazla 1.000 farklı kural ve düzenlemede en fazla 20 ek kural satırı varsa çalışır. Eşleşmeleri doğrulamak için gereken Markdown bağlamının toplamı 2.097.152 karakteri aşarsa `rule_change` gösterilmez. Sır filtresi eski metinde bir sır bulursa `rule_change` ve `similar_rule` gösterilmez. `rule_change` yalnız ilk yazımın yanıtında döner ve yeniden deneme günlüğüne yazılmaz.
 
+### Aylık yolculuk
+
+`python3 beyin.py journey --months 3` doğrulanabilir kaynak ve tarihlerden aylık sayıları gösterir. `--details` açık arama gibi yalnız o anda okunabilen kaynaklardan kavram başlıklarını, açıkça tarihlenmiş konu açılışlarını ve bir projenin, etiketin veya receipt istemcisinin mevcut kayıtlarda ilk görüldüğü tarihi gösterir. Kural tekrarlarında yerel gözlemin son zamanı ve sayısı gösterilebilir. Silinmiş geçmişten veya doğrudan yapılan dosya düzenlemelerinden tekrar ya da aylık kural değişimi çıkarılmaz.
+
+`--write` sayıları kasada kalıcı bir Obsidian sayfasına yazar. `knowledge/v3/journey.md` ile onu bağlayan `knowledge/v3/MOC.md` özel ve üretilmiş dosyalardır. Bu iki dosya senkronize bir kasanın diğer cihazlarına da gidebilir. Başlık, kural, proje, etiket ve kaynak yolları sayfaya kopyalanmaz. Elle düzenlenmiş veya başka bir programa ait sayfa varsa iki dosya da korunur. Geniş görünürlükteki bir MOC'a özel sayfa bağlantısı eklenmez.
+
 ### Onaylanan oturum geri alması
 
 `session-undo --session ID --plan` çıktısındaki `apply_actions` değişecek dosyaları, `plan_id` ise o dosyaların iki sürümüne bağlanan onay kodunu gösterir. `--note notes/A.md` tek dosya seçer. Kullanıcı onayladığında aynı seçimlerle `session-undo --session ID --apply PLAN_ID` çalıştırılır. Zinciri kesilmiş düzenlemeler ve yönetilen kaynaklar geri alınmaz. Gözlenen yazımlar dosya sahipliğini kesin olarak kanıtlamaz.
