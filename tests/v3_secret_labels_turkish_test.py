@@ -1,0 +1,152 @@
+"""Turkish password labels and wallet recovery phrases.
+
+The secret detector must read the everyday Turkish forms of the password label
+(şifresi, şifreniz, parolanız, parolam, şifremiz), and a run of BIP39 recovery
+words, the same way it reads Şifre: and password:, in the write filter and in
+the outside-the-vault check. All values are synthetic; the recovery phrases are
+the public BIP39 test vectors and hold no funds.
+"""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+from beyin_v3_preferences import save  # noqa: E402
+from beyin_v3_secrets import redact, secret_field  # noqa: E402
+from beyin_v3_sync import SyncEngine  # noqa: E402
+
+VALUE = 'Synth3ticValue99'
+PHRASE_12 = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
+PHRASE_24 = ' '.join(['abandon'] * 23 + ['art'])
+
+TURKISH_LABELS = (
+    'Wi-Fi şifresi: {}', 'Geçici şifreniz: {}', 'Parolanız: {}', 'Parolam: {}',
+    'E-posta şifremiz: {}', 'Banka şifresi = {}', 'ŞİFRESİ: {}', 'PAROLANIZ={}',
+    'Şifren: {}', 'parolasi: {}', 'sifreniz: {}', 'WIFI_SIFRESI={}', 'parolamız: {}',
+    '<şifresi>{}</şifresi>',
+)
+# Labels that name the act or the policy, not a value, and status lines.
+TURKISH_PROSE = (
+    'Şifreleme: AES256GCM ile yapılıyor',
+    'parolasız: girişlerde kullanılabilir',
+    'Şifreyi değiştirmek için ayarları aç.',
+    'Parolanızı kimseyle paylaşmayın.',
+)
+
+SEED_CASES = (
+    'Cüzdan kurtarma kelimeleri: ' + PHRASE_12,
+    'seed phrase: ' + PHRASE_12,
+    'mnemonic = "' + PHRASE_12 + '"',
+    PHRASE_12.upper(),
+    PHRASE_24,
+    '\n'.join(f'{n}. {word}' for n, word in enumerate(PHRASE_12.split(), 1)),
+    '\n'.join('- ' + word for word in PHRASE_12.split()),
+    ', '.join(PHRASE_12.split()),
+    'Yedek: ' + PHRASE_12 + '. Kasada saklı.',
+    'MNEMONIC=' + PHRASE_12.replace(' ', '_'),
+)
+SEED_PROSE = (
+    # Eleven wordlist words, one short of a phrase.
+    ' '.join(PHRASE_12.split()[:11]),
+    # English prose: function words such as "the", "to" and "we" are not BIP39 words.
+    'We need to review the budget and plan the next release with the whole team after lunch today.',
+    'Kasım ayında yeni cüzdan uygulamasını deneyip kurtarma ifadesini kağıda yazmayı planlıyorum.',
+    # Title case marks names and sentences, not a copied phrase.
+    'Legal Winner Thank Year Wave Sausage Worth Useful Legal Winner Thank Yellow',
+    'use_mnemonic = True',
+    'random seed = 42',
+)
+
+
+class TurkishPasswordLabelTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.vault = root / 'vault'
+        self.vault.mkdir()
+        self.state = root / 'state'
+        self.engine = SyncEngine(self.vault, self.state)
+
+    def test_possessive_labels_are_masked_by_the_write_filter(self):
+        save(self.vault, {'secret_filter': True})
+        lines = [label.format(VALUE) for label in TURKISH_LABELS]
+        result = self.engine.note_create('notes/ev.md', '\n'.join(lines) + '\n')
+        stored = (self.vault / result['source']).read_text(encoding='utf-8')
+        self.assertNotIn(VALUE, stored)
+        self.assertEqual(result['redacted'], len(lines))
+
+    def test_possessive_labels_are_seen_by_the_outside_write_check(self):
+        for label in TURKISH_LABELS:
+            text = label.format(VALUE)
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(VALUE, filtered)
+                self.assertEqual(secret_field({'text': text}, self.state, ''), 'text')
+
+    def test_status_lines_and_prose_stay_text(self):
+        for text in ('Şifreniz: değiştirildi.', 'Parolanız: yenilenecek.', 'Şifresi: sıfırlandı.'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state, preserve_status=True), (text, 0))
+        for text in TURKISH_PROSE:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+
+class RecoveryPhraseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.vault = root / 'vault'
+        self.vault.mkdir()
+        self.state = root / 'state'
+        self.engine = SyncEngine(self.vault, self.state)
+
+    def test_recovery_phrases_are_masked_whole(self):
+        for text in SEED_CASES:
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1)
+                for word in ('sausage', 'SAUSAGE', 'useful', 'yellow', 'abandon'):
+                    self.assertNotIn(word, filtered)
+                self.assertEqual(secret_field({'text': text}, self.state, ''), 'text')
+        # A label rule must not take the first long word alone and leave the rest visible.
+        filtered, _ = redact('mnemonic: abstract absurd ' + PHRASE_12[:-len(' yellow')], self.state)
+        self.assertNotIn('absurd', filtered)
+        self.assertNotIn('sausage', filtered)
+        self.assertEqual(redact('Yedek: ' + PHRASE_12 + '. Kasada saklı.', self.state),
+                         ('Yedek: [REDACTED]. Kasada saklı.', 1))
+
+    def test_zero_width_character_does_not_hide_a_phrase(self):
+        text = PHRASE_12.replace('thank year', 'thank​ year', 1).replace('worth', 'wo​rth')
+        filtered, count = redact(text, self.state)
+        self.assertGreaterEqual(count, 1)
+        self.assertNotIn('sausage', filtered)
+
+    def test_write_filter_stores_no_phrase(self):
+        save(self.vault, {'secret_filter': True})
+        result = self.engine.note_create('notes/cuzdan.md', SEED_CASES[0] + '\n' + SEED_CASES[5] + '\n')
+        stored = (self.vault / result['source']).read_text(encoding='utf-8')
+        self.assertNotIn('sausage', stored)
+        self.assertIn('[REDACTED]', stored)
+
+    def test_wordlist_is_the_published_bip39_english_list(self):
+        import hashlib
+        import beyin_v3_secrets
+        words = beyin_v3_secrets._BIP39_ENGLISH.split()
+        self.assertEqual(len(words), 2048)
+        self.assertEqual(hashlib.sha256(('\n'.join(words) + '\n').encode()).hexdigest(),
+                         '2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda')
+
+    def test_prose_and_short_word_runs_stay_text(self):
+        for text in SEED_PROSE:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+
+if __name__ == '__main__':
+    unittest.main()
