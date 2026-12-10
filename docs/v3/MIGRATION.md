@@ -156,7 +156,8 @@ view shows the event id instead of the hash file name; `[`, `]`, `|`, `#` and `^
 in an id become spaces and the alias stops at 80 characters. Views written
 before this change are regenerated on the next sync unless they were edited.
 A receipt whose summary is withheld because it cites a private, untrusted,
-unreadable or index-excluded source keeps the bare `[[receipts/<hash>.md]]`
+unreadable or index-excluded source, or one that was renamed, moved or deleted
+(a path reached only through a symlink counts as moved), keeps the bare `[[receipts/<hash>.md]]`
 link: the agent-chosen event id usually names the same work, and `recap`
 shows no event id either.
 
