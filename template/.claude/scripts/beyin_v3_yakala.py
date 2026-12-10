@@ -5778,20 +5778,22 @@ def _win_dwm(hwnd):
         pass
 
 
-def _win_resize_png(data, dst, width, height):
-    """Scale PNG bytes to a PNG file of width x height with GDI+ high-quality bicubic; False on any failure.
+def _win_resize_png(data, width, height):
+    """PNG bytes scaled to width x height with GDI+ high-quality bicubic, as PNG bytes; None on any failure.
 
     Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. GDI+ ships
-    with every Windows, so this adds no dependency. GDI+ reads `data` from memory, never from a path, so
-    it decodes exactly the bytes the caller checked.
+    with every Windows, so this adds no dependency. Both ends stay in memory: GDI+ reads `data` from one
+    stream and encodes into another, so no file is written and no path is read back. The caller still
+    checks the result before Tk decodes it.
     """
     import ctypes as C
     import uuid
     try:
         g = C.WinDLL('gdiplus')
         shlwapi = C.WinDLL('shlwapi')
+        ole32 = C.WinDLL('ole32')
     except (AttributeError, OSError):
-        return False
+        return None
 
     class StartupInput(C.Structure):
         _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
@@ -5814,25 +5816,35 @@ def _win_resize_png(data, dst, width, height):
     g.GdipGetImageWidth.argtypes = [vp, C.POINTER(C.c_uint)]
     g.GdipGetImageHeight.argtypes = [vp, C.POINTER(C.c_uint)]
     g.GdipDrawImageRectRectI.argtypes = [vp, vp] + [C.c_int] * 9 + [vp, vp, vp]
-    g.GdipSaveImageToFile.argtypes = [vp, C.c_wchar_p, C.POINTER(GUID), vp]
+    g.GdipSaveImageToStream.argtypes = [vp, vp, C.POINTER(GUID), vp]
+    ole32.CreateStreamOnHGlobal.argtypes = [vp, C.c_int, C.POINTER(vp)]
     for name in ('GdipDeleteGraphics', 'GdipDisposeImage', 'GdipDisposeImageAttributes'):
         getattr(g, name).argtypes = [vp]
+
+    def method(pointer, slot, *argtypes):  # IStream vtable: 3 Read, 5 Seek
+        vtable = C.cast(pointer, C.POINTER(C.POINTER(C.c_void_p))).contents
+        return C.WINFUNCTYPE(C.c_long, C.c_void_p, *argtypes)(vtable[slot])
     stream = shlwapi.SHCreateMemStream(bytes(data), len(data))  # a copy: the caller's bytes stay untouched
     if not stream:
-        return False
+        return None
+    out = vp()
+    if ole32.CreateStreamOnHGlobal(None, 1, C.byref(out)) or not out:  # grows in memory, freed on release
+        _com_release(stream)
+        return None
     token = C.c_size_t()
     if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
         _com_release(stream)
-        return False
+        _com_release(out)
+        return None
     image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
     try:
         if g.GdipLoadImageFromStream(stream, C.byref(image)):
-            return False
+            return None
         sw, sh = C.c_uint(), C.c_uint()
         g.GdipGetImageWidth(image, C.byref(sw))
         g.GdipGetImageHeight(image, C.byref(sh))
         if g.GdipCreateBitmapFromScan0(int(width), int(height), 0, 0x26200A, None, C.byref(bitmap)):  # 32bppARGB
-            return False
+            return None
         g.GdipGetImageGraphicsContext(bitmap, C.byref(graphics))
         g.GdipSetInterpolationMode(graphics, 7)   # HighQualityBicubic
         g.GdipSetPixelOffsetMode(graphics, 4)     # Half: no half-pixel shift at the edges
@@ -5841,12 +5853,22 @@ def _win_resize_png(data, dst, width, height):
         g.GdipSetImageAttributesWrapMode(attrs, 3, 0, 0)  # TileFlipXY: edge pixels stay opaque
         if g.GdipDrawImageRectRectI(graphics, image, 0, 0, int(width), int(height), 0, 0, sw.value, sh.value,
                                     2, attrs, None, None):  # 2 = UnitPixel
-            return False
+            return None
         png = GUID()
         C.memmove(png.raw, uuid.UUID('557cf406-1a04-11d3-9a73-0000f81ef32e').bytes_le, 16)
-        return g.GdipSaveImageToFile(bitmap, str(dst), C.byref(png), None) == 0
+        if g.GdipSaveImageToStream(bitmap, out, C.byref(png), None):
+            return None
+        seek = method(out, 5, C.c_int64, C.c_uint32, C.POINTER(C.c_uint64))
+        size = C.c_uint64()
+        if seek(out, 0, 2, C.byref(size)) or not 0 < size.value <= IMAGE_LIMIT:  # 2 = STREAM_SEEK_END
+            return None
+        if seek(out, 0, 0, None):  # 0 = STREAM_SEEK_SET
+            return None
+        buffer, got = C.create_string_buffer(size.value), C.c_uint32()
+        method(out, 3, C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32))(out, buffer, size.value, C.byref(got))
+        return buffer.raw[:size.value] if got.value == size.value else None
     except (AttributeError, OSError, ValueError):
-        return False
+        return None
     finally:
         if attrs:
             g.GdipDisposeImageAttributes(attrs)
@@ -5858,6 +5880,7 @@ def _win_resize_png(data, dst, width, height):
             g.GdipDisposeImage(image)
         g.GdiplusShutdown(token)
         _com_release(stream)  # GDI+ reads the stream while the image lives: released only after it
+        _com_release(out)
 
 
 def _com_release(pointer):
@@ -5895,11 +5918,11 @@ def _preview_fit(width, height, room_w, room_h):
 def _preview_photo(root, picture, scale):
     """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
 
-    Both decoders get the bytes `_checked_png` read and bounded, never the file: shrinking uses GDI+ on
-    Windows. Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
+    Both decoders get bytes in memory, never a file: GDI+ gets the bytes `_checked_png` read and bounded, and
+    Tk gets GDI+'s PNG only when png_info finds exactly the size asked for. Shrinking uses GDI+ on Windows.
+    Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
     """
     import base64
-    import tempfile
     import tkinter as tk
     cached = picture.get('preview')
     if cached and cached[0] == scale:
@@ -5910,18 +5933,13 @@ def _preview_photo(root, picture, scale):
     image = None
     if scale < 1 and os.name == 'nt':
         width, height = max(1, int(picture['width'] * scale)), max(1, int(picture['height'] * scale))
-        fd, dst = tempfile.mkstemp(prefix='beyin-onizleme-', suffix='.png')
-        os.close(fd)
-        try:
-            if _win_resize_png(data, dst, width, height):
-                image = tk.PhotoImage(master=root, file=dst)  # GDI+ wrote it from the checked bytes
-        except tk.TclError:
-            image = None
-        finally:
+        small = _win_resize_png(data, width, height)
+        info = png_info(small)
+        if info and info[:2] == (width, height):
             try:
-                os.unlink(dst)
-            except OSError:
-                pass
+                image = tk.PhotoImage(master=root, data=base64.b64encode(small[:info[2]]).decode('ascii'), format='png')
+            except tk.TclError:
+                image = None
     if image is None:
         try:
             full = tk.PhotoImage(master=root, data=base64.b64encode(data).decode('ascii'), format='png')
