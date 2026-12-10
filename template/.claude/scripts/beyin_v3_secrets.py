@@ -212,7 +212,24 @@ _CURL_USER = re.compile(
     r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
     r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)"""
 )
-_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER)
+# An EVM private key (Ethereum and compatible chains) is 32 bytes: 64 hex digits,
+# with or without 0x. A transaction hash, a block hash and a SHA-256 digest have
+# the same shape, so the value alone stays text; a private-key label right before
+# it marks it. NAME=value and "private key: 0x..." are masked by the assignment
+# rule above; this reads the forms it does not: a space in place of the separator
+# ("private key 0x..."), the short privkey/priv_key names, a _HEX suffix and the
+# Turkish özel anahtar. pk stays text, since a table keyed by transaction hash
+# writes pk=0x... too. Only the value is masked, as in an XML element, so a quote
+# or backtick around it stays balanced. A 40-digit address or a 128-digit public
+# key does not end where the lookahead needs. One optional separator between the
+# blank runs keeps the scan linear; the leading class lets re skip to a candidate
+# letter (about 20 ms instead of 50 ms on a 480 KB note).
+_EVM_PRIVATE_KEY = re.compile(
+    r"""(?i)(?=[pöo])(?:(?a:(?<![a-z0-9]))|(?-i:(?<=[a-z])(?=P)))"""
+    r"""(?:priv(?:ate)?[ _-]?key(?:[_-]?hex)?|[öo]zel[ _-]?anahtar(?:ı|ım|i|im)?)"""
+    r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
+    r"""(?P<redact>(?:0x)?[0-9a-f]{64})(?![0-9a-z_])""")
+_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY)
 
 
 def _prefixed(prefix, rest):
@@ -366,6 +383,7 @@ BUILTIN_PATTERNS = (
     _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
     _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
     _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
+    _EVM_PRIVATE_KEY,
 )
 
 _PROVIDER_TOKEN_PATTERNS = (
@@ -469,6 +487,8 @@ def _match_span(pattern, text, match):
     if pattern is _CURL_USER:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
+    if pattern is _EVM_PRIVATE_KEY:
+        return match.span('redact')
     return match.start(), match.end()
 
 
