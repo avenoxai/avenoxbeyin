@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import zipfile
 sys.dont_write_bytecode = True
 
@@ -857,6 +858,14 @@ def _same_directory(first, second):
         return False
 
 
+def _same_spelling(bound, vault):
+    """The recorded vault is this folder, spelled with another letter case or Unicode form on a
+    volume that does not tell them apart (the runtime's same_vault_spelling rule)."""
+    def key(text):
+        return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+    return "\0" not in bound and key(bound) == key(str(vault)) and _same_directory(bound, vault)
+
+
 def _gone(path):
     """True only when nothing is at path. An unreadable or unreachable location is not proof."""
     try:
@@ -894,6 +903,8 @@ def vault_rebind(vault, state, manifest, allowed):
     if bound is None or bound == str(vault):
         return None
     old = Path(bound)
+    if not allowed and _same_spelling(bound, vault):
+        return None  # this folder under another case or Unicode form; the index accepts it as it is
     if not allowed:
         raise ValueError("State is bound to another vault path: " + bound + " (this install: " + str(vault) +
                          "). If this vault was moved or renamed here, rerun with --rebind-state; "

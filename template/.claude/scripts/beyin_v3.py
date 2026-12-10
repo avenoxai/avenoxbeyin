@@ -1749,6 +1749,30 @@ class ReadBudgetExceeded(Exception):
     """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
 
 
+def _spelling_key(text):
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
+def same_vault_spelling(bound, root):
+    """True when a recorded vault path and this one are the same folder spelled differently.
+
+    A case-insensitive or normalization-insensitive volume (APFS, NTFS) answers to `Kasa` and
+    `kasa`, or to the NFC and NFD forms of one name, and Path.resolve() keeps whichever spelling
+    it was given. Only letter case and Unicode form may differ, and the file system must agree
+    that both name one directory: a moved vault, or one reached through a link under another
+    name, still needs the installer's explicit --rebind-state."""
+    if bound == root:
+        return True
+    if not isinstance(bound, str) or not isinstance(root, str) or "\0" in bound:
+        return False
+    if _spelling_key(bound) != _spelling_key(root):
+        return False
+    try:
+        return os.path.samefile(bound, root)
+    except (OSError, ValueError):
+        return False
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -1775,8 +1799,9 @@ class MemoryStore:
                 raise ValueError("read-only runtime is not initialized") from exc
             if not binding:
                 raise ValueError("read-only runtime is not bound to a vault")
-            if binding[0] != str(self.vault_root):
+            if not same_vault_spelling(binding[0], str(self.vault_root)):
                 raise ValueError("runtime belongs to another vault")
+            self.vault_binding = binding[0]
             return
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state_dir.chmod(0o700)
@@ -1800,11 +1825,14 @@ class MemoryStore:
             """)
             root = str(self.vault_root)
             binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-            if binding and binding[0] != root:
+            if binding and not same_vault_spelling(binding[0], root):
                 raise ValueError("runtime belongs to another vault")
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+            # The recorded spelling stays as it is: the bound logs and the installer's rebind
+            # carry that exact text, and a rewrite would flip it on every open from the other side.
+            self.vault_binding = binding[0] if binding else root
             # Stable across a supported vault move, distinct for a new index at the same path.
             # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
             before = db.total_changes
