@@ -964,6 +964,11 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     vault = Path(vault)
     if os.name == 'nt' and not vault.is_dir():
         raise ValueError('Vault bulunamadi; tasindiysa yeni konumunda yakala kur komutunu calistir: ' + str(vault))
+    # Text from native UTF-16 sources (window titles, accessibility names) may hold a lone surrogate
+    # half; the card is UTF-8, so such a half is replaced visibly instead of failing the save.
+    url, text, why, app, title, tool = (_extracted_unicode(value) for value in (url, text, why, app, title, tool))
+    if isinstance(extra_urls, (list, tuple)):
+        extra_urls = [_extracted_unicode(value) for value in extra_urls]
     url = (url or '').strip() or None
     text = (text or '').strip() or None
     if not url and text and re.fullmatch(r'https?://\S+', text):  # a copied link is a source, not a selection
@@ -977,6 +982,11 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     extra_urls, local_urls = _extra_urls(url, extra_urls)
     why = (why or '').strip()
     files = [Path(f).expanduser() for f in files]
+    for source in files:
+        # A desktop reader hands over absolute paths; a relative one would depend on the working
+        # directory of the process (`/` for a login service), so it is never guessed.
+        if not source.is_absolute():
+            raise ValueError('Dosya yolu tam olmali: ' + str(source))
     if not (url or text or files):
         raise ValueError('Yakalanacak bir sey yok: URL, metin ya da dosya ver.')
     folder = inbox(vault, state)
@@ -1030,7 +1040,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
     if not title:
-        title = url or (files[0].name if files else _first_line(text))
+        title = _extracted_unicode(url or (files[0].name if files else _first_line(text)))
     copied = _capture_files(vault, folder, files)
     name = stamp.strftime('%Y-%m-%d-%H%M') + '-' + (url_slug(url) if url and title == url else slug(title))
     path = _unique(folder / (name + '.md'))
@@ -2878,12 +2888,30 @@ def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
             context.pop('url_imlec', None)
             context.pop('baslik_imlec', None)
     if bundle == 'com.apple.finder':
-        out = _osascript('tell application "Finder"\nset out to ""\nrepeat with f in (selection as alias list)\n'
-                         'set out to out & POSIX path of f & linefeed\nend repeat\nreturn out\nend tell')
-        paths = [line for line in (out or '').splitlines() if line and Path(line).is_file()]
+        out = _osascript('tell application "Finder"\nset picked to (selection as alias list)\n'
+                         'set out to (count of picked) as text\nrepeat with f in picked\n'
+                         'set out to out & linefeed & POSIX path of f\nend repeat\nreturn out\nend tell', exact=True)
+        paths = [path for path in _finder_selection(out) if Path(path).is_file()]
         if paths:
             context['dosyalar'] = paths[:20]
     return context
+
+
+def _finder_selection(out):
+    """Absolute paths of the Finder script's output; [] unless every selected item is accounted for.
+
+    A file name may hold a line feed or any other line separator, so the records are counted: the
+    script prints the item count first, then one LF before each POSIX path. A path holding a line
+    feed yields more records than items and drops the whole selection instead of a guess, and no
+    record is ever read relative to the working directory.
+    """
+    if not isinstance(out, str) or not out:
+        return []
+    count, *records = (out[:-1] if out.endswith('\n') else out).split('\n')  # osascript adds one LF
+    if not re.fullmatch(r'[0-9]{1,6}', count) or int(count) != len(records) or \
+            any(not record.startswith('/') or '\x00' in record for record in records):
+        return []
+    return records
 
 
 def _mac_reader_main(kind):
@@ -2930,10 +2958,14 @@ def windows_context(read_url=True):
                 size = wintypes.DWORD(1024)
                 path = ctypes.create_unicode_buffer(1024)
                 if kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size)):
-                    name = Path(path.value).stem
+                    name = _extracted_unicode(Path(path.value).stem)
             finally:
                 kernel32.CloseHandle(process)
-        context = {'uygulama': name, 'pencere': buffer.value, 'hwnd': int(window or 0), 'schema': 2, 'pid': pid.value, 'pano_sira': _clipboard_sequence()}
+        # A window title is raw UTF-16 (a page sets it through document.title): a lone surrogate half
+        # becomes U+FFFD here, before it crosses JSON to the window and is written as UTF-8.
+        title = _extracted_unicode(buffer.value)
+        context = {'uygulama': name, 'pencere': title, 'hwnd': int(window or 0), 'schema': 2,
+                   'pid': pid.value, 'pano_sira': _clipboard_sequence()}
         point = wintypes.POINT()
         if user32.GetPhysicalCursorPos(ctypes.byref(point)):
             context['imlec'] = [point.x, point.y]  # where the pointer was when the key went down
@@ -2941,7 +2973,7 @@ def windows_context(read_url=True):
             url = windows_browser_url(window, name)
             if url:
                 context['url'] = url
-                context['baslik'] = _win_page_title(buffer.value, name) or None
+                context['baslik'] = _win_page_title(title, name) or None
         return context
     except Exception:
         return {}
@@ -4030,7 +4062,7 @@ def _win_title(hwnd):
     user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
     title = ctypes.create_unicode_buffer(32768)
     user32.GetWindowTextW(hwnd, title, len(title))
-    return title.value
+    return _extracted_unicode(title.value)  # compared with the cleaned title windows_context recorded
 
 
 def windows_enrich(context, cancel=None):
@@ -5182,19 +5214,50 @@ def linux_browser_context(timeout=LINUX_BROWSER_TIMEOUT, cancel=None):
     return context
 
 
+# Clipboard targets a file manager offers for copied files. A web page can write any plain text to the
+# clipboard, but not these, so only they become a file list; `file://` lines in plain text stay text.
+LINUX_FILE_LIST_TYPES = ('text/uri-list', 'x-special/gnome-copied-files')
+
+
+def _linux_clipboard_files():
+    """Paths copied in a file manager; None when the clipboard holds no file list.
+
+    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
+    for a target). The offered targets are listed first, so plain text costs one extra call.
+    """
+    tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
+    if tool:
+        listing, read = [tool, '--list-types'], [tool, '--no-newline', '--type']
+    else:
+        tool = _which('xclip')
+        if not tool:
+            return None
+        read = [tool, '-o', '-selection', 'clipboard', '-t']
+        listing = read + ['TARGETS']
+    offered = set(_tool_text(listing).split())
+    kind = next((kind for kind in LINUX_FILE_LIST_TYPES if kind in offered), None)
+    if not kind:
+        return None
+    # One URI per line (CRLF in text/uri-list); a URI is percent-encoded, so no other separator counts.
+    lines = [line.strip(' \t') for line in re.split(r'\r?\n', _tool_text(read + [kind]))]
+    if kind == 'x-special/gnome-copied-files' and lines and lines[0] in ('copy', 'cut'):
+        lines = lines[1:]
+    paths = [_file_uri_path(line) for line in lines if line and not line.startswith('#')]
+    if not paths or not all(paths):
+        return None
+    return [path for path in paths if Path(path).is_file()]
+
+
 def _linux_clipboard_context():
-    """Portable fallback: one copied link, copied files or plain text."""
+    """Portable fallback: copied files, one copied link or plain text."""
+    files = _linux_clipboard_files()
+    if files is not None:
+        return {'dosyalar': files[:20]} if files else {}  # a folder is not a file to copy into the vault
     text = _linux_clipboard().strip()
     if not text:
         return {}
     if re.fullmatch(r'https?://\S+', text):
         return {'url': text}
-    # File managers copy files as a text/uri-list: one file:// URI per line, '#' lines are comments.
-    lines = [line.strip() for line in text.splitlines()]
-    paths = [_file_uri_path(line) for line in lines if line and not line.startswith('#')]
-    if paths and all(paths):
-        paths = [path for path in paths if Path(path).is_file()]
-        return {'dosyalar': paths[:20]} if paths else {}
     return {'metin': text}
 
 
@@ -13868,7 +13931,7 @@ def main(argv=None, vault=None, state=None):
             if re.match(r'^https?://', item) and not url:
                 url = item
             elif Path(item).expanduser().is_file():
-                files.append(item)
+                files.append(Path(item).expanduser().absolute())  # relative to where the command runs
             else:
                 texts.append(item)
         text = args.metin or ('\n'.join(texts) if texts else None)

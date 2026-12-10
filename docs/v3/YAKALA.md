@@ -83,10 +83,13 @@ kaydedecegini panodan okur. Wayland'da `wl-clipboard` paketi (`wl-paste`) gereki
 Kurulu değilse kısayol çalışsa bile pano bağlantısı/metni pencereye gelmeyebilir; `yakala kur`,
 `yakala durum` ve boş yakalama penceresi bunu belirtir. Paketi dağıtımının paket yöneticisiyle
 kurduktan sonra `yakala durum` ile uyarının kaybolduğunu kontrol et; Yakala'yı yeniden kurman gerekmez.
-X11'de tam pencere metni kendisi okur; kopyalanan dosyalar ve `kdialog`/`zenity` yolu için `xclip`
-ya da `xsel` gerekir. Panoda tek bir bağlantı varsa bağlantı, dosya
-yöneticisinden kopyalanan dosyalar (`file://` listesi) varsa dosyalar, başka metin varsa metin
-yakalanır. Wayland'da yalnız bir PNG görsel kopyalandıysa tam pencerede küçük önizlemesi görünür;
+X11'de tam pencere metni kendisi okur; `kdialog`/`zenity` yolu için `xclip` ya da `xsel`,
+kopyalanan dosyalar için `xclip` gerekir (`xsel` pano biçimi seçemez). Panoda dosya
+yöneticisinden kopyalanan dosyalar varsa dosyalar, tek bir bağlantı varsa bağlantı, başka metin varsa
+metin yakalanır. Dosya listesi yalnız dosya yöneticisinin kendi pano biçiminden (`text/uri-list` ya da
+`x-special/gnome-copied-files`) okunur; `file://` satırlarına benzeyen düz metin metin olarak kalır,
+çünkü bir web sayfası panoya her düz metni yazabilir. Wayland'da yalnız bir PNG görsel
+kopyalandıysa tam pencerede küçük önizlemesi görünür;
 başlangıçta eklenmez, `Tab` veya karta tıklama ile seçilip PNG dosya kartı olarak kaydedilebilir.
 Metin ya da bağlantı varsa öncelik onlardadır. Görsel okunamıyorsa veya `wl-paste` yoksa mevcut
 metin akışı değişmez. X11 pano görseli bu sürümde desteklenmez. Pano metninin en fazla 1 MB'ı,
