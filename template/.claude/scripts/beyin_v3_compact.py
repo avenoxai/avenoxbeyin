@@ -727,8 +727,12 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
 
 
 def _following_open_list(lines, start, moved):
-    """Read single-line sibling list items immediately below an empty open-work label."""
-    indent = None
+    """Sibling list items immediately below an empty open-work label, each whole.
+
+    A deeper-indented line belongs to the item above it: a wrapped line joins that item's text,
+    a nested item stays with its parent in the archive, and the next sibling is still read, so
+    no item is carried cut short and none after it is silently left behind."""
+    items, indent, nested = [], None, False
     for index in range(start, len(lines)):
         if index not in moved:
             break
@@ -737,14 +741,23 @@ def _following_open_list(lines, start, moved):
             continue
         body = line.lstrip(' ')
         column = len(line) - len(body)
+        if indent is not None and column > indent:
+            if _open_fence(body):
+                break
+            if ITEM.match(body):
+                nested = True
+            elif not nested and not OPEN_ITEM.match(body):  # an open-work line carries itself
+                items[-1] += ' ' + body.strip()
+            continue
         bullet = ITEM.match(body)
         if not bullet or column > 3 or (indent is not None and indent != column):
             break
         item = body[bullet.end():].strip()
         if not item or _open_fence(item) or OPEN_ITEM.match(body):
             break
-        indent = column
-        yield item
+        indent, nested = column, False
+        items.append(item)
+    return items
 
 
 def open_items(text, moved_lines, now):

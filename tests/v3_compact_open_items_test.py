@@ -123,6 +123,29 @@ class OpenItemCarryTest(unittest.TestCase):
         self.assertNotIn('Closed checklist entry.', threads)
         self.assertNotIn('Fenced sample entry.', threads)
 
+    def test_a_wrapped_or_nested_item_does_not_cut_the_standalone_list_short(self):
+        recent = card(24, 18, 'a0000001')
+        listed = card(23, 10, 'b0000002', '**Açık:**',
+                      '- Replace the amber valve',
+                      '  and measure the pressure.',
+                      '- Check the first relay.',
+                      '  - Nested detail stays in the archive.',
+                      '    with its wrapped line.',
+                      '- Order the spare fuse.')
+        self.write(self.last, '# Son oturum\n\n' + recent + listed)
+        self.write(self.threads, THREADS)
+
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertIn(listed, self.archive.read_text(encoding='utf-8'))
+        self.assertEqual(report['open_items_carried'], 3)
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertIn('- Açık: Replace the amber valve and measure the pressure. (kart:', threads)
+        self.assertIn('- Açık: Check the first relay. (kart:', threads)
+        self.assertIn('- Açık: Order the spare fuse. (kart:', threads)
+        self.assertNotIn('Nested detail', threads)
+        self.assertNotIn('wrapped line', threads)
+
     def test_empty_open_label_in_a_list_does_not_carry_its_sibling(self):
         recent = card(24, 18, 'a0000001')
         sibling = '- **Sonuç:** this is a sibling list item.'

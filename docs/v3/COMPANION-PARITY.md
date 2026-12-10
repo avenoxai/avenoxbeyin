@@ -307,7 +307,9 @@ Düzeltme dört parçadır:
   dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
   başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
   yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Etiket liste işareti olmadan
-  tek başına duruyorsa hemen altındaki aynı girintideki tek satırlık maddeler de aktarılır.
+  tek başına duruyorsa hemen altındaki aynı girintideki maddeler de aktarılır; alt satıra sarılan
+  madde metni bütün olarak alınır, iç içe alt madde üst maddesiyle arşivde kalır ve sonraki
+  kardeş madde yine aktarılır.
   Yalnız çalıştırma anından en çok 14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi
   kelimesine kalır. Aynı metin
   `Threads.md`'de zaten varsa eklenmez. Aktarım yazılamazsa kart canlıda kalır, durum
