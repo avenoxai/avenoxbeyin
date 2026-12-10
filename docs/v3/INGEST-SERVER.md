@@ -121,3 +121,5 @@ Mobil veya harici cihazlardan toplanan girdiler `000-Inbox/` klasöründe biriki
 Güvenlik: yerel ağda dinleme Bearer token gerektirir. Token yalnız Authorization başlığıyla kabul edilir; URL sorgusuna yazılmaz. Bağlantı başına 5 saniye okuma zaman aşımı uygulanır.
 
 Tokensiz loopback modunda Origin taşıyan tarayıcı yazma istekleri ve cross-site Fetch Metadata reddedilir; yerel CLI yakalamaları çalışır. Tarayıcı CORS erişimi token korumalı mod gerektirir.
+
+Yavaş istemci sınırı: istek satırı ve başlıklar bağlantı açıldıktan sonra 5 saniye içinde, gövde dahil tüm istek 30 saniye içinde tamamlanmalıdır; süreyi aşan bağlantı kapatılır. Aynı anda en fazla 32 bağlantı, tek bir adresten en fazla 8 bağlantı kabul edilir; fazlası HTTP 503 alır ve birkaç saniye sonra yeniden denenebilir.
