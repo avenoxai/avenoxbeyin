@@ -230,6 +230,31 @@ class PlantedToolTest(unittest.TestCase):
             self.assertNotEqual(Path(browser).resolve().parent, self.cwd, browser)
 
 
+class KapakAgyEnvTest(unittest.TestCase):
+    """agy jobs get a small environment (allowlist) and, on top of it, the child PATH rule: no
+    relative or empty entries, and on Windows no current-folder lookup for the bare `node` an npm
+    launcher starts."""
+
+    def test_agy_environment_keeps_allowlist_and_drops_relative_path_entries(self):
+        kapak = load_kapak()
+        safe = str(Path(tempfile.gettempdir()).resolve())
+        environ = inherited_env(PATH=os.pathsep.join([".", "", "rel" + os.sep + "bin", safe]),
+                                GH_TOKEN="x", OPENAI_API_KEY="x", GEMINI_API_KEY="x")
+        environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+        with mock.patch.dict(os.environ, environ, clear=True):
+            env = kapak.agy_ortami()
+        path_key = next(k for k in env if k.upper() == "PATH")
+        self.assertEqual(env[path_key].split(os.pathsep), [safe])
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertEqual(env.get("GEMINI_API_KEY"), "x")
+        extra = set(env) - {"NoDefaultCurrentDirectoryInExePath"}
+        self.assertTrue(all(k.upper() in kapak.AGY_ORTAM_ADLARI or k.upper().startswith(kapak.AGY_ORTAM_ONEKLERI)
+                            for k in extra), sorted(extra))
+        if WINDOWS:
+            self.assertEqual(env.get("NoDefaultCurrentDirectoryInExePath"), "1")
+
+
 class _WindowsOs:
     """The module's `os` as Windows would show it, for the one call under test."""
     name = "nt"
