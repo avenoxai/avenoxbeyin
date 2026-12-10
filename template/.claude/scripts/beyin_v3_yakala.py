@@ -2832,14 +2832,21 @@ def _mac_script_result(out, front):
 
 
 def _osascript(script, timeout=2.5, exact=False, args=()):
-    # Fixed script; optional data reaches its run handler only after the option terminator.
+    # Fixed script. Data never goes on argv (any local account reads it with ps, and a dialog lives
+    # while the user types): it becomes the string literals of a top-level `argv` list, and the
+    # whole script travels on stdin. A script given args reads `argv` without a run handler.
     if not isinstance(args, (tuple, list)) or any(not isinstance(arg, str) or '\x00' in arg for arg in args):
         return None
-    argv = ['/usr/bin/osascript', '-e', script]
+    argv, feed = ['/usr/bin/osascript', '-e', script], {'stdin': subprocess.DEVNULL}
     if args:
-        argv.extend(['--', *args])
+        literals = ('"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"' for arg in args)
+        try:
+            feed = {'input': ('set argv to {' + ', '.join(literals) + '}\n' + script).encode('utf-8')}
+        except UnicodeEncodeError:
+            return None
+        argv = ['/usr/bin/osascript', '-']
     try:
-        result = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        result = subprocess.run(argv, capture_output=True, timeout=timeout, **feed)
         if result.returncode:
             return None
         text = result.stdout.decode('utf-8', 'replace')
@@ -6433,11 +6440,9 @@ def _context_line_popup(vault, state=None):
     return popup(vault, json.loads(line.decode('utf-8')), state, root=root)
 
 
-_MAC_FALLBACK_SCRIPT = ('on run argv\n'
-                        'return text returned of (display dialog (item 1 of argv) default answer "" '
+_MAC_FALLBACK_SCRIPT = ('return text returned of (display dialog (item 1 of argv) default answer "" '
                         'with title "Beyne at" buttons {"Vazgec", "Kaydet"} '
-                        'default button "Kaydet" cancel button "Vazgec")\n'
-                        'end run')
+                        'default button "Kaydet" cancel button "Vazgec")')
 
 
 def _popup_fallback(vault, context, state=None):

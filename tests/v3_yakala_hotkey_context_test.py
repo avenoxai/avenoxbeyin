@@ -118,5 +118,71 @@ class HotkeyContextTest(unittest.TestCase):
                 self.assertEqual(self.open_window(argv[2:], environ, payload), {'okundu': 'pencerede'})
 
 
+class NoTkinterDialogTest(unittest.TestCase):
+    """Without tkinter the window asks through an osascript dialog that stays open while the user
+    types; the page it shows must not be on that process's argv either."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = Path(self.tmp.name) / 'vault'
+        self.vault.mkdir()
+        self.state = Path(self.tmp.name) / 'state'
+
+    def open_window(self, context, answer=b'', code=1):
+        """The real `pencere`, started the way the listener starts it, on a Python without tkinter."""
+        calls = []
+
+        def run(argv, **options):
+            calls.append((list(argv), options))
+            return subprocess.CompletedProcess(argv, code, answer, b'')
+        with patch.dict(os.environ, {yakala.WINDOW_CONTEXT_PIPE: '1'}), \
+                patch.dict(sys.modules, {'tkinter': None}), \
+                patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(context).encode()))), \
+                patch.object(yakala.sys, 'platform', 'darwin'), \
+                patch.object(yakala.subprocess, 'run', side_effect=run), \
+                patch.object(yakala, 'capture', return_value={'status': 'yakalandi'}) as save, \
+                patch.object(sys, 'stdout', io.StringIO()):
+            yakala.main(['pencere', '--vault', str(self.vault)], vault=self.vault, state=self.state)
+        dialogs = [call for call in calls if call[0][:1] == ['/usr/bin/osascript']]
+        self.assertEqual(len(dialogs), 1, 'the no-tkinter window must ask through one dialog')
+        return dialogs[0], save
+
+    @staticmethod
+    def shown(script):
+        """The prompt as AppleScript reads it back from the one string literal the script starts with."""
+        head = 'set argv to {"'
+        assert script.startswith(head), script[:80]
+        text, index = [], len(head)
+        while script[index] != '"':
+            if script[index] == '\\':
+                index += 1
+            text.append(script[index])
+            index += 1
+        assert script[index:index + 2] == '"}', script[index:index + 20]
+        return ''.join(text), script[index + 2:]
+
+    def test_page_shown_by_the_dialog_is_not_on_its_argv(self):
+        (argv, options), save = self.open_window(CONTEXT)
+        for part in argv:
+            self.assertNotIn(SECRET, str(part))
+        self.assertEqual(argv, ['/usr/bin/osascript', '-'])
+        self.assertEqual(options['timeout'], 300)
+        prompt, rest = self.shown(options['input'].decode('utf-8'))
+        self.assertEqual(prompt.splitlines()[:2], ['Kaydedilecek sayfa:', CONTEXT['url']])
+        self.assertEqual(rest, '\n' + yakala._MAC_FALLBACK_SCRIPT)
+        save.assert_not_called()  # Cancel still saves nothing
+
+    def test_dialog_answer_still_saves_and_hostile_names_stay_inside_the_literal(self):
+        hostile = '/Users/kisi/Belgeler/a"} & (do shell script "id") & {"\\b ' + SECRET + '.pdf'
+        (argv, options), save = self.open_window({'uygulama': 'Finder', 'dosyalar': [hostile]}, b'bir neden\n', 0)
+        self.assertEqual(argv, ['/usr/bin/osascript', '-'])
+        prompt, rest = self.shown(options['input'].decode('utf-8'))
+        self.assertEqual(prompt, 'Neden kaydediyorsun?\n' + Path(hostile).name)
+        self.assertEqual(rest, '\n' + yakala._MAC_FALLBACK_SCRIPT)
+        self.assertEqual(save.call_args.kwargs['files'], [hostile])
+        self.assertEqual(save.call_args.kwargs['why'], 'bir neden')
+
+
 if __name__ == '__main__':
     unittest.main()
