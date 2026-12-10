@@ -464,9 +464,10 @@ def hook_words(text):
     return words
 
 
-def _names_vault(prefix, vault):
+def _names_vault(prefix, vault, resolve=True):
     """True when the text before a runner's `.claude/...` names this vault: the project-dir
-    variable, a path relative to the project folder, or an absolute path to the vault itself."""
+    variable, a path relative to the project folder, or an absolute path to the vault itself
+    (through links too, unless resolve is False)."""
     for variable in ("$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/"):
         if prefix.startswith(variable):
             prefix = "./" + prefix[len(variable):]
@@ -477,7 +478,7 @@ def _names_vault(prefix, vault):
         candidate = os.path.join(vault, prefix or ".")
         same = lambda value: os.path.normcase(os.path.normpath(value))
         return (same(candidate) == same(os.path.abspath(vault)) or
-                same(os.path.realpath(candidate)) == same(os.path.realpath(vault)))
+                (resolve and same(os.path.realpath(candidate)) == same(os.path.realpath(vault))))
     except (OSError, ValueError):
         return False
 
@@ -489,7 +490,7 @@ def _gone(path):
         return False
 
 
-def beyin_runner(text, vault, kept=(), legacy=True):
+def beyin_runner(text, vault, kept=(), legacy=True, resolve=True):
     """The Beyin runner a hook command starts: (path, True) when it is this vault's, (path, False)
     for a stale one of another location, None for any other command.
 
@@ -497,7 +498,8 @@ def beyin_runner(text, vault, kept=(), legacy=True):
     own ~/.claude/hooks/session-start.sh or a log_beyin_v3_hook.py.sh notifier stay theirs. The V3
     hook is Beyin's wherever it lives: a moved or copied vault still names the old location. A V2
     runner is retired when it is this vault's; another location only when the file is gone and
-    the path has the shape V2's Codex renderer wrote (absolute .codex/hooks, or .ps1 on Windows)."""
+    the path has the shape V2's Codex renderer wrote (absolute .codex/hooks, or .ps1 on Windows).
+    With resolve=False nothing on disk is read (no links, no existence): uninstall asks that way."""
     roots = (".claude/hooks/", ".codex/hooks/", ".agents/hooks/") if legacy else ()
     for word in hook_words(text):
         if word == V3_HOOK_RUNNER or word.endswith("/" + V3_HOOK_RUNNER):
@@ -509,32 +511,59 @@ def beyin_runner(text, vault, kept=(), legacy=True):
                 if runner in kept or not (word == runner or word.endswith("/" + runner)):
                     continue
                 prefix = word[:-len(runner)]
-                if _names_vault(prefix, vault):
+                if _names_vault(prefix, vault, resolve):
                     return word, True
                 absolute = prefix.startswith("/") or re.match(r"[A-Za-z]:/", prefix)
-                if absolute and (root == ".codex/hooks/" or name.endswith(".ps1")) and _gone(word):
+                if resolve and absolute and (root == ".codex/hooks/" or name.endswith(".ps1")) and _gone(word):
                     return word, False
     return None
 
 
-def managed_handler(handler, previous, kept=(), vault=None, foreign=None):
+def handler_text(handler):
+    return handler.get("command", "") + " " + " ".join(shlex.quote(str(arg)) for arg in handler.get("args", []))
+
+
+def managed_handler(handler, previous, kept=(), vault=None, foreign=None, resolve=True):
     """True for a handler install wrote or retires; a Beyin runner of another location also
     goes to foreign(path) so the install result can name it."""
     command = handler.get("command", "")
     if command in previous:
         return True
-    found = beyin_runner(command + " " + " ".join(shlex.quote(str(arg)) for arg in handler.get("args", [])), vault, kept)
+    found = beyin_runner(handler_text(handler), vault, kept, resolve=resolve)
     if found and not found[1] and foreign is not None:
         foreign(found[0])
     return found is not None
 
 
-def encoded_beyin_hook(handler, vault=None, foreign=None):
+def encoded_beyin_hook(handler, vault=None, foreign=None, resolve=True):
     """True for a Windows -EncodedCommand handler that starts the V3 hook (#204)."""
-    found = beyin_runner(encoded_script(handler.get("command", "")), vault, legacy=False)
+    found = beyin_runner(encoded_script(handler.get("command", "")), vault, legacy=False, resolve=resolve)
     if found and not found[1] and foreign is not None:
         foreign(found[0])
     return found is not None
+
+
+def _hook_handlers(raw):
+    try:
+        data = json.loads(raw)
+        return [h for groups in data.get("hooks", {}).values() for group in groups for h in group.get("hooks", [])]
+    except (ValueError, UnicodeError, TypeError, AttributeError):
+        return []
+
+
+def retired_handlers(original, installed):
+    """The handlers install took out of the original hook file, as recorded: Beyin runners of the
+    original that the installed file no longer holds. Uninstall reads this instead of asking the
+    file system again, so a volume mounted, a file restored or a link removed in between cannot
+    turn a retired handler into a user deletion (or a kept one into Beyin's)."""
+    runners = [V3_HOOK_RUNNER] + [root + name for root in (".claude/hooks/", ".codex/hooks/", ".agents/hooks/")
+                                  for name in LEGACY_HOOK_FILES]
+    def runner(handler):
+        words = hook_words(handler_text(handler)) + hook_words(encoded_script(handler.get("command", "")))
+        return any(word == path or word.endswith("/" + path) for word in words for path in runners)
+    key = lambda handler: json.dumps(handler, sort_keys=True)
+    still = {key(h) for h in _hook_handlers(installed) if isinstance(h, dict)}
+    return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still and runner(h)}
 
 
 def encoded_script(command):
@@ -652,7 +681,7 @@ def foreign_skill(vault, manifest, name, content):
     return False
 
 
-def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded=(), vault=None):
+def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded=(), vault=None, resolve=True):
     if baseline is None or current is None: return False
     if line_endings_only(baseline, current): return True
     # The owned-region comparisons below must not see line endings either: a CRLF rewrite
@@ -667,7 +696,8 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             def owned(raw):
                 data = json.loads(raw)
                 if name == ".agents/hooks.json": return data.get("beyin-v3")
-                return {event: [dict(group, hooks=[h for h in group.get("hooks", []) if managed_handler(h, previous, kept, vault)]) for group in groups if any(managed_handler(h, previous, kept, vault) for h in group.get("hooks", []))] for event, groups in data.get("hooks", {}).items() if any(managed_handler(h, previous, kept, vault) for group in groups for h in group.get("hooks", []))}
+                managed = lambda h: managed_handler(h, previous, kept, vault, resolve=resolve)
+                return {event: [dict(group, hooks=[h for h in group.get("hooks", []) if managed(h)]) for group in groups if any(managed(h) for h in group.get("hooks", []))] for event, groups in data.get("hooks", {}).items() if any(managed(h) for group in groups for h in group.get("hooks", []))}
             if name == ".agents/hooks.json" and "harnesses/antigravity" in user_excluded and owned(current) is None:
                 return True
             return owned(baseline) == owned(current)
@@ -695,8 +725,13 @@ def without_block(text):
     return outside
 
 
-def unmanaged_json(name, data, previous, kept, vault=None):
-    """A hook file without the entries install adds or retires; containers left empty are dropped."""
+def unmanaged_json(name, data, previous, kept, vault=None, retired=None):
+    """A hook file without the entries install adds or retires; containers left empty are dropped.
+
+    With retired (uninstall), the handlers install recorded as retired count as Beyin's and
+    nothing on disk is read, so both sides of the uninstall comparison classify alike."""
+    resolve = retired is None
+    retired = retired or set()
     data = dict(data)
     if name == ".agents/hooks.json":
         data.pop("beyin-v3", None)
@@ -705,8 +740,9 @@ def unmanaged_json(name, data, previous, kept, vault=None):
     hooks = {}
     for event, groups in data.pop("hooks", {}).items():
         rest = [dict(group, hooks=handlers) for group in groups
-                if (handlers := [h for h in group.get("hooks", []) if not managed_handler(h, previous, kept, vault)
-                                 and not encoded_beyin_hook(h, vault)])]
+                if (handlers := [h for h in group.get("hooks", []) if not managed_handler(h, previous, kept, vault, resolve=resolve)
+                                 and not encoded_beyin_hook(h, vault, resolve=resolve)
+                                 and json.dumps(h, sort_keys=True) not in retired])]
         if rest:
             hooks[event] = rest
     if hooks:
@@ -766,10 +802,12 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
                 raise ValueError("managed line missing")
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]
             return original if significant(reverted) == significant(prior) else reverted.encode("utf-8")
-        rest = unmanaged_json(name, json.loads(current), previous, kept, vault)
+        installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
+        retired = retired_handlers(original, installed) if original is not None else set()
+        rest = unmanaged_json(name, json.loads(current), previous, kept, vault, retired)
         if original is None:
             return jbytes(rest) if rest else None
-        before = unmanaged_json(name, json.loads(original), previous, kept, vault)
+        before = unmanaged_json(name, json.loads(original), previous, kept, vault, retired)
         if rest == before:
             return original
         # Put back what install retired from the original (legacy entries) next to the user's later
@@ -1051,7 +1089,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                     baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
                     # Text added outside the managed part is the user's, as on reinstall; it stays below.
                     outside_only = name in USER_REGION_FILES and semantic_unchanged(
-                        name, baseline, current, previous, user_owned, manifest.get("excluded_components", []), vault)
+                        name, baseline, current, previous, user_owned, manifest.get("excluded_components", []), vault, False)
                     if not line_endings_only(baseline, current) and not outside_only:
                         raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
                                          " (" + conflict_case(current) + ")")

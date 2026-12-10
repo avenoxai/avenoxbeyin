@@ -125,7 +125,8 @@ absolute path into it), a V2 Codex runner whose absolute path no longer exists
 a file name, such as your own `~/.claude/hooks/session-start.sh` or a script
 whose name merely contains `beyin_v3_hook.py`, stays wired. A Beyin handler that
 named another location is listed as `retired_foreign_hooks` in the installer
-result.
+result. Uninstall puts back the handlers install retired as the install record
+shows them, so a disk mounted or a link removed in between changes nothing.
 
 The choice is recorded as `kept_legacy` in the install manifest, so a later
 `update`, which takes no flags, or a reinstall without the flag does not ask for

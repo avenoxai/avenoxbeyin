@@ -129,5 +129,92 @@ class HookOwnershipTest(unittest.TestCase):
         self.assertNotIn(self.user['SessionStart'], commands)
 
 
+class UninstallReadsTheRecordTest(unittest.TestCase):
+    """Uninstall puts back what install retired, whatever the file system says by then.
+
+    Install decides some handlers with the disk (does the runner file still exist, does a path
+    resolve to this vault through a link). A volume mounted later, a restored file or a removed
+    alias must not make uninstall read a retired handler as one the user deleted."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-record-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.home = self.base / 'home'
+        self.env = isolated_env(self.home)
+        self.vault, self.state = self.base / 'vault', self.base / 'state'
+        (self.vault / '.claude').mkdir(parents=True)
+        (self.vault / '.codex').mkdir()
+        (self.vault / 'a.md').write_text('# a\n', encoding='utf-8')
+
+    def cli(self, *args):
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), *args],
+                                cwd=ROOT, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def write(self, name, events):
+        hooks = {event: [{'hooks': [{'type': 'command', 'command': command} for command in commands]}]
+                 for event, commands in events.items()}
+        raw = (json.dumps({'hooks': hooks}, indent=2) + '\n').encode()
+        (self.vault / name).write_bytes(raw)
+        return raw
+
+    def test_runner_file_that_comes_back_before_uninstall_is_restored(self):
+        target = self.base / 'Volumes' / 'Disk' / 'tools' / '.codex' / 'hooks' / 'session-start.sh'
+        command = shlex.quote(str(target))
+        original = self.write('.codex/hooks.json', {'SessionStart': [command]})
+        self.cli()
+        self.assertNotIn(command, all_commands(self.vault / '.codex/hooks.json'))
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'#!/bin/sh\nexit 0\n')
+        self.cli('--uninstall')
+        self.assertEqual((self.vault / '.codex/hooks.json').read_bytes(), original)
+
+    def test_vault_alias_removed_before_uninstall_is_restored(self):
+        alias = self.base / 'alias'
+        try:
+            os.symlink(self.vault, alias, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        command = shlex.quote(str(alias / '.claude/hooks/session-start.sh'))
+        original = self.write('.claude/settings.local.json', {'SessionStart': [command]})
+        self.cli()
+        self.assertNotIn(command, all_commands(self.vault / '.claude/settings.local.json'))
+        alias.unlink()
+        self.cli('--uninstall')
+        self.assertEqual((self.vault / '.claude/settings.local.json').read_bytes(), original)
+
+    def test_kept_runner_whose_file_disappears_is_still_restored(self):
+        target = self.base / 'tools' / '.codex' / 'hooks' / 'session-end.sh'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'#!/bin/sh\nexit 0\n')
+        command = shlex.quote(str(target))
+        original = self.write('.codex/hooks.json', {'SessionEnd': [command]})
+        self.cli()
+        self.assertIn(command, all_commands(self.vault / '.codex/hooks.json'))
+        target.unlink()
+        self.cli('--uninstall')
+        self.assertEqual((self.vault / '.codex/hooks.json').read_bytes(), original)
+
+    def test_user_handler_added_after_install_stays_next_to_the_restored_one(self):
+        target = self.base / 'Volumes' / 'Disk' / '.codex' / 'hooks' / 'session-start.sh'
+        retired = shlex.quote(str(target))
+        own = shlex.quote(str(self.base / 'bin' / 'own-start.sh'))
+        self.write('.codex/hooks.json', {'SessionStart': [own, retired]})
+        self.cli()
+        path = self.vault / '.codex/hooks.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['hooks']['Notification'] = [{'hooks': [{'type': 'command', 'command': '/opt/user-added.sh'}]}]
+        path.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'#!/bin/sh\nexit 0\n')
+        self.cli('--uninstall')
+        commands = all_commands(path)
+        for command in (own, retired, '/opt/user-added.sh'):
+            self.assertIn(command, commands)
+
+
 if __name__ == '__main__':
     unittest.main()
