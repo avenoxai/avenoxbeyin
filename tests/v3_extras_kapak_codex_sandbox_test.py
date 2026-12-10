@@ -404,8 +404,9 @@ class StopTest(Base):
         # too, so a SIGTERM to the script alone must still reach them.
         state = self.tmp / "agy-state"; state.mkdir()
         script = self.bin / "fake_agy.py"
+        # The state folder is baked in: agy gets a small environment (s103), FAKE_AGY_STATE does not reach it.
         script.write_text("import os, sys, time\nfrom pathlib import Path\n"
-                          "Path(os.environ['FAKE_AGY_STATE'], str(os.getpid())).write_text('x')\n"
+                          f"Path({str(state)!r}, str(os.getpid())).write_text('x')\n"
                           "time.sleep(40)\n", encoding="utf-8")
         agy = self.bin / "agy"
         agy.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
