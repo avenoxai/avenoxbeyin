@@ -678,7 +678,9 @@ def damaged_entry(name, location, exc, path=None):
     """One doctor item for a damaged file: its name, the reader's message (a parse position, never
     the file's content) and the repair step."""
     reason = type(exc).__name__ + ': ' + str(exc)
-    if name == '.beyin-workspaces.json' and not str(exc).startswith(('invalid workspace registry', name)):
+    if isinstance(exc, RecursionError):
+        reason = 'RecursionError: ' + name + ' is not valid JSON: nesting is too deep'
+    elif name == '.beyin-workspaces.json' and not str(exc).startswith(('invalid workspace registry', name)):
         reason = type(exc).__name__ + ': a workspace entry has a field of the wrong type'  # no entry names
     repair = DAMAGED_REPAIRS[name]
     if path is not None and _has_conflict_markers(path):
@@ -2478,7 +2480,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     return read(vault)
                 try:
                     return read(vault)
-                except (ValueError, OSError) as exc:
+                except (ValueError, OSError, RecursionError) as exc:
                     settings_notices.append(name + ' gecersiz, bu ayar okunamadi; dosyayi duzeltin ya da silin: ' +
                                             (type(exc).__name__ + ': ' + str(exc))[:240])
                     return None
@@ -2573,16 +2575,16 @@ def main(argv=None, return_result=False, outside_check=True):
                     result_excluded = exclusions.read_exclusions(vault)
                 except (ValueError, OSError) as exc:
                     result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
-            set_aside = None
-            if args.profile and hasattr(preferences, 'set_aside_invalid'):
-                # A whole profile is an explicit replacement: a damaged file is kept beside it, never
-                # merged or deleted. Its secret filter choice survives when still readable; an
-                # unknown one is set to on, the side that never sends an unscreened secret.
-                set_aside, kept_filter = preferences.set_aside_invalid(vault)
-                if set_aside is not None and 'secret_filter' not in changes:
-                    changes['secret_filter'] = True if kept_filter is None else kept_filter
+            set_aside = settings = None
             try:
-                settings = preferences.save(vault, changes, args.profile) if changes or args.profile else preferences.read(vault)
+                if args.profile and hasattr(preferences, 'replace_invalid'):
+                    # A whole profile is an explicit replacement: a damaged file is kept beside it,
+                    # never merged or deleted, and stays in place until the new values are valid and
+                    # written. Its secret filter choice survives when still readable; an unknown one
+                    # is set to on, the side that never sends an unscreened secret.
+                    settings, set_aside = preferences.replace_invalid(vault, changes, args.profile)
+                if settings is None:
+                    settings = preferences.save(vault, changes, args.profile) if changes or args.profile else preferences.read(vault)
             except (ValueError, OSError) as exc:
                 try:  # a refused value from this command needs no hint; a damaged file gets the way out
                     preferences.read(vault)
@@ -2883,7 +2885,7 @@ def main(argv=None, return_result=False, outside_check=True):
             for name, check in vault_settings:
                 try:
                     check(vault)
-                except (ValueError, OSError) as exc:
+                except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
                     damaged.append(damaged_entry(name, 'vault', exc, vault / name))
             result['env_overrides'] = read_env_overrides()
             # First-use setup summary: context budget, secret filter, remote transmission (#691.3)

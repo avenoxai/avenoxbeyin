@@ -14,6 +14,28 @@ import unittest
 from v3_package_helpers import install, isolated_env, run_python
 
 MARKER = 'KAHVE-MARKER-S63'
+# Runs beyin.py with os.replace wrapped: records what .beyin-preferences.json holds at the moment it is
+# swapped (None: the file was missing), and with "fail" refuses the swap like a full disk would.
+SWAP_DRIVER = r"""
+import json, os, runpy, sys
+mode, record, script = sys.argv[1:4]
+seen, real = [], os.replace
+def replace(src, dst, *args, **kwargs):
+    if os.path.basename(os.fspath(dst)) == '.beyin-preferences.json':
+        try:
+            with open(dst, 'rb') as handle:
+                seen.append(handle.read().decode('utf-8', 'replace'))
+        except FileNotFoundError:
+            seen.append(None)
+        with open(record, 'w', encoding='utf-8') as out:
+            json.dump(seen, out)
+        if mode == 'fail':
+            raise OSError(28, 'No space left on device')
+    return real(src, dst, *args, **kwargs)
+os.replace = replace
+sys.argv = [script] + sys.argv[4:]
+runpy.run_path(script, run_name='__main__')
+"""
 CONFLICT = b'<<<<<<< HEAD\n{"schema_version": 1, "workspaces": {}}\n=======\n{}\n>>>>>>> other\n'
 
 
@@ -103,6 +125,75 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         self.assertTrue(result['preferences']['secret_filter'])  # unknown choice: the safe side
         self.assertIn(MARKER, self.prompt_hook())
         self.assertNotIn('damaged_files', self.doctor())
+
+    def damage_chosen_preferences(self):
+        """The user chose no automatic context and the secret filter on; a hand edit then breaks the file."""
+        code, out = self.beyin('--json', 'preferences', '--profile', 'manual', '--secret-filter', 'on')
+        self.assertEqual(code, 0, out)
+        prefs = self.vault / '.beyin-preferences.json'
+        damaged = prefs.read_text(encoding='utf-8').rstrip().rstrip('}').rstrip() + ',\n}\n'
+        prefs.write_text(damaged, encoding='utf-8')
+        self.assertNotIn(MARKER, self.prompt_hook())
+        return prefs, damaged
+
+    def kept_copies(self):
+        return sorted(path.name for path in self.vault.glob('.beyin-preferences.json.invalid-*'))
+
+    def test_refused_profile_value_leaves_the_damaged_preferences_in_place(self):
+        prefs, damaged = self.damage_chosen_preferences()
+        for extra in (['--context-chars', '500'], ['--interval-minutes', '5000']):
+            with self.subTest(extra[0]):
+                code, out = self.beyin('--json', 'preferences', '--profile', 'economical', *extra)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn('--profile', json.loads(out).get('hint', ''))  # the file is still damaged
+                self.assertEqual(prefs.read_text(encoding='utf-8'), damaged)
+                self.assertEqual(self.kept_copies(), [])
+                # The defaults (context on, filter off) never replace the user's unknown choice.
+                self.assertNotIn(MARKER, self.prompt_hook())
+                self.damaged(self.doctor(), '.beyin-preferences.json')
+
+    def run_with_swap(self, mode, *args):
+        driver, record = self.root / 'swap_driver.py', self.root / 'swap_record.json'
+        driver.write_text(SWAP_DRIVER, encoding='utf-8')
+        record.unlink(missing_ok=True)
+        done = run_python(driver, [mode, record, self.vault / 'beyin.py', *args], self.vault, self.env)
+        out = (done.stdout + done.stderr).decode('utf-8', errors='replace')
+        return done.returncode, out, json.loads(record.read_text(encoding='utf-8'))
+
+    def test_profile_replacement_never_leaves_the_vault_without_preferences(self):
+        prefs, damaged = self.damage_chosen_preferences()
+        # The swap itself fails: the damaged file stays exactly as it was and no copy is left behind.
+        code, out, seen = self.run_with_swap('fail', '--json', 'preferences', '--profile', 'normal')
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(seen, [damaged])
+        self.assertEqual(prefs.read_text(encoding='utf-8'), damaged)
+        self.assertEqual(self.kept_copies(), [])
+        self.assertNotIn(MARKER, self.prompt_hook())
+        # The swap succeeds: up to that moment a hook still found the damaged file, never no file.
+        code, out, seen = self.run_with_swap('pass', '--json', 'preferences', '--profile', 'normal')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen, [damaged])
+        result = json.loads(out)
+        self.assertEqual(self.kept_copies(), [result['preferences_set_aside']])
+        self.assertEqual((self.vault / result['preferences_set_aside']).read_text(encoding='utf-8'), damaged)
+        self.assertTrue(json.loads(prefs.read_text(encoding='utf-8'))['secret_filter'])
+
+    def test_deeply_nested_vault_settings_do_not_stop_doctor_or_preferences(self):
+        # A parser gives up on deep nesting with RecursionError on some Python versions.
+        cases = (('.beyin-workspaces.json', b'{"a":' * 50000), ('.beyin-person-template.json', b'[' * 1000),
+                 ('.beyin-daily-layout.json', b'{"a":' * 50000))
+        for name, damage in cases:
+            with self.subTest(name):
+                path = self.vault / name
+                path.write_bytes(damage)
+                try:
+                    item = self.damaged(self.doctor(), name)
+                    self.assertEqual(item['location'], 'vault')
+                    self.assertIn(name, self.human_doctor())
+                    code, out = self.beyin('--json', 'preferences', '--context-mode', 'session')
+                    self.assertEqual(code, 0, out)
+                finally:
+                    path.unlink()
 
     def test_doctor_names_damaged_state_files_and_keeps_going(self):
         cases = (('hook-health.json', b''), ('hook-error.json', b'{"at": '), ('receipt-gaps.json', b'[]'),
