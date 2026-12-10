@@ -368,7 +368,10 @@ Popup sıcak nötr zemin, kiremit vurgu ve küçük kısayol rozetleri kullanır
 renkli çerçeve ve onay işaretiyle ayrılır. Pencere kaynak monitörün çalışma alanına sığar;
 uzun kaynak listesi fare tekerleği veya PgUp/PgDn ile kaydırılır. Not kutusu ve kaydetme
 ipuçları yerinde kalır. Pencere görüntüsü kullanıcı seçmeden karta eklenmez; link ve görüntü
-birlikte kaydedilebilir.
+birlikte kaydedilebilir. Windows'ta kaynak kartındaki küçük resme tıklamak görüntüyü kaydetmeden
+önce büyük açar (en çok ekranın %75'i; büyük görüntü GDI+ ile okunur biçimde küçültülür). Tıklama
+veya Esc önizlemeyi kapatır; not taslağı, kaynak seçimi ve klavye odağı yerinde kalır. Kartın geri
+kalanına tıklamak seçimi eskisi gibi değiştirir.
 
 Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Kart `cikarildi`,
 `islendi` veya `hata` durumundaysa durum değişmez ve toplu `isle` kartı almaz; ilk ham çıktı

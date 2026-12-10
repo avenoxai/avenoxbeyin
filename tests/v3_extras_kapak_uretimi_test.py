@@ -1,7 +1,8 @@
-"""extras/kapak-uretimi: optional pack for batch cover generation (API in parallel, or Codex sub-agents).
+"""extras/kapak-uretimi: optional pack for batch cover generation (API in parallel, Codex or agy sub-agents).
 
-No network and no real API or Codex call: the API path runs against a local fake HTTP server, the
-Codex path against a fake `codex` executable that writes a small PNG to the path it was given.
+No network and no real API, Codex or agy call: the API path runs against a local fake HTTP server, the
+Codex path against a fake `codex` executable that writes a small PNG to the path it was given, the agy
+path against a fake `agy` that writes an image into a fake conversation folder like the real one does.
 """
 import base64
 from contextlib import redirect_stderr, redirect_stdout
@@ -68,7 +69,8 @@ def jpeg_header(width, height, padding=0):
 def run_main(argv, env=None):
     out, err = io.StringIO(), io.StringIO()
     environ = inherited_env()
-    for name in ("OPENAI_API_KEY", "KAPAK_API_MODEL", "KAPAK_CODEX_MODEL", "KAPAK_CODEX_BIN"):
+    for name in ("OPENAI_API_KEY", "KAPAK_API_MODEL", "KAPAK_CODEX_MODEL", "KAPAK_CODEX_BIN",
+                 "KAPAK_AGY_MODEL", "KAPAK_AGY_BIN", "KAPAK_AGY_BRAIN"):
         environ.pop(name, None)
     environ.update(env or {})
     with mock.patch.dict(os.environ, environ, clear=True), redirect_stdout(out), redirect_stderr(err):
@@ -232,6 +234,82 @@ def make_fake_codex(folder, wrapper=False):
     return launcher
 
 
+# --------------------------------------------------------------------------------------------
+# Fake agy executable. Real agy writes the image into <brain>/<conversation>/ and prints one JSON line.
+# --------------------------------------------------------------------------------------------
+FAKE_AGY = r"""
+import hashlib, json, os, sys, time, uuid, zlib
+from pathlib import Path
+
+args = sys.argv[1:]
+state = Path(os.environ["FAKE_AGY_STATE"])
+if args[:1] == ["--version"]:
+    if os.environ.get("FAKE_AGY_VERSION_HANG"):
+        time.sleep(60)
+    print("1.0.0-test")
+    sys.exit(0)
+if args[:1] == ["usage"]:
+    sys.exit(1 if os.environ.get("FAKE_AGY_LOGGED_OUT") else 0)
+assert args[args.index("--mode") + 1] == "accept-edits", args
+assert args[args.index("--output-format") + 1] == "json", args
+assert "--model" in args and "--print-timeout" in args, args
+prompt = args[args.index("-p") + 1]
+job = prompt.strip().splitlines()[-1]          # the last prompt line is the variation text
+(state / "calls").mkdir(parents=True, exist_ok=True)
+(state / "calls" / f"{abs(hash(job))}-{os.getpid()}").write_text(job)
+running = state / "running"
+running.mkdir(exist_ok=True)
+me = running / str(os.getpid())
+me.write_text("x")
+(state / "peaks").mkdir(exist_ok=True)
+(state / "peaks" / f"{os.getpid()}").write_text(str(len(list(running.iterdir()))))
+(state / "env").mkdir(exist_ok=True)
+(state / "env" / f"{os.getpid()}").write_text("OPENAI_API_KEY" in os.environ and "leaked" or "clean")
+time.sleep(0.3)
+me.unlink()
+def listed(name):
+    return job in os.environ.get(name, "").split(",")
+if listed("FAKE_AGY_HANG"):
+    time.sleep(60)
+if listed("FAKE_AGY_GARBAGE"):
+    print("not json")
+    sys.exit(0)
+conv = str(uuid.uuid4())
+if listed("FAKE_AGY_PREFIX"):
+    print("note: a new agy version is available")
+if listed("FAKE_AGY_FAIL"):
+    print(json.dumps({"conversation_id": conv, "status": "ERROR", "error": "quota exhausted, resets in 3h"}))
+    sys.exit(1)
+folder = Path(os.environ["KAPAK_AGY_BRAIN"]) / conv
+folder.mkdir(parents=True)
+(folder / ".system_generated").mkdir()
+seed = b"same" if listed("FAKE_AGY_DUP") else hashlib.md5(prompt.encode()).digest()
+def png(color):
+    w, h = 64, 36
+    raw = b"".join(b"\x00" + bytes(color[:3]) * w for _ in range(h))
+    def chunk(k, d):
+        return len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0]))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+if not listed("FAKE_AGY_NOIMAGE"):
+    if listed("FAKE_AGY_TWO"):
+        first = folder / "a_first.png"
+        first.write_bytes(png(b"\x01\x02\x03"))
+        os.utime(first, (time.time() - 1, time.time() - 1))   # an earlier attempt, still inside the run window
+    (folder / "b_final.png").write_bytes(png(seed))
+print(json.dumps({"conversation_id": conv, "status": "SUCCESS", "response": "done", "denied_actions": []}))
+"""
+
+
+def fake_agy_command(script):
+    """agy_komutu replacement: keep the real arguments, run the fake script instead of agy."""
+    real = uret.agy_komutu
+
+    def command(binary, model, zaman_asimi, istem):
+        return [sys.executable, str(script), *real(binary, model, zaman_asimi, istem)[1:]]
+    return command
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -272,7 +350,7 @@ class PackTest(Base):
         for path in PACK.rglob("*.md"):
             for target in re.findall(r"\]\((?!https?://)([^)#]+)", path.read_text(encoding="utf-8")):
                 self.assertTrue((path.parent / target).exists(), f"{path.name}: {target}")
-        for command in ("kontrol", "api", "codex", "denetle", "teslim", "--kuru"):
+        for command in ("kontrol", "api", "codex", "agy", "denetle", "teslim", "--kuru"):
             self.assertIn(command, text)
 
     def test_pack_is_brand_neutral_secret_free_and_typographically_clean(self):
@@ -289,7 +367,7 @@ class PackTest(Base):
     def test_examples_build_jobs_for_both_paths(self):
         for argv in (["--temel", str(PACK / "ornek/temel.txt"), "--acilar", str(PACK / "ornek/acilar.txt")],
                      ["--jobs", str(PACK / "ornek/jobs.jsonl")]):
-            for path in ("api", "codex"):
+            for path in ("api", "codex", "agy"):
                 code, out, err = run_main([path, *argv, "--out", str(self.tmp / "o"), "--kuru"])
                 self.assertEqual(code, 0, err)
                 self.assertIn("Hiçbir şey üretilmedi", out)
@@ -585,6 +663,158 @@ class CodexPathTest(Base):
 
 
 # --------------------------------------------------------------------------------------------
+# agy path end to end against a fake agy
+# --------------------------------------------------------------------------------------------
+class AgyPathTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.script = self.tmp / "fake_agy.py"
+        self.script.write_text(FAKE_AGY, encoding="utf-8")
+        self.state = self.tmp / "state"; self.state.mkdir()
+        self.brain = self.tmp / "brain"; self.brain.mkdir()
+        patcher = mock.patch.object(uret, "agy_komutu", fake_agy_command(self.script))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_agy(self, out, *extra, **env):
+        temel, acilar = write_example(self.tmp)
+        environ = {"FAKE_AGY_STATE": str(self.state), "KAPAK_AGY_BRAIN": str(self.brain), **env}
+        return run_main(["agy", "--temel", str(temel), "--acilar", str(acilar), "--out", str(out),
+                         "--agy-bin", sys.executable, *extra], env=environ)
+
+    def rows(self, out):
+        return {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+
+    def test_same_layout_as_the_other_paths(self):
+        code, stdout, stderr = self.run_agy(self.tmp / "agy")
+        self.assertEqual(code, 0, stdout + stderr)
+        manifest = assert_layout(self, self.tmp / "agy", ["v01", "v02", "v03"])
+        self.assertEqual({r["yol"] for r in manifest["isler"]}, {"agy"})
+        sent = (self.tmp / "agy/istek/v02.txt").read_text(encoding="utf-8")
+        self.assertIn("top-down", sent)
+        self.assertIn("Aspect ratio 16:9", sent)
+        self.assertTrue((self.tmp / "agy/kayit/v02.json").is_file())
+        self.assertTrue(any("kendisi seçer" in n for n in manifest["isler"][0]["notlar"]))
+
+    def test_at_most_three_at_once_even_if_more_requested(self):
+        acilar = self.tmp / "many.txt"
+        acilar.write_text("\n".join(f"angle {n}" for n in range(7)), encoding="utf-8")
+        temel, _ = write_example(self.tmp)
+        code, stdout, stderr = run_main(
+            ["agy", "--temel", str(temel), "--acilar", str(acilar), "--out", str(self.tmp / "o"),
+             "--agy-bin", sys.executable, "--paralel", "8"],
+            env={"FAKE_AGY_STATE": str(self.state), "KAPAK_AGY_BRAIN": str(self.brain)})
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertIn("en çok 3", stdout)
+        peaks = [int(f.read_text()) for f in (self.state / "peaks").iterdir()]
+        self.assertEqual(len(peaks), 7)
+        self.assertLessEqual(max(peaks), 3)
+
+    def test_failures_are_marked_and_only_they_rerun(self):
+        out = self.tmp / "o"
+        code, stdout, _ = self.run_agy(out, FAKE_AGY_FAIL="close-up", FAKE_AGY_NOIMAGE="top-down",
+                                       FAKE_AGY_GARBAGE="side view")
+        self.assertEqual(code, 1)
+        rows = self.rows(out)
+        self.assertIn("quota exhausted", rows["v01"]["hata"])
+        self.assertIn("görsel üretmedi", rows["v02"]["hata"])
+        self.assertIn("JSON değil", rows["v03"]["hata"])
+        self.assertEqual(len(list((self.state / "calls").iterdir())), 3)
+        code, _, _ = self.run_agy(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(list((self.state / "calls").iterdir())), 6)
+
+    def test_openai_key_is_not_passed_to_agy_and_extra_stdout_line_is_tolerated(self):
+        code, stdout, stderr = self.run_agy(self.tmp / "o", OPENAI_API_KEY=FAKE_KEY,
+                                            FAKE_AGY_PREFIX="close-up,top-down,side view")
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertEqual({f.read_text() for f in (self.state / "env").iterdir()}, {"clean"})
+        self.assertNotIn(FAKE_KEY, stdout + stderr)
+
+    def test_duplicates_are_marked(self):
+        code, stdout, _ = self.run_agy(self.tmp / "o", FAKE_AGY_DUP="top-down,side view")
+        self.assertEqual(code, 1)
+        self.assertIn("UYARI aynı görsel", stdout)
+
+    def test_newest_image_of_the_conversation_wins(self):
+        out = self.tmp / "o"
+        code, _, _ = self.run_agy(out, FAKE_AGY_TWO="close-up,top-down,side view")
+        self.assertEqual(code, 0)
+        early = uret.gorsel_bilgi(out / "v01.png")["md5"]
+        code, _, _ = self.run_agy(self.tmp / "p")  # same prompt, a single image of the same colour as "b_final"
+        self.assertEqual(code, 0)
+        self.assertEqual(early, uret.gorsel_bilgi(self.tmp / "p/v01.png")["md5"])
+
+    def test_hanging_job_times_out_and_the_rest_finish(self):
+        started = time.monotonic()
+        with mock.patch.object(uret, "AGY_PAYI", 1):  # real grace is 30 s on top of agy's own timeout
+            code, _, _ = self.run_agy(self.tmp / "o", "--zaman-asimi", "1", FAKE_AGY_HANG="top-down")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(code, 1)
+        rows = self.rows(self.tmp / "o")
+        self.assertIn("zaman aşımı", rows["v02"]["hata"])
+        self.assertEqual((rows["v01"]["durum"], rows["v03"]["durum"]), ("tamam", "tamam"))
+
+    def test_references_are_refused_and_cmd_wrapper_is_refused(self):
+        ref = self.tmp / "ref.png"; ref.write_bytes(png_bytes(32, 32))
+        code, _, err = self.run_agy(self.tmp / "o", "--refs", str(ref))
+        self.assertNotEqual(code, 0)
+        self.assertIn("referans", err)
+        wrapper = self.tmp / "agy.cmd"; wrapper.write_text("@echo off\r\n", encoding="utf-8")
+        temel, acilar = write_example(self.tmp)
+        code, _, err = run_main(["agy", "--temel", str(temel), "--acilar", str(acilar), "--out", str(self.tmp / "p"),
+                                 "--agy-bin", str(wrapper)])
+        self.assertNotEqual(code, 0)
+        self.assertIn(".cmd", err)
+
+    def test_conversation_id_cannot_escape_the_brain_folder(self):
+        outside = self.tmp / "outside"; outside.mkdir()
+        (outside / "x.png").write_bytes(png_bytes(8, 8))  # an image the escape would reach
+        conv = self.brain / "conv-0001"; conv.mkdir()
+        (conv / "x.png").write_bytes(png_bytes(8, 8))
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0001", 0), conv / "x.png")
+        for bad in ("../outside", "..", str(outside), "conv-0001/../../outside", "conv-0001\\..\\..\\outside",
+                    "１２３４５６７８", "a" * 65, "conv-0001\n", "", None):
+            self.assertIsNone(uret.agy_gorseli(self.brain, bad, 0), repr(bad))
+
+    def test_only_images_written_in_this_run_and_no_symlinks_are_taken(self):
+        conv = self.brain / "conv-0002"; conv.mkdir()
+        old = conv / "old.png"; old.write_bytes(png_bytes(8, 8))
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        self.assertIsNone(uret.agy_gorseli(self.brain, "conv-0002", time.time()))
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0002", 0), old)
+        (conv / "dir.png").mkdir()
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0002", 0), old)
+        secret = self.tmp / "secret.png"; secret.write_bytes(png_bytes(8, 8))
+        try:
+            (conv / "link.png").symlink_to(secret)
+            (self.brain / "conv-0003").symlink_to(self.tmp, target_is_directory=True)
+        except OSError:
+            self.skipTest("no symlink permission")
+        self.assertEqual(uret.agy_gorseli(self.brain, "conv-0002", 0), old)
+        self.assertIsNone(uret.agy_gorseli(self.brain, "conv-0003", 0))
+
+    def test_jpg_output_is_converted_to_png_or_fails_clearly(self):
+        jpg = self.tmp / "x.jpg"; jpg.write_bytes(jpeg_header(64, 36))
+        with mock.patch.object(uret, "donusturucu", return_value=(None, None)):
+            ok, why = uret.png_yap(jpg, self.tmp / "x.png")
+        self.assertFalse(ok)
+        self.assertIn("dönüştürücü yok", why)
+        png = self.tmp / "y.png"; png.write_bytes(png_bytes(8, 8))
+        self.assertEqual(uret.png_yap(png, self.tmp / "z.png"), (True, ""))
+        self.assertEqual((self.tmp / "z.png").read_bytes(), png.read_bytes())
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg yok")
+    def test_real_ffmpeg_turns_a_jpg_into_a_png(self):
+        jpg = self.tmp / "x.jpg"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=orange:s=128x72:d=1",
+                        "-frames:v", "1", str(jpg)], check=True, timeout=60)
+        ok, why = uret.png_yap(jpg, self.tmp / "x.png")
+        self.assertTrue(ok, why)
+        self.assertEqual(uret.gorsel_bilgi(self.tmp / "x.png")["bicim"], "png")
+
+
+# --------------------------------------------------------------------------------------------
 # kontrol
 # --------------------------------------------------------------------------------------------
 class KontrolTest(Base):
@@ -624,6 +854,42 @@ class KontrolTest(Base):
         self.assertEqual(codex["status"], "hang")
         self.assertIn("yanıt vermiyor", codex["fix"])
         self.assertEqual(code, 1)
+
+    def test_agy_cmd_wrapper_is_not_reported_ready(self):
+        wrapper = self.tmp / "agy.cmd"; wrapper.write_text("@echo off", encoding="utf-8")
+        code, report, _ = self.kontrol([self.tmp], "--agy-bin", str(wrapper))
+        agy = next(c for c in report["checks"] if c["name"] == "agy")
+        self.assertEqual(agy["status"], "error")
+        self.assertIn("--agy-bin", agy["fix"])
+        self.assertNotIn("agy", report["summary"]["hazir_yollar"])
+
+    def test_agy_found_logged_out_and_hanging(self):
+        bin_dir = self.tmp / "bin"; bin_dir.mkdir()
+        script = self.tmp / "fake_agy.py"; script.write_text(FAKE_AGY, encoding="utf-8")
+        state = self.tmp / "s"; state.mkdir()
+        if os.name == "nt":
+            (bin_dir / "agy.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        else:
+            (bin_dir / "agy").write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
+            (bin_dir / "agy").chmod(0o755)
+        patcher = mock.patch.object(uret, "cmd_mi", return_value=False)  # the fake launcher is a .cmd on Windows
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        code, report, _ = self.kontrol([bin_dir], FAKE_AGY_STATE=str(state))
+        agy = next(c for c in report["checks"] if c["name"] == "agy")
+        self.assertEqual(agy["status"], "ok", agy)
+        self.assertIn("1.0.0-test", agy["detail"])
+        self.assertEqual(report["summary"]["hazir_yollar"], ["agy"])
+        code, report, _ = self.kontrol([bin_dir], FAKE_AGY_STATE=str(state), FAKE_AGY_LOGGED_OUT="1")
+        agy = next(c for c in report["checks"] if c["name"] == "agy")
+        self.assertEqual(agy["status"], "error")
+        self.assertIn("giriş yap", agy["fix"])
+        started = time.monotonic()
+        code, report, _ = self.kontrol([bin_dir], "--zaman-asimi", "2", FAKE_AGY_STATE=str(state),
+                                       FAKE_AGY_VERSION_HANG="1")
+        self.assertLess(time.monotonic() - started, 20)
+        agy = next(c for c in report["checks"] if c["name"] == "agy")
+        self.assertEqual(agy["status"], "hang")
 
     def test_api_key_probe_uses_models_endpoint(self):
         empty = self.tmp / "empty"; empty.mkdir()

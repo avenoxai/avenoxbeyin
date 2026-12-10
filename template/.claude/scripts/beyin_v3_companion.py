@@ -18,6 +18,8 @@ FLOORS = {'Kurallar.md': .4, 'Last-Session.md': .15, 'Threads.md': .12, 'Core.md
 MIN_USABLE_EXCERPT = 50
 # Doctor warns when the active identity file is clipped below this share (#916).
 IDENTITY_WARN_SHARE = 400
+# The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
+IDENTITY_SHARE = .25
 # Hygiene limits in characters for the two handoff files that are meant to be rewritten,
 # not appended to (#96). Rules, identity and the Journal accumulate by design and are only
 # measured. 0 turns a limit off; beyin.py preferences changes them.
@@ -2105,6 +2107,30 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
 
     brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
     needs = [core_need(body, name, brief) for _, body, name in sections]
+    # The identity that opens (Core.md, or a V2 vault's lone Soul.md, #591) ranks right after the
+    # protected core and the short heads of the other sources: a fixed 80-character head left
+    # the rest of it to the knowledge map and the latest receipt (#1239). The cap keeps a long
+    # identity file from taking the floors' detail.
+    identity = 'Soul.md' if 'Soul.md' in opened and 'Core.md' not in opened else 'Core.md'
+
+    def identity_reserve(body):
+        # The share is held in the client's own measure: Codex counts a CJK letter or an emoji
+        # as three or four bytes, and a character share then overgrows the hook's one re-render.
+        # The client's headroom still absorbs the multi-byte letters of an ordinary Turkish text.
+        share, limit = int(budget * IDENTITY_SHARE), CLIENT_TEXT_LIMITS.get(harness)
+        cap = min(len(body), max(80, share))
+        if not limit:
+            return cap
+        room = share * limit[0] // (limit[0] - CLIENT_HEADROOM)
+        # Multi-byte rules, handoff or threads already use part of the client's room: the share
+        # only takes what the protected core leaves, or the re-render drops the identity.
+        other = client_size(harness, header + notice + ''.join(
+            label + body[:need] for (label, body, name), need in zip(sections, needs) if name != identity))
+        room = min(room, max(0, limit[0] - CLIENT_HEADROOM - other))
+        size = client_size(harness, body[:cap])
+        return cap if size <= room else min(cap, max(80, cap * room // size))
+
+    reserve = [identity_reserve(body) if name == identity else 0 for _, body, name in sections]
 
     repeated_by_source = {}
 
@@ -2163,6 +2189,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                 goal = len(body) if name == 'Kurallar.md' else needs[i]
                                 minimum[i] += max(0, min(available - sum(minimum), goal - minimum[i]))
             if sum(minimum) <= available:
+                for i, want in enumerate(reserve):
+                    if want > minimum[i]:
+                        minimum[i] += min(available - sum(minimum), want - minimum[i])
                 preferred = [max(floor, need) for floor, need in zip(lengths, minimum)]
                 if sum(preferred) <= available:
                     lengths = preferred
@@ -2280,6 +2309,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                              for _, body, name in sections)
     if core_size > budget and rules_size <= budget:
         core_size = budget
+    if core_size <= budget:
+        # The identity's share yields to the core: it widens a core that fits, up to the
+        # budget, and never turns a fitting core into the 83% split that clips the rules.
+        core_size = min(budget, core_size + sum(max(0, want - need) for need, want in zip(needs, reserve)))
     available = max(0, max(int(budget * .83), core_size if core_size <= budget else 0) - fixed)
     companion_clipped = needed > available
     text, rules, project_rules, opening_files = companion(available)

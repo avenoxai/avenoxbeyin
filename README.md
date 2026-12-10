@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.24.0** kurulu sürümü gösteren `beyin.py --version` seçeneğini ekler; sıkıştırma sonrası açılış bütçesi, Threads adımları, arşiv bağlantıları ve Windows ekran ölçeği için düzeltmeler getirir. [Sürüm notu](docs/v3/releases/3.24.0.md) · [Önceki sürüm](docs/v3/releases/3.23.0.md).
+> **V3.25.0** terminalden `beyin` komutunu, terim sözlüğünü, Jev için klasörle yerelde tutmayı, `receipt-forget` ve `session-undo` komutlarını ve isteğe bağlı hivemind ile three.js motoru paketlerini ekler; açılışta kimlik payı ve sıkıştırmada açık işler için düzeltmeler getirir. [Sürüm notu](docs/v3/releases/3.25.0.md) · [Önceki sürüm](docs/v3/releases/3.24.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -113,7 +113,9 @@ Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/ku
 
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
 
-Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) iki yol verir: OpenAI görsel API'siyle paralel üretim ya da Codex üyeliğinin kotasıyla üretim. Stil getirmez; brifi ve referansları sen verirsin.
+Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) üç yol verir: OpenAI görsel API'siyle paralel üretim, Codex üyeliğinin kotasıyla üretim ya da Antigravity CLI (`agy`) ile üretim. Stil getirmez; brifi ve referansları sen verirsin.
+
+Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
 
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
