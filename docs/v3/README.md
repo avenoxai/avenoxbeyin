@@ -2,6 +2,7 @@
 
 Vault dışındaki seçili proje oturumları için: [opsiyonel global köprü](GLOBAL-BRIDGE.md).
 Bir proje klasörünü içinden, tek cümleyle bağlamak için: [Kapı](KAPI.md).
+Claude Desktop, Codex ya da Antigravity'deki bir sohbetten notlarına bakmak için: [Sohbet](SOHBET.md).
 
 V3'te Markdown kaynak, SQLite yerel indeks, Codex/Claude Code/Antigravity, [Hermes Agent](HERMES.md), [OpenCode](OPENCODE.md), [OMP](OMP.md), [Kiro](KIRO.md), [Pi](PI.md) ve [OpenBot](OPENBOT.md) ise aynı motora bağlanan istemcilerdir. Python 3.11+ dışında ek Python paketi gerekmez. Varsayılan akışta Mem0, API anahtarı, daemon veya ayrı sunucu kurulmaz. [Jev danışmanı](JEV.md) isteğe bağlıdır ve varsayılan kapalıdır; `beyin.py jev` ile açılmadıkça normal arama ve hook akışını değiştirmez. Aynı danışman ayrı kurulan yerel Laya sunucusunu da yalnız gölge modda, ölçüm için kullanabilir (`jev shadow --provider laya`). Jev'e TypeSafe yerine [OpenRouter üzerinden de ulaşılabilir](JEV.md#openrouter-üzerinden-jev-isteğe-bağlı); bu yalnız açık seçimle olur (`jev on --provider openrouter`), ortamda `OPENROUTER_API_KEY` bulunması tek başına hiçbir şeyi değiştirmez.
 

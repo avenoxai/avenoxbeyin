@@ -136,6 +136,7 @@ Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs
 | **Pi** | Extension için proje güvenini onayla; yeni oturum aç. [Rehber](docs/v3/PI.md) |
 | **OpenBot** | Açık CLI ile bağlam ve makbuz kullan. Yerel ajan klasörü için isteğe bağlı köprü bulunur. [Rehber](docs/v3/OPENBOT.md) |
 | **DeepSeek Harness (DSH)** | Yalnız açık `context`/`receipt` CLI kullanımı; otomatik teslim doğrulanmadı. [Rehber](docs/v3/DSH.md) |
+| **Masaüstü sohbet** (Claude Desktop, Codex, Antigravity) | İsteğe bağlı: `python3 beyin.py sohbet kur --istemci claude` (ya da `codex`, `antigravity`), sonra uygulamadan tamamen çıkıp yeniden aç. Notlarında arar ve okur; Claude Desktop ve Antigravity'de gelen kutusuna kart da yazar, Codex varsayılan olarak salt okunur. [Rehber](docs/v3/SOHBET.md) |
 
 İstemcilerin hook ve güven akışları farklıdır. Codex Desktop'ta açık skill kullanımı ile otomatik hook teslimi aynı şey değildir; otomatik Desktop akışı henüz doğrulanmış sayılmaz. [Gerçek istemci kontrolleri](docs/v3/LIVE-CLIENTS.md).
 
@@ -156,6 +157,18 @@ python3 beyin.py yakala kur
 | `Control + Option + B` | `Ctrl + Alt + B` | KDE Plasma'da `Ctrl + Alt + B`; diğer masaüstleri için [rehber](docs/v3/YAKALA.md) |
 
 Varsayılan **Enter** yalnız kartı kaydeder. İstersen Claude Code veya Codex ajan modunu ayrıca açıp **Ctrl+Enter** ile o kartı ajana gönderebilirsin. Word (.docx) belgeleri desteklenir; YouTube sesini yazıya çevirme gibi ek işler ayrı araçlar gerektirebilir. [Yakala rehberi](docs/v3/YAKALA.md).
+
+## Sohbetten notlarına bak
+
+Claude Desktop, Codex ya da Antigravity'deki sohbetin notlarında arayabilir, kaldığın yeri ve açık işlerini gösterebilir.
+
+**Bir kez, vault klasöründe:**
+
+```sh
+python3 beyin.py sohbet kur --istemci claude
+```
+
+Uygulamadan tamamen çıkıp yeniden aç, sonra **“Beyin'de ara: ...”** ya da **“nerede kalmıştık?”** de. Sohbet hafızana yazamaz: **“Beyin'e kaydet”** dediğin metin gelen kutusuna kart olarak düşer ve sen ajanına “yakalananları işle” diyene kadar bekler. Codex varsayılan olarak salt okunur kaydedilir (`--yakala` ile açılır). Gizli ya da yerel kalması istenen notlar, ajan talimat dosyaları ve Beyin'in yardımcı dosyaları sohbete gitmez. Geri almak için `python3 beyin.py sohbet kaldir`. Masaüstü uygulamalarında ve Windows'ta henüz denenmedi. [Sohbet rehberi](docs/v3/SOHBET.md).
 
 ## Beynine tarayıcıdan bak
 

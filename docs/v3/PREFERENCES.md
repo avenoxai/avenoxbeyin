@@ -544,3 +544,19 @@ Claude Code `Stop` olayında sayı satır içi dökümden okunuyorsa son turdaki
 ## Kişi notu şablonu
 
 `python3 beyin.py preferences --person-template off` kurulum ve güncellemenin `📋 Templates/Kisi.md` dosyasını yeniden oluşturmasını durdurur; var olan dosyaya dokunulmaz. Geri dönmek için `--person-template seed`. Ayar vault kökündeki `.beyin-person-template.json` dosyasındadır; `.beyin-exclusions.json` ve `.beyin-preferences.json` şemasını değiştirmez. 3.20.0 ve öncesine rollback bu dosyayı okumaz: hata vermez, şablonu yeniden tohumlar.
+
+## Sohbet kaydı dosyaları
+
+[Sohbet](SOHBET.md) (`beyin.py sohbet`) bir tercih dosyası kullanmaz; kayıt ve sunucu runtime klasörüne yazar. Installer, updater ve rollback bunlara dokunmaz:
+
+- `sohbet-kur.json`: kayıt defteri, sıkı doğrulanır. Kasa yolu; her istemci için ayar dosyasının mutlak yolu, kayıt adı, kaydın sha256 özeti, `kur`un doğruladığı Python'un yolu ve kimliği, kip (`read_only`), dosyanın `kur`dan önceki hali (`file_state`: yok, boş, dolu) ve zaman. Bozuk ya da daha yeni bir defter okunmaz ve `sohbet durum` 1 döndürür. Son kayıt silinince dosya da silinir. `sohbet kur --plan` bu dosyayı ve kilidi oluşturmaz.
+- `sohbet-kur.lock`: aynı anda tek `sohbet kur` ya da `sohbet kaldir`.
+- `sohbet/son-baslatma.json`: sunucunun her başlatılmasında bir kez, uygulama bağlandığında yazılır. Zaman, istemcinin bildirdiği ad ve sürüm (yalnız denetlenen karakterlerle), protokol, Python yolu, Beyin sürümü ve başlarken kaldırılan oturum değişkenlerinin yalnız adları.
+- `sohbet/tutamak-anahtari`: arama sonuçlarındaki opak tutamakları üreten rastgele anahtar (0600). Boş ya da bozuksa yenilenir; o zaman eski tutamaklar geçersiz olur.
+
+Runtime klasörünün dışında, kullanıcıya özel uygulama klasöründe (macOS'ta `~/Library/Application Support/beyin-v3/`, Windows'ta `LOCALAPPDATA`, Linux'ta `XDG_STATE_HOME` ya da `~/.local/state` altında):
+
+- `sohbet-kilit/`: aynı istemci ayar dosyasını değiştiren Beyin komutlarının dosya başına kilitleri (klasör 0700). `sohbet kaldir`dan sonra da kalır.
+- `yakala-card-locks/`: Yakala'nın her yakalamada bıraktığı boş kilit dosyaları; sohbetten yapılan kaydetmeler de bunları oluşturur.
+
+İstemci ayar dosyalarının yanında ayrıca `.bak`, `.bak.1`... yedekleri durur (0600; üzerine yazılmaz, aynısı varsa yenisi açılmaz, kendiliğinden silinmez).

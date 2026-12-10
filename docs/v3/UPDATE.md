@@ -72,7 +72,7 @@ python3 beyin.py rollback
 
 `recover`, yarım kalan işlemin journal'ını okuyup planlanan işlemi tamamlar. Bir hata mesajı işlemin iptal edildiği anlamına gelmez; bazı sistem dosyaları yazılmış, başarılı sürüm damgası henüz yazılmamış olabilir.
 
-`rollback`, son sistem işleminin yedeğini geri getirir. [Opsiyonel global köprüyü](GLOBAL-BRIDGE.md) kendin eklediysen, köprüyü içermeyen eski bir sürüme (V3.1.0 ve öncesi) `rollback` veya `uninstall` yapmadan önce global ayardaki köprü handler'larını kaldır; olmayan bir scripti global hook'ta bırakmak istemci hatası üretir. Antigravity köprüsünü eklediysen aynısı 3.9.0 ve öncesine dönerken geçerlidir: o sürümlerin köprüsü `--harness antigravity` tanımaz, önce `~/.gemini/config/hooks.json` içindeki `beyin-v3-bridge` anahtarını kaldır. [Pi](PI.md) kullandıysan Pi desteği içermeyen bir sürüme (3.12.0 ve öncesi) dönerken: `rollback` ve `uninstall` `.pi/extensions/beyin-v3.ts` dosyasını kaldırır, kişisel Pi ayarına veya `pi -e ... --beyin-project-root ...` takma adına eklediğin yolu önce kaldır, yoksa Pi `Unknown option: --beyin-project-root` hatasıyla açılmaz. `--harness pi` receipt'leri kaynakta `harness: manual` ve eski sürümlerin yok saydığı `client: pi` alanıyla yazılır; eski sürüm bunları manual receipt olarak okur ve `sync` sağlıklı kalır, yeniden güncelleme Pi atfını korur. Pi için ayrı bir hariç tutma adı yoktur; extension `adapters` grubuyla hariç tutulur, eski sürümler bu adı tanır. Vault kökündeki [`.beyin-remote.json`](JEV.md#klasörle-yerelde-tutma-isteğe-bağlı) 3.24.0 ve öncesinde tanınmaz ve sessizce yok sayılır: dönüşten sonra Jev açıksa listelenen klasörlerdeki notlar yeniden gönderilebilir; dönmeden önce `jev off` çalıştırın ya da bu notlara `remote_allowed: false` yazın. İlk V2 geçişinde önceki sürüm ve tanınan eski runner'lar da geri yüklenir. Temiz V3 kurulumunu geri almak `uninstalled` olarak raporlanır; olmayan bir eski sürüm uydurulmaz. Sonradan eklediğin kullanıcı notları silinmez. Bu komut bütün vault geçmişini geri alan bir işlem değildir.
+`rollback`, son sistem işleminin yedeğini geri getirir. [Opsiyonel global köprüyü](GLOBAL-BRIDGE.md) kendin eklediysen, köprüyü içermeyen eski bir sürüme (V3.1.0 ve öncesi) `rollback` veya `uninstall` yapmadan önce global ayardaki köprü handler'larını kaldır; olmayan bir scripti global hook'ta bırakmak istemci hatası üretir. Antigravity köprüsünü eklediysen aynısı 3.9.0 ve öncesine dönerken geçerlidir: o sürümlerin köprüsü `--harness antigravity` tanımaz, önce `~/.gemini/config/hooks.json` içindeki `beyin-v3-bridge` anahtarını kaldır. [Pi](PI.md) kullandıysan Pi desteği içermeyen bir sürüme (3.12.0 ve öncesi) dönerken: `rollback` ve `uninstall` `.pi/extensions/beyin-v3.ts` dosyasını kaldırır, kişisel Pi ayarına veya `pi -e ... --beyin-project-root ...` takma adına eklediğin yolu önce kaldır, yoksa Pi `Unknown option: --beyin-project-root` hatasıyla açılmaz. `--harness pi` receipt'leri kaynakta `harness: manual` ve eski sürümlerin yok saydığı `client: pi` alanıyla yazılır; eski sürüm bunları manual receipt olarak okur ve `sync` sağlıklı kalır, yeniden güncelleme Pi atfını korur. Pi için ayrı bir hariç tutma adı yoktur; extension `adapters` grubuyla hariç tutulur, eski sürümler bu adı tanır. Vault kökündeki [`.beyin-remote.json`](JEV.md#klasörle-yerelde-tutma-isteğe-bağlı) 3.24.0 ve öncesinde tanınmaz ve sessizce yok sayılır: dönüşten sonra Jev açıksa listelenen klasörlerdeki notlar yeniden gönderilebilir; dönmeden önce `jev off` çalıştırın ya da bu notlara `remote_allowed: false` yazın. [Sohbet](SOHBET.md) kaydı yaptıysan, sohbet sunucusunu içermeyen bir sürüme dönmeden önce `python3 beyin.py sohbet kaldir` çalıştır: kayıt Claude Desktop, Codex ya da Antigravity'nin kendi ayar dosyasındadır, `rollback` ona dokunmaz, eski `beyin.py` `sohbet` komutunu tanımaz ve uygulama her açılışta sunucuyu başlatamaz. Güncellemeden sonra `sohbet kur`u yeniden çalıştırmak gerekmez; açık sohbet uygulamasını tamamen kapatıp yeniden açmak yeter. İlk V2 geçişinde önceki sürüm ve tanınan eski runner'lar da geri yüklenir. Temiz V3 kurulumunu geri almak `uninstalled` olarak raporlanır; olmayan bir eski sürüm uydurulmaz. Sonradan eklediğin kullanıcı notları silinmez. Bu komut bütün vault geçmişini geri alan bir işlem değildir.
 
 Yönetilen dosyada araya giren kullanıcı değişikliği varsa işlem bunu ezmek yerine conflict ile durur. Desteklenen JSON ayarlarında ilgisiz değişiklikler korunur; çakışan yönetilen bölüm için inceleme gerekir. Başka bir güncelleyici çalışıyorsa işlem güncelleme kilidini en fazla 30 saniye bekler. Çalışma zamanı veritabanındaki yazıcı için bekleme sınırı 5 saniyedir. Kilit bu süre içinde açılmazsa etkin işlem tamamlandıktan sonra tekrar dene. Kaybolmuş bir işin kilit/sentinel dosyasını gelişigüzel silme.
 
@@ -91,18 +91,24 @@ klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu s�
    `python3 beyin.py bridge --harness codex --uninstall` çalıştır (etkin her harness adı
    için tekrarla). Bu adımı vault adaptörünü kaldırmadan önce yap; global ayarda olmayan bir
    vault betiği kalırsa istemci başlangıçta hata verebilir.
-3. Yakala kuruluysa `python3 beyin.py yakala kaldir` çalıştır. Bu; kısayol, başlangıç
+3. [Sohbet](SOHBET.md) kaydı yaptıysan `python3 beyin.py sohbet kaldir` çalıştır. `kur`un
+   oluşturduğu ayar dosyası silinir, diğerlerinden yalnız Beyin kaydı çıkar; sonra sohbet
+   uygulamasını tamamen kapatıp yeniden aç. Ayar dosyalarının yanındaki `.bak` yedekleri ile
+   kullanıcı klasöründeki `beyin-v3/sohbet-kilit/` ve `beyin-v3/yakala-card-locks/` kendiliğinden
+   silinmez.
+4. Yakala kuruluysa `python3 beyin.py yakala kaldir` çalıştır. Bu; kısayol, başlangıç
    entegrasyonu ve Yakala skill'ini kaldırır; kartlar, indirilen dosyalar ve tanı kayıtları
    yerinde kalır.
-4. Sonra vault kurulumunu `python3 scripts/install_v3.py --vault "<vault>" --uninstall`
+5. Sonra vault kurulumunu `python3 scripts/install_v3.py --vault "<vault>" --uninstall`
    ile kaldır veya önceki sürüme dönüyorsan `python3 beyin.py rollback` çalıştır.
-5. En son, saklamak istemediğin makine-yerel indeks/geçmiş varsa önceden kaydettiğin
+6. En son, saklamak istemediğin makine-yerel indeks/geçmiş varsa önceden kaydettiğin
    state yolunu ve yedeğini doğrula; state klasörünü **ayrı, açık bir karar** olarak
    sil. Bu işlem geri alınamaz; varsayılan kaldırmanın parçası değildir.
 
-Birden çok harness veya Yakala kurulumu varsa 2. ve 3. adımları her etkin bileşen için tekrarla.
-Köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem
-sonrasında `git status --short` ile kalan dosyaları incele; kullanıcıya ait ayarları topluca silme.
+Birden çok harness, sohbet kaydı veya Yakala kurulumu varsa 2., 3. ve 4. adımları her etkin
+bileşen için tekrarla. Köprü, sohbet kaydı ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan
+önce `beyin.py doctor`, işlem sonrasında `git status --short` ile kalan dosyaları incele; kullanıcıya
+ait ayarları topluca silme.
 
 
 ## Bağlı ana sayfalardan eski sürüme dönüş
