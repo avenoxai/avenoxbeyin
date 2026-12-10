@@ -13596,7 +13596,7 @@ def default_state(vault):
 def resolve_state(vault):
     config = Path(vault) / '.beyin-runtime.json'
     try:
-        raw_state = json.loads(config.read_text(encoding='utf-8'))['state']
+        raw_state = json.loads(config.read_text(encoding='utf-8-sig'))['state']
         if not isinstance(raw_state, str) or '\0' in raw_state:
             pinned = None
         else:

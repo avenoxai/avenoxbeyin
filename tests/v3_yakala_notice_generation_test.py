@@ -62,6 +62,27 @@ class YakalaNoticeGenerationTest(unittest.TestCase):
                              "1 Yakala isi onay/inceleme bekliyor; karttaki ajan_notu alanini kullaniciya bildir.\n")
 
 
+    def test_notice_uses_the_pinned_inbox_with_a_bom_runtime_file(self):
+        with patch.object(sys, 'path', [str(DIRECTORY), *sys.path]):
+            import beyin_v3_yakala_notice as reader
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault, state = root / 'vault', root / 'state'
+            folder = vault / 'custom-cards'
+            folder.mkdir(parents=True)
+            state.mkdir()
+            (state / 'yakala.json').write_text(json.dumps({'klasor': folder.name}), encoding='utf-8')
+            (folder / 'sample.md').write_text('---\ntur: yakala\ndurum: bekliyor\n---\n', encoding='utf-8')
+            pin = vault / '.beyin-runtime.json'
+            text = json.dumps({'state': str(state)})
+            pin.write_text(text, encoding='utf-8')
+            plain = reader.session_notice(vault)
+            self.assertIn(f'Yakalanan 1 kaynak bekliyor ({folder.name}).', plain)
+
+            pin.write_text(text, encoding='utf-8-sig')
+            self.assertEqual(reader.session_notice(vault), plain)
+
+
 class YakalaNoticeInstalledHookTest(unittest.TestCase):
     def test_installed_hook_says_the_same_notice_with_or_without_the_reader(self):
         with tempfile.TemporaryDirectory(prefix='v3-yakala-notice-') as tmp:
