@@ -8104,6 +8104,8 @@ def clipper_template(inbox_path=None):
             {'name': 'yakalandi', 'value': '{{date|date:"YYYY-MM-DDTHH:mm:ssZ"}}', 'type': 'text'},
             {'name': 'arac', 'value': 'web-clipper', 'type': 'text'},
             {'name': 'visibility', 'value': 'internal', 'type': 'text'},
+            # The card carries a third-party page: keep it out of automatic context.
+            {'name': 'trust', 'value': 'untrusted', 'type': 'text'},
         ],
         'triggers': [],
     }
