@@ -111,12 +111,29 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
     def test_deeply_nested_registry_fails_closed_as_an_invalid_registry(self):
         self.write_scopes("notes/gamma", "gamma")
         (self.vault / workspaces.WORKSPACES_FILE).write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
-        with self.assertRaises(ValueError):
+        named = r"invalid workspace registry \.beyin-workspaces\.json; expected JSON"
+        with self.assertRaisesRegex(ValueError, named):
             workspaces.read_workspaces(self.vault)
+        with self.assertRaisesRegex(ValueError, named):
+            workspaces.create_workspace(self.vault, "delta")
         done = self.run_cli("context", "alpha launch checklist")
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("workspace registry", done.stdout + done.stderr)
+        self.assertRegex(done.stdout + done.stderr, named)
         self.assertNotIn("RecursionError", done.stdout + done.stderr)
+
+    def test_scope_file_nested_past_the_decoder_is_invalid_as_a_whole_not_one_skipped_entry(self):
+        deep = "[" * 100000 + "]" * 100000
+        for label, raw in (("whole_file", deep),
+                           ("project_value", '{"folders": {"notes/alpha": "alpha", "notes/beta": ' + deep + "}}")):
+            with self.subTest(file=label):
+                self.scopes.write_text(raw, encoding="utf-8")
+                original = self.scopes.read_bytes()
+                for attempt in (lambda: workspaces.read_workspaces(self.vault),
+                                lambda: workspaces.connect_source(self.vault, "alpha", "notes/gamma")):
+                    with self.assertRaisesRegex(ValueError, "invalid project scopes file; expected JSON"):
+                        attempt()
+                self.assertEqual(self.scopes.read_bytes(), original)
+                self.assertFalse((self.vault / workspaces.WORKSPACES_FILE).exists())
 
 
 if __name__ == "__main__":
