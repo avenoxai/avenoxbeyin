@@ -1923,7 +1923,7 @@ def with_recovery_hint(error):
     if not isinstance(error, dict) or error.get('error') not in ('ImportError', 'ModuleNotFoundError') or error.get('hint'):
         return error
     try:
-        config = json.loads((Path(__file__).resolve().parent / '.beyin-runtime.json').read_text(encoding='utf-8'))
+        config = read_runtime_pin(Path(__file__).resolve().parent)  # bounded, never blocks, BOM accepted
         raw_state = config.get('state') if isinstance(config, dict) else None
         state = Path(raw_state).expanduser() if isinstance(raw_state, str) and raw_state else None
         import os

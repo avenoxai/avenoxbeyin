@@ -92,6 +92,21 @@ class PendingJournalEntryTest(unittest.TestCase):
         self.assertEqual(human.returncode, 1)
         self.assertIn(RECOVER, human.stderr.decode('utf-8'))
 
+    def test_entry_finds_the_journal_through_a_bom_pin(self):
+        # The entry reads the pin the way every reader does (s64): a BOM from Notepad still locates the state.
+        pin = self.vault / '.beyin-runtime.json'
+        pin.write_bytes(b'\xef\xbb\xbf' + pin.read_bytes())
+        path = self.scripts / 'beyin_v3_yakala.py'
+        path.write_text('from beyin_v3 import name_of_a_later_release\n' + path.read_text(encoding='utf-8'),
+                        encoding='utf-8')
+        self.journal()
+        result = self.beyin('yakala', 'durum', '--json')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        error = self.error(result)
+        self.assertEqual(error['error'], 'ImportError')
+        self.assertEqual(error.get('status'), 'recovery_required', error)
+        self.assertIn(RECOVER, error.get('hint', ''))
+
     def test_hook_stays_quiet_for_a_mixed_runtime(self):
         self.drop_name('beyin_v3_preferences.py', 'SKIP_REFUSED')  # a name the hook imports before its own handler
         self.journal()
