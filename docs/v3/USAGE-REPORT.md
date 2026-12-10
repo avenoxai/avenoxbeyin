@@ -6,6 +6,7 @@
 python3 scripts/evaluate_v3_usage.py --vault /vault/yolu            # JSON, son 14 gün
 python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --human    # okunur tablo
 python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --days 0   # tüm geçmiş
+python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --hermes-db ~/.hermes/state.db  # isteğe bağlı Hermes v0.23.5 okuyucusu
 ```
 
 ## Ne okur, ne yazmaz
@@ -33,4 +34,4 @@ python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --days 0   # tüm geçm
 
 ## Yorumlama sınırı
 
-"Açılmadı", "işe yaramadı" demek değildir: önizleme yetmiş olabilir. Rapor arama kalitesine ve gürültüye işaret eder, başarı oranı değildir. Yalnız Claude Code transkriptleri okunur; Codex, Antigravity, OpenCode, Hermes ve OMP oturumları sayılmaz.
+"Açılmadı", "işe yaramadı" demek değildir: önizleme yetmiş olabilir. Rapor arama kalitesine ve gürültüye işaret eder, başarı oranı değildir. Varsayılan olarak yalnız Claude Code transkriptleri okunur; Codex, Antigravity, OpenCode ve OMP oturumları sayılmaz. İsteğe bağlı `--hermes-db` verildiğinde Hermes Agent `v0.23.5` (`schema_version = 33`) `state.db` dosyası salt-okunur (`mode=ro`) açılır, Claude sayımlarına karıştırılmadan ayrı `hermes` bölümünde raporlanır ve bilinmeyen/eksik şemada oran üretmeden `"unsupported"` (`desteklenmiyor`) döner.

@@ -45,6 +45,7 @@ from pathlib import Path
 import posixpath
 import re
 import shlex
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -76,6 +77,13 @@ TRUNCATED = '[truncated:'
 READ_TOOLS = ('Read', 'Grep')
 SHELL_TOOLS = ('Bash', 'PowerShell')
 EVENTS = ('SessionStart', 'UserPromptSubmit')
+HERMES_SCHEMA_VERSION = 33
+HERMES_REQUIRED_COLUMNS = {
+    'sessions': frozenset({'id', 'source', 'parent_session_id', 'started_at', 'ended_at', 'cwd'}),
+    'messages': frozenset({'id', 'session_id', 'role', 'content', 'tool_calls', 'timestamp', 'active', 'compacted', 'api_content'}),
+}
+HERMES_CONTENT_JSON_PREFIX = '\x00json:'
+HERMES_KNOWN_ROLES = frozenset({'user', 'assistant', 'tool', 'system', 'developer', 'function'})
 ABSOLUTE = re.compile(r'^(?:/|~|[A-Za-z]:/)')
 CHANGES_DIR = re.compile(r'(?:^|[;&|(\n])\s*(?:cd|pushd|Set-Location|sl)\s', re.I)
 WRITE = re.compile(r"""
@@ -292,6 +300,79 @@ class Scope:
         self.names = collections.defaultdict(row)
 
 
+def _record_context_items(items, event, prompt, position, scope, injections, injected):
+    synthetic = False
+    if event == 'UserPromptSubmit':
+        if prompt is None:
+            scope.counts['contexts_without_prompt'] += 1
+        synthetic = prompt is not None and synthetic_turn(prompt)
+    label = 'UserPromptSubmit_synthetic' if synthetic else event
+    scope.counts['contexts_' + label] += 1
+    if not any(item[0] == 'ranked' for item in items):
+        scope.counts['contexts_without_ranked_sources_' + label] += 1
+    for item_kind, source, detail in items:
+        injected.add(source)
+        if synthetic:
+            keys = ['synthetic_turns']
+        elif item_kind == 'ranked':
+            keys = ['ranked', 'ranked.' + event, 'ranked.rank_' + (str(detail) if detail <= 3 else '4+')]
+        elif item_kind == 'companion':
+            name = posixpath.basename(source)
+            keys = ['companion.' + detail, f'companion.{detail}.{name}']
+        else:
+            keys = [{'map': 'knowledge_map', 'receipt': 'latest_receipt'}[item_kind]]
+        injections.append((position, keys, source))
+
+
+def _record_shell_command(command, roots, cwd, powershell, position, scope, last_note_read, injected):
+    scope.counts['shell_commands'] += 1
+    attempted = note_read_source(command, roots, cwd, powershell=powershell)
+    if attempted is not None:
+        last_note_read[attempted] = position
+        scope.counts['note_read_attempts'] += 1
+        return None
+    if WRITE.search(command):
+        scope.counts['shell_commands_write_excluded'] += 1
+        return None
+    opened = set()
+    moves = CHANGES_DIR.search(command) is not None
+    for token in shell_paths(command, powershell=powershell):
+        relative = roots.relative(token, cwd)
+        tail = clean_source(token)
+        # Inside the vault, or after a cd in the same command, a file may be named by its tail
+        # only: match sources injected so far by whole path components, and then do not also
+        # count the cwd-joined guess. An absolute path names exactly one file.
+        matches = set() if ABSOLUTE.match(tail) or (relative is None and not moves) else \
+            {s for s in injected if s == tail or s.endswith('/' + tail)}
+        if relative is not None and (relative in injected or not matches):
+            opened.add(relative)
+        opened |= matches
+    return opened
+
+
+def _record_opened(opened, bounds, position, has_context, injected, last, scope):
+    for relative in opened:
+        for bound in bounds:
+            last[bound][relative] = position
+        if is_note(relative):
+            for bound in bounds:
+                scope.note_opens[bound] += 1
+            if has_context and relative not in injected:
+                for bound in bounds:
+                    scope.unsuggested[bound][relative] += 1
+
+
+def _finalize_injections(injections, last, last_note_read, scope):
+    for position, keys, source in injections:
+        strict = last['read_grep'].get(source, 0) > position
+        broad = last['with_shell'].get(source, 0) > position
+        for target in [scope.rows[key] for key in keys] + [scope.names[source]]:
+            target['suggested'] += 1
+            target['opened_read_grep'] += strict
+            target['opened_with_shell'] += broad
+            target['attempted_note_read'] += last_note_read.get(source, 0) > position
+
+
 def analyse(path, roots, scope, errors):
     """Stream one transcript; update scope counters in place."""
     injections = []  # (position, row keys, source)
@@ -334,27 +415,7 @@ def analyse(path, roots, scope, errors):
                         errors['unrecognized_contexts'] += 1
                         continue
                     has_context = True
-                    synthetic = False
-                    if event == 'UserPromptSubmit':
-                        if prompt is None:
-                            scope.counts['contexts_without_prompt'] += 1
-                        synthetic = prompt is not None and synthetic_turn(prompt)
-                    label = 'UserPromptSubmit_synthetic' if synthetic else event
-                    scope.counts['contexts_' + label] += 1
-                    if not any(item[0] == 'ranked' for item in items):
-                        scope.counts['contexts_without_ranked_sources_' + label] += 1
-                    for item_kind, source, detail in items:
-                        injected.add(source)
-                        if synthetic:
-                            keys = ['synthetic_turns']
-                        elif item_kind == 'ranked':
-                            keys = ['ranked', 'ranked.' + event, 'ranked.rank_' + (str(detail) if detail <= 3 else '4+')]
-                        elif item_kind == 'companion':
-                            name = posixpath.basename(source)
-                            keys = ['companion.' + detail, f'companion.{detail}.{name}']
-                        else:
-                            keys = [{'map': 'knowledge_map', 'receipt': 'latest_receipt'}[item_kind]]
-                        injections.append((position, keys, source))
+                    _record_context_items(items, event, prompt, position, scope, injections, injected)
                 continue
             if kind == 'user':
                 message = record.get('message')
@@ -396,47 +457,16 @@ def analyse(path, roots, scope, errors):
                     if not isinstance(command, str):
                         errors['unrecognized_tool_inputs'] += 1
                         continue
-                    scope.counts['shell_commands'] += 1
-                    attempted = note_read_source(command, roots, cwd, powershell=name == 'PowerShell')
-                    if attempted is not None:
-                        last_note_read[attempted] = position
-                        scope.counts['note_read_attempts'] += 1
+                    shell_opened = _record_shell_command(command, roots, cwd, name == 'PowerShell',
+                                                         position, scope, last_note_read, injected)
+                    if shell_opened is None:
                         continue
-                    if WRITE.search(command):
-                        scope.counts['shell_commands_write_excluded'] += 1
-                        continue
-                    moves = CHANGES_DIR.search(command) is not None
-                    for token in shell_paths(command, powershell=name == 'PowerShell'):
-                        relative = roots.relative(token, cwd)
-                        tail = clean_source(token)
-                        # Inside the vault, or after a cd in the same command, a file may be named by its tail
-                        # only: match sources injected so far by whole path components, and then do not also
-                        # count the cwd-joined guess. An absolute path names exactly one file.
-                        matches = set() if ABSOLUTE.match(tail) or (relative is None and not moves) else \
-                            {s for s in injected if s == tail or s.endswith('/' + tail)}
-                        if relative is not None and (relative in injected or not matches):
-                            opened.add(relative)
-                        opened |= matches
+                    opened |= shell_opened
                     bounds = ('with_shell',)
-                for relative in opened:
-                    for bound in bounds:
-                        last[bound][relative] = position
-                    if is_note(relative):
-                        for bound in bounds:
-                            scope.note_opens[bound] += 1
-                        if has_context and relative not in injected:
-                            for bound in bounds:
-                                scope.unsuggested[bound][relative] += 1
+                _record_opened(opened, bounds, position, has_context, injected, last, scope)
     if has_context:
         scope.counts['transcripts_with_v3_context'] += 1
-    for position, keys, source in injections:
-        strict = last['read_grep'].get(source, 0) > position
-        broad = last['with_shell'].get(source, 0) > position
-        for target in [scope.rows[key] for key in keys] + [scope.names[source]]:
-            target['suggested'] += 1
-            target['opened_read_grep'] += strict
-            target['opened_with_shell'] += broad
-            target['attempted_note_read'] += last_note_read.get(source, 0) > position
+    _finalize_injections(injections, last, last_note_read, scope)
 
 
 def rate(part, whole):
@@ -490,7 +520,186 @@ def scope_report(scope, names):
     return report
 
 
-def build(vault, projects_dir=None, days=14, names=False, now=None):
+def _decode_hermes_content(raw):
+    """Decode a Hermes messages.content / api_content column to plain text."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        return None
+    if raw.startswith(HERMES_CONTENT_JSON_PREFIX):
+        try:
+            parsed = json.loads(raw[len(HERMES_CONTENT_JSON_PREFIX):])
+        except ValueError:
+            return raw
+        if isinstance(parsed, list):
+            parts = [item.get('text') for item in parsed
+                     if isinstance(item, dict) and item.get('type') == 'text' and isinstance(item.get('text'), str)]
+            return '\n\n'.join(parts)
+        return raw
+    return raw
+
+
+def _verify_hermes_schema(conn):
+    """Verify the pinned Hermes v0.23.5 SQLite schema without writing anything."""
+    tables = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('schema_version', 'sessions', 'messages')"
+    )}
+    if tables != {'schema_version', 'sessions', 'messages'}:
+        return None, 'missing_tables'
+    row = conn.execute('SELECT version FROM schema_version LIMIT 1').fetchone()
+    version = row[0] if row is not None else None
+    if version != HERMES_SCHEMA_VERSION:
+        return version, 'unsupported_schema_version'
+    for table, required in HERMES_REQUIRED_COLUMNS.items():
+        cols = {info[1] for info in conn.execute(f'PRAGMA table_info({table})')}
+        if not required.issubset(cols):
+            return version, 'missing_columns'
+    return version, None
+
+
+def _analyse_hermes_session(conn, session_row, roots, scope, errors):
+    session_id = session_row['id']
+    cwd = session_row['cwd'] if isinstance(session_row['cwd'], str) and session_row['cwd'].strip() else None
+    injections = []
+    last = {'read_grep': {}, 'with_shell': {}}
+    last_note_read = {}
+    injected = set()
+    has_context = False
+    position = 0
+    scope.counts['transcripts'] += 1
+    rows = conn.execute(
+        'SELECT id, role, content, tool_calls, timestamp, active, compacted, api_content '
+        'FROM messages WHERE session_id = ? AND (active = 1 OR compacted = 1) ORDER BY id',
+        (session_id,),
+    )
+    for row in rows:
+        position += 1
+        role = row['role']
+        if role not in HERMES_KNOWN_ROLES:
+            errors['unrecognized_records'] += 1
+            continue
+        if role == 'user':
+            api_text = _decode_hermes_content(row['api_content'])
+            content_text = _decode_hermes_content(row['content'])
+            text = api_text if (api_text and MARKER in api_text) else content_text
+            if not text or MARKER not in text:
+                continue
+            items = parse_context(text)
+            if items is None:
+                errors['unrecognized_contexts'] += 1
+                continue
+            has_context = True
+            start = text.find(MARKER)
+            event = 'SessionStart' if 'companion protocol' in text[start:start + 200] else 'UserPromptSubmit'
+            prompt = {'prompt': content_text} if content_text is not None else None
+            _record_context_items(items, event, prompt, position, scope, injections, injected)
+            continue
+        if role != 'assistant' or not row['tool_calls']:
+            continue
+        try:
+            tool_calls = json.loads(row['tool_calls']) if isinstance(row['tool_calls'], str) else row['tool_calls']
+        except ValueError:
+            errors['unrecognized_tool_inputs'] += 1
+            continue
+        if not isinstance(tool_calls, list):
+            errors['unrecognized_tool_inputs'] += 1
+            continue
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                errors['unrecognized_tool_inputs'] += 1
+                continue
+            fn = tc.get('function')
+            if not isinstance(fn, dict) or not isinstance(fn.get('name'), str):
+                errors['unrecognized_tool_inputs'] += 1
+                continue
+            name = fn['name']
+            if name not in ('read_file', 'search_files', 'terminal'):
+                continue
+            raw_args = fn.get('arguments')
+            if isinstance(raw_args, str):
+                try:
+                    data = json.loads(raw_args)
+                except ValueError:
+                    errors['unrecognized_tool_inputs'] += 1
+                    continue
+            else:
+                data = raw_args
+            if not isinstance(data, dict):
+                errors['unrecognized_tool_inputs'] += 1
+                continue
+            opened = set()
+            if name in ('read_file', 'search_files'):
+                relative = roots.relative(data.get('path'), cwd)
+                if relative is not None and (name == 'read_file' or relative.lower().endswith('.md')):
+                    opened.add(relative)
+                bounds = ('read_grep', 'with_shell')
+            else:
+                command = data.get('command')
+                if not isinstance(command, str):
+                    errors['unrecognized_tool_inputs'] += 1
+                    continue
+                workdir = data.get('workdir')
+                cmd_cwd = workdir if isinstance(workdir, str) and workdir.strip() else cwd
+                shell_opened = _record_shell_command(command, roots, cmd_cwd, False,
+                                                      position, scope, last_note_read, injected)
+                if shell_opened is None:
+                    continue
+                opened |= shell_opened
+                bounds = ('with_shell',)
+            _record_opened(opened, bounds, position, has_context, injected, last, scope)
+    if has_context:
+        scope.counts['transcripts_with_v3_context'] += 1
+    _finalize_injections(injections, last, last_note_read, scope)
+
+
+def analyse_hermes_db(hermes_db, roots, since, names):
+    """Read a Hermes Agent v0.23.5 state.db strictly read-only (`mode=ro`)."""
+    db_path = Path(hermes_db)
+    if not db_path.is_file():
+        return {'status': 'unsupported', 'schema_version': None, 'reason': 'missing_db'}
+    uri = f'{db_path.resolve().as_uri()}?mode=ro'
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return {'status': 'unsupported', 'schema_version': None, 'reason': 'unreadable_db'}
+    conn.row_factory = sqlite3.Row
+    try:
+        try:
+            version, reason = _verify_hermes_schema(conn)
+        except sqlite3.Error:
+            return {'status': 'unsupported', 'schema_version': None, 'reason': 'invalid_sqlite'}
+        if reason is not None:
+            return {'status': 'unsupported', 'schema_version': version, 'reason': reason}
+        scopes = {'main': Scope(), 'subagent': Scope()}
+        errors = collections.Counter()
+        source_counts = collections.Counter()
+        sessions_total = 0
+        for srow in conn.execute(
+            'SELECT id, source, parent_session_id, started_at, ended_at, cwd FROM sessions ORDER BY started_at, id'
+        ):
+            if since is not None:
+                ts = srow['ended_at'] if srow['ended_at'] is not None else srow['started_at']
+                if ts is None or ts < since:
+                    continue
+            sessions_total += 1
+            source_counts[srow['source'] or 'unknown'] += 1
+            scope_key = 'subagent' if srow['parent_session_id'] is not None else 'main'
+            _analyse_hermes_session(conn, srow, roots, scopes[scope_key], errors)
+        return {
+            'status': 'ok',
+            'schema_version': version,
+            'sessions': sessions_total,
+            'sources': dict(sorted(source_counts.items())),
+            'skipped': {key: errors[key] for key in ('unrecognized_records', 'unrecognized_contexts',
+                                                     'unrecognized_tool_inputs')},
+            'main': scope_report(scopes['main'], names),
+            'subagent': scope_report(scopes['subagent'], names),
+        }
+    finally:
+        conn.close()
+
+
+def build(vault, projects_dir=None, days=14, names=False, now=None, hermes_db=None):
     started = time.monotonic()
     roots = Roots(vault)
     folders = [Path(projects_dir)] if projects_dir else project_dirs(vault, claude_projects_root())
@@ -504,7 +713,7 @@ def build(vault, projects_dir=None, days=14, names=False, now=None):
                 analyse(path, roots, scopes['subagent' if subagent else 'main'], errors)
             except OSError:
                 errors['unreadable_transcripts'] += 1
-    return {
+    report = {
         'schema': 1,
         'window_days': days or None,
         'project_folders': len(folders),
@@ -514,6 +723,9 @@ def build(vault, projects_dir=None, days=14, names=False, now=None):
         'subagent': scope_report(scopes['subagent'], names),
         'elapsed_seconds': round(time.monotonic() - started, 3),
     }
+    if hermes_db is not None:
+        report['hermes'] = analyse_hermes_db(hermes_db, roots, since, names)
+    return report
 
 
 def percent(value):
@@ -557,6 +769,20 @@ def human(report):
                          f"kabuk {item['opened_with_shell']} / note-read girişimi {item['attempted_note_read']}")
         for item in scope.get('names', {}).get('unsuggested_opened', []):
             lines.append(f"    önerilmeden {item['source']}: Read {item['opens_read_grep']} / kabuk {item['opens_with_shell']}")
+    if 'hermes' in report:
+        hermes = report['hermes']
+        lines.append('')
+        if hermes.get('status') != 'ok':
+            lines.append(f"[Hermes Agent] durum: desteklenmiyor ({hermes.get('reason', 'unknown')})")
+        else:
+            sources = ', '.join(f'{k}={v}' for k, v in hermes.get('sources', {}).items()) or 'yok'
+            lines.append(f"[Hermes Agent] şema v{hermes['schema_version']} | oturum {hermes['sessions']} ({sources})")
+            lines.append('  Atlanan: ' + ', '.join(f'{k}={v}' for k, v in hermes['skipped'].items()))
+            for name in ('main', 'subagent'):
+                scope = hermes[name]
+                lines.append(f"  [{'Ana oturumlar' if name == 'main' else 'Alt ajanlar'}] oturum {scope['transcripts']}, "
+                             f"V3 bağlamlı {scope['transcripts_with_v3_context']}")
+                lines.append(table_row('  sıralı kaynaklar (toplam)', scope['ranked']['all']))
     return '\n'.join(lines)
 
 
@@ -565,6 +791,8 @@ def main(argv=None):
     parser.add_argument('--vault', type=Path, default=Path.cwd(), help='vault root the Claude Code sessions ran in (default: cwd)')
     parser.add_argument('--projects-dir', type=Path,
                         help="this vault's transcript folder, instead of the one derived from --vault")
+    parser.add_argument('--hermes-db', type=Path, default=None,
+                        help='optional path to Hermes Agent v0.23.5 state.db (read-only)')
     parser.add_argument('--days', type=int, default=14, help='only transcripts modified in the last N days (0: all)')
     parser.add_argument('--names', action='store_true', help='also list note paths (private; off by default)')
     parser.add_argument('--human', action='store_true', help='readable table instead of JSON')
@@ -573,7 +801,7 @@ def main(argv=None):
         parser.error('--days must be >= 0')
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
-    report = build(args.vault, args.projects_dir, args.days, args.names)
+    report = build(args.vault, args.projects_dir, args.days, args.names, hermes_db=args.hermes_db)
     print(human(report) if args.human else json.dumps(report, ensure_ascii=False, indent=2))
 
 
