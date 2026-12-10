@@ -652,6 +652,11 @@ köprüye yeniden bağlanmak veya aynı işi yeniden yüklemek bütçeyi sıfır
 adres, ağa çıkmadan reddedilir. Sayaç bozuksa veya yazılamazsa ağ çağrısı yapılmaz. İş başına
 izinli adres listesi en fazla 64 adrestir. Bu sınır MCP çağrısınadır; HTTP yönlendirmeleri,
 istemcinin hosted web araması ve model hizmetinin normal trafiği için paket sayacı değildir.
+Tek bir `fetch_source` veya `download` çağrısı DNS sorgusu, bağlantı, TLS, başlıklar, gövde ve
+yönlendirmeler dahil en fazla 10 saniye sürer; süre dolarsa kısmi içerik dönmez, çağrı zaman aşımı
+hatası verir. Kaynağın bildirdiği karakter kodlaması yalnız web metin kodlamalarından biriyse
+(UTF-8, UTF-16, ISO-8859, Windows-125x, KOI8, Shift_JIS, EUC, GBK/GB18030, Big5 gibi) kullanılır;
+başka bir kodlama adı verilirse metin UTF-8 olarak okunur.
 Çağrı sırası, adres seçimi ve zamanlama yan kanalları devam eder. Bütçe bittiğinde mevcut
 notları okumak, sonuç yazmak ve `complete` ile somut engeli bildirmek mümkündür.
 
@@ -1799,6 +1804,10 @@ Yakala kartı oluşturmak ağ kullanmaz. HTTP(S) kaynağını işlemeden önce y
 URL kullanıcı bilgileri ve bozuk adresler reddedilir. Defuddle ve yt-dlp'ye URL gönderilmeden önce
 DNS yanıtları da denetlenir; Python HTTP yolunun yönlendirmeleri aynı kapıdan geçer. DNS geçici
 olarak çözümlenemezse kart hata notuyla kalır, sıradaki kartlar işlenmeye devam eder.
+İçinde IPv4 adresi taşıyan IPv6 adresleri (NAT64 `64:ff9b::/96`, IPv4 uyumlu, eşlenmiş ve
+çevrilmiş biçimler) içlerindeki IPv4 adresine göre değerlendirilir: özel veya yerel bir IPv4
+taşıyan adres reddedilir, herkese açık IPv4 taşıyan NAT64 adresi kullanılabilir. Eski site-local
+`fec0::/10` adresleri de yerel sayılır.
 
 Python HTTP yolu bağlanırken adı yeniden çözer, her cevabı aynı kapıdan geçirir ve soketi denetlenen
 IP adresine açar (TLS yine asıl sunucu adını doğrular). Sistemde proxy ayarlıysa da hedef
