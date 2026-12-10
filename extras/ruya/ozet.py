@@ -41,7 +41,9 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# Sık görülen anahtar biçimleri ve uzun sayı dizileri özet dosyasına girmez.
+# Metin önce kasanın çekirdek sır filtresinden (beyin_v3_secrets.redact) geçer; bu ek maske
+# sık görülen anahtar biçimlerini ve uzun sayı dizilerini de özet dosyasının dışında tutar.
+# Motor bulunamazsa (kasa dışı, eski kurulum) özet yalnız bu maskeyle yazılır, Jev'e gönderim yapılmaz.
 GIZLI = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                    r"|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|\b\d{6,}\b)")
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)
@@ -50,6 +52,10 @@ HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sess
 OZET, ISARET = "ruya-ozet.md", ".ruya-kosu"
 JEV_ONIZLEME, JEV_SONUC = "jev-onizleme.jsonl", "jev-sonuc.jsonl"
 KOSU_DOSYALARI = (OZET, JEV_ONIZLEME, JEV_SONUC, ISARET)  # ISARET en son silinir
+# Jev anlık görüntüsünün süzgeç sürümü. Daha eski bir koşunun satırları maskelenmeden kesilmiş
+# olabilir; kesim bir değerin adını düşürmüşse sonradan yapılan tarama onu tanımaz. Bu yüzden
+# önizleme ve gönderim yalnız bu sürümle alınmış görüntüyü kabul eder.
+JEV_SUZGEC = 2
 DURUM_KLASORU = "durum"  # her proje kendi dosyasında; ortak durum dosyası yok
 ILK_KAPSAM = timedelta(days=7)
 
@@ -74,10 +80,125 @@ def metin(icerik):
     return ""
 
 
+def _motor_yeri():
+    """(çekirdek betik klasörü, kasa) ya da (None, None).
+
+    İçe aktarılmış paket `<kasa>/.agents|.claude|.kiro/skills/ruya` altında durur; motor kasanın
+    `.claude/scripts` klasöründedir. Kaynak deposundan çalışırken `template/.claude/scripts` kullanılır.
+    """
+    burada = Path(__file__).absolute().parent
+    for yol in dict.fromkeys((burada, burada.resolve())):
+        if yol.parent.name == "skills" and yol.parent.parent.name in (".agents", ".claude", ".kiro"):
+            kasa = yol.parents[2]
+            if _duz_dosya(kasa / ".claude" / "scripts" / "beyin_v3_secrets.py"):
+                return kasa / ".claude" / "scripts", kasa
+        if yol.parent.name == "extras":
+            kaynak = yol.parents[1] / "template" / ".claude" / "scripts"
+            if _duz_dosya(kaynak / "beyin_v3_secrets.py"):
+                return kaynak, None
+    return None, None
+
+
+def _kasa_durumu(kasa):
+    """beyin.py'nin bu kasa için kullandığı state klasörü (sabitlenmiş yol ya da varsayılan)."""
+    import beyin_v3
+    try:
+        ham = json.loads((kasa / ".beyin-runtime.json").read_text(encoding="utf-8")).get("state")
+    except (OSError, ValueError, AttributeError):
+        ham = None
+    if isinstance(ham, str) and ham and "\0" not in ham and Path(ham).expanduser().is_absolute():
+        return beyin_v3.resolve_state(kasa, Path(ham))
+    return beyin_v3.default_state(kasa)
+
+
+_MOTOR = {}
+CEKIRDEK_ISARETI = "[REDACTED]"  # çekirdek sır filtresinin her maskesi bu işareti bırakır
+
+
+def motor():
+    """Kasanın çekirdek sır filtresi ve state klasörü; motor bulunamazsa None.
+
+    Dönen sözlük: `klasor` (betikler), `gizli` (beyin_v3_secrets), `kasa` (kaynak deposunda None) ve
+    `durum` (state klasörü; kasa dışında ya da çözülemezse None).
+    """
+    if "deger" not in _MOTOR:
+        deger = None
+        klasor, kasa = _motor_yeri()
+        if klasor:
+            sys.dont_write_bytecode = True  # kasanın betik klasörüne __pycache__ yazılmaz
+            # Klasör kasada durur, başka araçlar oraya yazabilir: standart kütüphaneden sonra gelir ve
+            # çekirdeğin giriş noktaları gibi yalnız Beyin modüllerini verir; oradaki json.py, difflib.py
+            # gibi bir dosya hiç çalışmaz.
+            if str(klasor) not in sys.path:
+                sys.path.append(str(klasor))
+            try:
+                import beyin_v3_import_guard
+                beyin_v3_import_guard.protect(str(klasor))
+            except ImportError:  # korumasız eski motor: klasör yine de standart kütüphaneden sonra
+                pass
+            try:
+                import beyin_v3_secrets
+                deger = {"klasor": klasor, "gizli": beyin_v3_secrets, "kasa": kasa, "durum": None}
+            except Exception:  # eski ya da bozuk motor: özet yerel maskeyle sürer, gönderim reddedilir
+                deger = None
+            if deger and kasa:
+                try:
+                    deger["durum"] = _kasa_durumu(kasa)
+                except Exception:  # state çözülemezse gönderim reddedilir (acil kapatma okunamaz)
+                    pass
+        _MOTOR["deger"] = deger
+    return _MOTOR["deger"]
+
+
+def tam_suzgec():
+    """Çekirdek sır filtresi kasanın kendi değer listesiyle birlikte çalışıyor mu.
+
+    Kaynak deposunda (kasa yok) liste de yoktur; kasada state çözülemezse liste okunamaz.
+    """
+    m = motor()
+    return bool(m) and (m["kasa"] is None or bool(m["durum"]))
+
+
+def _cekirdek_maske(t):
+    """(maskeli metin, eşleşme sayısı); motor yoksa metin olduğu gibi ve sayı None."""
+    m = motor()
+    if not m:
+        return t, None
+    # Kasa dışında (kaynak deposu) state yoktur; özel değer listesi okunmaz.
+    durum = m["durum"] or Path(m["klasor"]) / ".ruya-state-yok"
+    try:
+        return m["gizli"].redact(t, str(durum))
+    except ValueError as e:  # ör. bozuk secret-patterns.txt: maskesiz metin yazılmaz
+        raise Hata(f"Sır filtresi çalışmadı, hiçbir şey yazılmadı: {e}")
+
+
+def gizle(t):
+    """Çekirdek sır filtresi (varsa), ardından bu paketin ek maskesi."""
+    return GIZLI.sub("[gizlendi]", _cekirdek_maske(t)[0])
+
+
+def gizli_var(t):
+    """Metinde çekirdek filtrenin ya da ek maskenin yakaladığı bir değer ya da çekirdek maske işareti var mı."""
+    return CEKIRDEK_ISARETI in t or bool(_cekirdek_maske(t)[1]) or bool(GIZLI.search(t))
+
+
+def jev_satiri(oturum, ts, metin, onceki):
+    """Jev'e gidebilecek satır ya da None.
+
+    Çekirdek Jev kuralı: sır filtresine takılan metin gönderilmez, maskelenmiş hali de. Bir maske
+    değerin yalnız bir kısmını örtmüş olabilir; bu yüzden filtrenin işaret bıraktığı mesaj hiç
+    gitmez, önceki cevap boş gider. Ek maskenin tamamen örttüğü sayı dizileri maskeli gider.
+    """
+    metin, onceki = gizle(metin), gizle(onceki)
+    if CEKIRDEK_ISARETI in metin:
+        return None
+    return {"oturum": oturum, "ts": ts, "metin": metin, "onceki": "" if CEKIRDEK_ISARETI in onceki else onceki}
+
+
 def temiz(t):
     t = re.sub(r"<system-reminder>.*?</system-reminder>", "", t, flags=re.S)
     t = ETIKET.sub("", t)
-    return GIZLI.sub("[gizlendi]", t).strip()
+    return gizle(t).strip()
 
 
 def _duz_dosya(yol):
@@ -382,7 +503,7 @@ def ozet_yaz(a):
     ruya = ruya_klasoru(a.ruya)
     since, kaynak = baslangic(ruya, a.proje, a.since)
     sayac, satirlar, oturum_say, aday = {}, [], 0, None
-    jev_kayitlari = []
+    jev_kayitlari, jev_atlanan = [], 0
     for f, parca in mesajlar(since, a.proje, kok, sayac):
         out = []
         onceki = ""
@@ -393,12 +514,17 @@ def ozet_yaz(a):
                 kesik = " [...]" if len(t) > a.mesaj_sinir else ""
                 gorunen = t[:a.mesaj_sinir]
                 out.append(f"[{ts[:16]}] KULLANICI: {gorunen}{kesik}")
-                jev_kayitlari.append({"oturum": f.stem[:8], "ts": ts[:16], "metin": gorunen[:1500],
-                                      "onceki": onceki})
+                # Karar kesilmemiş metne göre verilir: bir kesim maske işaretini düşürüp arkasında
+                # kalan değeri tutabilir (çekirdek Jev kuralı, beyin_v3_jev._holds_secret).
+                satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], ts[:16], gorunen[:1500], onceki)
+                if satir:
+                    jev_kayitlari.append(satir)
+                else:
+                    jev_atlanan += 1
             elif a.cevap_sinir > 0:
                 gorunen = t[:a.cevap_sinir]
                 out.append(f"[{ts[:16]}] ASISTAN: {gorunen}")
-                onceki = gorunen[-300:]
+                onceki = "" if CEKIRDEK_ISARETI in t else gorunen[-300:]
         oturum_say += 1
         satirlar.append(f"\n## Oturum {f.stem[:8]}\n" + "\n".join(out))
     not_yolu = not_ac(ruya, a.proje) if oturum_say else None  # yeni oturum yoksa not açılmaz
@@ -407,7 +533,11 @@ def ozet_yaz(a):
     isaret = {"proje": a.proje, "kok": str(kok.resolve()), "since": since.isoformat(), "ruya": str(ruya),
               "klasor_kimlik": kimlik(klasor),
               "not": not_yolu.name if not_yolu else None,
-              "aday": aday, "jev_kayitlari": jev_kayitlari, "atlanan_baglanti": sayac.get("atlanan", 0)}
+              "aday": aday, "jev_kayitlari": jev_kayitlari,
+              "jev_gizli_atlanan": jev_atlanan,
+              # Pencereler tam süzgeçten geçmeden kesildiyse bu görüntü sonradan güvenle taranamaz.
+              "jev_suzgec": JEV_SUZGEC if tam_suzgec() else None,
+              "atlanan_baglanti": sayac.get("atlanan", 0)}
     fd = os.open(klasor / ISARET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:
         json.dump(isaret, yaz, ensure_ascii=False)

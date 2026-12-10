@@ -20,14 +20,20 @@ py -3 beyin.py ingest-server --port 8484
 ```
 
 ### Ev Ağı veya Tailscale Üzerinden Erişim (Token Korumalı)
-Telefonunuzdan veya harici cihazınızdan erişmek için yerel ağ arayüzüne bağlayın ve mutlaka bir Bearer token belirleyin:
+Telefonunuzdan veya harici cihazınızdan erişmek için yerel ağ arayüzüne bağlayın ve token'ı bir dosyadan verin. Dosya yoksa Beyin onu rastgele, güçlü bir token ile oluşturur ve yalnız sizin hesabınızın okuyabileceği izinle (`600`) kaydeder:
 ```bash
-python3 beyin.py ingest-server --host 0.0.0.0 --port 8484 --token "COK_GIZLI_PAROLANIZ"
+python3 beyin.py ingest-server --host 0.0.0.0 --port 8484 --token-file ~/.beyin-ingest-token
+cat ~/.beyin-ingest-token   # telefona girilecek değer
 ```
-*(Token ortam değişkeni olarak da verilebilir: `export BEYIN_INGEST_TOKEN="COK_GIZLI_PAROLANIZ"`)*
+- Token dosyasını kasanın dışında tutun; kasa eşitlenen veya paylaşılan bir klasör olabilir.
+- Kendi dosyanızı kullanırsanız tek satırlık token yazın ve `chmod 600` ile yalnız size açın; macOS ve Linux'ta başka hesapların okuyabildiği dosya reddedilir.
+- Token ortam değişkeniyle de verilebilir: `BEYIN_INGEST_TOKEN`. `--token-file -` token'ı standart girişten tek satır olarak okur.
+- `--token <değer>` artık kabul edilmez: komut satırı aynı bilgisayardaki diğer hesaplara süreç listesinde görünür.
+- Yerel ağ modunda token en az 24 karakter olmalı, tahmin edilemez olmalı ve yalnız ASCII harf, rakam ve işaretlerden oluşmalı (boşluk ve Türkçe harf olmadan). Belgelerdeki örnek değerler reddedilir. Kendiniz üretmek isterseniz: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+- Aynı adresten bir dakika içinde 5 hatalı token denemesi o adresi 5 dakika kilitler (HTTP 429); bu sürede doğru token da beklemek zorundadır.
 
 > [!TIP]
-> **Güvenli Ağ Önerisi (Tailscale / WireGuard):** Sunucu portunu doğrudan genel internete (modem port yönlendirmesiyle) açmak yerine ücretsiz bir mesh VPN olan [Tailscale](https://tailscale.com/) kullanmanız önerilir. Bu sayede yalnızca sizin cihazlarınız (telefonunuz ve bilgisayarınız) şifreli bir tünel üzerinden haberleşir.
+> **Güvenli Ağ Önerisi (Tailscale / WireGuard):** Sunucu portunu doğrudan genel internete (modem port yönlendirmesiyle) açmak yerine ücretsiz bir mesh VPN olan [Tailscale](https://tailscale.com/) kullanmanız önerilir. Bu sayede yalnızca sizin cihazlarınız (telefonunuz ve bilgisayarınız) şifreli bir tünel üzerinden haberleşir. Sunucu düz HTTP konuşur: ev Wi-Fi'ında Tailscale olmadan token ve not metni ağdaki diğer cihazlara şifresiz gider.
 
 ---
 
@@ -91,7 +97,7 @@ iPhone veya iPad'inizden Safari'de gezinirken veya herhangi bir metni seçtiğin
      - Yöntem: `POST`
      - Başlıklar:
        - `Content-Type`: `application/json`
-       - `Authorization`: `Bearer COK_GIZLI_PAROLANIZ`
+       - `Authorization`: `Bearer <token-dosyasındaki-değer>`
      - İstek Gövdesi: `JSON`
 4. Kestirmeyi kaydedin. Artık iOS paylaşım menüsünden herhangi bir link veya metni seçip doğrudan kasanıza atabilirsiniz.
 
@@ -104,7 +110,7 @@ iPhone veya iPad'inizden Safari'de gezinirken veya herhangi bir metni seçtiğin
 ```bash
 yakala() {
   curl -X POST "http://100.x.y.z:8484/ingest" \
-    -H "Authorization: Bearer COK_GIZLI_PAROLANIZ" \
+    -H "Authorization: Bearer <token-dosyasındaki-değer>" \
     -H "Content-Type: application/json" \
     -d "{\"text\": \"$*\"}"
 }
@@ -118,6 +124,8 @@ Mobil veya harici cihazlardan toplanan girdiler `000-Inbox/` klasöründe biriki
 1. `python3 beyin.py triage` çalıştırarak gelen kutusunda kaç kaynak olduğunu ve en eskilerini görün.
 2. Ajanınıza `"Gelen kutusundakileri işle"` veya `"beyin-yakala"` diyerek ham kayıtların kalıcı `knowledge/` notlarına ve görevlere dönüştürülmesini sağlayın.
 
-Güvenlik: yerel ağda dinleme Bearer token gerektirir. Token yalnız Authorization başlığıyla kabul edilir; URL sorgusuna yazılmaz. Bağlantı başına 5 saniye okuma zaman aşımı uygulanır.
+Güvenlik: yerel ağda dinleme güçlü bir Bearer token gerektirir. Token yalnız Authorization başlığıyla kabul edilir; URL sorgusuna ve komut satırına yazılmaz. Hatalı token denemeleri adres başına sınırlanır. Bağlantı başına 5 saniye okuma zaman aşımı uygulanır.
 
 Tokensiz loopback modunda Origin taşıyan tarayıcı yazma istekleri ve cross-site Fetch Metadata reddedilir; yerel CLI yakalamaları çalışır. Tarayıcı CORS erişimi token korumalı mod gerektirir.
+
+Yavaş istemci sınırı: istek satırı ve başlıklar bağlantı açıldıktan sonra 5 saniye içinde, gövde dahil tüm istek 30 saniye içinde tamamlanmalıdır; süreyi aşan bağlantı kapatılır. Açık bağlantı sayısı sınırlıdır: işlemin dosya tanıtıcı sınırına göre en fazla 256 (macOS'un varsayılan 256 sınırında 153), yerel ağdaki tek bir adresten en fazla 8. Bu makinedeki istemciler aynı loopback adresini paylaştığı için adres sınırı onlara uygulanmaz. Sınır doluyken yeni bağlantı, başlıklarını henüz göndermemiş en eski bağlantının yerini alır; başlıklarını göndermiş bir istek kesilmez. Yerini alacak bağlantı yoksa yeni bağlantı HTTP 503 alır veya kapatılır ve birkaç saniye sonra yeniden denenebilir.

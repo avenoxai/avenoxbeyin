@@ -5,17 +5,30 @@
 import sys
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
     # Python put this script's folder first on sys.path. Installed, it sits in the vault, where a
-    # stray json.py or msvcrt.py must not replace the standard library: the folder goes last and
-    # serves only Beyin's own modules. The source tree has no guard module beside this file.
-    sys.path.append(sys.path.pop(0))
-    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    # stray json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a copy
+    # elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard (the source tree has
+    # none beside this file) it goes last.
+    def _guarded(folder):
+        guard = type(sys)("beyin_v3_import_guard")
+        guard.__file__ = __import__("os").path.join(folder, "beyin_v3_import_guard.py")
+        with open(guard.__file__, "rb") as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules["beyin_v3_import_guard"] = guard
+        return True
+    _folder = sys.path.pop(0)
     try:
-        import beyin_v3_import_guard
-        beyin_v3_import_guard.protect(sys.path[-1])
-    except ImportError:  # run alone, outside the installed folder
-        pass
-    sys.dont_write_bytecode = _bytecode
-    del _bytecode
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 
 import argparse
 import base64
@@ -547,25 +560,45 @@ def load_engine():
     return module
 
 
+def _guard_scripts_folder(directory):
+    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
+
+    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
+    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
+    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
+    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
+    after the standard library instead."""
+    folder = str(directory)
+    path = Path(directory) / "beyin_v3_import_guard.py"
+    try:
+        guard = sys.modules.get("beyin_v3_import_guard")
+        known = getattr(guard, "__file__", None)
+        if not known or Path(known).resolve() != path.resolve():
+            guard = type(sys)("beyin_v3_import_guard")
+            guard.__file__ = str(path)  # read by path, never written back as a bytecode cache
+            exec(compile(path.read_bytes(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
+        protected = guard.protect(folder) is True
+    except Exception:  # an older runtime folder without the guard
+        protected = False
+    if protected:
+        sys.modules["beyin_v3_import_guard"] = guard
+        if sys.path[:1] != [folder]:
+            sys.path.insert(0, folder)
+    elif folder not in sys.path:
+        sys.path.append(folder)
+
+
 def _ensure_scripts_path():
     """Put the runtime scripts directory on sys.path without importing the sync engine.
     Helpers that only need sibling modules (skills, preferences, the advisor client, compaction)
     call this instead of load_sync(). In the source tree the directory must stay first so
     `beyin_v3` resolves to the runtime, never to this CLI file. Installed, this file is
-    beyin_v3_cli.py beside the runtime and the folder is in the vault: it goes after the standard
-    library and serves only Beyin's own modules, so a stray json.py or msvcrt.py there never runs."""
+    beyin_v3_cli.py beside the runtime and the folder is in the vault: it serves only Beyin's own
+    modules, so a stray json.py or msvcrt.py there never runs, and stays first so this vault's
+    runtime wins over a Beyin copy elsewhere on the path."""
     adjacent = Path(__file__).resolve().parent
     if (adjacent / "beyin_v3_sync.py").exists():
-        if str(adjacent) not in sys.path:
-            sys.path.append(str(adjacent))
-        bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
-        try:
-            import beyin_v3_import_guard
-            beyin_v3_import_guard.protect(str(adjacent))
-        except ImportError:  # an older runtime folder without the guard
-            pass
-        finally:
-            sys.dont_write_bytecode = bytecode
+        _guard_scripts_folder(adjacent)
         return
     directory = str(Path(__file__).resolve().parents[1] / "template/.claude/scripts")
     if sys.path[:1] != [directory]:
@@ -644,6 +677,88 @@ RECOVERY_REQUIRED = {"status": "recovery_required", "command": "beyin.py recover
 RECOVERY_REQUIRED_HINT = (
     "Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. "
     "Kurtarmak icin: beyin.py recover")
+# The way out for each settings or state file doctor can find damaged. Never a key of the file itself.
+DAMAGED_REPAIRS = {
+    '.beyin-preferences.json': ('Dosyayi duzeltin ya da yerine bir profil yazin: beyin.py preferences --profile normal '
+                                '(eski dosya yanina saklanir). Duzelene kadar otomatik vault baglami verilmez.'),
+    '.beyin-workspaces.json': 'Dosyayi duzeltin; duzelene kadar beyin.py context calismaz.',
+    '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
+    '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
+    'hook-health.json': ('Bir sonraki kanca calismasi bu dosyayi yeniden yazar; hemen temizlemek icin state '
+                         'klasorunden silebilirsiniz.'),
+    'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
+                        'klasorunden silebilirsiniz.'),
+    'receipt-gaps.json': 'Bir sonraki beyin.py sync bu dosyayi yeniden yazar; state klasorunden silebilirsiniz.',
+    'v3-install.json': ('Kurulum kaydi okunamiyor; dosyayi state klasorunun yedeginden geri yukleyin ya da paketteki '
+                        'install_v3.py kurucusunu ayni vault ve state ile yeniden calistirin.'),
+    'v2-migration.json': ('Dosyayi state klasorunun yedeginden geri yukleyin; duzelene kadar daily oturum ozeti '
+                          'gorunumleri oldugu gibi kalir, kayit ve arama calisir.'),
+    'memory.sqlite3': ('Yerel indeks bozuk; Markdown notlarindan yeniden kurulur: state klasorundeki memory.sqlite3 '
+                       'dosyasini yedege tasiyin (ornegin memory.sqlite3.bozuk), sonra beyin.py sync ve '
+                       'beyin.py sync --recover-views calistirin.'),
+}
+GIT_CONFLICT_REPAIR = ('Dosyada git cakisma isaretleri var: iki surumu birlestirip <<<<<<<, ======= ve >>>>>>> '
+                       'satirlarini kaldirin. ')
+
+
+def _has_conflict_markers(path):
+    """True when a small regular file holds git merge-conflict lines. Never follows a link or opens a pipe."""
+    import stat
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+            return False
+        with open(path, 'rb') as handle:
+            return re.search(rb'^(<{7}|>{7})(?: |\r?$)', handle.read(1 << 20), re.M) is not None
+    except OSError:
+        return False
+
+
+def damaged_entry(name, location, exc, path=None):
+    """One doctor item for a damaged file: its name, the reader's message (a parse position, never
+    the file's content) and the repair step."""
+    reason = type(exc).__name__ + ': ' + str(exc)
+    if isinstance(exc, RecursionError):
+        reason = 'RecursionError: ' + name + ' is not valid JSON: nesting is too deep'
+    elif name == '.beyin-workspaces.json' and not str(exc).startswith(('invalid workspace registry', name)):
+        reason = type(exc).__name__ + ': a workspace entry has a field of the wrong type'  # no entry names
+    repair = DAMAGED_REPAIRS[name]
+    if path is not None and _has_conflict_markers(path):
+        repair = GIT_CONFLICT_REPAIR + repair
+    return {'file': name, 'location': location, 'reason': reason[:240], 'repair': repair}
+
+
+def doctor_state_json(path, damaged):
+    """A state JSON object for doctor, or None when absent. A damaged one is added to damaged."""
+    try:
+        if not os.path.lexists(path):
+            return None
+        value = json.loads(Path(path).read_bytes().decode('utf-8-sig'))
+        if not isinstance(value, dict):
+            raise ValueError('expected a JSON object, found ' + type(value).__name__)
+        return value
+    except (OSError, ValueError, RecursionError) as exc:
+        damaged.append(damaged_entry(Path(path).name, 'state', exc))
+        return None
+
+
+def damaged_index(state):
+    """True when SQLite itself finds memory.sqlite3 damaged. Only called after a DatabaseError, so
+    a healthy index never pays for the check; a busy or locked one is not reported as damaged."""
+    database = Path(state) / 'memory.sqlite3'
+    try:
+        if database.is_symlink() or not database.is_file():
+            return False
+        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            row = db.execute('PRAGMA quick_check(1)').fetchone()
+        finally:
+            db.close()
+        return not row or row[0] != 'ok'
+    except sqlite3.DatabaseError as exc:
+        return type(exc) is sqlite3.DatabaseError
+    except (OSError, ValueError):
+        return False
 
 
 def _at_or_around(path, root):
@@ -1586,6 +1701,30 @@ def _read_input(args, option, kind):
         return handle.read(4097)
 
 
+def state_inside_vault(state, vault):
+    """Whether the resolved state path is the vault or lies under it, by spelling or by file identity.
+
+    On macOS resolve() keeps the caller's letter case and Unicode form, so on a case- or
+    normalization-insensitive volume another spelling of the vault folder compares as a different
+    path. Each existing ancestor of state is compared with the vault by device and file number
+    (the same rule as beyin_v3_managed.within); a lookup that fails proves nothing."""
+    if state == vault or vault in state.parents:
+        return True
+    try:
+        target = os.stat(vault)
+    except (OSError, ValueError):
+        return False
+    if not target.st_ino:
+        return False  # a file system without file numbers cannot prove identity
+    for candidate in (state, *state.parents):
+        try:
+            if os.path.samestat(os.stat(candidate), target):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def outside_vault(vault):
     """Whether this process works in a folder outside the vault.
 
@@ -1743,6 +1882,75 @@ def recap_bounds_inverted(since, until):
         return since > until
     first, last = (bound.astimezone().date() if isinstance(bound, datetime) else bound for bound in (since, until))
     return first > last
+
+
+INGEST_TOKEN_FILE_MAX_BYTES = 4096
+
+
+def ingest_token_on_argv(value: str):
+    """argparse type of ingest-server --token: refused. Every local account can read a running
+    process's argument list, so a token given there is not a secret. The value is never echoed."""
+    raise argparse.ArgumentTypeError(
+        "token komut satirinda verilemez, ayni bilgisayardaki diger hesaplar surec listesinde gorur; "
+        "--token-file <dosya> veya BEYIN_INGEST_TOKEN ortam degiskenini kullanin")
+
+
+def ingest_token_file(value: str) -> str:
+    """argparse type of ingest-server --token-file: the Bearer token from a private file, or one
+    line of stdin for '-'. A missing file is created with a fresh random token, readable only by
+    its owner, so the user gets a strong token without typing it on the command line."""
+    import secrets
+    import stat
+    if value == "-":
+        token = sys.stdin.readline().strip()
+    else:
+        path = Path(value).expanduser()
+        binary = getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, 0o600)
+        except FileExistsError:
+            fd = None
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi olusturulamadi: {path} ({exc.strerror or exc})") from None
+        if fd is not None:
+            token = secrets.token_urlsafe(32)
+            with os.fdopen(fd, "w", encoding="ascii", newline="\n") as output:
+                output.write(token + "\n")
+            sys.stderr.write(f"Yeni ingest token'i olusturuldu: {path}\n"
+                             "Telefondaki Authorization basligina 'Bearer ' ve bu dosyadaki degeri yazin.\n")
+            return token
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | binary)
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+        # Inspect the descriptor before wrapping it: a directory opens fine on POSIX but cannot be
+        # wrapped or read, and every refusal must close the descriptor.
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise argparse.ArgumentTypeError(f"token dosyasi duz bir dosya olmali: {path}")
+            if os.name != "nt" and info.st_uid != os.geteuid():
+                raise argparse.ArgumentTypeError(f"token dosyasi baska bir hesaba ait: {path}")
+            if os.name != "nt" and info.st_mode & 0o077:
+                raise argparse.ArgumentTypeError(
+                    f"token dosyasini baska hesaplar da okuyabiliyor; once su komutu calistirin: chmod 600 {path}")
+            with os.fdopen(fd, "rb") as handle:
+                fd = None
+                raw = handle.read(INGEST_TOKEN_FILE_MAX_BYTES + 1)
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if len(raw) > INGEST_TOKEN_FILE_MAX_BYTES:
+            raise argparse.ArgumentTypeError(f"token dosyasi cok buyuk: {path}")
+        try:
+            token = raw.decode("utf-8-sig").strip()
+        except UnicodeDecodeError:
+            raise argparse.ArgumentTypeError(f"token dosyasi UTF-8 metin degil: {path}") from None
+    if not token or "\n" in token or "\r" in token:
+        raise argparse.ArgumentTypeError("token dosyasi tek satirlik bir token icermeli")
+    return token
 
 
 class ArgumentParsingError(Exception):
@@ -2094,7 +2302,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     ingest_server = sub.add_parser("ingest-server", help="Local-first HTTP ingest server for mobile captures")
     ingest_server.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default 127.0.0.1)")
     ingest_server.add_argument("--port", type=int, default=8484, help="Port to listen on (default 8484)")
-    ingest_server.add_argument("--token", help="Optional Bearer token for authentication")
+    ingest_server.add_argument("--token-file", dest="token", type=ingest_token_file, metavar="PATH",
+                               help="Read the Bearer token from a private file (created with a random token "
+                                    "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works")
+    ingest_server.add_argument("--token", dest="token", type=ingest_token_on_argv, metavar="TOKEN",
+                               help="Refused: other local accounts can read the command line; use --token-file")
     bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
     bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
     bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")
@@ -2247,13 +2459,13 @@ def main(argv=None, return_result=False, outside_check=True):
             return result, 64
         print_error(result, sys.stdout)
         return 64
-    state = sync = None
+    state = sync = doctor_index_damage = None
     try:
         vault = args.vault.expanduser().resolve()
         if not vault.is_dir():
             raise ValueError("--vault must be an existing directory")
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
-        if state == vault or vault in state.parents:
+        if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
         read_only_context = args.command == "context" and args.no_sync
         context_selftest = args.command == "selftest" and args.mode == "context"
@@ -2318,6 +2530,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     # missing index; doctor must not create the schema to answer.
                     if not read_only_doctor or str(exc) != "read-only runtime is not initialized":
                         raise
+                    if type(exc.__cause__) is sqlite3.DatabaseError and damaged_index(state):
+                        doctor_index_damage = exc.__cause__  # named below, with the rebuild step
         if args.command == "bridge":
             if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
                 argument_parser.error("--print-config, --install, and --uninstall are mutually exclusive")
@@ -2370,11 +2584,26 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "preferences":
             _ensure_scripts_path()
             import beyin_v3_preferences as preferences
-            note_language = preferences.read_note_language(vault)
+            settings_notices = []
+
+            def sibling_setting(read, option, name):
+                # Changing this setting validates its file before anything is saved; a damaged
+                # file for a setting left alone is named instead of blocking every other change.
+                if getattr(args, option) is not None:
+                    return read(vault)
+                try:
+                    return read(vault)
+                except (ValueError, OSError, RecursionError) as exc:
+                    settings_notices.append(name + ' gecersiz, bu ayar okunamadi; dosyayi duzeltin ya da silin: ' +
+                                            (type(exc).__name__ + ': ' + str(exc))[:240])
+                    return None
+
+            note_language = sibling_setting(preferences.read_note_language, 'note_language', '.beyin-note-language.json')
             if args.note_language is not None:
                 preferences.note_language_tag(args.note_language)
-            daily_layout = preferences.read_daily_layout(vault)  # validate before saving any setting
-            person_template = preferences.read_person_template(vault)
+            daily_layout = sibling_setting(preferences.read_daily_layout, 'daily_layout', '.beyin-daily-layout.json')
+            person_template = sibling_setting(preferences.read_person_template, 'person_template',
+                                              '.beyin-person-template.json')
             import beyin_v3_companion as companion
             limits = {name: value for name, value in (('Last-Session.md', args.last_session_chars),
                                                       ('Threads.md', args.threads_chars)) if value is not None}
@@ -2459,7 +2688,22 @@ def main(argv=None, return_result=False, outside_check=True):
                     result_excluded = exclusions.read_exclusions(vault)
                 except (ValueError, OSError) as exc:
                     result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
-            settings = preferences.save(vault, changes, args.profile) if changes or args.profile else preferences.read(vault)
+            set_aside = settings = None
+            try:
+                if args.profile and hasattr(preferences, 'replace_invalid'):
+                    # A whole profile is an explicit replacement: a damaged file is kept beside it,
+                    # never merged or deleted, and stays in place until the new values are valid and
+                    # written. Its secret filter choice survives when still readable; an unknown one
+                    # is set to on, the side that never sends an unscreened secret.
+                    settings, set_aside = preferences.replace_invalid(vault, changes, args.profile)
+                if settings is None:
+                    settings = preferences.save(vault, changes, args.profile) if changes or args.profile else preferences.read(vault)
+            except (ValueError, OSError) as exc:
+                try:  # a refused value from this command needs no hint; a damaged file gets the way out
+                    preferences.read(vault)
+                except (ValueError, OSError):
+                    exc.beyin_hint = DAMAGED_REPAIRS['.beyin-preferences.json']
+                raise
             if args.exclude_component or args.include_component:  # saved only after every value above is valid
                 result_excluded = exclusions.save_exclusions(vault, current_excluded)
             result = {'status': 'saved' if changes or args.profile or (args.exclude_component or args.include_component) else 'current',
@@ -2479,6 +2723,12 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.person_template is not None:
                 result['person_template'] = preferences.save_person_template(vault, args.person_template)
                 result['status'] = 'saved'
+            if set_aside is not None:
+                result['preferences_set_aside'] = set_aside
+                settings_notices.append('Bozuk .beyin-preferences.json ' + set_aside + ' adiyla saklandi; secilen profil '
+                                        'yerine yazildi. Sir suzgeci: ' + ('acik' if settings['secret_filter'] else 'kapali') + '.')
+            if settings_notices:
+                result['settings_notices'] = settings_notices
             if exclusion_notice:
                 result['exclusion_notice'] = exclusion_notice
             # Machine-local like update notifications: rollback-safe, outside the vault schema.
@@ -2623,13 +2873,25 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "doctor":
             _ensure_scripts_path()
             from beyin_v3_hook_done import summary as hook_done_summary
-            done = hook_done_summary(state, ('codex', 'claude', 'antigravity', 'hermes', 'opencode', 'omp', 'kiro', 'pi'))
+            # A damaged settings or state file is named with its repair, one needs-attention item
+            # each, and the rest of doctor still runs (it is the command every hook notice names).
+            damaged = []
+            done = {'acknowledged_events': 0, 'lifecycle': {}}  # unknown while the index is damaged
+            if doctor_index_damage is None:
+                try:
+                    done = hook_done_summary(state, ('codex', 'claude', 'antigravity', 'hermes', 'opencode', 'omp', 'kiro', 'pi'))
+                except sqlite3.DatabaseError as exc:
+                    if type(exc) is not sqlite3.DatabaseError or not damaged_index(state):
+                        raise
+                    doctor_index_damage = exc
+            if doctor_index_damage is not None:
+                store = None  # every later section reports without the index
+                damaged.append(damaged_entry('memory.sqlite3', 'state', doctor_index_damage))
             result = {"pending_events": len(list((state / "hook-queue").glob("*.json"))),
                       "quarantined_hook_events": sum(1 for _ in (state / "hook-queue").glob("*.invalid")),
                       **done}
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
-                path = state / filename
-                result[filename] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+                result[filename] = doctor_state_json(state / filename, damaged)
             # A note kept private through a non-standard spelling (#963) is named by `sync`, where the
             # user fixes it; doctor output reaches agents, so it carries only the count, not the path.
             last_sync = (result["hook-health.json"] or {}).get("sync") if isinstance(result["hook-health.json"], dict) else None
@@ -2694,8 +2956,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['state_location'] = state_location(vault, state)
             except Exception as exc:  # a location report must never hide the rest of doctor
                 result['state_location'] = {'status': 'unavailable', 'error': type(exc).__name__, 'warnings': []}
-            manifest = state / 'v3-install.json'
-            manifest_data = json.loads(manifest.read_text(encoding='utf-8')) if manifest.exists() else {}
+            manifest_data = doctor_state_json(state / 'v3-install.json', damaged) or {}
+            # Only its one optional list is read on every sync; a damaged marker leaves receipt views as they are.
+            doctor_state_json(state / 'v2-migration.json', damaged)
             result['kept_legacy_runners'] = manifest_data.get('kept_legacy', [])
             result['excluded_components'] = manifest_data.get('excluded_components', [])
             load_sync()
@@ -2714,30 +2977,48 @@ def main(argv=None, return_result=False, outside_check=True):
                 vault, manifest_data.get('files', {}), configured_excluded),
                 'skill_ekleri': managed.skill_additions(vault)}
             import beyin_v3_preferences as preferences
-            prefs = preferences.read(vault)
+            try:
+                prefs = preferences.read(vault)
+            except (ValueError, OSError) as exc:
+                prefs = None  # the hook withholds vault context until the file is fixed or replaced
+                damaged.append(damaged_entry('.beyin-preferences.json', 'vault', exc, vault / '.beyin-preferences.json'))
             result['preferences'] = prefs
             try:
                 result['note_language'] = preferences.read_note_language(vault)
             except (ValueError, OSError):
                 result['note_language_notice'] = 'Invalid .beyin-note-language.json'
+            # Vault-owned files shared between machines: a git conflict or a hand edit lands here.
+            vault_settings = [('.beyin-person-template.json', preferences.read_person_template),
+                              ('.beyin-daily-layout.json', preferences.read_daily_layout)]
+            try:
+                import beyin_v3_workspaces as workspaces
+                vault_settings.insert(0, (workspaces.WORKSPACES_FILE, workspaces._read_registry))
+            except ImportError:
+                pass
+            for name, check in vault_settings:
+                try:
+                    check(vault)
+                except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
+                    damaged.append(damaged_entry(name, 'vault', exc, vault / name))
             result['env_overrides'] = read_env_overrides()
             # First-use setup summary: context budget, secret filter, remote transmission (#691.3)
-            result['setup_summary'] = {
-                'profile': next((name for name, values in preferences.PROFILES.items() if values == prefs), 'custom'),
-                'context_mode': prefs['context_mode'],
-                'context_chars': prefs['context_chars'],
-                'secret_filter': prefs['secret_filter'],
-                'auto_sync': prefs['auto_sync'],
-                'interval_minutes': prefs['interval_minutes'],
-                'warnings': []
-            }
-            if prefs['context_mode'] != 'off' and not prefs['secret_filter']:
-                result['setup_summary']['warnings'].append(
-                    'Automatic context may reach the configured model provider without secret filtering. '
-                    'Enable with: beyin.py preferences --secret-filter on')
-            if prefs['context_mode'] == 'off':
-                result['setup_summary']['warnings'].append(
-                    'Automatic context injection is off.')
+            if prefs is not None:
+                result['setup_summary'] = {
+                    'profile': next((name for name, values in preferences.PROFILES.items() if values == prefs), 'custom'),
+                    'context_mode': prefs['context_mode'],
+                    'context_chars': prefs['context_chars'],
+                    'secret_filter': prefs['secret_filter'],
+                    'auto_sync': prefs['auto_sync'],
+                    'interval_minutes': prefs['interval_minutes'],
+                    'warnings': []
+                }
+                if prefs['context_mode'] != 'off' and not prefs['secret_filter']:
+                    result['setup_summary']['warnings'].append(
+                        'Automatic context may reach the configured model provider without secret filtering. '
+                        'Enable with: beyin.py preferences --secret-filter on')
+                if prefs['context_mode'] == 'off':
+                    result['setup_summary']['warnings'].append(
+                        'Automatic context injection is off.')
             import beyin_v3_releases as releases
             result['updates'] = releases.status(vault, state)
             from beyin_v3_secrets import health as secret_filter_health
@@ -2758,7 +3039,10 @@ def main(argv=None, return_result=False, outside_check=True):
             try:
                 import beyin_v3_companion as companion
                 prefs = result['preferences']
-                if prefs['context_mode'] == 'off':
+                if prefs is None:
+                    result['companion_rules_opening'] = {'status': 'preferences_invalid'}
+                    result['companion_opening'] = {'status': 'preferences_invalid'}
+                elif prefs['context_mode'] == 'off':
                     result['companion_rules_opening'] = {'status': 'context_off'}
                     result['companion_opening'] = {'status': 'context_off'}
                 else:
@@ -2795,8 +3079,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 policy = jev_remote_policy(vault)
                 if policy['status'] != 'absent':  # without the file the JSON stays as before
                     result['jev']['remote_policy'] = policy
-            if result['jev'].get('automatic_model_calls') and result['preferences'].get('context_mode') != 'turn':
-                result['jev']['context_mode'] = result['preferences'].get('context_mode')
+            if result['jev'].get('automatic_model_calls') and (prefs or {}).get('context_mode') != 'turn':
+                result['jev']['context_mode'] = (prefs or {}).get('context_mode')
                 result['jev'] = jev_advice(result['jev'])
             result['automatic_model_calls'] = result['jev'].get('automatic_model_calls', False)
             # Context-fill reminder (issue #685)
@@ -2808,10 +3092,17 @@ def main(argv=None, return_result=False, outside_check=True):
             result['receipt_coverage'] = None
             if store is not None:
                 from beyin_v3_projections import hermes_without_terminal, receipt_coverage
-                with store._connect() as db:
-                    coverage = receipt_coverage(db, now=time.time(), read_only=True) if gaps_info is not None else {}
-                    coverage['hermes_without_terminal'] = hermes_without_terminal(db)
-                result['receipt_coverage'] = coverage
+                try:
+                    with store._connect() as db:
+                        coverage = receipt_coverage(db, now=time.time(), read_only=True) if gaps_info is not None else {}
+                        coverage['hermes_without_terminal'] = hermes_without_terminal(db)
+                    result['receipt_coverage'] = coverage
+                except sqlite3.DatabaseError as exc:
+                    # Damage the first index read did not reach: named once, the rest runs without it.
+                    if type(exc) is not sqlite3.DatabaseError or not damaged_index(state):
+                        raise
+                    damaged.append(damaged_entry('memory.sqlite3', 'state', exc))
+                    store = None
             from beyin_v3_projections import knowledge_freshness, check_instruction_conflicts
             try:  # a recency report must never hide the rest of doctor, conflicts included
                 if store is None:
@@ -3031,6 +3322,9 @@ def main(argv=None, return_result=False, outside_check=True):
             result['status'] = ('needs_attention' if effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0 or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts'] or result.get('instruction_conflicts') or result['hook-error.json'] or result['quarantined_hook_events'] or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error') or result['validity']['ignored_rejection_count'] or result['validity'].get('error') or result.get('project_scopes', {}).get('status') in ('error', 'warning') else 'pending' if result['pending_events'] else 'observed_metadata' if result['acknowledged_events'] else 'never_seen')
             if result['updates'].get('status') == 'recovery_required' or result['katman']['degisen_yonetilen']:
                 result['status'] = 'needs_attention'
+            if damaged:  # absent on a healthy install, so its JSON stays as before
+                result['damaged_files'] = damaged
+                result['status'] = 'needs_attention'
             # Information only: a leftover global OMP hook copy predates the vault-owned plan
             # (OMP.md says the installer never updates or removes it). After an engine update the
             # copy can be older than the installed vault hook, so a session outside the vault can
@@ -3226,9 +3520,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['apply_actions'] = [{'source': row['source'], 'action': row['action']} for row in selected['entries']]
                 if selected['entries']:
                     result['plan_id'] = write_log.restore_token(selected)
-                pending = write_log.pending_restores(vault, {row['source'] for row in selected['entries']})
+                pending, foreign = write_log.restore_journals(vault, {row['source'] for row in selected['entries']},
+                                                              store=reader)
                 if pending:
-                    result['pending_transactions'] = pending
+                    result['pending_transactions'] = [name for name, _ in pending]
+                if foreign:
+                    # Another device or an earlier state directory: never rerun here, so it does not block.
+                    result['foreign_pending_transactions'] = [name for name, _ in foreign]
         elif args.command == "session-writes":
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log
@@ -3778,7 +4076,8 @@ def main(argv=None, return_result=False, outside_check=True):
             mark_session_edit(state, vault, result.get("source"))
         exit_code = 0
         if (args.command == "devices" and args.sync_once and isinstance(result, dict)
-                and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "sync_degraded")):
+                and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "sync_degraded",
+                                         "unsafe_incoming")):
             exit_code = 2
         if return_result:
             return result, exit_code
@@ -3829,7 +4128,13 @@ def main(argv=None, return_result=False, outside_check=True):
             error['status'] = 'conflict' if code == 2 else 'error'
             if isinstance(exc, NotePartialWrite):
                 error.update(exc.details)
-        if isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
+        if type(exc) is sqlite3.DatabaseError and state is not None and damaged_index(state):
+            # "database disk image is malformed" names no file; this one is rebuilt from the notes.
+            error["file"] = str(state / "memory.sqlite3")
+            error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
+        elif isinstance(getattr(exc, "beyin_hint", None), str):
+            error["hint"] = exc.beyin_hint
+        elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
         elif args.command in ("sync", "receipt") and state is not None and state_write_refused(exc, state):
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)

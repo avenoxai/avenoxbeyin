@@ -33,6 +33,8 @@ def movable_handoff():
 
 
 NEXT = datetime(2026, 11, 1, tzinfo=timezone.utc)
+# An archive this command wrote starts private; compaction never appends to one that is not.
+PRIVATE_ARCHIVE = '---\n{"kind": "note", "visibility": "private"}\n---\n'
 
 
 class RetentionTest(unittest.TestCase):
@@ -326,7 +328,7 @@ c.compact(Path(sys.argv[2]), Path(sys.argv[3]), now=datetime(2026,10,26,tzinfo=t
         text = oversized_threads()
         self.write('Threads.md', text)
         self.archive().parent.mkdir()
-        legacy = ('# Legacy archive\n\n## 2026-10-26 12:00 UTC, Threads.md, '
+        legacy = (PRIVATE_ARCHIVE + '# Legacy archive\n\n## 2026-10-26 12:00 UTC, Threads.md, '
                   + compact.BACKUP.format(len(text)) + '\n\n' + text).encode('utf-8')
         self.archive().write_bytes(legacy)
         report = self.run_compact(NEXT)['files']['Threads.md']
@@ -504,7 +506,7 @@ c.compact(Path(sys.argv[2]), Path(sys.argv[3]), now=datetime(2026,10,26,tzinfo=t
         kind, delta = compact._backup_record(version, source, base, '\n')
         self.assertEqual(kind, 'delta')
         self.archive().write_bytes(delta.encode('utf-8'))
-        self.archive(month='2026-11').write_bytes(base.encode('utf-8'))
+        self.archive(month='2026-11').write_bytes((PRIVATE_ARCHIVE + base).encode('utf-8'))
         self.assertEqual(set(self.history()[1].values()), {text})
         self.write('Threads.md', version)
         report = self.run_compact(NEXT)['files']['Threads.md']

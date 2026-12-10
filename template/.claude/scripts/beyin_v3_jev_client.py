@@ -412,7 +412,12 @@ def _environment(config):
     return values
 
 
+# Names that skip the proxy (_opener).
 LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
+# Plain http only to a literal loopback address, as for Laya. The name localhost is resolved by
+# getaddrinfo, often to ::1 first; a bridge that listens on 127.0.0.1 only leaves [::1] on the same
+# port free for another local account, which would then receive the key and the note excerpts.
+PLAIN_HTTP_HOSTS = ('127.0.0.1', '::1')
 
 
 def _endpoint(base):
@@ -423,7 +428,7 @@ def _endpoint(base):
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('endpoint_invalid')
     if not parsed.hostname or not (parsed.scheme=='https' or
-            parsed.scheme=='http' and parsed.hostname in LOOPBACK_HOSTS):
+            parsed.scheme=='http' and parsed.hostname in PLAIN_HTTP_HOSTS):
         raise ValueError('endpoint_invalid')
     # Validate malformed ports as well.
     try:

@@ -77,7 +77,10 @@ class Launches:
     def record(self, command, cwd):
         entries = sorted(str(Path(top, name).relative_to(cwd)) for top, folders, files in os.walk(cwd)
                          for name in folders + files) if cwd else None
-        self.calls.append({'argv': [str(part) for part in command], 'cwd': cwd, 'entries': entries})
+        argv = [str(part) for part in command]
+        config = Path(argv[argv.index('--config-locations') + 1]).read_text(encoding='utf-8') \
+            if '--config-locations' in argv else None  # it lives only as long as the helper run
+        self.calls.append({'argv': argv, 'cwd': cwd, 'entries': entries, 'config': config})
         return self.answer([str(part) for part in command])
 
     def patch(self):
@@ -137,8 +140,12 @@ class HelperLaunchTest(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertIn('--ignore-config', argv)
                 self.assertIn('--no-exec', argv)
-                self.assertIn('--proxy', argv)
-                self.assertRegex(argv[argv.index('--proxy') + 1], r'^http://127\.0\.0\.1:\d+$')
+                # The guard is yt-dlp's --proxy through its private config file: its URL carries the
+                # run's login, which must stay off the command line (s29).
+                self.assertNotIn('--proxy', argv)
+                self.assertRegex(call['config'], r'^--proxy http://yakala:[0-9a-f]{48}@127\.0\.0\.1:\d+\n$')
+                self.assertFalse(any(call['config'].split(':')[2].split('@')[0] in part for part in argv))
+                self.assertLess(argv.index('--ignore-config'), argv.index('--config-locations'))
                 self.assertLess(argv.index('--ignore-config'), argv.index('--') if '--' in argv else len(argv))
                 self.assert_private_folder(call)
         self.assertEqual(steps, dict.fromkeys(steps, True), [call['argv'] for call in ytdlp])
@@ -235,7 +242,8 @@ class HelperLaunchTest(unittest.TestCase):
         for name in ('bir.txt', 'iki.txt', 'uc.pdf', 'dort.pdf'):
             sources.append(self.root / name)
             if name.endswith('.txt'):
-                sources[-1].write_text(('%s satiri, Iğdır.\n' % name) * 90000, encoding='utf-8')  # about 1.7 MB
+                # about 2.2 MB, so the first file alone reaches the budget (CRLF on Windows, LF elsewhere)
+                sources[-1].write_text(('%s satiri, Iğdır.\n' % name) * 90000, encoding='utf-8')
             else:
                 sources[-1].write_bytes(b'%PDF-1.4\n%%EOF\n')
         cid = yakala.capture(self.vault, files=sources)['id']
@@ -243,11 +251,45 @@ class HelperLaunchTest(unittest.TestCase):
             entry = yakala.process(self.vault, [cid])['kartlar'][0]
         self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'), entry)
         raw = self.vault / entry['ham']
-        self.assertLess(raw.stat().st_size, 3 * 1024 * 1024)  # 2 x 1.7 MB of text + 2 x 1.5 MB of PDF text
+        self.assertLess(raw.stat().st_size, 3 * 1024 * 1024)  # 2 x 2.2 MB of text + 2 x 1.5 MB of PDF text
         self.assertIn('bir.txt satiri, Iğdır.', raw.read_text(encoding='utf-8'))
         self.assertFalse(counter.exists(), 'pdftotext ran after the budget was spent')
         self.assertIn('output_text_limit', entry['not'])
         self.assertNotIn('PDF metni', entry['not'])
+
+    def test_a_cut_attachment_ends_the_budget_whatever_bytes_the_text_lost(self):
+        """The text kept from a source cut at the budget can be a few bytes shorter than what it took:
+        CRLF becomes LF (every Windows text file), a BOM is dropped, a character split at the cut is
+        dropped. The bytes are written here as they are, so every platform sees each case."""
+        big = yakala.FILE_TEXT_LIMIT
+        texts = {'crlf': 'Windows satırı, Iğdır.\r\n'.encode('utf-8') * (big // 20),
+                 'bom': b'\xef\xbb\xbf' + 'BOM ile başlayan satır.\n'.encode('utf-8') * (big // 20),
+                 'split': b'a' + 'ğ'.encode('utf-8') * (big // 2 + 1000)}
+        start = 'import sys\nopen(%r, "a").write("x")\n'
+        prints = {'pdf-split': 'sys.stdout.buffer.write(b"a" + "ğ".encode("utf-8") * %d)\n' % (big // 2 + 1000),
+                  'pdf-blank': 'sys.stdout.buffer.write(b" \\n" * %d)\n' % (big // 2 + 1000)}
+        for case in list(texts) + list(prints):
+            with self.subTest(case=case):
+                real, counter = self.root / ('araclar-' + case), self.root / ('pdftotext-' + case)
+                make_tool(real, 'pdftotext', start % str(counter) + prints.get(case, 'print("Kucuk PDF metni")\n'))
+                folder = self.root / case
+                folder.mkdir()
+                sources = [folder / (case + '-once.txt'), folder / (case + '-sonra.pdf')]  # names unique in the vault
+                if case in prints:
+                    sources[0] = folder / (case + '-once.pdf')
+                    sources[0].write_bytes(b'%PDF-1.4\n%%EOF\n')
+                else:
+                    sources[0].write_bytes(texts[case])
+                sources[1].write_bytes(b'%PDF-1.4\n%%EOF\n')
+                cid = yakala.capture(self.vault, files=sources)['id']
+                with patch.dict(os.environ, {'PATH': str(real)}):
+                    entry = yakala.process(self.vault, [cid])['kartlar'][0]
+                runs = counter.read_text() if counter.exists() else ''
+                self.assertEqual(runs, 'x' if case in prints else '', 'pdftotext ran after the budget was spent')
+                self.assertIn(sources[0].name + ': output_text_limit', entry['not'])
+                self.assertIn('okunmayan 1 dosya: output_text_limit', entry['not'])
+                if entry.get('ham'):
+                    self.assertLess((self.vault / entry['ham']).stat().st_size, 3 * 1024 * 1024)
 
     def test_docx_attachments_share_the_budget(self):
         sources = []
