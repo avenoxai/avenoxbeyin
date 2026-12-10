@@ -5,19 +5,21 @@ ve tek dosyalık bir komut (`uret.py`, yalnız Python 3.11+ standart kütüphane
 marka getirmez; onları sen verirsin. Paket yalnız işin mekaniğini taşır: iş tanımı, önce birkaç
 deneme, sonra toplu üretim, denetim, revizyon ve yükleme kopyası.
 
-## İki yol, hangisi kime
+## Üç yol, hangisi kime
 
-| | API yolu | Codex yolu |
-| --- | --- | --- |
-| Kime | Çok seçenek isteyen, OpenAI API hesabı olan | Codex üyeliği olup kotası boşa giden |
-| Gereken | `OPENAI_API_KEY` ortam değişkeni | Kurulu ve oturum açık [Codex CLI](https://developers.openai.com/codex) |
-| Ödeme | Kullandıkça, API hesabından | Ek ödeme yok, üyeliğin kotasından düşer |
-| Hız | Aynı anda varsayılan 8 iş | Aynı anda en çok 3 iş, daha yavaş |
-| İstek | Kelimesi kelimesine gider, boyut ve kalite sabit | Codex isteği yeniden yazar, boyutu kendisi seçebilir |
+| | API yolu | Codex yolu | agy yolu |
+| --- | --- | --- | --- |
+| Kime | Çok seçenek isteyen, OpenAI API hesabı olan | Codex üyeliği olup kotası boşa giden | Antigravity (Gemini) hesabı olan, OpenAI hesabı olmayan |
+| Gereken | `OPENAI_API_KEY` ortam değişkeni | Kurulu ve oturum açık [Codex CLI](https://developers.openai.com/codex) | Kurulu ve oturum açık Antigravity CLI (`agy`), [kurulum](https://antigravity.google) |
+| Ödeme | Kullandıkça, API hesabından | Ek ödeme yok, üyeliğin kotasından düşer | Ek ödeme yok, Antigravity kotasından düşer (Gemini havuzu) |
+| Hız | Aynı anda varsayılan 8 iş | Aynı anda en çok 3 iş, daha yavaş | Aynı anda en çok 3 iş, ölçümde iş başı 37 ile 44 sn |
+| İstek | Kelimesi kelimesine gider, boyut ve kalite sabit | Codex isteği yeniden yazar, boyutu kendisi seçebilir | agy isteği kendi görsel alt ajanına iletir, boyutu seçer (ölçümde hep 1344x756), yalnız oranı uyar |
+| Referans görsel | Var | Var | Yok, betik reddeder |
 
-İki yol aynı iş tanımını okur ve aynı klasör düzenini yazar: `<id>.png`, `istek/<id>.txt`,
+Üç yol aynı iş tanımını okur ve aynı klasör düzenini yazar: `<id>.png`, `istek/<id>.txt`,
 `manifest.json` ve yan yana bakmak için `index.html`. Hangi yoldan geldiğine bakmadan aynı şekilde
-seçer, revize eder, teslim alırsın.
+seçer, revize eder, teslim alırsın. agy görseli JPG yazar; betik onu PNG'ye çevirir (ffmpeg ya da macOS sips
+gerekir).
 
 ## Kurulum
 
@@ -45,6 +47,7 @@ yoksa görseller PNG kalır ve betik bunu açıkça söyler.
 - "Şu sahneyi 40 farklı açıdan dene, önce maliyeti söyle."
 - "A/B için iki farklı fikirle üçer kapak hazırla."
 - "Anahtarım yok, Codex ile görsel üret."
+- "OpenAI hesabım yok, Antigravity ile görsel üret."
 - "v07'yi seçtim, yalnız yazının rengini beyaz yap."
 - "v03 ve v07'yi yüklemeye hazırla."
 
@@ -57,13 +60,26 @@ bir örnek iş: [ornek](ornek/).
 - API yolu ücretlidir. Tek bir ölçümde (3 Aralık 2026) 2048x1152 yüksek kalite ve 4 referans görselle
   görsel başı yaklaşık 0,08 $ tuttu. Boyut, kalite ve referans sayısı değişince tutar değişir; güncel
   fiyatı kendi hesabından doğrula. `--kuru` hiçbir şey üretmeden iş listesini ve kaba tahmini basar.
-- Codex yolu ek ödeme istemez ama Codex üyeliğinin kullanım kotasını harcar.
-- İstek metni ve referans görseller iki yolda da OpenAI'ye gönderilir. Özel ya da başkasına ait
-  görselleri referans verirken bunu bil.
+- Codex yolu ek ödeme istemez ama Codex üyeliğinin kullanım kotasını harcar. agy yolu da ek ödeme istemez,
+  Antigravity'nin Gemini kotasından düşer; `agy usage` kalan payı gösterir.
+- API ve Codex yolunda istek metni ve referans görseller OpenAI'ye gönderilir; agy yolunda istek metni
+  Antigravity üzerinden Google'a gider ve Google bunu Antigravity koşullarına göre kullanabilir.
+  Özel ya da başkasına ait görselleri referans verirken (API ve Codex yolu) bunu bil.
 - Anahtar yalnız `OPENAI_API_KEY` ortam değişkeninden okunur. Hiçbir dosyaya, loga ya da manifest'e
   yazılmaz; API'nin hata mesajındaki anahtar parçaları da silinir. Anahtarı sohbete yapıştırma.
-- Codex yolu, görseli istenen yola kopyalayabilmesi için Codex'i `danger-full-access` ile çalıştırır.
-  Bu, iş süresince Codex'e diskte tam erişim verir.
+- Codex yolu ajanı `workspace-write` ile çalıştırır: ajanın kabuk komutları yalnız o işe ayrılmış geçici
+  bir klasöre yazabilir (geçici klasörün geri kalanı ve `/tmp` dahil değil), ağa çıkamaz. Görseli çıktı
+  klasörüne betik kopyalar; ajanın klasörüne koyduğu bağlantı ya da düz olmayan dosya kabul edilmez. Betiğin
+  yazdığı hiçbir dosya ajanın yazabildiği yerde durmaz. Bu sandbox yalnız kabuk komutlarını kapsar; dışında
+  çalışan yollar bu koşu için kapatılır: yükseltme isteği (`approval_policy=never`, ayarındaki otomatik
+  gözden geçirici de onaylayamaz), Codex ayarlarındaki MCP sunucuları, eklentiler, uygulama bağlayıcıları ve
+  tarayıcı. Kapandıkları doğrulanamazsa ajan hiç başlamaz. Ayar dosyana dokunulmaz. Codex'te "bir daha
+  sorma" ile eklediğin izin kuralları bu kipte uygulanmaz (`--ignore-rules`): böyle bir kurala uyan komut
+  sandbox dışında çalışırdı. İstek metni
+  ajana komut olarak değil, çizilecek resmin tarifi olarak verilir; referans görseller, ajanlar
+  başlamadan alınmış, üretilmiş adlı bir kopyadan gider.
+  `--sandbox danger-full-access` iş süresince diskte tam erişim verir; yalnız istek ve referanslara
+  güveniyorsan ve dar kip görseli kaydedemediyse kullan.
 
 ## Sınırlar
 
@@ -72,3 +88,10 @@ bir örnek iş: [ornek](ornek/).
 - Model adları ve fiyatlar zamanla değişir. `uret.py` dosyasının başında tek yerde, tarihleriyle
   durur; `--model` ile tam ad verebilirsin.
 - `codex` komutu yanıt vermiyorsa `uret.py kontrol` bunu zaman aşımıyla yakalar ve olası nedeni söyler.
+- agy yolu 9 Aralık 2026'da yalnız Windows'ta, agy 1.5.27 ile ve 3 işle denendi (3 iş, 3 paralel, 44 sn,
+  Türkçe başlıklar doğru çıktı). macOS, Linux ve 3'ten fazla paralel denenmedi. agy görseli hedef yola
+  yazmaz, konuşma klasörüne yazar (`~/.gemini/antigravity-cli/brain/<konuşma>/`); betik oradan alır. Klasör
+  başka yerdeyse `KAPAK_AGY_BRAIN`. agy bir istekte birden çok deneme çizerse betik en yenisini alır.
+- agy boyutu seçer ve ölçümde hep 1344x756 döndü; `--boyut` yalnız oranı etkiler. `teslim` 1280x720'ye ölçekler.
+- Kota bitince agy'nin ne döndürdüğü denenmedi. Betik agy'nin `status` ve `error` alanını işin hatasına
+  yazar ve işi `hata` sayar; aynı komutla yeniden çalıştırınca yalnız eksikler üretilir. Kalan payı `agy usage` gösterir.

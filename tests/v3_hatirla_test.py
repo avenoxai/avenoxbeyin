@@ -498,9 +498,11 @@ class ClipboardTest(unittest.TestCase):
         method, calls = self.run_copy('darwin', {'PATH': '/usr/bin'}, {})
         argv, options = calls[0]
         self.assertEqual(method, 'osascript')
-        self.assertEqual(argv[-2:], ['--', 'Soyadı kayıt masasında'])
-        self.assertIn('set the clipboard to (item 1 of argv)', argv)
-        self.assertIsNone(options['input'])
+        self.assertEqual(argv[0], '/usr/bin/osascript')
+        # The text goes on stdin: argv is visible to every local account on macOS.
+        self.assertNotIn('Soyadı kayıt masasında', ' '.join(argv))
+        self.assertIn('set the clipboard to (read (POSIX file "/dev/stdin") as «class utf8»)', argv)
+        self.assertEqual(options['input'], 'Soyadı kayıt masasında'.encode('utf-8'))
         self.assertEqual(options['stdout'], subprocess.DEVNULL)
 
     def test_linux_prefers_the_wayland_tool_then_x11(self):

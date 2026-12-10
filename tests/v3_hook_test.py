@@ -3146,7 +3146,9 @@ class HookFailOpenTest(unittest.TestCase):
         (self.state / 'hook-queue' / ('a' * 64 + '.json')).write_text(
             json.dumps({'event': 'UserPromptSubmit', 'harness': 'claude', 'session': 's', 'at': time.time()}),
             encoding='utf-8')
-        (self.state / 'skills.sqlite3').mkdir()  # skill mirroring fails after the source sync
+        # The secret filter health read fails after the source sync. Skill mirroring is no longer a
+        # trigger: its failures are reported without failing the drain.
+        (self.state / 'secret-filter.sqlite3').mkdir()
         result = self.run_hook(b'', '--drain-queue')
         self.assertEqual(result.returncode, 1, result.stderr.decode())
         self.assertEqual(json.loads(result.stdout)['failed'], 1)

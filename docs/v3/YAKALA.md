@@ -83,10 +83,13 @@ kaydedecegini panodan okur. Wayland'da `wl-clipboard` paketi (`wl-paste`) gereki
 Kurulu değilse kısayol çalışsa bile pano bağlantısı/metni pencereye gelmeyebilir; `yakala kur`,
 `yakala durum` ve boş yakalama penceresi bunu belirtir. Paketi dağıtımının paket yöneticisiyle
 kurduktan sonra `yakala durum` ile uyarının kaybolduğunu kontrol et; Yakala'yı yeniden kurman gerekmez.
-X11'de tam pencere metni kendisi okur; kopyalanan dosyalar ve `kdialog`/`zenity` yolu için `xclip`
-ya da `xsel` gerekir. Panoda tek bir bağlantı varsa bağlantı, dosya
-yöneticisinden kopyalanan dosyalar (`file://` listesi) varsa dosyalar, başka metin varsa metin
-yakalanır. Wayland'da yalnız bir PNG görsel kopyalandıysa tam pencerede küçük önizlemesi görünür;
+X11'de tam pencere metni kendisi okur; `kdialog`/`zenity` yolu için `xclip` ya da `xsel`,
+kopyalanan dosyalar için `xclip` gerekir (`xsel` pano biçimi seçemez). Panoda dosya
+yöneticisinden kopyalanan dosyalar varsa dosyalar, tek bir bağlantı varsa bağlantı, başka metin varsa
+metin yakalanır. Dosya listesi yalnız dosya yöneticisinin kendi pano biçiminden (`text/uri-list` ya da
+`x-special/gnome-copied-files`) okunur; `file://` satırlarına benzeyen düz metin metin olarak kalır,
+çünkü bir web sayfası panoya her düz metni yazabilir. Wayland'da yalnız bir PNG görsel
+kopyalandıysa tam pencerede küçük önizlemesi görünür;
 başlangıçta eklenmez, `Tab` veya karta tıklama ile seçilip PNG dosya kartı olarak kaydedilebilir.
 Metin ya da bağlantı varsa öncelik onlardadır. Görsel okunamıyorsa veya `wl-paste` yoksa mevcut
 metin akışı değişmez. X11 pano görseli bu sürümde desteklenmez. Pano metninin en fazla 1 MB'ı,
@@ -279,6 +282,9 @@ Birincil arayuz kaynaklari (erisim 19.10.2026):
 3. Bir sayfada eklentiye bas, "Beyne at" şablonunu seç, istersen **Neden** bölümüne bir satır yaz, ekle.
 
 Web Clipper sayfayı tarayıcının içinden okur; giriş isteyen sayfalar (Gmail, ücretli makale) da böylece yakalanır.
+Şablon kartı `trust: untrusted` ile yazar: kart sayfanın metnini taşıdığı için otomatik bağlama girmez.
+Eski şablonla yazılmış kart da `isle` öncesinde ve sonrasında aynı şekilde dışarıda kalır.
+Yeni etiketi almak için `yakala kur` komutundan sonra şablonu eklentiye yeniden içe aktar.
 Bu mevcut istege bagli kurulum, yukaridaki yerel kisayol okuyucularinin gereksinimi degildir.
 
 ### Windows: kısayol dinleyicisi
@@ -368,7 +374,10 @@ Popup sıcak nötr zemin, kiremit vurgu ve küçük kısayol rozetleri kullanır
 renkli çerçeve ve onay işaretiyle ayrılır. Pencere kaynak monitörün çalışma alanına sığar;
 uzun kaynak listesi fare tekerleği veya PgUp/PgDn ile kaydırılır. Not kutusu ve kaydetme
 ipuçları yerinde kalır. Pencere görüntüsü kullanıcı seçmeden karta eklenmez; link ve görüntü
-birlikte kaydedilebilir.
+birlikte kaydedilebilir. Windows'ta kaynak kartındaki küçük resme tıklamak görüntüyü kaydetmeden
+önce büyük açar (en çok ekranın %75'i; büyük görüntü GDI+ ile okunur biçimde küçültülür). Tıklama
+veya Esc önizlemeyi kapatır; not taslağı, kaynak seçimi ve klavye odağı yerinde kalır. Kartın geri
+kalanına tıklamak seçimi eskisi gibi değiştirir.
 
 Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Kart `cikarildi`,
 `islendi` veya `hata` durumundaysa durum değişmez ve toplu `isle` kartı almaz; ilk ham çıktı
@@ -839,17 +848,33 @@ yoktur. Birden fazla dosyada önceki
 başarılar kaybolmaz: her yayın niyeti ve tamamlanan dosya ayrı kaydedilir, kısmi sonuç da
 receipt ve ajan günlüğü kapanışına dahil edilir.
 Bridge gizli/hassas yolları, sembolik bağları ve Windows junction'larını reddeder.
+Bu karar istenen yazıma göre değil, diskteki klasör ve dosya adına göre verilir: büyük/küçük harf
+ayırmayan bir diskte `ſecrets/` ya da `Paßwords/` gibi bir yazım gerçek `secrets/` klasörünü açmaz.
 Ajan kendisine verilen karti adi ne olursa olsun okur; diger hassas notlara erisim degismez.
 `remote_allowed: false`, hassas `sensitivity` veya engellenmiş `kaynak_guveni` metadata'sı olan
 notları okumaz. `visibility: private` notlar hook bağlamına girmediği gibi bu işe de açılmaz;
-yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur.
+yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur. Yakala bir karta
+kopyaladığı dosyaları kartın frontmatter'ındaki `ekli_dosyalar` listesine de yazar. Bir ek bu
+listede ya da, bu listeden önce yazılmış bir kartta, `## Dosyalar` başlığı altındaki
+`- [[...]]` satırlarında geçiyorsa ve aynı klasördeki başka bir yakalama onu listelemiyorsa
+okunur. Web Clipper kartının gövdesini sayfa yazdığı için orada yalnız frontmatter listesi
+sayılır; yakalanan metinde ya da kırpılmış sayfada geçen bir bağlantı başka kartın ekini açmaz.
+Aynı kartın eşitleme çakışması ya da Obsidian kopyası (aynı `yakalandi`, `url` ve `baslik`)
+rakip sayılmaz; klasördeki kart sayısı veya boyutu bir eki okunmaz hale getirmez. Bu sürümden
+önce yeniden yakalanarak dosya eklenmiş bir Web Clipper kartının eki ajana açılmaz; dosya karta
+yeniden yakalanırsa yeni kopyası listeye yazılır.
 `Dosyalar` adı tek başına engelleme nedeni değildir. Güncel yakalama klasörünün ve kart ya da
 Yakala'nın `*` içeren `.gitignore` iziyle tanınan eski yakalama klasörlerinin ek depoları
 korunur; ilgisiz `knowledge/Dosyalar` notları diğer notlarla aynı politikadan geçer. Kartları
 taşınmış eski bir ek deposu, bu iz duruyorsa aramaya açılmaz. Kart/ham metin/izinli eklerin
 `read_note` cevabı `source_trust: untrusted` taşır; sıradan hafıza notları `vault-data` kalır.
+`trust: untrusted` (ya da `status`/`durum`/`kind: untrusted`, `trusted: false`, `untrusted: true`)
+işaretli notlar ve Yakala kartları da `untrusted` etiketiyle döner; `search_notes` her sonuca
+aynı `source_trust` alanını ekler.
 Bu mahremiyet kontrolü canonical JSON frontmatter ve düz skaler YAML alanlarını okur;
 tekrarlanan anahtar, bozuk/kapanmamış metadata veya desteklenmeyen biçim sessizce atlanmaz.
+Sync'in frontmatter saydığı ama başında boşluk, bölünmez boşluk ya da fazladan BOM olan bir
+açılış satırı da desteklenmeyen biçimdir: not okunmaz, gövde gibi de açılmaz.
 
 Claude profili `dontAsk`, `--permission-prompts none`, sınırlı built-in araçlar ve yalnız bu
 MCP yapılandırmasıyla çalışır; `--permission-prompts` için en az 2.1.259 gerekir. Codex için

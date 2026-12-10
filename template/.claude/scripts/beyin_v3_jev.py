@@ -3,14 +3,18 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import queue
 import re
+import stat
 import tempfile
+import threading
 import time
 
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
-from beyin_v3 import PackedContext, effective_visibility, pack_context, pack_widened
+from beyin_v3 import (PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
+                      effective_visibility, pack_context, pack_widened)
 
 
 AUTO_CONTEXT_AUDIT_FILE = 'jev-auto-context-audit.json'
@@ -74,16 +78,27 @@ def _write_audit_log(state_dir, entry):
         pass
 
 
-def _strings(value):
+_EMBEDDED_JSON_DEPTH = 4
+
+
+def _strings(value, depth=0):
     if isinstance(value, str):
         yield value
+        # Card statements and source_context() are JSON text inside a string field. Their
+        # escaped form hides a line-leading key, so the plain strings inside are scanned too.
+        if depth < _EMBEDDED_JSON_DEPTH and value[:1] in ('{', '['):
+            try:
+                inner = json.loads(value)
+            except (ValueError, RecursionError):
+                return
+            yield from _strings(inner, depth + 1)
     elif isinstance(value, dict):
         for key, item in value.items():
             yield str(key)
-            yield from _strings(item)
+            yield from _strings(item, depth)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from _strings(item)
+            yield from _strings(item, depth)
 
 
 def _safe(store, value):
@@ -91,8 +106,28 @@ def _safe(store, value):
     # Scan raw strings too: JSON escapes a newline as \n, which hides a line-leading key.
     text = json.dumps(value, ensure_ascii=False) + '\n' + '\n'.join(_strings(value))
     _, count = redact(text, store.state_dir)
-    if count:
+    from beyin_v3_secrets import recovery_phrase_paths  # a phrase split over values, one word each
+    if count or recovery_phrase_paths(value):
         raise ValueError('advisor_sensitive_input')
+
+
+def _holds_secret(store, record):
+    """Sendability is decided on the whole indexed record, before any excerpt is cut.
+
+    A card is a window of the note; a window edge can drop the part a pattern needs (a key's
+    BEGIN line, the name before `=`), so the cut card alone can look clean. Any failure counts
+    as a match: the record then stays local.
+    """
+    try:
+        return bool(redact(_scan_text(record), store.state_dir)[1])
+    except (ValueError, OSError, TypeError):
+        return True
+
+
+def _scan_text(record):
+    """Every field of a record that a card can carry, as one plain text."""
+    parts = [record.get('text')] + [record.get(k) for k in ('title', 'project', 'status', 'kind', 'updated_at')]
+    return '\n'.join(str(p) for p in parts if p is not None)
 
 
 def _fresh(store, records):
@@ -123,6 +158,161 @@ def remote_allowed(record):
     """Local-only is a data policy, not a lower ranking or permission to send a title."""
     return (effective_visibility(record) in ('public', 'internal') and record.get('remote_allowed', True) is True
             and record.get('sensitivity', 'internal') in ('public', 'internal', 'normal'))
+
+
+REMOTE_POLICY_FILE = '.beyin-remote.json'
+REMOTE_POLICY_KEYS = ('local_only_folders', 'local_only_files')
+REMOTE_POLICY_MAX_BYTES = 64 * 1024
+
+
+def _unique_keys(pairs):
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError('duplicate key')
+    return dict(pairs)
+
+
+def _policy_bytes(path):
+    """One handle, no link following, regular file only, bounded, unchanged while read."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        if os.path.lexists(path):  # a dangling link where O_NOFOLLOW is unavailable
+            raise ValueError('remote policy must be a regular vault-local file') from None
+        return None
+    except OSError as exc:  # permission, a link refused by O_NOFOLLOW, anything else: not absent
+        raise ValueError('remote policy file could not be read') from exc
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):  # a directory or FIFO is never read
+            raise ValueError('remote policy must be a regular vault-local file')
+        raw = b''
+        while len(raw) <= REMOTE_POLICY_MAX_BYTES:
+            chunk = os.read(fd, REMOTE_POLICY_MAX_BYTES + 1 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
+        after = os.fstat(fd)
+    except OSError as exc:
+        raise ValueError('remote policy file could not be read') from exc
+    finally:
+        os.close(fd)
+    if len(raw) > REMOTE_POLICY_MAX_BYTES:
+        raise ValueError('remote policy file is larger than 64 KB')
+    try:
+        # A link (where O_NOFOLLOW is unavailable) or a replaced file is not the file just read.
+        unchanged = (os.path.samestat(os.lstat(path), before) and
+                     (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns))
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        raise ValueError('remote policy file changed while it was read')
+    return raw
+
+
+def read_remote_policy(vault_root):
+    """Vault-root paths whose records never reach a remote advisor (#1206); None when absent.
+
+    Entries follow the .beyin-projects.json path rules (vault-relative, NFC, case-insensitive,
+    folder boundary). Unlike that file, one bad entry invalidates the whole policy: any
+    ValueError here means no remote request at all, never a partly applied policy. Only a
+    missing file is absent; an unreadable one is invalid.
+    """
+    raw = _policy_bytes(Path(vault_root) / REMOTE_POLICY_FILE)
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
+    except RecursionError as exc:
+        raise ValueError('remote policy JSON is too deeply nested') from exc
+    except ValueError as exc:
+        raise ValueError('invalid remote policy file; expected JSON without duplicate keys') from exc
+    if not isinstance(data, dict) or set(data) - set(REMOTE_POLICY_KEYS):
+        raise ValueError('remote policy accepts only local_only_folders and local_only_files')
+    policy = {}
+    for key in REMOTE_POLICY_KEYS:
+        entries = data.get(key, [])
+        if not isinstance(entries, list):
+            raise ValueError(key + ' must be a list')
+        if any(isinstance(entry, str) and ('*' in entry or '?' in entry) for entry in entries):
+            # A pattern read as a literal folder would match nothing and keep nothing local.
+            raise ValueError(key + ' entries are literal paths; * and ? are not supported')
+        paths = []
+        try:
+            for entry in entries:
+                path = _scope_path(entry)
+                path.encode('utf-8')  # JSON escapes can decode to lone surrogates.
+                if '\x00' in path:
+                    raise ValueError('NUL in path')
+                paths.append(PurePosixPath(path).as_posix())
+        except ValueError:
+            raise ValueError(key + ' entries must be vault-relative paths') from None
+        policy[key] = paths
+    return policy
+
+
+def _policy_key(value):
+    """_scope_key plus Turkish i: casefold keeps ı and İ apart from i, so `kaldık` missed `KALDIK`.
+
+    Folding them together can only match more paths, which keeps more notes local.
+    """
+    return _scope_key(value).replace('i\u0307', 'i').replace('ı', 'i')
+
+
+def remote_gate(store):
+    """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
+
+    Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
+    auto_context) builds this once per call and filters with it right before cards are
+    made, so a record read from the index, the passage index or a cached request meets
+    the same decision. Matching is by path, so a note created later in a listed folder is
+    covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
+    Raises ValueError for an unusable policy; callers then make no remote request.
+    """
+    policy = read_remote_policy(store.vault_root)
+    if policy is None:
+        return remote_allowed
+    folders = tuple(_policy_key(folder) + '/' for folder in policy['local_only_folders'])
+    files = {_policy_key(name) for name in policy['local_only_files']}
+    root = os.path.realpath(store.vault_root)
+
+    def matches(path):
+        key = _policy_key(path)
+        return key in files or key.startswith(folders)
+
+    def local_only(source):
+        source = str(source)
+        if matches(source):
+            return True
+        if not source:
+            return False
+        # A directory link inside the vault (Takma -> Yerel) must not route around the rule:
+        # match the resolved vault-relative path too; unresolvable or outside the vault stays local.
+        try:
+            real = os.path.relpath(os.path.realpath(os.path.join(root, source)), root)
+        except (OSError, ValueError):
+            return True
+        if os.path.isabs(real) or real == os.pardir or real.startswith(os.pardir + os.sep):
+            return True
+        return matches(real)
+
+    def allowed(record):
+        # A workspace homepage carries text from its dependencies; any local-only one keeps it local.
+        sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
+        return remote_allowed(record) and not any(local_only(source) for source in sources)
+    return allowed
+
+
+def remote_policy_status(vault_root):
+    """For `jev status` and doctor: the configured paths only, never a note."""
+    try:
+        policy = read_remote_policy(vault_root)
+    except ValueError as exc:
+        return dict(status='error', error=str(exc), remote_requests='blocked')
+    if policy is None:
+        return dict(status='absent')
+    return dict(status='ok', **policy, missing_folders=[folder for folder in policy['local_only_folders']
+                                                         if not _scope_folder_exists(vault_root, folder, _policy_key)])
 
 
 def _signature(records):
@@ -212,13 +402,27 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         result['jev'] = dict(mode='off', degraded=not mode['valid'],
                              diagnostics=mode.get('diagnostics', []), scores={})
         return result
+    try:
+        sendable = remote_gate(store)
+    except ValueError:
+        result['jev'] = _clear({'mode': mode['mode']}, 'remote_policy_invalid')
+        return result
     records = store.candidates(query, **params, limit=MANUAL_POOL)
     before = _signature(records)
-    remote = [r for r in records if remote_allowed(r)]
+    strict_pool = store.candidates(query, **params, strict=True, limit=MANUAL_POOL)
+    held = {}
+
+    def withheld(record):
+        # A note holding a secret anywhere is local-only data, whichever excerpt would be cut.
+        if not sendable(record):
+            return True
+        if record['id'] not in held:
+            held[record['id']] = _holds_secret(store, record)
+        return held[record['id']]
+    remote = [r for r in records if not withheld(r)]
     # A local-only note needs meaningful local evidence; common-word matches don't
     # gain unconditional admission merely because the provider cannot inspect them.
-    local_only = [r for r in store.candidates(query, **params, strict=True, limit=MANUAL_POOL)
-                  if not remote_allowed(r)]
+    local_only = [r for r in strict_pool if withheld(r)]
     try:
         cards = [dict(id=r['id'], title=str(r.get('title') or '')[:160], statement=json.dumps(dict(text=card_excerpt(r, query, project, MANUAL_EXCERPT, fill=True),
                       excerpt_truncated=len(r['text']) > MANUAL_EXCERPT, project=r.get('project'), status=r.get('status'), updated_at=r.get('updated_at')), ensure_ascii=False),
@@ -259,6 +463,11 @@ AUTO_EXCERPT = 600
 AUTO_POOL = 8
 AUTO_SCAN = 64  # loose candidates looked at per order before AUTO_POOL cards are chosen (#533)
 AUTO_LIMIT = 5
+# timeout_cap is the whole budget the hook can give: local work before the call, the provider's
+# wait and the re-checks after it. AUTO_RESERVE is held back for the work after the answer; a
+# call that could wait less than AUTO_MIN_WAIT is not made.
+AUTO_RESERVE = 0.25
+AUTO_MIN_WAIT = 0.15
 # Live synthetic calibration: greetings scored <= 0.16 on the gate and real topics >= 0.39;
 # past the gate, off-topic notes stayed <= 0.31 and on-topic ones >= 0.76. A strict local match
 # already has lexical evidence, so it is kept unless clearly off topic. A loose match enters
@@ -366,6 +575,35 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
     return text[:limit]
 
 
+class _OutOfTime(Exception):
+    """auto_context's deadline passed between two steps of its local work."""
+
+
+def _within(seconds, function, *args, **kwargs):
+    """function's result, or None when it does not finish within seconds.
+
+    It runs on a daemon thread, as the client bounds a provider call: a late result is
+    dropped, nothing waits for it, and it ends with the hook process.
+    """
+    if seconds <= 0:
+        return None
+    output = queue.Queue(maxsize=1)
+
+    def call():
+        try:
+            output.put((True, function(*args, **kwargs)))
+        except Exception as exc:
+            output.put((False, exc))
+    threading.Thread(target=call, daemon=True).start()
+    try:
+        success, value = output.get(timeout=seconds)
+    except queue.Empty:
+        return None
+    if not success:
+        raise value
+    return value
+
+
 def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None):
     """Per-turn hook path: strict local matches plus a loose lexical pool, judged in one call.
 
@@ -374,10 +612,25 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     loose pool passes the same visibility, trust, freshness and supersession gates; only the
     word-overlap bar is lower, and a loose record enters only above AUTO_RESCUE. Any failure
     or doubt returns the strict result untouched.
+
+    timeout_cap bounds the call, local work included: the hook passes what is left of its own
+    budget, so out of time means the strict result, never a later hook. The checks after the
+    answer read only the records involved and fit in AUTO_RESERVE; only a source that changes
+    during the call makes the strict pass run again.
     """
+    deadline = time.monotonic() + timeout_cap
+
+    def left():
+        return deadline - time.monotonic()
+
     mode = client.inspect_config(store.state_dir)
     if (not mode['valid'] or mode['mode'] == 'off' or 'auto_context' not in mode['features']
             or not isinstance(query, str) or len(query.strip()) < AUTO_MIN_CHARS):
+        return context
+    try:
+        allowed = remote_gate(store)
+    except ValueError:
+        client.log_event(store.state_dir, dict(event='auto_context', mode=mode['mode'], outcome='skipped_remote_policy'))
         return context
     # Projection-level privacy still applies when packing chose an extension
     # and the unclipped source excerpt is a separate object.
@@ -386,9 +639,14 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     strict = _unclipped(context)
     if any(r.get('visibility') == 'private' for r in strict):
         return context
-    eligible = _eligible(store, project)
+    # The gates read only the records involved, not the whole index (one decode, no file reads
+    # beyond these sources); a full pass per turn grew with the vault past the hook's limit.
+    indexed = store._records()
+    eligible = _eligible(store, project, ids={r['id'] for r in strict}, records=indexed)
     valid_strict = [eligible[r['id']] for r in strict if r['id'] in eligible]
     if _signature(strict) != _signature(valid_strict):
+        if left() < AUTO_RESERVE + AUTO_MIN_WAIT:
+            return context
         context = store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
         strict = _unclipped(context)
     known = {r['id'] for r in strict}
@@ -404,85 +662,149 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         loose_ranking = lambda *args, **kwargs: []
 
     def sendable(record):
-        return str(record.get('text', '')).strip() and remote_allowed(record)
+        return str(record.get('text', '')).strip() and allowed(record)
 
     def loose_admissible(record):
         source = str(record.get('source', ''))
         return (record['id'] not in known and sendable(record) and not source.startswith(store.STRICT_EXCLUDE)
                 and not (exclude_prefixes and _path_key(source).startswith(exclude_prefixes)))
 
-    # Filter before the cutoff (#533): session logs, strict matches and local-only notes used to
-    # take places in the first 2 * AUTO_POOL hits and were dropped only afterwards, leaving the
-    # remote slots empty. The store ranks every match anyway; a longer slice costs nothing.
-    by_words = [r for r in store.candidates(query, project=project, limit=AUTO_SCAN) if loose_admissible(r)]
-    # A second, passage-level order puts a long note whose one section answers the prompt next
-    # to the short notes whole-note BM25 prefers. The orders alternate, so the first word match
-    # keeps its slot; the same gates apply to both, and the cards sent stay AUTO_POOL.
-    by_passage = [eligible[i] for i in loose_ranking(store, query, project, AUTO_SCAN)
-                  if i in eligible and loose_admissible(eligible[i])]
-    loose_remote = _interleave([by_words, by_passage])
-
-    # Strict records have verified lexical matches and take precedence in the advisor pool.
-    strict_remote = [r for r in strict if sendable(r)]
-
-    # Fill up to AUTO_POOL with remote-allowed candidates: strict first, then loose.
-    evaluated_strict = strict_remote[:AUTO_POOL]
-    remaining_slots = max(0, AUTO_POOL - len(evaluated_strict))
-    evaluated_loose = loose_remote[:remaining_slots]
-
     from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
     extensions = dict(getattr(context, 'extensions', {}))
     evidence = dict(getattr(context, 'evidence', {}))
-    selected_loose = []
-    for record in evaluated_loose:
-        narrow, broad, ref = loose_passages(record, query, project)
-        selected_loose.append(narrow)
-        evidence[record['id']] = ref
-        if broad is not None:
-            wider[record['id']] = broad
-    evaluated_loose = selected_loose
+    whole = {r.get('id'): r for r in indexed}
+    # Strict records have verified lexical matches and take precedence in the advisor pool.
+    strict_remote = [r for r in strict if sendable(r)]
 
-    remote_pool = evaluated_strict + evaluated_loose
-    records = list(remote_pool)
-    # Overflow or local-only strict records remain eligible locally without consuming remote slots.
-    unevaluated_strict = [r for r in strict if r not in remote_pool]
-    records += unevaluated_strict
+    def due():
+        if left() < AUTO_RESERVE + AUTO_MIN_WAIT:
+            raise _OutOfTime
 
-    keys = {'k' + str(i): r for i, r in enumerate(remote_pool) if str(r.get('text', '')).strip()}
+    def select():
+        """The loose pool, the secret gate and the cards: local work that grows with note length.
+
+        It runs under the deadline and stops at the next step once the deadline has passed, so
+        an abandoned run ends after the step it is in rather than finishing the whole pool.
+        """
+        # Filter before the cutoff (#533): session logs, strict matches and local-only notes used to
+        # take places in the first 2 * AUTO_POOL hits and were dropped only afterwards, leaving the
+        # remote slots empty. The store ranks every match anyway; a longer slice costs nothing.
+        found = store.candidates(query, project=project, limit=AUTO_SCAN)
+        due()
+        by_words = [r for r in found if loose_admissible(r)]
+        # A second, passage-level order puts a long note whose one section answers the prompt next
+        # to the short notes whole-note BM25 prefers. The orders alternate, so the first word match
+        # keeps its slot; the same gates apply to both, and the cards sent stay AUTO_POOL.
+        ranked_ids = loose_ranking(store, query, project, AUTO_SCAN)
+        passage_pool = _eligible(store, project, ids=set(ranked_ids), records=indexed) if ranked_ids else {}
+        by_passage = [passage_pool[i] for i in ranked_ids
+                      if i in passage_pool and loose_admissible(passage_pool[i])]
+        loose_remote = _interleave([by_words, by_passage])
+
+        # The secret gate reads each record whole, before a card window can hide part of a secret.
+        # A strict record may be a passage of its note, so the indexed note is read as well, once;
+        # the record itself only when its text differs. Only records about to take a slot are
+        # scanned; a withheld one stays local.
+        notes, withheld = {}, []
+
+        def holds_secret(record):
+            note = whole.get(record['id'])
+            if note is None:
+                return _holds_secret(store, record)
+            if record['id'] not in notes:
+                notes[record['id']] = _holds_secret(store, note)
+            return notes[record['id']] or (_scan_text(record) != _scan_text(note) and _holds_secret(store, record))
+
+        def clean(records, slots):
+            chosen = []
+            for record in records:
+                if len(chosen) >= slots:
+                    break
+                due()
+                if holds_secret(record):
+                    withheld.append(record['id'])
+                else:
+                    chosen.append(record)
+            return chosen
+
+        # Fill up to AUTO_POOL with remote-allowed candidates: strict first, then loose.
+        evaluated_strict = clean(strict_remote, AUTO_POOL)
+        evaluated_loose = clean(loose_remote, max(0, AUTO_POOL - len(evaluated_strict)))
+        selected_loose = []
+        for record in evaluated_loose:
+            due()
+            narrow, broad, ref = loose_passages(record, query, project)
+            selected_loose.append(narrow)
+            evidence[record['id']] = ref
+            if broad is not None:
+                wider[record['id']] = broad
+
+        remote_pool = evaluated_strict + selected_loose
+        records = list(remote_pool)
+        # Overflow or local-only strict records remain eligible locally without consuming remote slots.
+        records += [r for r in strict if r not in remote_pool]
+        keys = {'k' + str(i): r for i, r in enumerate(remote_pool) if str(r.get('text', '')).strip()}
+        if not keys:
+            return records, keys, None, withheld
+
+        def excerpt(record):
+            # Selected ranges give each passage its share of the card. A strict record
+            # without them (the note-level fallback while the passage index builds) keeps
+            # the heading-aware best block of #507: one card implementation per case.
+            due()
+            ref = evidence.get(record['id'])
+            if ref is None:
+                return card_excerpt(record, query, project)
+            return passage_card(query, record, wider.get(record['id']), ref, AUTO_EXCERPT, project=project)
+
+        cards = [dict(id=k, title=str(r.get('title') or '')[:160], excerpt=excerpt(r),
+                      project=str(r.get('project') or ''), status=str(r.get('status') or ''),
+                      updated_at=str(r.get('updated_at') or '')) for k, r in keys.items()]
+        try:
+            _safe(store, [query, cards])
+        except (ValueError, OSError):
+            cards = None
+        return records, keys, cards, withheld
+
+    # On a large vault or with long notes this alone can outlast the budget, so it gets only what
+    # is left and is abandoned past that: out of time means the strict result and no call.
+    try:
+        selected = _within(left() - AUTO_RESERVE - AUTO_MIN_WAIT, select)
+    except _OutOfTime:
+        return context
+    if selected is None or left() < AUTO_RESERVE + AUTO_MIN_WAIT:
+        return context
+    records, keys, cards, withheld = selected
     if not keys:
+        if withheld:
+            client.log_event(store.state_dir, dict(event='auto_context', mode=mode['mode'], strict=0, loose=0,
+                                                   outcome='skipped_sensitive'))
         return context
     before = _signature(records)
-
-    def excerpt(record):
-        # Selected ranges give each passage its share of the card. A strict record
-        # without them (the note-level fallback while the passage index builds) keeps
-        # the heading-aware best block of #507: one card implementation per case.
-        ref = evidence.get(record['id'])
-        if ref is None:
-            return card_excerpt(record, query, project)
-        return passage_card(query, record, wider.get(record['id']), ref, AUTO_EXCERPT, project=project)
-
-    cards = [dict(id=k, title=str(r.get('title') or '')[:160], excerpt=excerpt(r),
-                  project=str(r.get('project') or ''), status=str(r.get('status') or ''),
-                  updated_at=str(r.get('updated_at') or '')) for k, r in keys.items()]
     sent_strict = sum(1 for r in keys.values() if r['id'] in known)
     sent_loose = sum(1 for r in keys.values() if r['id'] not in known)
     outcome = dict(event='auto_context', mode=mode['mode'], strict=sent_strict, loose=sent_loose)
-    try:
-        _safe(store, [query, cards])
-    except (ValueError, OSError):
+    if cards is None:
         client.log_event(store.state_dir, dict(outcome, outcome='skipped_sensitive'))
         return context
     if not _fresh(store, records):
+        if left() < AUTO_RESERVE:
+            return context
         return store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
+    # The provider waits only for what local work left, less the reserve for the checks below.
+    wait = min(timeout_cap, left() - AUTO_RESERVE)
+    if wait < AUTO_MIN_WAIT:
+        return context
     advice = client.evaluate(store.state_dir, query[:AUTO_PROMPT], cards, scope='project:' + project if project else 'auto', purpose='auto_context',
                              source_versions={k: _signature([r])[r['id']] for k, r in keys.items()},
-                             transport=transport, timeout_cap=timeout_cap, source_guard=_source_guard(store, records, project))
+                             transport=transport, timeout_cap=wait, source_guard=_source_guard(store, records, project))
     # Reapply index-only permissions/scope/supersession too, even on transport failure.
-    current = _eligible(store, project)
+    current = _eligible(store, project, ids={r['id'] for r in records})
     surviving = [current[r['id']] for r in records if r['id'] in current]
     if before != _signature(surviving) or not _fresh(store, records):
+        if left() <= 0:
+            return context
         return store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
     if client.inspect_config(store.state_dir) != mode:
         return context
@@ -560,9 +882,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         wider.pop(ident, None)
         if broad is not None:
             wider[ident] = broad
-    ranked_remote = sorted([r for r in keep if remote_allowed(r)],
+    ranked_remote = sorted([r for r in keep if allowed(r)],
                            key=lambda r: (-by_record.get(r['id'], 0), r['id']))
-    ranked_local = [r for r in keep if not remote_allowed(r) and r['id'] in known]
+    ranked_local = [r for r in keep if not allowed(r) and r['id'] in known]
     packed = pack_widened(_interleave([ranked_remote, ranked_local]), wider, AUTO_LIMIT, budget_chars,
                           extensions=extensions)
     selected_ids = {r['id'] for r in packed['records']}
@@ -575,7 +897,22 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     return result
 
 
-def _eligible(store, project):
+def _eligible(store, project, ids=None, records=None):
+    """Records that pass the runtime gates: scope, visibility, trust, freshness, supersession, status.
+
+    With `ids`, only those records are checked: one index decode and a read of their sources,
+    instead of every source in the vault. Supersession is still resolved over the whole index.
+    A workspace homepage is resolved by the store against the whole index too, reading only the
+    page and its dependency sources, so a homepage costs no full pass either. `records` reuses
+    an index already decoded in the same step.
+    """
+    if ids is not None:
+        everything = store._records() if records is None else records
+        wanted = [r for r in everything if r.get('id') in ids]
+        passed, _stale = store._eligible('internal', project, records=wanted)
+        superseded = store._superseded_ids(everything)
+        return {r['id']: r for r in passed if r['id'] not in superseded
+                and _status_allowed(r, None) and not r.get('text_truncated')}
     # Existing runtime gates enforce scope, visibility, trust, freshness and supersession.
     eligible = store._retrieve('', project=project, audience='internal',
                                limit=100000, budget_chars=10000000, snapshot=True)['records']
@@ -588,7 +925,7 @@ def _source_guard(store, records, project):
     versions = _signature(records)
 
     def ready():
-        current = _eligible(store, project)
+        current = _eligible(store, project, ids={r['id'] for r in records})
         return (all(r['id'] in current for r in records) and
                 versions == _signature([current[r['id']] for r in records]) and
                 _fresh(store, records))
@@ -634,7 +971,13 @@ def review_candidate(store, proposal, *, project, transport=None):
     refs = _verified_evidence(store, evidence, project)
     mode = client.inspect_config(store.state_dir)
     enabled = mode['valid'] and mode['mode'] != 'off' and 'review' in mode.get('features', [])
-    if enabled and not all(remote_allowed(r) for r in refs):
+    if enabled:
+        try:
+            allowed = remote_gate(store)
+        except ValueError:
+            return dict(status='advisory_only', approved=False, memory_written=False,
+                        jev=_clear({'mode': mode['mode']}, 'remote_policy_invalid'))
+    if enabled and not all(allowed(r) for r in refs):
         return dict(status='advisory_only', approved=False, memory_written=False,
                     jev=_clear({'mode': mode['mode']}, 'source_local_only'))
     if enabled:
@@ -747,6 +1090,10 @@ def verify_answer(store, claims, *, project, transport=None):
     enabled = mode['valid'] and mode['mode'] != 'off' and 'answer' in mode.get('features', [])
     if enabled:
         _safe(store, claims)
+        try:
+            allowed = remote_gate(store)
+        except ValueError:
+            allowed = None
     # Validate the whole request before any network call.
     for claim in claims:
         if (not isinstance(claim, dict) or set(claim) != {'text', 'citations'}
@@ -774,7 +1121,10 @@ def verify_answer(store, claims, *, project, transport=None):
         if not enabled:
             item.update(verdict='uncertain', diagnostics=['semantic_off'])
             continue
-        if not all(remote_allowed(r) for r in refs):
+        if allowed is None:
+            item.update(verdict='uncertain', diagnostics=['remote_policy_invalid'])
+            continue
+        if not all(allowed(r) for r in refs):
             item.update(verdict='uncertain', diagnostics=['source_local_only'])
             continue
         try:

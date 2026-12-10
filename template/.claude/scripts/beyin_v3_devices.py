@@ -15,6 +15,9 @@ Rules this module keeps:
 
 - `--detect` and `--plan` write nothing and make no network call. `--apply` writes only the
   settings file in the machine-local runtime state; it never writes into the vault.
+- Git is taken from absolute PATH entries only, never from the vault or the current folder. The
+  `--detect`/`--plan` probes read refs, config and the index without refreshing it, so they run
+  no program the repository's own configuration names (fsmonitor, filters).
 - Settings live in the runtime state, never in the vault, so they are not synchronised to a
   device they do not describe and a rollback to an older engine ignores them.
 - Standard library only.
@@ -27,7 +30,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 
@@ -220,16 +222,75 @@ _GIT_REPO_ENV = frozenset({
 })
 
 
+# Repository settings that make an index read start a program or keep a cache the read would
+# rewrite. Every probe passes these; a probe that must not run filters also avoids commands that
+# compare work tree content (status, diff against the work tree), since filter names are open-ended.
+HARDENED_GIT_CONFIG = ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false')
+
+
+def _inside(path, folder):
+    try:
+        return path == folder or folder in path.parents
+    except (TypeError, ValueError):
+        return False
+
+
+def find_executable(name, vault=None):
+    """Absolute path of `name` from the absolute PATH entries only, or None.
+
+    shutil.which looks in the current directory first on Windows and follows relative PATH
+    entries everywhere; the current directory is usually the vault. Here a relative entry is
+    skipped, and so is a result in the current directory or inside the vault."""
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    try:
+        root = Path(vault).resolve() if vault is not None else None
+    except (OSError, RuntimeError):
+        root = None
+    names = [name]
+    if os.name == 'nt':
+        exts = [ext for ext in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext.strip()]
+        if not any(name.lower().endswith(ext.lower()) for ext in exts):
+            names = [name + ext for ext in exts]
+    for entry in (os.environ.get('PATH') or os.defpath).split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry) or (os.name == 'nt' and not os.path.splitdrive(entry)[0]):
+            continue
+        for candidate in names:
+            full = os.path.join(entry, candidate)
+            try:
+                if not os.path.isfile(full) or not os.access(full, os.X_OK):
+                    continue
+                real = Path(full).resolve()
+                folder = Path(entry).resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if (cwd is not None and folder == cwd) or (root is not None and (_inside(real, root) or _inside(folder, root))):
+                continue
+            return full
+    return None
+
+
+def find_git(vault=None):
+    """The git to run for `vault`: from absolute PATH entries, never the vault or current folder."""
+    return find_executable('git', vault)
+
+
 def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False):
-    exe = shutil.which('git')
+    exe = find_git(vault)
     if not exe:
         return subprocess.CompletedProcess(args, 127, '', 'git not found')
     env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
     env.update({'GIT_TERMINAL_PROMPT': '0', 'LC_ALL': 'C', 'LANGUAGE': 'C'})
+    if os.name == 'nt':
+        # Git's own helper lookups on Windows must not fall back to the current folder either.
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
     if local_only:
         env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     try:
-        return subprocess.run([exe, '-C', str(vault), '-c', 'core.quotePath=false', *args],
+        return subprocess.run([exe, '-C', str(vault), '-c', 'core.quotePath=false', *HARDENED_GIT_CONFIG, *args],
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
                               timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
@@ -240,13 +301,13 @@ def _git_facts(vault, *, timeout=GIT_TIMEOUT):
     """Whether the vault is a git work tree and where its git directory lives. Local commands
     only; remotes are not read."""
     vault = Path(vault).resolve()
-    top = _git(vault, 'rev-parse', '--show-toplevel', timeout=timeout)
+    top = _git(vault, 'rev-parse', '--show-toplevel', timeout=timeout, local_only=True)
     try:
         if top.returncode != 0 or Path(top.stdout.strip()).resolve() != vault:
             return {'repository': False}
     except OSError:
         return {'repository': False}
-    done = _git(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout)
+    done = _git(vault, 'rev-parse', '--absolute-git-dir', timeout=timeout, local_only=True)
     git_dir = Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
     return {'repository': True,
             'git_dir_inside_vault': bool(git_dir and (git_dir == vault / '.git' or vault in git_dir.parents)),
@@ -295,14 +356,16 @@ def _gitattributes_summary(vault):
 
 
 def _unmerged_files(vault):
-    diff = _git(vault, 'diff', '--name-only', '--diff-filter=U')
-    if diff.returncode != 0:
+    # The index alone lists unmerged paths; a work tree diff would run the repository's filters.
+    listed = _git(vault, 'ls-files', '--unmerged', local_only=True)
+    if listed.returncode != 0:
         return []
-    return [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+    names = (line.partition('\t')[2].strip() for line in listed.stdout.splitlines())
+    return list(dict.fromkeys(name for name in names if name))
 
 
 def _in_progress_conflict(vault):
-    done = _git(vault, 'rev-parse', '--absolute-git-dir')
+    done = _git(vault, 'rev-parse', '--absolute-git-dir', local_only=True)
     if done.returncode == 0 and done.stdout.strip():
         git_dir = Path(done.stdout.strip())
         if any((git_dir / marker).exists() for marker in ('rebase-merge', 'rebase-apply', 'MERGE_HEAD')):
@@ -332,7 +395,7 @@ def _stash_count(vault, *, known_repo=False):
 
 def _computers_readiness(vault):
     """Local read-only Git readiness inspection for `computers` level; makes no network call."""
-    git_available = bool(shutil.which('git'))
+    git_available = find_git(vault) is not None
     facts = _git_facts(vault) if git_available else {'repository': False}
     attrs = _gitattributes_summary(vault)
     if not facts.get('repository'):
@@ -344,16 +407,15 @@ def _computers_readiness(vault):
             'upstream': None,
             'gitattributes': attrs,
             'in_progress_conflict': False,
-            'dirty': False,
         }
-    branch_out = _git(vault, 'symbolic-ref', '--short', 'HEAD')
+    # No `git status` here: it compares work tree content and so runs the repository's filters.
+    # Uncommitted changes are checked only by --sync-once, which the user asked to run Git.
+    branch_out = _git(vault, 'symbolic-ref', '--short', 'HEAD', local_only=True)
     branch = branch_out.stdout.strip() if branch_out.returncode == 0 and branch_out.stdout.strip() else None
-    remote_out = _git(vault, 'remote')
+    remote_out = _git(vault, 'remote', local_only=True)
     remotes = [line.strip() for line in remote_out.stdout.splitlines() if line.strip()] if remote_out.returncode == 0 else []
-    upstream_out = _git(vault, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
+    upstream_out = _git(vault, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}', local_only=True)
     upstream = upstream_out.stdout.strip() if upstream_out.returncode == 0 and upstream_out.stdout.strip() else None
-    status_out = _git(vault, 'status', '--porcelain')
-    dirty = bool(status_out.returncode == 0 and status_out.stdout.strip())
     return {
         'git_available': git_available,
         'repository': True,
@@ -362,7 +424,6 @@ def _computers_readiness(vault):
         'upstream': upstream,
         'gitattributes': attrs,
         'in_progress_conflict': _in_progress_conflict(vault),
-        'dirty': dirty,
     }
 
 

@@ -1,6 +1,6 @@
 ---
 name: kapak-uretimi
-description: YouTube kapağı ve benzeri görsel seçeneklerini toplu ve denetimli üretme akışı. İki yol - OpenAI görsel API'si ile paralel (anahtar ister, ücretli) ya da Codex alt ajanlarıyla (Codex üyeliğinin kotasından, en çok 3 aynı anda). Brif, pilot, tarama, denetim, revizyon ve teslim adımlarını tek bir çıktı düzeniyle yürütür. Tetik - "kapak üret", "thumbnail", "kapak seçenekleri", "40 farklı açı", "A/B için kapak", "Codex ile görsel üret", "toplu görsel". Kullanma - video üretimi, tasarım defteri tutma (gorsel-tasarim paketi), tek not kaydetmek (beyin).
+description: YouTube kapağı ve benzeri görsel seçeneklerini toplu ve denetimli üretme akışı. Üç yol - OpenAI görsel API'si ile paralel (anahtar ister, ücretli), Codex alt ajanlarıyla (Codex üyeliğinin kotasından) ya da Antigravity CLI (agy) çağrılarıyla (Antigravity kotasından); Codex ve agy yolunda en çok 3 aynı anda. Brif, pilot, tarama, denetim, revizyon ve teslim adımlarını tek bir çıktı düzeniyle yürütür. Tetik - "kapak üret", "thumbnail", "kapak seçenekleri", "40 farklı açı", "A/B için kapak", "Codex ile görsel üret", "Antigravity ile görsel üret", "toplu görsel". Kullanma - video üretimi, tasarım defteri tutma (gorsel-tasarim paketi), tek not kaydetmek (beyin).
 ---
 
 # Kapak üretimi
@@ -17,6 +17,7 @@ Bütün işi `uret.py` yapar (yalnız Python standart kütüphanesi). Komutları
 python3 uret.py kontrol                         # hangi yol hazır
 python3 uret.py api   <iş tanımı> --out <klasör> [--kuru]
 python3 uret.py codex <iş tanımı> --out <klasör> [--kuru]
+python3 uret.py agy   <iş tanımı> --out <klasör> [--kuru]
 python3 uret.py denetle <klasör>
 python3 uret.py teslim <klasör> <id> [<id> ...]
 ```
@@ -53,20 +54,23 @@ olduğunu sırayla söyle ("reference 1 is ..., reference 2 is ...").
 - Tek görsel ya da yorum isteyen bir konsept: Codex yolu ya da kendi görsel aracın yeter.
 - 8 ve üstü seçenek, açı ya da poz taraması, A/B seti: API yolu (`--paralel` varsayılan 8).
 - Anahtar yoksa: Codex yolu, aynı anda en çok 3 iş.
+- Ne anahtar ne Codex var ama Antigravity hesabı var: agy yolu, aynı anda en çok 3 iş. Referans görsel
+  gerekiyorsa agy yolu uygun değil (denenmedi, betik reddeder).
 
 Üretimden ÖNCE aynı komutu `--kuru` ile çalıştır ve kullanıcıya iş sayısını ve neye mal olacağını
-söyle. Para harcayan toplu işi kullanıcının onayı olmadan başlatma. Codex yolu para harcamaz ama
-kullanıcının Codex kotasından düşer; bunu da söyle.
+söyle. Para harcayan toplu işi kullanıcının onayı olmadan başlatma. Codex ve agy yolu para harcamaz ama
+kullanıcının Codex ya da Antigravity kotasından düşer; bunu da söyle.
 
-İki yolun farkı:
+Üç yolun farkı:
 
-| | API yolu | Codex yolu |
-| --- | --- | --- |
-| Gereken | `OPENAI_API_KEY` ortam değişkeni | Kurulu ve oturum açık `codex` |
-| Ödeme | Kullandıkça, API hesabından | Codex üyeliğinin kotasından |
-| Aynı anda | Varsayılan 8, en çok 32 | En çok 3 |
-| İstek | Kelimesi kelimesine gider | Codex kendi aracına iletirken yeniden yazar |
-| Boyut ve kalite | Sabit, istenen gider | Codex kendisi seçebilir |
+| | API yolu | Codex yolu | agy yolu |
+| --- | --- | --- | --- |
+| Gereken | `OPENAI_API_KEY` ortam değişkeni | Kurulu ve oturum açık `codex` | Kurulu ve oturum açık `agy` |
+| Ödeme | Kullandıkça, API hesabından | Codex üyeliğinin kotasından | Antigravity kotasından |
+| Aynı anda | Varsayılan 8, en çok 32 | En çok 3 | En çok 3 (denenmedi) |
+| İstek | Kelimesi kelimesine gider | Codex kendi aracına iletirken yeniden yazar | agy kendi görsel alt ajanına iletirken yeniden yazar |
+| Boyut ve kalite | Sabit, istenen gider | Codex kendisi seçebilir | agy seçer, yalnız oran istenir |
+| Referans görsel | Var | Var | Yok |
 
 ## 4. Pilot kuralı
 
@@ -82,7 +86,7 @@ bitmiş iş atlanır. Bitmiş bir görsel sonradan elle değiştirildiyse o da a
 düzeltmenin üstüne yazmaz. Bu yarıda kalan turu tamamlamak içindir, yeni tur için değil. `--yeniden`
 bitmiş işlerin de üstüne yazar; yalnız kullanıcı isterse kullan.
 
-Çıktı düzeni iki yolda da aynı:
+Çıktı düzeni üç yolda da aynı:
 
 - `<id>.png`: asıl görsel
 - `istek/<id>.txt`: gönderilen tam istek
@@ -90,7 +94,7 @@ bitmiş işlerin de üstüne yazar; yalnız kullanıcı isterse kullan.
   API yolunda kullanım ve maliyet
 - `index.html`: seti yan yana görmek için galeri
 - `onizleme/<id>.jpg`: ffmpeg ya da macOS sips varsa 1280 genişlikte opak önizleme
-- `kayit/<id>.log`: yalnız Codex yolunda, alt ajanın çıktısı
+- `kayit/<id>.log`: yalnız Codex ve agy yolunda, alt ajanın çıktısı; agy yolunda ayrıca `kayit/<id>.json`
 
 Betik her işi biter bitmez diske ve manifest'e yazar. Kendi görsel aracınla üretiyorsan sen de öyle
 yap: her görseli geldiği anda kaydet, aracın döndürdüğü TAM yolu kullan, "en yeni dosyayı seç"
@@ -113,7 +117,8 @@ Betik yazıyı ve içeriği göremez. Her görseli aç ve bak:
 Tuzaklar:
 
 - **İstenen boyut kanıt değildir.** Gerçek boyutu `denetle` ile ölç. Codex yolu istenenden farklı
-  bir boyut döndürebilir.
+  bir boyut döndürebilir, agy yolu istenen boyutu hiç dikkate almaz (ölçümde hep 1344x756, yalnız oranı
+  uyar). Yükleme kopyası için `teslim` ölçekler.
 - **Saydam arka plan.** Model bazen alfa kanallı (RGBA) PNG döndürür. Siyah zeminde temiz görünür ama
   düz JPG'ye çevirince saydam yerler gri leke olarak çıkabilir. `denetle` alfa kanalını işaretler;
   `teslim` ve önizleme görseli ffmpeg ile koyu bir zemine düzleştirir (sips bunu yapamaz, durur). Son kontrolü kullanıcının açacağı JPG üzerinde yap.
@@ -142,19 +147,30 @@ Kullanıcı seçmeden "bitti" deme. Teslimden sonra `denetle` teslim kopyaların
 
 ## 9. Gizlilik ve hak
 
-- İstek ve referans görseller OpenAI'ye gider (iki yolda da). Özel ya da başkasına ait bir görseli
+- İstek ve referans görseller API ve Codex yolunda OpenAI'ye, agy yolunda (yalnız istek, referans yok)
+  Antigravity üzerinden Google'a gider; Google bunu koşullarına göre kullanabilir. Özel ya da başkasına ait bir görseli
   kullanıcının açık onayı olmadan referans verme.
 - Gerçek kişilerin yüzü, tescilli logo ve karakter içeren isteklerde kullanıcıyı uyar.
 - Anahtarı yalnız ortam değişkeninden oku. Sohbete, dosyaya, loga, manifest'e yazma; kullanıcı
   sohbete yapıştırırsa iptal edip yenilemesini öner.
-- Codex yolu varsayılan olarak `danger-full-access` ile çalışır (görseli hedef yola kopyalayabilmesi
-  için). Bu, iş süresince Codex'e diskte tam erişim verir. Kullanıcıya söyle.
+- agy yolu agy'yi `--mode accept-edits` ile çalıştırır ve istekte kabuk komutu kullanmamasını söyler;
+  görseli betik agy'nin konuşma klasöründen kendisi alır. agy'ye tam erişim verme.
+- Codex yolu varsayılan olarak `workspace-write` ile çalışır: ajanın kabuk komutları yalnız o işe ayrılmış
+  geçici bir klasöre yazabilir, ağa çıkamaz; görseli çıktı klasörüne betik kopyalar (bağlantıyı kabul
+  etmez). Sandbox'ın dışında çalışan yollar o koşu için
+  kapatılır: yükseltme isteği (`approval_policy=never`), kullanıcının Codex ayarlarındaki MCP sunucuları,
+  eklentiler, uygulama bağlayıcıları ve tarayıcı; kapatılamazsa ajan başlamaz ve betik
+  nedenini yazar. Kullanıcının Codex izin kuralları bu kipte uygulanmaz (`--ignore-rules`), çünkü bir
+  izin kuralı komutu sandbox dışında çalıştırır. Brif, not ya da
+  başkasının görseli dışarıdan gelebilir; `--sandbox danger-full-access` diskte tam erişim verir,
+  yalnız kullanıcı açıkça isterse ve istek ile referanslar ona aitse kullan, kullanıcıya söyle.
 
 ## Model adları ve ölçümler
 
 Model adları ve fiyatlar `uret.py` dosyasının başında tek yerde, tarihleriyle durur. `--model` ile
-tam ad verilebilir; varsayılanı `KAPAK_API_MODEL` ve `KAPAK_CODEX_MODEL` ortam değişkenleri değiştirir.
-`codex` PATH'te değilse `--codex-bin` ya da `KAPAK_CODEX_BIN`.
+tam ad verilebilir; varsayılanı `KAPAK_API_MODEL`, `KAPAK_CODEX_MODEL` ve `KAPAK_AGY_MODEL` ortam değişkenleri değiştirir.
+`codex` PATH'te değilse `--codex-bin` ya da `KAPAK_CODEX_BIN`; `agy` için `--agy-bin` ya da `KAPAK_AGY_BIN`.
+agy görselleri `~/.gemini/antigravity-cli/brain/<konuşma>/` altına yazar; başka yerdeyse `KAPAK_AGY_BRAIN`.
 
 Bilinen tek karşılaştırmalı ölçüm (3 Aralık 2026, aynı istek ve 4 referans görsel): API yolunda
 `gpt-image-2.6-sunburst` 35 sn, `gpt-image-2.6-flare` 13 sn, Codex yolu yaklaşık 2 dakika. 2048x1152
@@ -162,3 +178,7 @@ yüksek kalite ve 4 referansla görsel başı yaklaşık 0,08 $ (referanslar bun
 yolu 1672x941 döndürdü. Fiyat tablosu (developers.openai.com/api/docs/pricing, aynı tarih): metin
 girdi 5, görsel girdi 8, görsel çıktı 30 $ / 1M token. Bunlar tek bir ölçümdür; fiyatı kullanıcının
 kendi hesabından doğrulat.
+
+agy yolu ölçümü (9 Aralık 2026, Windows, agy 1.5.27, `gemini-4-neon-low`): 3 iş 3 paralel 44 sn,
+iş başı 37 ile 44 sn, hepsi 1344x756 JPG döndü (betik PNG'ye çevirir), Türkçe başlıklar (İ dahil) doğru çıktı.
+macOS ve Linux'ta ve 3'ten fazla paralelde denenmedi.

@@ -21,9 +21,9 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
+from beyin_v3 import (receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout,
-                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
+                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
@@ -49,6 +49,14 @@ def redact_secrets(text, state, *, preserve_status=False):
         sys.path.insert(0, _MODULE_DIR)
     from beyin_v3_secrets import redact
     return redact(text, state, preserve_status=preserve_status)
+
+
+def _recovery_phrase_paths(value):
+    if _MODULE_DIR not in sys.path:
+        sys.path.insert(0, _MODULE_DIR)
+    from beyin_v3_secrets import recovery_phrase_paths
+    # Only the containers the facts walk rebuilds, so every path can be masked in place.
+    return recovery_phrase_paths(value, sequences=list)
 
 
 def _hash(data):
@@ -211,9 +219,29 @@ def _mapping_value(sub_key, value):
     parsed = _parse_yaml_value(value)
     if isinstance(parsed, dict):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-    if sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and _marker(parsed) == 'untrusted'):
+    if _nested_gate(sub_key, parsed):
         raise ValueError(f'nested {sub_key} is not applied; move it to top-level frontmatter')
     return parsed
+
+
+def _nested_gate(sub_key, value):
+    return sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and _marker(value) == 'untrusted')
+
+
+def _json_nested_gate_key(metadata):
+    """The first exact gate key below the top level of JSON frontmatter, or None (#179 for JSON)."""
+    stack = [value for value in metadata.values() if isinstance(value, (dict, list))]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for sub_key, value in item.items():
+                if _nested_gate(sub_key, value):
+                    return sub_key
+                if isinstance(value, (dict, list)):
+                    stack.append(value)
+        else:
+            stack.extend(value for value in item if isinstance(value, (dict, list)))
+    return None
 
 
 def _parse_frontmatter(text):
@@ -237,8 +265,12 @@ def _parse_frontmatter(text):
         metadata = json.loads(header, object_pairs_hook=_capture_pairs)
         if not isinstance(metadata, dict):
             raise ValueError('frontmatter must be an object')
+        nested = _json_nested_gate_key(metadata)
+        if nested is not None:
+            raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
         normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=top_pairs)
-        return normalized, body, warnings, conflict
+        normalized, trust_warnings = normalize_trust_metadata(normalized, pairs=top_pairs)
+        return normalized, body, warnings + trust_warnings, conflict
     metadata = {}
     header_lines = header.splitlines()
     index = 0
@@ -306,7 +338,8 @@ def _parse_frontmatter(text):
                 parsed = items
         metadata[key] = parsed
     normalized, warnings, conflict = normalize_privacy_metadata(metadata)
-    return normalized, body, warnings, conflict
+    normalized, trust_warnings = normalize_trust_metadata(normalized)
+    return normalized, body, warnings + trust_warnings, conflict
 
 
 def parse(text):
@@ -665,6 +698,16 @@ class SyncEngine:
                 return result
 
             protected['facts'] = _walk_facts(protected['facts'])
+            # A recovery phrase split over the values (a list, a numbered map, one key per
+            # word) is in no single string: the masked facts are read together once more, and
+            # every string a phrase touches is masked.
+            for run in _recovery_phrase_paths(protected['facts']):
+                for path in run:
+                    node = protected['facts']
+                    for part in path[:-1]:
+                        node = node[part]
+                    node[path[-1]] = '[REDACTED]'
+                total_redacted += 1
 
         return self._refuse_or(metadata, protected, total_redacted)
 
@@ -1055,6 +1098,10 @@ class SyncEngine:
         for entry in sorted(self.journal.glob('*.json')):
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
+                if intent.get('kind') == 'receipt':
+                    if receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+                        completed.append(entry)
+                        continue
                 # Failed note-create operations can leave an intent behind. Its
                 # replay is a note writer too. Never wait here while holding a DB
                 # transaction: another writer may hold the note lock and need it.
@@ -1070,10 +1117,18 @@ class SyncEngine:
                     path = self._path(intent['source'])
                     actual = _hash(path.read_bytes()) if path.exists() else None
                     desired = _hash(intent['content'])
-                    if actual == intent['old_hash']:
+                    if actual == intent['old_hash'] and intent.get('published') is not True:
                         atomic_note(path, intent['content'], expected_exists=actual is not None)
+                        # The replay is a publication too: an undo before this sync commits stays.
+                        # replaced_hash is diagnostic only; nothing reads it.
+                        intent.update(old_hash=desired, replaced_hash=actual, published=True)
+                        try:
+                            atomic(entry, _json(intent))
+                        except OSError:
+                            pass  # Unmarked, the entry still completes when a later sync finds these bytes.
                     elif actual != desired:
                         # A later edit restoring old bytes must never revive this abandoned write.
+                        # A published write that no longer matches was undone after the rename.
                         # Preserve its private journal for inspection outside the replay glob.
                         from uuid import uuid4
                         saved = entry.with_suffix('.' + uuid4().hex + '.diverged')
@@ -1100,12 +1155,17 @@ class SyncEngine:
                 conflicts.append({'journal': entry.name, 'reason': str(exc)})
         return completed, conflicts
 
-    def _receipt_event(self, relative, expected_summary=None):
+    def _receipt_event(self, relative, expected_summary=None, *, raw=None):
         """Rebuild a receipts row from its immutable source; ValueError when the file is not a valid receipt."""
-        path = self._path(relative, existing=True)
-        _check_source_size(path.stat().st_size)
-        # Keep legacy bytes available for exact reconstruction of old generated views.
-        text = path.read_bytes().decode('utf-8')
+        path = self._path(relative, existing=raw is None)
+        if raw is None:
+            _check_source_size(path.stat().st_size)
+            # Keep legacy bytes available for exact reconstruction of old generated views.
+            raw = path.read_bytes()
+        # Forgetting can validate the originally captured bytes after an interrupted rename;
+        # those bytes obey the same cap as a file read here.
+        _check_source_size(len(raw))
+        text = raw.decode('utf-8')
         if _has_conflict_markers(text):
             raise ValueError('unresolved git conflict markers; resolve the merge before sync')
         metadata, body = parse(text)
@@ -1177,6 +1237,22 @@ class SyncEngine:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts = [], []
         known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
+        forgotten = set()
+        for name in names:
+            marker = re.fullmatch(r'([0-9a-f]{64})\.forgotten', name)
+            if not marker:
+                continue
+            digest = marker.group(1)
+            try:
+                if receipt_forgotten(self.root, digest):
+                    forgotten.add(digest)
+            except (ValueError, OSError):
+                warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
+        for filename, event in known.items():
+            if filename[:-3] in forgotten:
+                # As on the forgetting device: zero the row's bytes rather than leave free space.
+                db.execute('PRAGMA secure_delete=ON')
+                db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
         for name in names:
             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
                 # receipt() writes only <hash>.md; that name with anything more is a sync service's
@@ -1185,6 +1261,8 @@ class SyncEngine:
                 if re.fullmatch(r'[0-9a-f]{64}.+\.md', name, re.IGNORECASE):
                     warnings.append({'source': 'receipts/' + _printable_name(name), 'reason': 'file sync copy of a receipt; '
                                      'receipts are append-only, compare it with the original and delete the copy'})
+                continue
+            if name[:-3] in forgotten:
                 continue
             rel = 'receipts/' + name
             try:
@@ -1553,6 +1631,13 @@ class SyncEngine:
             if self.writes is not None:
                 # The rename is visible even if stage cleanup or directory fsync subsequently fails.
                 self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
+            # Published: from now on the old bytes mean a later undo, never an unfinished write.
+            # Naming the published bytes as old_hash keeps a rolled-back engine from reviving it.
+            intent.update(old_hash=_hash(content), replaced_hash=old_hash, published=True)
+            try:
+                atomic(entry, _json(intent))
+            except OSError:
+                pass  # The unmarked entry still completes when the next sync finds these bytes.
         _fsync_parent(path)
         return entry
 
@@ -2032,6 +2117,8 @@ class SyncEngine:
             event['session'] = session
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            if receipt_forgotten(self.root, _hash(event_id)):
+                raise ReceiptConflict('Receipt was explicitly forgotten')
             row = db.execute('SELECT payload FROM receipts WHERE id=?', (event_id,)).fetchone()
             if not row and self._path(source).exists():
                 # Local state was reset: adopt the on-disk receipt instead of reporting a false conflict.
