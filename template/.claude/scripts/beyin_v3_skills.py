@@ -56,12 +56,14 @@ def _backup_root(skills_root, vault):
         raise ValueError('skill backup folder must be a plain folder inside the vault')
     # Backups pile up with every mirrored edit; keep them out of a versioned vault.
     # Created only, never through an existing name: a planted link stays unwritten.
+    # Bytes through a binary descriptor: a Windows text-mode one would turn the line
+    # ending into CR CR LF, which git no longer reads as `*`.
     ignore = root / '.gitignore'
     if not os.path.lexists(ignore):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
         try:
-            fd = os.open(ignore, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o644)
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                handle.write('*\n')
+            with os.fdopen(os.open(ignore, flags, 0o644), 'wb') as handle:
+                handle.write(b'*\n')
         except OSError:
             pass
     return root

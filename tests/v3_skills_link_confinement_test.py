@@ -6,17 +6,65 @@ A linked `.skill-backups` folder must not carry parked or staged skill folders o
 and a looping or broken link must not stop the hook worker from acknowledging events.
 """
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 from v3_package_helpers import clean_environ
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 SIDES = ('.agents', '.claude', '.kiro')
+
+
+class _CrtFile(io.FileIO):
+    """A descriptor as the Windows C runtime writes it: text mode turns LF into CRLF."""
+
+    def __init__(self, fd, text):
+        super().__init__(fd, 'w')
+        self.text = text
+
+    def write(self, data):
+        data = bytes(data)
+        super().write(data.replace(b'\n', b'\r\n') if self.text else data)
+        return len(data)
+
+
+class WindowsCrt(types.ModuleType):
+    """`os` with Windows descriptor semantics, so the newline handling is testable on any host.
+
+    `os.open` without O_BINARY gives a text-mode descriptor, and a text `os.fdopen`
+    writes os.linesep (CRLF) on top of that.
+    """
+    O_BINARY = 0x8000
+
+    def __init__(self):
+        super().__init__('os')
+        self.text_fds = set()
+        self.opened = []
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def open(self, path, flags, mode=0o777, *args, **kwargs):
+        fd = os.open(path, flags & ~self.O_BINARY, mode, *args, **kwargs)
+        self.opened.append(path)
+        if not flags & self.O_BINARY:
+            self.text_fds.add(fd)
+        return fd
+
+    def fdopen(self, fd, mode='r', buffering=-1, encoding=None, *args, **kwargs):
+        if 'w' not in mode:
+            return os.fdopen(fd, mode, buffering, encoding, *args, **kwargs)
+        stream = io.BufferedWriter(_CrtFile(fd, fd in self.text_fds))
+        if 'b' in mode:
+            return stream
+        return io.TextIOWrapper(stream, encoding=encoding or 'utf-8', newline='\r\n')
 
 
 def load(name, filename):
@@ -130,6 +178,23 @@ class SkillLinkConfinementTest(unittest.TestCase):
         self.assertEqual(self.outside_entries(), [])
         self.assertEqual(result['relocated_backups'], ['.v3-backup-old'])
         self.assertEqual((backups / '.v3-backup-old/SKILL.md').read_text(encoding='utf-8'), 'original')
+
+    def test_backup_gitignore_is_one_plain_pattern_line(self):
+        # Runs as is on Windows CI; the next test replays the Windows C runtime elsewhere.
+        self.skill('.agents', 'sample', 'one')
+        result = self.skills.sync_skills(self.vault, self.state, mode='copy')
+        self.assertIn('sample', result['synced'])
+        self.assertEqual((self.vault / '.claude/.skill-backups/.gitignore').read_bytes(), b'*\n')
+
+    def test_backup_gitignore_survives_windows_text_mode_descriptors(self):
+        # git strips one trailing CR only, so `*\r\r\n` stops ignoring the backups.
+        crt = WindowsCrt()
+        self.skill('.agents', 'sample', 'one')
+        with mock.patch.object(self.skills, 'os', crt):
+            result = self.skills.sync_skills(self.vault, self.state, mode='copy')
+        self.assertIn('sample', result['synced'])
+        self.assertTrue(crt.opened)
+        self.assertEqual((self.vault / '.claude/.skill-backups/.gitignore').read_bytes(), b'*\n')
 
     def test_looping_skill_link_does_not_wedge_the_queue(self):
         self.link(self.vault / '.claude/skills/loop', 'loop')
