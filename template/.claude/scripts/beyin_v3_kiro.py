@@ -44,7 +44,7 @@ def context(vault, state, event, payload):
         specific = output.get("hookSpecificOutput") if isinstance(output, dict) else None
         value = specific.get("additionalContext") if isinstance(specific, dict) else None
         return value if isinstance(value, str) else ""
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         # A hook transport failure cannot block a prompt or leak runtime JSON into context.
         return ""
 
@@ -59,7 +59,7 @@ def main():
         sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
     try:
         payload = json.loads(sys.stdin.read(1_000_000).lstrip("\ufeff").strip() or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):  # nesting the decoder cannot finish is invalid too
         payload = {}
     value = context(args.vault, args.state, args.event, payload)
     if value:
