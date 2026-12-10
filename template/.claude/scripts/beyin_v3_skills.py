@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 import uuid
 
 
@@ -35,18 +36,192 @@ def _inside(path, vault):
     return real is not None and real.is_relative_to(vault)
 
 
-def _tree(path, vault):
+# Mirroring compares skills by content on every hook event. Vault content decides what a
+# skill folder holds, so the walk and the read are bounded: a skill past these limits is
+# left as it is and reported, never read or copied.
+MAX_SKILL_BYTES = 512 * 1024 * 1024
+MAX_SKILL_FILES = 20000
+_CHUNK = 1 << 20
+# A file whose timestamps lie within this window of now can change again in the same tick
+# of a coarse file system clock and still look unchanged, so its hash is not remembered yet.
+_RACY_NS = 2 * 10**9
+
+
+class SkillTooLarge(ValueError):
+    """A skill over the mirroring bounds."""
+
+
+def _entries(path):
+    """Every entry below path, links not followed, yielded while each folder is still being
+    listed: a folder with a huge number of names stops at the bound instead of being listed whole."""
+    pending = [path]
+    while pending:
+        try:
+            listing = os.scandir(pending.pop())
+        except PermissionError:
+            continue  # As rglob did: an unreadable folder adds nothing.
+        with listing:
+            for entry in listing:
+                child = Path(entry.path)
+                yield child
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
+
+
+def _files(path, vault):
+    """Regular files of a skill in hash order with their lstat, within the bounds."""
     if not _inside(path, vault):
         raise ValueError('skill escapes vault')
     if not path.is_dir() or not (path / 'SKILL.md').is_file():
         raise ValueError('skill must contain SKILL.md')
-    digest = hashlib.sha256()
-    for p in sorted(path.rglob('*')):
-        if p.is_symlink():
+    files, total = [], 0
+    for count, p in enumerate(_entries(path), 1):
+        if count > MAX_SKILL_FILES:
+            raise SkillTooLarge('skill has too many files to mirror')
+        info = p.lstat()
+        if stat.S_ISLNK(info.st_mode):
             raise ValueError('nested skill symlink requires manual review')
-        if p.is_file():
-            digest.update(p.relative_to(path).as_posix().encode());digest.update(b'\0');digest.update(p.read_bytes())
+        if stat.S_ISREG(info.st_mode):
+            total += info.st_size
+            if total > MAX_SKILL_BYTES:
+                raise SkillTooLarge('skill is too large to mirror')
+            files.append((p, info))
+    files.sort(key=lambda item: item[0])
+    return files
+
+
+def _signature(path, files):
+    digest = hashlib.sha256()
+    for p, info in files:
+        digest.update(repr((p.relative_to(path).as_posix(), info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                            info.st_ino, info.st_dev)).encode())
     return digest.hexdigest()
+
+
+def _digest(path, files):
+    """The content hash, read in chunks; also whether every file stayed as it was listed."""
+    digest, stable = hashlib.sha256(), True
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    for p, info in files:
+        digest.update(p.relative_to(path).as_posix().encode());digest.update(b'\0')
+        with open(os.open(p, flags), 'rb', buffering=0) as handle:
+            opened = os.fstat(handle.fileno())
+            # Swapped for another file or a pipe since the listing. Windows fills st_ino
+            # differently for a path and a descriptor, so there only the kind is compared.
+            if not stat.S_ISREG(opened.st_mode) or (os.name != 'nt' and (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)):
+                raise ValueError('skill changed while it was hashed')
+            left = info.st_size + 1  # One byte past the listed size shows growth without reading it all.
+            while left > 0 and (block := handle.read(min(_CHUNK, left))):
+                digest.update(block);left -= len(block)
+            if left <= 0:
+                raise ValueError('skill changed while it was hashed')
+            after = os.fstat(handle.fileno())
+            if (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
+                stable = False
+    return digest.hexdigest(), stable
+
+
+def _racy(files, started, finished):
+    """Whether a timestamp is too close to now to tell a same-tick change apart.
+
+    Only a window around now counts: a date far in the past or the future (archives, copies
+    that keep dates, a device with a fast clock) changes to the current time on any later
+    write. On POSIX the change time, which only the kernel sets, is checked as well.
+    """
+    low, high = started - _RACY_NS, finished + _RACY_NS
+    for _, info in files:
+        stamps = (info.st_mtime_ns,) if os.name == 'nt' else (info.st_mtime_ns, info.st_ctime_ns)
+        if any(low <= value <= high for value in stamps):
+            return True
+    return False
+
+
+def _key(path):
+    """The cache key of a skill folder: its real path as bytes, so any folder name fits."""
+    real = _real(path)
+    try:
+        return None if real is None else os.fsencode(real)
+    except ValueError:
+        return None
+
+
+def _tree(path, vault, cache=None, fresh=False):
+    if cache is not None:
+        return cache.tree(path, vault, fresh)
+    return _digest(path, _files(path, vault))[0]
+
+
+class _TreeCache:
+    """Skill hashes remembered by real folder and a stat signature of every file in it.
+
+    An unchanged skill costs a stat walk instead of a full read. The rows live in their own
+    table, so a release that only knows the skills table still uses the same database.
+    """
+
+    def __init__(self, db):
+        self.db, self.rows, self.dirty, self.seen, self.fresh, self.walked = db, {}, {}, set(), {}, {}
+        try:
+            db.execute('CREATE TABLE IF NOT EXISTS skill_trees(path BLOB PRIMARY KEY, signature TEXT NOT NULL, hash TEXT NOT NULL)')
+            self.rows = {key: (signature, value) for key, signature, value in
+                         db.execute('SELECT path, signature, hash FROM skill_trees')}
+        except sqlite3.Error:
+            self.db = None
+
+    def begin(self):
+        """The write lock is taken: walk every skill again, but keep what was read before it."""
+        self.fresh.clear()
+
+    def tree(self, path, vault, fresh=False):
+        key = _key(path)
+        if key is None:
+            return _tree(path, vault)
+        if not fresh and key in self.fresh and _inside(path, vault):
+            if isinstance(self.fresh[key], SkillTooLarge):
+                raise self.fresh[key]
+            return self.fresh[key]  # Already walked in this pass.
+        started = time.time_ns()
+        try:
+            files = _files(path, vault)
+        except SkillTooLarge as exc:
+            self.fresh[key] = exc
+            raise
+        signature = _signature(path, files)
+        self.seen.add(key)
+        # A hash read earlier in this sync is reused while the walk finds every file as it
+        # was, so nothing is read under the write lock unless it changed in between. The
+        # concurrency rechecks before a copy (fresh) trust only settled, remembered hashes.
+        for known in (self.rows.get(key), None if fresh else self.walked.get(key)):
+            if known and known[0] == signature:
+                value = known[1]
+                break
+        else:
+            value, stable = _digest(path, files)
+            if stable:
+                self.walked[key] = (signature, value)
+            else:
+                self.walked.pop(key, None)
+            if stable and not _racy(files, started, time.time_ns()):
+                self.rows[key] = self.dirty[key] = (signature, value)
+            else:
+                self.rows.pop(key, None)
+        self.fresh[key] = value
+        return value
+
+    def forget(self, path):
+        key = _key(path)
+        for known in (self.fresh, self.rows, self.dirty, self.walked):
+            known.pop(key, None)
+
+    def save(self):
+        if self.db is None:
+            return
+        try:
+            self.db.executemany('INSERT OR REPLACE INTO skill_trees VALUES (?,?,?)',
+                                [(key, *row) for key, row in self.dirty.items() if key in self.rows])
+            stale = [row for row in self.db.execute('SELECT path FROM skill_trees') if row[0] not in self.seen]
+            self.db.executemany('DELETE FROM skill_trees WHERE path=?', stale)
+        except (sqlite3.Error, ValueError):
+            pass  # Only a cache: the skills table is committed either way.
 
 
 # Harnesses load every folder under a skills root that holds a SKILL.md, dot-named or
@@ -119,17 +294,18 @@ def _relocate_parked(skills_root, vault):
     return moved, refused
 
 
-def _copy(source, target, expected, vault, source_root=None):
-    if target.exists() and _tree(target, vault) != expected:
+def _copy(source, target, expected, vault, source_root=None, cache=None):
+    # Rechecked by a fresh walk: an edit since the first look must still stop the copy.
+    if target.exists() and _tree(target, vault, cache, True) != expected:
         raise ValueError('skill changed concurrently')
     backup_root = _backup_root(target.parent, vault)
     stage = Path(tempfile.mkdtemp(prefix='.v3-skill-', dir=backup_root))
     try:
         shutil.copytree(source, stage, dirs_exist_ok=True)
-        if _tree(stage, vault) != _tree(source, source_root or vault):
+        if _tree(stage, vault) != _tree(source, source_root or vault, None if source_root else cache, True):
             raise ValueError('source changed during copy')
         if target.exists():
-            if target.is_symlink() or _tree(target, vault) != expected:
+            if target.is_symlink() or _tree(target, vault, cache, True) != expected:
                 raise ValueError('skill changed concurrently')
             backup = backup_root / ('.v3-backup-' + target.name + '-' + uuid.uuid4().hex)
             target.rename(backup)  # Preserved reversible original, never discarded.
@@ -138,6 +314,7 @@ def _copy(source, target, expected, vault, source_root=None):
                 backup.rename(target);raise
         else: stage.rename(target)
     finally:
+        if cache is not None:cache.forget(target)
         if stage.exists():shutil.rmtree(stage)
 
 
@@ -178,14 +355,24 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     result={'synced':[],'conflicts':[],'unmanaged':[],'mode':mode}
     try:
         db.execute('CREATE TABLE IF NOT EXISTS skills(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
+        # Read and hash before taking the write lock; under the lock every skill is only
+        # walked again, so a concurrent worker never waits on a long read.
+        cache=_TreeCache(db)
+        for root in roots:
+            try:entries=[p for p in root.iterdir() if not p.name.startswith('.')]
+            except OSError:continue
+            for entry in entries:
+                try:cache.tree(entry,vault)
+                except (ValueError,OSError):pass
         db.execute('BEGIN IMMEDIATE')
+        cache.begin()
         if skill_import is not None:
             source,name=skill_import
             for root,harness in zip(roots,('.agents','.claude','.kiro')):
                 if _entry_identity(root/name) is not None:
                     suffix='' if harness=='.agents' else ' in '+harness
                     raise ValueError('skill name already exists'+suffix)
-            _copy(source,roots[0]/name,None,vault,source_root=source)
+            _copy(source,roots[0]/name,None,vault,source_root=source,cache=cache)
             # Only an accepted import can replace the stale baseline.
             db.execute('DELETE FROM skills WHERE name=?',(name,))
         # Under the lock, so two syncs never race for the same parked folder.
@@ -240,7 +427,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                     # SKILL.md still has a row and stays a conflict below.
                     result['unmanaged'].append(name)
                     continue
-                hashes=[_tree(p,vault) if exists else None for p,exists in zip(paths,present)]
+                hashes=[_tree(p,vault,cache) if exists else None for p,exists in zip(paths,present)]
                 if previous and any(h is None for h in hashes[:2]):
                     raise ValueError('one-sided removal requires review')
                 # Kiro is a derived mirror. Recreate a missing copy from a reviewed
@@ -253,15 +440,19 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                     raise ValueError('skill source missing')
                 source=next(p for p,value in zip(paths,hashes) if value==h)
                 for target in paths:
-                    current=_tree(target,vault) if target.exists() or target.is_symlink() else None
+                    current=_tree(target,vault,cache) if target.exists() or target.is_symlink() else None
                     if current==h:continue
                     if current is None and mode=='symlink' and target!=paths[0]:
                         try:target.symlink_to(os.path.relpath(source,target.parent),target_is_directory=True)
-                        except OSError:_copy(source,target,None,vault)
-                    else:_copy(source,target,current,vault)
+                        except OSError:_copy(source,target,None,vault,cache=cache)
+                    else:_copy(source,target,current,vault,cache=cache)
                 if h:
                     db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h;result['synced'].append(name)
+            except SkillTooLarge:
+                # Left as it is, never read whole or copied; the reason stays visible.
+                result['unmanaged'].append(name);result.setdefault('too_large',[]).append(name)
             except (ValueError,OSError):result['conflicts'].append(name)
+        cache.save()
         db.commit()
     finally:db.close()
     return result
