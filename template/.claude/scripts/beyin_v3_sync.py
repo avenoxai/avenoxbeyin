@@ -23,7 +23,7 @@ if _MODULE_DIR not in sys.path:
 
 from beyin_v3 import (HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout,
-                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, rejected_dependents, resolve_supersedes)
+                      _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
@@ -210,9 +210,29 @@ def _mapping_value(sub_key, value):
     parsed = _parse_yaml_value(value)
     if isinstance(parsed, dict):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-    if sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and _marker(parsed) == 'untrusted'):
+    if _nested_gate(sub_key, parsed):
         raise ValueError(f'nested {sub_key} is not applied; move it to top-level frontmatter')
     return parsed
+
+
+def _nested_gate(sub_key, value):
+    return sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and _marker(value) == 'untrusted')
+
+
+def _json_nested_gate_key(metadata):
+    """The first exact gate key below the top level of JSON frontmatter, or None (#179 for JSON)."""
+    stack = [value for value in metadata.values() if isinstance(value, (dict, list))]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for sub_key, value in item.items():
+                if _nested_gate(sub_key, value):
+                    return sub_key
+                if isinstance(value, (dict, list)):
+                    stack.append(value)
+        else:
+            stack.extend(value for value in item if isinstance(value, (dict, list)))
+    return None
 
 
 def _parse_frontmatter(text):
@@ -236,8 +256,12 @@ def _parse_frontmatter(text):
         metadata = json.loads(header, object_pairs_hook=_capture_pairs)
         if not isinstance(metadata, dict):
             raise ValueError('frontmatter must be an object')
+        nested = _json_nested_gate_key(metadata)
+        if nested is not None:
+            raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
         normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=top_pairs)
-        return normalized, body, warnings, conflict
+        normalized, trust_warnings = normalize_trust_metadata(normalized, body, pairs=top_pairs)
+        return normalized, body, warnings + trust_warnings, conflict
     metadata = {}
     header_lines = header.splitlines()
     index = 0
@@ -305,7 +329,8 @@ def _parse_frontmatter(text):
                 parsed = items
         metadata[key] = parsed
     normalized, warnings, conflict = normalize_privacy_metadata(metadata)
-    return normalized, body, warnings, conflict
+    normalized, trust_warnings = normalize_trust_metadata(normalized, body)
+    return normalized, body, warnings + trust_warnings, conflict
 
 
 def parse(text):

@@ -279,6 +279,9 @@ Birincil arayuz kaynaklari (erisim 19.10.2026):
 3. Bir sayfada eklentiye bas, "Beyne at" şablonunu seç, istersen **Neden** bölümüne bir satır yaz, ekle.
 
 Web Clipper sayfayı tarayıcının içinden okur; giriş isteyen sayfalar (Gmail, ücretli makale) da böylece yakalanır.
+Şablon kartı `trust: untrusted` ile yazar: kart sayfanın metnini taşıdığı için otomatik bağlama girmez.
+Eski şablonla yazılmış kart da `isle` sayfa metnini `.ham/` altına taşıyana kadar aynı şekilde dışarıda kalır.
+Yeni etiketi almak için `yakala kur` komutundan sonra şablonu eklentiye yeniden içe aktar.
 Bu mevcut istege bagli kurulum, yukaridaki yerel kisayol okuyucularinin gereksinimi degildir.
 
 ### Windows: kısayol dinleyicisi
