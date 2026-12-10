@@ -1085,17 +1085,25 @@ class Server:
     def _resolve(self, store, scope, handle):
         """The deliverable row a handle names, or None: unknown and withheld are the same answer.
 
-        The handle-to-row map is built over the whole deliverable set on every call, and the
-        handle is then looked up in it, so an unknown handle and one whose record is no longer
-        deliverable cost the same work and give the same answer (N8, T2).
+        The handle-to-row map is built from the index alone, over every row that passes the row
+        gates (one keyed digest per row, no file access, no early return), so an unknown and a
+        known handle walk the same rows and compute the same digests (N8, T2). Only the single
+        matched row is then read and judged live; a failed live check returns None exactly as an
+        unknown handle does.
+
+        Accepted limit: a handle that matches costs one more bounded file read than one that does
+        not. Only a local timer could see that, and only for a handle the caller was already
+        given; reading every note on every read to hide it would make a read cost a whole-vault
+        pass.
         """
-        deliverable = {}
+        rows = {}
         for row in scope['rows']:
-            if self._in_row(row, scope) and self._live_one(row, scope):
-                deliverable[self._handle(row)] = row
+            if self._in_row(row, scope):
+                rows[self._handle(row)] = row
         if not isinstance(handle, str) or not HANDLE.fullmatch(handle):
             return None
-        return deliverable.get(handle)
+        row = rows.get(handle)
+        return row if row is not None and self._live_one(row, scope) else None
 
     def _oku(self, values, context):
         store = self._store()
