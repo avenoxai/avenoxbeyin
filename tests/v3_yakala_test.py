@@ -587,7 +587,8 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('kaynak_guveni: guvenilmeyen', raw)
         card = yakala.find_card(self.vault, broken)
         self.assertEqual(card['meta']['baslik'], 'title�')
-        self.assertEqual(card['meta']['yazar'], 'author�')
+        self.assertNotIn('yazar', card['meta'])  # page metadata lives in the private raw record
+        self.assertIn('yazar: "author�"', raw)
         self.assertIn('existing warning', card['meta']['uyari'])
         self.assertIn('Unicode', card['meta']['uyari'])
         self.assertIn('Unicode', first['not'])
