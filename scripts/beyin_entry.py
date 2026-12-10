@@ -1888,6 +1888,34 @@ def print_error(error):
         print(json.dumps(error, ensure_ascii=True), file=sys.stderr)
 
 
+def _guard_scripts_folder(directory):
+    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
+
+    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
+    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
+    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
+    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
+    after the standard library instead."""
+    folder = str(directory)
+    path = Path(directory) / 'beyin_v3_import_guard.py'
+    try:
+        guard = sys.modules.get('beyin_v3_import_guard')
+        known = getattr(guard, '__file__', None)
+        if not known or Path(known).resolve() != path.resolve():
+            guard = type(sys)('beyin_v3_import_guard')
+            guard.__file__ = str(path)  # read by path, never written back as a bytecode cache
+            exec(compile(path.read_bytes(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        protected = guard.protect(folder) is True
+    except Exception:  # an older runtime folder without the guard
+        protected = False
+    if protected:
+        sys.modules['beyin_v3_import_guard'] = guard
+        if sys.path[:1] != [folder]:
+            sys.path.insert(0, folder)
+    elif folder not in sys.path:
+        sys.path.append(folder)
+
+
 def load_cli(directory):
     """The installed CLI module, loaded from its file like every other entry-point command."""
     spec = importlib.util.spec_from_file_location('beyin_installed_cli', directory / 'beyin_v3_cli.py')
@@ -2003,15 +2031,7 @@ def main(argv=None):
         except ValueError as exc:  # JSONDecodeError or UnicodeDecodeError: name the file (#587)
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
-        # After the standard library, serving only Beyin's own modules: a stray json.py or
-        # msvcrt.py in the scripts folder must not replace the standard library.
-        if str(directory) not in sys.path:
-            sys.path.append(str(directory))
-        try:
-            import beyin_v3_import_guard
-            beyin_v3_import_guard.protect(str(directory))
-        except ImportError:  # an older runtime folder without the guard
-            pass
+        _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
         if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():
