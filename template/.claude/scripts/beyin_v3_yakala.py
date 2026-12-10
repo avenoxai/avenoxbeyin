@@ -5934,32 +5934,29 @@ def popup(vault, context=None, state=None, root=None, session=None):
     else:
         field = _round_rect(canvas, pad, y, W - pad, y + 56, 14, fill=P['field'], outline=P['accent'], width=1.5)
         field_focus = lambda on: canvas.itemconfigure(field, outline=P['accent'] if on else P['card_line'])
-    entry = tk.Entry(root, font=_font(15), fg=P['text'], bg=P['field'], insertbackground=P['accent'], insertwidth=2,
-                     selectbackground=P['selected'], selectforeground=P['text'],
+    note_text = tk.StringVar(master=root)
+    entry = tk.Entry(root, textvariable=note_text, font=_font(15), fg=P['text'], bg=P['field'],
+                     insertbackground=P['accent'], insertwidth=2, selectbackground=P['selected'], selectforeground=P['text'],
                      relief='flat', bd=0, highlightthickness=0)
     canvas.create_window(pad + 18, y + 12, window=entry, anchor='nw', width=W - 2 * pad - 36, height=32)
     entry.bind('<FocusIn>', lambda _e: field_focus(True))
     entry.bind('<FocusOut>', lambda _e: field_focus(False))
     placeholder_text = 'Neden kaydediyorsun?' if (url or files or clip_text or sources) else 'Aklındakini yaz…'
-    hint = {'on': False}
+    hint = tk.Label(entry, text=placeholder_text, bg=P['field'], fg=P['faint'], font=_font(15),
+                    anchor='w', bd=0, padx=0, cursor='xterm')
 
-    def show_hint():
-        entry.delete(0, 'end')
-        entry.insert(0, placeholder_text)
-        entry.configure(fg=P['faint'])
-        entry.icursor(0)
-        hint['on'] = True
+    def show_hint(*_args):
+        if note_text.get():
+            hint.place_forget()
+        else:
+            hint.place(x=3, y=0, width=-3, relheight=1, relwidth=1)  # leave the caret visible
+
+    note_text.trace_add('write', show_hint)
+    hint.bind('<Button-1>', lambda _e: (entry.focus_set(), 'break')[-1])
+    hint.bind('<<PasteSelection>>', lambda _e: entry.event_generate('<<PasteSelection>>'))
+    show_hint()
 
     def on_key(event):
-        # Embedded windows sit above canvas items, so the hint lives inside the field itself.
-        if hint['on'] and (event.char and event.char.isprintable() or event.keysym in ('BackSpace', 'Delete')):
-            entry.delete(0, 'end')
-            entry.configure(fg=P['text'])
-            hint['on'] = False
-            if event.keysym in ('BackSpace', 'Delete'):
-                return 'break'
-        if hint['on'] and event.keysym in ('Left', 'Right', 'Home', 'End'):
-            return 'break'
         typed = _typed_char(event.char, getattr(event, 'keysym_num', None))
         if typed:
             # What Entry's own <Key> binding does with the character, instead of its '?'.
@@ -5967,19 +5964,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
             entry.tk.call('::tk::EntryInsert', str(entry), typed)
             return 'break'
 
-    def after_key(_event=None):
-        if not hint['on'] and not entry.get():
-            show_hint()
-    def on_paste(_event=None):
-        if hint['on']:
-            entry.delete(0, 'end')
-            entry.configure(fg=P['text'])
-            hint['on'] = False
     entry.bind('<KeyPress>', on_key)
-    entry.bind('<<Paste>>', on_paste, add='+')
-    entry.bind('<KeyRelease>', after_key)
-    entry.bind('<Button-1>', lambda _e: (entry.focus_set(), entry.icursor(0), 'break')[-1] if hint['on'] else None)
-    show_hint()
     y += 56 + 18
 
     if sources:
@@ -6069,11 +6054,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
     # Clipboard image (#274): shown before it is attached; Tab or a click takes it off or puts it back.
     if image and not windows and sources is None:
         def image_changed(on):
-            nonlocal placeholder_text
             files[:] = [image['path']] if on else []
-            placeholder_text = 'Neden kaydediyorsun?' if on else 'Aklındakini yaz…'
-            if hint['on']:
-                show_hint()
+            hint.configure(text='Neden kaydediyorsun?' if on else 'Aklındakini yaz…')
         y = _image_card(canvas, root, image, y, W, pad, image_changed)
 
     # Footer: a hairline, status on the left, key hints on the right.
@@ -6145,7 +6127,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
             chosen = _source_arguments(sources)
             url, files, text, title = chosen['url'], chosen['files'], chosen['text'], chosen['title']
             extra_urls = chosen['extra_urls']
-        why = '' if hint['on'] else entry.get().strip()
+        why = entry.get().strip()
         request = why  # Keep the current typed request, including repeated URLs and note-only captures.
         if send_agent and not request:
             canvas.itemconfigure(status, text='Ajana vereceğin isteği yaz', fill=P['accent'])
@@ -7730,13 +7712,19 @@ def _win_hwnd(root):
 
 
 def _win_dpi():
-    """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context."""
+    """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context.
+
+    The windows are laid out in 96-DPI pixels while Tk sizes fonts in points, so the thread stays
+    DPI-unaware: Windows scales the whole window and, with GDI scaling, still draws text and lines
+    at the display's DPI. A per-monitor-aware thread doubled the fonts at 200% inside unscaled cards.
+    """
     try:
         import ctypes as C
         user = C.WinDLL('user32')
         user.SetThreadDpiAwarenessContext.argtypes = [C.c_void_p]
         user.SetThreadDpiAwarenessContext.restype = C.c_void_p
-        user.SetThreadDpiAwarenessContext(C.c_void_p(-4))
+        if not user.SetThreadDpiAwarenessContext(C.c_void_p(-5)):  # UNAWARE_GDISCALED, Windows 10 1809+
+            user.SetThreadDpiAwarenessContext(C.c_void_p(-1))  # UNAWARE: bitmap-scaled, same layout
     except (OSError, AttributeError):
         pass
 
@@ -8121,6 +8109,12 @@ def _bootstrap_with_retry(domain, agent, retries=5, delay=0.2):
 
 def _launch_agent():
     return Path.home() / 'Library/LaunchAgents' / (LAUNCH_LABEL + '.plist')
+
+
+def _launch_log():
+    """launchd opens this file before it starts the listener and fails the job with EX_CONFIG (78)
+    when it cannot: a vault state on an external volume must not hold it, so it lives in the user's Library."""
+    return Path.home() / 'Library/Logs/beyin-yakala.log'
 
 
 def _listener_ok(wait=1.2):
@@ -8511,7 +8505,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         plist = {'Label': LAUNCH_LABEL, 'RunAtLoad': True, 'KeepAlive': True,
                  'ProgramArguments': [sys.executable, str(runner), 'dinle', '--vault', str(vault),
                                       '--keycode', str(keycode), '--mods', str(modifiers)],
-                 'ProcessType': 'Interactive', 'StandardErrorPath': str(state / 'yakala' / 'dinleyici.log'),
+                 'ProcessType': 'Interactive', 'StandardErrorPath': str(_launch_log()),
                  'EnvironmentVariables': {'PATH': _mac_path(),
                                           'LANG': 'en_US.UTF-8'}}
         agent = _launch_agent()
@@ -8519,6 +8513,7 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         if previous and previous != str(vault):
             done['onceki_vault'] = previous  # the hotkey moves to this vault
         agent.parent.mkdir(parents=True, exist_ok=True)
+        _launch_log().parent.mkdir(parents=True, exist_ok=True)
         domain = 'gui/' + str(os.getuid())
         subprocess.run(['launchctl', 'bootout', domain + '/' + LAUNCH_LABEL], capture_output=True)
         agent.write_bytes(plistlib.dumps(plist))

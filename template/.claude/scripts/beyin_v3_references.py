@@ -241,7 +241,7 @@ def _wiki_dead(vault, source, target, index):
 
 
 def _link_dead(vault, source, target, index):
-    target = unquote(target.strip('<>')).split('#', 1)[0].split('?', 1)[0].strip()
+    target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0]).strip()
     if not target or target.startswith('//') or PLACEHOLDER & set(target):
         return None
     if SCHEME.match(target) and not _absolute(target):  # `C:\\x` is a drive, not a one-letter URI

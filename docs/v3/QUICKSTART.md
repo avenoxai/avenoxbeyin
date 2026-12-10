@@ -281,11 +281,15 @@ CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olma
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
 için sonraki çağrılarda aynı kimliği ver. Yeni veya güncellenen Checkpoint
 kartlarının başlığında ham kimlik değil, receipt oturum anahtarının ilk sekiz
-karakteri kullanılır. Paralel oturum işareti etkin kaldıkça `companion-compact`
-bu kartın tamamını canlı dosyada tutar. Eski sürümde ham kimlik önekiyle yazılmış
+karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son gerçek
+isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç
+çağrıları ve yanıtın bitmesi bu süreyi uzatmaz. Eski sürümde ham kimlik önekiyle yazılmış
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 
-`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Bir metni değiştirmek için
+`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
+aktif bölümün dışındaysa (ör. `## Closed Threads` altında) isteğin Threads adımlarının
+hiçbiri yazılmaz ve kapalı konu yeniden açılmaz; `steps.threads` `needs_attention` döner.
+Bir metni değiştirmek için
 `{"old": "eski metin", "new": "yeni metin"}` kullan. `learn` içindeki `source`
 verildiyse mevcut bir vault dosyasını göstermelidir. `chat_trace` seçeneği bir
 kısa metin alır ve sohbet izi açıkken geçerlidir. Bunun için Claude veya Codex'in
@@ -505,10 +509,12 @@ headings first, then legacy active `Status`/`Durum` records, then list topics.
 In mixed legacy-status/list documents, the legacy count wins; use one topic format
 consistently. Code fences and frontmatter are never list topics.
 
-Task triage ignores fenced examples when reading body-level `status:` lines and
+Task triage ignores fenced and indented code examples when reading body-level `status:` lines and
 fallback headings. An example `status: done` cannot hide an open task, and an
 example heading cannot replace its title. Frontmatter and unfenced legacy status
-lines keep their existing behavior.
+lines keep their existing behavior. Any line indented by four or more spaces or a
+tab counts as an example, also under a list item or right after a paragraph line;
+write a real legacy `status:` line with at most three leading spaces.
 
 Task and knowledge-note timestamps accept both `+0300` and `+03:00` as UTC offsets.
 Tasks with no valid frontmatter date remain undated, including dates with invalid offsets such as `+0360` or `+03:60`.

@@ -23,6 +23,14 @@ import beyin_v3_chat_trace
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
 
+
+class HiddenThread(ValueError):
+    """A next step would land outside the Threads section the opening shows (#1407)."""
+
+
+def _hidden_thread(error):
+    return {"status": "needs_attention", "message": str(error)}
+
 def goal_setting(state, setting=None):
     path = Path(state) / 'session-goal.enabled'
     if setting == 'on':
@@ -283,6 +291,20 @@ def _prepare_threads(content, threads, session):
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
             if matches:
+                try:
+                    _, body = parse(content)
+                except ValueError:
+                    body = content
+                offset = len(content) - len(body)
+                opening, closed = thread_section(body)
+                at = matches[0].start() - offset
+                # The opening shows body[opening:closed] (excerpt); a step elsewhere, as under
+                # a closed heading, would be reported written yet never seen. The user closed
+                # that thread, so it is not reopened here either.
+                if opening is not None and not (opening <= at and (closed is None or at < closed)):
+                    raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
+                                       "the opening shows (e.g. under Closed Threads); "
+                                       "no Threads step of this request was written")
                 start = matches[0].end()
                 boundaries = starts + headings(content, 2) + headings(content, 1)
                 end = min((pos for pos in boundaries if pos >= start), default=len(content))
@@ -460,12 +482,16 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     updated, _ = _prepare_threads(content, threads_data, session)
                     if updated is not None and updated != content:
                         preview_overrides["Threads.md"] = updated
+                except HiddenThread as exc:
+                    steps["threads"] = _hidden_thread(exc)
                 except (ValueError, TypeError, AttributeError, NoteConflict, OSError, UnicodeError):
                     pass
         else:
             try:
                 threads_rel = (companion_dir / "Threads.md").relative_to(vault).as_posix()
                 steps["threads"] = _update_threads(sync, threads_rel, threads_data, session)
+            except HiddenThread as exc:
+                steps["threads"] = _hidden_thread(exc)
             except Exception as exc:
                 steps["threads"] = {"status": "error", "message": str(exc)}
 
@@ -520,6 +546,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 links = receipt_data.get("links")
                 harness_val = harness or "manual"
                 sess_id = session or None
+                if isinstance(sess_id, str) and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sess_id):
+                    # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
+                    # `Receipt session=`. Accepted IDs are passed on unchanged, as before.
+                    sess_id = receipt_session(sess_id)
 
                 receipt_res = sync.receipt(
                     event_id=event_id,

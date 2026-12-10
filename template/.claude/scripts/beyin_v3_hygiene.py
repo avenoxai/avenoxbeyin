@@ -25,10 +25,12 @@ before any word match so a rule cannot silently stop applying on a real
 folder name.
 """
 from datetime import datetime
+from itertools import chain
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -678,6 +680,22 @@ def promotion(vault, state, days=30, limit=8):
             'cold': cold[:limit], 'truncated': len(cold) > limit}
 
 
+def _only_entry_bytecode(cache):
+    """Recognize a nonempty root cache containing only CPython bytecode for beyin.py."""
+    try:
+        info = cache.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+            return False
+        with os.scandir(cache) as entries:
+            first = next(entries, None)
+            if first is None:
+                return False
+            return all(re.fullmatch(r'beyin\.cpython-[0-9]+(?:\.opt-[A-Za-z0-9]+)?\.pyc', entry.name)
+                       and entry.is_file(follow_symlinks=False) for entry in chain((first,), entries))
+    except OSError:
+        return False
+
+
 def boundary(vault):
     """Repository and vault-root boundary checks; information for the doctor.
 
@@ -722,6 +740,9 @@ def boundary(vault):
             continue
         for name in folders:
             if name in CODE_DIRS:
+                if (relative_dir == '.' and name == '__pycache__' and 'beyin.py' in files
+                        and _only_entry_bytecode(vault / name)):
+                    continue
                 code.append(name if relative_dir == '.' else relative_dir + '/' + name)
         # Never descend into hidden folders or code trees: they are the finding, and a
         # node_modules walk would cost the doctor its latency on exactly the vault it warns about.
