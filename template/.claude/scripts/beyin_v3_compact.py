@@ -135,9 +135,10 @@ def _record(kind, source, identity, payload, newline):
 def _apply_delta(base, parts, limit=None):
     """Rebuild a version from ordered [start, end] slices of `base` and literal strings.
 
-    With `limit`, a version longer than `limit` characters is refused before it is built.
+    With `limit`, a version longer than `limit` characters is refused before it is built:
+    every part is checked first, so a refused delta copies nothing.
     """
-    out, size = [], 0
+    size = 0
     for part in parts:
         if isinstance(part, str):
             size += len(part)
@@ -148,8 +149,7 @@ def _apply_delta(base, parts, limit=None):
             raise ValueError('invalid archive slice')
         if limit is not None and size > limit:
             raise ValueError('archive delta exceeds the work budget')
-        out.append(part if isinstance(part, str) else base[part[0]:part[1]])
-    return ''.join(out)
+    return ''.join(part if isinstance(part, str) else base[part[0]:part[1]] for part in parts)
 
 
 def _newline_equivalent_record(content, start, size, digest):
@@ -216,6 +216,8 @@ def _records(content, source, restore=None):
     deltas a compaction rebuilds, each get a budget per archive (ARCHIVE_WORK_CHARS plus a few
     times the archive's length), so a crafted archive cannot stall a compaction that holds the
     note lock. Damaged real records cost about three times their own length and stay inside it.
+    Once the header budget is spent, every later header is plain text, because telling a real
+    record from a crafted one costs a hash; a delta refused for its size copies nothing.
     """
     moves, fulls, deltas, spans = {}, {}, [], []
     latest_full, end = None, 0
@@ -341,7 +343,8 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
     """
     source = _source(target, name, vault)
     locations = {} if locations is None else locations
-    marker = BACKUP.format(len(backup)) if backup is not None else None
+    # Built once: a gap test per verified record must not copy the backup each time.
+    needles = [BACKUP.format(len(backup)) + nl + nl + backup for nl in ('\n', '\r\n')] if backup is not None else []
     # Under the lock only the backup about to be written needs its delta rebuilt.
     restore = None if now is None else () if backup is None else (_hash(backup),)
     moves, versions = {}, {}
@@ -355,7 +358,7 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
             locations.setdefault(identity, relative)
         # Bind a legacy payload to its backup heading; the same text in moved
         # history, inside a record or next to a bare marker is not a snapshot.
-        if marker is not None and any(marker + nl + nl + backup in gap for gap in gaps for nl in ('\n', '\r\n')):
+        if needles and any(needle in gap for gap in gaps for needle in needles):
             locations.setdefault(_hash(backup), relative)
     return moves, versions
 
@@ -1347,6 +1350,9 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 report.update(archive=archive_relative, chars_after=companion_chars(name, result['live']),
                               within_limit_after=companion_chars(name, result['live']) <= limit)
                 backup = None if report['within_limit_after'] else result['live']
+                if backup is not None and _hash(backup) not in locations:
+                    # The scan above rebuilt only the pre-retry backup's delta; look up this one.
+                    locations = None
             else:
                 added.append(newline + heading + str(result['moved_chars']) + ' karakter taşındı' + newline + newline
                              + _record('move', source, identity, relink_for_archive(result['archive'], text, relative),

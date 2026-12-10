@@ -188,12 +188,23 @@ class ArchiveScanTest(Base):
         # the rest of the archive for a newline-converted closing.
         self.write(self.last, cards())
         header = '<!-- beyin-compact-v1: {"chars": 999999999, "sha256": "%s"} -->\n' % ('0' * 64)
-        self.archive_of(header * (512 * 1024 // len(header)))
-        started = time.monotonic()
-        report = self.compact()['files']['Last-Session.md']
-        elapsed = time.monotonic() - started
+        length = self.archive_of(header * (512 * 1024 // len(header)))
+        # Count the span each newline-converted lookup may scan, not the wall clock.
+        real, scanned = compact_module._newline_equivalent_record, []
+
+        def counting(content, start, size, digest):
+            end = min(len(content), start + 2 * size + 2 + len(compact_module.RECORD_END))
+            scanned.append(max(0, end - start))
+            return real(content, start, size, digest)
+
+        with mock.patch.object(compact_module, '_newline_equivalent_record', counting):
+            started = time.monotonic()
+            report = self.compact()['files']['Last-Session.md']
+            elapsed = time.monotonic() - started
         self.assertEqual(report['status'], 'compacted')
-        self.assertLess(elapsed, 8.0, 'unverified headers must share one linear budget per archive')
+        self.assertLess(sum(scanned), WORK_FLOOR + 16 * length,
+                        'unverified headers must share one linear budget per archive')
+        self.assertLess(elapsed, 8.0)
 
     def test_headers_aimed_at_one_closing_do_not_hash_the_archive_once_each(self):
         # Every header's length ends exactly at the one closing line, with a wrong digest:
@@ -244,6 +255,38 @@ class ArchiveScanTest(Base):
             source = compact_module._source(self.directory, 'Last-Session.md', self.vault)
             compact_module._records(self.full(base) + self.delta(base, wanted, [whole] * 300), source, restore=None)
         self.assertLess(max(hashed), 4 * len(base), 'the recovery path rebuilt many copies of a base')
+
+    def compact_counting_copies(self):
+        """Report of a compaction plus the characters copied out of delta bases, refused deltas included."""
+        real, copied, wrapped = compact_module._apply_delta, [], {}
+
+        class Counting(str):
+            def __getitem__(self, key):
+                piece = str.__getitem__(self, key)
+                if isinstance(key, slice):
+                    copied.append(len(piece))
+                return piece
+
+        def counting(base, parts, limit=None):
+            if id(base) not in wrapped:
+                wrapped[id(base)] = (base, Counting(base))
+            return real(wrapped[id(base)][1], parts, limit)
+
+        with mock.patch.object(compact_module, '_apply_delta', counting):
+            report = self.compact()['files']['Last-Session.md']
+        return report, sum(copied)
+
+    def test_deltas_refused_while_built_cost_nothing_or_are_charged(self):
+        # Delta records that claim the backup's identity and go over their size bound only at a
+        # later slice: each one used to copy most of its base first and was never charged for it.
+        wanted = compact_module._hash(self.oversized_card())
+        base = 'x' * (128 * 1024)
+        almost = '[0, %d]' % (len(base) - 1)
+        length = self.archive_of(self.full(base) + ''.join(
+            self.delta(base, wanted, [almost, almost, '"%d"' % salt]) for salt in range(2000)))
+        report, copied = self.compact_counting_copies()
+        self.assertEqual((report['status'], report['backup']), ('needs_rewrite', 'written'))
+        self.assertLess(copied, WORK_FLOOR + 16 * length, 'refused deltas copied their base once each')
 
     def test_a_real_delta_backup_is_still_found(self):
         # Only the backup about to be written is rebuilt: deltas of other versions are skipped,
@@ -307,6 +350,43 @@ class ArchiveScanTest(Base):
         moves, versions, latest, _ = compact_module._records(record + crlf, 's.md')
         self.assertEqual(moves, {'id1': 'payload'})
         self.assertEqual(latest, compact_module._hash('a\r\nb'))
+
+
+class CrossMonthRetryTest(unittest.TestCase):
+    """A retry in a later month still finds the delta backup the crashed run committed."""
+
+    def test_a_cross_month_retry_reuses_its_delta_backup(self):
+        october = datetime(2026, 10, 20, 12, tzinfo=timezone.utc)
+        november = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
+        active = '# Threads\n\n## Active Threads\n### Örnek konu\n' + 'Çözülmemiş örnek ayrıntı burada duruyor.\n' * 320
+        closed = '\n## Closed Threads\n### Eski konu\n' + 'kapanmış ayrıntı satırı.\n' * 40
+        tmp = tempfile.TemporaryDirectory(prefix='compact-archive-retry-')
+        self.addCleanup(tmp.cleanup)
+        vault = Path(tmp.name).resolve() / 'vault'
+        target = vault / COMPANION
+        target.mkdir(parents=True)
+        state = Path(tmp.name).resolve() / 'state'
+        live = target / 'Threads.md'
+        live.write_bytes(active.encode('utf-8'))
+        first = compact_module.compact(vault, state, now=october)['files']['Threads.md']
+        self.assertEqual((first['status'], first.get('backup'), first.get('backup_format')),
+                         ('needs_rewrite', 'written', 'full'))
+        live.write_bytes((active + closed).encode('utf-8'))
+        real = compact_module._write
+
+        def crash_on_live(path, text):
+            if Path(path).name == 'Threads.md':
+                raise OSError('live write crash')
+            return real(path, text)
+
+        with mock.patch.object(compact_module, '_write', crash_on_live), self.assertRaises(OSError):
+            compact_module.compact(vault, state, now=october)
+        archives = target / 'Arşiv'
+        self.assertIn('"kind": "delta"', (archives / 'Threads-2026-10.md').read_text(encoding='utf-8'))
+        retry = compact_module.compact(vault, state, now=november)['files']['Threads.md']
+        self.assertEqual((retry['backup'], retry['backup_archive']),
+                         ('exists', f'{COMPANION}/Arşiv/Threads-2026-10.md'))
+        self.assertFalse((archives / 'Threads-2026-11.md').exists(), 'no redundant copy in a new month')
 
 
 class LateSaveTest(Base):
