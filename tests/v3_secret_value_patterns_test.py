@@ -274,7 +274,11 @@ class SecretValuePatternsTest(unittest.TestCase):
                 ('setx API_KEY """Xy7kL9amN2pQ"""', '[REDACTED]'),
                 ('--password ""Xy7kL9amN2pQ""', '[REDACTED]'),
                 ("password=''Xy7kL9amN2pQ''", '[REDACTED]'),
-                ('token = ""Xy7kL9amN2pQ""', '[REDACTED]')):
+                ('token = ""Xy7kL9amN2pQ""', '[REDACTED]'),
+                # The escape may also be the first character of the value (shlex.quote output).
+                ("export DB_PASSWORD=''\"'\"'Xy7kL9amN2pQ'", 'export [REDACTED]'),
+                ("export DB_PASSWORD=''\\''Xy7kL9amN2pQ'", 'export [REDACTED]'),
+                ('$env:DB_PASSWORD = """""Xy7kL9amN2pQ"', '$env:[REDACTED]')):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (expected, 1))
                 self.assert_secret(text, ('L9amN2pQ',))
@@ -327,12 +331,20 @@ class SecretValuePatternsTest(unittest.TestCase):
             "export DB_PASSWORD='Xy7k'\"'\"'L9amN2pQ'; npm start",
             'mysql --password "Xy7k`"L9amN2pQ" -h db',
             'password = """Xy7kL9amN2pQ"""',
-            '--password ""Xy7kL9amN2pQ"" -h db')
+            '--password ""Xy7kL9amN2pQ"" -h db',
+            # A value whose first character is an escaped quote.
+            'export DB_PASSWORD="\\"Xy7kL9amN2pQ"; npm start',
+            'export DB_PASSWORD="\\"\\"Xy7kL9amN2pQ"; npm start',
+            "export DB_PASSWORD=''\"'\"'Xy7kL9amN2pQ'; npm start",
+            "export DB_PASSWORD=''\\''Xy7kL9amN2pQ'; npm start",
+            '$env:DB_PASSWORD = """""Xy7kL9amN2pQ"; npm start',
+            'mysql --password "\\"Xy7kL9amN2pQ" -h db')
         save(self.vault, {'secret_filter': True})
         engine = SyncEngine(self.vault, self.state)
         for index, command in enumerate(commands):
             once = json.dumps({'label': 'dev', 'command': command})
-            for text in (once, json.dumps({'args': [once]})):
+            twice = json.dumps({'args': [once]})
+            for text in (once, twice, json.dumps([twice])):
                 with self.subTest(text=text):
                     result = self.assert_secret(text, ('L9amN2pQ',))
                     self.assertIn('"label', result)
@@ -419,7 +431,9 @@ class SecretValuePatternsTest(unittest.TestCase):
                      'password: \\"a' + '\\"\\"' * 30000, 'password: \\"a' + '\\\\\\"' * 30000,
                      'password: \\"' + '`\\"' * 30000, "password: 'a" + "'\\\\''" * 20000,
                      ('password: \\"aaaa\\"\\"bbbbbbbb\\" ') * 20000,
-                     'password: \\"\\"\\"' + 'a\\"\\"\\"' * 20000):
+                     'password: \\"\\"\\"' + 'a\\"\\"\\"' * 20000,
+                     'password: "' + '""' * 50000, "password: '" + "'\"'\"'" * 20000,
+                     'password: \\"' + '\\"\\"' * 50000, 'password: \\"' + '\\\\\\"' * 50000):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 redact(text, self.state)
