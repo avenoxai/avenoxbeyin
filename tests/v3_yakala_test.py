@@ -1059,7 +1059,9 @@ class YakalaUnitTest(unittest.TestCase):
                 patch.object(yakala, '_try', return_value=(0, 'tek satir neden\n')) as ask:
             result = yakala._popup_fallback(self.vault, {'metin': 'kopyalanan paragraf'})
         self.assertEqual(ask.call_args[0][0][0], '/usr/bin/kdialog')
-        self.assertIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        # argv is readable by every local account: the dialog names the kind and length, not the text.
+        self.assertNotIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        self.assertIn('Panodaki metin (19 karakter)', ask.call_args[0][0][4])
         self.assertEqual(result['status'], 'yakalandi')
         card = yakala.cards(self.vault)[0]
         self.assertIn('kopyalanan paragraf', card['body'])
@@ -1167,7 +1169,8 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_dialog_never_takes_clipboard_text_as_an_option(self):
         hostile = '--password\x00 <b>kalin</b> a_b C:\\new\\tab\n--geticon ' + 'x' * 300
-        shown = ('--password  <b>kalin</b> a_b C:\\new\\tab --geticon ' + 'x' * 300)[:120].replace('\\', '\\\\')
+        # The clipboard never reaches argv (other accounts read it): only its kind and length are shown.
+        shown = 'Panodaki metin (%d karakter)' % len(hostile)
         _, kdialog = self._linux_fallback({'metin': hostile})
         self.assertEqual(kdialog, ['/usr/bin/kdialog', '--title', 'Beyne at', '--inputbox', 'Neden kaydediyorsun?\n' + shown, ''])
         _, zenity = self._linux_fallback({'metin': hostile}, tools=('zenity',))
