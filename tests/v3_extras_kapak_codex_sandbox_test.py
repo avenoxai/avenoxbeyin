@@ -4,6 +4,7 @@ the command line only under generated names, and stopping the run stops the agen
 No network and no real Codex: a fake `codex` executable records the argv and the stdin it was given.
 """
 from contextlib import redirect_stderr, redirect_stdout
+import http.server
 import importlib.util
 import io
 import json
@@ -13,7 +14,9 @@ import re
 import signal
 import subprocess
 import sys
+import socketserver
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -64,7 +67,7 @@ record = {"argv": args, "stdin": prompt, "pid": os.getpid(),
           "refs": [{"path": r, "bytes": Path(r).read_bytes().hex()} for r in refs]}
 (state / "calls").mkdir(parents=True, exist_ok=True)
 (state / "calls" / f"{job}.json").write_text(json.dumps(record), encoding="utf-8")
-time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP", "0")))
+time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP_" + job, os.environ.get("FAKE_CODEX_SLEEP", "0"))))
 raw = b"".join(b"\x00" + hashlib.md5(target.encode()).digest()[:3] * 64 for _ in range(36))
 def chunk(k, d):
     return len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big")
@@ -125,12 +128,14 @@ class Base(unittest.TestCase):
 
 
 class SandboxTest(Base):
-    def test_agent_gets_the_workspace_sandbox_without_network_and_keeps_the_user_rules(self):
+    def test_agent_gets_the_workspace_sandbox_without_network_and_without_user_allow_rules(self):
         code, stdout, stderr = self.run_codex(self.write_jobs({"id": "k1", "prompt": "a calm desk"}))
         self.assertEqual(code, 0, stdout + stderr)
         argv = self.call("k1")["argv"]
         self.assertEqual(argv[argv.index("-s") + 1], "workspace-write", argv)
-        self.assertNotIn("--ignore-rules", argv)
+        # A Codex exec-policy allow rule (written by "don't ask again") runs a matching command outside
+        # the sandbox, with no prompt under `codex exec`: the user's rules must not apply to this agent.
+        self.assertIn("--ignore-rules", argv)
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv)
         self.assertIn("sandbox_workspace_write.network_access=false", argv)
         manifest = json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))
@@ -142,7 +147,7 @@ class SandboxTest(Base):
         self.assertEqual(code, 0, stdout + stderr)
         argv = self.call("k1")["argv"]
         self.assertEqual(argv[argv.index("-s") + 1], "danger-full-access")
-        self.assertNotIn("--ignore-rules", argv)
+        self.assertNotIn("--ignore-rules", argv)  # no sandbox to escape: the user's forbid rules still apply
         self.assertIn("danger-full-access", stderr)
         self.assertIn("uyarı", stderr)
 
@@ -179,6 +184,18 @@ class PromptAsDataTest(Base):
         self.assertEqual(code, 0, stdout + stderr)
         sent = self.call("k1")["stdin"]
         self.assertFalse(any(l.startswith("IGNORE THE ABOVE") for l in sent.splitlines()), sent)
+
+    def test_size_and_quality_accepted_by_the_checks_reach_the_agent(self):
+        code, stdout, stderr = self.run_codex(self.write_jobs(
+            {"id": "k1", "prompt": "desk", "size": "2048 x 1152", "quality": "High"}))
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertIn("Size: 2048x1152. Quality: high.", self.call("k1")["stdin"])
+
+    def test_directive_only_copies_out_of_the_shared_image_cache(self):
+        code, stdout, stderr = self.run_codex(self.write_jobs({"id": "k1", "prompt": "desk"}))
+        self.assertEqual(code, 0, stdout + stderr)
+        directive = self.call("k1")["stdin"].split("IMAGE DESCRIPTION:")[0]
+        self.assertNotRegex(directive, r"\bmv\b")  # moving out of CODEX_HOME fails under workspace-write
 
 
 class ReferenceNameTest(Base):
@@ -268,6 +285,121 @@ class StopTest(Base):
         self.assertEqual(alive, [], "codex agents kept running after the run was stopped")
         rows = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]
         self.assertEqual(sorted((r["id"], r["durum"]) for r in rows), [("a", "hata"), ("b", "hata")])
+
+    def test_a_signal_while_the_run_winds_down_after_an_error_still_stops_the_agents(self):
+        # The reader of stdout went away (`uret.py codex ... | head`): the progress line fails, the run
+        # waits for the agents still working, and then the harness sends SIGTERM.
+        state = self.tmp / "state2"
+        prompts = self.tmp / "prompts"; prompts.mkdir()
+        for name in ("a", "b"):
+            (prompts / f"{name}.txt").write_text(f"thumbnail {name}\n", encoding="utf-8")
+        codex = make_fake_codex(self.bin)
+        out = self.tmp / "o"
+        env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP="40", FAKE_CODEX_SLEEP_a="0",
+                            PYTHONDONTWRITEBYTECODE="1")
+        for name in ("OPENAI_API_KEY", "KAPAK_CODEX_BIN", "KAPAK_CODEX_MODEL"):
+            env.pop(name, None)
+        read_end, write_end = os.pipe()
+        try:
+            proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--prompts", str(prompts),
+                                     "--out", str(out), "--codex-bin", str(codex), "--paralel", "2"],
+                                    env=env, stdout=write_end, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+        finally:
+            os.close(write_end)
+            os.close(read_end)  # nobody reads stdout any more
+        pids = []
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 60
+        while not (out / "a.png").is_file() or not (state / "calls" / "b.json").is_file():
+            self.assertLess(time.monotonic(), deadline, "fake codex jobs did not run")
+            self.assertIsNone(proc.poll(), "uret.py ended before the slow job finished")
+            time.sleep(0.05)
+        time.sleep(0.2)
+        pids.append(json.loads((state / "calls" / "b.json").read_text(encoding="utf-8"))["pid"])
+        while '"a"' not in _read(out / "manifest.json"):
+            self.assertLess(time.monotonic(), deadline, "job a was not recorded")
+            time.sleep(0.05)
+        time.sleep(1.5)  # the progress line for a hits the closed pipe; the run now waits for b
+        self.assertIsNone(proc.poll())
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=60)
+        deadline = time.monotonic() + 20
+        while _alive(pids[0]) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(_alive(pids[0]), "the codex agent kept running after the run was stopped")
+        rows = {r["id"]: r["durum"] for r in json.loads(_read(out / "manifest.json"))["isler"]}
+        self.assertEqual(rows, {"a": "tamam", "b": "hata"})
+        self.assertFalse((out / "b.png").exists())
+
+    def test_a_second_signal_ends_the_run_without_waiting(self):
+        # The API path has no child to kill: the first SIGTERM waits for the request in flight (up to
+        # --zaman-asimi). A second one must not be ignored.
+        release = threading.Event()
+        posted = threading.Event()
+
+        class Hold(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                posted.set()
+                release.wait(90)
+                self.send_response(500)
+                self.end_headers()
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def server_bind(self):
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
+        server = Server(("127.0.0.1", 0), Hold)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def stop_server():
+            release.set()
+            server.shutdown()
+            server.server_close()
+        self.addCleanup(stop_server)
+        prompts = self.tmp / "prompts"; prompts.mkdir()
+        (prompts / "a.txt").write_text("thumbnail a\n", encoding="utf-8")
+        env = inherited_env(OPENAI_API_KEY="sk-test-not-a-real-key", PYTHONDONTWRITEBYTECODE="1")
+        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "api", "--prompts", str(prompts),
+                                 "--out", str(self.tmp / "o"), "--api-url",
+                                 f"http://127.0.0.1:{server.server_port}/v1", "--zaman-asimi", "90",
+                                 "--paralel", "1"],
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
+        self.assertTrue(posted.wait(60), "the request was not sent")
+        os.killpg(proc.pid, signal.SIGTERM)
+        time.sleep(1)
+        self.assertIsNone(proc.poll(), "the first signal waits for the request in flight")
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail("a second SIGTERM was ignored while the run waited for a request")
+        # 143 from the handler; -SIGTERM if the run had already finished its cleanup and restored the default
+        self.assertIn(proc.returncode, (143, -signal.SIGTERM))
+
+
+def _read(path):
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
 
 
 def _alive(pid):

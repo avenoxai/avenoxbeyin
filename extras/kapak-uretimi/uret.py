@@ -98,6 +98,9 @@ KIRP_DESEN = re.compile(r'(?<![A-Za-z0-9])s[k]-[A-Za-z0-9_*\-]{6,}')  # hata met
 
 # Ctrl-C ile durdurulunca kurulur: yeni API isteği ya da yeni codex süreci başlatılmaz.
 KESILDI = threading.Event()
+# Sinyal işleyicisi için kilitsiz işaret: KESILDI.set() kendi kilidini alır, işleyici onun ortasına
+# gelirse aynı kilidi ikinci kez isteyip takılırdı.
+DURDURMA = {'basladi': False}
 
 
 class Sonlandirildi(KeyboardInterrupt):
@@ -571,6 +574,7 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     cikti.kaydet()
     results = []
     KESILDI.clear()
+    DURDURMA['basladi'] = False
 
     def guvenli(job):
         """Beklenmeyen bir hata tek işi düşürür, bütün koşuyu değil."""
@@ -582,9 +586,9 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             return row
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, paralel))
-    futures = {}
-    eski_isleyiciler = _sonlandirmayi_yakala()
+    futures, eski_isleyiciler, kesinti = {}, {}, None
     try:
+        eski_isleyiciler = _sonlandirmayi_yakala()
         futures = {pool.submit(guvenli, job): job for job in todo}
         for future in cf.as_completed(futures):
             row = future.result()
@@ -604,7 +608,18 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
         raise
     finally:
         try:
-            pool.shutdown(wait=True, cancel_futures=True)
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except KeyboardInterrupt as exc:
+                # Başka bir hatadan sonra (kapanan stdout, dolu disk) işler beklenirken gelen durdurma:
+                # ajanları durdur, kalan kaydı yine yaz, sonra durdurmayı bildir.
+                kesinti = exc
+                durdur_hepsi()
+                for future in futures:
+                    future.cancel()  # yalnız başlamamış olanlar iptal olur
+                # Kesilen join, hala çalışan iş parçacığını bitmiş sayabilir (bpo-45274): ikinci bir shutdown
+                # beklemeden döner. Sonuçları işlerin kendisinden bekle.
+                cf.wait(futures)
             kayitli = {id(r) for r in results}
             for future in futures:  # durdurma sırasında biten işler de manifest'e girsin
                 if future.done() and not future.cancelled():
@@ -618,6 +633,8 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             cikti.galeri()
         finally:
             _isleyicileri_geri_koy(eski_isleyiciler)
+        if kesinti is not None:
+            raise kesinti
     made = sum(r['durum'] == 'tamam' for r in results)
     failed = sorted(r['id'] for r in results if r['durum'] == 'hata')
     print(f"bitti: {made} üretildi, {len(jobs) - len(todo)} atlandı, {len(failed)} hata, {run['sure_sn']} sn"
@@ -803,23 +820,41 @@ def surec_oldur(proc):
 
 
 def durdur_hepsi():
+    DURDURMA['basladi'] = True
     KESILDI.set()
     with CANLI_KILIT:
         for proc in list(CANLI):
             surec_oldur(proc)
 
 
+def _hemen_cik(signum):
+    """İkinci durdurma isteği: beklemeden çık. Kilidi alma (sinyal kilidi tutan satırın ortasına
+    gelmiş olabilir); kalan ajanları yine durdur."""
+    for _ in range(3):
+        try:
+            kalan = list(CANLI)
+            break
+        except RuntimeError:  # başka bir iş parçacığı kümeyi o an değiştirdi
+            kalan = []
+    for proc in kalan:
+        surec_oldur(proc)
+    os._exit(128 + signum)
+
+
 def _sonlandirmayi_yakala():
     """SIGTERM ve SIGHUP'u (Windows'ta SIGBREAK) Ctrl-C gibi ele al: alt süreçler kendi oturumlarında
     çalıştığı için betiğin grubuna giden sinyal onlara ulaşmaz; temizlenmezlerse sahipsiz kalırlar.
-    Eski işleyicileri döndürür. Yok sayılan bir sinyale (nohup) dokunmaz."""
+    Durdurma sürerken gelen ikinci sinyal beklemeden çıkar. Eski işleyicileri döndürür. Yok sayılan bir
+    sinyale (nohup) dokunmaz."""
     if threading.current_thread() is not threading.main_thread():
         return {}
 
     def isleyici(signum, frame):
-        if KESILDI.is_set():
-            return  # durdurma zaten sürüyor: temizliği yarıda kesme
-        KESILDI.set()
+        if DURDURMA['basladi'] or KESILDI.is_set():
+            _hemen_cik(signum)  # durdurma zaten sürüyor ve yine isteniyor: yolda olanı bekleme
+        # Ajanları burada durdur: sinyal ana iş parçacığını hangi satırda yakalarsa yakalasın (bir hatadan
+        # sonra işler beklenirken de) çocuklar sahipsiz kalmaz. durdur_hepsi kilit almadan önce işareti kurar.
+        durdur_hepsi()
         raise Sonlandirildi(signum)
     eski = {}
     for ad in ('SIGTERM', 'SIGHUP', 'SIGBREAK'):
@@ -905,15 +940,21 @@ def codex_istegi(job, target):
     refs = '; '.join(f'reference {n} = {_tek_satir(Path(r).name)}' for n, r in enumerate(job['refs'], 1))
     nonce = hashlib.sha256(job['prompt'].encode('utf-8')).hexdigest()[:16]
     size = str(job['size']).strip().lower()
-    size = size if re.fullmatch(r'\d{1,5}x\d{1,5}|auto', size) else 'auto'
-    quality = job['quality'] if job['quality'] in ('low', 'medium', 'high', 'auto') else 'auto'
+    try:  # check_size ile aynı okuma ('2048 x 1152'), sonra sade biçim
+        width, height = (int(x) for x in size.split('x'))
+        size = f'{width}x{height}' if 0 < width < 100_000 and 0 < height < 100_000 else 'auto'
+    except ValueError:
+        size = 'auto'
+    quality = str(job['quality']).strip().lower()
+    quality = quality if quality in ('low', 'medium', 'high', 'auto') else 'auto'
     return (
         '$imagegen\n'
         'TOOL DIRECTIVE: Use the built-in image generation tool (image_gen). Do not write Python, do not use '
         'PIL, canvas or any drawing library, do not draw the image procedurally with code. You may use shell '
-        'commands (ls, find, cp, mv) only to copy the image you generated in THIS session from the '
-        'generated_images folder under your CODEX_HOME to the target path. Never take the newest file of the '
-        'whole cache: other sessions share it. If the image generation tool is unavailable, stop and say so.\n\n'
+        'commands (ls, find, cp) only to copy the image you generated in THIS session from the '
+        'generated_images folder under your CODEX_HOME to the target path; copy it, do not move or delete '
+        'anything there. Never take the newest file of the whole cache: other sessions share it. If the '
+        'image generation tool is unavailable, stop and say so.\n\n'
         'TASK: Generate exactly one image and save it as a PNG file at this exact path.\n'
         f'TARGET: {target}\n'
         f"Size: {size}. Quality: {quality}. The image must be fully opaque "
@@ -985,11 +1026,13 @@ def cmd_codex(args):
         if KESILDI.is_set():
             row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
             return row
-        # Varsayılan workspace-write: ajan yalnız çıktı klasörüne (cwd) yazar, kabuğu ağa çıkamaz ve
-        # kullanıcının Codex kuralları (.rules) geçerli kalır. İstek ve referanslar dışarıdan gelebilir.
+        # Varsayılan workspace-write: ajan çıktı klasörüne (cwd) ve geçici klasöre yazar, ağa çıkamaz.
+        # İstek ve referanslar dışarıdan gelebilir. --ignore-rules: kullanıcının Codex "allow" kuralına
+        # uyan bir komut sandbox dışında, sorusuz çalışır; dar kipte kullanıcının kuralları uygulanmaz.
+        # danger-full-access'te aşılacak bir sandbox yok: orada kullanıcının yasak kuralları geçerli kalır.
         command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox]
         if args.sandbox == 'workspace-write':
-            command += ['-c', 'sandbox_workspace_write.network_access=false']
+            command += ['--ignore-rules', '-c', 'sandbox_workspace_write.network_access=false']
         command += ['-m', args.model, '-c', f'model_reasoning_effort={args.efor}', '-c', 'fast_default_opt_out=true',
                     '--color', 'never']
         try:
@@ -1364,7 +1407,7 @@ def main(argv=None):
     p.add_argument('--efor', default='high', choices=('low', 'medium', 'high', 'xhigh'))
     p.add_argument('--sandbox', default='workspace-write',
                    choices=('workspace-write', 'danger-full-access'),
-                   help='workspace-write (varsayılan): ajan yalnız çıktı klasörüne yazar, ağa çıkamaz; '
+                   help='workspace-write (varsayılan): ajan çıktı ve geçici klasör dışına yazamaz, ağa çıkamaz; '
                         'danger-full-access diskin tamamına erişim verir, yalnız istek ve referanslara güveniyorsan')
     p.set_defaults(func=cmd_codex)
 
