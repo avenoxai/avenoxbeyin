@@ -229,7 +229,7 @@ p = os.path.join(sys.argv[1], ".claude", "settings.local.json")
 V1 = ("session-start.sh", "prompt-counter.sh", "session-end.sh", "pre-compact.sh")
 EV = ("SessionStart", "UserPromptSubmit", "SessionEnd", "PreCompact")
 try:
-    with open(p, encoding="utf-8") as f:
+    with open(p, encoding="utf-8-sig") as f:
         d = json.load(f)
 except FileNotFoundError:
     print("0 0")
@@ -498,7 +498,7 @@ src = os.path.join(repo, "template", ".claude", "settings.json")
 with open(src, encoding="utf-8") as f:
     wanted = json.load(f).get("hooks", {})
 try:
-    with open(dst, encoding="utf-8") as f:
+    with open(dst, encoding="utf-8-sig") as f:
         cur = json.load(f)
 except FileNotFoundError:
     cur = {}
@@ -549,7 +549,7 @@ import json, os, sys, tempfile
 p = os.path.join(sys.argv[1], ".claude", "settings.local.json")
 V1 = ("session-start.sh", "prompt-counter.sh", "session-end.sh", "pre-compact.sh")
 EV = ("SessionStart", "UserPromptSubmit", "SessionEnd", "PreCompact")
-with open(p, encoding="utf-8") as f:
+with open(p, encoding="utf-8-sig") as f:
     d = json.load(f)
 before_keys = sorted(d)
 hooks = d.get("hooks") or {}
@@ -659,7 +659,7 @@ import json, os, sys
 v = os.path.realpath(sys.argv[1])
 p = os.path.join(v, ".codex", "hooks.json")
 try:
-    with open(p, encoding="utf-8") as f:
+    with open(p, encoding="utf-8-sig") as f:
         d = json.load(f)
 except (OSError, ValueError) as exc:
     print("hooks.json okunamadı: %s" % exc)
@@ -694,7 +694,7 @@ import json, os, sys
 v = os.path.realpath(sys.argv[1])
 p = os.path.join(v, ".agents", "hooks.json")
 try:
-    with open(p, encoding="utf-8") as f:
+    with open(p, encoding="utf-8-sig") as f:
         d = json.load(f)
 except (OSError, ValueError) as exc:
     print("hooks.json okunamadı: %s" % exc)
@@ -750,7 +750,7 @@ count = {e: 0 for e in EV}
 for name in ("settings.json", "settings.local.json"):
     p = os.path.join(v, ".claude", name)
     try:
-        with open(p, encoding="utf-8") as f:
+        with open(p, encoding="utf-8-sig") as f:
             d = json.load(f)
     except FileNotFoundError:
         continue
