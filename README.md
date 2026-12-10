@@ -113,7 +113,11 @@ Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/ku
 
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
 
-Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) iki yol verir: OpenAI görsel API'siyle paralel üretim ya da Codex üyeliğinin kotasıyla üretim. Stil getirmez; brifi ve referansları sen verirsin.
+Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) üç yol verir: OpenAI görsel API'siyle paralel üretim, Codex üyeliğinin kotasıyla üretim ya da Antigravity CLI (`agy`) ile üretim. Stil getirmez; brifi ve referansları sen verirsin.
+
+Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
+
+Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
 </details>
 

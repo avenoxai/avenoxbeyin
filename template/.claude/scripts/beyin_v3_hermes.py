@@ -40,6 +40,9 @@ import threading
 import time
 
 HOOK_TIMEOUT = 20 if os.name == "nt" else 6
+HOOK_TIMEOUT_ENV = "BEYIN_HERMES_HOOK_TIMEOUT"
+MAX_HOOK_TIMEOUT = 25.0  # Leave room inside Hermes' 30-second hook budget.
+_INVALID_HOOK_TIMEOUT_WARNED = False
 PLUGIN_NAME = "beyin-v3"
 LOGGER = logging.getLogger(__name__)
 # Sessions nobody sits in front of (scheduled jobs, chat bots) never submit receipts, so
@@ -425,8 +428,28 @@ def hook_command(vault, state, python=None):
     return [python or sys.executable, str(hook), "--vault", str(vault), "--state", str(state), "--harness", "hermes"]
 
 
-def run_hook(vault, state, payload, python=None, timeout=HOOK_TIMEOUT):
+def _hook_timeout():
+    """Read a bounded per-process override, retaining the platform default on bad input."""
+    global _INVALID_HOOK_TIMEOUT_WARNED
+    raw = os.environ.get(HOOK_TIMEOUT_ENV)
+    if raw is None:
+        return HOOK_TIMEOUT
+    try:
+        timeout = float(raw)
+    except (TypeError, ValueError):
+        timeout = None
+    if timeout is None or not math.isfinite(timeout) or not 1 <= timeout <= MAX_HOOK_TIMEOUT:
+        if not _INVALID_HOOK_TIMEOUT_WARNED:
+            LOGGER.warning("Ignoring invalid %s; using the default hook timeout", HOOK_TIMEOUT_ENV)
+            _INVALID_HOOK_TIMEOUT_WARNED = True
+        return HOOK_TIMEOUT
+    return timeout
+
+
+def run_hook(vault, state, payload, python=None, timeout=None):
     """Run one lifecycle event through the shared adapter; return injected text or ''."""
+    if timeout is None:
+        timeout = _hook_timeout()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
     try:
         completed = subprocess.run(hook_command(vault, state, python), input=json.dumps(payload, ensure_ascii=False),

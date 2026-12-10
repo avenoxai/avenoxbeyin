@@ -626,6 +626,13 @@ def jev_status(state: Path):
     return jev_client().status(state)
 
 
+def jev_remote_policy(vault):
+    """.beyin-remote.json for jev status and doctor: absent, its paths, or error (no remote request)."""
+    _ensure_scripts_path()
+    from beyin_v3_jev import remote_policy_status
+    return remote_policy_status(vault)
+
+
 def jev_context_mode(vault):
     """The vault's context_mode for the Jev notice only. Jev status and its off switch never depend on a
     valid preferences file: a malformed or newer file (a key this version does not know) gives no notice."""
@@ -1682,8 +1689,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
         def error(self, message):
             # argparse assigns the root command before parsing the subparser.
             # The shared namespace also covers unknown options reported by root.
-            if (self.prog.endswith(" receipt-forget-preview") or
-                    getattr(note_namespace, "command", None) == "receipt-forget-preview"):
+            if (self.prog.endswith((" receipt-forget-preview", " receipt-forget")) or
+                    getattr(note_namespace, "command", None) in ("receipt-forget-preview", "receipt-forget")):
                 raise ArgumentParsingError("receipt-forget-preview requires exactly one event ID or receipt hash")
             if self.prog.endswith(" observation") or getattr(note_namespace, "command", None) == "observation":
                 # Fixed text: the message never repeats an argument, which can hold the user's words.
@@ -1745,9 +1752,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     recap.add_argument("--human", action="store_true",
                        help="Plain-language Turkish daily summary (defaults to --days 1 unless specified)")
     recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
-    journey = sub.add_parser("journey", help="Read-only monthly counts of records with verifiable dates and sources")
+    journey = sub.add_parser("journey", help="Monthly counts of records with verifiable dates and sources; --write publishes a private aggregate page")
     journey.add_argument("--months", type=int, default=None,
                          help="Optional number of recent local calendar months to include (1..120)")
+    journey.add_argument("--details", action="store_true", help="Show dated concept titles and first observed project/tag sources")
+    journey.add_argument("--write", action="store_true", help="Publish a private aggregate page and private MOC in knowledge/v3")
     journey.add_argument("--human", action="store_true",
                          help="Plain-language Turkish monthly summary table")
     triage = sub.add_parser("triage", help="Vault digestion report: inbox items, stale tasks/threads, and weekly knowledge summary")
@@ -1952,9 +1961,14 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     answer.add_argument("--file", required=True, help="JSON list of claims (maximum 32,000 characters)")
     answer.add_argument("--project", required=True)
     preview = sub.add_parser("receipt-forget-preview", help="Inspect one receipt's local footprint (read-only)")
-    selector = preview.add_mutually_exclusive_group(required=True)
-    selector.add_argument("--event-id", help="Exact receipt event identifier")
-    selector.add_argument("--hash", help="64-digit SHA-256 receipt filename stem")
+    forget = sub.add_parser("receipt-forget", help="Preview one receipt or explicitly forget it")
+    action = forget.add_mutually_exclusive_group()
+    action.add_argument("--dry-run", action="store_true", help="Inspect without changing anything (default)")
+    action.add_argument("--apply", action="store_true", help="Forget the selected receipt and refresh generated views")
+    for command_parser in (preview, forget):
+        selector = command_parser.add_mutually_exclusive_group(required=True)
+        selector.add_argument("--event-id", help="Exact receipt event identifier")
+        selector.add_argument("--hash", help="64-digit SHA-256 receipt filename stem")
     receipt = sub.add_parser("receipt", help="Submit an idempotent source-linked receipt")
     receipt.add_argument("--file", help="JSON input path, or - for stdin (default without receipt flags)")
     receipt.add_argument("--harness", choices=RECEIPT_HARNESSES, default=None)
@@ -1979,7 +1993,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
                      help="This client's own session from the environment")
     who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
     writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
-    undo = sub.add_parser("session-undo", help="Plan only: notes of one client session that could be restored, from which backup")
+    undo = sub.add_parser("session-undo", help="Preview session note restores and archives; apply only a reviewed plan")
+    undo_mode = undo.add_mutually_exclusive_group()
+    undo_mode.add_argument("--plan", action="store_true", help="Read-only preview (default)")
+    undo_mode.add_argument("--apply", metavar="PLAN_ID", help="Apply exactly the preview with this digest")
+    undo.add_argument("--note", help="Limit preview or application to this exact source")
     undo_who = undo.add_mutually_exclusive_group(required=True)
     undo_who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
     undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
@@ -2177,7 +2195,7 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview") or dry_checkpoint:
+        if context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -2221,7 +2239,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview") else None
+            engine = load_engine() if not context_selftest and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -2520,6 +2538,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 if args.check:
                     result["server"] = jev_client().probe(state)
                 result["context_mode"] = jev_context_mode(vault)
+                policy = jev_remote_policy(vault)
+                if policy["status"] != "absent":  # without the file the JSON stays as before
+                    result["remote_policy"] = policy
                 result = jev_advice(result)
             else:
                 if args.check:
@@ -2706,6 +2727,10 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # information only; never hides the rest of doctor
                 result['instruction_references'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['jev'] = jev_status(state)
+            if result['jev'].get('configured'):  # without jev.json the advisor stays unimported
+                policy = jev_remote_policy(vault)
+                if policy['status'] != 'absent':  # without the file the JSON stays as before
+                    result['jev']['remote_policy'] = policy
             if result['jev'].get('automatic_model_calls') and result['preferences'].get('context_mode') != 'turn':
                 result['jev']['context_mode'] = result['preferences'].get('context_mode')
                 result['jev'] = jev_advice(result['jev'])
@@ -3118,12 +3143,28 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("session key must be 24 lowercase hex characters")
             if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
                 raise ValueError("--client names a client, such as claude or pi")
-            if not (state / "memory.sqlite3").exists():
+            if args.note is not None:
+                write_log.check_source(args.note)
+            if args.apply and not (state / "memory.sqlite3").is_file():
+                raise ValueError('no local history for the reviewed plan')
+            if args.apply:
+                restore_sync = load_sync()(vault, state)
+                result = write_log.apply_restore(restore_sync, key, args.client, args.audience, args.note, args.apply)
+            elif not (state / "memory.sqlite3").exists():
                 result = {"session": key, "client": args.client, "applied": False, "log": "absent",
                           "limits": write_log.UNDO_LIMITS, "notes": []}
             else:
-                result = write_log.undo_plan(load_engine().MemoryStore(state, vault, read_only=True), vault, key,
-                                             client=args.client, audience=args.audience)
+                reader = load_engine().MemoryStore(state, vault, read_only=True)
+                result = write_log.undo_plan(reader, vault, key, client=args.client, audience=args.audience)
+                if args.note:
+                    result['notes'] = [row for row in result['notes'] if row.get('source') == args.note]
+                selected = write_log.restore_selection(reader, result, args.audience, args.note)
+                result['apply_actions'] = [{'source': row['source'], 'action': row['action']} for row in selected['entries']]
+                if selected['entries']:
+                    result['plan_id'] = write_log.restore_token(selected)
+                pending = write_log.pending_restores(vault, {row['source'] for row in selected['entries']})
+                if pending:
+                    result['pending_transactions'] = pending
         elif args.command == "session-writes":
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log
@@ -3164,7 +3205,8 @@ def main(argv=None, return_result=False, outside_check=True):
             _ensure_scripts_path()
             import beyin_v3_journey as journey_mod
             with store._connect() as db:
-                result = journey_mod.collect_journey(vault, state, store, db, months=args.months)
+                result = journey_mod.collect_journey(vault, state, store, db, months=args.months,
+                                                     details=args.details, publication=args.write)
             view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
             if view_conflicts:
                 result['view_conflicts'] = view_conflicts
@@ -3176,6 +3218,11 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['partial'] = True
                     result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
                                              'warning_count': len(warnings), 'truncated': len(warnings) > 20}
+            if args.write:
+                if result.get('partial'):
+                    raise ValueError('Journey publication requires a successful source sync')
+                result['publication'] = journey_mod.write_journey(vault, state, result)
+                result['read_only'] = False
         elif args.command == "triage":
             _ensure_scripts_path()
             import beyin_v3_triage as triage_module
@@ -3449,7 +3496,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 share = None
 
             if read_only_context:
-                result = store.context_for(args.harness, explicit=True, share=share, **params)
+                result = store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
                 result['source_sync'] = {'status': 'skipped', 'reason': 'explicit_no_sync'}
             else:
                 refreshed = sync.sync()
@@ -3462,7 +3509,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     from beyin_v3_jev import advise_context
                     result = advise_context(sync.store, **params)
                 else:
-                    result = sync.store.context_for(args.harness, explicit=True, share=share, **params)
+                    result = sync.store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
                 view_conflicts = [c for c in refreshed.get('conflicts', []) if is_receipt_view_conflict(c)]
                 if view_conflicts:
                     result['view_conflicts'] = view_conflicts
@@ -3533,6 +3580,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 from beyin_v3_memory_assessment import assess_memory
                 handler = assess_memory
             result = handler(sync.store, json.loads(raw), project=args.project)
+        elif args.command == "receipt-forget":
+            _ensure_scripts_path()
+            from beyin_v3_receipt_forget import apply, plan
+            result = plan(vault, state, args.event_id, args.hash)
+            if args.apply:
+                result = apply(load_sync()(vault, state), args.event_id, args.hash)
         elif args.command == "receipt-forget-preview":
             _ensure_scripts_path()
             from beyin_v3_receipt_preview import preview
@@ -3688,7 +3741,7 @@ def main(argv=None, return_result=False, outside_check=True):
     except Exception as exc:
         # No traceback or raw input dump: callers retain their local source files.
         error = {"error": type(exc).__name__, "message": str(exc)}
-        if args.command == "receipt-forget-preview":
+        if args.command in ("receipt-forget", "receipt-forget-preview"):
             if type(exc).__name__ != "PreviewError":
                 error = {"error": "PreviewError", "message": "Local receipt scope could not be verified"}
         # A record that raised after validating a batch still reports which index failed and
