@@ -385,7 +385,7 @@ def _review(source, name, vault, allow_large):
         findings.append({'code': 'missing_skill_md', 'path': None})
     scanned = scan(source, bounded=not allow_large)
     findings += scanned['findings']
-    if vault is not None and valid and record is not None and not record_fits(record, name, source.name, scanned):
+    if vault is not None and valid and not record_fits(record, name, source.name, scanned):  # a first import too
         findings.append({'code': 'import_record_full', 'path': RECORD})
     codes = {finding['code'] for finding in findings} - ({'large_tree'} if allow_large else set())
     importable = not (codes & REFUSED or scanned['blocked'])

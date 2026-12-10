@@ -147,7 +147,10 @@ platforma göre değişirler (Windows'ta çalıştırma biti uzantıdan türetil
 özet başka makinede tutmazdı. Çalıştırma biti incelemenin bulgusudur (`executable`), sabitlemenin
 kapsamında değildir. Bu tanım ilk dilimdeki `tree_sha256` tanımından farklıdır (orada dosya adı ve
 içeriği art arda, çerçevesiz özetleniyordu; o değerle sabitleme yapılamaz) ve skill eşitlemenin
-durum klasöründe tuttuğu özetle aynı değildir.
+durum klasöründe tuttuğu özetle aynı değildir. Aynı paket farklı yoldan açılırsa özeti değişebilir:
+bazı dosya sistemleri adları başka bir Unicode biçimine çevirir, git satır sonlarını değiştirebilir,
+bazı arşiv açıcılar boş klasörleri atar. Bu her zaman ret yönündedir; özeti, paketi içe aktaracağın
+makinede aldığın `--plan` çıktısından al.
 
 **Boyut sınırları.** Öğe sayısı, toplam boyut ya da derinlik sınırını aşan klasör `--allow-large`
 olmadan, hiçbir şey yazılmadan reddedilir. `--allow-large` ile hem inceleme hem içe aktarma

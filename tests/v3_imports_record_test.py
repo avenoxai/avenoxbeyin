@@ -192,6 +192,33 @@ class DigestFramingTest(Fixture):
             skills.import_skill(vault, state, offered, name='incelenen', expect_sha256=digest)
         self.assertEqual((os.listdir(vault), state.exists()), ([], False))
 
+    def test_the_digest_is_the_documented_format(self):
+        """A known answer, built here from docs/v3/DIS-PARCALAR.md alone: a digest someone published keeps
+        meaning the same tree. Every field is length-prefixed; a folder has no size and no content."""
+        body = skill_md().encode()
+        folder = write(self.base / 'bilinen', {'SKILL.md': body, 'alt/veri.bin': b'\x00\x01'})
+        (folder / 'bos').mkdir()
+
+        def entry(kind, path, content=None):
+            label = path.encode()
+            framed = kind + len(label).to_bytes(8, 'big') + label
+            return framed if content is None else (
+                framed + len(content).to_bytes(8, 'big') + hashlib.sha256(content).digest())
+
+        expected = hashlib.sha256(b'beyin-tree-v2\0' + entry(b'F', 'SKILL.md', body) + entry(b'D', 'alt') +
+                                  entry(b'F', 'alt/veri.bin', b'\x00\x01') + entry(b'D', 'bos')).hexdigest()
+        self.assertEqual(imports.scan(folder)['digest'], expected)
+        self.assertEqual(imports.review(folder)['tree_sha256'], expected)
+
+    def test_a_folder_name_cannot_carry_the_next_entry(self):
+        # Without the length before each path, one empty folder "aDb" would read as the folders "a" and "b".
+        one = write(self.base / 'tek', {'SKILL.md': skill_md()})
+        (one / 'aDb').mkdir()
+        two = write(self.base / 'iki', {'SKILL.md': skill_md()})
+        (two / 'a').mkdir()
+        (two / 'b').mkdir()
+        self.assertNotEqual(imports.scan(one)['digest'], imports.scan(two)['digest'])
+
     def test_folders_count_and_mode_bits_do_not(self):
         plain = write(self.base / 'duz', {'SKILL.md': skill_md(), 'tool': 'x'})
         with_folder = write(self.base / 'klasorlu', {'SKILL.md': skill_md(), 'tool': 'x'})
@@ -290,6 +317,39 @@ class RecordFileTest(Fixture):
         with mock.patch.object(imports, 'MAX_RECORD_BYTES', size - 1):
             with self.assertRaisesRegex(ValueError, 'larger than'):
                 imports.read_record(vault)
+
+    def test_the_first_import_is_held_to_the_record_bound_too(self):
+        """With no record yet the plan asks the same question as the import: both refuse, nothing is written."""
+        vault, state = self.fresh('ilk-tavan')
+        source = self.package('sigmaz')
+        with mock.patch.object(imports, 'MAX_RECORD_BYTES', imports.ORIGIN_RESERVE + 50):
+            plan = imports.review(source, vault=vault)
+            self.assertIs(plan['importable'], False)
+            self.assertIn({'code': 'import_record_full', 'path': imports.RECORD}, plan['findings'])
+            before = self.snapshot(vault, state, source)
+            with self.assertRaisesRegex(ValueError, 'grow past .*nothing was written'):
+                skills.import_skill(vault, state, source)
+            self.assertEqual(self.snapshot(vault, state, source), before)
+
+    def test_the_bound_is_asked_again_under_the_lock(self):
+        """A record that grew after the first check (another import, a sync from another machine) is not
+        overgrown: the writer asks once more with the bytes it is about to replace."""
+        vault, state = self.fresh('kilit-tavan')
+        source = self.package('gec')
+        real, calls = imports.record_fits, []
+
+        def first_yes(*args):
+            calls.append(args)
+            return True if len(calls) == 1 else real(*args)
+
+        with mock.patch.object(imports, 'MAX_RECORD_BYTES', imports.ORIGIN_RESERVE + 50), \
+                mock.patch.object(imports, 'record_fits', first_yes):
+            with self.assertRaisesRegex(ValueError, 'grow past .*nothing was imported'):
+                skills.import_skill(vault, state, source)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse((vault / imports.RECORD).exists())
+        self.assertFalse((vault / '.agents/skills/gec').exists())
+        self.no_stage_left(vault)
 
     def test_long_text_in_the_record_is_cut_before_it_is_escaped(self):
         """D3 and M18: a tampered record cannot make the plan process megabytes, nor show them."""
