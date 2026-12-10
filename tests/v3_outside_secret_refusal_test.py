@@ -35,7 +35,7 @@ SPEC.loader.exec_module(cli)
 # A new command must be added here or to OUTSIDE_SECRET_COMMANDS: that is the decision.
 NOT_COVERED = {
     'init', 'sync', 'recover-views', 'skill-sync', 'doctor', 'scheduled-check', 'hook-reconcile',
-    'journey',  # Read-only monthly counts; the command accepts no caller-supplied text.
+    'journey',  # Counts and optional fixed-format publication take no caller-supplied content.
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'goal', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',
     'jev-audit', 'jev-answer', 'history', 'project-scope', 'selftest', 'ingest-server', 'bridge',
@@ -107,6 +107,19 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         self.assertIn('Sır süzgeci: kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır '
                       'varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)',
                       done.stdout.decode('utf-8'))
+
+    def test_journey_publication_outside_accepts_no_free_text_or_secret(self):
+        code, result, _ = self.run_cli(self.repo, 'journey', '--write', KEY)
+        self.assertNotEqual(code, 0)
+        self.assertFalse((self.vault / 'knowledge/v3/journey.md').exists())
+        code, result, err = self.run_cli(self.repo, 'journey', '--write', payload={'text': KEY})
+        self.assertEqual(code, 0, (result, err))
+        self.assertEqual(result['publication']['status'], 'ok')
+        for name in ('journey.md', 'MOC.md'):
+            text = (self.vault / 'knowledge/v3' / name).read_text(encoding='utf-8')
+            for secret in (KEY, ENV_LINE):
+                self.assertNotIn(secret, text)
+            self.assertIn('visibility: private', text)
 
     def test_human_output_names_the_field(self):
         done = run_python(self.vault / 'beyin.py', ['note-create', '--human'], self.repo, self.env,

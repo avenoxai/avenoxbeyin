@@ -201,6 +201,10 @@ class NoteEditTest(unittest.TestCase):
         self.note_edit_cli(source, (encrypt, encrypt + '\n' + encrypt))
         before = self.rule_counts()
         self.assertEqual(before, {encrypt: 2})
+        from beyin_v3_notes import repeated_rules
+        observation, = repeated_rules(self.engine.store, self.vault, self.state, with_evidence=True)
+        self.assertEqual((observation['line'], observation['count'], observation['source']), (encrypt, 2, source))
+        self.assertGreater(observation['last_at'], 0)
         res = self.note_edit_cli(source, (encrypt + '\n' + encrypt, encrypt + '\n' + encrypt + '\n' + archive))
         self.assertEqual(res['similar_rule']['existing'], encrypt)
         self.assertEqual(res['similar_rule']['similarity'], 0.5)
