@@ -308,6 +308,9 @@ def _create_locked(engine, request):
     canonical = {key: request.get(key) for key in ('source', 'title', 'project', 'selections')}
     fingerprint = hashlib.sha256(_json(canonical).encode('utf-8')).hexdigest()
     target = engine.note_read(page)
+    # The stored spelling (case, Unicode form), which sync indexes and reconcile looks up.
+    # The fingerprint above keeps the request's own spelling, as older pages recorded it.
+    page = target['source']
     if target['exists'] and CREATION.search(target['content']):
         matches = CREATION.findall(target['content'])
         if len(matches) != 1 or matches[0] != fingerprint:

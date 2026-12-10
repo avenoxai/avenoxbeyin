@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +137,54 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
         self.cli('sync')
         self.assertEqual(self.facts()['odeme_gunu'], '20')
         self.assertIn('-->20<!--', home.read_text(encoding='utf-8'))
+
+    def aliases(self, stored, requested):
+        """True when this volume opens `stored` under the `requested` spelling (case or Unicode form)."""
+        probe = self.tmp / 'alias-probe'
+        probe.mkdir()
+        try:
+            (probe / stored).write_bytes(b'')
+            return (probe / requested).exists()
+        finally:
+            for child in probe.iterdir():
+                child.unlink()
+            probe.rmdir()
+
+    def assert_alias_spelling_writes_back(self, stored, requested):
+        """A page requested under another spelling of its stored name keeps its own selection."""
+        if not self.aliases(stored, requested):
+            self.skipTest('this volume keeps the two spellings as different files')
+        home = self.vault / 'notes' / stored
+        home.write_text(render(dict(title='Ana', visibility='internal'), '# Ana\n'), encoding='utf-8')
+        self.cli('sync')
+        sha = self.cli('note-read', 'notes/' + stored)['sha256']
+        request = dict(source='notes/' + requested, expected_sha256=sha, title='Ana', project=None,
+                       selections=[dict(source='notes/Banka.md', fields=[
+                           dict(field='facts.odeme_gunu', label='Odeme gunu', editable=True)])])
+        created = self.homepage_create(request)
+        self.assertEqual((created['status'], created['source']), ('written', 'notes/' + stored), created)
+        home.write_text(home.read_text(encoding='utf-8').replace('-->15<!--', '-->20<!--'), encoding='utf-8')
+        result = self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '20', result)
+        self.assertNotIn('notes/' + stored, self.warned_pages(result), result)
+        # The replay branch records the page under the same stored spelling.
+        (self.state / 'homepage-selections.json').unlink()
+        home.write_text(home.read_text(encoding='utf-8').replace('-->20<!--', '-->25<!--'), encoding='utf-8')
+        self.assertEqual(self.facts()['odeme_gunu'], '20')
+        replayed = self.homepage_create(request)
+        self.assertEqual((replayed['status'], replayed['source']), ('unchanged', 'notes/' + stored), replayed)
+        result = self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '25', result)
+        self.assertNotIn('notes/' + stored, self.warned_pages(result), result)
+        pages = json.loads((self.state / 'homepage-selections.json').read_text(encoding='utf-8'))['pages']
+        self.assertEqual(list(pages), ['notes/' + stored])
+
+    def test_case_variant_request_records_the_stored_page_name(self):
+        self.assert_alias_spelling_writes_back('Ana.md', 'ana.md')
+
+    def test_composed_request_for_a_decomposed_page_name_records_the_stored_name(self):
+        self.assert_alias_spelling_writes_back(unicodedata.normalize('NFD', 'Özet.md'),
+                                               unicodedata.normalize('NFC', 'Özet.md'))
 
 
 if __name__ == '__main__':
