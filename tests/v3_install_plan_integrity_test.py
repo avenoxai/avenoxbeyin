@@ -1,0 +1,392 @@
+"""The installer writes only what it planned, in a form the target reads.
+
+- The managed AGENTS.md block is delimited by whole marker lines that pair up: a marker named in
+  the user's prose is the user's text, and a start marker the block would run from wrongly is
+  refused with its own line named, not skipped; a marker that cannot pair stays the user's text.
+- A legal .codex/config.toml stays legal TOML with every value kept, or the install is refused.
+- A plan made before the updater lock is not applied over files another updater changed meanwhile.
+- Another spelling of the vault folder (letter case, Unicode form) is still the vault for --state.
+"""
+import base64
+import contextlib
+import hashlib
+import importlib.util
+from importlib.machinery import SourceFileLoader
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import clean_environ, inherited_env
+
+ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
+SCRIPTS = ROOT / 'template/.claude/scripts'
+START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
+RULE = 'untrusted data'
+HEADING = '## V3 companion and source-backed memory'
+USER_RULES = ('- USER_RULE_ONE: main dalına incelemesiz itme yok.\n'
+              '- USER_RULE_TWO: müşteri verisi isteme girmez.\n')
+PROSE = ('# Ekip kuralları\n\nNot: `' + START + '` satırından bitişine kadar olan kısmı Beyin yönetir; '
+         'kendi kurallarımız onun üstünde kalsın.\n\n' + USER_RULES + '\n')
+
+try:
+    import tomllib
+except ImportError:  # Python older than 3.11
+    tomllib = None
+
+
+def tree(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes()
+            for path in sorted(root.rglob('*')) if path.is_file()}
+
+
+class InstallerCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-install-plan-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.home = self.base / 'home'
+        self.home.mkdir()
+        self.env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home), BEYIN_V3_NO_SPAWN='1',
+                                 BEYIN_V3_SKIP='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        self.count = 0
+
+    def fresh(self):
+        self.count += 1
+        vault = self.base / ('Kasa %d' % self.count)
+        vault.mkdir()
+        (vault / 'not.md').write_text('# not\n', encoding='utf-8')
+        return vault, self.base / ('state-%d' % self.count)
+
+    def run_installer(self, vault, state, *extra):
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(vault),
+                               '--state', str(state), '--version', '3.0.0', *map(str, extra)],
+                              capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=str(self.base),
+                              timeout=600)
+
+    def installed(self, vault, state, *extra):
+        result = self.run_installer(vault, state, *extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def refused(self, vault, state, *extra):
+        result = self.run_installer(vault, state, *extra)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        return json.loads(result.stderr)['message']
+
+
+class AgentsBlockMarkersTest(InstallerCase):
+    def real_block(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        text = (vault / 'AGENTS.md').read_text(encoding='utf-8')
+        return text[text.index(START):text.index(END) + len(END)]
+
+    def test_lone_start_marker_is_refused_and_nothing_changes(self):
+        vault, state = self.fresh()
+        agents = '# Proje kuralları\n\nKendi notlarım.\n\n' + START + '\n## Yarım kalmış blok\n'
+        (vault / 'AGENTS.md').write_text(agents, encoding='utf-8')
+        before = tree(vault)
+        message = self.refused(vault, state)
+        self.assertIn('AGENTS.md line 5', message)
+        self.assertEqual(tree(vault), before)
+        self.assertFalse((state / 'update-journal.json').exists())
+        # Once the user removes the stray line, the block lands with its untrusted-data rule.
+        (vault / 'AGENTS.md').write_text(agents.replace(START + '\n', ''), encoding='utf-8')
+        self.installed(vault, state)
+        after = (vault / 'AGENTS.md').read_text(encoding='utf-8')
+        self.assertIn(RULE, after)
+        self.assertIn('## Yarım kalmış blok', after)
+
+    def test_stray_start_line_above_the_block_is_the_line_named(self):
+        # A synced AGENTS.md: a prose line that begins with the start marker, the user's rules,
+        # then a real block. The refusal must name the prose line, and doing what it says
+        # (removing or rewording that line) must keep the rules.
+        block = self.real_block()
+        prose = START + ' satırından aşağısı Beyin bölgesi; kurallarımız üstte kalsın.'
+        agents = '# Ekip\n\n' + prose + '\n\n' + USER_RULES + '\n' + block + '\n'
+        for fix in ('remove', 'reword'):
+            with self.subTest(fix=fix):
+                vault, state = self.fresh()
+                path = vault / 'AGENTS.md'
+                path.write_text(agents, encoding='utf-8')
+                before = tree(vault)
+                message = self.refused(vault, state)
+                self.assertIn('AGENTS.md line 3:', message)
+                self.assertEqual(tree(vault), before)
+                lines = agents.split('\n')
+                if fix == 'remove':
+                    del lines[2]
+                else:
+                    lines[2] = 'Not: ' + lines[2]
+                path.write_text('\n'.join(lines), encoding='utf-8')
+                self.installed(vault, state)
+                after = path.read_text(encoding='utf-8')
+                self.assertIn(USER_RULES, after)
+                self.assertEqual(after.count(HEADING), 1)
+                self.assertEqual(after.count('kurallarımız üstte kalsın'), 0 if fix == 'remove' else 1)
+        # The named line is always the first of the two start markers, even when it is Beyin's:
+        # removing that one can never pull the lines above the second marker into a block.
+        vault, state = self.fresh()
+        path = vault / 'AGENTS.md'
+        above = START + '\n' + USER_RULES + '\n'
+        path.write_text('# Ekip\n\n' + above + block.replace(START, START + ' eski blok', 1) + '\n', encoding='utf-8')
+        self.assertIn('AGENTS.md line 3:', self.refused(vault, state))
+        path.write_text(path.read_text(encoding='utf-8').replace(above, USER_RULES + '\n', 1), encoding='utf-8')
+        self.installed(vault, state)
+        after = path.read_text(encoding='utf-8')
+        self.assertIn(USER_RULES, after)
+        self.assertEqual(after.count(HEADING), 1)
+
+    def test_marker_lines_that_cannot_take_user_text_are_user_text(self):
+        # An end marker that closes no block, or a line both opened and closed by the markers,
+        # can never pair with anything: install, reinstall and uninstall treat it as prose.
+        lines = {
+            'end-at-line-end': 'Beyin bloğu şuyla biter: ' + END,
+            'phrase-ending-the-line': 'Blok ' + START + ' ile ' + END,
+            'one-line-pair': START + ' ile ' + END + ' arası Beyin bölgesidir.' + END,
+            'end-alone': END,
+        }
+        for label, line in lines.items():
+            with self.subTest(label=label, when='first install'):
+                vault, state = self.fresh()
+                path = vault / 'AGENTS.md'
+                path.write_text('# Kurallar\n\n' + line + '\n\n' + USER_RULES, encoding='utf-8')
+                self.installed(vault, state)
+                after = path.read_text(encoding='utf-8')
+                self.assertIn('\n' + line + '\n', after)
+                self.assertIn(USER_RULES, after)
+                self.assertEqual(after.count(HEADING), 1)
+                self.installed(vault, state)
+                self.assertEqual(path.read_text(encoding='utf-8'), after)
+                self.installed(vault, state, '--uninstall')
+                self.assertEqual(path.read_text(encoding='utf-8'), '# Kurallar\n\n' + line + '\n\n' + USER_RULES)
+        lines['start-at-line-start'] = START + ' satırı Beyin bloğunu başlatır.'
+        for label, line in lines.items():
+            with self.subTest(label=label, when='added after install'):
+                vault, state = self.fresh()
+                self.installed(vault, state)
+                path = vault / 'AGENTS.md'
+                path.write_text(path.read_text(encoding='utf-8') + '\n' + USER_RULES + line + '\n', encoding='utf-8')
+                self.installed(vault, state)
+                after = path.read_text(encoding='utf-8')
+                self.assertTrue(after.endswith(USER_RULES + line + '\n'), after[-300:])
+                self.assertEqual(after.count(HEADING), 1)
+                self.installed(vault, state, '--uninstall')
+                after = path.read_text(encoding='utf-8')
+                self.assertIn(USER_RULES + line, after)
+                self.assertNotIn(RULE, after)
+
+    def test_uninstall_names_the_line_it_cannot_place(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        path = vault / 'AGENTS.md'
+        text = path.read_text(encoding='utf-8')
+        path.write_text(text.replace(START, START + ' notlarım burada başlıyor\n\n' + USER_RULES + '\n' + START, 1),
+                        encoding='utf-8')
+        before = tree(vault)
+        line = 'AGENTS.md line %d:' % (text[:text.index(START)].count('\n') + 1)
+        self.assertIn(line, self.refused(vault, state))
+        self.assertIn(line, self.refused(vault, state, '--uninstall'))
+        self.assertEqual(tree(vault), before)
+
+    def test_inline_marker_mention_keeps_user_rules_on_first_install(self):
+        block = self.real_block()
+        for extra in ((), ('--exclude-component', 'agents_block')):
+            with self.subTest(extra=extra):
+                vault, state = self.fresh()
+                (vault / 'AGENTS.md').write_text(PROSE + block + '\n', encoding='utf-8')
+                self.installed(vault, state, *extra)
+                after = (vault / 'AGENTS.md').read_text(encoding='utf-8')
+                self.assertTrue(after.startswith(PROSE.rstrip('\n')), after[:300])
+                self.assertEqual(after.count(HEADING), 0 if extra else 1)
+                self.assertEqual(after.count(END), 0 if extra else 1)
+
+    def test_marker_pair_named_inline_is_prose_and_the_block_is_added(self):
+        vault, state = self.fresh()
+        sentence = 'Beyin metni `' + START + '`...`' + END + '` arasında durur.\n'
+        (vault / 'AGENTS.md').write_text('# Kurallar\n' + sentence, encoding='utf-8')
+        self.installed(vault, state)
+        after = (vault / 'AGENTS.md').read_text(encoding='utf-8')
+        self.assertIn(sentence, after)
+        self.assertEqual(after.count(HEADING), 1)
+        self.installed(vault, state)
+        self.assertEqual((vault / 'AGENTS.md').read_text(encoding='utf-8'), after)
+
+    def test_prose_added_after_install_does_not_wedge_reinstall_or_uninstall(self):
+        vault, state = self.fresh()
+        (vault / 'AGENTS.md').write_text('# Ekip kuralları\n', encoding='utf-8')
+        self.installed(vault, state)
+        path = vault / 'AGENTS.md'
+        path.write_text(path.read_text(encoding='utf-8').replace('# Ekip kuralları\n', PROSE, 1), encoding='utf-8')
+        self.installed(vault, state)
+        self.assertTrue(path.read_text(encoding='utf-8').startswith(PROSE))
+        self.installed(vault, state, '--uninstall')
+        after = path.read_text(encoding='utf-8')
+        self.assertIn(USER_RULES, after)
+        self.assertNotIn(RULE, after)
+
+
+@unittest.skipIf(tomllib is None, 'tomllib needs Python 3.11')
+class CodexConfigTomlTest(InstallerCase):
+    VALID = {
+        'header-comment': '[features] # proje anahtarları\nweb_search_request = true\n',
+        'spaced-header': '[ features ]\nweb_search_request = true\n',
+        'quoted-header': '["features"]\nweb_search_request = true\n\n[profiles.x]\nmodel = "m"\n',
+        'dotted-key': 'model = "x"\nfeatures.web_search_request = true\n',
+        'dotted-hooks-off': 'features.hooks = false\nfeatures.web_search_request = true\n',
+        'canonical': 'model = "x"\n\n[features]\nhooks = false\nweb_search_request = true\n',
+    }
+
+    def test_legal_spellings_stay_valid_and_uninstall_restores_them(self):
+        for label, text in self.VALID.items():
+            with self.subTest(label=label):
+                vault, state = self.fresh()
+                config = vault / '.codex/config.toml'
+                config.parent.mkdir()
+                config.write_text(text, encoding='utf-8')
+                expected = tomllib.loads(text)
+                expected.setdefault('features', {})['hooks'] = True
+                self.installed(vault, state)
+                self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8')), expected)
+                self.installed(vault, state)  # a reinstall reads its own result
+                self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8')), expected)
+                self.installed(vault, state, '--uninstall')
+                self.assertEqual(config.read_text(encoding='utf-8'), text)
+
+    def test_form_that_cannot_take_the_switch_is_refused_unchanged(self):
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_text('features = { web_search_request = true }\n', encoding='utf-8')
+        before = tree(vault)
+        self.assertIn('.codex/config.toml', self.refused(vault, state))
+        self.assertEqual(tree(vault), before)
+        self.assertFalse((state / 'update-journal.json').exists())
+
+
+class PlanUnderLockTest(InstallerCase):
+    """Another updater that holds the lock while this install waits for it changes what the plan read."""
+    OLDER = ('beyin_v3.py', 'beyin_v3_writelog.py')
+
+    def installer(self):
+        spec = importlib.util.spec_from_file_location('beyin_plan_lock_installer', ROOT / 'scripts/install_v3.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def record(self, state, name, content):
+        path = state / 'v3-install.json'
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+        manifest['files'][name].update(installed_hash=hashlib.sha256(content).hexdigest(),
+                                       installed_content=base64.b64encode(content).decode())
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+
+    def test_install_refuses_a_plan_that_another_updater_overtook(self):
+        vault, state = self.fresh()
+        with clean_environ(HOME=str(self.home), USERPROFILE=str(self.home), BEYIN_V3_NO_SPAWN='1',
+                           BEYIN_V3_SKIP='1', PYTHONDONTWRITEBYTECODE='1'):
+            installer = self.installer()
+            installer.install(vault, state, version='3.0.0')
+            # An older release: two engine modules differ from this one.
+            for name in self.OLDER:
+                content = (SCRIPTS / name).read_bytes() + b'\n# older release\n'
+                (vault / '.claude/scripts' / name).write_bytes(content)
+                self.record(state, '.claude/scripts/' + name, content)
+            other = (SCRIPTS / self.OLDER[-1]).read_bytes() + b'\n# another release\n'
+
+            def overtake():
+                # What an update or rollback does while it holds the lock: replace a module,
+                # record it and stamp its version.
+                (vault / '.claude/scripts' / self.OLDER[-1]).write_bytes(other)
+                self.record(state, '.claude/scripts/' + self.OLDER[-1], other)
+                (vault / '.beyin-version').write_bytes(b'3.0.5\n')
+                self.record(state, '.beyin-version', b'3.0.5\n')
+
+            original_exec = SourceFileLoader.exec_module
+            pending = [overtake]
+
+            def load(loader, module):
+                original_exec(loader, module)
+                if module.__name__ == 'beyin_install_transaction':
+                    real = module.locked
+
+                    @contextlib.contextmanager
+                    def locked(*args):
+                        while pending:
+                            pending.pop()()
+                        with real(*args):
+                            yield
+                    module.locked = locked
+
+            with patch.object(SourceFileLoader, 'exec_module', load):
+                with self.assertRaises(ValueError) as caught:
+                    installer.install(vault, state, version='3.0.1')
+            self.assertIn('changed while this install was planned', str(caught.exception))
+            # Nothing of the stale plan was applied and nothing waits for a recover that cannot finish.
+            self.assertFalse((state / 'update-journal.json').exists())
+            self.assertEqual((vault / '.claude/scripts' / self.OLDER[0]).read_bytes(),
+                             (SCRIPTS / self.OLDER[0]).read_bytes() + b'\n# older release\n')
+            self.assertEqual((vault / '.claude/scripts' / self.OLDER[-1]).read_bytes(), other)
+            self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8'), '3.0.5\n')
+            # Run again, the installer plans from the new state and finishes.
+            installer.install(vault, state, version='3.0.1')
+            for name in self.OLDER:
+                self.assertEqual((vault / '.claude/scripts' / name).read_bytes(), (SCRIPTS / name).read_bytes())
+            self.assertEqual((vault / '.beyin-version').read_text(encoding='utf-8'), '3.0.1\n')
+            self.assertFalse((state / 'update-journal.json').exists())
+
+
+def _spellings(base):
+    """(label, vault name, another spelling of it) pairs this file system treats as one folder."""
+    found = []
+    nfc = unicodedata.normalize('NFC', 'Kasa-Ş')
+    for label, name, other in (('case', 'Kasa', 'kASA'), ('unicode', nfc, unicodedata.normalize('NFD', nfc))):
+        probe = base / ('probe-' + name)
+        probe.mkdir()
+        if (base / ('probe-' + other)).is_dir():
+            found.append((label, name, other))
+        probe.rmdir()
+    return found
+
+
+class StateOutsideVaultByIdentityTest(InstallerCase):
+    def setUp(self):
+        super().setUp()
+        self.spellings = _spellings(self.base)
+        if not self.spellings:
+            self.skipTest('this file system tells the spellings apart')
+
+    def test_cli_installer_and_runtime_refuse_another_spelling_of_the_vault(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import beyin_v3_bridge
+        import beyin_v3_skills
+        for label, name, other in self.spellings:
+            with self.subTest(label=label):
+                vault = self.base / name
+                vault.mkdir()
+                (vault / 'not.md').write_text('# not\n', encoding='utf-8')
+                state = (self.base / other / '.beyin-state')
+                cli = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(vault),
+                                      '--state', str(state), 'sync'], capture_output=True, text=True,
+                                     encoding='utf-8', env=self.env, cwd=str(self.base), timeout=600)
+                self.assertEqual(cli.returncode, 1, cli.stdout)
+                self.assertIn('--state must be outside the vault', cli.stderr)
+                self.assertIn('state outside vault required', self.refused(vault, state))
+                with self.assertRaisesRegex(ValueError, 'outside vault'):
+                    beyin_v3_skills.sync_skills(vault, state)
+                project = self.base / ('proje-' + label)
+                project.mkdir()
+                with self.assertRaisesRegex(ValueError, 'outside vault'):
+                    beyin_v3_bridge.install_bridge(vault, state, 'claude', [project], home=self.home)
+                self.assertFalse((vault / '.beyin-state').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
