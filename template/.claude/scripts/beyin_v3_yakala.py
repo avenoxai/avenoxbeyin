@@ -6,6 +6,20 @@ Capturing never touches the network: a card is one Markdown file in the inbox fo
 runs unless the user calls it; `kur` is the explicit opt-in for the hotkey and the
 SessionStart notice (state/yakala.json, outside the preferences schema so rollback stays safe).
 """
+import sys
+if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
+    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules.
+    sys.path.append(sys.path.pop(0))
+    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
+    sys.dont_write_bytecode = _bytecode
+    del _bytecode
 import argparse
 import ipaddress
 import socket

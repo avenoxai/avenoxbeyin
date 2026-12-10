@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """Local-first CLI for the shared V3 memory foundation."""
-from __future__ import annotations
+# No `from __future__` import: it would load before the path guard below. Annotations here use
+# only names that exist when the function is defined.
+import sys
+if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
+    # Python put this script's folder first on sys.path. Installed, it sits in the vault, where a
+    # stray json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules. The source tree has no guard module beside this file.
+    sys.path.append(sys.path.pop(0))
+    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
+    sys.dont_write_bytecode = _bytecode
+    del _bytecode
 
 import argparse
 import base64
@@ -533,12 +548,26 @@ def load_engine():
 
 
 def _ensure_scripts_path():
-    """Put the runtime scripts directory first on sys.path without importing the sync engine.
+    """Put the runtime scripts directory on sys.path without importing the sync engine.
     Helpers that only need sibling modules (skills, preferences, the advisor client, compaction)
-    call this instead of load_sync(); the directory must stay first so `beyin_v3` resolves to the
-    runtime, never to this CLI file."""
+    call this instead of load_sync(). In the source tree the directory must stay first so
+    `beyin_v3` resolves to the runtime, never to this CLI file. Installed, this file is
+    beyin_v3_cli.py beside the runtime and the folder is in the vault: it goes after the standard
+    library and serves only Beyin's own modules, so a stray json.py or msvcrt.py there never runs."""
     adjacent = Path(__file__).resolve().parent
-    directory = str(adjacent if (adjacent / "beyin_v3_sync.py").exists() else Path(__file__).resolve().parents[1] / "template/.claude/scripts")
+    if (adjacent / "beyin_v3_sync.py").exists():
+        if str(adjacent) not in sys.path:
+            sys.path.append(str(adjacent))
+        bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+        try:
+            import beyin_v3_import_guard
+            beyin_v3_import_guard.protect(str(adjacent))
+        except ImportError:  # an older runtime folder without the guard
+            pass
+        finally:
+            sys.dont_write_bytecode = bytecode
+        return
+    directory = str(Path(__file__).resolve().parents[1] / "template/.claude/scripts")
     if sys.path[:1] != [directory]:
         sys.path.insert(0, directory)
 
