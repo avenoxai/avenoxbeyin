@@ -8058,10 +8058,38 @@ WGC_TIMEOUT = 2.5
 PRINTWINDOW_TIMEOUT = 1.2
 
 
-def _windows_python():
-    exe = Path(sys.executable)
+def _windows_console(executable):
+    exe = Path(executable)
     console = exe.with_name('python.exe')
-    return str(console if exe.name.lower() == 'pythonw.exe' and console.is_file() else exe)
+    return console if exe.name.lower() == 'pythonw.exe' and console.is_file() else exe
+
+
+def _windows_launch():
+    """(interpreter, environment additions) for a Python helper child.
+
+    A Windows venv's python.exe is a redirector that runs the base interpreter as its own child,
+    so the started pid would not be the process running our code (the popup's READY check, the
+    foreground grant). Like multiprocessing (bpo-35797), start the base interpreter and name the
+    venv in __PYVENV_LAUNCHER__ so it still runs inside it. Elsewhere nothing changes.
+    """
+    current = _windows_console(sys.executable)
+    base = getattr(sys, '_base_executable', None)
+    in_venv = sys.prefix != sys.base_prefix
+    if sys.platform == 'win32' and in_venv and base and \
+            os.path.normcase(str(base)) != os.path.normcase(sys.executable):
+        real = _windows_console(base)
+        if real.is_file():
+            return str(real), {'__PYVENV_LAUNCHER__': str(current)}
+    return str(current), {}
+
+
+def _windows_python():
+    return _windows_launch()[0]
+
+
+def _windows_python_env(env):
+    """A child environment for a command that starts with _windows_python()."""
+    return dict(env, **_windows_launch()[1])
 
 
 class _OwnedProcess:
@@ -8150,7 +8178,8 @@ def _process_packet(command, request, timeout, cancel=None):
             return {'error': 'cancelled'}
         deadline = time.monotonic() + timeout
         owned = _OwnedProcess(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              env=dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1'))
+                              env=_windows_python_env(dict(os.environ, PYTHONIOENCODING='utf-8',
+                                                           PYTHONDONTWRITEBYTECODE='1')))
         while True:
             left = deadline - time.monotonic()
             if left <= 0 or (cancel and cancel.is_set()):
@@ -8696,8 +8725,8 @@ class _WindowsPopupBroker:
     def _spawn(self):
         instance = self.instance = secrets.token_hex(16)
         self.temp = tempfile.TemporaryDirectory(prefix='beyin-popup-')
-        env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
-                   TMP=self.temp.name, TEMP=self.temp.name)
+        env = _windows_python_env(dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
+                                       TMP=self.temp.name, TEMP=self.temp.name))
         self.owned = _OwnedProcess(self.command('--hazir', '--instance', instance), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, allow_breakaway=True)
         self.pipe = _JsonPipe(self.owned.process.stdout, self.owned.process.stdin)
