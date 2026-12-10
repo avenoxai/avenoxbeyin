@@ -52,7 +52,10 @@ class WindowsCrt(types.ModuleType):
         return getattr(os, name)
 
     def open(self, path, flags, mode=0o777, *args, **kwargs):
-        fd = os.open(path, flags & ~self.O_BINARY, mode, *args, **kwargs)
+        # The real descriptor is always binary, so only this double decides the newline
+        # translation: on Windows 0x8000 is the real O_BINARY, elsewhere an unrelated flag.
+        real_flags = (flags & ~self.O_BINARY) | getattr(os, 'O_BINARY', 0)
+        fd = os.open(path, real_flags, mode, *args, **kwargs)
         self.opened.append(path)
         if not flags & self.O_BINARY:
             self.text_fds.add(fd)
