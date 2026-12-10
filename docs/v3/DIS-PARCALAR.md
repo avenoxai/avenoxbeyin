@@ -101,7 +101,7 @@ ya da TOML dosyaları ve iç içe ikinci bir `SKILL.md` tanınmaz. Tanıma eksik
 
 **`importable` neyi yansıtır.** Bugünkü içe aktarmanın kaynak klasör (sembolik bağ, `SKILL.md`,
 okunamayan öğe), ad (biçim, uzunluk) ve kasadaki skill kökleri (klasör mü, kasa içinde mi, ad dolu
-mu) için yaptığı denetimleri. Kapsam dışı: dosya sisteminin reddettiği adlar (kök henüz yokken),
+mu) için yaptığı denetimleri. Kapsam dışı: dosya sisteminin reddettiği adlar,
 durum klasörü tarafındaki retler ve kopyalama sırasında oluşan hatalar. `importable` bir öneri
 değildir.
 

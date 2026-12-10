@@ -410,8 +410,14 @@ class NeverRaisesTest(Base):
             self.assertNotIn(NAME_MARK, json.dumps(result, ensure_ascii=False))
         with mock.patch.object(imports, '_walk', side_effect=PermissionError(13, 'denied', NAME_MARK)):
             result = imports.review(named, vault=self.fresh('fallback')[0])
-        self.assertEqual((result['findings'], result['importable']), ([{'code': 'unreadable', 'path': None}], None))
+        self.assertEqual((result['findings'], result['importable']), ([{'code': 'unreadable', 'path': None}], False))
         self.assertNotIn(NAME_MARK, json.dumps(result, ensure_ascii=False))
+        # The fallback report is a refusal with no paths, also for a source that cannot be resolved.
+        for result in (result, imports.review('~no-such-user-for-this-test/x', name='ad\x1b[31m',
+                                              vault=self.fresh('unresolved')[0])):
+            self.assertEqual((result['importable'], result['writes'], result['state_writes'], result['part']),
+                             (False, [], [], None))
+            self.assertIn('reddeder', imports.format_human(result))
         env = inherited_env(**isolated_env(self.base / 'home'))
         vault = self.fresh('cli')[0]
         write(vault, {'.kiro/skills': 'x'})

@@ -210,7 +210,7 @@ def review(source, name=None, vault=None):
         return _review(source, name, vault)
     except FAILED:  # an unforeseen file system error; its message may hold a package name, so it is dropped
         return _report(_name(str(name or ''))[0], None, 'unknown', None, [], [], [{'code': 'unreadable', 'path': None}],
-                       0, False, None, False)
+                       0, False, False, True)
 
 
 def _report(shown_name, taken, layout, digest, files, components, findings, total, complete, importable, odd_name):
@@ -328,7 +328,7 @@ def format_human(result):
              'uygulama.',
              'Ad: ' + result['id']['name'],
              'Düzen: ' + layout + '; ' + str(totals['files']) + ' dosya, ' + str(totals['bytes']) + ' bayt' +
-             ('' if totals['complete'] else '; tarama sınırda kesildi'),
+             ('' if totals['complete'] else '; tarama tamamlanmadı'),
              'Klasör özeti: ' + (result['tree_sha256'] or 'hesaplanamadı')]
     kinds = [component['kind'] for component in result['components']]
     counted = ', '.join(names[kind] + ' ' + str(kinds.count(kind)) for kind in dict.fromkeys(kinds))
