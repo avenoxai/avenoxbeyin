@@ -25,7 +25,8 @@ CREATION = re.compile(r'<!-- beyin-homepage-create:([0-9a-f]{64}) -->')
 # cell write back to its source. Older runtimes ignore the file, so rollback is unaffected.
 SELECTIONS = 'homepage-selections.json'
 SELECTIONS_MAX_BYTES = 4 * 1024 * 1024
-UNSELECTED = 'homepage-create did not select this field; source not written (rerun homepage-create with the same request)'
+UNSELECTED = ('homepage-create did not select this field; source not written (if you moved the page, '
+              'move it back; then rerun homepage-create with the same request)')
 
 
 def _json(value):
@@ -219,6 +220,12 @@ def _selections(engine):
     return result
 
 
+def _save_selections(engine, current):
+    pages = {name: [dict(source=s, record_id=r, field=f, editable=e) for (s, r, f), e in sorted(selected.items())]
+             for name, selected in sorted(current.items())}
+    atomic(Path(engine.state) / SELECTIONS, _json(dict(version=1, pages=pages)) + '\n')
+
+
 def _select(engine, page, cells):
     """Record (or with None, forget) one page's selection; return its previous entry."""
     current = _selections(engine)
@@ -228,11 +235,29 @@ def _select(engine, page, cells):
     else:
         current[page] = {(c['source'], c['record_id'], c['field']): c['editable'] for c in cells}
     if current.get(page) != previous:
-        pages = {name: [dict(source=s, record_id=r, field=f, editable=e) for (s, r, f), e in sorted(selected.items())]
-                 for name, selected in sorted(current.items())}
-        atomic(Path(engine.state) / SELECTIONS, _json(dict(version=1, pages=pages)) + '\n')
+        _save_selections(engine, current)
     return None if previous is None else [dict(source=s, record_id=r, field=f, editable=e)
                                           for (s, r, f), e in previous.items()]
+
+
+def _page_gone(engine, page):
+    try:
+        return not source_path(engine, page).is_file()
+    except (ValueError, OSError, NoteConflict):
+        return True
+
+
+def _forget_gone_pages(engine):
+    """A selection ends with its page file: a note later made at a deleted or renamed
+    page's path is not the page the user selected. Checked against the file, not the
+    index, so a selection homepage-create is still writing under the lock survives."""
+    if not any(_page_gone(engine, page) for page in _selections(engine)):
+        return
+    with locked(engine):
+        current = _selections(engine)
+        kept = {page: selected for page, selected in current.items() if not _page_gone(engine, page)}
+        if kept != current:
+            _save_selections(engine, kept)
 
 
 def _validate_request(engine, request):
@@ -450,6 +475,11 @@ def reconcile(engine, *, on_write=None):
         records = (json.loads(row[0]) for row in db.execute('SELECT payload FROM records'))
         pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
     result = dict(updated=0, conflicts=[], warnings=[])
+    # Also when the last homepage is gone, so nothing is left at its path to inherit.
+    try:
+        _forget_gone_pages(engine)
+    except (OSError, NoteConflict) as exc:
+        result['warnings'].append(dict(reason='homepage selections not pruned: ' + str(exc)))
     if not pages:
         return result
     superseded = engine.store._superseded_ids()

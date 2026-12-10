@@ -138,6 +138,67 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
         self.assertEqual(self.facts()['odeme_gunu'], '20')
         self.assertIn('-->20<!--', home.read_text(encoding='utf-8'))
 
+    def selected_pages(self):
+        path = self.state / 'homepage-selections.json'
+        return sorted(json.loads(path.read_text(encoding='utf-8'))['pages']) if path.exists() else []
+
+    def plant_at(self, source, page_text):
+        """A note-create-only writer copies a page's markers to `source` and edits one cell."""
+        cell = next(CELL.finditer(page_text))[0]
+        marker = next(line for line in page_text.splitlines() if 'beyin-homepage-create:' in line)
+        return self.cli('note-create', '--file', '-', stdin=json.dumps(dict(
+            source=source, metadata=dict(title='Taslak', workspace_homepage=True),
+            text='# Taslak\n\n' + marker + '\n\n- Hesap: ' + cell.replace('-->15<!--', '-->1<!--') + '\n')))
+
+    def test_a_renamed_page_leaves_no_write_authority_at_its_old_path(self):
+        request = dict(source='notes/Ana.md', expected_sha256=None, title='Ana', project=None,
+                       selections=[dict(source='notes/Banka.md', fields=[
+                           dict(field='facts.odeme_gunu', label='Odeme gunu', editable=True)])])
+        self.assertEqual(self.homepage_create(request)['status'], 'written')
+        self.assertEqual(self.selected_pages(), ['notes/Ana.md'])
+        old, new = self.vault / 'notes/Ana.md', self.vault / 'notes/Ozet.md'
+        old.rename(new)
+        self.cli('sync')
+        before = self.bank.read_bytes()
+        # Another writer recreates the old path from the renamed page's own markers.
+        self.plant_at('notes/Ana.md', new.read_text(encoding='utf-8'))
+        result = self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '15')
+        self.assertEqual(self.bank.read_bytes(), before)
+        self.assertIn('notes/Ana.md', self.warned_pages(result), result)
+        # The sync after the rename forgot the old path's selection.
+        self.assertEqual(self.selected_pages(), [])
+        # The renamed page is read-only too, and its warning names the way back.
+        new.write_text(new.read_text(encoding='utf-8').replace('-->15<!--', '-->20<!--'), encoding='utf-8')
+        result = self.cli('sync')
+        self.assertEqual(self.bank.read_bytes(), before)
+        reasons = {w.get('homepage'): w['reason'] for w in result['workspace_homepages']['warnings']}
+        self.assertIn('move it back', reasons['notes/Ozet.md'])
+        # Following it: the planted note goes, the page moves back, the same request is replayed.
+        old.unlink()
+        new.rename(old)
+        self.assertEqual(self.homepage_create(request)['status'], 'unchanged')
+        self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '20')
+
+    def test_a_deleted_page_leaves_no_write_authority_at_its_path(self):
+        request = dict(source='notes/Ana.md', expected_sha256=None, title='Ana', project=None,
+                       selections=[dict(source='notes/Banka.md', fields=[
+                           dict(field='facts.odeme_gunu', label='Odeme gunu', editable=True)])])
+        self.assertEqual(self.homepage_create(request)['status'], 'written')
+        home = self.vault / 'notes/Ana.md'
+        text = home.read_text(encoding='utf-8')
+        home.unlink()
+        # The last homepage is gone: the sync that notices still forgets its selection.
+        self.cli('sync')
+        before = self.bank.read_bytes()
+        self.plant_at('notes/Ana.md', text)
+        result = self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '15')
+        self.assertEqual(self.bank.read_bytes(), before)
+        self.assertIn('notes/Ana.md', self.warned_pages(result), result)
+        self.assertEqual(self.selected_pages(), [])
+
     def aliases(self, stored, requested):
         """True when this volume opens `stored` under the `requested` spelling (case or Unicode form)."""
         probe = self.tmp / 'alias-probe'

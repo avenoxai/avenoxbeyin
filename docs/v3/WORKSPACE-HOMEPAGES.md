@@ -128,6 +128,10 @@ de salt okunur kalır. Bu kayıttan önceki bir sürümle ya da aynı kasayı ku
 başka bir cihazda oluşturulmuş sayfada düzenlemeyi açmak için aynı
 `homepage-create` isteği bu cihazda bir kez daha çalıştırılır. Sayfa yeniden
 yazılmaz, yalnız seçim kaydedilir ve sonraki `sync` bekleyen değişikliği işler.
+Seçim sayfanın yoluna bağlıdır. Sayfa silinir ya da taşınırsa sonraki `sync`
+seçimi unutur; o yolda sonradan oluşan bir not yetkiyi devralmaz, taşınan sayfa da
+salt okunur kalır. Taşınan sayfada düzenlemeyi yeniden açmak için sayfayı eski
+yerine geri taşıyıp aynı `homepage-create` isteğini bir kez daha çalıştırın.
 
 `note-edit` ile esas kayıt veya ana sayfa yazıldıktan sonra ve olağan `sync`
 sırasında güncel dosyalar yeniden okunur. Kişisel metin güncelleme aralığına
