@@ -162,7 +162,7 @@ class PreviewWindowTest(unittest.TestCase):
         # The preview is wired on Windows only. Elsewhere these tests would put a real, topmost,
         # screen-sized window on the developer's desktop, so they need the same opt-in as the other
         # real-window tests.
-        if os.name != 'nt' and not os.environ.get('BEYIN_TEST_PENCERE'):
+        if os.name != 'nt' and os.environ.get('BEYIN_TEST_PENCERE') != '1':
             self.skipTest('opens a real window: set BEYIN_TEST_PENCERE=1 on a machine with a display')
         try:
             import tkinter as tk
