@@ -22,12 +22,12 @@ INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
 
 SENSITIVE_WORDS = re.compile(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
-    r'(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?'
+    r'(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|(?:private|secret|password|credential)s?')
 
 ARCHIVE_WORDS = re.compile(r'(?:arsiv|archive)\w*')  # any suffix: "Inbox Arşivi", "Archived"
 
-_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')  # beyin_v3: yazar kasa (#1207)
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')  # beyin_v3: yazar kasa (#1207)
 
 _TR_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
 

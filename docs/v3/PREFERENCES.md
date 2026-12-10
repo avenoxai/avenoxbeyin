@@ -199,6 +199,8 @@ Bu değişiklik yerel adaydır; yayımlanmış v3.0.0 paketine otomatik olarak e
 
 Adında `Kasa`, `Şifreler`, `Müşteriler`, `Özel`, `Private` gibi hassasiyet bildiren bir sözcük bulunan klasörler ana hafıza taramasına alınmaz. Aynı kural alt klasörlerde de geçerlidir; Türkçe harfler, büyük/küçük harfler ve baştaki emoji veya numaralar fark etmez. `Yazar Kasa` (satış cihazı) tek başına hassas sayılmaz; adda başka bir hassasiyet sözcüğü varsa (`Yazar Kasa Şifreleri`) klasör yine dışlanır. Bu dosyalar silinmez ya da değiştirilmez.
 
+Sözcüğün çoğul ve iyelik ekli biçimleri de sayılır: `Şifrem`, `Kasam`, `Wi-Fi Şifresi`, `Elektrik Faturası`, `Müşterilerimiz` gibi. Aynı harflerle başlayan başka sözcükler (`Kasım`, `Kasaba`) hassas sayılmaz.
+
 Eski sürümden kalan bir indeks henüz senkronize edilmemiş olsa bile bu klasörlerdeki kaynaklar otomatik hafıza bağlamında gösterilmez. Bu kaynaklara bağlı receipt özetleri de otomatik açılış bağlamından çıkarılır. Görünür bir hafıza kaydı istiyorsan dosyayı hassas klasör dışında tutmalısın. `visibility: private` kişisel notlar için ayrıca kullanılabilir; yalnızca klasör adı, dosyanın işletim sistemi ve Git izinlerini değiştirmez.
 
 ## Opt-in hijyen sinyalleri
