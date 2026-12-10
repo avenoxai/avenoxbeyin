@@ -3771,7 +3771,8 @@ def main(argv=None, return_result=False, outside_check=True):
             mark_session_edit(state, vault, result.get("source"))
         exit_code = 0
         if (args.command == "devices" and args.sync_once and isinstance(result, dict)
-                and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "sync_degraded")):
+                and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "sync_degraded",
+                                         "unsafe_incoming")):
             exit_code = 2
         if return_result:
             return result, exit_code
