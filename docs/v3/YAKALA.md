@@ -1644,7 +1644,9 @@ okuma için zaman aşımı 15 saniyedir; yönlendirmeler dahil isteğin tamamı 
 süre dolarsa kontrol yapılmamış sayılır. Karşılaştırma için HTML en fazla 5 MB olabilir. Kontrolde
 oluşan herhangi bir hata (ağ, ayrıştırma) metni düşürmez; kart yine `cikarildi` olur. Kaynak HTML tekrar
 deneme döngüsünde indirilmez ve `.ham/` dosyasına eklenmez. Defuddle başarısızsa düz HTTP
-yedeği yine tek kaynak alımı kullanır. Video, dosya, seçili metin ve Web Clipper yollarında bu ek
+yedeği yine tek kaynak alımı kullanır. Düz HTTP yedeğinde bağlantı ve her okuma için zaman aşımı
+30 saniyedir; başlıklar ve yönlendirmeler dahil isteğin tamamı en fazla 60 saniye sürer. Süre
+dolarsa kısmi metin yazılmaz, kart `hata` olur ve kuyruktaki sonraki kartlar işlenir. Video, dosya, seçili metin ve Web Clipper yollarında bu ek
 kaynak alımı yoktur; Web Clipper metni ayrıca doğrulanmış sayılmaz.
 
 Kontrol bir sezgiseldir ve tek bir `article` veya `main` alanına bakar. Gezinme, yan panel ve
