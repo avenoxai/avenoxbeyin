@@ -3325,9 +3325,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['apply_actions'] = [{'source': row['source'], 'action': row['action']} for row in selected['entries']]
                 if selected['entries']:
                     result['plan_id'] = write_log.restore_token(selected)
-                pending = write_log.pending_restores(vault, {row['source'] for row in selected['entries']})
+                pending, foreign = write_log.restore_journals(vault, {row['source'] for row in selected['entries']},
+                                                              store=reader)
                 if pending:
-                    result['pending_transactions'] = pending
+                    result['pending_transactions'] = [name for name, _ in pending]
+                if foreign:
+                    # Another device or an earlier state directory: never rerun here, so it does not block.
+                    result['foreign_pending_transactions'] = [name for name, _ in foreign]
         elif args.command == "session-writes":
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log
