@@ -206,6 +206,15 @@ hali ve gelen klasörün kayda göre farkını gösterir. Bağ olan kökün yaln
 asıl kopya (`.agents/skills/<ad>`, bağ olmayan bir klasör) değilse ya da hiçbir kök kayıttaki
 özetle aynı değilse kasadaki hal kayıttan sapmış sayılır. Bu karşılaştırma yalnız okur.
 
+**Bilinen sınırlar.**
+
+- Kilit durum klasöründedir: aynı kasaya iki ayrı durum klasöründen (iki bilgisayar ya da iki
+  kurulum) aynı anda içe aktarma yapılırsa birinin kayıt güncellemesi kaybolabilir; skill gelir,
+  kaydı olmaz.
+- `--origin` ne yazılırsa onu saklar: tam bir yerel yol yazılırsa o da kasayla eşitlenir.
+- Kayıt yazıldıktan sonra, skill yerine geçmeden süreç ölürse kayıt kalır, skill gelmez; geçici kopya
+  `.skill-backups/` altında kalır. Sonraki inceleme bunu kökte `missing` ve sapma olarak gösterir.
+
 **Rollback.** `.beyin-imports.json` dosyasını tanımayan önceki bir sürüme dönülürse dosya yerinde
 kalır; o sürüm onu okumaz ve yazmaz. Yeniden güncelleyince kayıt kaldığı yerden kullanılır.
 Dosya hiçbir kurulum manifestinde olmadığı için güncelleme ve rollback ona dokunmaz.

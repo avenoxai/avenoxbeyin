@@ -57,6 +57,7 @@ INVISIBLE = frozenset((0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, *
 FAILED = (OSError, RuntimeError, ValueError)  # RuntimeError: a symlink loop on Python 3.11
 SHOWN_ESCAPE = r'\\u[0-9a-f]{4}|\\U[0-9a-f]{8}'  # what _name emits for a character it hides
 HEX = frozenset('0123456789abcdef')
+HUMAN_ITEMS = 20  # list lines per kind in the human output; --json keeps every item
 # Domain of tree_sha256. The first review's digest (name, NUL, content in a row, unframed) is not a pin.
 TREE_DOMAIN = b'beyin-tree-v2\0'
 
@@ -557,6 +558,14 @@ def _file_changes(recorded, incoming):
             'files_changed': [path for path in after if path in before and before[path] != after[path]]}
 
 
+def _part_of(lines, label):
+    """At most HUMAN_ITEMS lines, then how many more there are."""
+    if len(lines) <= HUMAN_ITEMS:
+        return lines
+    return lines[:HUMAN_ITEMS] + ['  ... ve ' + str(len(lines) - HUMAN_ITEMS) + ' ' + label +
+                                  ' daha (tamamı --json çıktısında)']
+
+
 def format_human(result):
     names = {'skill': 'skill', 'script': 'betik', 'hook': 'kanca tanımı', 'mcp': 'MCP tanımı', 'agent': 'ajan tanımı'}
     layout, totals = 'tek skill klasörü' if result['layout'] == 'single_skill' else 'tanınmayan', result['totals']
@@ -572,7 +581,14 @@ def format_human(result):
     lines.append('Bileşenler: ' + (counted or 'yok') + ' (betik, kanca ve MCP tanımı kod çalıştırır; '
                  'skill ve ajan metni okuyan ajanı yönlendirebilir)')
     lines.append('Bulgular (' + str(len(result['findings'])) + ')' + (':' if result['findings'] else '.'))
-    lines += ['  ' + item['code'] + (': ' + item['path'] if item['path'] else '') for item in result['findings']]
+    codes = [item['code'] for item in result['findings']]
+    counts = {code: codes.count(code) for code in dict.fromkeys(codes)}
+    if any(count > HUMAN_ITEMS for count in counts.values()):
+        lines.append('Bulgu sayıları: ' + ', '.join(code + ' ' + str(count) for code, count in counts.items()))
+    for code in counts:  # at most HUMAN_ITEMS per code: a flood of one kind never hides another
+        items = [item for item in result['findings'] if item['code'] == code]
+        lines += _part_of(['  ' + code + (': ' + item['path'] if item['path'] else '') for item in items],
+                          code + ' bulgusu')
     imported = result.get('imported')
     if imported:
         states = {'same': 'kayıtla aynı', 'changed': 'kayıttan farklı', 'missing': 'yok',
@@ -586,9 +602,8 @@ def format_human(result):
                    (('files_added', 'eklenen'), ('files_removed', 'çıkan'), ('files_changed', 'değişen'))]
         lines.append('Gelen klasör kayıttakiyle ' + ('aynı.' if result['tree_sha256'] == imported['tree_sha256']
                                                      else 'aynı değil: ' + ', '.join(changes) + ' dosya.'))
-        lines += ['  ' + label + ': ' + path for key, label in
-                  (('files_added', 'eklenen'), ('files_removed', 'çıkan'), ('files_changed', 'değişen'))
-                  for path in imported[key]]
+        for key, label in (('files_added', 'eklenen'), ('files_removed', 'çıkan'), ('files_changed', 'değişen')):
+            lines += _part_of(['  ' + label + ': ' + path for path in imported[key]], label + ' dosya')
     verdict = {True: 'kabul eder', False: 'reddeder', None: 'bilinmiyor (tarama kesildi)'}[result['importable']]
     lines.append('Bugünkü skill-import bu klasörü ' + verdict + '. Bu bir öneri değildir.')
     if result['writes']:

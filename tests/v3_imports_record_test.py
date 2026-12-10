@@ -479,6 +479,21 @@ class DriftTest(Fixture):
         self.assertIs(imports.drift(vault, 'demo')['changed'], False)
 
 
+    def test_human_output_shows_long_lists_in_part(self):
+        """N5: lists from the record or the folder are shown in part and counted; --json keeps them whole."""
+        vault, state = self.fresh('liste')
+        skills.import_skill(vault, state, self.package('liste', {'eski%03d.txt' % i: 'x' for i in range(60)}))
+        incoming = self.package('liste2', {'yeni%03d.sh' % i: '#!/bin/sh\n' for i in range(60)})
+        plan = imports.review(incoming, name='liste', vault=vault)
+        self.assertEqual((len(plan['imported']['files_added']), len(plan['imported']['files_removed'])), (60, 60))
+        lines = imports.format_human(plan).split('\n')
+        self.assertLessEqual(sum(line.startswith('  eklenen: ') for line in lines), imports.HUMAN_ITEMS)
+        self.assertLessEqual(sum(line.startswith('  çıkan: ') for line in lines), imports.HUMAN_ITEMS)
+        self.assertLessEqual(sum(line.startswith('  executable: ') for line in lines), imports.HUMAN_ITEMS)
+        self.assertIn('  ... ve ' + str(60 - imports.HUMAN_ITEMS) + ' eklenen dosya daha (tamamı --json çıktısında)', lines)
+        self.assertTrue(any(line.startswith('Bulgu sayıları: ') and 'executable 60' in line for line in lines), lines)
+
+
 class NamesTest(Fixture):
     """E: names, --name and --origin reach the record escaped and bounded; file content never does."""
 

@@ -43,9 +43,11 @@ def _part(part_id, kind, paths, switch, group=None):
 # Hermes adapter's, not the runtime's.
 PARTS = (
     # .beyin-imports.json: skill-import's record of outside skills (beyin_v3_imports.RECORD). The user's data:
-    # no install manifest lists it, so update and rollback leave it where it is.
+    # no install manifest lists it, so update and rollback leave it where it is. It is written through a
+    # temporary .beyin-imports-* beside it (beyin_v3_skills._write_atomic).
     _part('core/runtime', 'core', ('.claude/scripts/beyin_v3*.py', 'beyin.py', '.beyin-runtime.json',
-                                   '.beyin-version', '.beyin-exclusions.json', '.beyin-imports.json'), 'none'),
+                                   '.beyin-version', '.beyin-exclusions.json', '.beyin-imports.json',
+                                   '.beyin-imports-*'), 'none'),
     _part('core/note-lock', 'core', ('.beyin-note-write/',), 'none'),
     _part('hooks/claude', 'region', ('.claude/settings.local.json', '.claude/settings.json'), 'none'),
     _part('hooks/codex', 'region', ('.codex/hooks.json', '.codex/config.toml'), 'none'),

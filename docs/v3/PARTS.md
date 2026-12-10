@@ -128,7 +128,7 @@ kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı `beyin.py
 <!-- parts-table:start -->
 | Kimlik | Tür | Kasada dokunduğu yer | Anahtar |
 | --- | --- | --- | --- |
-| `core/runtime` | core | `.claude/scripts/beyin_v3*.py`, `beyin.py`, `.beyin-runtime.json`, `.beyin-version`, `.beyin-exclusions.json`, `.beyin-imports.json` | yok (çekirdek) |
+| `core/runtime` | core | `.claude/scripts/beyin_v3*.py`, `beyin.py`, `.beyin-runtime.json`, `.beyin-version`, `.beyin-exclusions.json`, `.beyin-imports.json` (ve yazılırken yanındaki geçici `.beyin-imports-*`) | yok (çekirdek) |
 | `core/note-lock` | core | `.beyin-note-write/` | yok (çekirdek) |
 | `hooks/claude` | region | `.claude/settings.local.json`, `.claude/settings.json` (yalnız varsa) | henüz yok |
 | `hooks/codex` | region | `.codex/hooks.json`, `.codex/config.toml` | henüz yok |
