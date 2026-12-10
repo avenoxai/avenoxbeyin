@@ -1341,15 +1341,26 @@ class SyncEngine:
                     event_type = 'update' if previous_payload is not None else 'ingest'
                     try:
                         db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
-                    except sqlite3.DataError:
-                        # SQLite refused this one value (its length limit) and the statement wrote
-                        # nothing. The source stays out like an unreadable one, instead of failing
-                        # every source's sync; an earlier version left indexed reads as stale.
+                        db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
+                    except (sqlite3.DataError, OverflowError):
+                        # SQLite refused one value of this record (its length or integer limit); a
+                        # failed statement writes nothing. Retire the source like an unreadable one,
+                        # including an older indexed copy whose privacy may have changed since, so
+                        # it costs only itself instead of every source's sync.
+                        db.execute('DELETE FROM records WHERE id=?', (id,))
+                        old = json.loads(previous_payload) if previous_payload is not None else None
+                        if old is not None:
+                            db.execute("INSERT INTO events(event_type,record_id,revision,record) VALUES ('delete',?,?,?)", (id, old['revision'], previous_payload))
+                        if (old or record).get('kind') == 'task':
+                            # Keep the task's high-water revision, read above, for when it returns.
+                            floor = old['revision'] if old is not None else record['revision'] - 1
+                            db.execute('INSERT INTO markdown_task_revisions VALUES (?,?) ON CONFLICT(id_hash) '
+                                       'DO UPDATE SET revision=max(revision,excluded.revision)', (_hash(id), floor))
+                        db.execute('DELETE FROM markdown_sources WHERE id=?', (id,))
                         warnings.append({'source': record['source'],
                                          'reason': 'record too large to store; split the note or move it out of the vault'})
                         self.unreadable_sources.add(record['source'])
                         continue
-                    db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
                 if old_sources.get(id) != record['source']:
                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
                 indexed[id] = payload

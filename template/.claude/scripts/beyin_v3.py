@@ -44,6 +44,9 @@ if _MODULE_DIR not in sys.path:
 RECENCY_ALIASES = ("updated", "modified", "last_modified", "date_modified")
 
 VALID_VISIBILITIES = ("public", "internal", "private")
+# Revisions are stored as SQLite INTEGER (signed 64-bit) and every edit adds one. The bound
+# leaves room for those increments and is also the largest integer JSON readers keep exact.
+MAX_REVISION = 2 ** 53 - 1
 PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # A `private`/`gizli` flag is honored unless its value is an explicit no (fail closed):
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
@@ -1772,8 +1775,8 @@ class MemoryStore:
         if not isinstance(record["facts"], dict):
             raise ValueError("facts must be an object")
         record.setdefault("revision", 1)
-        if type(record["revision"]) is not int or record["revision"] < 1:
-            raise ValueError("positive revision required")
+        if type(record["revision"]) is not int or not 1 <= record["revision"] <= MAX_REVISION:
+            raise ValueError("positive revision required (at most %d)" % MAX_REVISION)
         record, _, _ = normalize_privacy_metadata(record)
         record.setdefault("visibility", "internal")
         if record["visibility"] not in VALID_VISIBILITIES:

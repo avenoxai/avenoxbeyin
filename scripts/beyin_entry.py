@@ -749,7 +749,7 @@ def unreadable_note_reason(reason):
     if 'invalid visibility' in low:
         return 'geçersiz visibility değeri; public, internal veya private kullanın'
     if 'positive revision required' in low:
-        return 'geçersiz revision değeri; 1 veya daha büyük bir tam sayı olmalı'
+        return 'geçersiz revision değeri; 1 ile 9007199254740991 arasında bir tam sayı olmalı'
     if 'facts must be an object' in low:
         return 'geçersiz facts alanı; anahtar-değer nesnesi olmalı'
     if low.endswith(' must be a string'):

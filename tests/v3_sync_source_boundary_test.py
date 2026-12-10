@@ -99,7 +99,7 @@ class SyncSourceBoundaryTest(unittest.TestCase):
         big = self.vault / 'notes/zeros.md'
         with big.open('wb') as handle:  # sparse where the file system allows it
             handle.write(b'# x\n')
-            handle.truncate(beyin_v3_sync.SOURCE_MAX_BYTES + 1)
+            handle.truncate(getattr(beyin_v3_sync, 'SOURCE_MAX_BYTES', 16 * 1024 * 1024) + 1)
         original = Path.read_bytes
 
         def guarded(path):
@@ -124,6 +124,68 @@ class SyncSourceBoundaryTest(unittest.TestCase):
         with mock.patch.object(beyin_v3.sqlite3, 'connect', limited):
             result = self.engine.sync()
         self.assert_only_these_refused(result, {'notes/long.md'}, 'too large')
+
+    def test_a_record_sqlite_cannot_store_retires_its_older_indexed_copy(self):
+        self.write('notes/ok.md', '# Zirkon\n\nZirkon toplantisi persembe.\n')
+        self.write('notes/long.md', '# Uzun\n\nZirkonacik ilk surum.\n')
+        self.engine.sync()
+        self.assertIn('notes/long.md', self.indexed_sources())
+        # The note grows and is marked private; the copy indexed before must not keep serving.
+        self.write('notes/long.md', '---\nvisibility: private\n---\n# Uzun\n\n' + 'zirkon uzun satir\n' * 20000)
+        connect = sqlite3.connect
+
+        def limited(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 200_000)
+            return db
+
+        with mock.patch.object(beyin_v3.sqlite3, 'connect', limited):
+            result = self.engine.sync()
+        self.assert_only_these_refused(result, {'notes/long.md'}, 'too large')
+        with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:
+            payloads = [row[0] for row in db.execute('SELECT payload FROM records')]
+        self.assertFalse([p for p in payloads if 'Zirkonacik' in p])
+        # Once SQLite can hold it again the note comes back with its current metadata.
+        result = self.engine.sync()
+        self.assertIn('notes/long.md', self.indexed_sources())
+
+    def test_a_revision_sqlite_cannot_store_is_one_source_warning(self):
+        self.write('notes/ok.md', '# Zirkon\n\nZirkon toplantisi persembe.\n')
+        self.write('notes/rev63.md', '---\nrevision: 9223372036854775808\n---\nicerik\n')
+        self.write('notes/rev-near.md', '---\nrevision: 9223372036854775807\n---\nicerik\n')
+        result = self.engine.sync()
+        # The second one fits SQLite today, but the next edit adds one and would not.
+        self.assert_only_these_refused(result, {'notes/rev63.md', 'notes/rev-near.md'}, 'positive revision required')
+        # The same bound holds for records that do not come from Markdown.
+        with self.assertRaisesRegex(ValueError, 'positive revision required'):
+            self.engine.store.ingest(dict(id='synthetic-rev', kind='note', text='x', source='notes/ok.md', revision=2 ** 63))
+        # An ordinary large revision still indexes.
+        self.write('notes/rev-ok.md', '---\nrevision: 123456789\n---\nicerik\n')
+        self.engine.sync()
+        self.assertIn('notes/rev-ok.md', self.indexed_sources())
+
+    def test_homepage_binding_nested_too_deeply_only_gates_that_page(self):
+        self.write('notes/ok.md', '# Zirkon\n\nZirkon toplantisi persembe.\n')
+        deep = '{"a":' + '[' * DEEP + ']' * DEEP + '}'
+        # A plain note: the scan never parses its body, only the homepage projection does.
+        self.write('notes/page.md', 'sayfa\n<!-- beyin-field:' + deep + ' -->x<!-- /beyin-field -->\n')
+        # A homepage the refresh pass re-reads after the index is written.
+        self.write('notes/home.md', '---\n{"workspace_homepage": true}\n---\n# Ev\n\n'
+                   '<!-- beyin-field:' + deep + ' -->x<!-- /beyin-field -->\n')
+        result = self.engine.sync()
+        self.assertEqual(result['status'], 'degraded', result)
+        # The refresh pass reports the page it could not read instead of stopping sync.
+        self.assertIn({'homepage': 'notes/home.md', 'reason': 'homepage binding nested too deeply'},
+                      result['workspace_homepages']['warnings'])
+        self.assertTrue({'notes/ok.md', 'notes/page.md', 'notes/home.md'} <= self.indexed_sources())
+        with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:
+            payloads = [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')]
+        for source in ('notes/page.md', 'notes/home.md'):
+            page = next(record for record in payloads if record['source'] == source)
+            # Gated like every other malformed binding: never trusted, never sent remote.
+            self.assertIs(page.get('trusted'), False, page)
+            self.assertIs(page.get('remote_allowed'), False, page)
+        self.assertEqual(self.engine.sync()['status'], result['status'])
 
 
 class QuarantinedPrivateIdTest(unittest.TestCase):
