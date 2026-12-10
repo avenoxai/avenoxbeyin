@@ -1,10 +1,12 @@
 """Declarative registry of the parts Beyin writes into a vault (docs/v3/PARTS.md). Read-only.
 
-Data only: installer, hooks and doctor do not read it yet. tests/v3_parts_contract_test.py keeps
-it equal to what a real install, hook turn and worker write, and to the exclusion mechanism.
+The registry is data. The installer and the hook worker read only read_switches(), the user's
+.beyin-parts.json; nothing here writes. tests/v3_parts_contract_test.py keeps the registry equal to
+what a real install, hook turn and worker write, and to the exclusion mechanism.
 A part's paths are the area it writes, not a claim that every file there is Beyin's: never decide
 to delete or overwrite from owners(); that stays with the install manifest's file digests.
 """
+import json
 from pathlib import Path
 import re
 import unicodedata
@@ -15,8 +17,8 @@ from beyin_v3_preferences import read_person_template
 
 KINDS = ('core', 'files', 'region', 'seed', 'job')
 # exclusion: a name in .beyin-exclusions.json (the part's id, or only its group);
-# person_template: .beyin-person-template.json; none: always on today.
-SWITCHES = ('exclusion', 'person_template', 'none')
+# person_template: .beyin-person-template.json; parts_file: .beyin-parts.json; none: always on today.
+SWITCHES = ('exclusion', 'person_template', 'parts_file', 'none')
 GROUPS = ('adapters', 'skills')
 # Kept equal to install_v3.PERSON_TEMPLATE_PATH, install_v3.EMBEDDED_SKILLS and
 # beyin_v3_companion.DEFAULT_DIRECTORY / STARTERS by the contract test.
@@ -55,13 +57,70 @@ PARTS = (
     *(_part('skills/' + name, 'files', (root + '/skills/' + name + '/' for root in SKILL_ROOTS), 'exclusion', 'skills')
       for name in SKILLS),
     _part('seed/person-template', 'seed', (PERSON_TEMPLATE,), 'person_template'),
-    _part('seed/companion', 'seed', (COMPANION_DIRECTORY + '/' + name for name in COMPANION_STARTERS), 'none'),
+    _part('seed/companion', 'seed', (COMPANION_DIRECTORY + '/' + name for name in COMPANION_STARTERS), 'parts_file'),
     # The worker mirrors every skill folder, the user's own included, across the three roots. A copy
     # (always on Windows, elsewhere when a link cannot be made) parks backups beside the root it writes.
     _part('jobs/skill-mirror', 'job', (*(root + '/skills/' for root in SKILL_ROOTS),
-                                       *(root + '/.skill-backups/' for root in SKILL_ROOTS)), 'none'),
+                                       *(root + '/.skill-backups/' for root in SKILL_ROOTS)), 'parts_file'),
     _part('legacy/v2-runners', 'files', LEGACY_RUNNERS, 'none'),
 )
+
+
+# .beyin-parts.json: the user's own file, synced with the vault, never written by this release.
+# Older releases never read it, and this reader ignores what it does not know, so a new part name
+# never breaks a rollback the way a new name in .beyin-exclusions.json would.
+PARTS_FILE = '.beyin-parts.json'
+PARTS_FILE_LIMIT = 64 * 1024
+FILE_SWITCHED = tuple(part['id'] for part in PARTS if part['switch'] == 'parts_file')
+
+
+def _ignored_reason(name):
+    if name in EXCLUDABLE_COMPONENTS:
+        return 'exclusion'  # .beyin-exclusions.json stays the one place for these names
+    part = next((part for part in PARTS if part['id'] == name), None)
+    if part is None:
+        return 'unknown_part'
+    return 'core' if part['kind'] == 'core' else 'not_switchable'
+
+
+def read_switches(vault):
+    """{'off': [...], 'ignored': [{'name', 'reason'}], 'error': None or str} from .beyin-parts.json.
+
+    Never raises and never writes. A missing file switches nothing off. An unknown part, state or
+    top-level key is ignored; only "off" for a part in FILE_SWITCHED switches it off. A damaged
+    file (a symlink, not a regular file, unreadable, too large, not a UTF-8 JSON object, "parts"
+    not an object) switches nothing off: every part runs as it does without the file."""
+    result = {'off': [], 'ignored': [], 'error': None}
+    path = Path(vault) / PARTS_FILE
+    try:
+        if path.is_symlink():
+            raise ValueError('a symbolic link is not read; use a regular file')
+        if not path.exists():
+            return result
+        if not path.is_file():
+            raise ValueError('not a regular file')
+        with path.open('rb') as stream:
+            raw = stream.read(PARTS_FILE_LIMIT + 1)
+        if len(raw) > PARTS_FILE_LIMIT:
+            raise ValueError('larger than ' + str(PARTS_FILE_LIMIT // 1024) + ' KB')
+        data = json.loads(raw.decode('utf-8').removeprefix('\ufeff'))
+        if not isinstance(data, dict):
+            raise ValueError('expected a JSON object')
+        parts = data.get('parts', {})
+        if not isinstance(parts, dict):
+            raise ValueError('"parts" must be an object')
+    except (OSError, ValueError, RecursionError) as exc:
+        result['error'] = PARTS_FILE + ': ' + str(exc)
+        return result
+    for name, value in parts.items():
+        if name in FILE_SWITCHED:
+            if value == 'off':
+                result['off'].append(name)
+            elif value != 'on':  # "on" is the same as no entry
+                result['ignored'].append({'name': name, 'reason': 'unknown_state'})
+        else:
+            result['ignored'].append({'name': name, 'reason': _ignored_reason(name)})
+    return result
 
 
 def _relative(path):
@@ -111,12 +170,19 @@ def status(vault):
     except (ValueError, OSError) as exc:
         person_template = None
         result['person_template_error'] = str(exc)
+    switches = read_switches(vault)
+    if switches['error']:
+        result['parts_file_error'] = switches['error']
+    if switches['ignored']:
+        result['parts_file_ignored'] = switches['ignored']
     for part in PARTS:
         if part['switch'] == 'exclusion':
             state = ('unknown' if excluded is None else
                      'off' if part['id'] in excluded or part['group'] in excluded else 'on')
         elif part['switch'] == 'person_template':
             state = 'unknown' if person_template is None else 'off' if person_template == 'off' else 'on'
+        elif part['switch'] == 'parts_file':
+            state = 'off' if part['id'] in switches['off'] else 'on'  # a damaged file leaves them on
         else:
             state = 'on'
         result['parts'].append({**part, 'paths': list(part['paths']), 'state': state})
@@ -126,6 +192,8 @@ def status(vault):
 def switch_text(part):
     if part['switch'] == 'person_template':
         return 'preferences --person-template'
+    if part['switch'] == 'parts_file':
+        return PARTS_FILE
     if part['switch'] == 'exclusion':
         if part['id'] in EXCLUDABLE_COMPONENTS:
             return 'hariç tutma: ' + part['id'] + (' (ya da ' + part['group'] + ')' if part['group'] else '')
@@ -149,7 +217,18 @@ def format_human(result):
     if result.get('person_template_error'):
         lines.append('.beyin-person-template.json geçersiz; kişi şablonunun durumu bilinmiyor: '
                      + result['person_template_error'])
-    lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir değişiklik bir sonraki '
+    if result.get('parts_file_error'):
+        lines.append(PARTS_FILE + ' okunamadı; bu dosyayla kapatılan parçalar açık çalışır: '
+                     + result['parts_file_error'])
+    reasons = {'exclusion': 'eski hariç tutma adı, .beyin-exclusions.json ile kapatılır',
+               'core': 'çekirdek, kapatılamaz', 'not_switchable': 'bu dosyayla kapatılamaz',
+               'unknown_part': 'bu sürüm tanımıyor', 'unknown_state': 'bu sürüm yalnız "off" değerini bilir'}
+    ignored = result.get('parts_file_ignored') or []
+    if ignored:
+        lines.append(PARTS_FILE + ' içinde yok sayılanlar: ' + '; '.join(
+            entry['name'] + ' (' + reasons.get(entry['reason'], entry['reason']) + ')' for entry in ignored) + '.')
+    lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir hariç tutma bir sonraki '
                  'kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı beyin.py doctor '
-                 'pending_exclusions alanında gösterir. Yollar --json çıktısında.')
+                 'pending_exclusions alanında gösterir. ' + PARTS_FILE + ' kararı kurulumda ve bir sonraki '
+                 'kanca işçisi turunda uygulanır; kapatmak dosya silmez. Yollar --json çıktısında.')
     return '\n'.join(lines)

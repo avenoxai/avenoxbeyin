@@ -957,7 +957,10 @@ def drain_queue(vault, state, maintenance=False):
     from beyin_v3_sync import SyncEngine
     pending = list((state / "hook-queue").glob("*.json"))
     try:
-        if (state / 'v3-install.json').exists():
+        # Read here in the worker, once per run, never on the hook path a client waits for.
+        from beyin_v3_parts import read_switches
+        off = read_switches(vault)['off']
+        if (state / 'v3-install.json').exists() and 'seed/companion' not in off:
             from beyin_v3_companion import initialize
             initialize(vault, state)
         engine = SyncEngine(vault, state)
@@ -994,7 +997,8 @@ def drain_queue(vault, state, maintenance=False):
             result['recent_missing_receipts'] = recent.get('missing', 0)
             result['recent_no_observed_edit'] = recent.get('missing_no_observed_edit', recent.get('no_observed_edit', 0))
         from beyin_v3_skills import sync_skills
-        skills = sync_skills(vault, state)
+        # Switched off: no copy, link or backup folder; copies made earlier stay as they are.
+        skills = {} if 'jobs/skill-mirror' in off else sync_skills(vault, state)
         # Skill mirroring owns no queued event, so its outcome is reported for
         # attention but never withholds acknowledgement of drained source events.
         if skills.get("conflicts"):

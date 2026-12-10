@@ -3004,7 +3004,13 @@ def main(argv=None, return_result=False, outside_check=True):
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return code
         elif args.command == "skill-sync":
-            result = load_skills().sync_skills(vault, state)
+            _ensure_scripts_path()
+            from beyin_v3_parts import PARTS_FILE, read_switches
+            if 'jobs/skill-mirror' in read_switches(vault)['off']:
+                result = {'status': 'off', 'part': 'jobs/skill-mirror', 'synced': [], 'conflicts': [],
+                          'note': 'jobs/skill-mirror ' + PARTS_FILE + ' ile kapalı; skill kökleri eşitlenmedi.'}
+            else:
+                result = load_skills().sync_skills(vault, state)
         elif args.command == "skill-import":
             result = load_skills().import_skill(vault, state, args.source, name=args.name)
         elif args.command == "project-scope":
