@@ -5,17 +5,30 @@
 import sys
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
     # Python put this script's folder first on sys.path. Installed, it sits in the vault, where a
-    # stray json.py or msvcrt.py must not replace the standard library: the folder goes last and
-    # serves only Beyin's own modules. The source tree has no guard module beside this file.
-    sys.path.append(sys.path.pop(0))
-    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    # stray json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a copy
+    # elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard (the source tree has
+    # none beside this file) it goes last.
+    def _guarded(folder):
+        guard = type(sys)("beyin_v3_import_guard")
+        guard.__file__ = __import__("os").path.join(folder, "beyin_v3_import_guard.py")
+        with open(guard.__file__, "rb") as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules["beyin_v3_import_guard"] = guard
+        return True
+    _folder = sys.path.pop(0)
     try:
-        import beyin_v3_import_guard
-        beyin_v3_import_guard.protect(sys.path[-1])
-    except ImportError:  # run alone, outside the installed folder
-        pass
-    sys.dont_write_bytecode = _bytecode
-    del _bytecode
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 
 import argparse
 import base64
@@ -547,25 +560,45 @@ def load_engine():
     return module
 
 
+def _guard_scripts_folder(directory):
+    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
+
+    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
+    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
+    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
+    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
+    after the standard library instead."""
+    folder = str(directory)
+    path = Path(directory) / "beyin_v3_import_guard.py"
+    try:
+        guard = sys.modules.get("beyin_v3_import_guard")
+        known = getattr(guard, "__file__", None)
+        if not known or Path(known).resolve() != path.resolve():
+            guard = type(sys)("beyin_v3_import_guard")
+            guard.__file__ = str(path)  # read by path, never written back as a bytecode cache
+            exec(compile(path.read_bytes(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
+        protected = guard.protect(folder) is True
+    except Exception:  # an older runtime folder without the guard
+        protected = False
+    if protected:
+        sys.modules["beyin_v3_import_guard"] = guard
+        if sys.path[:1] != [folder]:
+            sys.path.insert(0, folder)
+    elif folder not in sys.path:
+        sys.path.append(folder)
+
+
 def _ensure_scripts_path():
     """Put the runtime scripts directory on sys.path without importing the sync engine.
     Helpers that only need sibling modules (skills, preferences, the advisor client, compaction)
     call this instead of load_sync(). In the source tree the directory must stay first so
     `beyin_v3` resolves to the runtime, never to this CLI file. Installed, this file is
-    beyin_v3_cli.py beside the runtime and the folder is in the vault: it goes after the standard
-    library and serves only Beyin's own modules, so a stray json.py or msvcrt.py there never runs."""
+    beyin_v3_cli.py beside the runtime and the folder is in the vault: it serves only Beyin's own
+    modules, so a stray json.py or msvcrt.py there never runs, and stays first so this vault's
+    runtime wins over a Beyin copy elsewhere on the path."""
     adjacent = Path(__file__).resolve().parent
     if (adjacent / "beyin_v3_sync.py").exists():
-        if str(adjacent) not in sys.path:
-            sys.path.append(str(adjacent))
-        bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
-        try:
-            import beyin_v3_import_guard
-            beyin_v3_import_guard.protect(str(adjacent))
-        except ImportError:  # an older runtime folder without the guard
-            pass
-        finally:
-            sys.dont_write_bytecode = bytecode
+        _guard_scripts_folder(adjacent)
         return
     directory = str(Path(__file__).resolve().parents[1] / "template/.claude/scripts")
     if sys.path[:1] != [directory]:
