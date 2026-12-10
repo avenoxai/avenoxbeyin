@@ -264,7 +264,7 @@ def agy_gerekli():
 def kaynak_bilgisi(yol):
     _, ffprobe = ffmpeg_gerekli()
     kod, cikti = calistir([ffprobe, "-v", "error", *DOSYA_PROTOKOLU, "-show_entries",
-                           "format=format_name,duration:stream=codec_type:stream_disposition=attached_pic",
+                           "format=format_name,duration,start_time:stream=codec_type:stream_disposition=attached_pic",
                            "-of", "json", str(yol)])
     if kod != 0:
         raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
@@ -287,7 +287,13 @@ def kaynak_bilgisi(yol):
             ses = True
         if akis.get("codec_type") == "video" and not (akis.get("disposition") or {}).get("attached_pic"):
             video = True
-    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0]}
+    try:
+        baslangic = float(veri["format"].get("start_time") or 0)
+    except (TypeError, ValueError):
+        baslangic = 0.0
+    if not math.isfinite(baslangic):
+        baslangic = 0.0
+    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic}
 
 
 def kaynak_girdisi(kaynak, bicim):
@@ -445,6 +451,55 @@ def _dilim_bos(ffprobe, dosya, tur):
     return True
 
 
+def _kaynakta_paket_var(ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
+    """Kaynağın `akis` izinde `esik` (mutlak saniye) ya da sonrasında paket var mı? Okuma ilk böyle
+    paketi görünce kesilir. True/False; okunamaz ya da zaman aşımına uğrarsa None."""
+    komut = [ffprobe, "-v", "error", "-select_streams", akis, "-read_intervals", f"{esik:.3f}%",
+             "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", *kaynak_girdisi(kaynak, bicim)]
+    try:
+        surec = subprocess.Popen(komut, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    zamanlayici = threading.Timer(zaman_asimi, surec.kill)
+    zamanlayici.daemon = True
+    zamanlayici.start()
+    bulundu = False
+    try:
+        for satir in surec.stdout:
+            for alan in satir.strip().split(","):
+                try:
+                    t = float(alan)
+                except ValueError:
+                    continue
+                if math.isfinite(t) and t >= esik:
+                    bulundu = True
+                    break
+            if bulundu:
+                break
+    finally:
+        zamanlayici.cancel()
+        if bulundu:
+            surec.kill()
+        surec.stdout.close()
+        kod = surec.wait()
+    if bulundu:
+        return True
+    return False if kod == 0 else None
+
+
+def _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas):
+    """Dilimin başından sonra kaynakta dilime giren izlerde hiç paket yoksa kaynak gerçekten bitmiştir
+    (True). Arada boşluk olan kayıt (boşta duran ekran, hareketle tetiklenen kamera) bitmiş sayılmaz
+    (False). Kaynağın kuyruğu okunamazsa None."""
+    esik = bilgi.get("baslangic", 0.0) + bas
+    sonuclar = [_kaynakta_paket_var(ffprobe, kaynak, bilgi["bicim"], iz, esik)
+                for iz in (("a:0",) if tur == "ses" else ("v:0", "a:0"))]
+    if True in sonuclar:
+        return False
+    return None if None in sonuclar else True
+
+
 def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     """Modelin okuyabileceği dilim kopyalarını üretir, plan sözlüğünü döndürür."""
     kaynak = Path(kaynak).expanduser().resolve()
@@ -486,6 +541,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     dilimler = []
     sure = bilgi["sure"]
     araliklar = dilim_plani(sure, ayar["dilim"], ayar["ortusme"])
+    erken_bitti, bos_dilim, kuyruk_okunmuyor = False, 0, False
     for no, (bas, bitis) in enumerate(araliklar, 1):
         dosya = f"dilim-{no:02d}.mp4"
         cikti = klasor / dosya
@@ -513,15 +569,18 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
         if kod != 0 or not cikti.is_file():
             raise Hata(f"ffmpeg dilim {no} için hata verdi:\n{gunluk_kuyrugu(gunluk)}")
         if no > 1 and _dilim_bos(ffprobe, cikti, tur):
-            # Kaynak bildirdiği süreden önce bitti: kalan dilimler boş olur, her biri boşa bir agy çağrısı.
+            # Boş dilim modele gitmez (boşa bir agy çağrısı olurdu). Kaynak bildirdiği süreden önce
+            # gerçekten bittiyse dilimleme durur; kayıtta yalnız bir boşluk varsa sonraki dilimlere geçilir.
             cikti.unlink(missing_ok=True)
             gunluk.unlink(missing_ok=True)
-            dilimler[-1]["ortusme_sonra"] = 0.0
-            sure = dilimler[-1]["bitis"]
-            if not sessiz:
-                print(f"Not: dosya bildirdiği süreden ({sure_metni(bilgi['sure'])}) önce bitiyor; "
-                      f"{len(dilimler)} dilimde durdu.")
-            break
+            # Kuyruk bir kez okunamadıysa yeniden denenmez: her boş dilimde zaman aşımı beklenmesin.
+            bitti = None if kuyruk_okunmuyor else _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas)
+            if bitti:
+                erken_bitti = True
+                break
+            kuyruk_okunmuyor = kuyruk_okunmuyor or bitti is None
+            bos_dilim += 1
+            continue
         boyut_bayt = cikti.stat().st_size
         if boyut_bayt > BOYUT_SINIRI:
             raise Hata(f"Dilim {no} {boyut_bayt / 1e6:.0f} MB oldu; model 100 MB üstünü okumuyor. "
@@ -531,6 +590,15 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
                          "ortusme_once": float(min(ayar["ortusme"], bas)) if no > 1 else 0.0,
                          "ortusme_sonra": float(ayar["ortusme"]) if no < len(araliklar) else 0.0,
                          "boyut": boyut_bayt})
+    if dilimler[-1]["no"] != len(araliklar):
+        # Son planlanan dilim boş çıktı: içerik son tutulan dilimde biter.
+        dilimler[-1]["ortusme_sonra"] = 0.0
+        sure = dilimler[-1]["bitis"]
+    if not sessiz and erken_bitti:
+        print(f"Not: dosya bildirdiği süreden ({sure_metni(bilgi['sure'])}) önce bitiyor; "
+              f"{len(dilimler)} dilimde durdu.")
+    if not sessiz and bos_dilim:
+        print(f"Not: {bos_dilim} dilimde ses ya da görüntü yok (kayıtta boşluk); bu dilimler atlandı.")
     plan = {"surum": 1, "tur": tur, "kaynak": str(kaynak), "sure": round(sure, 3),
             "saatli": tur == "ses" or bool(ayar.get("saat")), "ayar": ayar, "imza": imza,
             "dilimler": dilimler, "olusturma": datetime.now().isoformat(timespec="seconds")}

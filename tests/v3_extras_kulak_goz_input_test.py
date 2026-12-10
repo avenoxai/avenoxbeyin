@@ -6,7 +6,7 @@ and skip without ffmpeg. No network, no real agy.
 import importlib.util
 import io
 import json
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 import shutil
 import struct
@@ -45,14 +45,17 @@ class SlicingStarted(Exception):
 
 class FakeMedia:
     """Stands in for ffprobe and ffmpeg: the source reports `format_name` and `duration`; slices
-    after `real_slices` come out without any stream, like ffmpeg past the real end of a file."""
+    after `real_slices` or listed in `gap_slices` come out without any stream, like ffmpeg past the
+    real end of a file or over a stretch of a recording with no frames. `last_packet` is the time of
+    the source's last packet (None: the source tail cannot be read)."""
 
     def __init__(self, source, format_name="mov,mp4,m4a,3gp,3g2,mj2", duration="500.0", real_slices=99,
-                 refuse_slicing=False):
+                 refuse_slicing=False, gap_slices=(), last_packet=1e9):
         self.source = str(source)
         self.format_name, self.duration = format_name, duration
         self.real_slices, self.refuse_slicing = real_slices, refuse_slicing
-        self.probes, self.slices = [], []
+        self.gap_slices, self.last_packet = set(gap_slices), last_packet
+        self.probes, self.slices, self.tail_probes = [], [], []
 
     def calistir(self, komut, zaman_asimi=60):
         target = komut[-1]
@@ -61,7 +64,7 @@ class FakeMedia:
             return 0, json.dumps({"format": {"format_name": self.format_name, "duration": self.duration},
                                   "streams": [{"codec_type": "video"}, {"codec_type": "audio"}]})
         no = int(Path(target).stem.split("-")[1])
-        streams = ([] if no > self.real_slices else
+        streams = ([] if no > self.real_slices or no in self.gap_slices else
                    [{"codec_type": "video", "nb_frames": "40"}, {"codec_type": "audio", "nb_frames": "90"}])
         return 0, json.dumps({"streams": streams})
 
@@ -72,18 +75,44 @@ class FakeMedia:
         Path(komut[-1]).write_bytes(b"slice")
         return 0
 
+    def packet_after(self, ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
+        self.tail_probes.append((str(kaynak), bicim, akis, esik))
+        return None if self.last_packet is None else esik <= self.last_packet
+
     def patches(self):
         return (patch.object(kg, "ffmpeg_gerekli", return_value=("/fake/ffmpeg", "/fake/ffprobe")),
                 patch.object(kg, "calistir", side_effect=self.calistir),
-                patch.object(kg, "_ffmpeg", side_effect=self.ffmpeg))
+                patch.object(kg, "_ffmpeg", side_effect=self.ffmpeg),
+                patch.object(kg, "_kaynakta_paket_var", side_effect=self.packet_after))
 
 
 def run_main(argv, fake):
     out, err = io.StringIO(), io.StringIO()
-    p1, p2, p3 = fake.patches()
-    with p1, p2, p3, redirect_stdout(out), redirect_stderr(err):
+    with ExitStack() as stack:
+        for p in fake.patches():
+            stack.enter_context(p)
+        stack.enter_context(redirect_stdout(out))
+        stack.enter_context(redirect_stderr(err))
         code = kg.main(argv)
     return code, out.getvalue(), err.getvalue()
+
+
+class FakeProbe:
+    """Stands in for the streaming ffprobe that reads packet times from the source."""
+
+    def __init__(self, lines, code=0):
+        self.argv, self.lines, self.code, self.killed = None, lines, code, False
+
+    def __call__(self, argv, **kwargs):
+        self.argv = list(argv)
+        self.stdout = io.StringIO("".join(line + "\n" for line in self.lines))
+        return self
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        return -9 if self.killed else self.code
 
 
 class MediaInputOfflineTest(unittest.TestCase):
@@ -154,13 +183,14 @@ class MediaInputOfflineTest(unittest.TestCase):
         for value in ("nan", "inf", "-inf", "0", "-3"):
             with self.subTest(duration=value):
                 fake = FakeMedia(self.source, duration=value)
-                p1, p2, p3 = fake.patches()
-                with p1, p2, p3, self.assertRaises(kg.Hata):
+                with ExitStack() as stack, self.assertRaises(kg.Hata):
+                    for p in fake.patches():
+                        stack.enter_context(p)
                     kg.kaynak_bilgisi(self.source)
 
     def test_slicing_stops_where_the_source_really_ends(self):
         # Declares 1 h 23 min (inside the cap) but holds one slice of real content.
-        fake = FakeMedia(self.source, duration="5000.0", real_slices=1)
+        fake = FakeMedia(self.source, duration="5000.0", real_slices=1, last_packet=200.0)
         code, out, err = run_main(["hazirla", str(self.source), "--is", str(self.root / "is"), "--tur", "video"],
                                   fake)
         self.assertEqual(code, 0, err)
@@ -168,8 +198,61 @@ class MediaInputOfflineTest(unittest.TestCase):
         plan = json.loads((self.root / "is" / "video" / "plan.json").read_text(encoding="utf-8"))
         self.assertEqual([d["dosya"] for d in plan["dilimler"]], ["dilim-01.mp4"])
         self.assertEqual(plan["dilimler"][-1]["ortusme_sonra"], 0.0)
+        self.assertEqual(plan["sure"], 240.0)
         self.assertFalse((self.root / "is" / "video" / "dilim-02.mp4").exists())
         self.assertIn("1 dilim", out)
+        # The end is confirmed on the source itself, read through the same pinned demuxer.
+        self.assertEqual({(k, b, a, e) for k, b, a, e in fake.tail_probes},
+                         {(str(self.source), "mov", "v:0", 225.0), (str(self.source), "mov", "a:0", 225.0)})
+
+    def test_a_gap_in_the_recording_does_not_end_slicing(self):
+        # Idle screen without a mic: slice 2 has no frames, real content follows it.
+        fake = FakeMedia(self.source, duration="800.0", gap_slices={2}, last_packet=790.0)
+        code, out, err = run_main(["hazirla", str(self.source), "--is", str(self.root / "is"), "--tur", "video"],
+                                  fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(fake.slices), 4)
+        plan = json.loads((self.root / "is" / "video" / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual([d["dosya"] for d in plan["dilimler"]], ["dilim-01.mp4", "dilim-03.mp4", "dilim-04.mp4"])
+        self.assertEqual(plan["sure"], 800.0)
+        self.assertEqual(plan["dilimler"][-1]["bitis"], 800.0)
+        self.assertFalse((self.root / "is" / "video" / "dilim-02.mp4").exists())  # no agy call on nothing
+        self.assertNotIn("önce bitiyor", out)
+        self.assertIn("atlandı", out)
+
+    def test_an_unreadable_source_tail_is_not_taken_as_the_end(self):
+        fake = FakeMedia(self.source, duration="2000.0", real_slices=1, last_packet=None)
+        with patch.object(kg, "ffmpeg_boru", return_value=0):
+            code, out, err = run_main(["hazirla", str(self.source), "--is", str(self.root / "is"), "--tur", "ses"],
+                                      fake)
+        self.assertEqual(code, 0, err)
+        plan = json.loads((self.root / "is" / "ses" / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual([d["dosya"] for d in plan["dilimler"]], ["dilim-01.mp4"])
+        self.assertEqual(len(fake.slices), 4)  # every planned slice was tried
+        # audio only for `dinle`, and an unreadable tail is read once, not once per empty slice
+        self.assertEqual([a for _, _, a, _ in fake.tail_probes], ["a:0"])
+        self.assertEqual(plan["dilimler"][-1]["ortusme_sonra"], 0.0)
+        self.assertEqual(plan["sure"], plan["dilimler"][-1]["bitis"])
+
+    def test_source_tail_probe_is_pinned_seeks_and_stops_at_the_first_later_packet(self):
+        bilgi = {"bicim": "matroska", "baslangic": 1.4}
+        probe = FakeProbe(["0.000000,N/A", "4.900000,4.800000", "N/A,506.200000", "507.000000,507.000000"])
+        with patch.object(kg.subprocess, "Popen", side_effect=probe):
+            self.assertFalse(kg._kaynak_bitti_mi("/fake/ffprobe", self.source, bilgi, "ses", 225))
+        argv = probe.argv
+        i = argv.index(str(self.source))
+        self.assertEqual(argv[i - 1], "-i")
+        self.assertEqual(argv[argv.index("-f") + 1], "matroska")
+        self.assertEqual(argv[argv.index("-protocol_whitelist") + 1], "file")
+        self.assertEqual(argv[argv.index("-read_intervals") + 1], "226.400%")  # ffmpeg's -ss is from start_time
+        self.assertEqual(argv[argv.index("-select_streams") + 1], "a:0")
+        self.assertTrue(probe.killed)  # no need to read the rest of a long recording
+        for lines, code, expected in ((["0.000000,N/A", "4.900000,4.800000"], 0, False),
+                                      (["0.000000,N/A"], 1, None), ([], 0, False)):
+            with self.subTest(lines=lines, code=code):
+                with patch.object(kg.subprocess, "Popen", side_effect=FakeProbe(lines, code)):
+                    self.assertIs(kg._kaynakta_paket_var("/fake/ffprobe", self.source, "matroska", "v:0", 225.0),
+                                  expected)
 
 
 def fake_agy(calls, write_in_place=True):
@@ -327,6 +410,32 @@ class MediaInputFfmpegTest(unittest.TestCase):
             plan = kg.hazirla(evil, work, "video")
         self.assertEqual(len(plan["dilimler"]), 1)
         self.assertEqual(sorted(p.name for p in (work / "video").glob("dilim-*")), ["dilim-01.mp4"])
+
+    def test_a_gap_in_a_real_recording_keeps_the_content_after_it(self):
+        video = self.downloads / "ekran.mkv"  # frames at 0-5 s and 505-510 s, nothing in between, no audio
+        self.ffmpeg("-f", "lavfi", "-i", "color=c=red:s=160x120:r=4:d=5", "-f", "lavfi", "-i",
+                    "color=c=blue:s=160x120:r=4:d=5", "-filter_complex",
+                    "[1:v]setpts=PTS+500/TB[b];[0:v][b]concat=n=2:v=1[v]", "-map", "[v]",
+                    "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video))
+        audio = self.downloads / "kamera.mka"  # tones at 0-5 s and 1300-1305 s, nothing in between
+        self.ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=5:sample_rate=8000", "-f", "lavfi", "-i",
+                    "sine=frequency=880:duration=5:sample_rate=8000", "-filter_complex",
+                    "[1:a]asetpts=PTS+1300/TB[b];[0:a][b]concat=n=2:v=0:a=1[a]", "-map", "[a]",
+                    "-c:a", "pcm_s16le", str(audio))
+        for source, tur, after_gap in ((video, "video", 505.0), (audio, "ses", 1300.0)):
+            with self.subTest(tur=tur):
+                work = self.root / ("is-" + tur)
+                with redirect_stdout(io.StringIO()):
+                    plan = kg.hazirla(source, work, tur)
+                last = plan["dilimler"][-1]
+                self.assertGreater(last["bitis"], after_gap)
+                self.assertLessEqual(last["baslangic"], after_gap)
+                kind = "a" if tur == "ses" else "v"
+                done = subprocess.run(["ffprobe", "-v", "error", "-select_streams", kind, "-count_packets",
+                                       "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0",
+                                       str(work / tur / last["dosya"])], capture_output=True, text=True,
+                                      timeout=120, stdin=subprocess.DEVNULL, env=inherited_env())
+                self.assertGreater(int(done.stdout.strip().splitlines()[0]), 0, done.stderr)
 
     def test_real_media_still_prepares(self):
         clip = self.downloads / "klip.mp4"
