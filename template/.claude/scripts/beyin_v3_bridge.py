@@ -6,11 +6,14 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
     # json.py or msvcrt.py must not replace the standard library: the folder goes last and
     # serves only Beyin's own modules.
     sys.path.append(sys.path.pop(0))
+    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
     try:
         import beyin_v3_import_guard
         beyin_v3_import_guard.protect(sys.path[-1])
     except ImportError:  # run alone, outside the installed folder
         pass
+    sys.dont_write_bytecode = _bytecode
+    del _bytecode
 import argparse
 import base64
 import contextlib
