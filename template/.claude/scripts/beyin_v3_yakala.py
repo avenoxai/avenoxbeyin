@@ -10943,7 +10943,40 @@ _AGENT_PRIVATE_WORDS = frozenset(('token', 'tokens', 'apikey', 'apikeys', 'passp
 
 
 def _agent_private_name(name):
-    return any(SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS for word in _name_words(name))
+    """Sensitive by word, also after the folding a case-insensitive volume does: `ſ` opens `s`,
+    `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as `secrets`/`Passwords`."""
+    folded = unicodedata.normalize('NFKC', str(name)).casefold()
+    return any(SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS
+               for spelling in (name, folded) for word in _name_words(spelling))
+
+
+def _agent_disk_parts(root, parts):
+    """The names the directory entries really carry for a vault-relative path.
+
+    A case-insensitive volume (APFS, NTFS, casefold ext4) opens `ſecrets/a.md` as `secrets/a.md`,
+    and Path.resolve keeps the caller's spelling on POSIX. Name rules judge the entry, never the
+    request: an exact entry keeps its name, any other spelling is matched by file identity.
+    """
+    current, names = Path(root).resolve(), []
+    for part in parts:
+        wanted = os.lstat(current / part)
+        found = None
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.name == part:
+                    found = part
+                    break
+                try:  # a filesystem without file identities (st_ino 0) never matches by identity
+                    if (found is None and wanted.st_ino and entry.inode() == wanted.st_ino and
+                            os.path.samestat(entry.stat(follow_symlinks=False), wanted)):
+                        found = entry.name
+                except OSError:
+                    continue
+        if found is None:
+            raise ValueError('The note name could not be matched to its directory entry.')
+        names.append(found)
+        current = current / found
+    return names
 
 
 def _agent_reparse(path):
@@ -11110,33 +11143,41 @@ def _agent_attachment_store(vault, parts, job=None, state=None, cache=None):
     return None
 
 
-def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None):
+def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, listed=False):
+    """`listed`: the path was taken from a directory walk, so its names are the entries' own."""
     parts = _agent_parts(path)
     controls = ('AGENTS.md', 'CLAUDE.md', '.agents/skills/beyin-yakala/SKILL.md',
                 '.claude/skills/beyin-yakala/SKILL.md')
     card_parts = _agent_parts(job['card_path']) if job else []
 
-    def check_names(components):
+    def check_names(components, requested=(False, False)):
         special = '/'.join(components) in controls
         raw = bool(job) and list(components) == card_parts[:-1] + [RAW, job['card_id'] + '.md']
         source = bool(job) and (list(components) == card_parts or raw or
                                 list(components[:-1]) == card_parts[:-1] + [FILES])
+        # The entries' own spelling of the path already judged as this job's card keeps its exemption.
+        raw, source = raw or requested[0], source or requested[1]
         # Only source filenames are exempt; attachment links are checked below.
         if not special and (any(part.startswith('.') and not (raw and part == RAW) for part in components) or
                             any(_agent_private_name(part) for part in (components[:-1] if source else components))):
             raise ValueError('Hidden and sensitive notes are not available to this job.')
         if Path(components[-1]).suffix.lower() not in ('.md', '.txt'):
             raise ValueError('Only Markdown and plain-text notes can be read.')
-        return raw
+        return raw, source
 
-    raw = check_names(parts)
+    raw = check_names(parts)[0]
     target = _agent_checked_path(vault, parts)
     if not target.is_file():
         raise ValueError('Note is missing or is not a regular file.')
     # Windows resolves 8.3 aliases to their long names. Validate that spelling too;
     # a harmless-looking alias must not expose a hidden/sensitive real directory.
     canonical = target.resolve().relative_to(Path(vault).resolve()).parts
-    raw = check_names(canonical) or raw
+    resolved = check_names(canonical)
+    raw = resolved[0] or raw
+    # POSIX resolve keeps the caller's spelling, and a case-insensitive volume opens `ſecrets/`
+    # or `Paßwords/` as the real folder: judge the names the entries carry too (search walks them).
+    if not listed:
+        check_names(_agent_disk_parts(vault, canonical), resolved)
     if raw:
         _agent_read_note(_agent_checked_path(vault, card_parts), own=True)
     # Check the resolved store, including Windows 8.3/case aliases, while allowing an
@@ -11149,10 +11190,70 @@ def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None):
                 target.parent != store):
             raise ValueError('Only this card\'s attached text files are available.')
         card = _agent_checked_path(vault, card_parts)
-        body = _agent_read_note(card, own=True)
-        if path not in re.findall(r'\[\[([^\]\r\n]+)\]\]', body):
+        if (path not in _agent_card_attachments(_agent_read_note(card, own=True)) or
+                _agent_attachment_elsewhere(vault, card, target)):
             raise ValueError('The requested file is not attached to this card.')
     return target
+
+
+_AGENT_FILES_HEADING = re.compile(r'## Dosyalar[ \t]*')
+_AGENT_FILES_LINK = re.compile(r'- \[\[([^\]\r\n]+)\]\][ \t]*')
+_AGENT_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
+
+
+def _agent_card_attachments(text):
+    """Links the host listed for a card: `- [[...]]` lines under its `## Dosyalar` heading.
+
+    The store is shared by every card in the folder, so a link anywhere in the body does not
+    attach a file. Captured text is quoted line by line and a clipped page stays under
+    `## Icerik`, so neither writes such a line; a forged one is caught by the claim check.
+    """
+    clipped = _CLIPPER_SECTION.search(text)
+    if clipped:
+        text = text[:clipped.start()] + text[clipped.end():]
+    links, inside = [], False
+    for line in text.splitlines():
+        if _AGENT_HEADING.match(line):
+            inside = bool(_AGENT_FILES_HEADING.fullmatch(line))
+        elif inside:
+            match = _AGENT_FILES_LINK.fullmatch(line)
+            if match:
+                links.append(match.group(1))
+    return links
+
+
+def _agent_attachment_elsewhere(vault, card, target):
+    """True when another card beside this one lists the same stored file.
+
+    Each capture copies its files under a fresh name and links them from one card only. A file
+    two cards claim was attached by one of them; a planted claim never opens the other's file.
+    Identity, not spelling, decides; a folder too large to check fails closed.
+    """
+    import stat
+    own, wanted, budget = os.lstat(card), os.lstat(target), 64 * 1024 * 1024
+    with os.scandir(Path(card).parent) as entries:
+        for count, entry in enumerate(entries, 1):
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if (entry.name.startswith('.') or Path(entry.name).suffix.lower() != '.md' or
+                    not stat.S_ISREG(info.st_mode) or os.path.samestat(info, own)):
+                continue
+            budget -= info.st_size
+            if count > 4096 or budget < 0:
+                raise ValueError('The attachment owner could not be verified within the scan limit.')
+            try:  # a long clipped page is still a card that may hold a claim
+                links = _agent_card_attachments(_agent_read_text(entry.path, 8 * 1024 * 1024))
+            except (OSError, ValueError, UnicodeError):
+                continue
+            for link in links:
+                try:
+                    if os.path.samestat(os.lstat(Path(vault).joinpath(*_agent_parts(link))), wanted):
+                        return True
+                except (OSError, ValueError):
+                    continue
+    return False
 
 
 def _agent_read_text(path, limit=_AGENT_NOTE_BYTES):
@@ -11193,16 +11294,19 @@ def _agent_yaml_scalar(raw):
     return value
 
 
-def _agent_read_note(path, own=False):
+def _agent_read_note(path, own=False, trust=None):
     """Honor explicit scalar privacy metadata, in addition to the filename/path deny rules.
 
     `visibility: private` keeps a note out of hook context (audience "internal"); it stays out of
     this job too, except for the job's own card, raw text, attachments and result notes (`own`).
     Accept canonical JSON frontmatter and bounded flat YAML, not a general YAML parser.
     Ambiguous/duplicate privacy metadata must not silently become an unrestricted note.
+    A first line sync reads as an opener (leading BOMs or whitespace) is refused, not read as body.
+    `trust`, a dict, receives `untrusted`: the note carries a marker the store keeps out of context.
     """
     text = _agent_read_text(path)
-    if text.startswith('---'):
+    first = _AGENT_FIRST_LINE.match(text).group(0)
+    if text.startswith('---') or first.lstrip('\ufeff').strip() == '---':
         if not re.match(r'\A---[ \t]*\r?\n', text):
             raise ValueError('Unsupported frontmatter opening delimiter.')
         closing = re.search(r'(?m)^---[ \t]*\r?$', text[3:])
@@ -11231,8 +11335,10 @@ def _agent_read_note(path, own=False):
             for line in text[3:end].splitlines():
                 if not line.strip() or line.lstrip().startswith('#'):
                     continue
-                if owner and re.match(r'^\s*-(?:\s|$)', line):  # YAML allows zero-indent items
-                    continue  # an item of that list; a policy key never owns one (empty value fails)
+                item = re.match(r'^\s*-(?:\s+(.*))?$', line) if owner else None  # YAML allows zero-indent items
+                if item:  # an item of that list; a policy key never owns one (empty value fails)
+                    pairs[-1][1].append(item.group(1) or '')
+                    continue
                 match = re.match(r'''^("(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[\w-]+):\s?(.*)$''', line)
                 if not match:
                     raise ValueError('Unsupported frontmatter cannot be safely read in the background.')
@@ -11247,7 +11353,7 @@ def _agent_read_note(path, own=False):
                 else:
                     # Non-policy flat metadata can contain the JSON arrays emitted by _dump.
                     # Keys still use the strict decoder so escapes cannot hide a privacy key.
-                    value = raw.strip()
+                    value = raw.strip() or []
                     owner = not value
                 pairs.append((key, value))
             metadata = unique(pairs)
@@ -11262,7 +11368,59 @@ def _agent_read_note(path, own=False):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
         if not own and (metadata.get('visibility') == 'private' or _agent_index_private(text)):
             raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
+        if trust is not None:
+            trust['untrusted'] = _agent_untrusted(metadata, text)
     return text
+
+
+# str.splitlines boundaries, as sync splits the first line of a note.
+_AGENT_FIRST_LINE = re.compile('[^\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]*')
+_AGENT_UNTRUSTED_YES = frozenset(('true', 'yes', '1', 'on', 'evet'))
+_AGENT_TRUSTED_NO = frozenset(('false', 'no', '0', 'off', 'hayir'))
+
+
+def _agent_marker_words(value):
+    """Folded items of a trust field: a scalar, a list or a flat YAML `[a, b]` list."""
+    if isinstance(value, str):
+        value = value.strip()
+        value = value[1:-1].split(',') if value.startswith('[') and value.endswith(']') else [value]
+    elif not isinstance(value, list):
+        value = [value]
+    words = []
+    for item in value:
+        if isinstance(item, bool):
+            item = 'true' if item else 'false'
+        elif isinstance(item, (int, float)):
+            item = str(item)
+        if not isinstance(item, str):
+            continue
+        item = re.split(r'\s+#', item.strip(), maxsplit=1)[0].strip()
+        if len(item) > 1 and item[0] == item[-1] and item[0] in '"\'':
+            item = item[1:-1]
+        words.append(unicodedata.normalize('NFKC', item).strip().casefold().replace('\u0307', '').translate(_TR_FOLD))
+    return words
+
+
+def _agent_untrusted(metadata, text):
+    """The untrusted markers the store keeps out of automatic context, read from the strict header:
+    `trust`, `status`/`durum` or `kind` untrusted, `trusted: false`, `untrusted: true`, an untrusted
+    source. A Yakala card holds captured page or app text, so it is untrusted too. Sync's own reading
+    of the note is asked as well, so a marker it learns to read is never labelled trusted here."""
+    def words(key):
+        return _agent_marker_words(metadata[key]) if key in metadata else []
+
+    if (any('untrusted' in words(key) for key in ('trust', 'status', 'durum', 'kind')) or
+            any(word in _AGENT_TRUSTED_NO for word in words('trusted')) or
+            any(word in _AGENT_UNTRUSTED_YES for word in words('untrusted')) or
+            any(word in ('untrusted', 'guvenilmeyen') for word in words('kaynak_guveni')) or
+            'yakala' in words('tur')):
+        return True
+    try:
+        from beyin_v3 import _untrusted
+        from beyin_v3_sync import parse
+        return bool(_untrusted(parse(text)[0]))
+    except (ImportError, TypeError, ValueError, AttributeError, RecursionError):
+        return False
 
 
 def _agent_index_private(text):
@@ -11354,17 +11512,18 @@ def _agent_note_search(vault, query, state=None):
             scanned += 1
             if scanned > 5000 or byte_count > 20 * 1024 * 1024:
                 return {'matches': matches, 'truncated': True, 'scanned': scanned - 1}
-            path = Path(directory) / name
+            path, trust = Path(directory) / name, {}
             try:
-                text = _agent_read_note(_agent_safe_note(vault, path.relative_to(vault).as_posix(),
-                                                       state=state, store_cache=store_cache))
+                text = _agent_read_note(_agent_safe_note(vault, path.relative_to(vault).as_posix(), state=state,
+                                                       store_cache=store_cache, listed=True), trust=trust)
             except (OSError, ValueError, UnicodeError):
                 continue
             byte_count += len(text.encode('utf-8'))
             at = _agent_search_fold(text).find(needle)
             if at >= 0 or needle in _agent_search_fold(name):
                 matches.append({'path': path.relative_to(vault).as_posix(),
-                                'snippet': text[max(0, at - 80):max(0, at - 80) + 300]})
+                                'snippet': text[max(0, at - 80):max(0, at - 80) + 300],
+                                'source_trust': 'untrusted' if trust.get('untrusted') else 'vault-data'})
                 if len(matches) == 30:
                     return {'matches': matches, 'truncated': True, 'scanned': scanned}
     return {'matches': matches, 'truncated': False, 'scanned': scanned}
@@ -12974,9 +13133,10 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
                          'otherwise complete with approval_required. Do not encode vault text into URLs.')
     if name == 'read_note':
         path = _agent_safe_note(vault, arguments['path'], job, state=state)
-        origin = _agent_note_origin(vault, path, job)
-        return {'path': arguments['path'], 'text': _agent_read_note(path, own=origin != 'vault'),
-                'source_trust': 'untrusted' if origin == 'source' else 'vault-data'}
+        origin, trust = _agent_note_origin(vault, path, job), {}
+        text = _agent_read_note(path, own=origin != 'vault', trust=trust)
+        return {'path': arguments['path'], 'text': text,
+                'source_trust': 'untrusted' if origin == 'source' or trust.get('untrusted') else 'vault-data'}
     if name == 'search_notes':
         return _agent_note_search(vault, arguments['query'], state=state)
     if name == 'fetch_source':

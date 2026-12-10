@@ -839,17 +839,27 @@ yoktur. Birden fazla dosyada önceki
 başarılar kaybolmaz: her yayın niyeti ve tamamlanan dosya ayrı kaydedilir, kısmi sonuç da
 receipt ve ajan günlüğü kapanışına dahil edilir.
 Bridge gizli/hassas yolları, sembolik bağları ve Windows junction'larını reddeder.
+Bu karar istenen yazıma göre değil, diskteki klasör ve dosya adına göre verilir: büyük/küçük harf
+ayırmayan bir diskte `ſecrets/` ya da `Paßwords/` gibi bir yazım gerçek `secrets/` klasörünü açmaz.
 Ajan kendisine verilen karti adi ne olursa olsun okur; diger hassas notlara erisim degismez.
 `remote_allowed: false`, hassas `sensitivity` veya engellenmiş `kaynak_guveni` metadata'sı olan
 notları okumaz. `visibility: private` notlar hook bağlamına girmediği gibi bu işe de açılmaz;
-yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur.
+yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur. Bir ek, kartın
+`## Dosyalar` başlığı altında Yakala'nın yazdığı `- [[...]]` satırıyla bu karta bağlıysa ve
+aynı klasördeki başka bir kart onu listelemiyorsa okunur; yakalanan metinde geçen bir bağlantı
+başka kartın ekini açmaz.
 `Dosyalar` adı tek başına engelleme nedeni değildir. Güncel yakalama klasörünün ve kart ya da
 Yakala'nın `*` içeren `.gitignore` iziyle tanınan eski yakalama klasörlerinin ek depoları
 korunur; ilgisiz `knowledge/Dosyalar` notları diğer notlarla aynı politikadan geçer. Kartları
 taşınmış eski bir ek deposu, bu iz duruyorsa aramaya açılmaz. Kart/ham metin/izinli eklerin
 `read_note` cevabı `source_trust: untrusted` taşır; sıradan hafıza notları `vault-data` kalır.
+`trust: untrusted` (ya da `status`/`durum`/`kind: untrusted`, `trusted: false`, `untrusted: true`)
+işaretli notlar ve Yakala kartları da `untrusted` etiketiyle döner; `search_notes` her sonuca
+aynı `source_trust` alanını ekler.
 Bu mahremiyet kontrolü canonical JSON frontmatter ve düz skaler YAML alanlarını okur;
 tekrarlanan anahtar, bozuk/kapanmamış metadata veya desteklenmeyen biçim sessizce atlanmaz.
+Sync'in frontmatter saydığı ama başında boşluk, bölünmez boşluk ya da fazladan BOM olan bir
+açılış satırı da desteklenmeyen biçimdir: not okunmaz, gövde gibi de açılmaz.
 
 Claude profili `dontAsk`, `--permission-prompts none`, sınırlı built-in araçlar ve yalnız bu
 MCP yapılandırmasıyla çalışır; `--permission-prompts` için en az 2.1.259 gerekir. Codex için
