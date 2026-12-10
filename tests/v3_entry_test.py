@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -30,6 +31,46 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertIn('oturum',text.lower())
             self.assertNotIn('"hook-health.json"',text)
             self.assertNotIn(str(state),text)
+
+    def test_version_flag_prints_the_installed_version_without_opening_state(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-version-') as t:
+            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            stamp = (vault / '.beyin-version').read_text(encoding='utf-8').strip()
+            shutil.rmtree(state)  # nothing may be read from or created in the state folder
+            plain = run_python(vault / 'beyin.py', ['--version'], vault, env)
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertEqual(plain.stdout.decode('utf-8').strip(), 'Beyin ' + stamp)
+            machine = run_python(vault / 'beyin.py', ['--version', '--json'], vault, env)
+            self.assertEqual(json.loads(machine.stdout), {'version': stamp})
+            self.assertFalse(state.exists())
+            (vault / '.beyin-version').unlink()
+            missing = run_python(vault / 'beyin.py', ['--version'], vault, env)
+            self.assertEqual(missing.returncode, 1)
+            self.assertEqual(missing.stdout, b'')
+            self.assertIn('bilinmiyor', missing.stderr.decode('utf-8'))
+
+    def test_version_flag_reports_a_damaged_stamp_as_unknown(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-version-bad-') as t:
+            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            legacy = dict(env, PYTHONIOENCODING='cp1252')  # a redirected Windows console
+            stamps = {'bom': b'\xef\xbb\xbf3.22.0\n', 'second line': '3.22.0\nişaret\n'.encode('utf-8'),
+                      'escape': b'3.22.0\x1b[31m\n', 'not a version': b'latest\n', 'prerelease': b'3.22.0-rc1\n',
+                      'non-ascii digits': '٣.٢٢.٠\n'.encode('utf-8')}
+            for name, stamp in stamps.items():
+                (vault / '.beyin-version').write_bytes(stamp)
+                for args in (['--version'], ['--version', '--json']):
+                    with self.subTest(stamp=name, args=args):
+                        done = run_python(vault / 'beyin.py', args, vault, legacy)
+                        self.assertEqual(done.returncode, 1, done.stderr)
+                        self.assertEqual(done.stdout, b'')
+                        self.assertNotIn(b'Traceback', done.stderr)
+                        self.assertIn(b'bilinmiyor', done.stderr)
+                        if '--json' in args:
+                            self.assertEqual(json.loads(done.stderr)['error'], 'VersionUnknown')
 
     def test_entry_in_memory_invocation_avoids_io_redirect(self):
         with tempfile.TemporaryDirectory(prefix='v3-entry-mem-') as t:
