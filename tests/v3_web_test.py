@@ -845,6 +845,24 @@ class WebLifecycleTest(unittest.TestCase):
         get_patch.start()
         self.addCleanup(get_patch.stop)
         self.addCleanup(done.set)
+        stop_handled, stop_asked = threading.Event(), threading.Event()
+        serve_post, serve_stop_soon = web.Handler.do_POST, web.WebServer.stop_soon
+
+        def noted_post(handler):
+            try:
+                return serve_post(handler)
+            finally:
+                if handler.path.split('?')[0] == '/api/kapat':
+                    stop_handled.set()
+
+        def noted_stop_soon(server):
+            stop_asked.set()
+            return serve_stop_soon(server)
+        for target, name, replacement in ((web.Handler, 'do_POST', noted_post),
+                                          (web.WebServer, 'stop_soon', noted_stop_soon)):
+            noted = patch.object(target, name, replacement)
+            noted.start()
+            self.addCleanup(noted.stop)
 
         def trickle():
             # A request whose work runs long: the server stays inside one request. (A client that
@@ -873,11 +891,13 @@ class WebLifecycleTest(unittest.TestCase):
             done.set()
             if held:
                 held[0].close()
-        # The record stays, so a later stop still finds and stops the live server.
-        deadline = time.monotonic() + 15
-        while web.read_running(self.state) and not web.alive(running) and time.monotonic() < deadline:
-            time.sleep(0.2)
-        if web.read_running(self.state):
+        # The stop request that timed out was read in full and waits its turn, so it runs once the
+        # long request ends. Let it settle first: a second stop while the server closes would probe
+        # a half-closed server and could read it as busy or already gone.
+        self.assertTrue(stop_handled.wait(15), 'the stop request that timed out never reached the server')
+        if not stop_asked.is_set():
+            # Its answer could not be written, so the server stays up; the kept record lets a
+            # later stop find and stop it.
             self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
         serving.join(timeout=20)
         self.assertFalse(serving.is_alive())
