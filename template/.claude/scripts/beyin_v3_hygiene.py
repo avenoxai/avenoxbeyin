@@ -112,10 +112,13 @@ PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s
 # synced device or an extracted archive can carry a line break in it (macOS and Linux allow one),
 # which would start a new, label-shaped line in the agent's context. json.dumps escapes the
 # quote, the backslash and the ASCII controls; this class adds what it leaves as is: the C1
-# controls (NEL among them), the Unicode line and paragraph separators, bidirectional overrides
-# and lone surrogates. str.splitlines() then finds no break inside a shown name.
+# controls (NEL among them), the Unicode line and paragraph separators, bidirectional controls,
+# lone surrogates and the invisible format characters that can hide text (soft hyphen, zero-width
+# space, word joiner, BOM, tag characters). str.splitlines() then finds no break inside a shown
+# name. ZWJ and ZWNJ stay as they are: emoji and some scripts need them.
 DISPLAY_NAME_LIMIT = 160
-_DISPLAY_ESCAPE = re.compile(r'[\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]')
+_DISPLAY_ESCAPE = re.compile(r'[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e'
+                             r'\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e007f]')
 # The touch log is one row per line for str.splitlines(): a path loses every break it honours.
 _ROW_BREAKS = re.compile(r'[\t\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
 
@@ -128,7 +131,12 @@ def display_name(value, limit=DISPLAY_NAME_LIMIT):
     if len(text) > limit:
         keep = max(1, (limit - 3) // 2)
         text = text[:keep] + '...' + text[-keep:]
-    return _DISPLAY_ESCAPE.sub(lambda match: '\\u%04x' % ord(match[0]), json.dumps(text, ensure_ascii=False))
+    return _DISPLAY_ESCAPE.sub(_escape_code_point, json.dumps(text, ensure_ascii=False))
+
+
+def _escape_code_point(match):
+    code = ord(match[0])
+    return '\\u%04x' % code if code <= 0xFFFF else '\\U%08x' % code
 
 
 

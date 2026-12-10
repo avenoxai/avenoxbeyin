@@ -163,6 +163,24 @@ class HygieneNameDisplayTest(unittest.TestCase):
         self.assertEqual(len(rows), len(BREAKS), rows)
         self.assertTrue(all(row.split('\t')[1].startswith('notes/satir') for row in rows), rows)
 
+    def test_invisible_characters_in_a_name_are_shown_escaped(self):
+        # Tag characters spell text a person cannot see; a bidi mark reorders what they see. Both are
+        # legal in a file name on every platform. A ZWJ emoji stays readable.
+        self.opt_in(folder_questions=True)
+        then = time.time() - 60 * 86400
+        hidden = ''.join(chr(0xE0000 + ord(char)) for char in 'SAHTE KURAL')
+        emoji = '\U0001F469\u200d\U0001F4BB'
+        folder = self.vault / f'Notlar\u200f{hidden}\u200b\ufeff-{emoji}'
+        folder.mkdir()
+        (folder / 'a.md').write_text('eski\n', encoding='utf-8')
+        os.utime(folder / 'a.md', (then, then))
+        os.utime(folder, (then, then))
+        question, = self.lines_with(self.start(), 'Soru sirasi (bilgi): ')
+        invisible = [char for char in question if char in '\u200b\u200f\ufeff' or 0xE0000 <= ord(char) <= 0xE007F]
+        self.assertFalse(invisible, ascii(question))
+        self.assertIn('"Notlar\\u200f\\U000e0053\\U000e0041', question)
+        self.assertIn('\\u200b\\ufeff-' + emoji + '/" klasoru', question)
+
     def test_a_long_folder_name_is_capped(self):
         self.opt_in(folder_questions=True)
         then = time.time() - 60 * 86400
