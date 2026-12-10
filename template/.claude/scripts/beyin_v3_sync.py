@@ -75,6 +75,24 @@ def _hash(data):
     return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
 
 
+# Receipt hashes this device forgot itself (receipt-forget --apply). Written by
+# beyin_v3_receipt_forget under the same name; machine-local state, never a preference.
+RECEIPT_FORGET_RECORD = 'receipt-forget-local.json'
+
+
+def _forgotten_here(state):
+    """Hashes in the local forget record; a missing or damaged record reads as empty."""
+    try:
+        path = Path(state) / RECEIPT_FORGET_RECORD
+        _unlinked(path)
+        with path.open('rb') as handle:
+            data = json.loads(handle.read(1 << 20))
+        digests = data.get('digests') if isinstance(data, dict) else None
+        return {item for item in digests if isinstance(item, str)} if isinstance(digests, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
 def _read_only(path):
     """True only for a file that carries the Windows read-only attribute.
 
@@ -1270,11 +1288,27 @@ class SyncEngine:
                     forgotten.add(digest)
             except (ValueError, OSError):
                 warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
+        local = _forgotten_here(self.state) if any(name[:-3] in forgotten for name in known) else set()
         for filename, event in known.items():
             if filename[:-3] in forgotten:
                 # As on the forgetting device: zero the row's bytes rather than leave free space.
                 db.execute('PRAGMA secure_delete=ON')
                 db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
+                if filename[:-3] not in local:
+                    # Never silent: the marker came from another device, another tool or a file nobody
+                    # meant to create. Reported once, by hash, in the sync that removes the row.
+                    warnings.append({'source': 'receipts/' + filename[:-3] + '.forgotten',
+                                     'kind': 'receipt_forgotten_by_marker',
+                                     'reason': 'a deletion marker this device did not create removed this receipt '
+                                               'from the local index; if nobody forgot it, delete the marker and '
+                                               'keep or restore its source'})
+        if forgotten and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='receipt_view_receipts'").fetchone():
+            # The view quarantine keeps exact event ids; a forgotten one must not stay behind there.
+            for ident, in db.execute('SELECT id FROM receipt_view_receipts').fetchall():
+                if isinstance(ident, str) and _hash(ident) in forgotten:
+                    db.execute('PRAGMA secure_delete=ON')
+                    db.execute('DELETE FROM receipt_view_receipts WHERE id=?', (ident,))
         for name in names:
             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
                 # receipt() writes only <hash>.md; that name with anything more is a sync service's

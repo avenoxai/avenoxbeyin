@@ -10,6 +10,9 @@ from beyin_v3 import receipt_forgotten
 from beyin_v3_receipt_preview import PreviewError, _digest, _file, _stat, preview
 
 SUFFIX = '.forgotten'
+# Hashes only, in machine-local state; beyin_v3_sync reads the same file name.
+LOCAL_RECORD = 'receipt-forget-local.json'
+LOCAL_RECORD_MAX = 4096
 
 
 def _checked_folder(vault):
@@ -55,7 +58,32 @@ def plan(vault, state, event_id, digest):
     source = result['source_path']
     result['marker_present'] = receipt_forgotten(vault, Path(source).stem)
     result['git'] = _evidence(vault, source)
+    # Only a count: the opt-in offline queue keeps whole receipt payloads until apply scrubs them.
+    result['mutation_queue_records'] = _queue(state, Path(source).stem, scrub=False)
     return result
+
+
+def _queue(state, digest, *, scrub):
+    """Matching mutation-queue records (removed when scrub), or None if the queue was not inspected."""
+    try:
+        from beyin_v3_mutation import forget_receipt, receipt_records
+        return forget_receipt(state, digest) if scrub else receipt_records(state, digest)
+    except (ImportError, ValueError, OSError):
+        return None
+
+
+def _record_local(state, digest):
+    """Remember that this device forgot the hash, so its sync never reports its own marker."""
+    from beyin_v3_sync import atomic
+    from beyin_v3_notes import _unlinked
+    path = Path(state) / LOCAL_RECORD
+    _unlinked(path)
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        digests = [item for item in data['digests'] if isinstance(item, str) and item != digest]
+    except (OSError, ValueError, TypeError, KeyError):
+        digests = []
+    atomic(path, json.dumps({'schema': 1, 'digests': (digests + [digest])[-LOCAL_RECORD_MAX:]}) + '\n')
 
 
 def _receipt_source(engine, path, name, ident, payload):
@@ -136,6 +164,7 @@ def apply(engine, event_id, digest):
         expected = _receipt_source(engine, path, path.name, event_id, payload)
         if not already and not row and expected is None:
             raise PreviewError('No matching local receipt; no marker created')
+        _record_local(engine.state, digest)
         if not already:
             folder.mkdir(exist_ok=True)
             _fsync_parent(folder)
@@ -145,11 +174,21 @@ def apply(engine, event_id, digest):
         _remove_checked(path, expected, pending)
         _fsync_parent(path)
         db.execute('DELETE FROM receipts WHERE id=?', (event_id,))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_view_receipts'").fetchone():
+            # The view quarantine keys rows by the exact event id, even after the receipt row is gone.
+            for ident, in db.execute('SELECT id FROM receipt_view_receipts').fetchall():
+                if isinstance(ident, str) and _digest(ident) == digest:
+                    db.execute('DELETE FROM receipt_view_receipts WHERE id=?', (ident,))
         db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+    # The offline queue holds whole payloads; its own lock comes after the vault lock is released,
+    # the order replay takes them in. A replay in between is refused by the marker.
+    scrubbed = _queue(engine.state, digest, scrub=True)
     # Regenerate owned projections, retaining human edits and reporting conflicts.
     refreshed = engine.sync()
+    uninspected = ['copies_and_backups', 'independently_authored_notes', 'note_versions', 'git_history']
     return {'status': 'forgotten' if refreshed['status'] == 'succeeded' else 'review_required',
             'source_path': 'receipts/' + path.name, 'marker_present': True,
             'source_removed': expected is not None, 'indexed_row_removed': bool(row),
+            'queue_records_scrubbed': scrubbed,
             'view_sync': refreshed['status'], 'scope': 'one_receipt',
-            'uninspected': ['copies_and_backups', 'independently_authored_notes', 'note_versions', 'git_history']}
+            'uninspected': uninspected + (['mutation_queue'] if scrubbed is None else [])}

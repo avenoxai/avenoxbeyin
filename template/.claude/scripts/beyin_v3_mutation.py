@@ -740,19 +740,56 @@ def _clear_applied(state: str | Path) -> dict:
     remaining = [m for m in all_mutations if m.get("status") not in ("applied", "dismissed")]
     pruned = len(all_mutations) - len(remaining)
     if pruned:
-        from beyin_v3_sync import atomic
-        # One entry per id, newest last: a clear retried after a failed queue rewrite adds no second copy.
-        tombstones = {}
-        for item in _read_tombstones(state_dir) + [
-                {key: m[key] for key in ("mutation_id", "action", "source", "status", "vault_binding") if key in m}
-                | {"payload_sha256": _payload_digest(m.get("payload"))}
-                for m in all_mutations if m.get("status") in ("applied", "dismissed")]:
-            tombstones.pop(item["mutation_id"], None)
-            tombstones[item["mutation_id"]] = item
-        kept = list(tombstones.values())[-TOMBSTONE_MAX_RECORDS:]
-        atomic(_tombstone_path(state_dir), json.dumps(kept, ensure_ascii=False) + "\n")
+        _add_tombstones(state_dir, [m for m in all_mutations if m.get("status") in ("applied", "dismissed")])
         _save_all_mutations(state_dir, remaining)
     return {"status": "succeeded", "pruned": pruned, "remaining": len(remaining)}
+
+
+def _add_tombstones(state_dir, mutations):
+    """Record pruned ids (payload digest only) before the queue rewrite drops their records."""
+    from beyin_v3_sync import atomic
+    # One entry per id, newest last: a clear retried after a failed queue rewrite adds no second copy.
+    tombstones = {}
+    for item in _read_tombstones(state_dir) + [
+            {key: m[key] for key in ("mutation_id", "action", "source", "status", "vault_binding") if key in m}
+            | {"payload_sha256": _payload_digest(m.get("payload"))}
+            for m in mutations]:
+        tombstones.pop(item["mutation_id"], None)
+        tombstones[item["mutation_id"]] = item
+    kept = list(tombstones.values())[-TOMBSTONE_MAX_RECORDS:]
+    atomic(_tombstone_path(state_dir), json.dumps(kept, ensure_ascii=False) + "\n")
+
+
+def _carries_receipt(mutation, digest):
+    payload = mutation.get("payload")
+    ident = payload.get("event_id") if isinstance(payload, dict) else None
+    return (mutation.get("action") == "receipt" and isinstance(ident, str) and
+            hashlib.sha256(ident.encode("utf-8")).hexdigest() == digest)
+
+
+def receipt_records(state, digest):
+    """Read-only count of queue records carrying the receipt with this filename hash."""
+    if not _queue_path(state).is_file():
+        return 0
+    return sum(_carries_receipt(m, digest) for m in list_mutations(state))
+
+
+def forget_receipt(state, digest):
+    """receipt-forget: drop every queue record carrying this receipt, in any status.
+
+    Applied ones keep their own status in the tombstone, the rest are dismissed (the
+    forgotten marker refuses them anyway), so a resend of the same id stays a no-op.
+    """
+    if not _queue_path(state).is_file():
+        return 0
+    with _queue_lock(state):
+        mutations = list_mutations(state)
+        matched = [m for m in mutations if _carries_receipt(m, digest)]
+        if matched:
+            _add_tombstones(state, [m if m.get("status") == "applied" else dict(m, status="dismissed")
+                                    for m in matched])
+            _save_all_mutations(state, [m for m in mutations if not _carries_receipt(m, digest)])
+        return len(matched)
 
 
 def resolve(state, mutation_id, retry=False):
