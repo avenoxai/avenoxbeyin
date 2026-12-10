@@ -50,8 +50,8 @@ bildirim) ve dışarıdan içe aktarılan parçalar (bkz. [Dış parçalar](#dı
 
 | Durum | Kurucu ve güncelleme | Doctor |
 | --- | --- | --- |
-| açık (`on`) | Parçayı kurar ve günceller. | Eksik ya da bozuksa uyarır. |
-| kapalı (`off`) | Yazmaz. Önceden kurduğu ve değişmemiş dosyayı kaldırır; kullanıcının değiştirdiği dosyayı yerinde bırakır. `seed` parçasında mevcut dosyaya dokunmaz. | Hata saymaz, bilgi satırı yazar. |
+| açık (`on`) | Parçayı kurar ve günceller. | Eksik ya da bozuksa uyarır (kişi şablonu hariç: silinen şablon için uyarmaz). |
+| kapalı (`off`) | Yazmaz. Önceden kurduğu ve değişmemiş dosyayı kaldırır; kullanıcının değiştirdiği dosyayı yerinde bırakır. `seed` parçasında mevcut dosyaya dokunmaz. | Hata saymaz. Hariç tutulan adları listeler; kişi şablonu ayarı için satır yazmaz. |
 | devralındı (`replaced`, hedef) | Yazmaz, kaldırmaz, karşılaştırmaz. O yol ya da iş kullanıcınındır. | Hata saymaz; kullanıcının uygulamasını denetlemez. |
 
 "Devralındı" yeni bir davranış değil, bugün dağınık duran sonuçların parça düzeyindeki adıdır:
@@ -161,7 +161,9 @@ dilimler silme ya da üstüne yazma kararını bu eşleşmeyle vermez; o karar b
 manifestindeki dosya özetleriyle verilir.
 
 `legacy/v2-runners`, V2'den geçen bir kasada eski çalıştırıcı betiklerin yerine yazılan emekli
-taslaklardır. Yalnız değiştirilmemiş eski betikler için yazılır; anahtarı yoktur.
+taslaklardır. Değiştirilmemiş eski betikler için yazılır; değiştirilmiş bir betik yalnız kurucuya
+`--accept-customized-legacy` verilirse yeniden yazılır, `--keep-customized-legacy` ile yerinde
+kalır (kayıtta yine bu parçanın alanında görünür). Anahtarı yoktur.
 
 Üç skill kökü `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` klasörleridir. Başlangıç
 skill'lerinin klasörleri kendi parçalarınındır; köklerdeki diğer her şey, kullanıcının kendi
@@ -199,7 +201,7 @@ geçerlidir.
 
 - **Klasör düzeni.** Arama, indeks ve bağlam Markdown notlarını belli bir klasör düzeni
   beklemeden okur; yalnız şunları her zaman atlar: nokta ile başlayan klasör ve dosyalar,
-  `node_modules`, `receipts` ve `__pycache__` klasörleri, adında kasa sözcüğü geçen klasörler,
+  `node_modules`, `receipts` ve `__pycache__` klasörleri, kasa sınıfı adlar taşıyan klasörler (`Kasa`, `Şifreler`, `Özel`, `Private` gibi),
   kural ve ayar dosyası adları (`AGENTS.md`, `CLAUDE.md`, `SKILL.md` gibi), `setup-` ile başlayan
   dosyalar ve dosya eşitleme servislerinin çakışma kopyaları. Ek klasör adları `index.json` ile
   dışarıda bırakılır (bugün). Beyin'in kendi klasör açan parçaları (`seed/*`, sonraki dilimlerde
