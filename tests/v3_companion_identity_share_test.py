@@ -4,6 +4,7 @@ A fixed 80-character identity head left the rest of Core.md to optional extras: 
 map and the latest receipt took the room first, so a short identity file opened as one line
 while the rules, the handoff and the topics opened whole. Synthetic data only.
 """
+import hashlib
 import io
 import json
 import os
@@ -170,16 +171,19 @@ class NarrowOpeningTest(unittest.TestCase):
         engine.sync(full=True)
         engine.receipt('sonuc', 'Sentetik iş bitti. ' * 20, ['notes/sonuc.md'], 'claude')
 
-    def opening(self, harness, budget):
+    def hook_text(self, harness, budget, **payload):
         companion.save_context(self.state, budget)
         output = io.StringIO()
         argv = ['hook', '--vault', str(self.vault), '--state', str(self.state), '--harness', harness]
-        payload = dict(hook_event_name='SessionStart', session_id='synthetic-' + harness)
+        payload = dict(dict(hook_event_name='SessionStart', session_id='synthetic-' + harness), **payload)
         with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
                 patch.object(sys, 'stdout', output), \
                 patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True):
             hook.main()
-        text = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+        return json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+
+    def opening(self, harness, budget, **payload):
+        text = self.hook_text(harness, budget, **payload)
         return ({i for i in range(self.RULES) if re.search(rf'KURAL_{i:02d}: [^\n]*koru', text)},
                 {i for i in range(self.TOPICS) if f'ADIM_{i:02d}: sentetik denetimi' in text},
                 len(re.findall(r'KIMLIK_\d\d: [^\n]*ayırır\.', text)))
@@ -199,6 +203,29 @@ class NarrowOpeningTest(unittest.TestCase):
                         self.assertEqual(len(rules), self.RULES)
                         self.assertEqual(len(steps), self.TOPICS)
                         self.assertGreater(identity, identity_before, 'the identity opens beyond its head')
+
+    def test_after_compaction_the_sessions_own_card_still_opens_once(self):
+        # Older cards are optional detail, so the identity's share can move this session's own
+        # card (below a parallel session's newest one) out of the opening. The compaction copy
+        # (#1409, #1420) then carries it: once, inside the client's measure, and the rules and
+        # next steps stay what they are without the share.
+        session = 'synthetic-compact'
+        marker = 'OWN_STEP: sahne 25 yeniden çizilecek.'
+        path = self.vault / '🔮 850-Companion' / 'Last-Session.md'
+        own = (f'## 2026-09-30 12:00 · video · Kendi oturum · {hashlib.sha256(session.encode()).hexdigest()[:8]}\n'
+               f'- {marker}\n\n')
+        path.write_text(path.read_text(encoding='utf-8').replace('## 2026-09-30 09:00', own + '## 2026-09-30 09:00', 1),
+                        encoding='utf-8', newline='\n')
+        SyncEngine(self.vault, self.state).sync(full=True)
+        for harness in ('claude', 'codex'):
+            for budget in (5000, 7000, 9500):
+                with self.subTest(harness=harness, budget=budget):
+                    with patch.object(companion, 'IDENTITY_SHARE', 0, create=True):
+                        before = self.opening(harness, budget, session_id=session, source='compact')[:2]
+                    text = self.hook_text(harness, budget, session_id=session, source='compact')
+                    self.assertEqual(text.count(marker), 1)
+                    self.assertLessEqual(companion.client_size(harness, text), 10000)
+                    self.assertEqual(self.opening(harness, budget, session_id=session, source='compact')[:2], before)
 
 
 if __name__ == '__main__':
