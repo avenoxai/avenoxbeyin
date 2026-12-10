@@ -72,8 +72,13 @@ Bunlar tek denemedir; oranı değil, yöntemin bu makinede çalıştığını g�
   (bugün `read_file`) her çağrı ihlal görünür ve dilim `okunmadi` olur; bu durumda sonucu kullanma,
   paketi güncelle. Dosyayı hiç açmadan gelen cevap da `okunmadi` sayılır, "bulgu yok" sayılmaz.
 - Aynı iş klasöründe aynı anda iki komut çalıştırma; dilim dosyaları birbirinin üstüne yazılır.
-- "Dosya dışında araç kullanma" isteği bir davranış isteğidir, kum havuzu değildir. Denetim olayı
-  sonradan görür, engellemez.
+- "Dosya dışında araç kullanma" isteği bir davranış isteğidir. Ayrıca `agy` her çağrıda `--mode plan`
+  (düzenleme araçları kapalı) ve `--sandbox` ile çalışır; bu bayrakları tanımayan eski `agy` sürümünde
+  çağrı hata verir, `agy`'yi güncelle. Denetim olayı sonradan görür. `sor` modele asıl dosyanın değil
+  bir kopyasının yerini verir ve okumadan başka araç çağrısını hata sayar (çıkış 2, cevap gösterilmez).
+- Yalnız gerçek ses ve video dosyası dilimlenir. Başka dosyaları açan liste ya da betik biçimleri
+  (ffconcat, HLS `.m3u8`, DASH ve benzeri) reddedilir. Bildirdiği süre 24 saati aşan dosya da
+  reddedilir; dosya bildirdiği süreden önce biterse dilimleme gerçek sonda durur.
 - Her ffmpeg adımının süre sınırı var; takılırsa durdurulur ve açık bir hata verilir. ffmpeg 9.1'in
   AAC kodlayıcısı bir denemede 24 kHz mono seste takıldı; paket bu yüzden sesi 48 kHz'e çevirir ve
   takılmada bir kez başka bit hızıyla dener.
