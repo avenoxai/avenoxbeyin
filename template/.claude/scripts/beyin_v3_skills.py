@@ -1,11 +1,76 @@
 """Shared vault skills; no third-party packages or global skill imports."""
 from pathlib import Path
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
+import time
 import uuid
+
+
+def _skills_manifest(roots, vault):
+    """Fast stat+inode fingerprint of all entries under the three skill roots, or None if unsafe/unsettled."""
+    reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    now_ns = time.time_ns()
+    primary_root = Path(roots[0]).resolve()
+    parts = []
+    for root_idx, root in enumerate(roots):
+        stack = [(str(root), '')]
+        while stack:
+            cur, prefix = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                return None
+            for e in entries:
+                if not prefix and e.name.startswith('.'):
+                    if e.name.startswith(PARKED):
+                        return None
+                    continue
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    return None
+                is_symlink = stat.S_ISLNK(st.st_mode)
+                if is_symlink:
+                    # Default POSIX symlink mode places top-level symlinks in secondary roots
+                    # (.claude/skills, .kiro/skills) pointing at a direct skill under .agents/skills.
+                    # Fingerprint those by link target + resolved name; fall back on any other symlink.
+                    if root_idx == 0 or prefix:
+                        return None
+                    try:
+                        link_target = os.readlink(e.path)
+                        resolved = Path(e.path).resolve()
+                    except OSError:
+                        return None
+                    if resolved.parent != primary_root or not resolved.is_dir() or resolved.is_symlink():
+                        return None
+                    if max(st.st_mtime_ns, st.st_ctime_ns) >= now_ns - 2_000_000_000:
+                        return None
+                    parts.append(('L', root_idx, e.name, link_target, resolved.name))
+                    continue
+                if getattr(st, 'st_reparse_tag', 0) or (reparse and (getattr(st, 'st_file_attributes', 0) & reparse)):
+                    return None
+                if st.st_ino == 0 and os.name == 'nt':
+                    try:
+                        st = os.stat(e.path, follow_symlinks=False)
+                    except OSError:
+                        return None
+                    if stat.S_ISLNK(st.st_mode) or getattr(st, 'st_reparse_tag', 0) or (reparse and (getattr(st, 'st_file_attributes', 0) & reparse)):
+                        return None
+                if max(st.st_mtime_ns, st.st_ctime_ns) >= now_ns - 2_000_000_000:
+                    return None
+                rel = prefix + e.name
+                if stat.S_ISDIR(st.st_mode):
+                    parts.append(('D', root_idx, rel))
+                    stack.append((e.path, rel + '/'))
+                else:
+                    parts.append(('F', root_idx, rel, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino))
+    return hashlib.sha256(repr(parts).encode('utf-8')).hexdigest()
 
 
 def _tree(path, vault):
@@ -110,7 +175,20 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     db=sqlite3.connect(db_path,timeout=10)
     result={'synced':[],'conflicts':[],'unmanaged':[],'mode':mode}
     try:
+        manifest=None if skill_import is not None else _skills_manifest(roots,vault)
+        if manifest is not None:
+            try:
+                row=db.execute("SELECT value FROM skills_meta WHERE key='manifest'").fetchone()
+                if row and row[0]==manifest:
+                    res_row=db.execute("SELECT value FROM skills_meta WHERE key='last_result'").fetchone()
+                    if res_row:
+                        cached=json.loads(res_row[0])
+                        if cached.get('mode')==mode:
+                            return cached
+            except (sqlite3.OperationalError,ValueError):
+                pass
         db.execute('CREATE TABLE IF NOT EXISTS skills(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS skills_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
         if skill_import is not None:
             source,name=skill_import
@@ -124,6 +202,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         # Under the lock, so two syncs never race for the same parked folder.
         relocated=[name for root in roots for name in _relocate_parked(root)]
         if relocated:result['relocated_backups']=relocated
+        mutated=bool(skill_import is not None or relocated)
         existing=dict(db.execute('SELECT name, hash FROM skills').fetchall())
         root_names = [{p.name for p in root.iterdir() if not p.name.startswith('.')} for root in roots]
         names = set().union(*root_names)
@@ -148,6 +227,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         if gone:
             # Drop state only after a skill is gone from every root; one-sided removal stays a conflict.
             db.executemany('DELETE FROM skills WHERE name=?',[(n,) for n in gone])
+            mutated=True
         for name in names:
             paths=[root / disk_names.get((root, name), name) for root in roots]
             try:
@@ -185,13 +265,23 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                 for target in paths:
                     current=_tree(target,vault) if target.exists() or target.is_symlink() else None
                     if current==h:continue
+                    mutated=True
                     if current is None and mode=='symlink' and target!=paths[0]:
                         try:target.symlink_to(os.path.relpath(source,target.parent),target_is_directory=True)
                         except OSError:_copy(source,target,None,vault)
                     else:_copy(source,target,current,vault)
                 if h:
-                    db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h));existing[name]=h;result['synced'].append(name)
+                    if existing.get(name)!=h:
+                        db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)',(name,h))
+                        existing[name]=h
+                        mutated=True
+                    result['synced'].append(name)
             except (ValueError,OSError):result['conflicts'].append(name)
+        if manifest is not None and not mutated and not result['conflicts'] and not result.get('relocated_backups'):
+            db.execute("INSERT OR REPLACE INTO skills_meta VALUES ('manifest',?)",(manifest,))
+            db.execute("INSERT OR REPLACE INTO skills_meta VALUES ('last_result',?)",(json.dumps(result),))
+        else:
+            db.execute("DELETE FROM skills_meta WHERE key='manifest'")
         db.commit()
     finally:db.close()
     return result

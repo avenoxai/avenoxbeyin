@@ -1113,10 +1113,25 @@ _WORD_END = re.compile("[a-z0-9]+\\Z")
 _COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 
+_FOLD_TR = str.maketrans({
+    "ç": "c", "Ç": "c", "ğ": "g", "Ğ": "g",
+    "ı": "i", "İ": "i", "I": "i",
+    "ö": "o", "Ö": "o", "ş": "s", "Ş": "s",
+    "ü": "u", "Ü": "u", "â": "a", "Â": "a",
+    "î": "i", "Î": "i", "û": "u", "Û": "u",
+})
+
+
 def _fold(text):
     """The casefolded, accent-free text that _token_counts reads words from."""
-    text = unicodedata.normalize("NFKD", str(text).casefold())
-    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i")
+    s = str(text)
+    if s.isascii():
+        return s.lower()
+    t = s.translate(_FOLD_TR)
+    if t.isascii():
+        return t.lower()
+    t = unicodedata.normalize("NFKD", s.casefold())
+    return "".join(c for c in t if not unicodedata.combining(c)).replace("ı", "i")
 
 
 def _compounds(text):
@@ -1574,6 +1589,11 @@ class ReadBudgetExceeded(Exception):
 
 
 class MemoryStore:
+    # Minimum eligible record count before _eligible uses settled source_signatures +
+    # targeted os.scandir instead of direct read_bytes + SHA-256 (keeps 1-5 note
+    # continuity checks inside perf-budget limits without scanning signature tables).
+    FAST_FRESHNESS_MIN_RECORDS = 16
+
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
         # Seconds a connection waits for another process's write lock. A hook reading
@@ -1638,6 +1658,13 @@ class MemoryStore:
                 # even if locked, and persist the new log choice before any writer can use it.
                 db.execute("INSERT OR REPLACE INTO metadata SELECT 'write_log_generation', value FROM metadata "
                            "WHERE key='index_id'")
+            try:
+                if _MODULE_DIR not in sys.path:
+                    sys.path.insert(0, _MODULE_DIR)
+                from beyin_v3_record_meta import ensure_records_triggers
+                ensure_records_triggers(db)
+            except ImportError:
+                pass
             self._read_write_log_binding(db)
         self.database.chmod(0o600)
 
@@ -2287,9 +2314,7 @@ class MemoryStore:
         allowed = {"public"} if audience == "public" else {"public", "internal"} if audience == "internal" else {"public", "internal", "private"}
         # Read only for an explicit project: the per-turn hook path passes none.
         scopes = read_project_scopes(self.vault_root) if project is not None else None
-        eligible = []
-        stale_count = 0
-        remaining = max_read
+        passed = []
         for record in records:
             # Old indexes can still hold these notes until the next sync. Never deliver them.
             if sensitive_source(record.get("source")):
@@ -2305,6 +2330,26 @@ class MemoryStore:
                     if (scope != project and not (scope is None and scopes["shared_unscoped"])
                             and not workspace_read_grant(record, project, scopes)):
                         continue
+            passed.append(record)
+        if not passed:
+            return [], 0
+        # Below FAST_FRESHNESS_MIN_RECORDS (e.g. continuity checks of 1-5 notes), reading
+        # source_signatures and record_meta costs more than direct read_bytes + SHA-256.
+        if max_read is None and len(passed) > self.FAST_FRESHNESS_MIN_RECORDS:
+            try:
+                if _MODULE_DIR not in sys.path:
+                    sys.path.insert(0, _MODULE_DIR)
+                from beyin_v3_record_meta import verify_records_freshness
+                with self._connect() as db:
+                    items = [(r["id"], r.get("source"), r.get("source_sha256"), r) for r in passed]
+                    fresh_items, stale_ids = verify_records_freshness(self, db, items)
+                return [item[3] for item in fresh_items], len(stale_ids)
+            except (ImportError, sqlite3.Error):
+                pass
+        eligible = []
+        stale_count = 0
+        remaining = max_read
+        for record in passed:
             try:
                 self._source(record["source"])
                 path = self.vault_root / record["source"]
@@ -2328,6 +2373,15 @@ class MemoryStore:
 
     def _superseded_ids(self, records=None):
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
+        if records is None:
+            try:
+                if _MODULE_DIR not in sys.path:
+                    sys.path.insert(0, _MODULE_DIR)
+                from beyin_v3_record_meta import resolve_supersedes_cached
+                with self._connect() as db:
+                    return resolve_supersedes_cached(db, write=False)[0]
+            except (ImportError, sqlite3.Error):
+                pass
         return resolve_supersedes(self._records() if records is None else records)[0]
 
     def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
@@ -2341,6 +2395,20 @@ class MemoryStore:
         if also is not None and (not explicit or strict or snapshot or candidate_only
                                  or not isinstance(also, str) or not also.strip()):
             raise ValueError("also requires a nonempty alternate for explicit local context")
+        try:
+            if _MODULE_DIR not in sys.path:
+                sys.path.insert(0, _MODULE_DIR)
+            from beyin_v3_search_index import retrieve_docs_fast
+            fast = retrieve_docs_fast(
+                self, query, project=project, audience=audience, statuses=statuses,
+                limit=limit, budget_chars=budget_chars, snapshot=snapshot, strict=strict,
+                candidate_only=candidate_only, today=today, explicit=explicit, share=share,
+                list_mode=list_mode, also=also, near_name=near_name,
+            )
+            if fast is not None:
+                return fast
+        except (ImportError, sqlite3.Error, OSError):
+            pass
         records = self._records()
         eligible, stale_count = self._eligible(audience, project, records=records)
         superseded = self._superseded_ids(records)

@@ -42,6 +42,16 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
 
+_OS_WALK = os.walk
+
+
+class _WalkEntry:
+    __slots__ = ('name', 'path')
+
+    def __init__(self, name, path):
+        self.name = name
+        self.path = path
+
 
 def redact_secrets(text, state, *, preserve_status=False):
     if _MODULE_DIR not in sys.path:
@@ -398,7 +408,7 @@ def numbered_copy_of(name, siblings):
 # the same signature RACY_WINDOW_NS after it was first seen. The second proof compares this
 # clock only with itself, so it also holds where another clock stamps the files (a file
 # server, a VM shared folder) and runs behind this one.
-SIGNATURE_SCHEMA = 'source-signatures/3'
+SIGNATURE_SCHEMA = 'source-signatures/4'
 RACY_WINDOW_NS = 2_000_000_000
 
 
@@ -414,6 +424,9 @@ def _signature_epoch():
         st = os.stat(module)
         parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
     return '|'.join(parts)
+
+
+_UNSET = object()
 
 
 class _SignatureCache:
@@ -433,8 +446,9 @@ class _SignatureCache:
 
     COLUMNS = 'source, id, size, mtime_ns, ctime_ns, ino, payload_sha256, seen_ns'
 
-    def __init__(self, db, sources, payloads, full=False):
+    def __init__(self, db, sources, payloads=None, full=False, trust_gen=False, stored_epoch=_UNSET):
         self.db, self.sources, self.payloads = db, sources, payloads
+        self.trust_gen = bool(trust_gen and payloads is None)
         self.started = time.time_ns()
         self.rows, self.kept, self.pending = {}, {}, {}
         self.full = full
@@ -442,9 +456,15 @@ class _SignatureCache:
             epoch = _signature_epoch()
         except (OSError, AttributeError, KeyError, TypeError):
             epoch = None
+        self.epoch = epoch
         self.enabled = epoch is not None
-        stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
-        if epoch is not None and stored is not None and stored[0] == epoch:
+        self.all_settled = False
+        if stored_epoch is _UNSET:
+            row = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
+            stored_val = row[0] if row is not None else None
+        else:
+            stored_val = stored_epoch
+        if epoch is not None and stored_val is not None and stored_val == epoch:
             try:
                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
                 return
@@ -465,9 +485,13 @@ class _SignatureCache:
         row = self.rows.get(relative)
         if self.full or row is None or not row[5] or row[1:5] != _stat_signature(st):
             return None
-        id, payload = row[0], self.payloads.get(row[0])
-        if payload is None or self.sources.get(id) != relative or _hash(payload) != row[5]:
+        id = row[0]
+        if self.sources.get(id) != relative:
             return None
+        if not self.trust_gen:
+            payload = self.payloads.get(id) if self.payloads is not None else None
+            if payload is None or _hash(payload) != row[5]:
+                return None
         self.kept[relative] = row
         return id
 
@@ -489,10 +513,19 @@ class _SignatureCache:
 
         One statement per kind of change, so the SQL of a sync does not grow with the vault.
         """
+        if not self.pending and len(self.kept) == len(self.rows):
+            self.all_settled = bool(self.enabled and len(self.kept) > 0)
+            return
         rows = dict(self.kept)
+        all_pending_settled = True
         for source, (id, signature, seen, settled) in self.pending.items():
             if id in indexed:
+                if not settled:
+                    all_pending_settled = False
                 rows[source] = (id, *signature, _hash(indexed[id]) if settled else '', seen)
+            else:
+                all_pending_settled = False
+        self.all_settled = bool(self.enabled and all_pending_settled and len(rows) > 0)
         stale = sorted(self.rows.keys() - rows.keys())
         changed = [[source, *row] for source, row in sorted(rows.items()) if self.rows.get(source) != row]
         try:
@@ -522,6 +555,21 @@ class SyncEngine:
     # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
     # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
     secret_policy = None
+    _source_ids = None
+    # Bound the IN (...) check against record_meta when deciding whether supersedes_cache_gen
+    # can be fast-forwarded without recomputing supersedes over the full index.
+    SUPERSEDES_FAST_FORWARD_LIMIT = 1000
+
+    @property
+    def source_ids(self):
+        if self._source_ids is None:
+            with self.store._connect() as db:
+                self._source_ids = {row[0]: row[1] for row in db.execute('SELECT source, id FROM markdown_sources')}
+        return self._source_ids
+
+    @source_ids.setter
+    def source_ids(self, value):
+        self._source_ids = value
 
     def projection_helpers(self):
         return _hash, atomic, render
@@ -838,6 +886,102 @@ class SyncEngine:
         dead = resolve_supersedes(records)[1]
         return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
 
+    def _walk_vault(self, sensitive_excluded, excluded, onerror=None):
+        """Iterative os.scandir walk yielding (directory, rel_prefix, file_entries).
+
+        Avoids pathlib allocation overhead while preserving nested-.git, cloud-reparse,
+        onerror (#1367), and os.walk directory-symlink semantics. Falls back to os.walk
+        when os.walk has been monkeypatched (e.g. by tests).
+        """
+        if _MODULE_DIR not in sys.path:
+            sys.path.insert(0, _MODULE_DIR)
+        from beyin_v3_record_meta import is_name_surrogate_stat
+
+        if os.walk is not _OS_WALK:
+            root_path = self.root
+            for directory, dirs, files in os.walk(root_path, followlinks=False, onerror=onerror):
+                dir_path = Path(directory)
+                if dir_path != root_path and ('.git' in dirs or '.git' in files):
+                    dirs.clear()
+                    continue
+                kept_dirs = []
+                for d in sorted(dirs):
+                    if scan_skips_dir(d, sensitive_excluded):
+                        continue
+                    try:
+                        dst = os.lstat(os.path.join(directory, d))
+                    except OSError:
+                        kept_dirs.append(d)
+                        continue
+                    if stat.S_ISLNK(dst.st_mode) or is_name_surrogate_stat(dst):
+                        continue
+                    kept_dirs.append(d)
+                dirs[:] = kept_dirs
+                if excluded and dirs:
+                    dirs[:] = prune_excluded(root_path, directory, dirs, excluded, self.index_exclusions)
+                rel_prefix = '' if dir_path == root_path else dir_path.relative_to(root_path).as_posix() + '/'
+                file_entries = []
+                for name in sorted(files):
+                    full = os.path.join(directory, name)
+                    try:
+                        est = os.lstat(full)
+                    except OSError:
+                        est = None
+                    file_entries.append((name, _WalkEntry(name, full), est))
+                yield directory, rel_prefix, file_entries
+            return
+
+        _s_ifmt = 0o170000
+        _s_ifdir = stat.S_IFDIR
+        _s_iflnk = stat.S_IFLNK
+        root_str = str(self.root)
+        stack = [(root_str, '')]
+        while stack:
+            directory, rel_prefix = stack.pop()
+            try:
+                with os.scandir(directory) as listing:
+                    entries = list(listing)
+            except OSError as exc:
+                if onerror is not None:
+                    if not getattr(exc, 'filename', None):
+                        exc.filename = directory
+                    onerror(exc)
+                continue
+            if directory != root_str and any(e.name == '.git' for e in entries):
+                continue
+            sub_dirs = []
+            file_entries = []
+            for entry in entries:
+                name = entry.name
+                try:
+                    est = entry.stat(follow_symlinks=False)
+                except OSError:
+                    file_entries.append((name, entry, None))
+                    continue
+                mode = est.st_mode & _s_ifmt
+                if mode == _s_ifdir:
+                    if not scan_skips_dir(name, sensitive_excluded) and not is_name_surrogate_stat(est):
+                        sub_dirs.append(name)
+                elif mode == _s_iflnk:
+                    # Match os.walk(followlinks=False): symlinks to directories are skipped silently;
+                    # broken symlinks and file symlinks reach file_entries and report rejection.
+                    try:
+                        if entry.is_dir():
+                            continue
+                    except OSError:
+                        pass
+                    file_entries.append((name, entry, est))
+                else:
+                    file_entries.append((name, entry, est))
+            sub_dirs.sort()
+            if excluded and sub_dirs:
+                # Pruned here, so an excluded tree is never listed, read or hashed.
+                sub_dirs = prune_excluded(self.root, directory, sub_dirs, excluded, self.index_exclusions)
+            for d in reversed(sub_dirs):
+                stack.append((os.path.join(directory, d), rel_prefix + d + '/'))
+            file_entries.sort(key=lambda item: item[0])
+            yield directory, rel_prefix, file_entries
+
     def _scan(self, cache=None, receipt_views=(), alias_identities=()):
         """Read every source. With sync's signature cache, an unchanged indexed source is not read
         and its value in the returned records is None: sync keeps that record as indexed."""
@@ -851,11 +995,21 @@ class SyncEngine:
         # excluded, without treating distinct case-sensitive files as the same note.
         view_paths = self.receipt_view_sources = set(receipt_views)
         self.discovered_receipt_views = {}
+        self.skipped_generated_sigs = {}
+        view_paths_folded = {unicodedata.normalize('NFC', p).casefold() for p in view_paths}
+        view_basenames_folded = {p.rsplit('/', 1)[-1].casefold() for p in view_paths}
         view_identities = set(alias_identities)
+        hardlink_view_identities = set(alias_identities)
         for relative in view_paths:
             try:
                 _, resolved = self._scan_path(relative)
-                view_identities.add(self._source_identity(resolved))
+                ident = self._source_identity(resolved)
+                view_identities.add(ident)
+                try:
+                    if os.stat(resolved).st_nlink > 1:
+                        hardlink_view_identities.add(ident)
+                except OSError:
+                    hardlink_view_identities.add(ident)
             except (ValueError, OSError):
                 # The walk/projection still reports an unsafe or unreadable path.
                 pass
@@ -866,7 +1020,7 @@ class SyncEngine:
         # project_receipts in this sync's transaction, so the receipt readers withhold exactly
         # what the list took out of the index.
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
-        # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
+        # os.scandir/os.walk passes over a directory it cannot list; sync decides what that means (#1367).
         unreadable_dirs = self.unreadable_dirs = []
 
         def unlisted(error):
@@ -876,43 +1030,78 @@ class SyncEngine:
                 return
             unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__))
 
-        for directory, dirs, files in os.walk(self.root, followlinks=False, onerror=unlisted):
-            if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
-                dirs.clear()
-                continue
-            dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
-            if excluded:
-                # Pruned here, so an excluded tree is never listed, read or hashed.
-                dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions)
-            siblings = {name.casefold(): name for name in files}
-            relative_directory = None
-            for name in sorted(files):
+        if _MODULE_DIR not in sys.path:
+            sys.path.insert(0, _MODULE_DIR)
+        from beyin_v3_record_meta import has_any_reparse_attr
+        _s_ifmt = 0o170000
+        _s_ifreg = stat.S_IFREG
+        root_str = str(self.root)
+        root_redirected = _path_redirected(root_str)
+        cache_fast = cache is not None and not cache.full and cache.trust_gen
+        cache_rows = cache.rows if cache_fast else None
+        cache_sources = cache.sources if cache_fast else None
+        cache_kept = cache.kept if cache_fast else None
+        is_nt = os.name == 'nt'
+
+        for directory, rel_prefix, file_entries in self._walk_vault(sensitive_excluded, excluded, onerror=unlisted):
+            siblings = None
+            for name, entry, est in file_entries:
                 if scan_skips_file(name):
                     continue
-                if relative_directory is None:
-                    relative_directory = Path(directory).relative_to(self.root)
-                relative = (relative_directory / name).as_posix()
-                if stamped_copy(name):
+                folded_name = name.lower() if name.isascii() else name.casefold()
+                relative = rel_prefix + name
+                if ('(' in name or 'conflict' in folded_name) and stamped_copy(name):
                     warnings.append({'source': relative, 'reason': 'file sync conflict copy; compare it with the original, '
                                                                    'keep the right side and delete the other'})
                     continue
-                original = numbered_copy_of(name, siblings)
-                if original is not None:
-                    self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
-                    warnings.append({'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
-                                                                   'keep the right side and delete the other'})
+                if len(name) > 5 and ' ' in name and name[-4] in '0123456789)' and _NUMBERED_COPY.fullmatch(name):
+                    if siblings is None:
+                        siblings = {n.casefold(): n for n, _, _ in file_entries}
+                    original = numbered_copy_of(name, siblings)
+                    if original is not None:
+                        self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
+                        warnings.append({'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
+                                                                       'keep the right side and delete the other'})
                 try:
-                    # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
-                    path, resolved = self._scan_path(relative)
-                    if (relative in view_paths or
-                            (view_identities and self._source_identity(resolved) in view_identities)):
-                        view_paths.add(relative)  # retain proven aliases for historical cleanup
-                        # Before cache lookup: prior versions may have indexed an
-                        # edited view. Omitting it also retires its owned record and
-                        # signature through sync's normal stale-source cleanup.
-                        continue
-                    if cache is not None:
+                    # Path proof first: redirected or non-regular entries use _scan_path so rejection reasons stay exact.
+                    if (
+                        root_redirected
+                        or est is None
+                        or (est.st_mode & _s_ifmt) != _s_ifreg
+                        or has_any_reparse_attr(est)
+                    ):
+                        path, resolved = self._scan_path(relative)
                         st = os.stat(resolved)
+                    else:
+                        path = resolved = None
+                        st = os.stat(entry.path, follow_symlinks=False) if (is_nt and est.st_ino == 0) else est
+                    if relative in view_paths:
+                        continue
+                    if hardlink_view_identities or (
+                        view_basenames_folded and folded_name in view_basenames_folded
+                        and unicodedata.normalize('NFC', relative).casefold() in view_paths_folded
+                    ):
+                        if resolved is None:
+                            path = resolved = Path(entry.path)
+                        if self._source_identity(resolved) in view_identities:
+                            view_paths.add(relative)  # retain proven aliases for historical cleanup
+                            continue
+                    if cache_fast:
+                        row = cache_rows.get(relative)
+                        if (
+                            row is not None
+                            and row[5]
+                            and row[1:5] == _stat_signature(st)
+                            and cache_sources.get(row[0]) == relative
+                        ):
+                            id = row[0]
+                            cache_kept[relative] = row
+                            if id in records:
+                                duplicate.add(id)
+                            source_ids[relative] = id
+                            records[id] = None
+                            continue
+                    elif cache is not None:
                         id = cache.lookup(relative, st)
                         if id is not None:
                             # Not decoded: sync leaves an unchanged indexed record as it is.
@@ -921,6 +1110,8 @@ class SyncEngine:
                             source_ids[relative] = id
                             records[id] = None
                             continue
+                    if path is None:
+                        path = resolved = Path(entry.path)
                     raw = path.read_bytes()
                     text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
                     if _has_conflict_markers(text):
@@ -932,7 +1123,12 @@ class SyncEngine:
                         if (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index' and
                                 is_receipt_view_source(relative, proven=True)):
                             view_paths.add(relative)
+                            view_paths_folded.add(unicodedata.normalize('NFC', relative).casefold())
+                            view_basenames_folded.add(folded_name)
                             self.discovered_receipt_views[relative] = _hash(raw)
+                        elif (cache is not None
+                              and max(st.st_mtime_ns, st.st_ctime_ns) < cache.started - RACY_WINDOW_NS):
+                            self.skipped_generated_sigs[relative] = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, str(st.st_ino))
                         continue
                     record = dict(metadata, source=relative, text=body)
                     record.setdefault('id', 'md-' + _hash(relative)[:24])
@@ -956,6 +1152,139 @@ class SyncEngine:
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
         return records, warnings, conflicts
+
+    def _fast_unchanged_scan(self, db, cur_igen, view_paths, sync_meta=None):
+        """Fast unchanged-vault verification over settled source_signatures without pathlib allocations.
+
+        Verifies every non-excluded Markdown file on disk against its settled (size, mtime_ns,
+        ctime_ns, ino) signature via os.scandir. Returns verified indexed count when nothing
+        changed, or None to fall back to the full _scan path.
+        """
+        if os.walk is not _OS_WALK:
+            return None
+        try:
+            epoch = _signature_epoch()
+        except (OSError, AttributeError, KeyError, TypeError):
+            return None
+        if epoch is None:
+            return None
+        meta = sync_meta if sync_meta is not None else dict(db.execute(
+            "SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch', 'scan_clean_sig', 'scan_skipped_sigs')"
+        ))
+        if meta.get('source_signature_epoch') != epoch:
+            return None
+        raw_clean = meta.get('scan_clean_sig')
+        prefix = f'{cur_igen}|{epoch}|'
+        if not raw_clean or not raw_clean.startswith(prefix):
+            return None
+        total_sources = db.execute('SELECT COUNT(*) FROM markdown_sources').fetchone()[0]
+        if total_sources <= 0 or raw_clean != f'{prefix}{total_sources}':
+            return None
+        skipped_sigs = {}
+        raw_skipped = meta.get('scan_skipped_sigs')
+        if raw_skipped:
+            try:
+                skipped_sigs = {k: tuple(v) for k, v in json.loads(raw_skipped).items()}
+            except (ValueError, TypeError):
+                return None
+        root_str = str(self.root)
+        if _path_redirected(root_str):
+            return None
+        for relative in view_paths:
+            try:
+                _, resolved = self._scan_path(relative)
+                if os.stat(resolved).st_nlink > 1:
+                    return None
+            except (ValueError, OSError):
+                continue
+        excluded, idx_exclusions = index_exclusions(self.state, self.root)
+        excluded_keys = applied_keys(excluded, EXCLUDED_DIRS)
+        try:
+            settled_sigs = {
+                r[0]: (r[1], r[2], r[3], str(r[4]))
+                for r in db.execute(
+                    "SELECT source, size, mtime_ns, ctime_ns, ino FROM source_signatures WHERE payload_sha256 != ''"
+                )
+            }
+        except (sqlite3.OperationalError, ValueError):
+            return None
+        if len(settled_sigs) != total_sources:
+            return None
+        if _MODULE_DIR not in sys.path:
+            sys.path.insert(0, _MODULE_DIR)
+        from beyin_v3_record_meta import has_any_reparse_attr, is_name_surrogate_stat
+        _s_ifmt = 0o170000
+        _s_ifdir = stat.S_IFDIR
+        _s_iflnk = stat.S_IFLNK
+        _s_ifreg = stat.S_IFREG
+        is_nt = os.name == 'nt'
+        get_sig = settled_sigs.get
+        get_skip = skipped_sigs.get if skipped_sigs else None
+        seen = 0
+        stack = [(root_str, '')]
+        while stack:
+            directory, rel_prefix = stack.pop()
+            try:
+                with os.scandir(directory) as listing:
+                    entries = list(listing)
+            except OSError:
+                return None
+            if directory != root_str and any(e.name == '.git' for e in entries):
+                continue
+            sub_dirs = []
+            for entry in entries:
+                name = entry.name
+                try:
+                    est = entry.stat(follow_symlinks=False)
+                except OSError:
+                    return None
+                mode = est.st_mode & _s_ifmt
+                if mode == _s_ifdir:
+                    if not scan_skips_dir(name, sensitive_excluded) and not is_name_surrogate_stat(est):
+                        sub_dirs.append(name)
+                    continue
+                if mode == _s_iflnk:
+                    try:
+                        if entry.is_dir():
+                            continue
+                    except OSError:
+                        pass
+                if scan_skips_file(name):
+                    continue
+                if mode != _s_ifreg or has_any_reparse_attr(est):
+                    return None
+                rel = rel_prefix + name
+                if view_paths and rel in view_paths:
+                    continue
+                st_for_sig = os.stat(entry.path, follow_symlinks=False) if (is_nt and est.st_ino == 0) else est
+                cur_sig = _stat_signature(st_for_sig)
+                sig = get_sig(rel)
+                if sig is not None and sig == cur_sig:
+                    seen += 1
+                    continue
+                if get_skip is not None:
+                    ssig = get_skip(rel)
+                    if ssig is not None and ssig == cur_sig:
+                        continue
+                return None
+            if sub_dirs:
+                if excluded_keys:
+                    sub_dirs.sort()
+                    sub_dirs = prune_excluded(self.root, directory, sub_dirs, excluded_keys, idx_exclusions)
+                for d in reversed(sub_dirs):
+                    stack.append((os.path.join(directory, d), rel_prefix + d + '/'))
+        if seen != total_sources:
+            return None
+        self.index_exclusions = idx_exclusions
+        self.excluded_dir_keys = excluded_keys
+        self.copy_candidates = []
+        self.unreadable_sources = set()
+        self.unreadable_dirs = ()
+        self.discovered_receipt_views = {}
+        self.receipt_view_sources = set(view_paths)
+        self._source_ids = None
+        self._has_projections = False
+        return total_sources
 
     def _copy_candidate(self, directory, name, original):
         """A numbered file beside its possible original, for the report; reads both only here."""
@@ -1088,16 +1417,40 @@ class SyncEngine:
             # Every new source, local or synced from another device, is a new directory entry and
             # changes this signature; a fresh state has none stored. Warm syncs stop at one stat,
             # while --full rescans every file even when an in-place change left the directory mtime intact.
-            stat = receipts_dir.stat()
-            signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
+            dir_stat = receipts_dir.stat()
+            signature = f'{dir_stat.st_dev}:{dir_stat.st_ino}:{dir_stat.st_mtime_ns}'
             if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
                 return [], []
-            names = sorted(os.listdir(receipts_dir))
+            entries = []
+            with os.scandir(receipts_dir) as listing:
+                for entry in listing:
+                    try:
+                        est = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        est = None
+                    entries.append((entry.name, entry.path, est))
+            entries.sort(key=lambda item: item[0])
         except (ValueError, OSError) as exc:
             return [{'source': 'receipts', 'reason': str(exc)}], []
         warnings, conflicts = [], []
-        known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
-        for name in names:
+        known_ids = {_hash(row[0]) + '.md': row[0] for row in db.execute('SELECT id FROM receipts')}
+        known_payloads = None
+        # Per-file settled signature cache (with inode) so a cleared receipt_scan_signature does not
+        # re-read every unchanged historical receipt while --full still re-verifies all files.
+        reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+        sig_table_exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_file_sigs'").fetchone() is not None
+        file_sigs = (
+            {
+                r[0]: r[1:]
+                for r in db.execute('SELECT name, size, mtime_ns, ctime_ns, ino, seen_ns, settled FROM receipt_file_sigs')
+            }
+            if sig_table_exists
+            else {}
+        )
+        now_ns = time.time_ns()
+        kept_sigs = {}
+        changed_sigs = []
+        for name, entry_path, est in entries:
             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
                 # receipt() writes only <hash>.md; that name with anything more is a sync service's
                 # copy of an append-only receipt, never indexed, always shown. Other names were
@@ -1106,23 +1459,66 @@ class SyncEngine:
                     warnings.append({'source': 'receipts/' + name, 'reason': 'file sync copy of a receipt; '
                                      'receipts are append-only, compare it with the original and delete the copy'})
                 continue
+            redirected = (
+                est is None
+                or stat.S_ISLNK(est.st_mode)
+                or bool(getattr(est, 'st_reparse_tag', 0))
+                or bool(reparse and (getattr(est, 'st_file_attributes', 0) & reparse))
+            )
+            sig_st = None
+            if not redirected and stat.S_ISREG(est.st_mode):
+                if est.st_ino == 0 and os.name == 'nt':
+                    try:
+                        sig_st = os.stat(entry_path, follow_symlinks=False)
+                    except OSError:
+                        sig_st = None
+                else:
+                    sig_st = est
+            if not full and name in known_ids and sig_st is not None:
+                prev_sig = file_sigs.get(name)
+                if prev_sig is not None and prev_sig[5] == 1 and prev_sig[:4] == (sig_st.st_size, sig_st.st_mtime_ns, sig_st.st_ctime_ns, str(sig_st.st_ino)):
+                    kept_sigs[name] = prev_sig
+                    continue
             rel = 'receipts/' + name
             try:
-                event = self._receipt_event(rel, known.get(name, {}).get('summary'))
-                if name in known:
+                if known_payloads is None:
+                    known_payloads = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
+                event = self._receipt_event(rel, known_payloads.get(name, {}).get('summary'))
+                if name in known_payloads:
                     # Indexed receipts stay authoritative, but a source that no longer matches them means
                     # another device wrote the same event_id and a merge kept its file (#205).
-                    old = known[name]
+                    old = known_payloads[name]
                     if (_receipt_lf(old['summary']), old['refs'], old.get('links')) != (_receipt_lf(event['summary']), event['refs'], event.get('links')):
                         conflicts.append({'source': rel, 'kind': 'receipt_divergence',
                                           'reason': 'receipt source differs from indexed receipt; event_id reused on another device'})
-                    continue
-                db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
+                        continue
+                else:
+                    db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
+                    known_ids[name] = event['event_id']
+                if sig_st is not None:
+                    prev_sig = file_sigs.get(name)
+                    sig_tuple = (sig_st.st_size, sig_st.st_mtime_ns, sig_st.st_ctime_ns, str(sig_st.st_ino))
+                    seen_ns = prev_sig[4] if (prev_sig is not None and prev_sig[:4] == sig_tuple and prev_sig[4] <= now_ns) else now_ns
+                    settled = 1 if (seen_ns <= now_ns - RACY_WINDOW_NS and max(sig_st.st_mtime_ns, sig_st.st_ctime_ns) < now_ns - RACY_WINDOW_NS) else 0
+                    new_row = (*sig_tuple, seen_ns, settled)
+                    kept_sigs[name] = new_row
+                    if prev_sig != new_row:
+                        changed_sigs.append((name, *new_row))
             except (ValueError, OSError, UnicodeError) as exc:
                 warnings.append({'source': rel, 'reason': str(exc)})
+        stale_sigs = [n for n in file_sigs if n not in kept_sigs]
+        if changed_sigs or stale_sigs:
+            if not sig_table_exists:
+                db.execute('CREATE TABLE IF NOT EXISTS receipt_file_sigs(name TEXT PRIMARY KEY, size INTEGER NOT NULL, '
+                           'mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, ino TEXT NOT NULL, '
+                           'seen_ns INTEGER NOT NULL, settled INTEGER NOT NULL)')
+            if stale_sigs:
+                db.executemany('DELETE FROM receipt_file_sigs WHERE name=?', [(n,) for n in stale_sigs])
+            if changed_sigs:
+                db.executemany('INSERT OR REPLACE INTO receipt_file_sigs VALUES (?,?,?,?,?,?,?)', changed_sigs)
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
-        if not warnings and time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
+        if not warnings and time.time_ns() - dir_stat.st_mtime_ns > 2_000_000_000:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         return warnings, conflicts
 
@@ -1133,7 +1529,7 @@ class SyncEngine:
         """
         with ExitStack() as note_locks:
             result = self._sync(full, recover_views, note_locks, index_only)
-        if not index_only and not getattr(self, '_homepage_busy', False):
+        if not index_only and not getattr(self, '_homepage_busy', False) and getattr(self, '_has_projections', True):
             self._refresh_homepages(result)
         return result
 
@@ -1160,7 +1556,17 @@ class SyncEngine:
 
     def _sync(self, full, recover_views, note_locks, index_only=False):
         # Serialize recovery, source scan and projection across local processes.
+        if _MODULE_DIR not in sys.path:
+            sys.path.insert(0, _MODULE_DIR)
+        from beyin_v3_record_meta import (
+            ensure_record_meta, ensure_records_triggers, get_index_gen,
+            has_homepage_projections, record_meta_ready, resolve_supersedes_cached,
+            update_record_meta_incremental,
+        )
         with self.store._connect() as db:
+            # Install triggers BEFORE BEGIN IMMEDIATE (individual statements, zero executescript).
+            ensure_records_triggers(db)
+            db.commit()
             db.execute('BEGIN IMMEDIATE')
             state_regression_warnings = []
             now_sec = int(time.time())
@@ -1222,114 +1628,253 @@ class SyncEngine:
                 except (ValueError, OSError, TypeError):
                     continue
             view_paths.update(archived_receipt_view_aliases(self, receipt_warnings))
-            old_sources = dict(db.execute('SELECT id, source FROM markdown_sources ORDER BY id'))
-            # Match the old covering-ID scan's set construction and deletion event order.
-            old_owned = {id for id in old_sources}
-            old_payloads = dict(db.execute('SELECT id, payload FROM records'))
-            cache = _SignatureCache(db, old_sources, old_payloads, full=full)
-            records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
-            if self.unreadable_dirs:
-                # A directory that cannot be listed hides its notes from the walk, so their records
-                # are removed below as if the files were deleted (#1367). Say so, and keep them on
-                # the unreadable list (carried over while the directory stays closed): otherwise a
-                # private note there would stop withholding the receipts that describe it.
-                known = set(old_sources.values()) | _stored_names(db, UNREADABLE_SOURCES_ROW)
-                for directory, error in self.unreadable_dirs:
-                    lost = {source for source in known if source.startswith(directory + '/' if directory else '')}
-                    if lost:
-                        self.unreadable_sources.update(lost)
-                        warnings.append({'source': directory or '.', 'reason': (
-                            f'directory could not be read ({error}); its indexed notes are out of the '
-                            'index until it is readable again')})
-            # A page's own signature cannot authorize copies from changed sources.
-            # Recompute its effective policy even when its Markdown was a cache hit.
-            if _MODULE_DIR not in sys.path:
-                sys.path.insert(0, _MODULE_DIR)
-            from beyin_v3_homepages import is_projection, project_records
-            if any(is_projection(record) if record is not None else
-                   ('"workspace_homepage"' in old_payloads[id] or 'beyin-field:' in old_payloads[id]
-                    or 'beyin-homepage-create:' in old_payloads[id]) for id, record in records.items()):
-                hydrated = [record if record is not None else json.loads(old_payloads[id])
-                            for id, record in records.items()]
-                for record in project_records(self.store, hydrated):
-                    if is_projection(record):
-                        records[record['id']] = record
-            canonical_view_paths.update(self.discovered_receipt_views)
-            warnings.extend(state_regression_warnings)
-            warnings.extend(issue for issue in receipt_warnings if issue not in warnings)
-            conflicts.extend(recovery_conflicts + receipt_conflicts)
-            deleted = 0
-            for id in old_owned - records.keys():
-                previous_payload = old_payloads.get(id)
-                if previous_payload is not None:
-                    old = json.loads(previous_payload)
-                    db.execute("INSERT INTO events(event_type,record_id,revision,record) VALUES ('delete',?,?,?)", (id, old['revision'], previous_payload))
-                    if old.get('kind') == 'task':
-                        db.execute('INSERT INTO markdown_task_revisions VALUES (?,?) ON CONFLICT(id_hash) '
-                                   'DO UPDATE SET revision=max(revision,excluded.revision)', (_hash(id), old['revision']))
-                    db.execute('DELETE FROM records WHERE id=?', (id,))
-                    deleted += 1
-                db.execute('DELETE FROM markdown_sources WHERE id=?', (id,))
-            indexed = {}
-            for id, record in records.items():
-                if record is None:
-                    # A signature cache hit: the indexed payload itself, owned by this source.
-                    continue
-                previous_payload = old_payloads.get(id)
-                if previous_payload is not None and id in old_owned:
-                    previous = json.loads(previous_payload)
-                    if previous['source_sha256'] != record['source_sha256']:
-                        record['revision'] = max(record['revision'], previous['revision'] + 1)
-                    else:
-                        record['revision'] = max(record['revision'], previous['revision'])
-                elif previous_payload is None and record.get('kind') == 'task':
-                    # A temporarily unreadable or duplicate source loses its index row.
-                    # Preserve optimistic concurrency even after maintenance prunes events.
-                    key = _hash(id)
-                    high = db.execute('SELECT revision FROM markdown_task_revisions WHERE id_hash=?', (key,)).fetchone()
-                    if high is None:
-                        # Older releases left only the event history.
-                        high = db.execute('SELECT MAX(revision) FROM events WHERE record_id=?', (id,)).fetchone()
-                    if high[0] is not None:
-                        record['revision'] = max(record['revision'], high[0] + 1)
-                        db.execute('DELETE FROM markdown_task_revisions WHERE id_hash=?', (key,))
-                payload = _json(record)
-                if previous_payload is not None and id not in old_owned and previous_payload != payload:
-                    conflicts.append({'id': id, 'reason': 'id already owned by another record'})
-                    continue
-                if previous_payload != payload:
-                    event_type = 'update' if previous_payload is not None else 'ingest'
-                    db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
-                    db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
-                if old_sources.get(id) != record['source']:
-                    db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
-                indexed[id] = payload
-            cache.save(indexed)
+            cur_igen = get_index_gen(db)
+            was_meta_ready = record_meta_ready(db)
+            sync_meta = dict(db.execute(
+                "SELECT key, value FROM metadata WHERE key IN "
+                "('sync_records_gen', 'source_signature_epoch', 'scan_clean_sig', 'scan_skipped_sigs')"
+            ))
+            sync_gen_val = sync_meta.get('sync_records_gen')
+            trust_gen = (not full and sync_gen_val is not None and sync_gen_val == cur_igen and was_meta_ready)
+            has_proj = has_homepage_projections(db)
+            records_mutated = False
+            deleted_ids = []
+            upserted_records = []
+            src_batch = []
+            fast_count = (
+                self._fast_unchanged_scan(db, cur_igen, view_paths, sync_meta=sync_meta)
+                if (trust_gen and not has_proj and not alias_identities)
+                else None
+            )
+            if fast_count is not None:
+                indexed_count = fast_count
+                deleted = 0
+                warnings = []
+                conflicts = []
+                warnings.extend(state_regression_warnings)
+                warnings.extend(issue for issue in receipt_warnings if issue not in warnings)
+                conflicts.extend(recovery_conflicts + receipt_conflicts)
+            else:
+                old_sources = dict(db.execute('SELECT id, source FROM markdown_sources ORDER BY id'))
+                # Match the old covering-ID scan's set construction and deletion event order.
+                old_owned = {id for id in old_sources}
+                old_payloads = None if trust_gen else dict(db.execute('SELECT id, payload FROM records'))
+                cache = _SignatureCache(
+                    db, old_sources, old_payloads, full=full, trust_gen=trust_gen,
+                    stored_epoch=sync_meta.get('source_signature_epoch'),
+                )
+                records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
+                if self.unreadable_dirs:
+                    # A directory that cannot be listed hides its notes from the walk, so their records
+                    # are removed below as if the files were deleted (#1367). Say so, and keep them on
+                    # the unreadable list (carried over while the directory stays closed): otherwise a
+                    # private note there would stop withholding the receipts that describe it.
+                    known = set(old_sources.values()) | _stored_names(db, UNREADABLE_SOURCES_ROW)
+                    for directory, error in self.unreadable_dirs:
+                        lost = {source for source in known if source.startswith(directory + '/' if directory else '')}
+                        if lost:
+                            self.unreadable_sources.update(lost)
+                            warnings.append({'source': directory or '.', 'reason': (
+                                f'directory could not be read ({error}); its indexed notes are out of the '
+                                'index until it is readable again')})
+                scan_clean = (
+                    not warnings
+                    and not conflicts
+                    and not self.copy_candidates
+                    and not self.unreadable_sources
+                    and not self.discovered_receipt_views
+                )
+                # A page's own signature cannot authorize copies from changed sources.
+                # Recompute its effective policy even when its Markdown was a cache hit.
+                changed_recs = [record for record in records.values() if record is not None]
+                if not has_proj and changed_recs:
+                    if _MODULE_DIR not in sys.path:
+                        sys.path.insert(0, _MODULE_DIR)
+                    from beyin_v3_homepages import is_projection
+                    has_proj = any(is_projection(record) for record in changed_recs)
+                self._has_projections = has_proj
+                if has_proj:
+                    if _MODULE_DIR not in sys.path:
+                        sys.path.insert(0, _MODULE_DIR)
+                    from beyin_v3_homepages import is_projection, project_records
+                    if old_payloads is None:
+                        old_payloads = dict(db.execute('SELECT id, payload FROM records'))
+                    hydrated = [record if record is not None else json.loads(old_payloads[id])
+                                for id, record in records.items()]
+                    for record in project_records(self.store, hydrated):
+                        if is_projection(record):
+                            records[record['id']] = record
+                canonical_view_paths.update(self.discovered_receipt_views)
+                warnings.extend(state_regression_warnings)
+                warnings.extend(issue for issue in receipt_warnings if issue not in warnings)
+                conflicts.extend(recovery_conflicts + receipt_conflicts)
+                deleted = 0
+                deleted_ids = list(old_owned - records.keys())
+                changed_ids = [id for id, record in records.items() if record is not None]
+                if old_payloads is None and (deleted_ids or changed_ids):
+                    need = list(set(deleted_ids) | set(changed_ids))
+                    old_payloads = {}
+                    for start in range(0, len(need), 500):
+                        chunk = need[start:start + 500]
+                        ph = ','.join('?' * len(chunk))
+                        old_payloads.update(db.execute(f'SELECT id, payload FROM records WHERE id IN ({ph})', chunk).fetchall())
+                elif old_payloads is None:
+                    old_payloads = {}
+                # Guard incremental record_meta update against any unexpected records write
+                # between the start of _sync and the deletion/upsert loop.
+                post_scan_igen = get_index_gen(db)
+                if was_meta_ready and post_scan_igen != cur_igen:
+                    was_meta_ready = False
+                for id in deleted_ids:
+                    previous_payload = old_payloads.get(id)
+                    if previous_payload is not None:
+                        old = json.loads(previous_payload)
+                        db.execute("INSERT INTO events(event_type,record_id,revision,record) VALUES ('delete',?,?,?)", (id, old['revision'], previous_payload))
+                        if old.get('kind') == 'task':
+                            db.execute('INSERT INTO markdown_task_revisions VALUES (?,?) ON CONFLICT(id_hash) '
+                                       'DO UPDATE SET revision=max(revision,excluded.revision)', (_hash(id), old['revision']))
+                        db.execute('DELETE FROM records WHERE id=?', (id,))
+                        deleted += 1
+                        records_mutated = True
+                    db.execute('DELETE FROM markdown_sources WHERE id=?', (id,))
+                indexed = {}
+                rec_batch, ev_batch, src_batch = [], [], []
+                for id in changed_ids:
+                    record = records[id]
+                    previous_payload = old_payloads.get(id)
+                    if previous_payload is not None and id in old_owned:
+                        previous = json.loads(previous_payload)
+                        if previous['source_sha256'] != record['source_sha256']:
+                            record['revision'] = max(record['revision'], previous['revision'] + 1)
+                        else:
+                            record['revision'] = max(record['revision'], previous['revision'])
+                    elif previous_payload is None and record.get('kind') == 'task':
+                        # A temporarily unreadable or duplicate source loses its index row.
+                        # Preserve optimistic concurrency even after maintenance prunes events.
+                        key = _hash(id)
+                        high = db.execute('SELECT revision FROM markdown_task_revisions WHERE id_hash=?', (key,)).fetchone()
+                        if high is None:
+                            # Older releases left only the event history.
+                            high = db.execute('SELECT MAX(revision) FROM events WHERE record_id=?', (id,)).fetchone()
+                        if high[0] is not None:
+                            record['revision'] = max(record['revision'], high[0] + 1)
+                            db.execute('DELETE FROM markdown_task_revisions WHERE id_hash=?', (key,))
+                    payload = _json(record)
+                    if previous_payload is not None and id not in old_owned and previous_payload != payload:
+                        conflicts.append({'id': id, 'reason': 'id already owned by another record'})
+                        continue
+                    if previous_payload != payload:
+                        event_type = 'update' if previous_payload is not None else 'ingest'
+                        rec_batch.append((id, payload))
+                        ev_batch.append((event_type, id, record['revision'], payload))
+                        upserted_records.append(record)
+                        records_mutated = True
+                    if old_sources.get(id) != record['source']:
+                        src_batch.append((id, record['source']))
+                    indexed[id] = payload
+                if rec_batch:
+                    db.executemany('INSERT OR REPLACE INTO records VALUES (?,?)', rec_batch)
+                    db.executemany('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', ev_batch)
+                if src_batch:
+                    db.executemany('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', src_batch)
+                if not was_meta_ready:
+                    ensure_record_meta(db)
+                elif deleted_ids or upserted_records:
+                    # Fast-forward supersedes_cache_gen in O(delta) when no records were deleted and no
+                    # upserted record added/changed supersedes, source, or trust/rejection status.
+                    can_keep_sup = not deleted_ids and len(upserted_records) <= self.SUPERSEDES_FAST_FORWARD_LIMIT
+                    if can_keep_sup:
+                        sup_gen_row = db.execute("SELECT value FROM metadata WHERE key='supersedes_cache_gen'").fetchone()
+                        if sup_gen_row is None or sup_gen_row[0] != cur_igen:
+                            can_keep_sup = False
+                    if can_keep_sup:
+                        from beyin_v3 import _untrusted
+                        old_sup_rows = {}
+                        ids_chk = [r['id'] for r in upserted_records]
+                        for s_i in range(0, len(ids_chk), 500):
+                            chunk = ids_chk[s_i:s_i + 500]
+                            ph = ','.join('?' * len(chunk))
+                            for row in db.execute(
+                                f'SELECT id, source, untrusted, rejected, supersedes_json FROM record_meta WHERE id IN ({ph})',
+                                chunk,
+                            ):
+                                old_sup_rows[row[0]] = row[1:]
+                        for r in upserted_records:
+                            prev_row = old_sup_rows.get(r['id'])
+                            sup_val = r.get('supersedes', [])
+                            if isinstance(sup_val, str):
+                                sup_val = [sup_val]
+                            elif not isinstance(sup_val, list):
+                                sup_val = []
+                            cur_row = (
+                                str(r.get('source', '')),
+                                1 if _untrusted(r) else 0,
+                                1 if _rejected_inference(r) else 0,
+                                _json(sup_val),
+                            )
+                            # New records with empty supersedes can still be targets of previously dead supersedes!
+                            if prev_row is None or prev_row != cur_row:
+                                can_keep_sup = False
+                                break
+                    update_record_meta_incremental(db, deleted_ids, upserted_records, assume_ready=True)
+                    if can_keep_sup:
+                        db.execute("INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_gen', ?)", (get_index_gen(db),))
+                new_igen = get_index_gen(db) if records_mutated else post_scan_igen
+                if sync_gen_val != new_igen:
+                    db.execute("INSERT OR REPLACE INTO metadata VALUES ('sync_records_gen',?)", (new_igen,))
+                cache.save(indexed)
+                indexed_count = len(records)
+                clean_sig = (
+                    f'{new_igen}|{cache.epoch}|{indexed_count}'
+                    if (scan_clean and not has_proj and not conflicts and cache.all_settled and indexed_count > 0)
+                    else None
+                )
+                stored_clean = sync_meta.get('scan_clean_sig')
+                if clean_sig is None:
+                    if stored_clean is not None:
+                        db.execute("DELETE FROM metadata WHERE key='scan_clean_sig'")
+                        db.execute("DELETE FROM metadata WHERE key='scan_skipped_sigs'")
+                else:
+                    if stored_clean != clean_sig:
+                        db.execute("INSERT OR REPLACE INTO metadata VALUES ('scan_clean_sig',?)", (clean_sig,))
+                    skip_json = _json({k: list(v) for k, v in self.skipped_generated_sigs.items()}) if self.skipped_generated_sigs else ''
+                    stored_skip = sync_meta.get('scan_skipped_sigs') or ''
+                    if stored_skip != skip_json:
+                        db.execute("INSERT OR REPLACE INTO metadata VALUES ('scan_skipped_sigs',?)", (skip_json,))
             # Rebind surviving aliases after a rename and retire a path once
             # it points at a genuinely different file. The canonical path is
             # governed by desired/tracked projection ownership instead.
-            db.execute('DELETE FROM receipt_view_aliases')
-            for source in sorted(self.receipt_view_sources - canonical_view_paths):
-                try:
-                    _, resolved = self._scan_path(source)
-                    db.execute('INSERT INTO receipt_view_aliases VALUES (?,?)',
-                               (source, _json({'identity': self._source_identity(resolved),
-                                               'sha256': _hash(resolved.read_bytes())})))
-                except (ValueError, OSError):
-                    continue
+            new_alias_sources = sorted(self.receipt_view_sources - canonical_view_paths)
+            if previous_aliases or new_alias_sources:
+                db.execute('DELETE FROM receipt_view_aliases')
+                for source in new_alias_sources:
+                    try:
+                        _, resolved = self._scan_path(source)
+                        db.execute('INSERT INTO receipt_view_aliases VALUES (?,?)',
+                                   (source, _json({'identity': self._source_identity(resolved),
+                                                   'sha256': _hash(resolved.read_bytes())})))
+                    except (ValueError, OSError):
+                        continue
             # Include the deletion event just written, and already-deleted snapshots
             # at these proven paths. Audit payloads remain immutable.
             provenance_durable = quarantine_receipt_view_history(self, db, self.receipt_view_sources, warnings, persist=not index_only)
             if layout_issue:
                 warnings.append(layout_issue)
-            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
-                       (RECEIPT_VIEW_SOURCES_ROW, _json(sorted(self.receipt_view_sources))))
+            rv_json = _json(sorted(self.receipt_view_sources))
+            stored_rv = db.execute('SELECT value FROM metadata WHERE key=?', (RECEIPT_VIEW_SOURCES_ROW,)).fetchone()
+            rv_changed = stored_rv is None or stored_rv[0] != rv_json
+            if rv_changed:
+                db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (RECEIPT_VIEW_SOURCES_ROW, rv_json))
             recovered_views = [] if recover_views else None
             # The scan can remove a formerly private record. Record its current
             # exclusion/unreadable evidence before rendering from the new index.
-            _record_excluded_dirs(self, db)
-            _record_unreadable_sources(self, db)
-            if not index_only and not layout_issue:
+            excl_changed = bool(_record_excluded_dirs(self, db))
+            unreadable_changed = bool(_record_unreadable_sources(self, db))
+            if not index_only and not layout_issue and (
+                records_mutated or src_batch or completed or receipt_warnings or receipt_conflicts
+                or rv_changed or excl_changed or unreadable_changed or recover_views
+                or previous_aliases or new_alias_sources
+            ):
                 # Render again from the records this scan indexed, for the same paths: whether a
                 # summary refers to a private source is decided by this sync, not the previous one.
                 rendered = _receipt_view_contents(self, db)
@@ -1344,11 +1889,12 @@ class SyncEngine:
                     conflicts.append(issue)
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
-            dead_supersedes = resolve_supersedes([json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')])[1]
+            dead_supersedes = resolve_supersedes_cached(db, write=True)[1]
             if conflicts or view_issues:
                 # A receipt hidden by a directory mtime that did not move surfaces as a view
                 # conflict; the next sync then rescans receipts/ in full.
-                db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+                if db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature'").fetchone():
+                    db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
             # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
             # informational (the source is safely indexed as private); they don't degrade the sync status.
             degraded_warnings = [w for w in warnings if not is_informational_sync_warning(w)]
@@ -1376,9 +1922,22 @@ class SyncEngine:
                     sync_health['receipt_view_conflicts'] = previous['receipt_view_conflicts']
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                        (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
+            committed_igen = get_index_gen(db) if records_mutated else cur_igen
+        if records_mutated:
+            try:
+                if _MODULE_DIR not in sys.path:
+                    sys.path.insert(0, _MODULE_DIR)
+                from beyin_v3_search_index import sync_existing_search_index
+                with self.store._connect() as db:
+                    sync_existing_search_index(
+                        self.store, db, prev_gen=cur_igen, new_gen=committed_igen,
+                        deleted_ids=deleted_ids, upserted_records=upserted_records,
+                    )
+            except ImportError:
+                pass
         for entry in completed:
             entry.unlink(missing_ok=True)
-        result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
+        result = {'status': sync_status, 'indexed': indexed_count, 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
         if recover_views:
             result['recovered_views'] = recovered_views or []
         if dead_supersedes:

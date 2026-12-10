@@ -26,6 +26,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import time
 import unicodedata
@@ -649,6 +650,20 @@ def context_for(store, harness, query, project=None, audience="internal", status
         raise ValueError("invalid query or budget")
     if isinstance(statuses, str):
         statuses = [statuses]
+    try:
+        import sys as _sys
+        _mdir = str(Path(__file__).resolve().parent)
+        if _mdir not in _sys.path:
+            _sys.path.insert(0, _mdir)
+        from beyin_v3_search_index import query_passages_fast
+        fast = query_passages_fast(
+            store, harness, query, project=project, audience=audience, statuses=statuses,
+            limit=limit, budget_chars=budget_chars, strict=strict, today=today,
+        )
+        if fast is not None:
+            return fast
+    except (ImportError, sqlite3.Error, OSError):
+        pass
     config = settings(store.state_dir)
     records = store._records()
     eligible, stale_count = store._eligible(audience, project, records=records)
@@ -716,6 +731,16 @@ def loose_ranking(store, query, project=None, limit=32):
     memo = getattr(store, "_passage_index", None)
     if not memo or memo[0] != ("internal", project, None):
         return []
+    if len(memo) == 3 and memo[1] == "fast_sqlite":
+        try:
+            import sys as _sys
+            _mdir = str(Path(__file__).resolve().parent)
+            if _mdir not in _sys.path:
+                _sys.path.insert(0, _mdir)
+            from beyin_v3_search_index import loose_ranking_fast
+            return loose_ranking_fast(store, query, limit=limit)
+        except (ImportError, sqlite3.Error, OSError):
+            return []
     _scope, index, adjustments = memo
     ignored = STOPWORDS | _tokens(project or "")
     # The strict pass's query terms (#430): a hyphenated name's joined stem only stands in for

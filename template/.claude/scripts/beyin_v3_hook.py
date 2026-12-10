@@ -1042,6 +1042,13 @@ def drain_queue(vault, state, maintenance=False):
                 maintain(engine.store)
             except Exception:
                 pass
+            # The search index's first (or rebuilt) passage index is built here, where no hook
+            # waits; until it completes, turns answer from passages.json exactly as before.
+            try:
+                from beyin_v3_search_index import build_search_index
+                build_search_index(engine.store)
+            except Exception:
+                pass
         drained = {"processed": processed, "failed": 0, "pending": len(list((state / "hook-queue").glob("*.json")))}
         if quarantined:
             drained["quarantined"] = quarantined
@@ -1818,8 +1825,10 @@ def main(*, grant_origin=None):
                        if refused else 'V3 automatic check deferred by your interval preference')
         skip_hint = ' Run beyin.py doctor if this repeats.' if refused else ''
         process = None
+        worker_spawned = 0.0
         if due:
             try:
+                worker_spawned = time.time()
                 process = subprocess.Popen(command, **options)
             except OSError as exc:
                 if not permission_refused(exc):
@@ -1922,7 +1931,26 @@ def main(*, grant_origin=None):
                     print(json.dumps(output_context(args.harness, event, notice + msg)))
                     return
             else:
-                store = MemoryStore(state, vault)
+                try:
+                    store = MemoryStore(state, vault, read_only=True,
+                                        busy_timeout=max(0.1, HOOK_BUDGET - 1.0 - (time.monotonic() - started)))
+                except ValueError:
+                    store = MemoryStore(state, vault)
+                # Allow 0.5 s wall-clock tolerance between worker_spawned and the worker's
+                # LAST_SYNC_WARNINGS_ROW timestamp; every delivered record still passes
+                # verify_delivered_record (SHA-256 + privacy/trust) before packing.
+                if process is not None and not pending and process.returncode == 0 and worker_spawned:
+                    import sqlite3 as _sqlite3
+                    try:
+                        from beyin_v3_projections import LAST_SYNC_WARNINGS_ROW
+                        with store._connect() as _db:
+                            _row = _db.execute("SELECT value FROM metadata WHERE key=?", (LAST_SYNC_WARNINGS_ROW,)).fetchone()
+                        if _row and _row[0]:
+                            _info = json.loads(_row[0])
+                            if _info.get("status") == "succeeded" and float(_info.get("at", 0)) >= worker_spawned - 0.5:
+                                store._trust_fresh_sync = True
+                    except (_sqlite3.Error, ValueError, TypeError):
+                        pass
             review_notice = ''
             if event == 'SessionStart':
                 try:
