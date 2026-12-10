@@ -768,7 +768,15 @@ def _human_ozet(usage_data, jev_data):
 
 
 def _detect_cwd_vault():
-    cwd = Path.cwd()
+    """Çalışma dizini yalnız panel o kasanın içine kurulmuşsa kasa sayılır. Başka bir klasör
+    (indirilen, paylaşılan, kopyalanan) kasaya benzese de Python modülleri yüklenmez ve
+    .beyin-runtime.json dosyası ambarın yerini seçemez; o kasa için --vault açıkça verilmeli."""
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        return None
+    if cwd not in HERE.parents:
+        return None
     if (cwd / '.beyin-runtime.json').is_file() or (cwd / 'beyin.py').is_file():
         return cwd
     return None
@@ -818,6 +826,7 @@ def _main(argv=None):
             result = status(resolved_state) if cmd == 'durum' else stop(resolved_state)
             _say(args.json, result, _human(result))
             return 0 if result['durum'] != 'durdurulamadi' else 1
+        usage.prepare_state(resolved_state, owned=resolved_state == _default_state_root())
         if cmd == 'guncelle':
             result = usage.ingest(resolved_state, projects_dir=args.projects_dir)
             _say(args.json, result, f"Tarandı: {result.get('taranan', 0)} · güncellendi: {result.get('guncellenen', 0)}")
