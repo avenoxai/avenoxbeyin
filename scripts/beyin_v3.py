@@ -390,10 +390,10 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     config = vault / ".beyin-runtime.json"
     pinned = None
     if config.is_file():
-        try:
-            data = json.loads(config.read_text(encoding="utf-8"))
+        try:  # a BOM is accepted, as by beyin.py and the installer
+            data = json.loads(config.read_text(encoding="utf-8-sig"))
             value = data.get("state") if isinstance(data, dict) else None
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):  # RecursionError: nested past the decoder limit
             value = None
         pinned = value if isinstance(value, str) and value.strip() else None
         report["pin_status"] = "present" if pinned else "unreadable"

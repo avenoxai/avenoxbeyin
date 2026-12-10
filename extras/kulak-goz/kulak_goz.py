@@ -232,7 +232,56 @@ def saat_kareleri(en, boy, baslangic, adet, uzun):
 # ---------------------------------------------------------------- dış araçlar
 
 def arac(ad):
-    return shutil.which(ad)
+    """`ad` programının PATH'teki mutlak yolu ya da None.
+
+    shutil.which Windows'ta önce bulunduğun klasöre bakar (çoğu zaman not kasası) ve göreli PATH
+    girdilerini her yerde izler; oraya bırakılmış bir ffmpeg.exe ya da agy.cmd çalışırdı. Burada
+    yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
+    yol_listesi = os.environ.get("PATH")
+    if yol_listesi is None:
+        yol_listesi = os.defpath
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    adlar = [ad]
+    if os.name == "nt":
+        uzantilar = [u for u in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
+        if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
+            adlar = [ad + u for u in uzantilar]
+    for girdi in yol_listesi.split(os.pathsep):
+        girdi = girdi.strip().strip('"')
+        if not girdi or not os.path.isabs(girdi) or (os.name == "nt" and not os.path.splitdrive(girdi)[0]):
+            continue
+        try:
+            if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
+                continue
+        except (OSError, ValueError):
+            continue
+        for aday in adlar:
+            tam = os.path.join(girdi, aday)
+            if os.path.isfile(tam) and os.access(tam, os.X_OK):
+                return tam
+    return None
+
+
+def mutlak_girdi(girdi):
+    """PATH girdisi mutlak mı? Boş, göreli ve (Windows'ta) sürücüsüz girdiler bulunduğun klasör demektir."""
+    girdi = girdi.strip().strip('"')
+    return bool(girdi) and os.path.isabs(girdi) and (os.name != "nt" or bool(os.path.splitdrive(girdi)[0]))
+
+
+def cocuk_ortami():
+    """Alt sürecin ortamı. npm'in agy sarmalayıcısı çıplak `node` başlatır: Windows'ta cmd.exe onu
+    önce bulunduğu klasörde (not kasası ya da iş klasörü) arar, her yerde göreli PATH girdisi de
+    o klasörü gösterir. Çocuğun PATH'inden göreli girdiler çıkar, Windows'ta
+    NoDefaultCurrentDirectoryInExePath bu aramayı kapatır."""
+    ortam = dict(os.environ)
+    if "PATH" in ortam:
+        ortam["PATH"] = os.pathsep.join(g for g in ortam["PATH"].split(os.pathsep) if mutlak_girdi(g))
+    if os.name == "nt":
+        ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return ortam
 
 
 def calistir(komut, zaman_asimi=60):
@@ -240,7 +289,7 @@ def calistir(komut, zaman_asimi=60):
     try:
         sonuc = subprocess.run(komut, capture_output=True, text=True, timeout=zaman_asimi,
                                check=False, stdin=subprocess.DEVNULL, encoding="utf-8",
-                               errors="replace")
+                               errors="replace", env=cocuk_ortami())
     except (OSError, subprocess.TimeoutExpired):
         return None, ""
     return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
@@ -682,7 +731,7 @@ def agy_cagir(komut, cwd, log, err, zaman_asimi):
     with open(log, "wb") as lf, open(err, "wb") as ef:
         try:
             sonuc = subprocess.run(komut, cwd=cwd, stdin=subprocess.DEVNULL, stdout=lf, stderr=ef,
-                                   timeout=zaman_asimi, check=False)
+                                   timeout=zaman_asimi, check=False, env=cocuk_ortami())
         except subprocess.TimeoutExpired:
             ef.write(b"\nzaman asimi\n")
             return None

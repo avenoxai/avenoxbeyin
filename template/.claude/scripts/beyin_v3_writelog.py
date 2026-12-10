@@ -80,17 +80,20 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
         with db:
             if write:
                 db.execute('BEGIN IMMEDIATE')  # first writers must not race the binding check
-            _bind(db, store.index_id, str(store.vault_root), write)
+            # The index already proved its recorded spelling names this vault (one folder may
+            # answer to several spellings); a log carries that same text, so it binds to it.
+            root = str(store.vault_root)
+            _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
             yield db
 
 
-def _bind(db, index_id, root, write):
+def _bind(db, index_id, root, write, spelling=None):
     if not isinstance(index_id, str) or not re.fullmatch(r'[0-9a-f]{32}', index_id):
         raise ValueError('index has no write log identity')
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     binding = dict(db.execute('SELECT key, value FROM log_binding')) if 'log_binding' in tables else {}
     if tables:
-        if binding.get('index_id') != index_id or binding.get('vault_root') != root:
+        if binding.get('index_id') != index_id or binding.get('vault_root') not in (root, spelling or root):
             raise ValueError('write log does not belong to this index and vault')
     elif write:
         db.execute('CREATE TABLE log_binding(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
