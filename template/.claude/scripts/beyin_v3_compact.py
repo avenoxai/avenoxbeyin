@@ -107,6 +107,10 @@ RECORD_HEADER_END = ' -->'
 RECORD_END = '<!-- /beyin-compact-v1 -->'
 RECORD_CLOSING = re.compile(r'\r?\n' + re.escape(RECORD_END))
 DELTA_BACKUP = '{} karakter fark yedeği (needs_rewrite)'
+# Per monthly archive, the work spent on header lines that do not verify and on text rebuilt
+# from delta records may reach this many characters plus a few times the archive's own length.
+# Past it a header is plain text and a delta is unresolved: one more copy, never lost text.
+ARCHIVE_WORK_CHARS = 16 * 1024 * 1024
 # A line diff runs under the shared note-writer lock. Beyond this many changed lines a
 # complete copy is written instead; it is larger but never slow and never lossy (#596).
 DELTA_MAX_LINES = 20000
@@ -128,17 +132,23 @@ def _record(kind, source, identity, payload, newline):
             + payload + newline + RECORD_END + newline)
 
 
-def _apply_delta(base, parts):
-    """Rebuild a version from ordered [start, end] slices of `base` and literal strings."""
-    out = []
+def _apply_delta(base, parts, limit=None):
+    """Rebuild a version from ordered [start, end] slices of `base` and literal strings.
+
+    With `limit`, a version longer than `limit` characters is refused before it is built.
+    """
+    out, size = [], 0
     for part in parts:
         if isinstance(part, str):
-            out.append(part)
+            size += len(part)
         elif (isinstance(part, list) and len(part) == 2 and all(type(i) is int for i in part)
               and 0 <= part[0] <= part[1] <= len(base)):
-            out.append(base[part[0]:part[1]])
+            size += part[1] - part[0]
         else:
             raise ValueError('invalid archive slice')
+        if limit is not None and size > limit:
+            raise ValueError('archive delta exceeds the work budget')
+        out.append(part if isinstance(part, str) else base[part[0]:part[1]])
     return ''.join(out)
 
 
@@ -191,7 +201,7 @@ def _archive_headers(content):
             position = start + 1
 
 
-def _records(content, source):
+def _records(content, source, restore=None):
     """Verified records of ONE monthly archive for `source`: (moves, versions, latest_full, gaps).
 
     A record counts only when its length, closing line and SHA-256 all check out; a
@@ -199,26 +209,42 @@ def _records(content, source):
     against a full record of the same file, so every monthly archive restores on its
     own and a damaged or missing base is a cache miss, never a backup. `gaps` are the
     stretches of text between verified records, where a legacy (pre-record) backup may sit.
+
+    Deltas are rebuilt only for the identities in `restore` (a compaction asks for the one
+    backup it is about to write), or all of them with restore=None (the offline recovery tool).
+    Verified records cost their own length once. Header lines that fail to verify, and the
+    deltas a compaction rebuilds, each get a budget per archive (ARCHIVE_WORK_CHARS plus a few
+    times the archive's length), so a crafted archive cannot stall a compaction that holds the
+    note lock. Damaged real records cost about three times their own length and stay inside it.
     """
     moves, fulls, deltas, spans = {}, {}, [], []
     latest_full, end = None, 0
+    budget = ARCHIVE_WORK_CHARS + 8 * len(content)
     for header_start, header, body in _archive_headers(content):
         if header_start < end:
             continue  # Do not interpret markers embedded in a committed payload.
         try:
             meta = json.loads(header)
-            size = meta['chars']
-            if type(size) is not int or size < 0:
+            size, digest = meta['chars'], meta['sha256']
+            if type(size) is not int or size < 0 or not isinstance(digest, str) or budget <= 0:
                 continue
             stop = body + size
-            payload = content[body:stop]
+            # Look for the closing before copying anything: a header alone never costs a slice.
             closing = next((newline + RECORD_END for newline in ('\n', '\r\n')
                             if content.startswith(newline + RECORD_END, stop)), None)
-            if closing is None or _hash(payload) != meta['sha256']:
-                verified = _newline_equivalent_record(content, body, size, meta['sha256'])
+            verified = None
+            if closing is not None:
+                payload = content[body:stop]
+                if _hash(payload) == digest:
+                    verified = payload, stop, closing
+                else:
+                    budget -= size
+            if verified is None:
+                verified = _newline_equivalent_record(content, body, size, digest)
                 if verified is None:
+                    budget -= min(len(content) - body, 2 * size + 2 + len(RECORD_END))
                     continue
-                payload, stop, closing = verified
+            payload, stop, closing = verified
             end = stop + len(closing)
             spans.append((header_start, end))
             if not isinstance(meta['source'], str) or unicodedata.normalize('NFC', meta['source']) != source:
@@ -233,10 +259,19 @@ def _records(content, source):
         except (KeyError, TypeError, ValueError, RecursionError):
             continue  # Incomplete/edited records never authorize removing live text.
     versions = dict(fulls)
+    budget = ARCHIVE_WORK_CHARS + 8 * len(content) if restore is not None else None
     for identity, payload in deltas:
         try:
+            if identity in versions or (restore is not None and identity not in restore):
+                continue  # Already known, or not asked for: rebuilding it proves nothing new.
             delta = json.loads(payload)
-            restored = _apply_delta(fulls[delta['base']], delta['parts'])
+            base = fulls[delta['base']]
+            # A written delta copies disjoint slices of its base plus literals from its own
+            # payload, so it is never longer than both together; a longer one is not a backup.
+            limit = len(base) + len(payload)
+            restored = _apply_delta(base, delta['parts'], limit if budget is None else min(limit, budget))
+            if budget is not None:
+                budget -= len(restored)
             if _hash(restored) == identity:
                 versions.setdefault(identity, restored)
         except (KeyError, TypeError, ValueError, RecursionError):
@@ -301,15 +336,18 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
     Returns (moves, versions): a move id maps to (payload, archive path), a SHA-256 to
     its exact text. `locations` receives the nearest archive holding each version and
     a legacy full backup equal to `backup`. Legacy backups count as copies, never as
-    delta bases. No state sidecar can get ahead of the archive.
+    delta bases. No state sidecar can get ahead of the archive. With `now` (a compaction),
+    versions holds the complete records and, rebuilt from a delta, only `backup` itself.
     """
     source = _source(target, name, vault)
     locations = {} if locations is None else locations
     marker = BACKUP.format(len(backup)) if backup is not None else None
+    # Under the lock only the backup about to be written needs its delta rebuilt.
+    restore = None if now is None else () if backup is None else (_hash(backup),)
     moves, versions = {}, {}
     for path, content in _archive_files(target, name, vault, now, current):
         relative = path.relative_to(vault).as_posix()
-        found_moves, found_versions, _, gaps = _records(content, source)
+        found_moves, found_versions, _, gaps = _records(content, source, restore)
         for identity, payload in found_moves.items():
             moves.setdefault(identity, (payload, relative))
         for identity, text in found_versions.items():
@@ -360,7 +398,7 @@ def _backup_record(backup, source, current, newline):
     """
     identity = _hash(backup)
     if current is not None:
-        _, versions, base_id, _ = _records(current, source)
+        _, versions, base_id, _ = _records(current, source, restore=())
         parts = _delta_parts(versions[base_id], backup) if base_id is not None else None
         if parts is not None:
             # Separate the outer list brackets from numeric range brackets so

@@ -31,6 +31,8 @@ THREADS = '# Threads\n\n## Active Threads\n### Örnek konu\n**Durum:** sürüyor
 PRIVATE = '---\n{"visibility": "private"}\n---\n'
 # The pre-fix header pattern, kept here only as the reference the linear scan must agree with.
 REFERENCE_HEADER = re.compile(r'<!-- beyin-compact-v1: (\{[^\n]+\}) -->\r?\n')
+# Work on archive text that is not a verified record, beyond a few times the archive's own length.
+WORK_FLOOR = 16 * 1024 * 1024
 
 
 def card(day, hour, key, *lines):
@@ -161,6 +163,129 @@ class ArchiveScanTest(Base):
         elapsed = time.monotonic() - started
         self.assertEqual(report['status'], 'compacted')
         self.assertLess(elapsed, 8.0, 'a 1 MiB line must cost a linear scan')
+
+    def archive_of(self, body):
+        text = '---\n{"kind": "note", "visibility": "private"}\n---\n# Arşiv\n\n' + body
+        self.write(self.archive, text)
+        return len(text)
+
+    def compact_counting_hashes(self):
+        """Report of a compaction plus the characters it hashed, total and in its largest text."""
+        real, hashed = compact_module._hash, []
+
+        def counting(text):
+            hashed.append(len(text))
+            return real(text)
+
+        with mock.patch.object(compact_module, '_hash', counting):
+            started = time.monotonic()
+            report = self.compact()['files']['Last-Session.md']
+            elapsed = time.monotonic() - started
+        return report, elapsed, sum(hashed), max(hashed)
+
+    def test_headers_that_never_verify_do_not_stall_compaction(self):
+        # Well-formed header lines with an unreachable length: each one alone used to scan
+        # the rest of the archive for a newline-converted closing.
+        self.write(self.last, cards())
+        header = '<!-- beyin-compact-v1: {"chars": 999999999, "sha256": "%s"} -->\n' % ('0' * 64)
+        self.archive_of(header * (512 * 1024 // len(header)))
+        started = time.monotonic()
+        report = self.compact()['files']['Last-Session.md']
+        elapsed = time.monotonic() - started
+        self.assertEqual(report['status'], 'compacted')
+        self.assertLess(elapsed, 8.0, 'unverified headers must share one linear budget per archive')
+
+    def test_headers_aimed_at_one_closing_do_not_hash_the_archive_once_each(self):
+        # Every header's length ends exactly at the one closing line, with a wrong digest:
+        # each one alone used to copy and hash the rest of the archive.
+        self.write(self.last, cards())
+        line = '<!-- beyin-compact-v1: {"chars": %-10d, "sha256": "' + '0' * 64 + '"} -->\n'
+        width, count = len(line % 0), 256 * 1024 // len(line % 0)
+        closing = count * width
+        body = ''.join(line % (closing - (index + 1) * width) for index in range(count))
+        length = self.archive_of(body + '\n' + compact_module.RECORD_END + '\n')
+        report, elapsed, total, _ = self.compact_counting_hashes()
+        self.assertEqual(report['status'], 'compacted')
+        self.assertLess(total, WORK_FLOOR + 16 * length,
+                        'failed record checks must not hash the archive once per header')
+        self.assertLess(elapsed, 8.0)
+
+    def oversized_card(self):
+        """A Last-Session with nothing to move: compaction backs the whole text up and first
+        looks for an existing copy of exactly that text in the archive."""
+        text = '# Son oturum\n\n' + card(24, 18, 'a0000001', 'ONLY_CARD') + FILLER * 20
+        self.write(self.last, text)
+        return text
+
+    def delta(self, base, identity, parts):
+        source = compact_module._source(self.directory, 'Last-Session.md', self.vault)
+        payload = '{"base": "%s", "parts": [%s]}' % (compact_module._hash(base), ', '.join(parts))
+        return compact_module._record('delta', source, identity, payload, '\n')
+
+    def full(self, base):
+        source = compact_module._source(self.directory, 'Last-Session.md', self.vault)
+        return compact_module._record('full', source, compact_module._hash(base), base, '\n')
+
+    def test_delta_records_cannot_multiply_their_base(self):
+        # Delta records that claim the backup's identity may rebuild only a bounded amount of
+        # text per archive: one delta repeating its base, then many deltas each rebuilding it.
+        wanted = compact_module._hash(self.oversized_card())
+        base = 'x' * (128 * 1024)
+        whole = '[0, %d]' % len(base)
+        length = self.archive_of(self.full(base) + self.delta(base, wanted, [whole] * 300)
+                                 + ''.join(self.delta(base, wanted, [whole, '"%d"' % salt]) for salt in range(200)))
+        report, _, total, largest = self.compact_counting_hashes()
+        self.assertEqual((report['status'], report['backup']), ('needs_rewrite', 'written'))
+        self.assertLess(largest, WORK_FLOOR, 'one delta rebuilt many copies of its base')
+        self.assertLess(total, WORK_FLOOR + 16 * length, 'deltas rebuilt without a bound')
+        # The offline recovery tool rebuilds every delta, but none longer than its base and payload.
+        real, hashed = compact_module._hash, []
+        with mock.patch.object(compact_module, '_hash', lambda text: hashed.append(len(text)) or real(text)):
+            source = compact_module._source(self.directory, 'Last-Session.md', self.vault)
+            compact_module._records(self.full(base) + self.delta(base, wanted, [whole] * 300), source, restore=None)
+        self.assertLess(max(hashed), 4 * len(base), 'the recovery path rebuilt many copies of a base')
+
+    def test_a_real_delta_backup_is_still_found(self):
+        # Only the backup about to be written is rebuilt: deltas of other versions are skipped,
+        # and the matching one still saves a second copy.
+        text = self.oversized_card()
+        base = text.replace('ONLY_CARD', 'OLDER_CARD')
+        start = text.index('ONLY_CARD')
+        exact = ['[0, %d]' % start, json.dumps('ONLY_CARD'), '[%d, %d]' % (start + len('OLDER_CARD'), len(base))]
+        others = ''.join(self.delta(base, compact_module._hash(base + str(i)), ['[0, %d]' % len(base), '"%d"' % i])
+                         for i in range(300))
+        self.archive_of(self.full(base) + others + self.delta(base, compact_module._hash(text), exact))
+        report, _, total, _ = self.compact_counting_hashes()
+        self.assertEqual((report['status'], report['backup']), ('needs_rewrite', 'exists'))
+        self.assertLess(total, 40 * len(text), 'deltas of other versions were rebuilt too')
+
+    def test_budget_never_drops_records_of_a_real_archive(self):
+        # Damaged copies (edited payloads, a newline conversion) cost their own length only, so
+        # every intact record after them is still found; a record before hostile lines stays too.
+        source = 's.md'
+        damaged = ''.join(compact_module._record('move', source, 'old%d' % i, 'kayıt ' * 400 + str(i), '\n')
+                          .replace('kayıt', 'KAYIT', 1) for i in range(200))
+        converted = compact_module._record('move', source, 'crlf', 'satır\nsatır\n', '\n').replace('\n', '\r\n')
+        intact = compact_module._record('move', source, 'kept', 'sonuç', '\n')
+        moves, _, _, _ = compact_module._records(damaged + converted + intact, source)
+        self.assertEqual(sorted(moves), ['crlf', 'kept'])
+        header = '<!-- beyin-compact-v1: {"chars": 999999999, "sha256": "%s"} -->\n' % ('0' * 64)
+        moves, _, _, _ = compact_module._records(intact + header * 20000, source)
+        self.assertEqual(moves, {'kept': 'sonuç'})
+        # The offline recovery tool still rebuilds every delta of a month, however many.
+        base = 'satır\n' * 2000
+        full = compact_module._record('full', source, compact_module._hash(base), base, '\n')
+        versions = [base + 'ek %d\n' % i for i in range(40)]
+        deltas = ''.join(compact_module._record(
+            'delta', source, compact_module._hash(text), json.dumps(
+                {'base': compact_module._hash(base), 'parts': [[0, len(base)], 'ek %d\n' % i]}), '\n')
+            for i, text in enumerate(versions))
+        _, restored, _, _ = compact_module._records(full + deltas, source, restore=None)
+        self.assertEqual(len(restored), 41)
+        # A delta whose identity is not a string is skipped, never a crash.
+        odd = compact_module._record('delta', source, 'x', '{}', '\n').replace('"id": "x"', '"id": ["x"]')
+        for restore in (None, (), ('x',)):
+            self.assertEqual(compact_module._records(full + odd, source, restore)[1].keys(), {compact_module._hash(base)})
 
     def test_header_scan_agrees_with_the_record_grammar(self):
         record = compact_module._record('move', 's.md', 'id1', 'payload', '\n')
