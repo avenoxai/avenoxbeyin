@@ -1316,15 +1316,52 @@ def _stored_list(value):
     return value if isinstance(value, list) else [value] if isinstance(value, str) else []
 
 
+# Characters that end or split a wikilink (`]]`, `|`, `#`, `^`, `[`), a path separator or stream
+# marker the file card reader refuses (`\`, `:`), and line breaks: never part of a stored copy's name.
+_STORED_NAME_UNSAFE = re.compile(r'[\[\]|#^\\:\x00-\x1f\x7f-\x9f\u2028\u2029]')
+
+
+def _stored_name(name):
+    """The name of the copy in `dosyalar/`: its `- [[...]]` line is one link to that copy, and isle can open it."""
+    name = _STORED_NAME_UNSAFE.sub('_', name).rstrip(' .') or 'dosya'
+    return ('_' + name) if _windows_reserved_name(name) else name
+
+
+def _capture_source(source):
+    """Open a selected file for copying. A symlink is refused, not followed: its target is another
+    file than the one whose name the user selected (an archive can carry `notlar.txt -> ~/.ssh/...`)."""
+    import stat
+    try:
+        info = os.lstat(source)
+    except OSError:
+        raise ValueError('Dosya bulunamadi: ' + str(source)) from None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError('Dosya bir kisayol (sembolik baglanti); asil dosyayi sec: ' + str(source))
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('Dosya bulunamadi: ' + str(source))
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
+             getattr(os, 'O_NONBLOCK', 0))  # a name swapped for a link or a pipe is not opened or waited on
+    try:
+        descriptor = os.open(source, flags)
+    except OSError:
+        if os.path.islink(source):
+            raise ValueError('Dosya bir kisayol (sembolik baglanti); asil dosyayi sec: ' + str(source)) from None
+        raise
+    reader = os.fdopen(descriptor, 'rb')
+    opened = os.fstat(reader.fileno())
+    if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+        reader.close()
+        raise ValueError('Dosya yakalanirken degisti; yeniden sec: ' + str(source))
+    return reader
+
+
 def _capture_files(vault, folder, files):
     copied, target = [], None
     try:
         for source in files:
             target = None
-            if not source.is_file():
-                raise ValueError('Dosya bulunamadi: ' + str(source))
-            candidate = _unique(_local_only(vault, folder / FILES) / source.name)
-            with open(source, 'rb') as reader:
+            with _capture_source(source) as reader:
+                candidate = _unique(_local_only(vault, folder / FILES) / _stored_name(source.name))
                 writer = _new_file(candidate)  # the copy2 result, without following a planted name
                 target = candidate  # created here: a failed capture may remove it
                 with writer:
@@ -2329,9 +2366,13 @@ def _windows_reserved_name(part):
 
 
 def _safe_vault_file(vault_root, link):
-    """Reject Windows anchors/UNC and traversal before resolve can initiate SMB I/O."""
+    """Reject Windows anchors/UNC and traversal before resolve can initiate SMB I/O.
+
+    Yakala writes links with `/`. A backslash is a separator only on Windows; elsewhere it is part
+    of a file name, so it never splits a link into folders there.
+    """
     windows = PureWindowsPath(link)
-    if (windows.drive or windows.anchor or not windows.parts or any(
+    if (windows.drive or windows.anchor or not windows.parts or (os.name != 'nt' and '\\' in link) or any(
             part == '..' or ':' in part or part.endswith((' ', '.')) or _windows_reserved_name(part)
             for part in windows.parts)):
         raise ValueError('Yakala dosya baglantisi vault disinda veya gecersiz: ' + link)
@@ -2369,6 +2410,23 @@ def _card_file(vault_root, card, link):
     if folder is None or not _fold_path(path).startswith(_fold_path(folder).rstrip('\\/') + os.sep):
         raise ValueError('Yakala dosya baglantisi kartin dosyalar klasorunde degil: ' + link)
     return path
+
+
+# One `## Dosyalar` line that is exactly one link, as capture writes it (`- [[...]]`; a bare
+# `[[...]]` line from an edited card too). Anchored on the whole line, so a run of `[` costs one pass.
+_FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n]+)\]\][ \t]*')
+
+
+def _card_attachment_links(meta, body):
+    """The files a file card lists: whole link lines under `## Dosyalar` (the only record on a card
+    from an older release), then the host-written `ekli_dosyalar` entries they do not repeat. A line
+    holding more than one link, or a link cut short by `]]` inside a name, names no file."""
+    links = []
+    for line in _section(body, 'Dosyalar').splitlines():
+        match = _FILES_SECTION_LINK.fullmatch(line.strip())
+        if match:
+            links.append(match.group(1))
+    return links + [item for item in _attached_files(meta) if item not in links]
 
 
 def _docx_reader():
@@ -2449,7 +2507,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             if cut or over:
                 document_issues.append(path.name + ': output_text_limit')
 
-        for link in re.findall(r'\[\[([^\]]+)\]\]', _section(body, 'Dosyalar')):
+        for link in _card_attachment_links(meta, body):
             path = _card_file(vault_root, card, link)
             identity = path.stat()
             identity = (identity.st_dev, identity.st_ino) if identity.st_ino else str(path)
