@@ -52,6 +52,15 @@ MAX_EXCLUDES = 64
 # Tokenising budget per call for records the cache does not know yet. At least one record
 # is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
+# The deadline is checked between records, so one record's work is bounded on its own: its
+# metadata tokens are copied into every passage, and a note with a huge title or facts, tens of
+# thousands of tiny paragraphs or megabytes of text must neither hold a turn past the hook
+# budget nor yield an entry too large for the cache (then every turn would rebuild it).
+# Ordinary notes stay far below every limit and are indexed exactly as before.
+META_CHARS = 16384  # title and facts text tokenised for a record's metadata
+META_TOKENS = 256  # metadata tokens per record; source and title come first
+PASSAGE_TEXT_CHARS = 1_000_000  # leading text of a record that is split into passages
+MAX_PASSAGES = 1024  # passages per record; above it adjacent blocks are merged
 
 
 # A prompt that is only an acknowledgement or a continuation ("evet", "tamam, devam", "Yes, done") names no topic, yet
@@ -370,8 +379,28 @@ def _meta(record):
     aliases = aliases if isinstance(aliases, list) else []
     alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str))
     facts = record.get("facts") or {}
-    return _passage_tokens(record["source"] + " " + str(record.get("title", "")) + " " + alias_text +
-                           (" " + _json(facts) if facts else ""))
+    name = record["source"] + " " + str(record.get("title", ""))[:META_CHARS]
+    facts_text = _json(facts)[:META_CHARS] if facts else ""
+    tokens = _passage_tokens(name + " " + alias_text + (" " + facts_text if facts else ""))
+    if len(tokens) <= META_TOKENS:
+        return tokens
+    kept = set()
+    for part in (name, alias_text, facts_text):
+        for token in sorted(_passage_tokens(part) & tokens):
+            if len(kept) >= META_TOKENS:
+                return kept
+            kept.add(token)
+    return kept
+
+
+def _spans(text):
+    """split_blocks of the indexed text, merged into at most MAX_PASSAGES in note order."""
+    spans = split_blocks(text[:PASSAGE_TEXT_CHARS])
+    if len(spans) <= MAX_PASSAGES:
+        return spans
+    size = -(-len(spans) // MAX_PASSAGES)
+    return [(group[0][0], group[0][1], max(end for _head, _start, end in group))
+            for group in (spans[i:i + size] for i in range(0, len(spans), size))]
 
 
 def _key(record):
@@ -391,7 +420,7 @@ def _passages(record):
     meta = _meta(record)
     text = record["text"]
     out = []
-    for head, start, end in split_blocks(text):
+    for head, start, end in _spans(text):
         body = _passage_tokens(text[start:end])
         heading = _passage_tokens(head) | meta
         out.append([head, start, end, " ".join(sorted(heading | body)),
