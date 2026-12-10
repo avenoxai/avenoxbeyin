@@ -106,7 +106,7 @@ Vault kökündeki `.beyin-remote.json`, listelenen klasör ve dosyalardaki kayı
 - Dosya her çağrının başında bir kez okunur; okuma sırasında değişirse geçersiz sayılır. Çağrı sürerken yapılan bir değişiklik bir sonraki çağrıda uygulanır.
 - Kural notların yoluna bakar. Sorguya, iddiaya ya da öneriye kullanıcının doğrudan yazdığı veya yapıştırdığı metin bu kuralın kapsamında değildir; o metne yalnız yerel sır örüntüsü taraması uygulanır.
 - `jev status` ve Jev yapılandırılmışken `doctor` dosya varsa durumunu `remote_policy` altında gösterir; dosya yoksa bu alan çıktıda yer almaz. Değerler: `ok` (klasör ve dosya listesi, bulunmayan klasörler) ya da `error` (neden ve `remote_requests: "blocked"`). İnsan çıktısı geçersiz dosyayı ayrıca söyler.
-- **Eski sürüme dönüş bu korumayı kaldırır.** Bu desteği içermeyen sürümler (3.22.0 ve öncesi) `.beyin-remote.json` dosyasını tanımaz ve sessizce yok sayar; hata vermez ama listelenen klasörlerdeki notlar Jev açıksa yeniden gönderilebilir. `rollback` öncesinde Jev'i kapatın (`jev off`) ya da bu notlara `remote_allowed: false` yazın.
+- **Eski sürüme dönüş bu korumayı kaldırır.** Bu desteği içermeyen sürümler (3.24.0 ve öncesi) `.beyin-remote.json` dosyasını tanımaz ve sessizce yok sayar; hata vermez ama listelenen klasörlerdeki notlar Jev açıksa yeniden gönderilebilir. `rollback` öncesinde Jev'i kapatın (`jev off`) ya da bu notlara `remote_allowed: false` yazın.
 - Adında `özel`, `gizli`, `kasa`, `şifre` gibi hassas sözcük geçen klasörler bu dosyadan bağımsız olarak zaten indekse ve bağlama girmez.
 
 ## Kaydedilmemiş bilgi adayını inceleme

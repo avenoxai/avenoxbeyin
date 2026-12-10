@@ -168,6 +168,15 @@ class RemotePolicyTest(unittest.TestCase):
         self.assertEqual(self.sent_ids(), {'open'})
         self.assertEqual(advisor.remote_policy_status(self.vault)['missing_folders'], [])
 
+    def test_homepage_carrying_a_listed_source_stays_local(self):
+        # A workspace homepage copies fields from its dependencies; one listed dependency keeps it local.
+        self.policy({'local_only_folders': ['Yerel']})
+        allowed = advisor.remote_gate(self.store)
+        home = dict(source='Acik/home.md', homepage_dependencies=[dict(source='Acik/open.md'),
+                                                                   dict(source='yerel/hidden.md')])
+        self.assertFalse(allowed(home))
+        self.assertTrue(allowed(dict(home, homepage_dependencies=[dict(source='Acik/open.md')])))
+
     def test_policy_never_widens_existing_gates(self):
         self.note('private', 'Acik/private.md', visibility='private')
         self.note('flagged', 'Acik/flagged.md', remote_allowed=False)
