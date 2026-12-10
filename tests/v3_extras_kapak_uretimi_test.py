@@ -1222,23 +1222,41 @@ class ReviewRegressionTest(Base):
         acilar.write_text("\n".join(f"angle {n}" for n in range(6)), encoding="utf-8")
         temel, _ = write_example(self.tmp)
         env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP="30", PYTHONDONTWRITEBYTECODE="1")
-        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--temel", str(temel), "--acilar",
-                                 str(acilar), "--out", str(self.tmp / "o"), "--codex-bin", str(codex)], env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # A suite started in the background (`sh -c '... &'`, nohup) ignores SIGINT, and an
+        # ignored signal stays ignored across exec: the child would never see the Ctrl+C under
+        # test. A Python handler is reset to the default across exec, so install one for the spawn.
+        previous = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--temel", str(temel),
+                                     "--acilar", str(acilar), "--out", str(self.tmp / "o"), "--codex-bin",
+                                     str(codex)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGINT, previous)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.monotonic() + 15
         while len(list((state / "running").glob("*")) if (state / "running").is_dir() else []) < 3:
             self.assertLess(time.monotonic(), deadline, "fake codex jobs did not start")
             time.sleep(0.05)
+        calls_before = sorted(p.name for p in (state / "calls").iterdir())
         started = time.monotonic()
         proc.send_signal(signal.SIGINT)
         output = proc.communicate(timeout=20)[0].decode("utf-8", "replace")
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual(proc.returncode, 130, output)
-        self.assertEqual(len(list((state / "calls").iterdir())), 3)  # the other three never started
-        rows = json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))["isler"]
-        self.assertEqual(len(rows), 3)
-        self.assertEqual({r["durum"] for r in rows}, {"hata"})
+        calls = sorted(p.name for p in (state / "calls").iterdir())
+        self.assertEqual(len(calls_before), 3)
+        self.assertEqual(calls, calls_before, "a codex process was started after Ctrl+C")
+        rows = {r["id"]: r for r in json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))["isler"]}
+        self.assertEqual({r["durum"] for r in rows.values()}, {"hata"}, rows)
+        ran = {name.split("-")[0] for name in calls}
+        self.assertLessEqual(ran, set(rows), "a killed job is missing from the manifest")
+        # A job the pool had already taken off the queue when Ctrl+C came may be recorded too, but
+        # only as never started (a re-run retries it). How many there are depends on thread timing.
+        self.assertLessEqual(set(rows), {f"v{n:02d}" for n in range(1, 7)})
+        for rid, row in rows.items():
+            self.assertEqual(row["hata"].startswith("başlatılmadı"), rid not in ran, row)
 
     def test_kontrol_timeout_stops_the_whole_codex_process_tree(self):
         bin_dir = self.tmp / "bin"; bin_dir.mkdir()
