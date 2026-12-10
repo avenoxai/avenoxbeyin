@@ -130,6 +130,33 @@ class VaultSpellingTest(unittest.TestCase):
         self.assertEqual(binding(self.state), str(self.real))
         self.assertEqual(self.cli(self.typed, 'sync')['status'], 'succeeded')
 
+    def test_an_interrupted_restore_saved_under_the_other_spelling_still_blocks_here(self):
+        # session-undo journals record the vault as the plan saw it (str(store.vault_root)). One saved
+        # under the other spelling is this index's own plan: it blocks a newer plan over the same note
+        # and can be rerun here. The same index reached through a link under another name is foreign.
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3
+        import beyin_v3_writelog as writelog
+        self.cli(self.real, 'sync')
+        store = beyin_v3.MemoryStore(self.state, self.typed)
+        link = self.base / 'Baglanti'
+        try:
+            os.symlink(self.real, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            link = None
+        undo = self.real / '.beyin-note-write/session-undo'
+        for name, vault in (('a' * 24, self.real), ('b' * 24, link)):
+            if vault is None:
+                continue
+            (undo / name).mkdir(parents=True)
+            selection = {'entries': [{'source': 'notes/zebra.md'}], 'vault': str(vault), 'index': store.index_id}
+            (undo / name / 'transaction.json').write_text(json.dumps({'status': 'pending', 'selection': selection}),
+                                                          encoding='utf-8')
+        blocking, foreign = writelog.restore_journals(self.typed, {'notes/zebra.md'}, store=store)
+        self.assertEqual([name for name, _ in blocking], ['a' * 24])
+        self.assertEqual([name for name, _ in foreign], [] if link is None else ['b' * 24])
+
     def test_a_link_under_another_name_is_still_another_vault(self):
         self.cli(self.real, 'sync')
         moved = self.base / 'Tasinan'
