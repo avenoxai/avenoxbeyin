@@ -69,8 +69,8 @@ Placeholders you must resolve:
 ## STEP -1: Platform gate (before every other step)
 
 Classify the environment **before** asking questions, scanning for an existing brain, cloning to
-`/tmp`, or running any Bash block in this file. Use facts from the current shell; do not infer the
-platform from path style alone.
+a temp folder, or running any Bash block in this file. Use facts from the current shell; do not
+infer the platform from path style alone.
 
 - In PowerShell, inspect `$env:OS`, `$env:WSL_DISTRO_NAME` and `$PSVersionTable`.
 - In a POSIX shell, inspect `uname -s`, `$WSL_DISTRO_NAME`, and `/proc/version` when it exists.
@@ -82,7 +82,7 @@ Report the detected lane in one short Turkish sentence, then follow exactly one 
 
 ### Native Windows: hand off and stop this file
 
-Do **not** execute STEP 0, the `/tmp` clone, `SETUP.md`, `upgrade.sh`, or any later Bash command in
+Do **not** execute STEP 0, the temp clone, `SETUP.md`, `upgrade.sh`, or any later Bash command in
 this file. Native Windows is a clean-install-only lane.
 
 First prove that Git runs. If `Get-Command git` or `git --version` fails, show this command and ask
@@ -177,12 +177,18 @@ out loud and getting a yes.
 ## FAST PATH: clone the open-source template (recommended, covers both cases)
 
 ```bash
-git clone https://github.com/avenoxai/avenoxbeyin.git /tmp/avenoxbeyin && cd /tmp/avenoxbeyin
+BEYIN_REPO="$(mktemp -d "${TMPDIR:-/tmp}/avenoxbeyin.XXXXXX")/avenoxbeyin" \
+  && git clone https://github.com/avenoxai/avenoxbeyin.git "$BEYIN_REPO" && cd "$BEYIN_REPO" && pwd
 ```
 
-Then read and follow `SETUP.md` in that repo. It decides the mode (fresh install or upgrade from
-v1) and carries the full interview, personalize, upgrade, launcher and verification runbook. The
-scaffold is already in `template/`, so you only copy and fill in the blanks.
+The clone goes into a fresh private folder every time. If any part of that line fails, treat it as a
+failed clone; never reuse an existing `/tmp/avenoxbeyin` or any folder this command did not create,
+because another account on the same machine can plant one there.
+
+Then read and follow `SETUP.md` in that repo (the folder `pwd` printed). It decides the mode
+(fresh install or upgrade from v1) and carries the full interview, personalize, upgrade, launcher
+and verification runbook. The scaffold is already in `template/`, so you only copy and fill in the
+blanks.
 
 **If this is an upgrade, there is no from-scratch fallback and you must not improvise one.** The
 upgrade is a single committed script, `scripts/upgrade.sh`, run in three stages
@@ -680,7 +686,11 @@ fi
 osacompile -o "$HOME/Desktop/{{OS_NAME}}.app" \
   -e 'do shell script "open \"obsidian://open?vault={{OS_NAME}}\""'
 
-cat > /tmp/render_brain.swift <<'SWIFT'
+# Icon: everything goes into a fresh private folder from mktemp -d, never a fixed name in a shared
+# temp folder. Any failed step skips the icon; the launcher still works with the default icon.
+if command -v swift >/dev/null 2>&1 && ICON_DIR=$(mktemp -d "${TMPDIR:-/tmp}/beyin-icon.XXXXXX"); then
+  (
+    cat > "$ICON_DIR/render_brain.swift" <<'SWIFT' || exit 1
 import AppKit
 let out = CommandLine.arguments[1]; let size = 1024.0
 let img = NSImage(size: NSSize(width: size, height: size)); img.lockFocus()
@@ -692,21 +702,27 @@ img.unlockFocus()
 if let t = img.tiffRepresentation, let r = NSBitmapImageRep(data: t),
    let p = r.representation(using: .png, properties: [:]) { try? p.write(to: URL(fileURLWithPath: out)) }
 SWIFT
-swift /tmp/render_brain.swift /tmp/brain.png
-
-cat > /tmp/set_icon.swift <<'SWIFT'
+    cat > "$ICON_DIR/set_icon.swift" <<'SWIFT' || exit 1
 import AppKit
 let img = NSImage(contentsOfFile: CommandLine.arguments[1])!
 print(NSWorkspace.shared.setIcon(img, forFile: CommandLine.arguments[2], options: []) ? "icon ✓" : "icon FAILED")
 SWIFT
-swift /tmp/set_icon.swift /tmp/brain.png "$HOME/Desktop/{{OS_NAME}}.app"
+    swift "$ICON_DIR/render_brain.swift" "$ICON_DIR/brain.png" || exit 1
+    [ -s "$ICON_DIR/brain.png" ] || exit 1
+    swift "$ICON_DIR/set_icon.swift" "$ICON_DIR/brain.png" "$HOME/Desktop/{{OS_NAME}}.app"
+  ) || echo "ikon atlandı, varsayılan ikon kaldı"
+  rm -rf -- "$ICON_DIR"
+else
+  echo "swift yok ya da geçici klasör açılamadı, ikon atlandı"
+fi
 
 touch "$HOME/Desktop/{{OS_NAME}}.app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Desktop/{{OS_NAME}}.app" 2>/dev/null || true
 ```
 
-If `swift` is missing, skip the icon steps. The launcher still works with the default icon. Tell
-the user, do not block.
+If `swift` is missing or any icon step fails, the block skips the icon. The launcher still works
+with the default icon. Tell the user, do not block. Never point these steps at a fixed path such as
+`/tmp/render_brain.swift`: another account on the same Mac can create that name first.
 
 ---
 
