@@ -10814,6 +10814,18 @@ def _agent_claude_tools(config):
     return ['--tools', '', '--allowedTools', 'mcp__yakala__*']
 
 
+def _agent_toml_value(value):
+    """A TOML value for Codex `-c` (strings, string arrays, booleans, integers).
+
+    ASCII JSON writes a non-BMP character (an emoji vault name) as a UTF-16
+    surrogate pair, which TOML rejects; Codex then reads the whole value as a plain
+    string and refuses the config. Keep such characters raw. JSON still escapes
+    quote, backslash and C0 controls in TOML-compatible form; DEL may only appear
+    inside a string here and TOML requires it escaped.
+    """
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', '\\u007f')
+
+
 def _agent_command(vault, state, job, config):
     prefix = _agent_executable(job['client'], config.get('executable'))
     folder = _agent_job_dir(vault, state, job['id'])
@@ -10853,8 +10865,7 @@ def _agent_command(vault, state, job, config):
     command = [*prefix, '--strict-config', *_agent_codex_flags(job.get('codex_mcp_off') or ()),
                *_agent_codex_permissions()]
     for key, value in settings:
-        # JSON strings/arrays/booleans form a valid TOML value for these scalar-only settings.
-        command += ['-c', key + '=' + json.dumps(value, ensure_ascii=True)]
+        command += ['-c', key + '=' + _agent_toml_value(value)]
     if _agent_windowed(config):
         return _agent_windows_argv([*command, '-C', str(vault),
                                     *config['extra_args'], '--', _agent_prompt(vault, job)])
