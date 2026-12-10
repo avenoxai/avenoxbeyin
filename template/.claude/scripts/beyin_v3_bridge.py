@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
 """Explicitly scoped global lifecycle bridge with opt-in global hook management."""
+import sys
+if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
+    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules.
+    sys.path.append(sys.path.pop(0))
+    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
+    sys.dont_write_bytecode = _bytecode
+    del _bytecode
 import argparse
 import base64
 import contextlib
@@ -530,17 +544,26 @@ def _backup_file(path, *, source=None):
     if not source.is_file():
         return None
     raw = source.read_bytes()
+    # Client settings can carry API keys: the copy is owner-only whatever the source mode or umask,
+    # and numbered copies keep the .bak suffix so ignore rules written for *.bak still match.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     index = 0
     while True:
-        backup = path.with_name(path.name + '.bak' + ('.' + str(index) if index else ''))
+        backup = path.with_name(path.name + ('.' + str(index) if index else '') + '.bak')
         try:
-            with backup.open('xb') as out:
+            fd = os.open(backup, flags, 0o600)
+        except FileExistsError:
+            index += 1
+            continue
+        try:
+            with os.fdopen(fd, 'wb') as out:
                 out.write(raw)
                 out.flush()
                 os.fsync(out.fileno())
-            return backup
-        except FileExistsError:
-            index += 1
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return backup
 
 
 def _windows_security_descriptor(path, parts):

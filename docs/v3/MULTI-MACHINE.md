@@ -94,7 +94,11 @@ Beyni Guncelle.cmd
 !/Beyni Güncelle.sh/
 /Beyni Güncelle.desktop
 !/Beyni Güncelle.desktop/
-.claude/settings.local.json
+# Yerel ayarlar ve yedekleri anahtar taşıyabilir: hook-reconcile ile köprü yedekleri,
+# eski sürümlerin numaralı kopyaları (.bak.1) dahil
+.claude/settings.local.json*
+*.bak
+*.bak.[0-9]*
 .claude/scripts/
 .claude/hermes-plugin/
 .claude/hermes-compat/
