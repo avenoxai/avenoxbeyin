@@ -33,6 +33,7 @@ from pathlib import Path, PurePosixPath
 import re
 import tempfile
 import time
+import unicodedata
 import uuid
 
 MUTATION_QUEUE_FILE = "mutation-queue.jsonl"
@@ -212,7 +213,19 @@ def enqueue_mutation(state, action, source, payload, vault=None, mutation_id=Non
 # Field values that keep a note out of remote or background use (beyin_v3_jev.remote_allowed,
 # the Yakala agent's note gate). Anything else in these fields narrows, so it is kept.
 _OPEN_SENSITIVITY = ("public", "internal", "normal")
-_BLOCKED_SOURCE_TRUST = ("blocked", "engellendi", "yasak")
+# blocked: refused by the agent gate; untrusted: labelled untrusted by it.
+_MARKED_SOURCE_TRUST = ("blocked", "engellendi", "yasak", "untrusted", "guvenilmeyen")
+_POLICY_FIELDS = ("remote_allowed", "sensitivity", "kaynak_guveni")
+
+
+# Turkish letters folded to ASCII, as the Yakala agent folds trust words.
+_TR_FOLD = str.maketrans({"\u015f": "s", "\u011f": "g", "\u00fc": "u", "\u00f6": "o", "\u00e7": "c", "\u0131": "i",
+                          "\u00e2": "a", "\u00ee": "i", "\u00fb": "u"})
+
+
+def _fold_policy(value):
+    """Case and Turkish letters folded, a superset of the agent gate's key and value folding."""
+    return unicodedata.normalize("NFKC", value).strip().casefold().replace("\u0307", "").translate(_TR_FOLD)
 
 
 def _privacy_marks(metadata):
@@ -220,7 +233,9 @@ def _privacy_marks(metadata):
 
     A conflict copy carries the note's text but not its frontmatter, so these are the fields
     it must not lose: private (in any spelling), untrusted, remote_allowed not true, and a
-    restricting sensitivity or kaynak_guveni value.
+    restricting sensitivity or kaynak_guveni value. Keys and values are read in every case
+    spelling the Yakala agent gate folds (`Remote_Allowed`, a dotted capital I); a value the gate
+    refuses as ambiguous (missing, a list or a map) counts as restricting.
     """
     marks = {}
     if not isinstance(metadata, dict):
@@ -236,14 +251,23 @@ def _privacy_marks(metadata):
             return record.get("trusted") is False or str(record.get("trust", "")).strip().casefold() == "untrusted"
     if _untrusted(metadata):
         marks["trust"] = "untrusted"
-    if "remote_allowed" in metadata and metadata["remote_allowed"] is not True:
-        marks["remote_allowed"] = False
-    sensitivity = metadata.get("sensitivity")
-    if sensitivity is not None and str(sensitivity).strip().casefold() not in _OPEN_SENSITIVITY:
-        marks["sensitivity"] = sensitivity if isinstance(sensitivity, str) else "restricted"
-    source_trust = metadata.get("kaynak_guveni")
-    if isinstance(source_trust, str) and source_trust.strip().casefold() in _BLOCKED_SOURCE_TRUST:
-        marks["kaynak_guveni"] = source_trust
+    for key, value in metadata.items():
+        field = _fold_policy(key) if isinstance(key, str) else None
+        if field not in _POLICY_FIELDS:
+            continue
+        scalar = isinstance(value, (str, int, float))  # bool is an int
+        folded = _fold_policy(str(value)) if scalar else None
+        if field == "remote_allowed":
+            if value is not True:
+                marks["remote_allowed"] = False
+        elif field == "sensitivity":
+            # Kept unless exactly open: beyin_v3_jev.remote_allowed compares it unfolded.
+            if value not in _OPEN_SENSITIVITY and "sensitivity" not in marks:
+                marks["sensitivity"] = value if isinstance(value, str) and value.strip() else "restricted"
+        elif not scalar:  # the gate refuses an ambiguous kaynak_guveni
+            marks["kaynak_guveni"] = "engellendi"
+        elif folded in _MARKED_SOURCE_TRUST and marks.get("kaynak_guveni") not in _MARKED_SOURCE_TRUST[:3]:
+            marks["kaynak_guveni"] = folded
     return marks
 
 
@@ -275,7 +299,10 @@ def _keep_privacy(metadata, sources, *, unknown):
     marks = {}
     for item in sources:
         for key, value in _privacy_marks(item).items():
-            marks.setdefault(key, value)
+            if key == "kaynak_guveni" and value in _MARKED_SOURCE_TRUST[:3]:
+                marks[key] = value  # blocked outranks untrusted
+            else:
+                marks.setdefault(key, value)
     if unknown:
         marks.setdefault("visibility", "private")
         marks.setdefault("remote_allowed", False)
@@ -284,7 +311,9 @@ def _keep_privacy(metadata, sources, *, unknown):
     if "visibility" in marks:
         from beyin_v3 import normalize_privacy_metadata
         metadata = normalize_privacy_metadata(metadata)[0]
-    metadata = dict(metadata)
+    # One canonical key per marked field: a `Remote_Allowed: true` beside it must not read as a second answer.
+    metadata = {key: value for key, value in metadata.items()
+                if not (isinstance(key, str) and key not in marks and _fold_policy(key) in marks)}
     metadata.update(marks)
     return metadata
 

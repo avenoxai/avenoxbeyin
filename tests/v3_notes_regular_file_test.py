@@ -154,6 +154,55 @@ class ConflictCopyPrivacyTest(_Vault):
         self.assertEqual(metadata.get('visibility'), 'private')
         self.assertIs(metadata.get('remote_allowed'), False)
 
+    def test_copy_of_a_moved_note_keeps_restrictions_in_any_key_or_value_casing(self):
+        # Spellings the background agent's note gate folds (key case, Turkish dotted I):
+        # the copy of a moved note must stay as closed to that gate as the note was.
+        import beyin_v3_yakala as yakala
+        cases = {
+            'Remote_Allowed: false': ('remote_allowed', False),
+            'Sensitivity: secret': ('sensitivity', 'secret'),
+            'Kaynak_Guveni: yasak': ('kaynak_guveni', 'yasak'),
+            'kaynak_guveni: ENGELLENDİ': ('kaynak_guveni', 'engellendi'),
+            'REMOTE_ALLOWED: "no"': ('remote_allowed', False),
+            'SENSİTİVİTY: Gizli': ('sensitivity', 'Gizli'),
+        }
+        for number, (header, (key, value)) in enumerate(cases.items()):
+            with self.subTest(header=header):
+                self.vault = self.tmp / ('vault-%d' % number)
+                self.state = self.tmp / ('state-%d' % number)
+                (self.vault / 'notes').mkdir(parents=True)
+                self.state.mkdir()
+                self.assertEqual(self.cli('mutation-queue', '--enable').returncode, 0)
+                note = self.vault / 'notes/plan.md'
+                note.write_text('---\n%s\n---\n# Plan\neski metin\n' % header, encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    yakala._agent_read_note(note)  # the gate refuses the note itself
+                self.assertEqual(self.cli('sync').returncode, 0)
+                self.enqueue_update(note)
+                note.rename(self.vault / 'notes/plan-2026.md')
+                proc = self.cli('mutation-queue', '--replay')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                result = json.loads(proc.stdout)
+                self.assertEqual(result['conflicts'], 1, result)
+                copy = self.vault / result['mutations'][0]['conflict_path']
+                self.assertIn(self.CANARY, copy.read_text(encoding='utf-8'))
+                self.assertEqual(parse(copy.read_text(encoding='utf-8'))[0].get(key), value)
+                with self.assertRaises(ValueError):
+                    yakala._agent_read_note(copy)
+
+    def test_copy_of_a_moved_untrusted_source_note_is_still_labelled_untrusted(self):
+        import beyin_v3_yakala as yakala
+        note = self.vault / 'notes/plan.md'
+        note.write_text('---\nKaynak_Guveni: Güvenilmeyen\n---\n# Plan\neski metin\n', encoding='utf-8')
+        self.assertEqual(self.cli('sync').returncode, 0)
+        self.enqueue_update(note)
+        note.rename(self.vault / 'notes/plan-2026.md')
+        self.replay_copy()
+        copy = next(path for path in (self.vault / 'notes').iterdir() if '.sync-conflict-' in path.name)
+        trust = {}
+        yakala._agent_read_note(copy, trust=trust)
+        self.assertTrue(trust['untrusted'])
+
     def test_copy_of_a_present_internal_note_is_not_narrowed(self):
         note = self.write_note({'visibility': 'internal', 'project': 'plan'})
         self.enqueue_update(note)
