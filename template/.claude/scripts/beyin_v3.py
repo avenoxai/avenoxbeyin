@@ -2517,11 +2517,14 @@ class MemoryStore:
             try:
                 if _MODULE_DIR not in sys.path:
                     sys.path.insert(0, _MODULE_DIR)
-                from beyin_v3_record_meta import verify_records_freshness
-                with self._connect() as db:
-                    items = [(r["id"], r.get("source"), r.get("source_sha256"), r) for r in passed]
-                    fresh_items, stale_ids = verify_records_freshness(self, db, items)
-                return [item[3] for item in fresh_items], len(stale_ids)
+                from beyin_v3_record_meta import SIGNATURE_PROVES_CONTENT, verify_records_freshness
+                # On Windows the signature cannot prove the bytes (st_ctime is the creation
+                # time), so every source is hashed below, as before.
+                if SIGNATURE_PROVES_CONTENT:
+                    with self._connect() as db:
+                        items = [(r["id"], r.get("source"), r.get("source_sha256"), r) for r in passed]
+                        fresh_items, stale_ids = verify_records_freshness(self, db, items)
+                    return [item[3] for item in fresh_items], len(stale_ids)
             except (ImportError, sqlite3.Error):
                 pass
         eligible = []

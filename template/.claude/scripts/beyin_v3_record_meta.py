@@ -51,6 +51,15 @@ def has_any_reparse_attr(st):
     return bool(_REPARSE_ATTR and (getattr(st, "st_file_attributes", 0) & _REPARSE_ATTR))
 
 
+# Whether a settled (size, mtime_ns, ctime_ns, file id) signature can stand in for the bytes
+# when a reader decides what may be delivered. On POSIX st_ctime is the inode change time:
+# every write and every utime() moves it and user code cannot set it back. On Windows
+# st_ctime is the creation time, so a file rewritten in place with the same size and its
+# mtime set back keeps the whole signature, and only SHA-256 notices. There
+# verify_records_freshness() reads and hashes every source, as _eligible always did.
+SIGNATURE_PROVES_CONTENT = os.name != "nt"
+
+
 def stat_signature(st, path=None):
     """(size, mtime_ns, ctime_ns, ino_str) matching SyncEngine._SignatureCache.
 
@@ -478,7 +487,8 @@ def verify_records_freshness(store, db, items):
     """Return (fresh_items, stale_ids) for items=[(id, source, source_sha256, ...)].
 
     Uses settled source_signatures + targeted os.scandir when index_gen matches
-    sync_records_gen and source_signature_epoch matches. Falls back to exact
+    sync_records_gen and source_signature_epoch matches, and only where
+    SIGNATURE_PROVES_CONTENT (not on Windows). Falls back to exact
     store._source + read_bytes + sha256 for any unsettled, changed, missing, or
     redirected source.
     """
@@ -488,7 +498,7 @@ def verify_records_freshness(store, db, items):
     sig_rows = None
     meta_shas = None
     try:
-        epoch = _signature_epoch_no_import()
+        epoch = _signature_epoch_no_import() if SIGNATURE_PROVES_CONTENT else None
         if epoch is not None and record_meta_ready(db):
             meta = dict(
                 db.execute(
