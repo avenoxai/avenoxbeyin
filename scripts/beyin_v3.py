@@ -998,15 +998,24 @@ def _local_hook_file(root, path):
 
 def _backup_hook_file(path, raw):
     # Existing backups are user data too. Exclusive creation preserves all prior copies.
+    # The copy can hold the env block of settings.local.json: owner-only whatever the umask,
+    # and numbered copies keep the .bak suffix so the vault's ignore rules still cover them.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     index = 0
     while True:
-        backup = path.with_name(path.name + '.bak' + ('.' + str(index) if index else ''))
+        backup = path.with_name(path.name + ('.' + str(index) if index else '') + '.bak')
         try:
-            with backup.open('xb') as out:
-                out.write(raw); out.flush(); os.fsync(out.fileno())
-            return backup
+            fd = os.open(backup, flags, 0o600)
         except FileExistsError:
             index += 1
+            continue
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                out.write(raw); out.flush(); os.fsync(out.fileno())
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return backup
 
 
 def _write_hook_json(path, data):

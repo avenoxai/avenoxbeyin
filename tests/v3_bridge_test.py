@@ -1891,8 +1891,8 @@ class BridgeTest(unittest.TestCase):
         # Idempotent install: run again, verify content is preserved and no extra backups
         res2 = bridge.install_bridge(self.vault, self.state, 'antigravity', [self.project], home=self.home)
         self.assertEqual(res2['status'], 'installed')
-        self.assertFalse((gemini_dir / 'hooks.json.bak.1').exists())
-        self.assertFalse((gemini_dir / 'GEMINI.md.bak.1').exists())
+        self.assertFalse((gemini_dir / 'hooks.json.1.bak').exists())
+        self.assertFalse((gemini_dir / 'GEMINI.md.1.bak').exists())
         self.assertEqual(gemini_md.read_text(encoding='utf-8'), md_text)
 
         # Uninstall bridge
