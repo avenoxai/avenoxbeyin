@@ -147,7 +147,7 @@ kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı `beyin.py
 | `skills/veri-cek` | files | üç skill kökünde `veri-cek/` | hariç tutma: yalnız skills grubuyla |
 | `seed/person-template` | seed | `📋 Templates/Kisi.md` | preferences --person-template |
 | `seed/companion` | seed | `🔮 850-Companion/` altında altı başlangıç notu | henüz yok |
-| `jobs/skill-mirror` | job | üç skill kökü (`.agents/skills/`, `.claude/skills/`, `.kiro/skills/`), `.agents/.skill-backups/` | henüz yok |
+| `jobs/skill-mirror` | job | üç skill kökü (`.agents/skills/`, `.claude/skills/`, `.kiro/skills/`) ve yanlarındaki `.skill-backups/` klasörleri | henüz yok |
 | `legacy/v2-runners` | files | `.claude/hooks/` altında dört eski kanca betiği (`.sh`, `.ps1`), `.claude/scripts/flush.py`, `compile.py` | yok (V2 göçü) |
 <!-- parts-table:end -->
 
@@ -168,7 +168,9 @@ kalır (kayıtta yine bu parçanın alanında görünür). Anahtarı yoktur.
 Üç skill kökü `.agents/skills/`, `.claude/skills/` ve `.kiro/skills/` klasörleridir. Başlangıç
 skill'lerinin klasörleri kendi parçalarınındır; köklerdeki diğer her şey, kullanıcının kendi
 skill'i de, `jobs/skill-mirror` parçasının alanındadır: işçi bu skill'leri üç kök arasında
-eşitler. `skills` grubunu kapatmak bugün bu eşitlemeyi durdurmaz.
+eşitler. `skills` grubunu kapatmak bugün bu eşitlemeyi durdurmaz. Eşitleme bağ kurabildiği yerde
+bağ kurar; kopyaladığı yerde (Windows'ta her zaman) yazdığı kökün yanındaki `.skill-backups/`
+klasörünü de açar.
 
 `seed/companion` başlangıç notlarını varsayılan klasöre yazar. Kasada adı ya da içeriğiyle
 tanınan başka bir companion klasörü varsa notlar oraya yazılır; kayıt bugün yalnız varsayılan

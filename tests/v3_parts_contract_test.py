@@ -23,6 +23,7 @@ import beyin_v3_launchers as launchers  # noqa: E402
 import beyin_v3_managed as managed  # noqa: E402
 import beyin_v3_parts as parts  # noqa: E402
 import beyin_v3_preferences as preferences  # noqa: E402
+import beyin_v3_skills as skills  # noqa: E402
 import beyin_v3_update as updater  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location('parts_contract_installer', INSTALLER)
@@ -240,6 +241,22 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertIn('# Kurallarım', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
         owned = {part for path in after for part in parts.owners(path)}
         self.assertEqual(owned, set(BY_ID) - {'legacy/v2-runners'})
+
+    def test_copy_mode_mirror_writes_only_its_own_area(self):
+        # Windows always copies; elsewhere a copy replaces a link that cannot be made. A copy parks
+        # backups beside every root it writes, which the default POSIX run above never does.
+        self.write('.claude/skills/kendi-skill/SKILL.md', '---\nname: kendi-skill\ndescription: Kendi.\n---\n')
+        done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state], ROOT, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        before = tree(self.vault)
+        result = skills.sync_skills(self.vault, self.state, mode='copy')
+        self.assertEqual(result['conflicts'], [])
+        after = tree(self.vault)
+        written = {path for path, digest in after.items() if before.get(path) != digest}
+        self.assertIn('.kiro/.skill-backups/.gitignore', written)
+        self.assertIn('.agents/skills/kendi-skill/SKILL.md', written)
+        for path in sorted(written):
+            self.assertEqual(parts.owners(path), ['jobs/skill-mirror'], path)
 
     def test_v2_runners_retired_by_a_migration_belong_to_the_legacy_part(self):
         for name in parts.LEGACY_RUNNERS:
