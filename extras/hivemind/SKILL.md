@@ -41,6 +41,9 @@ ilk kurulumda `.agents/skills-local/hivemind.md` dosyasına yazılır; varsa ön
 
 Kullanıcıdan üç şey al: kovanın adresi, bu kovanda kullanacağı ad (küçük harf, rakam, tire) ve karşı
 tarafın adı. Kovan deposunu kullanıcı açar ve karşı tarafı kendisi davet eder; depo özel ve boş olmalı.
+Adres yerel bir klasörse o klasörü yalnız kullanıcının yazabildiğini sor: paylaşılan ya da eşitlenen bir
+klasör (Dropbox, iCloud, Syncthing, ağ paylaşımı) kovan deposu olamaz, karşı tarafla özel bir sunucu
+deposu (ör. GitHub) öner.
 
 1. `python3 -I <paket>/hivemind.py kur --kovan ~/hivemind/<kovan-adı> --ad <ad> --adres <adres>`
    Klasörü betik açar; önceden klonlama.

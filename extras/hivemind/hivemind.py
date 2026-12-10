@@ -4,7 +4,9 @@ Ortak depoya "kovan" denir. Bu makinedeki kovan, kasanın dışında duran ve ç
 (bare) bir git klasörüdür; `kur` onu kendisi açar. Karşı tarafın dosyaları diske hiç açılmaz:
 mesajlar git nesnelerinden doğrudan okunur, yeni mesaj doğrudan nesne olarak yazılır. Bu yüzden
 depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar ve dosya adı oyunları
-bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz.
+bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz. Uzak depo bu makinedeki bir klasörse
+(tam yol ya da `file://`) push'u alan git de burada çalışır: betik onu o deponun hook'ları ve komut
+çalıştıran ayarları kapalı başlatır, kendi ayarlarında hook tanımlı bir depoya hiç yazmaz.
 
 Bu betik model çağırmaz. Ağa `git` ile çıkar; `guncelle` dışında yalnız kovanın uzak deposuna:
 `guncelle` paketin resmi deposundan indirir, kovana dokunmaz. `kur`, `durum`, `oku`, `anahtar`
@@ -112,6 +114,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -274,6 +277,69 @@ def git_komutu(kovan):
     return ["git", "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + os.devnull, "-c", "core.quotepath=false",
             "-c", "gc.auto=0", "-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false",
             "-c", "push.gpgSign=false", "-c", "push.recurseSubmodules=no", "-c", "core.bigFileThreshold=1m"]
+
+
+# Uzak depo bu makinedeki bir klasörse push'u alan `git receive-pack` burada, bu kullanıcıyla ve o
+# deponun kendi ayarlarıyla çalışır; yukarıdaki `-c` ayarları ona geçmez. Klasöre yazabilen biri oraya
+# hook ya da komut çalıştıran bir ayar koyabilir. Alıcı taraf bu yüzden hook'lar, alternatif depo
+# komutu, fsmonitor, çalışma ağacı güncellemesi, otomatik gc ve tembel indirme kapalı başlatılır.
+# Komut satırındaki `-c`, deponun ayar dosyasındaki (include'lar dahil) değerin önüne geçer.
+ALICI = ("GIT_NO_LAZY_FETCH=1 git -c core.hooksPath=%s -c core.alternateRefsCommand=true -c core.fsmonitor=false "
+         "-c receive.denyCurrentBranch=refuse -c receive.autogc=false -c protocol.allow=never receive-pack" % os.devnull)
+# Ayarla tanımlanan hook'ları (`hook.<ad>.command`, git 2.54 ve sonrası) kapatan genel bir anahtar yok;
+# deponun kendi ayarlarında böyle bir tanım varsa ona hiç yazılmaz.
+AYAR_HOOKU = r"^hook\..*\.(command|event)$"
+_hook_uyarildi = []
+
+
+def yerel_uzak_yollari(adres):
+    """Adres bu makinedeki bir klasörse git'in onu açarken deneyebileceği yollar; sunucu adresiyse None."""
+    if adres.startswith("file://"):
+        yol = urllib.parse.unquote(adres[len("file://"):])
+        adaylar = [yol, yol[1:]] if re.match(r"/[A-Za-z]:", yol) else [yol]
+    elif "://" in adres:
+        return None
+    else:
+        # git'in kuralı: ilk ':' işaretinden önce '/' yoksa (ve Windows sürücü harfi değilse) adres ssh'tir.
+        iki_nokta, egik = adres.find(":"), adres.find("/")
+        surucu = os.name == "nt" and re.match(r"[A-Za-z]:", adres)
+        if iki_nokta >= 0 and not 0 <= egik < iki_nokta and not surucu:
+            return None
+        adaylar = [adres]
+    return [yol + ek for yol in adaylar if yol for ek in ("/.git", "", ".git/.git", ".git")]
+
+
+def gonderim_adresi(kovan):
+    """`git push origin`un gideceği adres (pushurl ve insteadOf uygulanmış); okunamazsa boş."""
+    try:
+        sonuc = subprocess.run(git_komutu(kovan) + ["remote", "get-url", "--push", "origin"], capture_output=True,
+                               env=git_ortami(), timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "" if sonuc.returncode else sonuc.stdout.decode("utf-8", errors="replace").strip()
+
+
+def uzak_ayar_hooklari(yollar):
+    """Yerel uzak deponun kendi ayarlarında (include'lar dahil) tanımlı hook anahtarları; okunamazsa None."""
+    bulunan = []
+    for yol in yollar:
+        if not os.path.lexists(yol):
+            continue
+        try:
+            sonuc = subprocess.run(["git", "--git-dir=" + yol, "config", "--show-scope", "--includes", "--get-regexp",
+                                    AYAR_HOOKU], capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
+                                   stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if sonuc.returncode in (1, 129):
+            continue  # 1: tanım yok; 129: --show-scope'u bilmeyen eski git, ayarla tanımlanan hook'u da bilmez
+        if sonuc.returncode:
+            return None
+        for satir in sonuc.stdout.decode("utf-8", errors="replace").splitlines():
+            kapsam, _, kalan = satir.partition("\t")
+            if kapsam in ("local", "worktree"):
+                bulunan.append(kalan.split(" ", 1)[0])
+    return bulunan
 
 
 def git(kovan, *arg, izin=False, girdi=None, ortam=None, sure_dolunca_dur=True, ham=False):
@@ -1130,7 +1196,22 @@ def yayinla(kovan, commit, hedef):
     "tamam": uzak depo kabul etti. "red": açıkça reddetti, bu deneme dalı değiştirmedi.
     "belirsiz": yanıt gelmedi ya da anlaşılmadı; uzak depo kabul etmiş de olabilir.
     """
-    sonuc = git(kovan, "push", "--porcelain", "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
+    ek = []
+    yollar = yerel_uzak_yollari(gonderim_adresi(kovan))
+    if yollar is not None:
+        hooklar = uzak_ayar_hooklari(yollar)
+        if hooklar != []:
+            if not _hook_uyarildi:
+                _hook_uyarildi.append(True)
+                print("hivemind: " + (
+                    "kovanın uzak deposu bu makinedeki bir klasör ve kendi ayarlarında hook tanımı var (%s); "
+                    "bu ayar push sırasında bu makinede komut çalıştırabileceği için depoya yazılmadı. Kullanıcıya haber ver"
+                    % tek_satir(", ".join(hooklar[:3]), 120) if hooklar else
+                    "kovanın uzak deposu bu makinedeki bir klasör ve ayarlarında hook olup olmadığı denetlenemedi; "
+                    "depoya yazılmadı. Kullanıcıya haber ver"), file=sys.stderr)
+            return "red"
+        ek = ["--receive-pack=" + ALICI]
+    sonuc = git(kovan, "push", "--porcelain", *ek, "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
                 sure_dolunca_dur=False)
     if sonuc is None:
         return "belirsiz"

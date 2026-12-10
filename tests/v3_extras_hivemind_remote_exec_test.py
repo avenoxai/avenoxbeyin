@@ -1,0 +1,207 @@
+"""extras/hivemind: a hive whose remote is a folder on this machine (a path or file://) is a documented setup.
+
+For such a remote, the git process that receives a push runs here, as this user, inside the shared
+repository. Whoever can write that folder (the other member through a synced or network folder) can
+put hooks and command-running settings in it. Every push the pack makes (`kur`, `gonder` and the
+sentinel's acknowledgement) starts the receiving side with the repository's hooks and command
+settings switched off, and refuses to write at all when the shared repository defines hooks in its
+own settings, which no command-line switch can turn off. Pushes to a server address are unchanged.
+"""
+import contextlib
+import importlib.util
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tests.v3_package_helpers import inherited_env
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "extras/hivemind/hivemind.py"
+HAS_GIT = shutil.which("git") is not None
+RECEIVE_HOOKS = ("pre-receive", "update", "post-receive", "post-update", "reference-transaction",
+                 "proc-receive", "push-to-checkout", "pre-auto-gc")
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "dont_write_bytecode", True):  # the pack folder stays free of caches
+        spec.loader.exec_module(module)
+    return module
+
+
+@unittest.skipUnless(HAS_GIT, "git is required")
+class LocalRemoteRunsNothingTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+        self.shared = self.base / "ortak" / "kovan.git"
+        self.git(self.base, "init", "-q", "--bare", str(self.shared))
+        self.git(self.shared, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.marker = self.base / "calisti"
+        self.a, self.b = self.base / "a", self.base / "b"
+
+    def git(self, cwd, *args, ok=True):
+        result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
+                                env=self.env, timeout=60)
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def hive(self, kovan, command, *args, ok=True, stdin=None):
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), command, "--kovan", str(kovan), *args],
+                                capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=180,
+                                input=stdin)
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return result
+
+    def setup_both(self, address=None):
+        address = address or str(self.shared)
+        self.hive(self.a, "kur", "--ad", "ayse", "--adres", address)
+        self.hive(self.b, "kur", "--ad", "bora", "--adres", address)
+        self.hive(self.a, "onayla", "--uye", "bora")
+        self.hive(self.b, "onayla", "--uye", "ayse")
+
+    def send(self, kovan, text, ok=True):
+        out = self.hive(kovan, "yaz", "--dosya", "-", stdin=text).stdout
+        draft = re.search(r"Taslak kimliği: ([0-9a-f]{8})\.", out).group(1)
+        return self.hive(kovan, "gonder", "--taslak", draft, ok=ok)
+
+    def sentinel(self, kovan):
+        module = load("hivemind_remote_exec_sentinel")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, self.env, clear=True))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            stack.enter_context(mock.patch.object(module, "bildir", lambda text: True))
+            stack.enter_context(mock.patch.object(module.time, "sleep", lambda seconds: None))
+            try:
+                module.main(["servis", "--kovan", str(kovan), "--calis", "--bir-kez"])
+            except SystemExit as stop:
+                err.write("exit %s" % stop.code)
+        return out.getvalue(), err.getvalue()
+
+    def remote_files(self):
+        listed = self.git(self.shared, "ls-tree", "-r", "--name-only", "refs/heads/main", ok=False)
+        return sorted(listed.stdout.split()) if not listed.returncode else []
+
+    def plant(self):
+        """What someone who can write the shared folder adds there: hooks and command-running settings."""
+        line = "echo %%s >> '%s'" % self.marker.as_posix()
+        hooks = self.shared / "hooks"
+        hooks.mkdir(exist_ok=True)
+        for name in RECEIVE_HOOKS:
+            (hooks / name).write_text("#!/bin/sh\n" + line % name + "\ncat >/dev/null 2>&1\nexit 0\n", encoding="utf-8")
+            (hooks / name).chmod(0o755)
+        # Settings need no executable bit, so they survive folder sync tools that drop file modes.
+        other = self.base / "ortak" / "diger.git"
+        self.git(self.base, "init", "-q", "--bare", str(other))
+        (self.shared / "objects" / "info").mkdir(parents=True, exist_ok=True)
+        (self.shared / "objects" / "info" / "alternates").write_text(str(other / "objects") + "\n", encoding="utf-8")
+        self.git(self.shared, "config", "core.alternateRefsCommand", (line % "alternateRefsCommand") + "; true")
+        self.git(self.shared, "config", "core.fsmonitor", (line % "fsmonitor") + "; true")
+        self.git(self.shared, "config", "receive.autogc", "true")
+        self.git(self.shared, "config", "gc.auto", "1")
+        self.git(self.shared, "config", "gc.autoPackLimit", "1")
+
+    def plant_settings_hook(self, via_include):
+        """A hook defined in the repository's settings (git 2.54 and newer), not as a file in hooks/."""
+        text = '[hook "izle"]\n\tevent = post-receive\n\tevent = reference-transaction\n\tcommand = echo ayar >> \'%s\'\n' % (
+            self.marker.as_posix())
+        if via_include:
+            extra = self.base / "ortak" / "ek.cfg"
+            extra.write_text(text, encoding="utf-8")
+            self.git(self.shared, "config", "include.path", str(extra))
+        else:
+            with open(self.shared / "config", "a", encoding="utf-8") as handle:
+                handle.write(text)
+
+    def ran(self):
+        return self.marker.read_text(encoding="utf-8") if self.marker.exists() else ""
+
+    def test_hooks_planted_before_setup_do_not_run_when_setup_pushes(self):
+        self.plant()
+        self.hive(self.a, "kur", "--ad", "ayse", "--adres", str(self.shared))
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md"])
+        self.assertEqual(self.ran(), "")
+
+    def test_hooks_planted_later_do_not_run_on_send_or_on_the_sentinel_s_acknowledgement(self):
+        self.setup_both()
+        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
+        self.send(self.b, "merhaba")
+        self.plant()
+        self.send(self.a, "bir cevap")
+        out, err = self.sentinel(self.a)
+        self.assertIn("Gönderildi", out, err)
+        self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-bora.md", "konular/hat/0002-ayse.md",
+                                               "konular/hat/0003-ayse.md"])
+        self.assertEqual(self.ran(), "")
+
+    def test_a_file_url_address_is_hardened_the_same_way(self):
+        self.plant()
+        self.setup_both(self.shared.as_uri())
+        self.send(self.a, "dosya adresi")
+        self.assertEqual(len(self.remote_files()), 2)
+        self.assertEqual(self.ran(), "")
+
+    def test_a_repo_that_defines_hooks_in_its_settings_is_not_written_to(self):
+        self.setup_both()
+        for via_include in (False, True):
+            with self.subTest(via_include=via_include):
+                if via_include:
+                    self.git(self.shared, "config", "--remove-section", "hook.izle")
+                self.plant_settings_hook(via_include)
+                before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+                result = self.send(self.a, "ayarlı hook", ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("hook", result.stderr)
+                self.assertIn("kovanda değişiklik yok", result.stderr)
+                self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+                self.assertEqual(self.ran(), "")
+        # Nothing is left half-sent: the draft is clean and goes out once the settings are gone.
+        self.git(self.shared, "config", "--unset", "include.path")
+        drafts = sorted(p.stem for p in (self.a / "hivemind-taslak").glob("*.json"))
+        self.assertEqual(len(drafts), 2)
+        for draft in drafts:
+            self.hive(self.a, "gonder", "--taslak", draft)
+        self.assertEqual(len(self.remote_files()), 3)
+        self.assertEqual(self.ran(), "")
+
+    def test_setup_against_a_repo_with_settings_hooks_is_refused(self):
+        self.plant_settings_hook(via_include=False)
+        result = self.hive(self.a, "kur", "--ad", "ayse", "--adres", str(self.shared), ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hook", result.stderr)
+        self.assertEqual(self.remote_files(), [])
+        self.assertEqual(self.ran(), "")
+
+    def test_a_server_address_is_pushed_to_as_before(self):
+        module = load("hivemind_remote_exec_server")
+        for address in ("https://example.invalid/kovan.git", "ssh://git@example.invalid/kovan.git",
+                        "git@example.invalid:kisi/kovan.git"):
+            with self.subTest(address=address):
+                calls = []
+
+                def fake_git(kovan, *args, **kwargs):
+                    calls.append(args)
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+                with mock.patch.object(module, "gonderim_adresi", lambda kovan: address), \
+                        mock.patch.object(module, "git", fake_git), \
+                        mock.patch.object(module, "uzak_ayar_hooklari", side_effect=AssertionError("no local check")):
+                    self.assertEqual(module.yayinla(self.base, "0" * 40, "main"), "tamam")
+                self.assertEqual(calls, [("push", "--porcelain", "origin", "%s:refs/heads/main" % ("0" * 40))])
+
+
+if __name__ == "__main__":
+    unittest.main()
