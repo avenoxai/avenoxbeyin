@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -45,6 +46,11 @@ class Base(unittest.TestCase):
         platform = patch.object(kur, 'PLATFORM', 'darwin')
         platform.start()
         self.addCleanup(platform.stop)
+        # Per-config lock files go to the user's temporary folder: keep them inside this test's root.
+        (self.root / 'tmp').mkdir()
+        scratch = patch.object(tempfile, 'tempdir', str(self.root / 'tmp'))
+        scratch.start()
+        self.addCleanup(scratch.stop)
         self.vault = self.make_vault(VAULT_NAME)
         self.state = self.root / 'state'
         self.state.mkdir()
@@ -76,9 +82,13 @@ class Base(unittest.TestCase):
         path = self.state / kur.RECORD
         return json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
 
-    def entry(self, vault=None):
-        return {'command': sys.executable,
-                'args': [os.path.join(str(vault or self.vault), 'beyin.py'), 'sohbet', 'calistir']}
+    def entry(self, vault=None, read_only=False):
+        return {'command': kur._prefer_console(sys.executable),
+                'args': [os.path.join(str(vault or self.vault), 'beyin.py'), 'sohbet', 'calistir']
+                + (['--salt-okunur'] if read_only else [])}
+
+    def codex_entry(self, vault=None):
+        return self.entry(vault, read_only=True)  # Codex is registered read-only by default
 
     def backups(self, path):
         return sorted(p.name for p in path.parent.iterdir() if p.name.startswith(path.name + '.bak'))
@@ -92,7 +102,8 @@ class Base(unittest.TestCase):
 
 @contextlib.contextmanager
 def python_at(path):
-    with patch.object(kur, 'find_python', return_value=({'path': path, 'state': 'runs', 'version': '3.11'}, [])):
+    found = {'path': path, 'state': 'runs', 'version': '3.11', 'identity': kur.python_identity(path)}
+    with patch.object(kur, 'find_python', return_value=(found, [])):
         yield
 
 
@@ -281,8 +292,8 @@ class OwnershipTest(Base):
         code, result = self.run_json('kur', '--istemci', 'claude', '--istemci', 'codex', '--replace')
         self.assertEqual(code, 0, result)
         self.assertEqual([r['action'] for r in result['clients']], ['updated', 'updated'])
-        for path in (self.claude, self.codex):
-            self.assertEqual(self.servers(path)['beyin'], self.entry())
+        self.assertEqual(self.servers(self.claude)['beyin'], self.entry())
+        self.assertEqual(self.servers(self.codex)['beyin'], self.codex_entry())
         self.assertEqual(self.codex.read_text(encoding='utf-8').count(kur.TOML_START), 1)
 
     def test_user_edited_entry_needs_zorla(self):
@@ -301,6 +312,7 @@ class OwnershipTest(Base):
         self.assertEqual(self.servers(self.claude)['beyin'], self.entry())
 
     def test_kaldir_with_zorla_removes_an_edited_entry(self):
+        self.codex.write_bytes(b'model = "x"\n')
         self.run_main('kur', '--istemci', 'codex')
         text = self.codex.read_text(encoding='utf-8').replace('"calistir"]', '"calistir"]\nstartup_timeout_sec = 60')
         self.codex.write_text(text, encoding='utf-8')
@@ -347,7 +359,7 @@ class TomlClientTest(Base):
                 self.assertEqual(code, 0, result)
                 parsed_before = tomllib.loads(original.lstrip('\ufeff'))
                 parsed_after = tomllib.loads(self.codex.read_bytes().decode('utf-8-sig'))
-                self.assertEqual(parsed_after['mcp_servers'].pop('beyin'), self.entry())
+                self.assertEqual(parsed_after['mcp_servers'].pop('beyin'), self.codex_entry())
                 if not parsed_after['mcp_servers'] and 'mcp_servers' not in parsed_before:
                     parsed_after.pop('mcp_servers')
                 self.assertEqual(parsed_after, parsed_before)
@@ -419,7 +431,7 @@ class TomlClientTest(Base):
         self.assertEqual((code, result['clients'][0]['action']), (0, 'updated'))
         text = self.codex.read_text(encoding='utf-8')
         self.assertLess(text.index(kur.TOML_START), text.index('[sonra]'))
-        self.assertEqual(self.servers(self.codex)['beyin'], self.entry())
+        self.assertEqual(self.servers(self.codex)['beyin'], self.codex_entry())
 
 
 class WindowsShapeTest(Base):
@@ -484,7 +496,7 @@ class WindowsShapeTest(Base):
 
 class SafetyTest(Base):
     def test_backup_is_private_and_never_overwritten(self):
-        self.claude.write_text('{"mcpServers": {}}\n', encoding='utf-8')
+        self.claude.write_bytes(b'{"mcpServers": {}}\n')
         if os.name != 'nt':
             os.chmod(self.claude, 0o644)
         earlier = self.claude.with_name(self.claude.name + '.bak')
@@ -502,7 +514,7 @@ class SafetyTest(Base):
     def test_backup_is_private_even_with_a_permissive_umask(self):
         if os.name == 'nt':
             self.skipTest('POSIX permissions')
-        self.codex.write_text('model = "x"\n', encoding='utf-8')
+        self.codex.write_bytes(b'model = "x"\n')
         old = os.umask(0)
         try:
             self.run_main('kur', '--istemci', 'codex')
@@ -524,15 +536,18 @@ class SafetyTest(Base):
         self.assertEqual(seen, [str(self.claude)])
 
     def test_config_changing_between_read_and_write_aborts(self):
+        # A27: the app writes after the backup and after the staged file is complete, right at the
+        # commit boundary; only the check just before the replace can see it.
+        import beyin_v3_bridge as bridge
         raw = b'{"mcpServers": {"a": {"command": "x"}}}\n'
         self.claude.write_bytes(raw)
-        real = kur._private_backup
+        real = bridge._copy_global_json_metadata
 
-        def app_writes(path, data):
+        def app_writes(source, staged, current):
+            real(source, staged, current)
             self.claude.write_bytes(b'{"mcpServers": {"a": {"command": "y"}}}\n')
-            return real(path, data)
 
-        with patch.object(kur, '_private_backup', app_writes):
+        with patch.object(bridge, '_copy_global_json_metadata', app_writes):
             code, result = self.run_json('kur', '--istemci', 'claude')
         self.assertEqual((code, result['clients'][0]['reason']), (1, 'changed_during'))
         self.assertEqual(self.claude.read_bytes(), b'{"mcpServers": {"a": {"command": "y"}}}\n')
@@ -554,16 +569,20 @@ class SafetyTest(Base):
         self.assertTrue(self.claude.is_symlink())
         self.assertEqual(real.read_text(encoding='utf-8'), '{"mcpServers": {}}\n')
 
-    def test_hard_linked_config_keeps_its_inode(self):
-        self.antigravity.write_text('{}\n', encoding='utf-8')
+    def test_hard_linked_config_is_refused_untouched(self):
+        # A14: rewriting a hard-linked file in place exposes half-written bytes through every name.
+        self.antigravity.write_bytes(b'{}\n')
         twin = self.root / 'ikiz.json'
         try:
             os.link(self.antigravity, twin)
         except (OSError, NotImplementedError):
             self.skipTest('hard links unavailable')
-        self.run_main('kur', '--istemci', 'antigravity')
+        code, result = self.run_json('kur', '--istemci', 'antigravity')
+        self.assertEqual((code, result['clients'][0]['reason']), (1, 'hardlink'))
         self.assertTrue(os.path.samefile(self.antigravity, twin))
-        self.assertIn('beyin', self.servers(twin))
+        self.assertEqual(twin.read_bytes(), b'{}\n')
+        self.assertEqual(self.backups(self.antigravity), [])
+        self.assertIsNone(self.record())
 
     def test_dangling_symlink_is_refused(self):
         try:
@@ -621,7 +640,7 @@ class InterpreterTest(Base):
 
     def test_written_interpreter_is_the_running_one(self):
         self.run_main('kur', '--istemci', 'codex')
-        self.assertEqual(self.servers(self.codex)['beyin']['command'], kur._prefer_console(sys.executable))
+        self.assertTrue(kur._same_file(self.servers(self.codex)['beyin']['command'], sys.executable))
 
 
 class StatusTest(Base):
@@ -685,7 +704,7 @@ class StatusTest(Base):
         self.assertEqual(rows['codex']['state'], 'invalid')
         self.assertIsNone(result['last_start'])
         code, out, _ = self.run_main('durum')
-        self.assertIn('Son başlatma: kayıt yok', out)
+        self.assertIn('Sunucunun son başlatılması: kayıt yok', out)
 
     def test_durum_sees_another_vaults_entry(self):
         other = self.make_vault('Öteki')
@@ -694,6 +713,392 @@ class StatusTest(Base):
         row = result['clients'][0]
         self.assertEqual((row['entry_state'], row['this_vault']), ('other', False))
         self.assertNotIn('python', row)
+        # A24: another vault's paths come from the config file; they are not looked up on disk.
+        self.assertNotIn('entry_script', row)
+        self.assertNotIn('server_module', row)
+
+
+
+def fake_python(path, marker):
+    """A program that answers the probe like Python 3.12 and leaves a marker when it is run."""
+    path.write_bytes(('#!/bin/sh\necho ran > "' + str(marker) + '"\necho 3.12\n').encode('utf-8'))
+    os.chmod(path, 0o755)
+    return path
+
+
+class ExecutionTest(Base):
+    """A1 / R6: durum must never start a program named by a client's config file."""
+
+    def setUp(self):
+        super().setUp()
+        if os.name == 'nt':
+            self.skipTest('POSIX shell script as a stand-in interpreter')
+        self.marker = self.root / 'calisti'
+        self.fake = fake_python(self.root / 'sahte-python', self.marker)
+
+    def planted(self, read_only=False):
+        entry = {'command': str(self.fake), 'args': self.entry(read_only=read_only)['args']}
+        self.claude.write_text(json.dumps({'mcpServers': {'beyin': entry}}), encoding='utf-8')
+
+    def test_planted_entry_without_a_record_is_not_run(self):
+        for read_only in (False, True):
+            with self.subTest(read_only=read_only):
+                self.planted(read_only)
+                code, result = self.run_json('durum')
+                row = result['clients'][0]
+                self.assertEqual(row['python']['state'], 'unverified')
+                self.assertFalse(self.marker.exists())
+                code, out, _ = self.run_main('durum')
+                self.assertIn('çalıştırılmadı', out)
+                self.assertIn('kayıt defterinde yok', out)
+                self.assertFalse(self.marker.exists())
+
+    def test_entry_edited_after_kur_is_not_run(self):
+        self.run_main('kur', '--istemci', 'claude')
+        data = json.loads(self.claude.read_text(encoding='utf-8'))
+        data['mcpServers']['beyin']['command'] = str(self.fake)
+        self.claude.write_text(json.dumps(data), encoding='utf-8')
+        code, result = self.run_json('durum', '--istemci', 'claude')
+        self.assertEqual((result['clients'][0]['entry_state'], result['clients'][0]['python']['state']),
+                         ('changed', 'unverified'))
+        self.assertFalse(self.marker.exists())
+
+    def test_unreadable_or_newer_ledger_runs_nothing_and_fails(self):
+        self.planted()
+        for content in ('{bozuk', json.dumps({'schema': 99, 'entries': {}})):
+            with self.subTest(content=content[:8]):
+                (self.state / kur.RECORD).write_text(content, encoding='utf-8')
+                code, result = self.run_json('durum')
+                self.assertEqual(code, 1)  # A26: an unverifiable install is not reported healthy
+                self.assertEqual(result['status'], 'record_problem')
+                self.assertEqual(result['clients'][0]['python']['state'], 'unverified')
+                self.assertFalse(self.marker.exists())
+
+    def test_recorded_interpreter_replaced_on_disk_is_not_run(self):
+        with python_at(str(self.fake)):
+            self.run_main('kur', '--istemci', 'claude')
+        code, result = self.run_json('durum', '--istemci', 'claude')
+        self.assertEqual(result['clients'][0]['python']['state'], 'runs')  # the very file kur probed
+        self.marker.unlink()
+        self.fake.write_bytes(self.fake.read_bytes() + b'# degisti\n')
+        code, result = self.run_json('durum', '--istemci', 'claude')
+        self.assertEqual(result['clients'][0]['python']['state'], 'replaced')
+        self.assertFalse(self.marker.exists())
+
+
+class InterpreterDiscoveryTest(Base):
+    """A6 and R10."""
+
+    def exe(self, folder, name):
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (name + ('.exe' if os.name == 'nt' else ''))
+        path.write_bytes(b'')
+        if os.name != 'nt':
+            os.chmod(path, 0o755)
+        return path
+
+    def test_running_interpreter_is_tried_first_and_nothing_else_is_looked_up(self):
+        looked = []
+        real_which = kur._which
+
+        def which(name):
+            looked.append(name)
+            return real_which(name)
+
+        with patch.object(kur, '_which', which), patch.object(kur, '_launcher_python') as launcher:
+            found, rejected = kur.find_python()
+        self.assertEqual(found['state'], 'runs')
+        self.assertTrue(kur._same_file(found['path'], sys.executable))
+        launcher.assert_not_called()
+        # Only the names that could spell the running interpreter; no fallback was needed.
+        self.assertLessEqual(set(looked), {'python%d.%d' % sys.version_info[:2], 'python3', 'python'})
+        self.assertEqual(rejected, [])
+
+    def test_lookup_never_uses_the_current_folder(self):
+        here = self.root / 'calisma'
+        self.exe(here, 'python3.11')
+        elsewhere = self.exe(self.root / 'bin', 'python3.11')
+        previous = os.getcwd()
+        os.chdir(here)
+        self.addCleanup(os.chdir, previous)
+        with patch.dict(os.environ, {'PATH': os.pathsep.join(['', '.', str(here)])}):
+            self.assertIsNone(kur._which('python3.11'))
+        with patch.dict(os.environ, {'PATH': os.pathsep.join(['.', str(here), str(elsewhere.parent)])}):
+            self.assertEqual(kur._which('python3.11'), str(elsewhere))
+
+    def test_launcher_is_asked_with_isolation(self):
+        calls = []
+
+        def run(argv, **options):
+            calls.append((argv, options))
+            return subprocess.CompletedProcess(argv, 0, stdout=b'"C:\\\\Python312\\\\python.exe"\n', stderr=b'')
+
+        launcher = str(self.root / 'py')
+        with patch.object(kur.subprocess, 'run', run):
+            self.assertEqual(kur._launcher_python(launcher), 'C:\\Python312\\python.exe')
+        argv, options = calls[0]
+        self.assertEqual(argv[:3], [launcher, '-3', '-I'])
+        self.assertEqual(options['cwd'], str(self.root))
+        self.assertIs(options['stdin'], subprocess.DEVNULL)
+
+    def test_path_name_for_the_running_interpreter_is_preferred(self):
+        # R10: /opt/homebrew/bin/python3.15 outlives the patch-release folder it points into.
+        folder = self.root / 'kisayol'
+        folder.mkdir()
+        link = folder / ('python%d.%d' % sys.version_info[:2])
+        try:
+            link.symlink_to(sys.executable)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        with patch.dict(os.environ, {'PATH': str(folder)}):
+            first = next(iter(kur.python_candidates()))
+            found, _ = kur.find_python()
+        self.assertEqual(first, str(link))
+        self.assertEqual(found['path'], str(link))
+
+
+class ModeTest(Base):
+    """--salt-okunur / --yakala: Codex read-only by default, both shapes ours."""
+
+    def test_defaults_per_client(self):
+        code, result = self.run_json('kur', '--istemci', 'claude', '--istemci', 'codex', '--istemci', 'antigravity')
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.servers(self.claude)['beyin'], self.entry())
+        self.assertEqual(self.servers(self.antigravity)['beyin'], self.entry())
+        self.assertEqual(self.servers(self.codex)['beyin'], self.codex_entry())
+        self.assertEqual([r['read_only'] for r in result['clients']], [False, True, False])
+
+    def test_flags_override_and_are_exclusive(self):
+        self.run_main('kur', '--istemci', 'claude', '--salt-okunur')
+        self.run_main('kur', '--istemci', 'codex', '--yakala')
+        self.assertEqual(self.servers(self.claude)['beyin'], self.entry(read_only=True))
+        self.assertEqual(self.servers(self.codex)['beyin'], self.entry())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(kur.main(['kur', '--istemci', 'claude', '--salt-okunur', '--yakala'],
+                                      self.vault, self.state), 2)
+
+    def test_rerun_without_a_flag_keeps_the_mode(self):
+        self.run_main('kur', '--istemci', 'codex', '--yakala')
+        code, result = self.run_json('kur', '--istemci', 'codex')
+        self.assertEqual((code, result['clients'][0]['action']), (0, 'unchanged'))
+        self.assertEqual(self.servers(self.codex)['beyin'], self.entry())
+        code, result = self.run_json('kur', '--istemci', 'codex', '--salt-okunur')
+        self.assertEqual((code, result['clients'][0]['action']), (0, 'updated'))
+        self.assertEqual(self.servers(self.codex)['beyin'], self.codex_entry())
+
+    def test_both_shapes_are_ours_without_a_record(self):
+        for read_only in (False, True):
+            with self.subTest(read_only=read_only):
+                entry = self.entry(read_only=read_only)
+                self.antigravity.write_text(json.dumps({'mcpServers': {'beyin': entry}}), encoding='utf-8')
+                code, result = self.run_json('durum', '--istemci', 'antigravity')
+                row = result['clients'][0]
+                self.assertEqual((row['entry_state'], row['read_only']), ('mine', read_only))
+                code, result = self.run_json('kaldir', '--istemci', 'antigravity')
+                self.assertEqual((code, result['clients'][0]['action']), (0, 'removed'))
+                self.assertEqual(self.servers(self.antigravity), {})
+
+    def test_other_extra_arguments_are_not_adopted(self):
+        entry = dict(self.entry(), args=self.entry()['args'] + ['--baska'])
+        self.claude.write_text(json.dumps({'mcpServers': {'beyin': entry}}), encoding='utf-8')
+        code, result = self.run_json('kur', '--istemci', 'claude')
+        self.assertEqual((code, result['clients'][0]['reason']), (1, 'changed'))
+
+
+class RestoreTest(Base):
+    """A20: kaldir puts back what kur found: no file, an empty file, or the file's own bytes."""
+
+    def test_file_kur_created_is_removed_again(self):
+        for client, path in (('claude', self.claude), ('codex', self.codex), ('antigravity', self.antigravity)):
+            with self.subTest(client):
+                self.assertFalse(path.exists())
+                self.run_main('kur', '--istemci', client)
+                self.assertTrue(path.exists())
+                code, result = self.run_json('kaldir', '--istemci', client)
+                self.assertEqual((code, result['clients'][0]['action']), (0, 'removed'))
+                self.assertTrue(result['clients'][0]['deleted'])
+                self.assertFalse(path.exists())
+                self.assertEqual(self.backups(path), [])
+
+    def test_created_file_with_something_added_since_is_kept(self):
+        self.run_main('kur', '--istemci', 'claude')
+        data = json.loads(self.claude.read_text(encoding='utf-8'))
+        data['preferences'] = {'tema': 'koyu'}
+        self.claude.write_text(json.dumps(data), encoding='utf-8')
+        self.run_main('kaldir')
+        self.assertEqual(json.loads(self.claude.read_text(encoding='utf-8')),
+                         {'mcpServers': {}, 'preferences': {'tema': 'koyu'}})
+
+    def test_whitespace_only_file_comes_back_byte_for_byte(self):
+        for raw in (b'', b'  \n', b'\xef\xbb\xbf\r\n'):
+            with self.subTest(raw=raw):
+                self.antigravity.write_bytes(raw)
+                self.run_main('kur', '--istemci', 'antigravity')
+                self.run_main('kaldir')
+                self.assertEqual(self.antigravity.read_bytes(), raw)
+
+    def test_null_value_is_not_an_absent_key(self):
+        raw = b'{"mcpServers": {"beyin": null}}'
+        self.claude.write_bytes(raw)
+        code, result = self.run_json('kur', '--istemci', 'claude')
+        self.assertEqual((code, result['clients'][0]['reason']), (1, 'foreign'))
+        self.assertEqual(self.claude.read_bytes(), raw)
+
+    def test_comment_inside_our_toml_block_is_not_dropped_silently(self):
+        self.codex.write_bytes(b'model = "x"\n')
+        self.run_main('kur', '--istemci', 'codex')
+        text = self.codex.read_bytes().replace(b'[mcp_servers.beyin]\n', b'[mcp_servers.beyin]\n# kendi notum\n')
+        self.codex.write_bytes(text)
+        code, result = self.run_json('kaldir')
+        self.assertEqual((code, result['clients'][0]['reason']), (1, 'changed'))
+        self.assertEqual(self.codex.read_bytes(), text)
+        code, result = self.run_json('kaldir', '--zorla')
+        self.assertEqual((code, result['clients'][0]['action']), (0, 'removed'))
+        self.assertEqual(self.codex.read_bytes(), b'model = "x"\n')
+
+    def test_exact_but_unmarked_codex_entry_is_not_adopted(self):
+        raw = ('[mcp_servers.beyin]\ncommand = ' + json.dumps(sys.executable) + '\nargs = ' +
+               json.dumps(self.codex_entry()['args'], ensure_ascii=False) + '\n').encode('utf-8')
+        self.codex.write_bytes(raw)
+        code, result = self.run_json('kur', '--istemci', 'codex')
+        self.assertEqual((code, result['clients'][0]['reason']), (1, 'unmarked'))
+        self.assertEqual(self.codex.read_bytes(), raw)
+        self.assertIsNone(self.record())
+
+
+class PathAndLockTest(Base):
+    def test_drive_and_file_system_roots_stay_roots(self):
+        # A24
+        self.assertEqual(kur._vault_of('C:\\beyin.py'), 'C:\\')
+        self.assertEqual(kur._vault_of('C:/beyin.py'), 'C:/')
+        self.assertEqual(kur._vault_of('/beyin.py'), '/')
+        self.assertEqual(kur._vault_of('\\\\sunucu\\pay\\Kasa\\beyin.py'), '\\\\sunucu\\pay\\Kasa')
+        self.assertEqual(kur.beyin_shaped({'command': 'x', 'args': ['C:\\beyin.py', 'sohbet', 'calistir']}), 'C:\\')
+
+    def test_vault_comparison_never_touches_the_disk(self):
+        with patch.object(os.path, 'samefile', side_effect=AssertionError('stat on a config path')), \
+                patch.object(os, 'stat', side_effect=AssertionError('stat on a config path')):
+            self.assertFalse(kur._same_vault('\\\\sunucu\\pay\\Kasa', str(self.vault)))
+            self.assertTrue(kur._same_vault(str(self.vault), str(self.vault)))
+
+    def test_relative_codex_home_is_refused(self):
+        # A16: a relative folder names another file from every other working directory.
+        os.environ['CODEX_HOME'] = 'goreli-codex'
+        code, result = self.run_json('kur', '--istemci', 'codex')
+        self.assertEqual((code, result['clients'][0]['reason']), (1, 'relative_home'))
+        code, result = self.run_json('durum', '--istemci', 'codex')
+        self.assertEqual(result['clients'][0]['state'], 'relative_home')
+        self.assertIsNone(self.record())
+
+    def test_record_with_a_relative_config_path_is_unreadable(self):
+        record = {'schema': 1, 'vault': str(self.vault),
+                  'entries': {'claude': {'file': 'goreli/ayar.json', 'name': 'beyin', 'sha256': 'x'}}}
+        (self.state / kur.RECORD).write_text(json.dumps(record), encoding='utf-8')
+        code, result = self.run_json('kaldir')
+        self.assertEqual((code, result['error']), (1, 'unreadable'))
+
+    def test_plan_creates_no_state_folder_and_no_lock(self):
+        # A26
+        state = self.root / 'yeni-durum'
+        for argv in (['kur', '--istemci', 'claude', '--plan'], ['kaldir', '--plan']):
+            with self.subTest(argv=argv[0]):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    kur.main(argv, self.vault, state)
+                self.assertFalse(state.exists())
+                self.assertEqual(os.listdir(self.root / 'tmp'), [])
+        self.assertFalse(self.claude.exists())
+
+    def test_config_lock_is_per_resolved_file_not_per_vault(self):
+        # A14: two vaults writing one config share a lock; a symlinked name shares it too.
+        self.claude.write_bytes(b'{}')
+        alias = self.root / 'kisayol.json'
+        try:
+            alias.symlink_to(self.claude)
+        except (OSError, NotImplementedError):
+            alias = self.claude
+        self.assertEqual(kur._config_lock(self.claude).path, kur._config_lock(alias).path)
+        self.assertNotEqual(kur._config_lock(self.claude).path, kur._config_lock(self.codex).path)
+        with kur._config_lock(self.claude):
+            with self.assertRaises(kur.SohbetError) as raised:
+                with kur._FileLock(kur._config_lock(alias).path, seconds=0.1):
+                    pass
+        self.assertEqual(raised.exception.code, 'busy')
+        used = []
+        real = kur._config_lock
+
+        def spy(path):
+            used.append(os.path.realpath(path))
+            return real(path)
+
+        other = self.make_vault('İkinci Kasa')
+        with patch.object(kur, '_config_lock', spy):
+            self.run_main('kur', '--istemci', 'claude')
+        # Another vault (its own state folder) writing the same file takes the same lock.
+        with patch.object(kur, '_config_lock', spy), patch.object(kur, '_guard'):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                kur.main(['kur', '--istemci', 'claude', '--ad', 'ikinci'], other, self.root / 'ikinci-durum')
+        self.assertEqual(used, [os.path.realpath(self.claude)] * 2)
+        self.assertEqual(set(self.servers(self.claude)), {'beyin', 'ikinci'})
+
+    def test_absent_config_is_created_exclusively(self):
+        self.claude.write_bytes(b'{"app": 1}')
+        with self.assertRaises(kur._Changed):
+            kur._create_exclusive(self.claude, '{"bizim": 1}')
+        self.assertEqual(self.claude.read_bytes(), b'{"app": 1}')
+        self.assertEqual([p for p in os.listdir(self.claude.parent) if p.startswith('.beyin-')], [])
+
+    def test_config_appearing_before_the_write_is_left_alone(self):
+        real = kur._changed_text
+
+        def app_creates(*args, **kwargs):
+            result = real(*args, **kwargs)
+            self.claude.write_bytes(b'{"app": 1}')
+            return result
+
+        with patch.object(kur, '_changed_text', app_creates):
+            code, result = self.run_json('kur', '--istemci', 'claude')
+        self.assertEqual((code, result['clients'][0]['reason']), (1, 'changed_during'))
+        self.assertEqual(self.claude.read_bytes(), b'{"app": 1}')
+        self.assertIsNone(self.record())
+
+
+class OutputTest(Base):
+    """S: what the smoke test found confusing."""
+
+    def test_last_start_is_shown_once_as_the_servers(self):
+        start = self.state / 'sohbet' / 'son-baslatma.json'
+        start.parent.mkdir()
+        start.write_text(json.dumps({'schema': 1, 'at': '2026-12-10T12:00:00Z', 'client': {'name': 'claude-code'},
+                                     'protocol': '2026-07-28', 'version': '3.25.0', 'scrubbed': []}), encoding='utf-8')
+        code, out, _ = self.run_main('durum')
+        self.assertEqual(out.count('claude-code'), 1)
+        lines = out.splitlines()
+        index = next(i for i, line in enumerate(lines) if 'claude-code' in line)
+        self.assertTrue(lines[index].startswith('Sunucunun son başlatılması'))
+        self.assertEqual(lines[index - 1], '')
+
+    def test_hint_names_only_the_clients_written(self):
+        code, out, _ = self.run_main('kur', '--istemci', 'antigravity')
+        self.assertEqual(code, 0)
+        self.assertNotIn('Code sekmesi', out)
+        self.assertNotIn('Codex', out)
+        code, out, _ = self.run_main('kur', '--istemci', 'codex')
+        self.assertIn('Codex kaydı', out)
+        self.assertNotIn('Code sekmesi', out)
+
+    def test_repeated_cycles_do_not_multiply_backups(self):
+        self.claude.write_bytes(b'{"mcpServers": {"a": {"command": "x", "env": {"K": "' + SECRET.encode() + b'"}}}}\n')
+        for _ in range(3):
+            self.run_main('kur', '--istemci', 'claude')
+            self.run_main('kaldir')
+        self.assertEqual(self.backups(self.claude), [self.claude.name + '.bak', self.claude.name + '.bak.1'])
+
+    def test_durum_shows_the_mode(self):
+        self.run_main('kur', '--istemci', 'codex')
+        code, out, _ = self.run_main('durum', '--istemci', 'codex')
+        self.assertIn('Mod: salt okunur, yakala kapalı', out)
 
 
 if __name__ == '__main__':

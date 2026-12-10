@@ -11,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -95,6 +96,10 @@ class FakeServer:
 
     def __init__(self):
         self.calls = []
+        self.opened_with = []
+
+    def opened(self, context):
+        self.opened_with.append(context)
 
     def tools(self):
         return [{'name': 'echo', 'title': 'Yankı', 'description': 'Echo a Turkish text.',
@@ -119,6 +124,13 @@ class FakeServer:
             raise wire.Shutdown('Beyin güncellendi; sohbeti kapatıp yeniden aç.')
         if name == 'boom':
             raise RuntimeError('/Users/someone/Vault/notes/gizli-plan.md ghp_FAKE0000')
+        if name == 'chained':
+            try:
+                {}['notlar/ozel.md']
+            except KeyError as exc:
+                raise ValueError('ghp_FAKE1111 notlar/ozel.md') from exc
+        if name.startswith('ghp_FAKE'):
+            raise RuntimeError('ghp_FAKE2222')
         if name == 'exit':
             sys.exit(2)
         if name == 'bad_value':
@@ -529,9 +541,27 @@ class ToolCallTest(unittest.TestCase):
                 self.assertNotIn(b'Users', run.raw)
                 self.assertNotIn(b'ghp_', run.raw)
                 self.assertNotIn(b'Traceback', run.raw)
-                self.assertIn('Traceback', run.err)
                 self.assertEqual(run.by_id(2)['result'], {})
-        self.assertIn('gizli-plan.md', serve(call(1, 'boom')).err)
+
+    def test_stderr_names_the_failure_without_its_message(self):
+        # Host apps keep the server's stderr in their own log files: the type and the frames go
+        # there, never the exception's message, which can quote note text, a token or a path.
+        run = serve(call(1, 'boom'), call(2, 'chained'))
+        self.assertIn('builtins.RuntimeError', run.err)
+        self.assertIn('v3_mcp_wire_test.py:', run.err)
+        self.assertIn(' call', run.err)
+        self.assertIn('builtins.KeyError', run.err)
+        for leak in ('gizli-plan', 'ghp_FAKE', '/Users/', 'someone', 'notlar/ozel', str(Path(__file__).parent)):
+            self.assertNotIn(leak, run.err)
+
+    def test_a_client_chosen_method_name_is_not_logged_verbatim(self):
+        class Broken(FakeServer):
+            def tools(self):
+                raise OSError('x')
+        run = serve(request(1, 'tools/list', {'_meta': {V: '2026-07-28', INFO: {'name': 'a'}}}), server=Broken())
+        self.assertIn('tools/list', run.err)
+        run = serve(call(1, 'ghp_FAKE token with spaces\nsecond line'))
+        self.assertNotIn('\nsecond line', run.err)
 
     def test_a_broken_server_object_gives_internal_errors_not_a_crash(self):
         class Broken(FakeServer):
@@ -566,10 +596,193 @@ class ToolCallTest(unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
 
 
+class OpenedHookTest(unittest.TestCase):
+    """server.opened(context): told who the client is as soon as the loop learns it."""
+
+    def identities(self, run):
+        return [(item['client']['name'], item['client']['version'], item['protocol']) for item in run.server.opened_with]
+
+    def test_modern_client_is_announced_at_discovery(self):
+        run = serve(CLAUDE_MODERN[0])
+        self.assertEqual(self.identities(run), [('claude-code', '2.1.341', '2026-07-28')])
+        self.assertEqual(run.server.opened_with[0]['meta'][INFO]['name'], 'claude-code')
+        run = serve(*CLAUDE_MODERN)
+        self.assertEqual(len(run.server.opened_with), 1)
+        self.assertEqual(len(run.replies), 3)
+
+    def test_fallback_sequences_announce_each_client_once(self):
+        for sequence, expected in ((CLAUDE_LEGACY, ('claude-code', '2.1.341', '2026-07-28')),
+                                   (CODEX_LEGACY, ('codex-mcp-client', '0.174.0', '2026-07-28')),
+                                   (AGY_MODERN, ('antigravity-client', 'v1.0.0', '2026-07-28'))):
+            with self.subTest(client=expected[0]):
+                self.assertEqual(self.identities(serve(*sequence)), [expected])
+
+    def test_legacy_client_is_announced_at_initialize(self):
+        run = serve(request(1, 'initialize', {'protocolVersion': '2025-06-18', 'clientInfo': {'name': 'masaustu', 'version': '1.2'}}),
+                    {'jsonrpc': '2.0', 'method': 'notifications/initialized'}, request(2, 'tools/list'), call(3, 'plain'))
+        self.assertEqual(self.identities(run), [('masaustu', '1.2', '2025-06-18')])
+
+    def test_ping_and_refused_requests_announce_nothing(self):
+        run = serve(request(1, 'ping'), modern(2, 'ping'), modern(3, 'tools/list', version='2030-01-01'),
+                    request(4, 'resources/list'))
+        self.assertEqual(run.server.opened_with, [])
+
+    def test_each_distinct_identity_once_and_a_bounded_number_of_them(self):
+        def tagged(identifier, name):
+            return request(identifier, 'tools/list', {'_meta': {V: '2026-07-28', CAPS: {}, INFO: {'name': name, 'version': '1'}}})
+        run = serve(tagged(1, 'a'), tagged(2, 'b'), tagged(3, 'a'), request(4, 'tools/list', {'_meta': {V: '2026-07-28', CAPS: {}}}))
+        self.assertEqual([item[0] for item in self.identities(run)], ['a', 'b', None])
+        run = serve(*[tagged(index, f'istemci-{index}') for index in range(40)])
+        self.assertEqual(len(run.server.opened_with), wire.MAX_IDENTITIES)
+        self.assertEqual(len(run.replies), 40)
+
+    def test_a_server_without_the_hook_still_works(self):
+        class NoHook:
+            name, version, instructions = 'avenoxbeyin', '1', ''
+
+            def tools(self):
+                return []
+
+            def call(self, name, arguments, context):
+                return {'text': 'ok', 'structured': None}
+        run = serve(*CLAUDE_MODERN, server=NoHook())
+        self.assertEqual([reply['id'] for reply in run.replies], ['server-discover-probe-1', 0, 1])
+
+    def test_a_failing_hook_never_breaks_the_loop(self):
+        for failure in (RuntimeError('/Users/someone/state ghp_FAKE3333'), SystemExit(3)):
+            with self.subTest(failure=type(failure).__name__):
+                class Failing(FakeServer):
+                    def opened(self, context):
+                        raise failure
+                run = serve(CLAUDE_MODERN[0], *CLAUDE_MODERN[1:], server=Failing())
+                self.assertEqual([reply['id'] for reply in run.replies], ['server-discover-probe-1', 0, 1])
+                self.assertTrue(all('result' in reply for reply in run.replies))
+                self.assertIn('opened()', run.err)
+                self.assertNotIn('ghp_FAKE', run.err)
+                self.assertNotIn('someone', run.err)
+
+
+class IdentityTest(unittest.TestCase):
+    def test_a_modern_request_without_identity_does_not_borrow_the_legacy_one(self):
+        bare_modern = {'_meta': {V: '2026-07-28', CAPS: {}}}
+        run = serve(request(1, 'initialize', {'protocolVersion': '2025-11-25', 'clientInfo': {'name': 'eski', 'version': '1'}}),
+                    request(2, 'tools/call', {'name': 'plain', **bare_modern}), call(3, 'plain'))
+        self.assertEqual([item[2]['client'] for item in run.server.calls],
+                         [{'name': None, 'version': None}, {'name': 'eski', 'version': '1'}])
+
+
+class LimitTest(unittest.TestCase):
+    def initialized(self):
+        return request(1, 'initialize', {'protocolVersion': '2025-03-26'})
+
+    def test_a_batch_over_the_item_limit_runs_nothing(self):
+        batch = [call(index, 'echo', {'metin': 'x'}) for index in range(10, 10 + wire.MAX_BATCH + 1)]
+        run = serve(self.initialized(), json.dumps(batch).encode() + b'\n', request(2, 'ping'))
+        self.assertEqual(run.replies[1]['error']['code'], -32600)
+        self.assertEqual(run.server.calls, [])
+        self.assertEqual(run.by_id(2)['result'], {})
+        batch = batch[:wire.MAX_BATCH]
+        run = serve(self.initialized(), json.dumps(batch).encode() + b'\n')
+        self.assertEqual(len(run.replies[1]), wire.MAX_BATCH)
+
+    def test_a_full_batch_reply_stops_running_further_items(self):
+        batch = [call(index, 'echo', {'metin': 'ç' * 200}) for index in range(10, 16)]
+        with patch.object(wire, 'MAX_OUTPUT', 1500):
+            run = serve(self.initialized(), json.dumps(batch).encode() + b'\n')
+        replies = run.replies[1]
+        self.assertEqual([reply['id'] for reply in replies], list(range(10, 16)))
+        ran = [reply['id'] for reply in replies if 'result' in reply]
+        refused = [reply for reply in replies if 'error' in reply]
+        self.assertTrue(ran and refused)
+        self.assertEqual(len(run.server.calls), len(ran))
+        self.assertTrue(all(reply['error']['code'] == -32600 for reply in refused))
+        # The line holds what ran before the limit, at most one more reply (each under the limit)
+        # and a short refusal per item left over.
+        self.assertLess(len(run.raw.split(b'\n')[1]), 2 * 1500 + 120 * len(batch))
+
+    def test_one_reply_over_the_output_limit_becomes_an_error(self):
+        with patch.object(wire, 'MAX_OUTPUT', 1000):
+            run = serve(call(1, 'echo', {'metin': 'y' * 2000}), request(2, 'ping'))
+        self.assertEqual(run.by_id(1)['error']['code'], -32603)
+        self.assertNotIn(b'yyyy', run.raw)
+        self.assertEqual(run.by_id(2)['result'], {})
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX signals')
+    def test_a_stop_request_ends_a_batch_between_items(self):
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest('the loop installs signal handlers only in the main thread')
+        batch = [call(10, 'self_signal'), call(11, 'echo', {'metin': 'a'}), call(12, 'echo', {'metin': 'b'})]
+        run = serve(self.initialized(), json.dumps(batch).encode() + b'\n', request(2, 'ping'))
+        self.assertEqual(run.code, 0)
+        self.assertEqual([reply['id'] for reply in run.replies[1]], [10])
+        self.assertEqual([item[0] for item in run.server.calls], ['self_signal'])
+        self.assertEqual(len(run.replies), 2)
+
+
+class UnencodableTest(unittest.TestCase):
+    def test_only_a_short_requested_version_is_echoed(self):
+        nested = json.loads('[' * 50 + ']' * 50)
+        cases = (('2030-01-01', '2030-01-01'), ('9' * 65, None), (nested, None), ({'v': 1}, None), (5, None))
+        for requested, shown in cases:
+            with self.subTest(requested=str(requested)[:20]):
+                run = serve(request(1, 'tools/list', {'_meta': {V: requested, CAPS: {}}}))
+                error = run.by_id(1)['error']
+                self.assertEqual(error['code'], -32022)
+                self.assertEqual(error['data']['requested'], shown)
+
+    def test_the_writer_survives_a_reply_it_cannot_encode(self):
+        # Python 3.15 parses a deeply nested line that no interpreter can encode back; whatever a
+        # reply holds, the loop answers with an internal error for the same id and carries on.
+        deep = []
+        for _ in range(200000):
+            deep = [deep]
+        loop = wire._Loop(FakeServer(), io.BytesIO(), io.BytesIO())
+        err = io.StringIO()
+        with patch.object(sys, 'stderr', err):
+            for reply in ({'jsonrpc': '2.0', 'id': 7, 'result': {'x': deep}}, {'jsonrpc': '2.0', 'id': 8, 'result': {'x': object()}}):
+                data = json.loads(loop.encoded(reply))
+                self.assertEqual(data['error']['code'], -32603)
+                self.assertIn(data['id'], (7, 8))
+        self.assertIn('RecursionError', err.getvalue())
+
+    def test_a_deeply_nested_line_never_ends_the_process(self):
+        depth = 108000
+        raw = (b'{"jsonrpc":"2.0","id":"d","method":"tools/list","params":{"_meta":'
+               b'{"io.modelcontextprotocol/protocolVersion":' + b'[' * depth + b']' * depth + b'}}}\n')
+        run = serve(raw, request(2, 'ping'))
+        self.assertEqual(len(run.replies), 2)
+        self.assertIn(run.replies[0]['error']['code'], (-32700, -32022))
+        self.assertEqual(run.by_id(2)['result'], {})
+
+
 CHILD = textwrap.dedent('''
-    import os, subprocess, sys, time
+    import os, subprocess, sys, types
     sys.path.insert(0, sys.argv[1])
     import beyin_v3_mcp_wire as wire
+
+    mode = sys.argv[2] if len(sys.argv) > 2 else ''
+    duplicated, setmode_calls = [], []
+    if mode == 'inheritable':
+        # What Windows does: a duplicated standard descriptor comes back inheritable.
+        real_dup = os.dup
+        def dup(fd):
+            copy = real_dup(fd)
+            os.set_inheritable(copy, True)
+            duplicated.append(copy)
+            return copy
+        os.dup = dup
+    if mode in ('binary-fails', 'binary-ok'):
+        fake = types.ModuleType('msvcrt')
+        def setmode(fd, flag):
+            if mode == 'binary-fails':
+                raise OSError('setmode refused for C:/Users/someone/secret')
+            setmode_calls.append((fd, flag))
+            return 0
+        fake.setmode = setmode
+        sys.modules['msvcrt'] = fake
+        wire._WINDOWS = True
+    if mode == 'noise':
+        print('acilis gurultusu', end='')  # sits in the stdout buffer when serve() starts
 
     class Server:
         name, version, instructions = 'avenoxbeyin', '1.0.0', 'Önce ara 🧠'
@@ -584,6 +797,11 @@ CHILD = textwrap.dedent('''
                 return {'text': 'tamam', 'structured': {'child': child.returncode}}
             if name == 'echo':
                 return {'text': arguments['metin'], 'structured': None}
+            if name == 'big':
+                return {'text': 'x' * 2000000, 'structured': None}
+            if name == 'fds':
+                return {'text': 'fds', 'structured': {'inheritable': [os.get_inheritable(fd) for fd in duplicated],
+                                                      'setmode': [flag for fd, flag in setmode_calls]}}
             raise wire.InvalidArguments('yok')
 
     sys.exit(wire.serve(Server()))
@@ -603,8 +821,8 @@ class ChildProcessTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def start(self):
-        return subprocess.Popen([sys.executable, str(self.script), str(SCRIPTS)], stdin=subprocess.PIPE,
+    def start(self, mode=''):
+        return subprocess.Popen([sys.executable, str(self.script), str(SCRIPTS), mode], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=inherited_env(), cwd=self.tmp.name)
 
     def test_round_trip_through_pipes(self):
@@ -625,6 +843,52 @@ class ChildProcessTest(unittest.TestCase):
         self.assertIn('fd sizintisi', errors)
         # The child process saw the null device, not the protocol stream.
         self.assertIn('cocuk 0', errors)
+
+    def exchange(self, mode, *messages):
+        proc = self.start(mode)
+        out, err = proc.communicate(b''.join(line(item) for item in messages), timeout=60)
+        return proc.returncode, out, err.decode('utf-8', 'replace')
+
+    def test_output_buffered_before_the_loop_goes_to_stderr(self):
+        code, out, err = self.exchange('noise', request(1, 'ping'))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([json.loads(item)['id'] for item in out.splitlines()], [1])
+        self.assertIn('acilis gurultusu', err)
+
+    def test_private_protocol_handles_are_never_inheritable(self):
+        code, out, err = self.exchange('inheritable', call(1, 'fds'))
+        self.assertEqual(code, 0, err)
+        inheritable = json.loads(out.splitlines()[0])['result']['structuredContent']['inheritable']
+        self.assertEqual(inheritable, [False, False])
+
+    def test_windows_binary_mode_is_set_on_both_handles(self):
+        code, out, err = self.exchange('binary-ok', call(1, 'fds'))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out.splitlines()[0])['result']['structuredContent']['setmode'], [0x8000, 0x8000])
+
+    def test_a_failed_switch_to_binary_mode_refuses_to_start(self):
+        code, out, err = self.exchange('binary-fails', request(1, 'ping'))
+        self.assertEqual(code, 1)
+        self.assertEqual(out, b'')
+        self.assertIn('standart ak', err)
+        self.assertIn('OSError', err)
+        self.assertNotIn('someone', err)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX signals')
+    def test_a_signal_ends_a_write_the_client_stopped_reading(self):
+        proc = self.start()
+        try:
+            proc.stdin.write(line(call(1, 'big')))
+            proc.stdin.flush()
+            time.sleep(1.0)  # the 2 MB reply fills the pipe nobody reads, and the write blocks
+            proc.send_signal(signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=20), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                stream.close()
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX signals; Windows clients end the process with TerminateProcess')
     def test_termination_signals_with_stdin_left_open(self):

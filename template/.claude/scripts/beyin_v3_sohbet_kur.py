@@ -12,6 +12,7 @@ anything; a private backup is kept beside it and never overwritten; and a file t
 we worked is left alone. Stdlib only.
 """
 import argparse
+import contextlib
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -21,10 +22,10 @@ import os
 from pathlib import Path
 import posixpath
 import re
-import shutil
 import stat
 import subprocess
 import sys
+import unicodedata
 
 import beyin_v3_kapi as kapi
 
@@ -73,20 +74,31 @@ class _Changed(OSError):
 
 # --- where each client keeps its config -----------------------------------------------------
 
+def _folder(variable, fallback):
+    """A folder named by an environment variable, used only when it is absolute: a relative one
+    would name a different file from every other working directory (and be stored that way)."""
+    value = os.environ.get(variable)
+    if not value:
+        return fallback
+    if not os.path.isabs(value):
+        raise _Refused('relative_home', variable=variable)
+    return Path(value)
+
+
 def config_candidates(client):
     """Every place the client may read its MCP servers from on this OS, existing or not."""
     home = Path.home()
+    if not home.is_absolute():
+        raise _Refused('relative_home', variable='HOME')
     if client == 'claude':
         if PLATFORM == 'darwin':
             return [home / 'Library' / 'Application Support' / 'Claude' / CLAUDE_FILE]
         if PLATFORM == 'win32':
-            appdata = os.environ.get('APPDATA')
-            roaming = Path(appdata) if appdata else home / 'AppData' / 'Roaming'
+            roaming = _folder('APPDATA', home / 'AppData' / 'Roaming')
             found = [roaming / 'Claude' / CLAUDE_FILE]
             # An MSIX install may see a per-package copy of AppData instead (unverified which one
             # wins), so every package folder is a candidate and kur refuses to choose between two.
-            local = os.environ.get('LOCALAPPDATA')
-            packages = (Path(local) if local else home / 'AppData' / 'Local') / 'Packages'
+            packages = _folder('LOCALAPPDATA', home / 'AppData' / 'Local') / 'Packages'
             try:
                 folders = sorted(p for p in packages.glob('Claude_*') if p.is_dir())
             except OSError:
@@ -96,8 +108,7 @@ def config_candidates(client):
         return []  # no documented Claude Desktop build on this OS
     if client == 'antigravity':
         return [home / '.gemini' / 'config' / 'mcp_config.json']
-    custom = os.environ.get('CODEX_HOME')
-    return [(Path(custom) if custom else home / '.codex') / 'config.toml']
+    return [_folder('CODEX_HOME', home / '.codex') / 'config.toml']
 
 
 def _exists(path):
@@ -143,6 +154,8 @@ def _read(path):
         target, stamp = snapshot
         if stamp is None:
             return None, snapshot
+        if stamp[2] > 1:  # st_nlink: another name shares this file; no safe replace exists
+            raise _Refused('hardlink')
         if stamp[-1] > MAX_BYTES:
             raise _Refused('too_big')
         with open(target, 'rb') as source:
@@ -172,8 +185,19 @@ def _decode(data):
 
 # --- entry shape and ownership ---------------------------------------------------------------
 
-def entry_for(vault, python):
-    return {'command': python, 'args': [os.path.join(vault, 'beyin.py'), 'sohbet', 'calistir']}
+class _Missing:
+    """A server name that is not in the file at all (a JSON null is a value, not this)."""
+
+    def __repr__(self):
+        return 'MISSING'
+
+
+MISSING = _Missing()
+
+
+def entry_for(vault, python, read_only=False):
+    args = [os.path.join(vault, 'beyin.py'), 'sohbet', 'calistir'] + ([READ_ONLY] if read_only else [])
+    return {'command': python, 'args': args}
 
 
 def entry_sha(entry):
@@ -185,17 +209,28 @@ def _split(path):
     return [part for part in re.split(r'[\\/]+', path) if part]
 
 
+def _windows_style(path):
+    return bool(re.match(r'[A-Za-z]:[\\/]|\\\\', path))
+
+
 def _vault_of(script):
-    """The vault folder of `<vault>/beyin.py` in either separator style."""
-    return script[:len(script) - len('beyin.py')].rstrip('\\/') or script[:1]
+    """The vault folder of `<vault>/beyin.py` in either separator style; a drive or file system
+    root stays a root (`C:\\`, `/`), never the drive-relative `C:`."""
+    return (ntpath if _windows_style(script) or '\\' in script else posixpath).dirname(script)
 
 
 def _same_vault(registered, vault):
+    """Text comparison only. The registered path comes from a config file someone else may have
+    written: it is never touched on disk (a UNC path would reach the network). kur writes the
+    vault's real path, so its own entries compare equal as text."""
     if registered == vault:
         return True
-    if os.name == 'nt' and os.path.normcase(registered) == os.path.normcase(vault):
-        return True
-    return kapi._same_place(registered, vault)
+    if os.name == 'nt':
+        return ntpath.normcase(ntpath.normpath(registered)) == ntpath.normcase(ntpath.normpath(vault))
+    return unicodedata.normalize('NFC', registered) == unicodedata.normalize('NFC', vault)
+
+
+READ_ONLY = '--salt-okunur'
 
 
 def beyin_shaped(entry):
@@ -209,13 +244,25 @@ def beyin_shaped(entry):
     return _vault_of(args[0])
 
 
+def read_only_of(entry):
+    """True when a Beyin entry starts the server without capture."""
+    return isinstance(entry, dict) and isinstance(entry.get('args'), list) and READ_ONLY in entry['args'][3:]
+
+
+def _exact(entry):
+    """The shape kur writes, in either mode: command and args only, nothing added."""
+    return (isinstance(entry, dict) and set(entry) == {'command', 'args'} and isinstance(entry['command'], str)
+            and _absolute(entry['command']) and entry['args'][3:] in ([], [READ_ONLY]))
+
+
 def classify(entry, vault, recorded_sha=None):
     """absent | mine | changed | other | foreign, and the registered vault for a Beyin entry.
 
     `mine` needs the record's digest of what kur wrote; without a record only the exact shape
     kur writes counts (a lost state folder must not strand the entry). Any other difference in
-    this vault's entry is a person's edit: `changed`, which only --zorla overrides."""
-    if entry is None:
+    this vault's entry is a person's edit: `changed`, which only --zorla overrides. A key that
+    is present with a null value is somebody's entry, not an absent one."""
+    if entry is MISSING:
         return 'absent', None
     registered = beyin_shaped(entry)
     if registered is None:
@@ -224,13 +271,11 @@ def classify(entry, vault, recorded_sha=None):
         return 'other', registered
     if recorded_sha is not None:
         return ('mine' if entry_sha(entry) == recorded_sha else 'changed'), registered
-    exact = (set(entry) == {'command', 'args'} and len(entry['args']) == 3 and isinstance(entry['command'], str)
-             and _absolute(entry['command']))
-    return ('mine' if exact else 'changed'), registered
+    return ('mine' if _exact(entry) else 'changed'), registered
 
 
 def _absolute(path):
-    return ntpath.isabs(path) if re.match(r'[A-Za-z]:[\\/]|\\\\', path) else posixpath.isabs(path)
+    return isinstance(path, str) and (ntpath.isabs(path) if _windows_style(path) else posixpath.isabs(path))
 
 
 # --- JSON configs (Claude Desktop, Antigravity) -----------------------------------------------
@@ -328,7 +373,7 @@ class _JsonDoc:
     def entry(self, name):
         if not self.empty:
             _only(self.servers, name)
-        return self.servers_dict().get(name)
+        return self.servers_dict().get(name, MISSING)
 
     def _member_text(self, key, value, indent):
         return json.dumps(key, ensure_ascii=False) + ': ' + _value_text(value, indent, self.unit, self.eol)
@@ -483,7 +528,12 @@ class _TomlDoc:
         return servers if isinstance(servers, dict) else {}
 
     def entry(self, name):
-        return self.servers_dict().get(name)
+        return self.servers_dict().get(name, MISSING)
+
+    def block(self, name):
+        """The text of our one marked block for name, or None when there is not exactly one."""
+        spans = _toml_blocks(self.text, name)
+        return self.text[spans[0][0]:spans[0][1]] if len(spans) == 1 else None
 
     def _outside_blocks(self, name):
         text = self.text
@@ -550,13 +600,34 @@ def _expected(doc, client, name, value):
     return expected
 
 
+def _remaining_empty(client, text):
+    """True when the file holds nothing but an empty server list: what kur found when it created it."""
+    body = text[1:] if text.startswith('\ufeff') else text
+    if client == 'codex':
+        return not body.strip()
+    try:
+        return json.loads(body) in ({}, {'mcpServers': {}})
+    except ValueError:
+        return False
+
+
 def _changed_text(doc, client, name, value, record_entry=None):
-    """(new text, extra record fields), verified to change exactly mcp servers' <name>."""
+    """(new text, extra record fields), verified to change exactly the servers' <name>.
+
+    For a removal the new text is None when the file should go: kur created it, and nothing
+    else has been put in it since."""
     expected = _expected(doc, client, name, value)
+    row = record_entry or {}
+    if value is None and row.get('file_state') in ('absent', 'empty'):
+        stripped = (doc.without_entry(name, row.get('toml_prefix')) if client == 'codex'
+                    else doc.without_entry(name, drop_parent=bool(row.get('created_parent'))))
+        if _remaining_empty(client, stripped):
+            # The file was missing or empty before kur: leave it exactly that way again.
+            return (None if row['file_state'] == 'absent' else row.get('empty_text', '')), {}
     if client == 'codex':
         extra = {}
         if value is None:
-            text = doc.without_entry(name, (record_entry or {}).get('toml_prefix'))
+            text = doc.without_entry(name, row.get('toml_prefix'))
         else:
             text, prefix = doc.with_entry(name, value)
             if prefix is not None:
@@ -564,10 +635,7 @@ def _changed_text(doc, client, name, value, record_entry=None):
         _toml_check(text, expected)
         return text, extra
     if value is None:
-        if (record_entry or {}).get('was_empty') and expected == {'mcpServers': {}}:
-            # kur found an empty file (Antigravity ships one): leave it empty again, not as '{}'.
-            return doc.bom, {}
-        created = bool((record_entry or {}).get('created_parent'))
+        created = bool(row.get('created_parent'))
         text = doc.without_entry(name, drop_parent=created)
         if created and expected.get('mcpServers') == {}:
             body = text[1:] if text.startswith('\ufeff') else text
@@ -580,14 +648,47 @@ def _changed_text(doc, client, name, value, record_entry=None):
         return text, {}
     text, created = doc.with_entry(name, value)
     _json_check(text, expected)
-    return text, ({'created_parent': created, 'was_empty': True} if doc.empty else {'created_parent': created})
+    return text, {'created_parent': created}
+
+
+def _file_state(data):
+    """How kur found the file, so kaldir can put back exactly that: absent, empty or present."""
+    if data is None:
+        return {'file_state': 'absent'}
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        return {'file_state': 'present'}
+    if not text.lstrip('\ufeff').strip():
+        return {'file_state': 'empty', 'empty_text': text}
+    return {'file_state': 'present'}
 
 
 # --- writing a config ------------------------------------------------------------------------
 
+_BACKUP = re.compile(r'\.bak(?:\.(\d+))?$')
+
+
 def _private_backup(path, data):
-    """<config>.bak, .bak.1 ... beside the configured path, created 0600 and never overwritten."""
+    """<config>.bak, .bak.1 ... beside the configured path, created 0600 and never overwritten.
+
+    A backup with exactly these bytes already there is reused: every copy also holds the other
+    servers' settings, so an install and removal cycle must not keep multiplying them."""
     path = Path(path)
+    try:
+        siblings = sorted(path.parent.iterdir())
+    except OSError:
+        siblings = []
+    for sibling in siblings:
+        name = sibling.name
+        if not name.startswith(path.name) or not _BACKUP.fullmatch(name[len(path.name):]):
+            continue
+        try:
+            info = sibling.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_size == len(data) and sibling.read_bytes() == data:
+                return sibling
+        except OSError:
+            continue
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
     for index in range(10000):
         backup = path.with_name(path.name + '.bak' + ('.' + str(index) if index else ''))
@@ -603,11 +704,43 @@ def _private_backup(path, data):
     raise OSError('no free backup name')
 
 
-def _commit(path, old, snapshot, text):
-    """Replace the config with text if it is still exactly `old`; return the backup path.
+def _create_exclusive(target, text):
+    """Create an absent config without ever replacing one that appeared meanwhile."""
+    import tempfile
+    payload = text.encode('utf-8')
+    fd, staged = tempfile.mkstemp(prefix='.beyin-', dir=target.parent)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(staged, target)  # fails when the name exists: an exclusive, complete create
+            return
+        except FileExistsError:
+            raise _Changed('config appeared') from None
+        except (OSError, NotImplementedError):
+            pass  # a file system without hard links
+        try:
+            out_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+        except FileExistsError:
+            raise _Changed('config appeared') from None
+        with os.fdopen(out_fd, 'wb') as out:
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+    finally:
+        if os.path.exists(staged):
+            os.unlink(staged)
 
-    The write follows the bridge: through symlinks, metadata copied onto the replacement, a
-    hard-linked file rewritten in place, and a snapshot check right before the replace."""
+
+def _commit(path, old, snapshot, text):
+    """Replace the config with text (or delete it when text is None) if it is still exactly
+    `old`; return the backup path.
+
+    The write follows the bridge: through symlinks, metadata copied onto the replacement, and a
+    snapshot and byte check right before the replace. A hard-linked config is refused before we
+    get here (_read): rewriting it in place would expose a half-written file through every name."""
     import beyin_v3_bridge as bridge
     from beyin_v3_sync import atomic
     path = Path(path)
@@ -622,33 +755,22 @@ def _commit(path, old, snapshot, text):
                     raise _Changed('config changed')
 
     check()
-    backup = _private_backup(path, old) if stamp is not None else None
+    if stamp is None:
+        _create_exclusive(target, text)
+        return None
+    if text is None:
+        # Only a file kur created and that holds nothing else; no backup of our own entry.
+        os.unlink(target)
+        return None
+    backup = _private_backup(path, old)
     check()
     current = bridge._global_json_stat(target)
-    payload = text.encode('utf-8')
-    if current is not None and current.st_nlink > 1:
-        with target.open('r+b', buffering=0) as handle:
-            original = handle.read()
-            if original != old or bridge._global_json_stamp(os.fstat(handle.fileno())) != stamp:
-                raise _Changed('config changed')
-            handle.seek(0)
-            handle.truncate(0)
-            try:
-                if handle.write(payload) != len(payload):
-                    raise OSError('incomplete write')
-                os.fsync(handle.fileno())
-            except OSError:
-                handle.seek(0)
-                handle.truncate(0)
-                handle.write(original)
-                os.fsync(handle.fileno())
-                raise
-        return backup
+    if current is None or current.st_nlink > 1:
+        raise _Changed('config changed')
 
     def prepare(staged):
         check()
-        if current is not None:
-            bridge._copy_global_json_metadata(target, staged, current)
+        bridge._copy_global_json_metadata(target, staged, current)
 
     atomic(target, text, prepare_replace=prepare, before_replace=check)
     return backup
@@ -674,7 +796,10 @@ def _prefer_console(path):
 
 
 def probe_python(path):
-    """{'path', 'state': runs | missing | too_old | store_stub | not_absolute | fails, 'version'}."""
+    """{'path', 'state': runs | missing | too_old | store_stub | not_absolute | fails, 'version'}.
+
+    Only for an interpreter kur chose itself or recorded in its own ledger: it is executed.
+    `-I` keeps the user's PYTHON* variables and user site out, and it runs from its own folder."""
     result = {'path': path, 'state': 'missing', 'version': None}
     if not isinstance(path, str) or not path:
         return result
@@ -684,12 +809,8 @@ def probe_python(path):
         return dict(result, state='store_stub')
     if not os.path.isfile(path):
         return result
-    options = {}
-    if os.name == 'nt':
-        options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     try:
-        done = subprocess.run([path, '-I', '-c', _PROBE], stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=5, **options)
+        done = subprocess.run([path, '-I', '-c', _PROBE], **_isolated(path))
     except (OSError, subprocess.SubprocessError, ValueError):
         return dict(result, state='fails')
     match = re.fullmatch(rb'\s*(\d+)\.(\d+)\s*', done.stdout or b'')
@@ -699,37 +820,112 @@ def probe_python(path):
     return dict(result, state='runs' if version >= MIN_PYTHON else 'too_old', version='%d.%d' % version)
 
 
-def python_candidates():
-    found = []
-    if sys.executable:
-        found.append(_prefer_console(sys.executable))
-    for name in ('python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3', 'python'):
-        hit = shutil.which(name)
-        if hit:
-            found.append(_prefer_console(os.path.abspath(hit)))
+def _isolated(path):
+    options = {'stdin': subprocess.DEVNULL, 'capture_output': True, 'timeout': 5,
+               'cwd': os.path.dirname(path) or None}
     if os.name == 'nt':
-        launcher = shutil.which('py')
+        options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    return options
+
+
+def _which(name):
+    """shutil.which without the current folder: Windows' 3.11 lookup tries it first, and a
+    program planted where the command runs must never be started. Relative PATH entries
+    (an empty one means the current folder on POSIX) are skipped too."""
+    try:
+        here = os.path.normcase(os.path.realpath(os.getcwd()))
+    except OSError:
+        here = None
+    suffixes = ['']
+    if os.name == 'nt':
+        suffixes = [s for s in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').lower().split(';') if s]
+    for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
+        if not folder or not os.path.isabs(folder):
+            continue
+        try:
+            if os.path.normcase(os.path.realpath(folder)) == here:
+                continue
+        except OSError:
+            continue
+        for suffix in suffixes:
+            candidate = os.path.join(folder, name + suffix)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
+_NAMES = ('python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3', 'python')
+
+
+def _same_file(left, right):
+    try:
+        return os.path.samefile(left, right)
+    except (OSError, ValueError):
+        return False
+
+
+def _launcher_python(launcher):
+    """The interpreter `py -3` would start, asked with the same isolation as every probe."""
+    try:
+        done = subprocess.run([launcher, '-3', '-I', '-c', 'import json, sys; print(json.dumps(sys.executable))'],
+                              **_isolated(launcher))
+        found = json.loads(done.stdout.decode('ascii')) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return found if isinstance(found, str) and _absolute(found) else None
+
+
+def python_candidates():
+    """Interpreters to try, lazily and in order; the first that runs wins, so nothing after it is
+    looked up or started.
+
+    The running interpreter comes first, spelled the way a person reaches it: a PATH name such
+    as /opt/homebrew/bin/python3.15 that is the same file outlives the patch release folder it
+    points into, which a toolchain upgrade removes. Then other PATH names, then `py -3`."""
+    current = _prefer_console(sys.executable) if sys.executable else None
+    if current:
+        version = 'python%d.%d' % sys.version_info[:2]
+        for name in (version, 'python3', 'python'):
+            hit = _which(name)
+            if hit and _same_file(hit, current):
+                yield _prefer_console(hit)
+                break
+        yield current
+    for name in _NAMES:
+        hit = _which(name)
+        if hit:
+            yield _prefer_console(hit)
+    if os.name == 'nt':
+        launcher = _which('py')
         if launcher:
-            try:
-                done = subprocess.run([launcher, '-3', '-c', 'import sys; print(sys.executable)'],
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
-                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                if done.returncode == 0 and done.stdout.strip():
-                    found.append(_prefer_console(done.stdout.strip()))
-            except (OSError, subprocess.SubprocessError):
-                pass
-    return list(dict.fromkeys(found))
+            found = _launcher_python(launcher)
+            if found:
+                yield _prefer_console(found)
 
 
 def find_python():
     """The first candidate that runs as Python 3.11+, never a bare name; and what was rejected."""
-    rejected = []
+    rejected, seen = [], set()
     for candidate in python_candidates():
+        if candidate in seen:
+            continue
+        seen.add(candidate)
         result = probe_python(candidate)
         if result['state'] == 'runs':
-            return result, rejected
+            return dict(result, identity=python_identity(candidate)), rejected
         rejected.append(result)
     return None, rejected
+
+
+def python_identity(path):
+    """Which file the recorded interpreter was when kur probed it. durum runs it again only if
+    the same path still names that same file, unchanged."""
+    try:
+        real = os.path.realpath(path)
+        info = os.stat(real)
+    except (OSError, TypeError, ValueError):
+        return None
+    return {'real': real, 'size': info.st_size, 'mtime_ns': info.st_mtime_ns}
 
 
 # --- record ----------------------------------------------------------------------------------
@@ -751,6 +947,9 @@ def _read_record(state):
     for client, row in data['entries'].items():
         if (client in CLIENTS and isinstance(row, dict) and isinstance(row.get('file'), str)
                 and isinstance(row.get('name'), str) and isinstance(row.get('sha256'), str)):
+            if not _absolute(row['file']):
+                # Read from another working directory it would name another file.
+                raise SohbetError('unreadable', 'Sohbet kurulum kaydı okunamadı: ' + str(path))
             entries[client] = row
     return {'vault': data.get('vault') if isinstance(data.get('vault'), str) else None, 'entries': entries}
 
@@ -764,18 +963,77 @@ def _write_record(state, record):
     kapi._write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
-class _Lock(kapi._Lock):
-    """Kapı's advisory lock on a file of our own: one kur or kaldir at a time per state folder."""
+class _FileLock:
+    """An exclusive advisory lock (flock on POSIX, msvcrt on Windows), as in Kapı. The lock file
+    is opened without following a link and must belong to this user; it is never deleted, so a
+    waiter cannot end up locking a file nobody else sees."""
 
-    def __init__(self, state):
-        super().__init__(state)
-        self.path = os.path.join(os.fspath(state), LOCK)
+    def __init__(self, path, seconds=10.0):
+        self.path = os.fspath(path)
+        self.seconds = seconds
+        self.fd = None
 
     def __enter__(self):
+        import time
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
         try:
-            return super().__enter__()
-        except kapi.KapiError:
-            raise SohbetError('busy', 'Sohbet kaydı başka bir işlemde açık; biraz sonra yeniden dene.') from None
+            self.fd = os.open(self.path, flags, 0o600)
+        except OSError:
+            raise SohbetError('busy', 'Kilit dosyası açılamadı: ' + self.path) from None
+        info = os.fstat(self.fd)
+        if not stat.S_ISREG(info.st_mode) or (hasattr(os, 'geteuid') and info.st_uid != os.geteuid()):
+            os.close(self.fd)
+            raise SohbetError('busy', 'Kilit dosyası bu kullanıcının değil: ' + self.path)
+        deadline = time.monotonic() + self.seconds
+        while True:
+            try:
+                if os.name == 'nt':  # pragma: no cover - Windows only
+                    import msvcrt
+                    os.lseek(self.fd, 0, 0)
+                    msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.monotonic() > deadline:
+                    os.close(self.fd)
+                    raise SohbetError('busy', 'Sohbet kaydı başka bir işlemde açık; biraz sonra yeniden dene.') from None
+                time.sleep(0.02)
+
+    def __exit__(self, *exc):
+        try:
+            if os.name == 'nt':  # pragma: no cover - Windows only
+                import msvcrt
+                os.lseek(self.fd, 0, 0)
+                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            os.close(self.fd)
+        return False
+
+
+def _state_lock(state):
+    """One kur or kaldir at a time per state folder: the ledger."""
+    return _FileLock(os.path.join(os.fspath(state), LOCK))
+
+
+def _config_lock(path):
+    """One Beyin writer at a time per config file, whichever vault it belongs to. The lock lives
+    in this user's temporary folder, keyed by the file's resolved path, so no lock file is left
+    in the client's own folder."""
+    import tempfile
+    try:
+        target = os.path.realpath(path)
+    except OSError:
+        target = os.fspath(path)
+    key = hashlib.sha256(os.path.normcase(target).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+    return _FileLock(os.path.join(tempfile.gettempdir(), 'beyin-sohbet-kur-' + key + '.lock'))
 
 
 def _guard(vault, record):
@@ -811,7 +1069,29 @@ def _found(client):
     return row
 
 
-def install(vault, state, clients=None, name=None, replace=False, force=False, plan=False):
+def _owner(client, doc, name, vault, recorded_sha):
+    """classify() for the entry under name, plus Codex's text check: an entry that is not inside
+    exactly one marked block of exactly the lines kur writes cannot be removed as text without
+    losing something, so it is `unmarked` (never adopted) or `changed` (a person's line inside)."""
+    entry = doc.entry(name)
+    owner, registered = classify(entry, vault, recorded_sha)
+    if client == 'codex' and owner in ('mine', 'changed'):
+        block = doc.block(name)
+        if block is None:
+            return 'unmarked', registered, entry
+        if owner == 'mine' and block != toml_block(name, entry, '\r\n' if '\r\n' in block else '\n'):
+            owner = 'changed'
+    return owner, registered, entry
+
+
+def _lock_unless(plan, make, *args):
+    """A plan only reads: it takes no lock, so it creates no lock file and no state folder."""
+    return contextlib.nullcontext() if plan else make(*args)
+
+
+def install(vault, state, clients=None, name=None, replace=False, force=False, plan=False, mode=None):
+    """mode: None (Codex read-only, the others with capture; an existing entry of ours keeps
+    its mode), 'salt' (read-only everywhere) or 'yakala' (capture everywhere)."""
     vault = kapi._real(vault)
     if name is not None:
         _check_name(name)
@@ -826,93 +1106,112 @@ def install(vault, state, clients=None, name=None, replace=False, force=False, p
     if python is None:
         raise SohbetError('no_python', 'Python 3.11 ya da daha yenisi bulunamadı; hiçbir istemciye kayıt yapılmadı. '
                           'Python 3.11+ kur, sonra yeniden dene.')
-    entry = entry_for(vault, python['path'])
     results = []
-    with _Lock(state):
+    with _lock_unless(plan, _state_lock, state):
         record = _read_record(state)
         _guard(vault, record)
         for client in dict.fromkeys(clients):
             row = {'client': client, 'label': LABELS[client]}
             results.append(row)
             try:
-                _install_one(row, client, vault, state, record, entry, name, replace, force, plan)
+                _install_one(row, client, vault, state, record, python, name, replace, force, plan, mode)
             except _Refused as exc:
                 row.update(action='refused', reason=exc.reason, **exc.detail)
+            row.setdefault('entry', entry_for(vault, python['path'], _read_only_for(client, mode, None)))
     refused = [r for r in results if r['action'] in ('refused', 'error')]
     status = 'planned' if plan else ('installed' if not refused else ('partial' if len(refused) < len(results) else 'refused'))
     return {'command': 'kur', 'status': status, 'python': python['path'], 'python_version': python['version'],
-            'entry': entry, 'clients': results}
+            'clients': results}
 
 
-def _install_one(row, client, vault, state, record, entry, name, replace, force, plan):
+def _read_only_for(client, mode, existing):
+    if mode == 'salt':
+        return True
+    if mode == 'yakala':
+        return False
+    if existing is not None:
+        return read_only_of(existing)
+    return client == 'codex'  # Codex's config is shared with coding sessions: capture is opt-in there
+
+
+_SETTLED = ('absent', 'other', 'foreign')  # the recorded entry is verifiably no longer ours
+
+
+def _install_one(row, client, vault, state, record, python, name, replace, force, plan, mode):
     previous = record['entries'].get(client)
     if previous is not None and name is not None and previous['name'] != name:
-        live = _recorded_state(client, previous, vault)
-        if live in ('mine', 'changed'):
+        if _recorded_state(client, previous, vault) not in _SETTLED:
             raise _Refused('other_name', recorded=previous['name'])
     name = name or (previous or {}).get('name') or DEFAULT_NAME
     row['name'] = name
-    path, candidates = choose_config(client)
+    path, _candidates = choose_config(client)
     row['file'] = str(path)
     if previous is not None and previous['file'] != str(path):
-        live = _recorded_state(client, previous, vault)
-        if live in ('mine', 'changed'):
+        # The old file may still hold a live entry, or be unreadable now: never abandon it.
+        if _recorded_state(client, previous, vault) not in _SETTLED:
             raise _Refused('other_config', recorded_file=previous['file'])
         previous = None
-    old, snapshot = _read(path)
-    doc = _document(client, old)
-    recorded_sha = previous['sha256'] if previous is not None and previous['name'] == name else None
-    current = doc.entry(name)
-    owner, _registered = classify(current, vault, recorded_sha)
-    row['entry_state'] = owner
-    if owner == 'foreign':
-        raise _Refused('foreign')
-    if owner == 'other' and not replace:
-        raise _Refused('other')
-    if owner == 'changed' and not force:
-        raise _Refused('changed')
-    if owner == 'mine' and current == entry:
-        row['action'] = 'unchanged'
-        if not plan and (previous is None or previous.get('sha256') != entry_sha(entry)):
-            record['vault'] = vault
-            record['entries'][client] = dict(previous or {}, file=str(path), name=name, sha256=entry_sha(entry),
-                                             python=entry['command'], at=_now())
+    with _lock_unless(plan, _config_lock, path):
+        old, snapshot = _read(path)
+        doc = _document(client, old)
+        recorded_sha = previous['sha256'] if previous is not None and previous['name'] == name else None
+        owner, _registered, current = _owner(client, doc, name, vault, recorded_sha)
+        row['entry_state'] = owner
+        if owner in ('foreign', 'unmarked'):
+            raise _Refused(owner)
+        if owner == 'other' and not replace:
+            raise _Refused('other')
+        if owner == 'changed' and not force:
+            raise _Refused('changed')
+        read_only = _read_only_for(client, mode, current if owner in ('mine', 'changed') else None)
+        entry = entry_for(vault, python['path'], read_only)
+        row.update(entry=entry, read_only=read_only)
+        fields = {'file': str(path), 'name': name, 'sha256': entry_sha(entry), 'python': entry['command'],
+                  'python_id': python.get('identity'), 'read_only': read_only}
+        if owner == 'mine' and current == entry:
+            row['action'] = 'unchanged'
+            if not plan and (previous is None or any(previous.get(k) != v for k, v in fields.items()
+                                                     if k in ('sha256', 'python_id', 'read_only'))):
+                record['vault'] = vault
+                kept = previous or {'file_state': 'present'}  # adopted: kaldir removes the entry, keeps the file
+                record['entries'][client] = dict(kept, **fields, at=_now())
+                _write_record(state, record)
+            return
+        text, extra = _changed_text(doc, client, name, entry)
+        row['action'] = 'add' if owner == 'absent' else 'update'
+        if plan:
+            return
+        before = copy.deepcopy(record)
+        if owner == 'absent':
+            how = dict(extra, **_file_state(old))  # how this kur added it, so kaldir undoes exactly that
+        else:
+            # An update in place keeps how the entry was first added; another vault's entry has no such note.
+            same = previous is not None and previous['name'] == name
+            how = {k: v for k, v in (previous or {}).items()
+                   if same and k in ('toml_prefix', 'created_parent', 'file_state', 'empty_text')}
+            how.setdefault('file_state', 'present')
+        record['vault'] = vault
+        record['entries'][client] = dict(how, **fields, at=_now())
+        _write_record(state, record)  # before the client file: an interrupted kur stays removable
+        try:
+            backup = _commit(path, old, snapshot, text)
+        except (_Changed, OSError) as exc:
+            record.clear()
+            record.update(before)
             _write_record(state, record)
-        return
-    text, extra = _changed_text(doc, client, name, entry)
-    row['action'] = 'add' if owner == 'absent' else 'update'
-    if plan:
-        return
-    before = copy.deepcopy(record)
-    if owner == 'absent':
-        fields = extra  # how this kur added the entry, so kaldir can undo exactly that
-    else:
-        # An update in place keeps how the entry was first added; another vault's entry has no such note.
-        same = previous is not None and previous['name'] == name
-        fields = {k: v for k, v in (previous or {}).items() if same and k in ('toml_prefix', 'created_parent', 'was_empty')}
-    record['vault'] = vault
-    record['entries'][client] = dict(fields, file=str(path), name=name, sha256=entry_sha(entry),
-                                     python=entry['command'], at=_now())
-    _write_record(state, record)  # before the client file: an interrupted kur stays removable
-    try:
-        row['backup'] = _commit(path, old, snapshot, text)
-    except (_Changed, OSError) as exc:
-        record.clear()
-        record.update(before)
-        _write_record(state, record)
-        if isinstance(exc, _Changed):
-            raise _Refused('changed_during') from None
-        row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
-        return
-    row['backup'] = str(row['backup']) if row['backup'] else None
+            if isinstance(exc, _Changed):
+                raise _Refused('changed_during') from None
+            row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
+            return
+    row['backup'] = str(backup) if backup else None
     row['action'] = 'added' if owner == 'absent' else 'updated'
 
 
 def _recorded_state(client, row, vault):
-    """How the recorded entry looks now in the recorded file (absent when unreadable or gone)."""
+    """How the recorded entry looks now in the recorded file; 'unreadable' when that cannot be told."""
     try:
         old, _ = _read(row['file'])
-        return classify(_document(client, old).entry(row['name']), vault, row['sha256'])[0]
+        return _owner(client, _document(client, old), row['name'], vault, row['sha256'])[0]
     except _Refused:
         return 'unreadable'
 
@@ -924,7 +1223,7 @@ def uninstall(vault, state, clients=None, name=None, force=False, plan=False):
     if name is not None:
         _check_name(name)
     results = []
-    with _Lock(state):
+    with _lock_unless(plan, _state_lock, state):
         record = _read_record(state)
         _guard(vault, record)
         chosen = list(dict.fromkeys(clients or record['entries']))
@@ -953,34 +1252,36 @@ def _uninstall_one(row, client, vault, state, record, name, force, plan):
         path, _ = choose_config(client)
         name = name or DEFAULT_NAME
     row.update(file=str(path), name=name)
-    if not _exists(path):
-        row['action'] = 'absent'
-        _forget(state, record, client, plan)
-        return
-    old, snapshot = _read(path)
-    doc = _document(client, old)
-    current = doc.entry(name)
-    owner, _registered = classify(current, vault, previous['sha256'] if previous else None)
-    row['entry_state'] = owner
-    if owner in ('absent', 'other', 'foreign'):
-        # Our entry is gone; whatever holds the name now is not ours to remove.
-        row['action'] = 'absent' if owner == 'absent' else 'not_ours'
-        _forget(state, record, client, plan)
-        return
-    if owner == 'changed' and not force:
-        raise _Refused('changed')
-    text, _ = _changed_text(doc, client, name, None, previous)
-    row['action'] = 'remove'
-    if plan:
-        return
-    try:
-        backup = _commit(path, old, snapshot, text)
-    except _Changed:
-        raise _Refused('changed_during') from None
-    except OSError as exc:
-        row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
-        return
-    row.update(action='removed', backup=str(backup) if backup else None)
+    with _lock_unless(plan, _config_lock, path):
+        if not _exists(path):
+            row['action'] = 'absent'
+            _forget(state, record, client, plan)
+            return
+        old, snapshot = _read(path)
+        doc = _document(client, old)
+        owner, _registered, _entry = _owner(client, doc, name, vault, previous['sha256'] if previous else None)
+        row['entry_state'] = owner
+        if owner in _SETTLED:
+            # Our entry is gone; whatever holds the name now is not ours to remove.
+            row['action'] = 'absent' if owner == 'absent' else 'not_ours'
+            _forget(state, record, client, plan)
+            return
+        if owner == 'unmarked':
+            raise _Refused('unmarked')
+        if owner == 'changed' and not force:
+            raise _Refused('changed')
+        text, _ = _changed_text(doc, client, name, None, previous)
+        row['action'] = 'remove'
+        if plan:
+            return
+        try:
+            backup = _commit(path, old, snapshot, text)
+        except _Changed:
+            raise _Refused('changed_during') from None
+        except OSError as exc:
+            row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
+            return
+    row.update(action='removed', backup=str(backup) if backup else None, deleted=text is None)
     _forget(state, record, client, plan)
 
 
@@ -1025,20 +1326,24 @@ def status(vault, state, clients=None):
         record = _read_record(state)
         record_problem = None
     except SohbetError as exc:
+        # Without a trustworthy ledger nothing is "ours": no entry is probed or reported as healthy.
         record, record_problem = {'vault': None, 'entries': {}}, exc.code
-    rows = []
-    for client in clients or CLIENTS:
-        rows.append(_status_one(client, vault, record))
-    other = kapi._other_installed_vault(record.get('vault'), Path(vault))
-    return {'command': 'durum', 'status': 'ok', 'record': record_problem or ('other_vault' if other else 'ok'),
-            'clients': rows, 'last_start': last_start(state)}
+    if record_problem is None and kapi._other_installed_vault(record.get('vault'), Path(vault)):
+        record_problem = 'other_vault'
+        record = {'vault': None, 'entries': {}}
+    rows = [_status_one(client, vault, record) for client in clients or CLIENTS]
+    return {'command': 'durum', 'status': 'record_problem' if record_problem else 'ok',
+            'record': record_problem or 'ok', 'clients': rows, 'last_start': last_start(state)}
 
 
 def _status_one(client, vault, record):
     previous = record['entries'].get(client)
-    candidates = config_candidates(client)
-    row = {'client': client, 'label': LABELS[client], 'recorded': previous is not None,
-           'candidates': [{'file': str(p), 'exists': _exists(p)} for p in candidates]}
+    row = {'client': client, 'label': LABELS[client], 'recorded': previous is not None}
+    try:
+        candidates = config_candidates(client)
+    except _Refused as exc:
+        return dict(row, candidates=[], state=exc.reason, **exc.detail)
+    row['candidates'] = [{'file': str(p), 'exists': _exists(p)} for p in candidates]
     if previous is not None:
         path = Path(previous['file'])
         row['recorded_at'] = previous.get('at')
@@ -1053,25 +1358,40 @@ def _status_one(client, vault, record):
         return dict(row, state='no_file', entry_state='absent')
     try:
         old, _ = _read(path)
-        entry = _document(client, old).entry(name)
+        owner, registered, entry = _owner(client, _document(client, old), name, vault,
+                                          previous['sha256'] if previous else None)
     except _Refused as exc:
         return dict(row, state=exc.reason, **exc.detail)
-    owner, registered = classify(entry, vault, previous['sha256'] if previous else None)
     row.update(state='ok', entry_state=owner)
     if registered is None:
         return row
-    row['this_vault'] = owner in ('mine', 'changed')
-    script, module = _vault_files(registered)
-    row['entry_script'] = script.is_file()
-    row['server_module'] = module.is_file()
-    if owner in ('mine', 'changed'):
-        command = entry.get('command') if isinstance(entry, dict) else None
-        row['python'] = probe_python(command)
-        if not isinstance(command, str):
-            row['python']['path'] = None
-    if client == 'codex' and owner in ('mine', 'changed'):
-        row['marked'] = len(_toml_blocks(_decode(old)[1], name)) == 1
+    row['this_vault'] = owner in ('mine', 'changed', 'unmarked')
+    if not row['this_vault']:
+        return row  # another vault's entry: none of its paths are touched or run
+    script, module = _vault_files(vault)  # this vault's own files, not the config's spelling of them
+    row.update(entry_script=script.is_file(), server_module=module.is_file(), read_only=read_only_of(entry))
+    row['python'] = _status_python(entry, previous, owner)
+    if client == 'codex':
+        row['marked'] = owner != 'unmarked'
     return row
+
+
+def _status_python(entry, previous, owner):
+    """The interpreter check. A command read from a config file is data: it is executed only when
+    it is exactly the interpreter kur recorded in its own ledger, the entry is still the one kur
+    wrote, and the path still names the same unchanged file kur probed."""
+    command = entry.get('command') if isinstance(entry, dict) else None
+    result = {'path': command if isinstance(command, str) else None, 'state': 'unverified', 'version': None}
+    if previous is None or owner != 'mine' or command != previous.get('python'):
+        return result
+    if not os.path.lexists(command):
+        return dict(result, state='missing')
+    if _store_stub(command):
+        return dict(result, state='store_stub')
+    identity = previous.get('python_id')
+    if identity is None or python_identity(command) != identity:
+        return dict(result, state='replaced')
+    return probe_python(command)
 
 
 # --- output ----------------------------------------------------------------------------------
@@ -1109,15 +1429,28 @@ _REASONS = {
     'changed_during': 'Ayar dosyası bu işlem sürerken değişti (istemci açık olabilir); dokunulmadı. '
                       'İstemciyi tamamen kapatıp yeniden dene.',
     'write_failed': 'Ayar dosyası yazılamadı; olduğu gibi kaldı.',
+    'hardlink': 'Ayar dosyasının başka bir adı daha var (sabit bağlantı); bütün adlarıyla güvenle değiştirilemez, '
+                'dokunulmadı. Kaydı elle ekle.',
+    'relative_home': '{variable} tam bir yol değil; ayar dosyasının yeri belirsiz, dokunulmadı.',
 }
 
-_MANUAL = ('ambiguous', 'shape', 'verify', 'invalid')
+_MANUAL = ('ambiguous', 'shape', 'verify', 'invalid', 'hardlink')
 
 _ENTRY_WORDS = {'absent': 'kayıt yok', 'mine': 'bu kasanın kaydı', 'changed': 'bu kasanın kaydı, elle değiştirilmiş',
-                'other': 'başka bir Beyin kasasının kaydı', 'foreign': 'bu adla başka bir sunucu var'}
+                'other': 'başka bir Beyin kasasının kaydı', 'foreign': 'bu adla başka bir sunucu var',
+                'unmarked': 'bu kasanın kaydı, ama Beyin işaret satırları olmadan'}
 
 _PYTHON_WORDS = {'runs': 'çalışıyor', 'missing': 'bulunamadı', 'too_old': 'sürümü 3.11\'den eski',
-                 'store_stub': 'Microsoft Store yer tutucusu', 'not_absolute': 'tam yol değil', 'fails': 'çalışmadı'}
+                 'store_stub': 'Microsoft Store yer tutucusu', 'not_absolute': 'tam yol değil', 'fails': 'çalışmadı',
+                 'unverified': 'doğrulanmadı: kayıt kur\'un yazdığıyla aynı değil, çalıştırılmadı',
+                 'replaced': 'dosya kur\'dan sonra değişmiş (güncelleme olabilir), çalıştırılmadı'}
+
+_MODE = {True: 'salt okunur, yakala kapalı', False: 'yakala açık'}
+
+# Who else reads the same file, told only for the clients actually written.
+_SHARED = {'claude': 'Claude Desktop kaydı uygulamanın Code sekmesindeki kod oturumlarında da görünür.',
+           'codex': 'Codex kaydı ChatGPT masaüstü uygulaması, Codex CLI ve IDE eklentisinde de görünür; '
+                    'yakala orada varsayılan olarak kapalıdır (açmak için --yakala).'}
 
 
 def _reason(row):
@@ -1151,7 +1484,8 @@ def _lines(result):
         for row in result['clients']:
             head = '- ' + row['label'] + (' [' + row['name'] + ']' if row.get('name') else '')
             if row['action'] in words:
-                lines.append(head + ': ' + words[row['action']] + (' (' + row['file'] + ')' if row.get('file') else ''))
+                mode = ' [' + _MODE[row['read_only']] + ']' if 'read_only' in row else ''
+                lines.append(head + ': ' + words[row['action']] + mode + (' (' + row['file'] + ')' if row.get('file') else ''))
                 if row.get('backup'):
                     lines.append('  Önceki dosyanın yedeği: ' + row['backup'])
             else:
@@ -1160,13 +1494,12 @@ def _lines(result):
                     lines.append('  Hata: ' + row['error'])
                 if row.get('reason') in _MANUAL:
                     lines.append('  Elle eklenecek kayıt:')
-                    lines.extend(_snippet(row['client'], row.get('name') or DEFAULT_NAME, result['entry']))
-        done = [row['label'] for row in result['clients'] if row['action'] in ('added', 'updated')]
-        if done:
+                    lines.extend(_snippet(row['client'], row.get('name') or DEFAULT_NAME, row.get('entry')))
+        written = [row for row in result['clients'] if row['action'] in ('added', 'updated')]
+        if written:
             lines.append('Değişikliğin geçmesi için şu istemcileri tamamen kapatıp yeniden aç (yalnız pencereyi '
-                         'kapatmak yetmez): ' + ', '.join(done) + '.')
-            lines.append('Bu kayıt aynı istemcinin kod oturumlarında da görünür (Claude Desktop\'ın Code sekmesi; '
-                         'Codex için ChatGPT masaüstü, Codex CLI ve IDE eklentisi aynı dosyayı okur).')
+                         'kapatmak yetmez): ' + ', '.join(row['label'] for row in written) + '.')
+            lines.extend(_SHARED[row['client']] for row in written if row['client'] in _SHARED)
             lines.append('Geri almak için: beyin.py sohbet kaldir')
         return lines
     if command == 'kaldir':
@@ -1179,6 +1512,8 @@ def _lines(result):
             head = '- ' + row['label'] + (' [' + row['name'] + ']' if row.get('name') else '')
             if row['action'] in words:
                 lines.append(head + ': ' + words[row['action']] + (' (' + row['file'] + ')' if row.get('file') else ''))
+                if row.get('deleted'):
+                    lines.append('  Dosyayı kur oluşturmuştu ve içinde başka bir şey yoktu; dosya da silindi.')
                 if row.get('backup'):
                     lines.append('  Önceki dosyanın yedeği: ' + row['backup'])
             else:
@@ -1209,33 +1544,43 @@ def _lines(result):
         if row['state'] == 'no_file':
             lines.append('  Ayar dosyası yok; kayıt yok.')
             continue
+        unrecorded = not row['recorded'] and row['entry_state'] in ('mine', 'changed', 'unmarked')
         lines.append('  Kayıt "' + row['name'] + '": ' + _ENTRY_WORDS[row['entry_state']] +
-                     (' (kayıt defterinde ' + str(row['recorded_at']) + ')' if row.get('recorded_at') else ''))
+                     (' (kayıt defterinde ' + str(row['recorded_at']) + ')' if row.get('recorded_at') else '') +
+                     (' (kur\'un kayıt defterinde yok)' if unrecorded else ''))
         if 'this_vault' in row:
             lines.append('  Kayıtlı kasa bu kasa: ' + ('evet' if row['this_vault'] else 'hayır'))
+        if 'entry_script' in row:
             lines.append('  beyin.py: ' + ('var' if row['entry_script'] else 'yok') +
                          '; sohbet sunucusu modülü: ' + ('var' if row['server_module'] else 'yok'))
+            lines.append('  Mod: ' + _MODE[row['read_only']])
         if row.get('python'):
             probe = row['python']
             text = '  Python: ' + _plain(probe['path']) + ' (' + _PYTHON_WORDS[probe['state']]
             text += (', ' + probe['version'] + ')') if probe.get('version') else ')'
             lines.append(text)
-            if probe['state'] != 'runs':
-                lines.append('  Kayıtlı Python çalışmıyor. Yeniden kaydet: beyin.py sohbet kur --istemci ' + row['client'])
+            if probe['state'] == 'unverified':
+                lines.append('  Kaydı bu kasadan yeniden yazmak için: beyin.py sohbet kur --istemci ' + row['client'] +
+                             (' --zorla' if row['entry_state'] == 'changed' else ''))
+            elif probe['state'] != 'runs':
+                lines.append('  Kayıtlı Python çalışmıyor ya da doğrulanamadı. Yeniden kaydet: '
+                             'beyin.py sohbet kur --istemci ' + row['client'])
         if row.get('marked') is False:
             lines.append('  Uyarı: kayıt Beyin işaret satırları olmadan duruyor; kaldir onu elle silmeni isteyecek.')
         if row['entry_state'] == 'mine' and row.get('this_vault') and not row.get('server_module'):
             lines.append('  Sohbet sunucusu modülü yok; kasayı güncelle ya da kaydı kaldır.')
+    # One server, whichever client started it last: shown once, apart from the client list.
+    lines.append('')
     start = result.get('last_start')
     if start is None:
-        lines.append('Son başlatma: kayıt yok (sunucu bu kasayla hiç başlamamış).')
+        lines.append('Sunucunun son başlatılması: kayıt yok (sunucu bu kasayla hiç başlamamış).')
     elif start.get('unreadable'):
-        lines.append('Son başlatma: kayıt okunamadı.')
+        lines.append('Sunucunun son başlatılması: kayıt okunamadı.')
     else:
         client = start['client']
         who = ' '.join(v for v in (client.get('name'), client.get('version')) if v) or 'bilinmeyen istemci'
-        lines.append('Son başlatma: ' + str(start['at']) + ', ' + who + ', protokol ' + str(start['protocol']) +
-                     ', Beyin ' + str(start['version']))
+        lines.append('Sunucunun son başlatılması (hangi istemciden olursa olsun): ' + str(start['at']) +
+                     ', başlatan ' + who + ', protokol ' + str(start['protocol']) + ', Beyin ' + str(start['version']))
         if start['scrubbed']:
             lines.append('  Başlarken kaldırılan oturum değişkenleri: ' + ', '.join(start['scrubbed']))
     return lines
@@ -1260,6 +1605,11 @@ def main(argv, vault, state, as_json=False):
     setup.add_argument('--replace', action='store_true', help='Aynı addaki başka bir kasanın kaydını değiştir')
     setup.add_argument('--zorla', action='store_true', help='Elle değiştirilmiş kaydın üzerine yaz')
     setup.add_argument('--plan', action='store_true', help='Ne değişeceğini göster, hiçbir şey yazma')
+    modes = setup.add_mutually_exclusive_group()
+    modes.add_argument('--salt-okunur', dest='mode', action='store_const', const='salt',
+                       help='Yalnız okuma araçları; yakala kapalı (Codex için varsayılan)')
+    modes.add_argument('--yakala', dest='mode', action='store_const', const='yakala',
+                       help='Yakala açık (Claude Desktop ve Antigravity için varsayılan)')
     teardown = sub.add_parser('kaldir', help='kur\'un yazdığı kayıtları sil')
     teardown.add_argument('--istemci', action='append', choices=CLIENTS)
     teardown.add_argument('--ad', help='Kayıt defterinde olmayan bir kaydın adı (varsayılan: beyin)')
@@ -1276,7 +1626,7 @@ def main(argv, vault, state, as_json=False):
     as_json = as_json or args.json
     try:
         if args.komut == 'kur':
-            result = install(vault, state, args.istemci, args.ad, args.replace, args.zorla, args.plan)
+            result = install(vault, state, args.istemci, args.ad, args.replace, args.zorla, args.plan, args.mode)
         elif args.komut == 'kaldir':
             result = uninstall(vault, state, args.istemci, args.ad, args.zorla, args.plan)
         else:
@@ -1292,4 +1642,4 @@ def main(argv, vault, state, as_json=False):
     else:
         _print('\n'.join(_lines(result)), sys.stdout)
     planned_refusal = any(row.get('action') in ('refused', 'error') for row in result.get('clients', ()))
-    return 1 if result['status'] in ('partial', 'refused') or planned_refusal else 0
+    return 1 if result['status'] in ('partial', 'refused', 'record_problem') or planned_refusal else 0

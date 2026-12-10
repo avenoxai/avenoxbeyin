@@ -15,6 +15,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import tempfile
 
 import beyin_v3_releases as releases
@@ -27,6 +29,9 @@ import beyin_v3_releases as releases
 # `feedback`. None of them describes a chat conversation.
 SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
                      'BEYIN_V3_SESSION_ID', 'CODEX_THREAD_ID')
+
+
+VERSION = re.compile(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})')
 
 
 class CommandFailed(Exception):
@@ -84,10 +89,24 @@ class Runtime:
         self.started_version = self.version()
 
     def version(self):
+        """The release stamp, only when it is a small regular file holding a release version.
+
+        It is published to clients as server information, so a link, a device, a large file or
+        anything that is not `X.Y.Z` reads as unknown (None) instead of being passed on.
+        """
+        path = self.vault / '.beyin-version'
         try:
-            return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()[:40] or None
-        except OSError:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 64:
+                return None
+            flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+            descriptor = os.open(path, flags)
+            with os.fdopen(descriptor, 'rb') as stream:
+                raw = stream.read(65)
+            text = raw.decode('ascii').strip()
+        except (OSError, UnicodeError):
             return None
+        return text if VERSION.fullmatch(text) else None
 
     def update_pending(self):
         """An update or rollback is in progress: its journal is still in the state folder."""
@@ -121,6 +140,19 @@ class Runtime:
             error = result if isinstance(result, dict) else {}
             raise CommandFailed(str(error.get('error') or ''), str(error.get('message') or ''), code)
         return result
+
+    def refresh_index(self):
+        """Bring the index up to date with the Markdown files, and nothing else.
+
+        The engine's own read path (`context`, `journey`) refreshes this way: an index-only scan
+        never replays the write journal, writes a receipt view or reconciles a homepage, so a
+        reader cannot change a vault file. Returns the engine's sync result.
+        """
+        sessions = {name: os.environ.pop(name) for name in SESSION_VARIABLES if name in os.environ}
+        try:
+            return self.cli.load_sync()(self.vault, self.state).sync(index_only=True)
+        finally:
+            os.environ.update(sessions)
 
     def run_json(self, command, payload, owner='embedded', outside_check=True):
         """A JSON-input CLI command; the request file stays in a private folder of the state."""
