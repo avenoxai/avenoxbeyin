@@ -1,11 +1,14 @@
 """Opt-in local secret redaction for user-authored V3 write commands.
 
-Known patterns and safe custom literals are scanned in raw and Cf-normalized
-text (including code blocks), redacting the union of original spans. This is not
+Known patterns and safe custom literals are scanned in raw and normalized text
+(including code blocks), redacting the union of original spans. Normalization reads
+the text as a reader sees it: format and other default-ignorable characters, the
+blank Braille cell and Markdown escapes of token punctuation are dropped, and numeric
+character references for printable characters are decoded. This is not
 exhaustive for combined boundary/interior obfuscations: normalization can remove
 a boundary while the raw pattern sees only part of an interrupted token.
-Arbitrary base64 is not decoded: a zero-width character must not hide a secret,
-and stripping format characters must not turn a short or placeholder literal
+Arbitrary base64 is not decoded: an invisible character must not hide a secret,
+and normalization must not turn a short or placeholder literal
 into a pattern that redacts ordinary text. The existing Basic auth check stays.
 """
 from __future__ import annotations
@@ -674,14 +677,79 @@ def _custom_literals(state):
 _BASIC_AUTH = re.compile(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
 
 
+# Default_Ignorable_Code_Point characters outside category Cf (DerivedCoreProperties),
+# plus the blank Braille cell: each renders as nothing or as a blank, so a token
+# written with one inside still reads and copies as the whole token. The tag block
+# U+E0000-E0FFF holds the supplementary variation selectors.
+_INVISIBLE = re.compile(
+    '[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f'
+    '\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]')
+# A Markdown backslash escape of token punctuation next to a token character or
+# another escape (ghp\_, sk\-proj, \-\-\-\-\-BEGIN; doubled as a JSON string holds it)
+# and a numeric character reference (&#95;, &#x2d;, &#350;) render as the bare
+# character. A backslash elsewhere (C:\Users, \n, a lone \- before a list item)
+# is left alone.
+_ESCAPE_OR_ENTITY = re.compile(
+    r"(?<=[A-Za-z0-9_.*-])\\{1,2}(?=[-_*.])"
+    r"|\\{1,2}(?=[-_*.][A-Za-z0-9_.*\\-])"
+    r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
+
+
+def _is_hidden(c):
+    return unicodedata.category(c) == 'Cf' or _INVISIBLE.match(c) is not None
+
+
+def _entity_value(match):
+    """The probe text for a character reference, or None to keep it as written."""
+    code = int(match[1]) if match[1] is not None else int(match[2], 16)
+    if code >= 0x110000:
+        return None
+    if _is_hidden(chr(code)):
+        return ''
+    # Whitespace and control references stay as written: they would move a line edge.
+    return chr(code) if chr(code).isprintable() and not chr(code).isspace() else None
+
+
 def _without_format(text, positions=None):
-    # ASCII cannot contain Cf characters; preserve the original substitution path.
-    if text.isascii() or not any(unicodedata.category(c) == 'Cf' for c in text):
+    """The probe text: what a reader sees, with a map back to the original.
+
+    Format (Cf) and other default-ignorable characters are dropped; then a Markdown
+    escape of token punctuation is dropped and a numeric character reference for a
+    printable character is read as that character. positions receives the original index
+    of every probe character (a decoded reference maps to its '&') only when the
+    probe differs from text. Linear in the text length.
+    """
+    if text.isascii():
+        if '\\' not in text and '&#' not in text:
+            return text
+        visible, index = text, range(len(text))
+    elif _INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in text):
+        index = [i for i, c in enumerate(text) if c < '\x80' or not _is_hidden(c)]
+        visible = ''.join(text[i] for i in index)
+    else:
+        visible, index = text, range(len(text))
+    if '\\' in visible or '&#' in visible:
+        parts, mapped, end = [], [], 0
+        for match in _ESCAPE_OR_ENTITY.finditer(visible):
+            value = '' if match[0][0] == '\\' else _entity_value(match)
+            if value is None:
+                continue
+            start = match.start()
+            parts.append(visible[end:start])
+            mapped.extend(index[end:start])
+            if value:
+                parts.append(value)
+                mapped.append(index[start])
+            end = match.end()
+        if parts:
+            parts.append(visible[end:])
+            mapped.extend(index[end:])
+            visible, index = ''.join(parts), mapped
+    if len(visible) == len(text):
         return text
-    kept = [index for index, c in enumerate(text) if unicodedata.category(c) != 'Cf']
     if positions is not None:
-        positions.extend(kept)
-    return ''.join(text[index] for index in kept)
+        positions.extend(index)
+    return visible
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
