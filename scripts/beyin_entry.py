@@ -1112,6 +1112,9 @@ def human_result(result, command, installed_version=None):
     if command == 'journey':
         from beyin_v3_journey import format_human
         return format_human(result)
+    if command == 'parts':
+        from beyin_v3_parts import format_human
+        return format_human(result)
     if command == 'companion-compact':
         lines = []
         for name, entry in result.get('files', {}).items():
