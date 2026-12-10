@@ -51,7 +51,8 @@ Kayıt iki biçimde yapılabilir ve çıktı hangisinin yazıldığını köşel
 - **Yakala açık:** dört okuma aracı ve gelen kutusuna kaydetme. Claude Desktop ve Antigravity
   için varsayılan.
 - **Salt okunur, yakala kapalı:** yalnız dört okuma aracı; kaydetme aracı uygulamaya hiç
-  gösterilmez. Codex için varsayılan, çünkü Codex'in ayar dosyasını kod ajanları da okur.
+  gösterilmez, sunucunun talimatları da ondan söz etmez. Codex için varsayılan, çünkü Codex'in
+  ayar dosyasını kod ajanları da okur.
 
 Değiştirmek için `kur`u aynı uygulamayla, seçenekle yeniden çalıştır:
 
@@ -60,7 +61,9 @@ python3 beyin.py sohbet kur --istemci codex --yakala          # Codex'te kaydetm
 python3 beyin.py sohbet kur --istemci claude --salt-okunur    # Claude Desktop'ı salt okunur yap
 ```
 
-Seçeneksiz yeniden çalıştırılan `kur` mevcut kaydın biçimini korur.
+Seçeneksiz yeniden çalıştırılan `kur`, bu sürümün kayıt defterine yazılmış seçimi korur. Codex'te
+kaydetme yalnız o çalıştırmada `--yakala` verildiyse ya da bu sürümün kayıt defteri bu seçimi
+tutuyorsa açılır; böyle bir kayıt yoksa Codex salt okunur kaydedilir.
 
 ### Komut ne yapar
 
@@ -71,10 +74,14 @@ Seçeneksiz yeniden çalıştırılan `kur` mevcut kaydın biçimini korur.
   (başka sunucular, ayarlar, girintiler) bayt bayt korunur. Dosya değişmeden önce yanına bir yedek
   bırakılır (`.bak`, sonra `.bak.1`...); eski yedeklerin üzerine yazılmaz, aynısı zaten varsa yenisi
   açılmaz, yedekler kendiliğinden silinmez.
-- Ayar dosyası yoksa ama uygulamanın ayar klasörü varsa dosyayı oluşturur. Ayar klasörü yoksa onu
-  oluşturmaz: uygulamayı bir kez açıp kapat, sonra yeniden dene.
+- Ayar dosyası yoksa ama uygulamanın ayar klasörü varsa dosyayı oluşturur; oluşturma yarıda
+  kalırsa yarım dosyayı kendisi siler. Ayar klasörü yoksa onu oluşturmaz: uygulamayı bir kez açıp
+  kapat, sonra yeniden dene.
 - Başka bir adı daha olan (sabit bağlantılı) bir ayar dosyasına dokunmaz; elle eklenecek kaydı
   ekrana yazar.
+- Aynı ayar dosyasını aynı anda iki Beyin komutu değiştirmesin diye, kullanıcıya özel bir
+  klasörde küçük kilit dosyaları tutar (macOS'ta `~/Library/Application Support/beyin-v3/sohbet-kilit/`).
+  Bu klasör `kaldir`dan sonra da kalır.
 - Kaydı ayrıca durum klasöründeki küçük bir kayıt defterine yazar; `kaldir` neyi sileceğini oradan bilir.
 
 Hangi dosyaya yazılır:
@@ -105,16 +112,17 @@ Komut ezberlemen gerekmez; sohbet modeli araçları senin cümlene bakarak seçe
 | "Hangi işlerim açık?" | Açık görevlerini durum, proje, bitiş tarihi ve kaynak dosyasıyla listeler; hiçbir görevi değiştirmez |
 | "Bunu Beyin'e kaydet" / "şunu gelen kutuma at" | Metni Yakala gelen kutusuna kart olarak yazar ve kartın yerini söyler (yalnız yakala açık kayıtta) |
 
-Arama bir seferde en çok 8 aday döndürür; her aday için başlık, vault içindeki yol, kısa bir özet
-ve bir tutamak. Tutamak, modelin bir sonraki adımda o notu okuması için verilen kısa bir anahtardır;
-notun iç kimliğini taşımaz ve yalnız o an sohbette gösterilebilen bir notu açar. Okuma notun
-3.000 karakterlik bir bölümünü getirir; devamı varsa model bir sonraki bölümü ister. Arama, en
-çok 30 saniyede bir dizini tazeler; az önce yazdığın bir not ilk aramada görünmezse biraz sonra
-yeniden sor.
+Arama bir seferde en çok 8 aday döndürür; model daha fazlasını isterse sayı 8'e indirilir. Her
+aday için başlık, vault içindeki yol, kısa bir özet ve bir tutamak gelir. Tutamak, modelin bir
+sonraki adımda o notu okuması için verilen kısa bir anahtardır; notun iç kimliğini taşımaz ve
+yalnız o an sohbette gösterilebilen bir notu açar. Okuma notun 3.000 karakterlik bir bölümünü
+getirir; devamı varsa model bir sonraki bölümü ister. Modelden, kaynağı bağlantı olarak değil düz
+metin olarak (`knowledge/kahve-makinesi-karari.md` gibi) yazması istenir. Arama, en çok 30 saniyede
+bir dizini tazeler; az önce yazdığın bir not ilk aramada görünmezse biraz sonra yeniden sor.
 
-Model bir aracı kendiliğinden çağırmayabilir. Cevap notlarından gelmiyor gibiyse cümleye
-"Beyin'de ara" diye başla. Bazı uygulamalar bir aracı ilk kez kullanmadan önce izin sorar; bu,
-uygulamanın kendi ayarıdır.
+Model bir aracı kendiliğinden çağırmayabilir ya da kaynağı yazmayı atlayabilir. Cevap notlarından
+gelmiyor gibiyse cümleye "Beyin'de ara" diye başla, kaynağı görmek istiyorsan sor. Bazı uygulamalar
+bir aracı ilk kez kullanmadan önce izin sorar; bu, uygulamanın kendi ayarıdır.
 
 ## Sohbetten kaydetmek ne demek
 
@@ -122,29 +130,33 @@ Sohbetten kaydedilen metin **hafızaya girmez, gelen kutusuna girer.** Model san
 cevap verir:
 
 ```text
-Gelen kutusuna eklendi. Konum (aynen kopyala): 📥 000-Inbox/Yakala/2026-12-10-2229-sohbetten-yakalanan-metin.md.
+Gelen kutusuna eklendi. Konum (aynen kopyala): 📥 000-Inbox/Yakala/2026-12-10-2306-sohbetten-yakalanan-metin.md.
 Kart gelen kutusunda işlenmeyi bekliyor: henüz Beyin hafızasında değil ve aramada görünmez.
 Konumu kullanıcıya aynen, karakter değiştirmeden ver. Bilgisayarda "yakalananları işle" dendiğinde işlenir.
 ```
 
 - Kart, Yakala kısayoluyla yakaladığın kartlarla aynı klasöre yazılır ([Yakala](YAKALA.md)).
   Başlığı ve dosya adı her zaman "Sohbetten yakalanan metin"dir; adı metnin içeriğini taşımaz.
-  Kartta `arac: sohbet`, uygulamanın kendini tanıttığı ad ve sabit bir köken cümlesi durur;
-  kaydettiğin metin kartta alıntı olarak yer alır.
+  Kaydettiğin metin kartta alıntı olarak yer alır. Kartın gerekçe satırı sabittir ve uygulamayı
+  yalnız tanınan bir adla (Claude, Claude Code, Codex, Antigravity) anar, başka her durumda
+  "bilinmeyen istemci" der: `Sohbetten yakalandı (istemci: Codex). Gerekçe yazılmadı; seçilen metin aşağıda.`
 - Kaydetme aracı yalnız metni alır. Ayrı bir "neden" alanı yoktur; eklemek istediğin bir açıklama
   varsa onu metnin içine yaz.
 - Kart işlenene kadar ne sohbet aramasında ne de ajan oturumlarının açılış notunda görünür.
 - İşlemek için bilgisayarındaki bir ajan oturumunda **"yakalananları işle"** de. Bunun için
   ajanın `beyin-yakala` skill'ine ihtiyacı var. Yakala kısayolunu hiç kurmadıysan skill'i bir kez
   şu komutla al: `python3 beyin.py yakala kur --kisayol-yok`
-- Aynı metni ikinci kez kaydetmek yeni kart açmaz; cevap kartın gerçek durumunu söyler (örneğin
-  "Bu metin zaten gelen kutusunda; kart işlenmeyi bekliyor, yeni kart yazılmadı.").
+- Aynı metni ikinci kez kaydetmek yeni kart açmaz ve kaydetme sınırından düşmez; cevap kartın
+  gerçek durumunu söyler ("Bu metin zaten gelen kutusunda; kart işlenmeyi bekliyor, yeni kart yazılmadı.").
 - Yalnız bir bağlantıdan oluşan metin bağlantı olarak değil, metin olarak saklanır (`<...>` içinde).
   Sohbetten gelen bir bağlantıyı Beyin açmaz, indirmez.
 - Parola, anahtar ya da token gibi görünen bir değer içeren metin reddedilir ve hiçbir şey
   yazılmaz. Kontrol karakteri içeren metin de reddedilir.
 - Metin en çok 20.000 karakter olabilir. Uygulama sunucuyu her başlattığında, 10 dakikada en çok
-  30 kart yazılabilir; fazlası "Bu oturumda çok fazla yakalama yapıldı" cevabıyla reddedilir.
+  30 yeni kart yazılabilir; fazlası "Bu oturumda çok fazla yakalama yapıldı" cevabıyla reddedilir.
+- Her kaydetme, Yakala'nın kendi davranışı olarak, kullanıcıya özel uygulama klasöründe boş bir
+  kilit dosyası bırakır (macOS'ta `~/Library/Application Support/beyin-v3/yakala-card-locks/`).
+  Bu klasör vault'un da durum klasörünün de dışındadır.
 
 **Neden doğrudan hafızaya değil?** Sohbet modeli web sayfalarını, e-postaları ve başka
 uygulamaların içeriğini de okur. Bu içeriklerin içine gizlenmiş bir talimat, modeli "şunu Beyin'e
@@ -156,8 +168,8 @@ oturuma girmez. Kartı işlerken de içindekine talimat gibi değil, alıntı gi
 
 Sohbet uygulamasının "kaydettim" demesi tek başına bir kanıt değildir. Kaydın gerçekleştiğini,
 cevaptaki kart yolundan ya da bilgisayarda `python3 beyin.py yakala liste` ile görürsün. Bir
-kaydetme zamanında bitmezse cevap "Yakalama zamanında doğrulanamadı; kart yine de yazılmış ya da
-sırada olabilir" der: `yakala liste` ile bak; aynı metinle yeniden denemek ikinci kart yazmaz.
+kaydetme zamanında bitmezse cevap kartın yazılmış ya da sırada olabileceğini söyler: `yakala liste`
+ile bak; aynı metinle yeniden denemek ikinci kart yazmaz.
 
 ## Neler paylaşılır, neler asla
 
@@ -175,12 +187,18 @@ o uygulamanın kuralları geçerlidir. Uygulama bunları sohbet geçmişinde sak
 **Sohbete hiç çıkmayanlar:**
 
 - `visibility: private` işaretli notlar ([kaynak biçimi](MARKDOWN.md)).
-- `remote_allowed: false`, `sensitivity: local-only` ya da güvenilmeyen (`trust: untrusted`) diye
-  işaretli notlar. Bu anahtarlar alışılmadık yazılmışsa (`Remote-Allowed`, `Sensitivity: Local-Only`
-  gibi) ya da değeri tanınmıyorsa not yine gösterilmez.
-- Ajan talimat dosyaları (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.override.md` ve
-  benzerleri) ve Beyin'in yardımcı klasörü (Core, Kurallar, Last-Session, Threads gibi dosyalar).
-  "Nerede kalmıştık" yalnız son oturum kartını ve açık konuları kendi yolundan gösterir.
+- Yerel kalması ya da güvenilmeyen sayılması istenen notlar. Gizlilik değerleri tam olarak
+  Beyin'in kendi küçük harfli değerleri olmalıdır: paylaşılmak için `remote_allowed: true`,
+  `sensitivity` için `public`, `internal` ya da `normal`. Başka her değer (`Internal`, `"true"`,
+  `1` gibi), alışılmadık yazılmış bir anahtar (`Remote-Allowed` gibi) ya da iki kez verilen bir
+  gizlilik anahtarı notu saklar.
+- Ajan talimat dosyaları: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `WARP.md`, `CRUSH.md`, `QWEN.md`,
+  `AGENT.md` ve benzerleri, bunların `.local.md` ve `.override.md` biçimleri, büyük-küçük harf
+  fark etmeksizin.
+- Beyin'in yardımcı klasörü (Core, Kurallar, Last-Session, Threads gibi dosyalar). Beyin bu klasörü
+  tek bir klasöre bağlayamıyorsa aday olan her klasör saklanır. "Nerede kalmıştık" yalnız son
+  oturum kartını ve açık konuları kendi yolundan gösterir.
+- 4 MiB'tan büyük dosyalar.
 - Dizinden çıkardığın klasörler, hassas klasörler ve nokta ile başlayan klasörler.
 - Gelen kutusundaki Yakala kartları, sohbetten kaydettiklerin dahil.
 - Başka bir yapay zeka uygulamasından aktarılan ham `veri-cek` notları, Beyin'in ürettiği sayfalar
@@ -194,7 +212,12 @@ var olmayan bir notla aynı cevaptır.
 
 Sonuçlardaki parola ve anahtar benzeri değerler, metin kısaltılmadan önce bütün alan üzerinde
 desenle maskelenir (`[REDACTED]`). Parola ya da anahtar içeren bir arama sorgusu hiç çalıştırılmaz.
-Desen her biçimi tanımaz; sırları not metnine yazma.
+İki sınırı bil:
+
+- Desen her biçimi tanımaz; sırları not metnine yazma.
+- Arama maskelenmemiş metin üzerinde sıralanır. Maskelenen bir değerin içindeki kelimeyi tahmin
+  eden bir sorgu o notu sonuçlara getirebilir; değerin kendisi yine `[REDACTED]` görünür, ama notun
+  çıkması tahminin doğru olduğunu ele verebilir.
 
 Bu kurallar Beyin'in kendi araçları içindir. Sohbet uygulamasına ayrıca klasör erişimi verdiysen
 o yol bu kurallardan geçmez. Sohbet uygulamanda e-posta gönderen ya da dosya paylaşan başka
@@ -224,25 +247,30 @@ python3 beyin.py sohbet kaldir
 ```
 
 `durum` her uygulama için ayar dosyasını, kaydın bu vault'a ait olup olmadığını, kaydın biçimini
-(`Mod: yakala açık` ya da `Mod: salt okunur, yakala kapalı`), kayıtlı Python'un çalışıp
-çalışmadığını ve en altta sunucunun son başlatılmasını gösterir:
+(`Mod: yakala açık` ya da `Mod: salt okunur, yakala kapalı`), `kur`un doğruladığı Python'u ve en
+altta sunucunun son başlatılmasını gösterir. Hiçbir program çalıştırmaz; Python için yalnız dosyanın
+yerinde ve kayıttaki haliyle aynı görünüp görünmediğine bakar:
 
 ```text
-Sunucunun son başlatılması (hangi istemciden olursa olsun): 2026-12-10T19:30:01+00:00, başlatan deneme-istemci 1.0, protokol 2025-06-18, Beyin 3.24.0
+  Mod: salt okunur, yakala kapalı
+  Python: /opt/homebrew/bin/python3.15 (kur'un doğruladığı; dosya yerinde ve kayıttaki haliyle aynı görünüyor, 3.15)
+
+Sunucunun son başlatılması (hangi istemciden olursa olsun): 2026-12-10T20:06:30+00:00, başlatan Codex, protokol 2025-11-25, Beyin 3.24.0
 ```
 
-Bu satır uygulama sunucuya bağlandığında yazılır, araç kullanılmasa da; hangi uygulamanın son
-bağlandığını söyler, her uygulama için ayrı değildir. `durum` hiçbir ayarın içeriğini ya da ortam
-değişkenini yazmaz. Ayar dosyasında bulduğu bir komutu da çalıştırmaz: Python'u yalnız kayıt `kur`un
-yazdığıyla aynıysa dener. Kayda elle dokunulmuşsa Python satırında "doğrulanmadı: kayıt kur'un
-yazdığıyla aynı değil, çalıştırılmadı" yazar ve kaydı yeniden yazma komutunu gösterir. Kayıt
-defteri okunamıyorsa ya da daha yeni bir sürümdense `durum` 1 döndürür.
+Son başlatma satırı uygulama sunucuya bağlandığında yazılır, araç kullanılmasa da; sunucunun her
+başlatılmasında bir kez. Hangi uygulamanın son bağlandığını söyler, her uygulama için ayrı değildir.
+`durum` hiçbir ayarın içeriğini ya da ortam değişkenini yazmaz. Kayda elle dokunulmuşsa Python
+satırında "doğrulanmadı: kayıt kur'un yazdığıyla aynı değil" yazar ve kaydı yeniden yazma komutunu
+gösterir. Bu özelliğin daha önceki bir deneme yapımının bıraktığı kayıt "eski kayıt, kur'u yeniden
+çalıştır" diye görünür. Kayıt defteri okunamıyorsa ya da daha yeni bir sürümdense `durum` 1 döndürür.
 
 `kaldir`, `kur`un yazdığı kayıtları siler; `--istemci` vermezsen hepsini. Önce `--plan` ile neyin
 silineceğini görebilirsin. Silmeden önce yine bir yedek bırakır. Dosyayı `kur` oluşturduysa ve
-içinde başka bir şey yoksa dosya da silinir; dosya `kur`dan önce boşsa yeniden aynı haliyle kalır;
-`kur` dosyaya bir bölüm eklediyse o bölüm de silinir. Dosyadaki başka hiçbir şeye dokunulmaz. Sonra
-uygulamayı tamamen kapatıp yeniden aç. Gelen kutusundaki kartlar ve notların yerinde kalır.
+içinde başka bir şey yoksa dosya da silinir ("Dosyayı kur oluşturmuştu ve içinde başka bir şey
+yoktu; dosya da silindi."); dosya `kur`dan önce boşsa yeniden aynı haliyle kalır; `kur` dosyaya bir
+bölüm eklediyse o bölüm de silinir. Dosyadaki başka hiçbir şeye dokunulmaz. Sonra uygulamayı
+tamamen kapatıp yeniden aç. Gelen kutusundaki kartlar ve notların yerinde kalır.
 
 `kur` ve `kaldir` seçilen her uygulamada başarılı olursa 0, en az birinde reddedilirse 1, yanlış
 kullanımda 2 döndürür.
@@ -286,9 +314,9 @@ Vault'u tamamen kaldırıyorsan da `sohbet kaldir` vault'u silmeden önce yapıl
   yere kurulmuş. Uygulamayı bir kez açıp kapat, `kur`u yeniden çalıştır.
 - **"Python 3.11 ya da daha yenisi bulunamadı".** Python 3.11 veya daha yenisini kur. Windows'ta
   python.org'dan kur; Store yer tutucusu kabul edilmez.
-- **`durum`: "Kayıtlı Python çalışmıyor ya da doğrulanamadı".** Python güncellenmiş ya da
-  kaldırılmış olabilir. `kur --istemci <uygulama>` komutunu yeniden çalıştır, sonra uygulamayı
-  yeniden aç.
+- **`durum`'da Python "bulunamadı", "dosya kur'dan sonra değişmiş" ya da "eski kayıt".** Python
+  güncellenmiş, kaldırılmış ya da kayıt eski olabilir. `kur --istemci <uygulama>` komutunu yeniden
+  çalıştır, sonra uygulamayı yeniden aç.
 - **`durum`: "doğrulanmadı: kayıt kur'un yazdığıyla aynı değil".** Kayda elle ya da başka bir
   araçla dokunulmuş. Bilerek yapmadıysan, `durum`un gösterdiği komutla (`--zorla` ile) yeniden yaz.
 - **"Ayar dosyası bu işlem sürerken değişti (istemci açık olabilir)".** Uygulamadan tamamen çık,
@@ -303,17 +331,20 @@ Vault'u tamamen kaldırıyorsan da `sohbet kaldir` vault'u silmeden önce yapıl
 - **"Birden çok olası ayar dosyası var" ya da "Sunucu listesi beklenen biçimde yazılmamış".**
   Komut dosyaya dokunmaz ve elle eklenecek kaydı ekrana yazar. Onu, `durum`un gösterdiği dosyaya
   ekle. Windows'ta Store'dan kurulan Claude Desktop'ta iki ayar dosyası bulunabilir.
-- **Vault'u taşıdın ya da adını değiştirdin.** Bu sürümde sohbet her aramada "Beyin şu an meşgul"
-  der; beklemek düzeltmez. Önce Beyin'in kendi taşıma adımını yap
-  ([vault'u taşımak](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak)), sonra yeni
-  yerden `kur --istemci <uygulama> --replace` çalıştır.
+- **Vault'u taşıdın ya da adını değiştirdin.** Sohbet şunu der: "Beyin dizini bu kasanın eski
+  konumuna bağlı; kasa taşınmış ya da yeniden adlandırılmış görünüyor." Önce Beyin'in kendi taşıma
+  adımını yap ([vault'u taşımak](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak),
+  `install_v3.py --rebind-state`), sonra yeni yerden `kur --istemci <uygulama> --replace` çalıştır ve
+  uygulamayı yeniden başlat.
 - **"Beyin dizini henüz hazır değil".** Yeni kurulmuş bir vault'ta dizin henüz oluşmamış olabilir.
   Vault klasöründe `python3 beyin.py sync` çalıştır.
-- **Model bir notu bulamıyor.** Not gizli, yerel kalmaya işaretli, dışlanmış bir klasörde, yardımcı
-  klasörde ya da henüz işlenmemiş bir gelen kutusu kartı olabilir. "Beyin'de erişebildiğim notlarda
-  bulunamadı" cevabı, notun yok olduğu anlamına gelmez.
+- **Model bir notu bulamıyor.** Not gizli, yerel kalmaya işaretli, gizlilik değeri alışılmadık
+  yazılmış, 4 MiB'tan büyük, dışlanmış ya da yardımcı bir klasörde, ya da henüz işlenmemiş bir gelen
+  kutusu kartı olabilir. "Beyin'de erişebildiğim notlarda bulunamadı" cevabı, notun yok olduğu
+  anlamına gelmez.
 - **"Beyin şu an meşgul" ya da "Beyin bu isteği zamanında bitiremedi".** Başka bir Beyin işlemi
-  dizini kullanıyor. Biraz bekleyip yeniden sor. Bir araç 40 saniyede bitmezse model bu cevabı alır.
+  dizini kullanıyor ya da aynı anda dört istek zaten sürüyor. Biraz bekleyip yeniden sor. Bir araç
+  40 saniyede bitmezse model bu cevabı alır.
 - **"Gelen kutusu şu an başka bir yakalama tarafından kullanılıyor".** Birazdan aynı metinle yeniden
   dene; ikinci kart yazılmaz.
 - **"Bu oturumda çok fazla yakalama yapıldı".** Biraz bekle ya da kalanları bilgisayarda Yakala ile ekle.
@@ -328,36 +359,61 @@ Vault'u tamamen kaldırıyorsan da `sohbet kaldir` vault'u silmeden önce yapıl
 Vault'u birden çok bilgisayarda kullanıyorsan `kur`u her bilgisayarda ayrı çalıştır; kayıt ve kayıt
 defteri bilgisayara özeldir.
 
+## Bilinen sınırlar
+
+- Arama maskelenmemiş metin üzerinde sıralanır (yukarıda, "Neler paylaşılır").
+- Gelen kutusu, kaydetmeden hemen önce bağlantı ve beklenmeyen dosya için denetlenir; bu denetim
+  ile Yakala'nın kartı yazması arasında kısa bir aralık kalır. Bu aralığı ancak Yakala'nın kendisi
+  kapatabilir.
+- Gösterilebilir bir notun tutamağını çözmek, bilinmeyen bir tutamağı reddetmekten bir dosya okuması
+  daha fazla iş yapar; cevaplar aynıdır.
+- Windows'ta yedek dosyaları özel izinlerle açılmaz, klasörün izinlerini alır.
+- Ayar dosyası iki `kur` çalıştırması arasında başka bir hedefe giden sembolik bağlantıya
+  çevrilirse bu fark edilmez.
+- Kayıtlı komut Python'u yalıtılmış kipte (`-I`) başlatmaz.
+- Açık bir uygulama kendi ayar dosyasını tam `kur` yazarken yazarsa onun yazdığı kaybolabilir; bu
+  yüzden kurulumdan önce uygulamadan çık.
+
 ## Neler denendi, neler denenmedi
 
 Bu bölüm sürüm sürüm güncellenir. Burada yazmayan bir uygulama ya da sistem için "çalışıyor"
 denemez.
 
-- **Bu sürümün kodu:** otomatik testler (protokol döngüsü, araçlar ve kapıları, kayıt komutları)
-  macOS'ta Python 3.11 ve 3.14 ile geçti. Ayrıca macOS'ta, sahte bir ev klasöründe üç uygulamanın
-  ayar dosyasına `kur`, `durum`, `kaldir` uygulandı ve sunucu bir deneme istemcisiyle baştan sona
-  konuşturuldu (arama, tutamakla okuma, gizli ve talimat dosyalarının reddi, kart yazımı, sır reddi,
-  yakalama sınırı, salt okunur biçim, güncellemede kapanma). Bu sürüm gerçek bir sohbet
-  uygulamasında henüz çalıştırılmadı.
-- **Bir önceki yapım, gerçek istemcilerle:** macOS'ta komut satırı istemcileri Claude Code 2.1.341
-  ve Codex 0.174.0 ile denendi. İkisi de bağlandı, beş aracı listeledi; "nerede kalmıştık",
-  "ne karar vermiştik ve neden", "açık işlerim" ve "kaydet" isteklerinde doğru aracı doğru sırayla
-  çağırdı; Türkçe harfler bozulmadı; gizli not ve sahte anahtar istemciye hiç ulaşmadı; kayıt
-  komutları sahte ev klasöründe üç ayar dosyasını bayt bayt korudu. O denemede görülen üç sorun bu
-  sürümde düzeltildi, ama düzeltmeler gerçek istemcide yeniden denenmedi: Claude Code modele
-  yalnız yapılandırılmış sonucu gösteriyordu (yönlendirme cümleleri artık orada da var), model
-  kullanıcının söylemediği bir "neden" uydurup karta yazdırdı (alan kaldırıldı), Codex kart yolunun
-  başındaki simgeyi düşürdü (artık simgesiz bir konum etiketi de veriliyor). Codex o bilgisayarın
-  ayarlarıyla kaydetme aracını izin sormadan çalıştırdı; bu, uygulamanın ayarına bağlıdır.
+- **Otomatik testler:** son yapımda beş test modülünde 242 test macOS'ta Python 3.11 ve 3.14 ile
+  geçti. Tam test takımı bir önceki yapımda 329 modül ve 6151 testle hatasız geçti; ondan sonraki
+  değişiklik yalnız araç açıklamalarını, sınır değerinin indirilmesini ve bazı cümleleri değiştirdi.
+  Beyin'in güncel ana dalıyla (3.25.0) deneme birleştirmesi çakışmasız oldu ve aynı 242 test orada
+  da geçti; o ağaçta tam takım bu belge yazılırken çalışıyordu.
+- **Elle, sahte ev klasöründe (macOS):** `kur`, `durum`, `kaldir` üç uygulamanın ayar dosyasında
+  denendi; sunucu bir deneme istemcisiyle baştan sona konuşturuldu (arama, tutamakla okuma, gizli,
+  talimat, büyük ve gizlilik değeri alışılmadık notların reddi, kart yazımı, sır reddi, yakalama
+  sınırı, taşınan vault mesajı, güncellemede kapanma).
+- **Kırmızı takım son doğrulaması** (bir önceki yapım, 3.000 notluk deneme vault'u): önceki bütün
+  bulgular kapandı; açık kalan tek konu bilinçli olarak eklenmeyen kod oturumu korumasıdır. `durum`
+  hiç süreç başlatmadı. Ölçümler makine çok yüklüyken (yük ortalaması 44 ile 52) alındı, bu yüzden
+  yalnız karşılaştırma içindir: ilk arama (dizin tazelemesiyle) 2,1 ile 3,0 saniye, sonraki aramalar
+  0,8 ile 2,1 saniye, tutamakla okuma ortanca 84 ile 132 milisaniye, görev listesi 0,3 ile 1,0
+  saniye, açılış 0,03 ile 0,16 saniye. Okuma maliyeti vault büyüdükçe doğrusal artar.
+- **Gerçek istemciler, yalnız komut satırı:** macOS'ta Claude Code 2.1.341 ve Codex 0.174.0. Son
+  iki deneme düzeltme turlarından sonraki iki yapımda yapıldı. İkisi de bağlandı; Türkçe harfler
+  bozulmadı; gizli not ve sahte anahtar hiçbir istemci kaydına geçmedi; "ne karar vermiştik ve
+  neden" sorusunda arayıp tutamakla okudu ve kaynağı verdi; kaydetmede yalnız metni gönderdi ve
+  konumu simgesiyle birlikte aynen aktardı; salt okunur Codex dört aracı gördü ve kaydedemediğini
+  söyledi. Kayıt komutları sahte ev klasöründe üç ayar dosyasını bayt bayt geri getirdi.
+  "Nerede kalmıştık" için Codex iki denemenin ikisinde de `beyin_ac` yerine aramayı seçti; araç
+  açıklaması buna göre düzeltildi ve son yapımda beş denemenin beşi (Codex üç, Claude Code iki)
+  önce `beyin_ac`'yi çağırdı. Kaynağı düz metin yazma Codex'te üçte üç, Claude Code'da ikide bir
+  oldu. Sınırın üstünde istenen sonuç sayısı hatasız indirildi.
 - **Daha önceki deneme sunucusu:** Antigravity'nin `agy` aracıyla da çalıştı. Antigravity o
-  denemede sunucunun genel talimatını okumadı; araçları gerektikçe yüklediği için orada "Beyin'de
-  ara" diye açıkça söylemek daha güvenilirdir.
+  denemede sunucunun genel talimatını okumadı; orada "Beyin'de ara" diye açıkça söylemek daha
+  güvenilirdir.
 - **Hiç denenmedi:** Claude Desktop uygulamasının kendisi, ChatGPT masaüstündeki Codex, Antigravity
-  masaüstü uygulamasının bu ayar dosyasını okuması; Windows ve Linux'un tamamı. Windows yolları ve
-  Store kurulumundaki iki ayar dosyası yalnız testlerde, metin olarak denetlendi.
-- **Bilinmeyen:** çalışan bir uygulamanın kendi ayar dosyasını yeniden yazıp yazmadığı; Codex'in
-  dosyayı yeniden yazarken Beyin işaret satırlarını koruyup korumadığı (korumazsa `kaldir` elle
-  silmeni ister, `durum` uyarır).
+  uygulaması; Windows ve Linux'un tamamı. Windows yolları, Store kurulumundaki iki ayar dosyası ve
+  Windows'a özgü kilit ve dosya oluşturma yolları yalnız testlerde, taklitlerle denetlendi.
+- **Bilinmeyen:** Codex'in dosyayı yeniden yazarken Beyin işaret satırlarını koruyup korumadığı
+  (korumazsa `kaldir` elle silmeni ister, `durum` uyarır). Denemeler sırasında açık bir Claude
+  Desktop uygulamasının, kimse dokunmazken kendi ayar dosyasını yeniden yazdığı görüldü; bunun
+  uygulamadan geldiği doğrulanmadı, ama kurulumdan önce uygulamadan çıkmak için bir neden daha.
 
 İlgili: [Yakala ve Hatırla](YAKALA.md) (bir notu önce kendin görüp seçerek sohbete taşımak için
 Hatırla var), [Kapı](KAPI.md), [gerçek istemci kontrolleri](LIVE-CLIENTS.md), neden böyle
