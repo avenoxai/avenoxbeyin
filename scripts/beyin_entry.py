@@ -2010,6 +2010,18 @@ def main(argv=None):
             # Optional local web view; only this explicit command ever starts it.
             import beyin_v3_web as web
             return web.main((['--json'] if force_json else []) + argv[1:], vault=vault, state=state, cli=cli)
+        if argv and argv[0] == 'sohbet':
+            # Chat tools for desktop clients. `calistir` is the command a client starts: its
+            # stdout belongs to the protocol from the first byte, so it prints nothing here and
+            # every problem above already went to stderr.
+            if argv[1:2] == ['calistir']:
+                import beyin_v3_sohbet as sohbet
+                return sohbet.main(argv[1:], vault=vault, state=state, cli=cli)
+            if argv[1:2] and argv[1] in ('kur', 'kaldir', 'durum'):
+                import beyin_v3_sohbet_kur as sohbet_kur
+                return sohbet_kur.main(argv[1:] + (['--json'] if force_json else []), vault=vault, state=state)
+            print('Kullanım: beyin.py sohbet kur | kaldir | durum | calistir', file=sys.stderr)
+            return 2
         if argv and argv[0] in ('update', 'rollback', 'recover'):
             import argparse
             import beyin_v3_update as updater
