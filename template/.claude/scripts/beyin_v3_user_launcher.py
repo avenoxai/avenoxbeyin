@@ -108,6 +108,17 @@ def update_path(directory, data, config, remove=False):
             stream.write(block)
 
 
+def runnable(path):
+    """True for an executable file; a candidate the user cannot look at is simply not one.
+
+    Python 3.11's pathlib raises PermissionError for a file inside an untraversable PATH entry
+    (another user's bin folder, a folder macOS privacy settings deny); shutil.which skips it."""
+    try:
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+    except (OSError, ValueError):
+        return False
+
+
 def native(client, suffixes=None):
     # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
     for item in os.get_exec_path():
@@ -116,9 +127,41 @@ def native(client, suffixes=None):
             continue
         for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
             path = folder / (client + suffix)
-            if path.is_file() and os.access(path, os.X_OK):
+            if runnable(path):
                 return path
     raise ValueError(f'{client} PATH üzerinde bulunamadı')
+
+
+def path_command(name):
+    """A `name` command a shell would run from an absolute PATH entry, or None.
+
+    shutil.which also looks in the current folder on Windows, and launcher install runs from
+    the vault, whose own beyin.py would count as a command when PATHEXT lists .PY."""
+    suffixes = ('',)
+    if os.name == 'nt':
+        pathext = [ext.strip() for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(';')]
+        suffixes = tuple(dict.fromkeys([ext for ext in pathext if ext] + ['.ps1']))
+    for item in os.get_exec_path():
+        folder = Path(item.strip().strip('"'))
+        if not folder.is_absolute():
+            continue
+        for suffix in suffixes:
+            path = folder / (name + suffix)
+            if runnable(path):
+                return path
+    return None
+
+
+def client_environment():
+    """The client's environment: on Windows no bare command name resolves from the vault.
+
+    The client runs with the vault as current folder. cmd.exe running a .cmd shim, and Windows
+    process lookups in the client's own children, would otherwise try that folder first."""
+    if os.name != 'nt':
+        return None
+    env = {key: value for key, value in os.environ.items() if key.upper() != 'NODEFAULTCURRENTDIRECTORYINEXEPATH'}
+    env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return env
 
 
 # npm's cmd-shim emits these fixed commands for unmodified global Windows shims.
@@ -299,7 +342,7 @@ def manage_locked(vault, opt, directory, config, report):
     if opt.add_path:
         data['add_path'] = True
     if not command.exists():
-        other = shutil.which('beyin')
+        other = path_command('beyin')
         if not other and os.name == 'nt':
             # A dormant .cmd/.ps1 in this directory would acquire a new competitor on PATH.
             other = next((directory / ('beyin' + ext) for ext in ('.cmd', '.bat', '.com', '.ps1')
@@ -357,7 +400,7 @@ def entry(vault, argv):
                   any(not re.fullmatch(r'[\w ./\\:=+@,\-]*', x) for x in args)):
                 raise ValueError('Özel .cmd istemcisi için bu argüman desteklenmiyor. '
                                  'İstemcinin .exe veya standart npm kurulumunu kullanın.')
-        return subprocess.call([*program, *args], cwd=vault)
+        return subprocess.call([*program, *args], cwd=vault, env=client_environment())
     except (OSError, KeyError, ValueError, StopIteration) as exc:
         print(f'Beyin launcher: {exc}', file=sys.stderr)
         return 1
