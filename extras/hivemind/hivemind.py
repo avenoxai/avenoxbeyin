@@ -2456,7 +2456,7 @@ def komut_guncelle(a):
                     (yedek / ad).write_bytes((paket / ad).read_bytes())
             except OSError as hata:
                 raise Hata("paketin eski dosyaları yedeklenemedi (%s); hiçbir şey değişmedi" % type(hata).__name__)
-        hazir = {}
+        hazir, yerlesen = {}, []
         try:
             for ad in degisen:  # önce hepsi yazılır, sonra yerine konur: yarım güncelleme kalmasın
                 no, hazir[ad] = tempfile.mkstemp(prefix=ad + ".", dir=str(paket))
@@ -2464,11 +2464,34 @@ def komut_guncelle(a):
                     cikti.write(yeni[ad])
                 os.chmod(hazir[ad], 0o644)
             for ad in sorted(degisen, key=lambda ad: ad == "hivemind.py"):  # betik en son
-                os.replace(hazir.pop(ad), paket / ad)
+                os.replace(hazir[ad], paket / ad)
+                del hazir[ad]
+                yerlesen.append(ad)
         except OSError as hata:
             for kalan in hazir.values():
                 sil(kalan)
-            raise Hata("paket klasörüne yazılamadı (%s): %s" % (paket, type(hata).__name__))
+            # Yerine konmuş dosyalar eski haline döner: paket ya tümüyle yeni ya tümüyle eski kalır.
+            geri_alindi = True
+            for ad in yerlesen:
+                try:
+                    if yedek and duz_dosya(yedek / ad):
+                        no, gecici_ad = tempfile.mkstemp(prefix=ad + ".", dir=str(paket))
+                        try:
+                            with os.fdopen(no, "wb") as cikti:
+                                cikti.write((yedek / ad).read_bytes())
+                            os.chmod(gecici_ad, 0o644)
+                            os.replace(gecici_ad, paket / ad)
+                        except OSError:
+                            sil(gecici_ad)
+                            raise
+                    elif not sil(paket / ad):
+                        geri_alindi = False
+                except OSError:
+                    geri_alindi = False
+            raise Hata("paket klasörüne yazılamadı (%s): %s; %s" % (
+                paket, type(hata).__name__,
+                "hiçbir şey değişmedi" if geri_alindi else
+                "paket yarım kaldı, eski dosyalar burada: %s" % (yedek or "yedek yok")))
         for ad in fazla:
             sil(paket / ad)
         if degisti:

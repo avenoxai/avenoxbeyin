@@ -1643,6 +1643,34 @@ class HivemindPackTest(unittest.TestCase):
         self.assertEqual(self.update(copy / "hivemind.py", source, "--dal", "yok-boyle-dal")[0], 1)
         self.assertEqual(self.remote_files(), ["HIVEMIND.md"])  # updating never writes to the hive
 
+    def test_an_update_that_fails_while_replacing_files_leaves_the_old_pack_whole(self):
+        source = self.official()
+        (source / "extras/hivemind/README.md").write_text("yeni belge", encoding="utf-8")
+        (source / "extras/hivemind/SKILL.md").write_text("yeni skill", encoding="utf-8")
+        self.commit(source, "belgeler de değişti")
+        copy = self.base / "kopya"
+        copy.mkdir()
+        for name in ("hivemind.py", "README.md", "SKILL.md"):
+            (copy / name).write_bytes((PACK / name).read_bytes())
+        before = {name: (copy / name).read_bytes() for name in ("hivemind.py", "README.md", "SKILL.md")}
+        real = os.replace
+
+        def refuse_the_script(src, dst, *args, **kwargs):
+            if Path(dst) == copy / "hivemind.py":
+                raise PermissionError("locked")
+            return real(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "replace", refuse_the_script):
+            code, out, err = self.update(copy / "hivemind.py", source)
+        self.assertEqual(code, 1)
+        self.assertIn("hiçbir şey değişmedi", err)
+        self.assertEqual({name: (copy / name).read_bytes() for name in before}, before)
+        self.assertEqual(sorted(p.name for p in copy.iterdir()), ["README.md", "SKILL.md", "hivemind.py"])
+        # The same update goes through once the file can be replaced.
+        code, out, err = self.update(copy / "hivemind.py", source)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((copy / "README.md").read_text(encoding="utf-8"), "yeni belge")
+
     @unittest.skipIf(os.name == "nt", "launchd is macOS only")
     def test_a_pack_inside_a_clone_is_fast_forwarded_and_the_sentinel_restarted(self):
         source = self.official()
