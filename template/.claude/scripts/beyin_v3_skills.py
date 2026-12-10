@@ -48,12 +48,17 @@ def _backup_root(skills_root, vault):
     carry parked skills and staged copies out of the vault, so it is refused, never followed.
     """
     root = Path(skills_root).parent / BACKUP_DIR
+    refused = ValueError('skill backup folder must be a plain folder inside the vault')
+    # The skills root can link back into the vault while its parent sits outside;
+    # nothing, not even an empty folder, is created there.
+    if not _real(root.parent).is_relative_to(vault):
+        raise refused
     try:
         root.lstat()
     except FileNotFoundError:
         root.mkdir(exist_ok=True)
     if not _plain_dir(root) or not _real(root).is_relative_to(vault):
-        raise ValueError('skill backup folder must be a plain folder inside the vault')
+        raise refused
     # Backups pile up with every mirrored edit; keep them out of a versioned vault.
     # Created only, never through an existing name: a planted link stays unwritten.
     # Bytes through a binary descriptor: a Windows text-mode one would turn the line

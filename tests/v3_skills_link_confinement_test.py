@@ -196,6 +196,20 @@ class SkillLinkConfinementTest(unittest.TestCase):
         self.assertTrue(crt.opened)
         self.assertEqual((self.vault / '.claude/.skill-backups/.gitignore').read_bytes(), b'*\n')
 
+    def test_backup_folder_is_never_created_through_a_linked_parent(self):
+        # `.agents` leaves the vault while its `skills` link comes back in: the skills root
+        # itself is inside, but the backup folder beside it would not be.
+        inside = self.vault / 'real-skills'
+        parked = inside / '.v3-backup-old'
+        parked.mkdir(parents=True)
+        (parked / 'SKILL.md').write_text('original', encoding='utf-8')
+        self.link(self.outside / 'skills', inside)
+        self.link(self.vault / '.agents', self.outside)
+        result = self.skills.sync_skills(self.vault, self.state, mode='copy')
+        self.assertEqual(self.outside_entries(), ['skills'])
+        self.assertTrue((parked / 'SKILL.md').is_file())
+        self.assertIn('.v3-backup-old', result['conflicts'])
+
     def test_looping_skill_link_does_not_wedge_the_queue(self):
         self.link(self.vault / '.claude/skills/loop', 'loop')
         result, health = self.drain_one()
