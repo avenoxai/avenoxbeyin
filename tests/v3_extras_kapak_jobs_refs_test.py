@@ -201,6 +201,26 @@ class JobsRefsTest(unittest.TestCase):
                 self.assertEqual(bodies, [])
                 self.assertIn("geçersiz yol", stderr)
 
+    def test_nul_paths_are_refused_even_when_resolve_does_not_raise(self):
+        # Windows with Python 3.13+ (gh-106242): non-strict realpath swallows the ValueError for a NUL byte
+        # and returns the path as is, so the message must not depend on resolve() raising.
+        posix_realpath = os.path.realpath
+
+        def windows_like_realpath(path, *args, **kwargs):
+            text = os.fspath(path)
+            if "\x00" in text and not kwargs.get("strict", False):
+                return os.path.normpath(os.path.abspath(text))
+            return posix_realpath(path, *args, **kwargs)
+        rows = ({"id": "k1", "prompt_file": "a\u0000b.txt"},
+                {"id": "k1", "prompt": "p", "refs": ["a\u0000b.png"]},
+                {"id": "k1", "prompt": "p", "refs": [str(self.tmp / "a\u0000b.png")]})
+        for row in rows:
+            with self.subTest(row=row), mock.patch.object(os.path, "realpath", windows_like_realpath):
+                code, stdout, stderr, bodies = self.run_api(self.jobs(row))
+                self.assertEqual(code, 2, stdout + stderr)
+                self.assertEqual(bodies, [])
+                self.assertIn("geçersiz yol", stderr)
+
     def test_oversized_image_ref_is_refused(self):
         big = self.tmp / "buyuk.png"
         big.write_bytes(png_bytes() + b"\x00" * 4096)

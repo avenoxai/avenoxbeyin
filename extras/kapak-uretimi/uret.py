@@ -328,13 +328,21 @@ def build_jobs(args, yol):
         jsonl = Path(args.jobs).expanduser()
         here = jsonl.resolve().parent
 
+        def gecersiz_yol(p, n, field):
+            die(f'{jsonl.name}:{n} "{field}" içinde geçersiz yol: {p!r}')
+
         def cozulmus(p, n, field):
+            # NUL baytı açıkça reddedilir: Windows'ta Python 3.13+ resolve() bunda hata vermeden yolu geri döndürür.
+            if '\x00' in p:
+                gecersiz_yol(p, n, field)
             try:
                 return (here / Path(p).expanduser()).resolve()
-            except (OSError, RuntimeError, ValueError):  # NUL baytı, bağlantı döngüsü
-                die(f'{jsonl.name}:{n} "{field}" içinde geçersiz yol: {p!r}')
+            except (OSError, RuntimeError, ValueError):  # bağlantı döngüsü, okunamayan yol
+                gecersiz_yol(p, n, field)
 
         def yerel(p, n):
+            if '\x00' in p:
+                gecersiz_yol(p, n, 'refs')
             path = Path(p).expanduser()
             return str(path if path.is_absolute() else cozulmus(p, n, 'refs'))
 
