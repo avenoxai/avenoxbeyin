@@ -52,6 +52,9 @@ AGENTS_IMPORT, CLAUDE_IMPORT = managed.AGENTS_IMPORT, managed.CLAUDE_IMPORT
 SKILL_ROOTS, USER_REGION_FILES = managed.SKILL_ROOTS, managed.USER_REGION_FILES
 line_endings_only = managed.line_endings_only
 is_component_excluded = managed.is_component_excluded
+# _install has a local named `managed`; it reaches these through module names.
+AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
+unpaired_marker_line = managed.unpaired_marker_line
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
 ANTIGRAVITY_EDIT_MATCHER = "^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$"
 LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-end", "pre-compact", "prompt-counter") for suffix in (".sh", ".ps1"))
@@ -699,7 +702,7 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
         if name in ("AGENTS.md", "CLAUDE.md", ".beyin-runtime.json"):
             return managed.owned_text_unchanged(name, baseline, current, user_excluded)
         if name == ".codex/config.toml":
-            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()))
+            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode()))
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
@@ -722,12 +725,21 @@ def blank(text):
     return not text.replace("\ufeff", "").strip()
 
 
-def without_block(text):
+def unpaired_block_refusal(name, text):
+    """Refuse a router whose block marker lines do not pair up, before anything is written."""
+    line = unpaired_marker_line(text)
+    if line is not None:
+        raise ValueError(name + " line " + str(line) + ": Beyin block marker without its partner; remove that "
+                         "line or restore the whole block, then run the install or update again. Nothing was changed.")
+
+
+def without_block(text, name="AGENTS.md"):
     """Router text outside the managed block. A block between two user paragraphs leaves one blank line."""
+    unpaired_block_refusal(name, text)
     def unblock(match):
         if blank(text[:match.start()]) or blank(text[match.end():]): return ""
         return "\r\n\r\n" if "\r\n" in match.group(0) else "\n\n"
-    outside = re.sub(r"(?:\r?\n)*" + re.escape(START) + r".*?" + re.escape(END) + r"(?:\r?\n)*", unblock, text, flags=re.S)
+    outside = re.sub(r"(?:\r?\n)*" + AGENTS_BLOCK.pattern + r"(?:\r?\n)*", unblock, text, flags=re.S | re.M)
     if not blank(outside) and text.endswith("\n") and not outside.endswith("\n"):
         outside += "\r\n" if text.endswith("\r\n") else "\n"
     return outside
@@ -758,22 +770,86 @@ def unmanaged_json(name, data, previous, kept, vault=None, retired=None):
     return data
 
 
+# The root [features] header in each legal spelling (spaces in the brackets, a quoted key, a
+# trailing comment), any table header, and the dotted form of the switch.
+FEATURES_HEADER = re.compile(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
+TABLE_HEADER = re.compile(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
+DOTTED_HOOKS = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
+DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
+
+
+def features_table(text):
+    """(header match, end of the table) of the root [features] table; None without a header."""
+    section = FEATURES_HEADER.search(text)
+    if section is None:
+        return None
+    end = TABLE_HEADER.search(text, section.end())
+    return section, end.start() if end else len(text)
+
+
+def codex_hooks_enabled(text):
+    """config.toml text with Codex hooks switched on under [features], every other value kept.
+
+    The table may have a header in any legal spelling or exist only through dotted keys, where a
+    second [features] header would be a duplicate table. A file that parses is parsed again after
+    the edit, and an edit that does not parse or changes any other value is refused before
+    anything is written. A file that did not parse before is edited as it always was."""
+    try:
+        import tomllib
+    except ImportError:  # no TOML reader before Python 3.11
+        tomllib = None
+    before = None
+    if tomllib is not None:
+        try:
+            before = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            before = None
+    found = features_table(text)
+    if found:
+        section, stop = found
+        body = text[section.end():stop]
+        body = re.sub(r"(?m)^hooks\s*=.*$", "hooks = true", body) if re.search(r"(?m)^hooks\s*=", body) else "\nhooks = true\n" + body
+        edited = text[:section.end()] + body + text[stop:]
+    elif before is not None and "features" in before:
+        # Defined by dotted keys (or an inline table, which the check below refuses): a root dotted
+        # key joins them, at the top where root keys belong.
+        edited = (DOTTED_HOOKS.sub("features.hooks = true\n", text, count=1) if DOTTED_HOOKS.search(text)
+                  else "features.hooks = true\n" + text)
+    else:
+        edited = text + "\n[features]\nhooks = true\n"
+    if before is not None:
+        expected = deepcopy(before)
+        table = expected.setdefault("features", {})
+        try:
+            after = tomllib.loads(edited)
+        except tomllib.TOMLDecodeError:
+            after = None
+        if not isinstance(table, dict) or after != dict(expected, features=dict(table, hooks=True)):
+            raise ValueError(".codex/config.toml: `hooks = true` cannot be added under [features] in the form this "
+                             "file uses; add it there yourself, then run the install or update again. Nothing was changed.")
+    return edited
+
+
 def unmanaged_toml(text, original):
     """config.toml with the installer's `hooks = true` undone in place; None when that line is gone."""
-    section = re.search(r"(?m)^\[features\]\s*$", text)
+    found = features_table(text)
     line = None
-    if section:
-        end = re.search(r"(?m)^\[", text[section.end():])
-        stop = section.end() + end.start() if end else len(text)
+    if found:
+        section, stop = found
         body = text[section.end():stop]
         line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(?:\r?\n|$)", body)
     if line is None:
-        return None
-    before = re.search(r"(?m)^\[features\]\s*$", original)
+        # The dotted form, written where the table has no header: the original's own line comes back.
+        dotted = DOTTED_HOOKS_ON.search(text)
+        if dotted is None:
+            return None
+        prior = DOTTED_HOOKS.search(original)
+        return text[:dotted.start()] + (prior.group(0) if prior else "") + text[dotted.end():]
+    before_found = features_table(original)
+    before = before_found[0] if before_found else None
     prior = ""
     if before:
-        end = re.search(r"(?m)^\[", original[before.end():])
-        found = re.search(r"(?m)^hooks\s*=.*(?:\r?\n|$)", original[before.end():][:end.start() if end else None])
+        found = re.search(r"(?m)^hooks\s*=.*(?:\r?\n|$)", original[before.end():before_found[1]])
         if found:
             # The original's own value comes back; keep the line break the following text relies on.
             prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line.group(0)[len(line.group(0).rstrip("\r\n")):]
@@ -795,9 +871,11 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
         return original
     try:
         if name in ("AGENTS.md", "CLAUDE.md"):
-            outside = without_block(current.decode("utf-8"))
+            if line_endings_only(original, current):
+                return original  # nothing of V3's in it, whatever marker lines it carried before install
+            outside = without_block(current.decode("utf-8"), name)
             if original is not None:
-                same = comparable(outside) == comparable(without_block(original.decode("utf-8", errors="replace")))
+                same = comparable(outside) == comparable(without_block(original.decode("utf-8", errors="replace"), name))
                 return original if same else outside.encode("utf-8")
             # The import line is V3's only in the import-only file it created (#84).
             if blank(outside) or (name == "CLAUDE.md" and outside.replace("\ufeff", "").strip() == "@AGENTS.md"):
@@ -1045,11 +1123,23 @@ def repair_bound_logs(state, vault):
     return repaired
 
 
+def plan_drift(updater, vault, state, operations):
+    """Names whose target now holds neither the bytes the plan read nor the planned bytes."""
+    moved = []
+    for operation in operations:
+        path = updater._destination(vault, state, operation)
+        actual = path.read_bytes() if path.exists() else None
+        if actual not in (updater.decode(operation['old']), updater.decode(operation['new'])):
+            moved.append(operation['name'])
+    return moved
+
+
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
              keep_customized=(), exclude_components=(), include_components=(), rebind_state=False):
     vault, state = vault.resolve(), state.resolve()
-    if not vault.is_dir() or state == vault or vault in state.parents:
+    # By file identity too: another letter case or Unicode form of the vault folder is the vault.
+    if not vault.is_dir() or inside_root(state, vault):
         raise ValueError("Existing vault and state outside vault required")
     if not (uninstall or plan_only):
         # Create the state root, then resolve it again. On Windows a path under a
@@ -1059,10 +1149,12 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         # outside it read the same string and reach different directories.
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         state = state.resolve()
-        if state == vault or vault in state.parents:
+        if inside_root(state, vault):
             raise ValueError("Existing vault and state outside vault required")
     manifest_path = state / "v3-install.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"files": {}}
+    # The bytes the plan starts from: the transaction re-reads them under the updater lock.
+    manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
+    manifest = json.loads(manifest_bytes.decode("utf-8")) if manifest_bytes is not None else {"files": {}}
     if uninstall:
         spec = importlib.util.spec_from_file_location("beyin_uninstall_transaction", ROOT / "template/.claude/scripts/beyin_v3_update.py")
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
@@ -1350,16 +1442,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         add(".agents/hooks.json", jbytes(data))
     cfg = vault / ".codex/config.toml"
     text = cfg.read_text(encoding="utf-8") if cfg.exists() else ""
-    section = re.search(r"(?m)^\[features\]\s*$", text)
-    if section:
-        end = re.search(r"(?m)^\[", text[section.end():])
-        stop = section.end() + end.start() if end else len(text)
-        body = text[section.end():stop]
-        body = re.sub(r"(?m)^hooks\s*=.*$", "hooks = true", body) if re.search(r"(?m)^hooks\s*=", body) else "\nhooks = true\n" + body
-        text = text[:section.end()] + body + text[stop:]
-    else:
-        text += "\n[features]\nhooks = true\n"
-    add(".codex/config.toml", text.encode())
+    add(".codex/config.toml", codex_hooks_enabled(text).encode())
     # The block carries no machine path (#112): AGENTS.md may be synced between machines with
     # git, and beyin.py finds this machine's runtime through .beyin-runtime.json.
     block = f"""{START}
@@ -1389,12 +1472,14 @@ On an empty local context search, use a configured note-language hint to retry w
                 continue
             current_bytes = path.read_bytes()
             text = current_bytes.decode("utf-8")
-            outside = without_block(text)
             item = manifest.get("files", {}).get(name)
+            if item is None and unpaired_marker_line(text) is not None:
+                continue  # not V3's file, and which of its lines a block would hold is unclear: left as it is
+            outside = without_block(text, name)
             original_bytes = base64.b64decode(item["original"]) if item and item.get("original") is not None else None
             if item is None:
                 # Not a file V3 created or changed: never delete it; only strip a stray block.
-                cleaned = outside.encode("utf-8") if START in text else current_bytes
+                cleaned = outside.encode("utf-8") if AGENTS_BLOCK.search(text) else current_bytes
             elif original_bytes is not None:
                 same = comparable(outside) == comparable(original_bytes.decode("utf-8", errors="replace"))
                 cleaned = original_bytes if same else outside.encode("utf-8")
@@ -1414,25 +1499,32 @@ On an empty local context search, use a configured note-language hint to retry w
         for name in ("AGENTS.md", "CLAUDE.md"):
             path = vault / name
             text = path.read_text(encoding="utf-8") if path.exists() else ""
+            # A CLAUDE.md symlinked to AGENTS.md was already planned through AGENTS.md.
+            if name == "CLAUDE.md" and path.resolve() == (vault / "AGENTS.md").resolve(): continue
+            # The block is decided by whole marker lines that pair up, never by a marker named in
+            # prose: a lone or inline marker must neither hide the block nor take the user's lines.
+            unpaired_block_refusal(name, text)
+            has_block = AGENTS_BLOCK.search(text) is not None
             if name == "CLAUDE.md":
-                # A CLAUDE.md symlinked to AGENTS.md was already planned through AGENTS.md.
-                if path.resolve() == (vault / "AGENTS.md").resolve(): continue
                 item = manifest["files"].get(name)
-                outside = re.sub(r"\n*" + re.escape(START) + r".*?" + re.escape(END), "", text, flags=re.S)
+                outside = re.sub(r"\n*" + AGENTS_BLOCK.pattern, "", text, flags=re.S | re.M)
                 # Absent, or the block-only file an earlier install created (an edited block still conflicts below).
                 if not path.exists() or (item is not None and item["original"] is None and not outside.strip()):
                     add(name, CLAUDE_IMPORT)
                     continue
                 if AGENTS_IMPORT.search(outside):
-                    if item is not None or START in text: add(name, outside.encode())
+                    if item is not None or has_block: add(name, outside.encode())
                     continue
-            text = re.sub(re.escape(START) + r".*?" + re.escape(END), lambda _: block, text, flags=re.S) if START in text else text.rstrip() + "\n\n" + block + "\n"
+            text = AGENTS_BLOCK.sub(lambda _: block, text) if has_block else text.rstrip() + "\n\n" + block + "\n"
+            if block not in text:
+                raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
             add(name, text.encode())
     conflicts = []
+    seen = {}  # what each planned file held when it was checked; the journal's `old`
     for name in planned:
         item = manifest["files"].get(name)
         path = vault / name
-        current = path.read_bytes() if path.exists() else None
+        current = seen[name] = path.read_bytes() if path.exists() else None
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
@@ -1530,16 +1622,17 @@ On an empty local context search, use a configured note-language hint to retry w
     for name, content in planned.items():
         if name == '.beyin-version': continue
         path = vault / name
-        old = path.read_bytes() if path.exists() else None
+        old = seen[name] if name in seen else (path.read_bytes() if path.exists() else None)
         operations.append({'scope':'vault','name':name,'old':encode(old),'new':encode(content),
                            'old_mode':stat.S_IMODE(path.stat().st_mode) if path.exists() else None,
                            'new_mode':modes.get(name,0o644)})
     operations.append({'scope':'state','name':'v3-install.json',
-                       'old':encode(manifest_path.read_bytes() if manifest_path.exists() else None),
+                       'old':encode(manifest_bytes),
                        'new':encode(jbytes(next_manifest))})
     stamp = vault / '.beyin-version'
     operations.append({'scope':'vault','name':'.beyin-version',
-                       'old':encode(stamp.read_bytes() if stamp.exists() else None),
+                       'old':encode(seen['.beyin-version'] if '.beyin-version' in seen else
+                                    (stamp.read_bytes() if stamp.exists() else None)),
                        'new':encode((version+'\n').encode())})
     marker = state / 'v2-migration.json'
     journal = {'schema':1,'vault':str(vault),'direction':'update',
@@ -1548,10 +1641,17 @@ On an empty local context search, use a configured note-language hint to retry w
     with updater.locked(vault,state):
         if (state/'update-journal.json').exists():
             raise ValueError('Pending installation; run installed beyin.py recover or rollback first')
+        # The plan was made before this lock was held. An update, rollback or other install that
+        # held it meanwhile may have replaced what the plan read; a journal built on that would
+        # stop part way and leave a mix of releases that recover cannot finish.
+        moved = plan_drift(updater, vault, state, operations)
+        if moved:
+            raise ValueError('Installation changed while this install was planned (' + ', '.join(moved[:3]) +
+                             '); nothing was changed. Run the installer again.')
         atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
-    if sorted(user_excluded) != stored_excluded:
-        exclusions.save_exclusions(vault, user_excluded)
+        if sorted(user_excluded) != stored_excluded:
+            exclusions.save_exclusions(vault, user_excluded)
     from beyin_v3_companion import initialize
     companion = initialize(vault, state)
     result = {'status':'installed','files':len(planned),'trust_review_required':True,'kept_legacy':kept,

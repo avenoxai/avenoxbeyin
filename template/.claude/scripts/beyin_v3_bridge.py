@@ -1238,6 +1238,15 @@ def _managed_opencode_file(path):
     return isinstance(data, dict) and data.get('managed_by') == OPENCODE_MANAGED
 
 
+def _state_in_vault(state, vault):
+    """By file identity too: another letter case or Unicode form of the vault folder is the vault."""
+    try:
+        from beyin_v3_managed import within
+    except ImportError:  # an older beyin_v3_managed left beside this module by an interrupted update
+        return state.is_relative_to(vault)
+    return within(state, vault)
+
+
 def _same_directory(a, b):
     # Two spellings of one directory (case-insensitive volumes, Windows short names) must agree.
     try:
@@ -1267,7 +1276,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     if not vault.is_dir() or not 0 <= context_chars <= 4000:
         raise ValueError('Invalid vault or context budget')
     state = Path(state).expanduser().resolve()
-    if not state.is_absolute() or state.is_relative_to(vault):
+    if not state.is_absolute() or _state_in_vault(state, vault):
         raise ValueError('Runtime state must be absolute and outside vault')
     if harness == 'openbot':
         from beyin_v3_openbot import install_openbot_bridge
@@ -1595,7 +1604,7 @@ def _main(argv=None):
         if not state.is_absolute():
             raise ValueError('Runtime state must be absolute')
         state = state.resolve()
-        if state.is_relative_to(vault):
+        if _state_in_vault(state, vault):
             raise ValueError('Runtime state must be outside vault')
         if args.harness == 'openbot':
             if args.install:

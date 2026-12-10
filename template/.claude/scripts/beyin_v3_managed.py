@@ -7,6 +7,56 @@ from pathlib import Path
 import re
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
+# The installer writes each marker on a line of its own, so only a start marker that begins a line
+# and an end marker that ends one delimit the block: prose that names a marker inside a sentence
+# stays the user's text. (A block re-wrapped by an editor can carry text after the start marker or
+# before the end marker on the same line; it is still found.) The installer, uninstall and the
+# drift check share these, and trust them only when the markers pair up (unpaired_marker_line).
+_START_MARKER = r"(?:^|(?<=\A﻿))" + re.escape(START)
+_END_MARKER = re.escape(END) + r"[ \t]*(?=\r?$)"
+AGENTS_BLOCK = re.compile(_START_MARKER + r".*?" + _END_MARKER, re.S | re.M)
+_MARKER_LINE = re.compile("(" + _START_MARKER + ")|" + _END_MARKER, re.M)
+
+
+def unpaired_marker_line(text):
+    """Line number (1-based) of the first block marker that does not open or close a block in
+    start, end, start, end order; None when every marker pairs up. A file cut inside the block,
+    a half-pasted block or an end before its start leaves such a marker, and then which lines
+    are Beyin's is unclear: callers refuse instead of guessing."""
+    expect_start = True
+    last = None
+    for match in _MARKER_LINE.finditer(text):
+        if (match.group(1) is not None) != expect_start:
+            return text.count("\n", 0, match.start()) + 1
+        expect_start, last = not expect_start, match
+    if not expect_start:
+        return text.count("\n", 0, last.start()) + 1
+    return None
+
+
+def within(path, root):
+    """Whether path is root or lies under it, by spelling or by file identity.
+
+    On macOS resolve() keeps the caller's letter case and Unicode form, so on a case- or
+    normalization-insensitive volume another spelling of the vault compares as a different path.
+    Each existing ancestor of path is compared with root by device and file number; a lookup that
+    fails proves nothing."""
+    path, root = Path(path), Path(root)
+    if path == root or root in path.parents:
+        return True
+    try:
+        target = os.stat(root)
+    except (OSError, ValueError):
+        return False
+    if not target.st_ino:
+        return False  # a file system without file numbers cannot prove identity
+    for candidate in (path, *path.parents):
+        try:
+            if os.path.samestat(os.stat(candidate), target):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 # By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
 AGENTS_IMPORT = re.compile(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
@@ -65,9 +115,10 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
     """Compare normalized router text or the machine-local state pin."""
     try:
         if name in ("AGENTS.md", "CLAUDE.md"):
-            pattern = re.escape(START) + r".*?" + re.escape(END)
             current_text = current.decode("utf-8")
-            blocks = re.findall(pattern, current_text, re.S)
+            if unpaired_marker_line(current_text) is not None:
+                return False
+            blocks = AGENTS_BLOCK.findall(current_text)
             if "agents_block" in user_excluded and not blocks:
                 return True
             imports = name == "CLAUDE.md" and (
@@ -76,7 +127,7 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
             # An importing CLAUDE.md already receives the block through AGENTS.md.
             if imports and not blocks: return True
             baseline_text = baseline.decode("utf-8")
-            baseline_blocks = re.findall(pattern, baseline_text, re.S)
+            baseline_blocks = AGENTS_BLOCK.findall(baseline_text)
             # Protect the stock import and the import recognized directly after a leading BOM.
             if name == "CLAUDE.md" and not baseline_blocks and not imports:
                 if baseline == CLAUDE_IMPORT:

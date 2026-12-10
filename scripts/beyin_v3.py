@@ -1579,6 +1579,30 @@ def _read_input(args, option, kind):
         return handle.read(4097)
 
 
+def state_inside_vault(state, vault):
+    """Whether the resolved state path is the vault or lies under it, by spelling or by file identity.
+
+    On macOS resolve() keeps the caller's letter case and Unicode form, so on a case- or
+    normalization-insensitive volume another spelling of the vault folder compares as a different
+    path. Each existing ancestor of state is compared with the vault by device and file number
+    (the same rule as beyin_v3_managed.within); a lookup that fails proves nothing."""
+    if state == vault or vault in state.parents:
+        return True
+    try:
+        target = os.stat(vault)
+    except (OSError, ValueError):
+        return False
+    if not target.st_ino:
+        return False  # a file system without file numbers cannot prove identity
+    for candidate in (state, *state.parents):
+        try:
+            if os.path.samestat(os.stat(candidate), target):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def outside_vault(vault):
     """Whether this process works in a folder outside the vault.
 
@@ -2246,7 +2270,7 @@ def main(argv=None, return_result=False, outside_check=True):
         if not vault.is_dir():
             raise ValueError("--vault must be an existing directory")
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
-        if state == vault or vault in state.parents:
+        if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
         read_only_context = args.command == "context" and args.no_sync
         context_selftest = args.command == "selftest" and args.mode == "context"
