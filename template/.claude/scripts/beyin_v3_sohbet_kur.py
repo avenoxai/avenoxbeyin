@@ -1,0 +1,1295 @@
+"""Sohbet kaydı: register this vault's local chat server in desktop clients' own config files.
+
+`beyin.py sohbet kur | kaldir | durum`. The server itself (`sohbet calistir`) lives in its own
+module; nothing here starts it, and install, update and rollback never call this module.
+
+Every file touched here belongs to another program and holds other servers' settings and
+secrets, and the app may write it too. So, as with the bridge and Kapı: nothing is written until
+the person names the client; the install record is written before a client file is touched; the
+file is edited as text, so every byte outside our one entry stays as it was; the edited text is
+parsed and compared with the original, and must differ in exactly our entry before it replaces
+anything; a private backup is kept beside it and never overwritten; and a file that changed while
+we worked is left alone. Stdlib only.
+"""
+import argparse
+import copy
+from datetime import datetime, timezone
+import hashlib
+import json
+import ntpath
+import os
+from pathlib import Path
+import posixpath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+import beyin_v3_kapi as kapi
+
+sys.dont_write_bytecode = True
+
+RECORD = 'sohbet-kur.json'
+LOCK = 'sohbet-kur.lock'
+SCHEMA = 1
+LAST_START = ('sohbet', 'son-baslatma.json')
+SERVER_MODULE = 'beyin_v3_sohbet.py'
+CLIENTS = ('claude', 'codex', 'antigravity')
+LABELS = {'claude': 'Claude Desktop', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+DEFAULT_NAME = 'beyin'
+# A bare TOML key and a plain JSON key: no quoting rules to get wrong in either file.
+_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+MAX_BYTES = 8 * 1024 * 1024
+CLAUDE_FILE = 'claude_desktop_config.json'
+TOML_START = '# >>> beyin-v3-sohbet: beyin.py sohbet kur yazdı, beyin.py sohbet kaldir siler'
+TOML_END = '# <<< beyin-v3-sohbet'
+MIN_PYTHON = (3, 11)
+_PROBE = 'import sys; print("%d.%d" % sys.version_info[:2])'
+# Tests point this at another OS layout; nothing else changes it.
+PLATFORM = sys.platform
+
+
+class SohbetError(ValueError):
+    """A refusal that stops the whole command; the message is Turkish and names no secret."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class _Refused(Exception):
+    """One client is left untouched for a reason the person can act on."""
+
+    def __init__(self, reason, **detail):
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+
+
+class _Changed(OSError):
+    """The config file is no longer the bytes that were read and checked."""
+
+
+# --- where each client keeps its config -----------------------------------------------------
+
+def config_candidates(client):
+    """Every place the client may read its MCP servers from on this OS, existing or not."""
+    home = Path.home()
+    if client == 'claude':
+        if PLATFORM == 'darwin':
+            return [home / 'Library' / 'Application Support' / 'Claude' / CLAUDE_FILE]
+        if PLATFORM == 'win32':
+            appdata = os.environ.get('APPDATA')
+            roaming = Path(appdata) if appdata else home / 'AppData' / 'Roaming'
+            found = [roaming / 'Claude' / CLAUDE_FILE]
+            # An MSIX install may see a per-package copy of AppData instead (unverified which one
+            # wins), so every package folder is a candidate and kur refuses to choose between two.
+            local = os.environ.get('LOCALAPPDATA')
+            packages = (Path(local) if local else home / 'AppData' / 'Local') / 'Packages'
+            try:
+                folders = sorted(p for p in packages.glob('Claude_*') if p.is_dir())
+            except OSError:
+                folders = []
+            found += [p / 'LocalCache' / 'Roaming' / 'Claude' / CLAUDE_FILE for p in folders]
+            return found
+        return []  # no documented Claude Desktop build on this OS
+    if client == 'antigravity':
+        return [home / '.gemini' / 'config' / 'mcp_config.json']
+    custom = os.environ.get('CODEX_HOME')
+    return [(Path(custom) if custom else home / '.codex') / 'config.toml']
+
+
+def _exists(path):
+    return os.path.lexists(path)
+
+
+def choose_config(client):
+    """(path, candidates) for kur: the one existing file, or the one place whose folder exists."""
+    candidates = config_candidates(client)
+    if not candidates:
+        raise _Refused('unsupported')
+    present = [p for p in candidates if _exists(p)]
+    distinct = []
+    for path in present:
+        if not any(kapi._same_place(path, seen) for seen in distinct):
+            distinct.append(path)
+    if len(distinct) > 1:
+        raise _Refused('ambiguous', files=[str(p) for p in distinct])
+    if distinct:
+        return distinct[0], candidates
+    folders = [p for p in candidates if p.parent.is_dir()]
+    if len(folders) > 1:
+        raise _Refused('ambiguous', files=[str(p) for p in folders])
+    if not folders:
+        raise _Refused('not_found', folder=str(candidates[0].parent))
+    return folders[0], candidates
+
+
+# --- reading a config ------------------------------------------------------------------------
+
+def _snapshot(path):
+    import beyin_v3_bridge as bridge
+    return bridge._global_json_snapshot(Path(path))
+
+
+def _read(path):
+    """(bytes or None when absent, snapshot). The file is regular, bounded and unchanged by the read."""
+    path = Path(path)
+    if path.is_symlink() and not path.exists():
+        raise _Refused('unreadable')
+    try:
+        snapshot = _snapshot(path)
+        target, stamp = snapshot
+        if stamp is None:
+            return None, snapshot
+        if stamp[-1] > MAX_BYTES:
+            raise _Refused('too_big')
+        with open(target, 'rb') as source:
+            data = source.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise _Refused('too_big')
+        if _snapshot(path) != snapshot:
+            raise _Refused('changed_during')
+    except OSError:
+        raise _Refused('unreadable') from None
+    return data, snapshot
+
+
+def _decode(data):
+    """(bom, body, eol) of the file text; invalid UTF-8 is refused, not repaired."""
+    if data is None:
+        return '', '', '\n'
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise _Refused('invalid') from None
+    bom = ''
+    if text.startswith('\ufeff'):
+        bom, text = '\ufeff', text[1:]
+    return bom, text, '\r\n' if '\r\n' in text else '\n'
+
+
+# --- entry shape and ownership ---------------------------------------------------------------
+
+def entry_for(vault, python):
+    return {'command': python, 'args': [os.path.join(vault, 'beyin.py'), 'sohbet', 'calistir']}
+
+
+def entry_sha(entry):
+    text = json.dumps(entry, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
+
+
+def _split(path):
+    return [part for part in re.split(r'[\\/]+', path) if part]
+
+
+def _vault_of(script):
+    """The vault folder of `<vault>/beyin.py` in either separator style."""
+    return script[:len(script) - len('beyin.py')].rstrip('\\/') or script[:1]
+
+
+def _same_vault(registered, vault):
+    if registered == vault:
+        return True
+    if os.name == 'nt' and os.path.normcase(registered) == os.path.normcase(vault):
+        return True
+    return kapi._same_place(registered, vault)
+
+
+def beyin_shaped(entry):
+    """The registered vault when entry runs some vault's `beyin.py sohbet calistir`, else None."""
+    if not isinstance(entry, dict):
+        return None
+    args = entry.get('args')
+    if (not isinstance(args, list) or len(args) < 3 or not all(isinstance(a, str) for a in args)
+            or args[1:3] != ['sohbet', 'calistir'] or (_split(args[0]) or [''])[-1] != 'beyin.py'):
+        return None
+    return _vault_of(args[0])
+
+
+def classify(entry, vault, recorded_sha=None):
+    """absent | mine | changed | other | foreign, and the registered vault for a Beyin entry.
+
+    `mine` needs the record's digest of what kur wrote; without a record only the exact shape
+    kur writes counts (a lost state folder must not strand the entry). Any other difference in
+    this vault's entry is a person's edit: `changed`, which only --zorla overrides."""
+    if entry is None:
+        return 'absent', None
+    registered = beyin_shaped(entry)
+    if registered is None:
+        return 'foreign', None
+    if not _same_vault(registered, vault):
+        return 'other', registered
+    if recorded_sha is not None:
+        return ('mine' if entry_sha(entry) == recorded_sha else 'changed'), registered
+    exact = (set(entry) == {'command', 'args'} and len(entry['args']) == 3 and isinstance(entry['command'], str)
+             and _absolute(entry['command']))
+    return ('mine' if exact else 'changed'), registered
+
+
+def _absolute(path):
+    return ntpath.isabs(path) if re.match(r'[A-Za-z]:[\\/]|\\\\', path) else posixpath.isabs(path)
+
+
+# --- JSON configs (Claude Desktop, Antigravity) -----------------------------------------------
+
+_WS = re.compile(r'[ \t\n\r]*')
+
+
+class _Member:
+    __slots__ = ('key', 'key_start', 'value_start', 'value_end')
+
+    def __init__(self, key, key_start, value_start, value_end):
+        self.key, self.key_start, self.value_start, self.value_end = key, key_start, value_start, value_end
+
+
+def _members(text, open_index):
+    """Members of the object whose '{' is at open_index, with text spans, and the '}' index."""
+    decoder = json.JSONDecoder()
+    members = []
+    i = _WS.match(text, open_index + 1).end()
+    if text.startswith('}', i):
+        return members, i
+    while True:
+        if not text.startswith('"', i):
+            raise ValueError('key expected')
+        key_start = i
+        key, i = json.decoder.scanstring(text, i + 1)
+        i = _WS.match(text, i).end()
+        if not text.startswith(':', i):
+            raise ValueError('colon expected')
+        value_start = _WS.match(text, i + 1).end()
+        _, value_end = decoder.raw_decode(text, value_start)
+        members.append(_Member(key, key_start, value_start, value_end))
+        i = _WS.match(text, value_end).end()
+        if text.startswith(',', i):
+            i = _WS.match(text, i + 1).end()
+            continue
+        if text.startswith('}', i):
+            return members, i
+        raise ValueError('comma expected')
+
+
+def _line_indent(text, index):
+    """Whitespace before index on its line, or None when something else precedes it there."""
+    start = max(text.rfind('\n', 0, index), text.rfind('\r', 0, index)) + 1
+    prefix = text[start:index]
+    return prefix if prefix.strip(' \t') == '' else None
+
+
+def _value_text(value, indent, unit, eol):
+    if indent is None:
+        return json.dumps(value, ensure_ascii=False)
+    return json.dumps(value, indent=unit, ensure_ascii=False).replace('\n', eol + indent)
+
+
+def _only(members, key):
+    found = [m for m in members if m.key == key]
+    if len(found) > 1:
+        raise _Refused('duplicate')
+    return found[0] if found else None
+
+
+class _JsonDoc:
+    """A parsed JSON config and the text spans needed to change one server entry in place."""
+
+    def __init__(self, data):
+        self.bom, self.text, self.eol = _decode(data)
+        self.empty = not self.text.strip()
+        if self.empty:
+            self.data = {}
+            return
+        try:
+            self.data = json.loads(self.text)
+        except ValueError:
+            raise _Refused('invalid') from None
+        if not isinstance(self.data, dict):
+            raise _Refused('not_object')
+        servers = self.data.get('mcpServers')
+        if 'mcpServers' in self.data and not isinstance(servers, dict):
+            raise _Refused('shape')
+        try:
+            self.open = _WS.match(self.text).end()
+            self.top, self.close = _members(self.text, self.open)
+            self.parent = _only(self.top, 'mcpServers')
+            self.servers, self.servers_close = (_members(self.text, self.parent.value_start)
+                                                if self.parent else ([], None))
+        except ValueError:
+            raise _Refused('invalid') from None
+        unit = next((_line_indent(self.text, m.key_start) for m in self.top), None)
+        self.unit = unit if unit else '  '
+
+    def servers_dict(self):
+        servers = self.data.get('mcpServers')
+        return servers if isinstance(servers, dict) else {}
+
+    def entry(self, name):
+        if not self.empty:
+            _only(self.servers, name)
+        return self.servers_dict().get(name)
+
+    def _member_text(self, key, value, indent):
+        return json.dumps(key, ensure_ascii=False) + ': ' + _value_text(value, indent, self.unit, self.eol)
+
+    def _insert(self, text, open_index, members, close, key, value):
+        if members:
+            last = members[-1]
+            indent = _line_indent(text, last.key_start)
+            piece = (', ' if indent is None else ',' + self.eol + indent) + self._member_text(key, value, indent)
+            return text[:last.value_end] + piece + text[last.value_end:]
+        outer = _line_indent(text, open_index)
+        if outer is None:
+            body = '{' + self._member_text(key, value, None) + '}'
+        else:
+            inner = outer + self.unit
+            body = '{' + self.eol + inner + self._member_text(key, value, inner) + self.eol + outer + '}'
+        return text[:open_index] + body + text[close + 1:]
+
+    def with_entry(self, name, value):
+        """(new text, created_parent) with mcpServers[name] set to value, everything else as it was."""
+        if self.empty:
+            fresh = {'mcpServers': {name: value}}
+            return self.bom + json.dumps(fresh, indent=2, ensure_ascii=False).replace('\n', self.eol) + self.eol, False
+        text = self.text
+        if self.parent is None:
+            return self.bom + self._insert(text, self.open, self.top, self.close, 'mcpServers', {name: value}), True
+        current = _only(self.servers, name)
+        if current is not None:
+            indent = _line_indent(text, current.key_start)
+            new = text[:current.value_start] + _value_text(value, indent, self.unit, self.eol) + text[current.value_end:]
+            return self.bom + new, False
+        new = self._insert(text, self.parent.value_start, self.servers, self.servers_close, name, value)
+        return self.bom + new, False
+
+    def without_entry(self, name, drop_parent=False):
+        """New text with mcpServers[name] removed; the mcpServers key too when we created it and it is now empty."""
+        text = self.text
+        if drop_parent and self.parent is not None and [m.key for m in self.servers] == [name]:
+            members, target = self.top, self.parent
+        else:
+            members, target = self.servers, _only(self.servers, name)
+        index = members.index(target)
+        if index + 1 < len(members):
+            new = text[:target.key_start] + text[members[index + 1].key_start:]
+        elif index > 0:
+            new = text[:members[index - 1].value_end] + text[target.value_end:]
+        else:
+            owner = self.open if members is self.top else self.parent.value_start
+            close = self.close if members is self.top else self.servers_close
+            new = text[:owner + 1] + text[close:]
+        return self.bom + new
+
+
+def _json_check(new_text, expected):
+    body = new_text[1:] if new_text.startswith('\ufeff') else new_text
+    try:
+        if json.loads(body) != expected:
+            raise _Refused('verify')
+    except ValueError:
+        raise _Refused('verify') from None
+
+
+# --- TOML config (Codex) ----------------------------------------------------------------------
+
+_TOML_KEY = r'''(?:mcp_servers|"mcp_servers"|'mcp_servers')'''
+_TOML_DOTTED = re.compile(r'^[ \t]*' + _TOML_KEY + r'[ \t]*[.=]', re.M)
+_TOML_PARENT = re.compile(r'^[ \t]*\[[ \t]*' + _TOML_KEY + r'[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$', re.M)
+
+
+def _toml_string(value):
+    out = ['"']
+    for char in value:
+        code = ord(char)
+        if char == '"':
+            out.append('\\"')
+        elif char == '\\':
+            out.append('\\\\')
+        elif code < 0x20 or code == 0x7f:
+            out.append('\\u%04x' % code)
+        else:
+            out.append(char)
+    out.append('"')
+    return ''.join(out)
+
+
+def toml_block(name, entry, eol='\n'):
+    lines = [TOML_START, '[mcp_servers.' + name + ']', 'command = ' + _toml_string(entry['command']),
+             'args = [' + ', '.join(_toml_string(a) for a in entry['args']) + ']', TOML_END]
+    return eol.join(lines) + eol
+
+
+def _toml_loads(text):
+    import tomllib
+    try:
+        return tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return None
+
+
+def _toml_blocks(text, name):
+    """Spans (start, end) of our marked blocks that open the table [mcp_servers.<name>]."""
+    lines = text.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    header = '[mcp_servers.' + name + ']'
+    found = []
+    i = 0
+    while i < len(lines):
+        if lines[i].rstrip('\r\n') == TOML_START:
+            j = i + 1
+            while j < len(lines) and lines[j].rstrip('\r\n') not in (TOML_START, TOML_END):
+                j += 1
+            if j < len(lines) and lines[j].rstrip('\r\n') == TOML_END:
+                if i + 1 < j and lines[i + 1].rstrip('\r\n') == header:
+                    found.append((offsets[i], offsets[j + 1]))
+                i = j + 1
+                continue
+        i += 1
+    return found
+
+
+def _toml_unsafe(text):
+    """True when mcp_servers is written as dotted keys or inline anywhere: a text append could
+    then mean something else to the next parser, so the file is left to the person."""
+    if _TOML_DOTTED.search(text):
+        return True
+    for match in _TOML_PARENT.finditer(text):
+        for line in text[match.end():].splitlines()[1:]:
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            if not stripped.startswith('['):
+                return True
+            break
+    return False
+
+
+class _TomlDoc:
+    def __init__(self, data):
+        self.bom, self.text, self.eol = _decode(data)
+        parsed = _toml_loads(self.text)
+        if parsed is None:
+            raise _Refused('invalid')
+        self.data = parsed
+        servers = parsed.get('mcp_servers')
+        if 'mcp_servers' in parsed and not isinstance(servers, dict):
+            raise _Refused('shape')
+
+    def servers_dict(self):
+        servers = self.data.get('mcp_servers')
+        return servers if isinstance(servers, dict) else {}
+
+    def entry(self, name):
+        return self.servers_dict().get(name)
+
+    def _outside_blocks(self, name):
+        text = self.text
+        for start, end in reversed(_toml_blocks(text, name)):
+            text = text[:start] + text[end:]
+        return text
+
+    def with_entry(self, name, value):
+        """(new text, prefix added before an appended block)."""
+        if _toml_unsafe(self._outside_blocks(name)):
+            raise _Refused('shape')
+        block = toml_block(name, value, self.eol)
+        if name in self.servers_dict():
+            spans = _toml_blocks(self.text, name)
+            if len(spans) != 1:
+                raise _Refused('unmarked')
+            start, end = spans[0]
+            return self.bom + self.text[:start] + block + self.text[end:], None
+        prefix = ''
+        if self.text:
+            prefix = ('' if self.text.endswith('\n') else self.eol) + self.eol
+        return self.bom + self.text + prefix + block, prefix
+
+    def without_entry(self, name, prefix=None):
+        spans = _toml_blocks(self.text, name)
+        if len(spans) != 1:
+            raise _Refused('unmarked')
+        start, end = spans[0]
+        head, tail = self.text[:start], self.text[end:]
+        if not tail and prefix and head.endswith(prefix):
+            head = head[:-len(prefix)]
+        return self.bom + head + tail
+
+
+def _toml_check(new_text, expected):
+    body = new_text[1:] if new_text.startswith('\ufeff') else new_text
+    parsed = _toml_loads(body)
+    if parsed is None:
+        raise _Refused('verify')
+    if expected.get('mcp_servers') == {} and 'mcp_servers' not in parsed:
+        expected = {k: v for k, v in expected.items() if k != 'mcp_servers'}
+    if parsed != expected:
+        raise _Refused('verify')
+
+
+def _document(client, data):
+    return _TomlDoc(data) if client == 'codex' else _JsonDoc(data)
+
+
+def _servers_key(client):
+    return 'mcp_servers' if client == 'codex' else 'mcpServers'
+
+
+def _expected(doc, client, name, value):
+    """The parsed config after the change: the original with only our entry set or removed."""
+    expected = copy.deepcopy(doc.data)
+    key = _servers_key(client)
+    if value is None:
+        servers = expected.get(key)
+        if isinstance(servers, dict):
+            servers.pop(name, None)
+    else:
+        expected.setdefault(key, {})[name] = value
+    return expected
+
+
+def _changed_text(doc, client, name, value, record_entry=None):
+    """(new text, extra record fields), verified to change exactly mcp servers' <name>."""
+    expected = _expected(doc, client, name, value)
+    if client == 'codex':
+        extra = {}
+        if value is None:
+            text = doc.without_entry(name, (record_entry or {}).get('toml_prefix'))
+        else:
+            text, prefix = doc.with_entry(name, value)
+            if prefix is not None:
+                extra['toml_prefix'] = prefix
+        _toml_check(text, expected)
+        return text, extra
+    if value is None:
+        if (record_entry or {}).get('was_empty') and expected == {'mcpServers': {}}:
+            # kur found an empty file (Antigravity ships one): leave it empty again, not as '{}'.
+            return doc.bom, {}
+        created = bool((record_entry or {}).get('created_parent'))
+        text = doc.without_entry(name, drop_parent=created)
+        if created and expected.get('mcpServers') == {}:
+            body = text[1:] if text.startswith('\ufeff') else text
+            try:
+                if 'mcpServers' not in json.loads(body):
+                    expected.pop('mcpServers')
+            except ValueError:
+                raise _Refused('verify') from None
+        _json_check(text, expected)
+        return text, {}
+    text, created = doc.with_entry(name, value)
+    _json_check(text, expected)
+    return text, ({'created_parent': created, 'was_empty': True} if doc.empty else {'created_parent': created})
+
+
+# --- writing a config ------------------------------------------------------------------------
+
+def _private_backup(path, data):
+    """<config>.bak, .bak.1 ... beside the configured path, created 0600 and never overwritten."""
+    path = Path(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    for index in range(10000):
+        backup = path.with_name(path.name + '.bak' + ('.' + str(index) if index else ''))
+        try:
+            fd = os.open(backup, flags, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        return backup
+    raise OSError('no free backup name')
+
+
+def _commit(path, old, snapshot, text):
+    """Replace the config with text if it is still exactly `old`; return the backup path.
+
+    The write follows the bridge: through symlinks, metadata copied onto the replacement, a
+    hard-linked file rewritten in place, and a snapshot check right before the replace."""
+    import beyin_v3_bridge as bridge
+    from beyin_v3_sync import atomic
+    path = Path(path)
+    target, stamp = snapshot
+
+    def check():
+        if _snapshot(path) != snapshot:
+            raise _Changed('config changed')
+        if stamp is not None:
+            with open(target, 'rb') as source:
+                if source.read(MAX_BYTES + 1) != old:
+                    raise _Changed('config changed')
+
+    check()
+    backup = _private_backup(path, old) if stamp is not None else None
+    check()
+    current = bridge._global_json_stat(target)
+    payload = text.encode('utf-8')
+    if current is not None and current.st_nlink > 1:
+        with target.open('r+b', buffering=0) as handle:
+            original = handle.read()
+            if original != old or bridge._global_json_stamp(os.fstat(handle.fileno())) != stamp:
+                raise _Changed('config changed')
+            handle.seek(0)
+            handle.truncate(0)
+            try:
+                if handle.write(payload) != len(payload):
+                    raise OSError('incomplete write')
+                os.fsync(handle.fileno())
+            except OSError:
+                handle.seek(0)
+                handle.truncate(0)
+                handle.write(original)
+                os.fsync(handle.fileno())
+                raise
+        return backup
+
+    def prepare(staged):
+        check()
+        if current is not None:
+            bridge._copy_global_json_metadata(target, staged, current)
+
+    atomic(target, text, prepare_replace=prepare, before_replace=check)
+    return backup
+
+
+# --- interpreter -----------------------------------------------------------------------------
+
+def _store_stub(path):
+    """An app execution alias directly in WindowsApps: the Store placeholder when no Python is
+    installed, and a pointer that can turn into one later. A versioned package folder under it
+    is a real install and is only accepted after it runs."""
+    parts = _split(path)
+    return len(parts) >= 2 and parts[-2].casefold() == 'windowsapps'
+
+
+def _prefer_console(path):
+    """python.exe beside pythonw.exe: a windowless interpreter has no stdio for the client to talk to."""
+    if os.path.basename(path).lower() == 'pythonw.exe':
+        sibling = os.path.join(os.path.dirname(path), 'python.exe')
+        if os.path.isfile(sibling):
+            return sibling
+    return path
+
+
+def probe_python(path):
+    """{'path', 'state': runs | missing | too_old | store_stub | not_absolute | fails, 'version'}."""
+    result = {'path': path, 'state': 'missing', 'version': None}
+    if not isinstance(path, str) or not path:
+        return result
+    if not _absolute(path):
+        return dict(result, state='not_absolute')
+    if _store_stub(path):
+        return dict(result, state='store_stub')
+    if not os.path.isfile(path):
+        return result
+    options = {}
+    if os.name == 'nt':
+        options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    try:
+        done = subprocess.run([path, '-I', '-c', _PROBE], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=5, **options)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return dict(result, state='fails')
+    match = re.fullmatch(rb'\s*(\d+)\.(\d+)\s*', done.stdout or b'')
+    if done.returncode != 0 or not match:
+        return dict(result, state='fails')
+    version = (int(match.group(1)), int(match.group(2)))
+    return dict(result, state='runs' if version >= MIN_PYTHON else 'too_old', version='%d.%d' % version)
+
+
+def python_candidates():
+    found = []
+    if sys.executable:
+        found.append(_prefer_console(sys.executable))
+    for name in ('python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3', 'python'):
+        hit = shutil.which(name)
+        if hit:
+            found.append(_prefer_console(os.path.abspath(hit)))
+    if os.name == 'nt':
+        launcher = shutil.which('py')
+        if launcher:
+            try:
+                done = subprocess.run([launcher, '-3', '-c', 'import sys; print(sys.executable)'],
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                if done.returncode == 0 and done.stdout.strip():
+                    found.append(_prefer_console(done.stdout.strip()))
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return list(dict.fromkeys(found))
+
+
+def find_python():
+    """The first candidate that runs as Python 3.11+, never a bare name; and what was rejected."""
+    rejected = []
+    for candidate in python_candidates():
+        result = probe_python(candidate)
+        if result['state'] == 'runs':
+            return result, rejected
+        rejected.append(result)
+    return None, rejected
+
+
+# --- record ----------------------------------------------------------------------------------
+
+def _read_record(state):
+    path = Path(state) / RECORD
+    try:
+        with path.open(encoding='utf-8') as source:
+            data = json.load(source)
+    except FileNotFoundError:
+        return {'vault': None, 'entries': {}}
+    except (OSError, ValueError) as exc:
+        raise SohbetError('unreadable', 'Sohbet kurulum kaydı okunamadı: ' + str(path)) from exc
+    if isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] > SCHEMA:
+        raise SohbetError('too_new', 'Sohbet kurulum kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
+    if not isinstance(data, dict) or not isinstance(data.get('entries'), dict):
+        raise SohbetError('unreadable', 'Sohbet kurulum kaydı okunamadı: ' + str(path))
+    entries = {}
+    for client, row in data['entries'].items():
+        if (client in CLIENTS and isinstance(row, dict) and isinstance(row.get('file'), str)
+                and isinstance(row.get('name'), str) and isinstance(row.get('sha256'), str)):
+            entries[client] = row
+    return {'vault': data.get('vault') if isinstance(data.get('vault'), str) else None, 'entries': entries}
+
+
+def _write_record(state, record):
+    path = Path(state) / RECORD
+    if not record['entries']:
+        path.unlink(missing_ok=True)
+        return
+    value = {'schema': SCHEMA, 'vault': record['vault'], 'entries': record['entries']}
+    kapi._write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+
+
+class _Lock(kapi._Lock):
+    """Kapı's advisory lock on a file of our own: one kur or kaldir at a time per state folder."""
+
+    def __init__(self, state):
+        super().__init__(state)
+        self.path = os.path.join(os.fspath(state), LOCK)
+
+    def __enter__(self):
+        try:
+            return super().__enter__()
+        except kapi.KapiError:
+            raise SohbetError('busy', 'Sohbet kaydı başka bir işlemde açık; biraz sonra yeniden dene.') from None
+
+
+def _guard(vault, record):
+    """A copied vault that kept the state pin must not change the original's registrations."""
+    if kapi._other_installed_vault(record.get('vault'), Path(vault)):
+        raise SohbetError('other_vault', 'Bu durum klasörünün sohbet kaydı başka bir kasaya ait: ' + record['vault'] +
+                          '. Kasayı kopyaladıysan kopyayı install_v3.py ile kendi durum klasörüyle kur.')
+
+
+def _now():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+
+# --- kur -------------------------------------------------------------------------------------
+
+def _check_name(name):
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise SohbetError('bad_name', 'Geçersiz sunucu adı: harf, rakam, - ve _ kullan (en çok 64 karakter).')
+
+
+def _vault_files(vault):
+    return Path(vault) / 'beyin.py', Path(vault) / '.claude' / 'scripts' / SERVER_MODULE
+
+
+def _found(client):
+    """What kur with no client lists: where the config is and what is under our default name."""
+    row = {'client': client, 'label': LABELS[client]}
+    try:
+        path, candidates = choose_config(client)
+    except _Refused as exc:
+        return dict(row, state=exc.reason, **exc.detail)
+    row.update(file=str(path), exists=_exists(path))
+    return row
+
+
+def install(vault, state, clients=None, name=None, replace=False, force=False, plan=False):
+    vault = kapi._real(vault)
+    if name is not None:
+        _check_name(name)
+    if not clients:
+        return {'command': 'kur', 'status': 'listed', 'clients': [_found(c) for c in CLIENTS]}
+    script, module = _vault_files(vault)
+    if not script.is_file():
+        raise SohbetError('no_entry', 'Bu kasada beyin.py yok: ' + str(script) + '. Kasayı install_v3.py ile kur.')
+    if not module.is_file():
+        raise SohbetError('no_server', 'Bu kasanın Beyin sürümünde sohbet sunucusu yok; önce kasayı güncelle.')
+    python, rejected = find_python()
+    if python is None:
+        raise SohbetError('no_python', 'Python 3.11 ya da daha yenisi bulunamadı; hiçbir istemciye kayıt yapılmadı. '
+                          'Python 3.11+ kur, sonra yeniden dene.')
+    entry = entry_for(vault, python['path'])
+    results = []
+    with _Lock(state):
+        record = _read_record(state)
+        _guard(vault, record)
+        for client in dict.fromkeys(clients):
+            row = {'client': client, 'label': LABELS[client]}
+            results.append(row)
+            try:
+                _install_one(row, client, vault, state, record, entry, name, replace, force, plan)
+            except _Refused as exc:
+                row.update(action='refused', reason=exc.reason, **exc.detail)
+    refused = [r for r in results if r['action'] in ('refused', 'error')]
+    status = 'planned' if plan else ('installed' if not refused else ('partial' if len(refused) < len(results) else 'refused'))
+    return {'command': 'kur', 'status': status, 'python': python['path'], 'python_version': python['version'],
+            'entry': entry, 'clients': results}
+
+
+def _install_one(row, client, vault, state, record, entry, name, replace, force, plan):
+    previous = record['entries'].get(client)
+    if previous is not None and name is not None and previous['name'] != name:
+        live = _recorded_state(client, previous, vault)
+        if live in ('mine', 'changed'):
+            raise _Refused('other_name', recorded=previous['name'])
+    name = name or (previous or {}).get('name') or DEFAULT_NAME
+    row['name'] = name
+    path, candidates = choose_config(client)
+    row['file'] = str(path)
+    if previous is not None and previous['file'] != str(path):
+        live = _recorded_state(client, previous, vault)
+        if live in ('mine', 'changed'):
+            raise _Refused('other_config', recorded_file=previous['file'])
+        previous = None
+    old, snapshot = _read(path)
+    doc = _document(client, old)
+    recorded_sha = previous['sha256'] if previous is not None and previous['name'] == name else None
+    current = doc.entry(name)
+    owner, _registered = classify(current, vault, recorded_sha)
+    row['entry_state'] = owner
+    if owner == 'foreign':
+        raise _Refused('foreign')
+    if owner == 'other' and not replace:
+        raise _Refused('other')
+    if owner == 'changed' and not force:
+        raise _Refused('changed')
+    if owner == 'mine' and current == entry:
+        row['action'] = 'unchanged'
+        if not plan and (previous is None or previous.get('sha256') != entry_sha(entry)):
+            record['vault'] = vault
+            record['entries'][client] = dict(previous or {}, file=str(path), name=name, sha256=entry_sha(entry),
+                                             python=entry['command'], at=_now())
+            _write_record(state, record)
+        return
+    text, extra = _changed_text(doc, client, name, entry)
+    row['action'] = 'add' if owner == 'absent' else 'update'
+    if plan:
+        return
+    before = copy.deepcopy(record)
+    if owner == 'absent':
+        fields = extra  # how this kur added the entry, so kaldir can undo exactly that
+    else:
+        # An update in place keeps how the entry was first added; another vault's entry has no such note.
+        same = previous is not None and previous['name'] == name
+        fields = {k: v for k, v in (previous or {}).items() if same and k in ('toml_prefix', 'created_parent', 'was_empty')}
+    record['vault'] = vault
+    record['entries'][client] = dict(fields, file=str(path), name=name, sha256=entry_sha(entry),
+                                     python=entry['command'], at=_now())
+    _write_record(state, record)  # before the client file: an interrupted kur stays removable
+    try:
+        row['backup'] = _commit(path, old, snapshot, text)
+    except (_Changed, OSError) as exc:
+        record.clear()
+        record.update(before)
+        _write_record(state, record)
+        if isinstance(exc, _Changed):
+            raise _Refused('changed_during') from None
+        row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
+        return
+    row['backup'] = str(row['backup']) if row['backup'] else None
+    row['action'] = 'added' if owner == 'absent' else 'updated'
+
+
+def _recorded_state(client, row, vault):
+    """How the recorded entry looks now in the recorded file (absent when unreadable or gone)."""
+    try:
+        old, _ = _read(row['file'])
+        return classify(_document(client, old).entry(row['name']), vault, row['sha256'])[0]
+    except _Refused:
+        return 'unreadable'
+
+
+# --- kaldir ----------------------------------------------------------------------------------
+
+def uninstall(vault, state, clients=None, name=None, force=False, plan=False):
+    vault = kapi._real(vault)
+    if name is not None:
+        _check_name(name)
+    results = []
+    with _Lock(state):
+        record = _read_record(state)
+        _guard(vault, record)
+        chosen = list(dict.fromkeys(clients or record['entries']))
+        for client in chosen:
+            row = {'client': client, 'label': LABELS[client]}
+            results.append(row)
+            try:
+                _uninstall_one(row, client, vault, state, record, name, force, plan)
+            except _Refused as exc:
+                row.update(action='refused', reason=exc.reason, **exc.detail)
+    refused = [r for r in results if r['action'] in ('refused', 'error')]
+    if plan:
+        status = 'planned'
+    elif not results:
+        status = 'nothing'
+    else:
+        status = 'uninstalled' if not refused else ('partial' if len(refused) < len(results) else 'refused')
+    return {'command': 'kaldir', 'status': status, 'clients': results}
+
+
+def _uninstall_one(row, client, vault, state, record, name, force, plan):
+    previous = record['entries'].get(client)
+    if previous is not None:
+        path, name = Path(previous['file']), previous['name']
+    else:
+        path, _ = choose_config(client)
+        name = name or DEFAULT_NAME
+    row.update(file=str(path), name=name)
+    if not _exists(path):
+        row['action'] = 'absent'
+        _forget(state, record, client, plan)
+        return
+    old, snapshot = _read(path)
+    doc = _document(client, old)
+    current = doc.entry(name)
+    owner, _registered = classify(current, vault, previous['sha256'] if previous else None)
+    row['entry_state'] = owner
+    if owner in ('absent', 'other', 'foreign'):
+        # Our entry is gone; whatever holds the name now is not ours to remove.
+        row['action'] = 'absent' if owner == 'absent' else 'not_ours'
+        _forget(state, record, client, plan)
+        return
+    if owner == 'changed' and not force:
+        raise _Refused('changed')
+    text, _ = _changed_text(doc, client, name, None, previous)
+    row['action'] = 'remove'
+    if plan:
+        return
+    try:
+        backup = _commit(path, old, snapshot, text)
+    except _Changed:
+        raise _Refused('changed_during') from None
+    except OSError as exc:
+        row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
+        return
+    row.update(action='removed', backup=str(backup) if backup else None)
+    _forget(state, record, client, plan)
+
+
+def _forget(state, record, client, plan):
+    if plan or client not in record['entries']:
+        return
+    record['entries'].pop(client)
+    _write_record(state, record)
+
+
+# --- durum -----------------------------------------------------------------------------------
+
+_PRINTABLE = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
+
+
+def _plain(value, limit=200):
+    return _PRINTABLE.sub(' ', str(value))[:limit]
+
+
+def last_start(state):
+    """The server's own note of its last start, reduced to the fields it promises."""
+    path = Path(state).joinpath(*LAST_START)
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {'unreadable': True}
+    if not isinstance(data, dict) or data.get('schema') != 1:
+        return {'unreadable': True}
+    client = data.get('client') if isinstance(data.get('client'), dict) else {}
+    pick = lambda value: _plain(value) if isinstance(value, str) else None  # noqa: E731
+    scrubbed = data.get('scrubbed') if isinstance(data.get('scrubbed'), list) else []
+    return {'at': pick(data.get('at')), 'client': {'name': pick(client.get('name')), 'version': pick(client.get('version'))},
+            'protocol': pick(data.get('protocol')), 'python': pick(data.get('python')), 'version': pick(data.get('version')),
+            'scrubbed': [_plain(item, 80) for item in scrubbed[:20] if isinstance(item, str)]}
+
+
+def status(vault, state, clients=None):
+    vault = kapi._real(vault)
+    try:
+        record = _read_record(state)
+        record_problem = None
+    except SohbetError as exc:
+        record, record_problem = {'vault': None, 'entries': {}}, exc.code
+    rows = []
+    for client in clients or CLIENTS:
+        rows.append(_status_one(client, vault, record))
+    other = kapi._other_installed_vault(record.get('vault'), Path(vault))
+    return {'command': 'durum', 'status': 'ok', 'record': record_problem or ('other_vault' if other else 'ok'),
+            'clients': rows, 'last_start': last_start(state)}
+
+
+def _status_one(client, vault, record):
+    previous = record['entries'].get(client)
+    candidates = config_candidates(client)
+    row = {'client': client, 'label': LABELS[client], 'recorded': previous is not None,
+           'candidates': [{'file': str(p), 'exists': _exists(p)} for p in candidates]}
+    if previous is not None:
+        path = Path(previous['file'])
+        row['recorded_at'] = previous.get('at')
+    else:
+        try:
+            path, _ = choose_config(client)
+        except _Refused as exc:
+            return dict(row, state=exc.reason, **exc.detail)
+    name = previous['name'] if previous else DEFAULT_NAME
+    row.update(file=str(path), name=name)
+    if not _exists(path):
+        return dict(row, state='no_file', entry_state='absent')
+    try:
+        old, _ = _read(path)
+        entry = _document(client, old).entry(name)
+    except _Refused as exc:
+        return dict(row, state=exc.reason, **exc.detail)
+    owner, registered = classify(entry, vault, previous['sha256'] if previous else None)
+    row.update(state='ok', entry_state=owner)
+    if registered is None:
+        return row
+    row['this_vault'] = owner in ('mine', 'changed')
+    script, module = _vault_files(registered)
+    row['entry_script'] = script.is_file()
+    row['server_module'] = module.is_file()
+    if owner in ('mine', 'changed'):
+        command = entry.get('command') if isinstance(entry, dict) else None
+        row['python'] = probe_python(command)
+        if not isinstance(command, str):
+            row['python']['path'] = None
+    if client == 'codex' and owner in ('mine', 'changed'):
+        row['marked'] = len(_toml_blocks(_decode(old)[1], name)) == 1
+    return row
+
+
+# --- output ----------------------------------------------------------------------------------
+
+def _snippet(client, name, entry):
+    if entry is None:
+        return []
+    if client == 'codex':
+        return ['  ' + line for line in toml_block(name, entry).splitlines()[1:-1]]
+    text = json.dumps({'mcpServers': {name: entry}}, indent=2, ensure_ascii=False)
+    return ['  ' + line for line in text.splitlines()]
+
+
+_REASONS = {
+    'unsupported': 'Bu işletim sisteminde Claude Desktop için bilinen bir ayar dosyası yok.',
+    'not_found': 'Bu bilgisayarda bulunamadı (ayar klasörü yok: {folder}). İstemciyi bir kez açıp kapat, sonra yeniden dene.',
+    'ambiguous': 'Birden çok olası ayar dosyası var ve istemcinin hangisini okuduğu bilinmiyor; hiçbirine dokunulmadı: '
+                 '{files}. Kaydı istemcinin kullandığı dosyaya elle ekle.',
+    'unreadable': 'Ayar dosyası okunamadı; dokunulmadı.',
+    'too_big': 'Ayar dosyası 8 MB\'tan büyük; dokunulmadı.',
+    'invalid': 'Ayar dosyası okunabilir bir biçimde değil (bozuk ya da yarım); dokunulmadı. Önce istemcide düzelt.',
+    'not_object': 'Ayar dosyası beklenen biçimde değil (en dışta bir JSON nesnesi yok); dokunulmadı.',
+    'shape': 'Sunucu listesi beklenen biçimde yazılmamış (satır içi tablo, noktalı anahtar ya da başka bir yapı); '
+             'dokunulmadı. Kaydı elle ekle.',
+    'duplicate': 'Aynı anahtar dosyada birden çok kez geçiyor; dokunulmadı.',
+    'foreign': '"{name}" adını başka bir sunucu kullanıyor; dokunulmadı. Başka bir ad seç: --ad beyin-kasa',
+    'other': '"{name}" adı başka bir Beyin kasasına kayıtlı. Bu kasayla değiştirmek için --replace ekle.',
+    'changed': '"{name}" kaydı bu kasanın ama elle değiştirilmiş; dokunulmadı. Yine de yapmak için --zorla ekle.',
+    'other_name': 'Bu kasa bu istemcide zaten "{recorded}" adıyla kayıtlı. Önce: beyin.py sohbet kaldir --istemci {client}',
+    'other_config': 'Bu istemcinin önceki kaydı başka bir ayar dosyasında: {recorded_file}. '
+                    'Önce: beyin.py sohbet kaldir --istemci {client}',
+    'unmarked': 'Kayıt Beyin işaret satırları olmadan duruyor (dosyayı başka bir araç yeniden yazmış olabilir); '
+                'metin olarak güvenle değiştirilemez, dokunulmadı. [mcp_servers.{name}] tablosunu elle düzenle.',
+    'verify': 'Değişiklik dosyanın geri kalanını aynı bırakmıyordu; dokunulmadı. Kaydı elle ekle.',
+    'changed_during': 'Ayar dosyası bu işlem sürerken değişti (istemci açık olabilir); dokunulmadı. '
+                      'İstemciyi tamamen kapatıp yeniden dene.',
+    'write_failed': 'Ayar dosyası yazılamadı; olduğu gibi kaldı.',
+}
+
+_MANUAL = ('ambiguous', 'shape', 'verify', 'invalid')
+
+_ENTRY_WORDS = {'absent': 'kayıt yok', 'mine': 'bu kasanın kaydı', 'changed': 'bu kasanın kaydı, elle değiştirilmiş',
+                'other': 'başka bir Beyin kasasının kaydı', 'foreign': 'bu adla başka bir sunucu var'}
+
+_PYTHON_WORDS = {'runs': 'çalışıyor', 'missing': 'bulunamadı', 'too_old': 'sürümü 3.11\'den eski',
+                 'store_stub': 'Microsoft Store yer tutucusu', 'not_absolute': 'tam yol değil', 'fails': 'çalışmadı'}
+
+
+def _reason(row):
+    detail = dict(row)
+    detail['files'] = ', '.join(row.get('files') or ())
+    try:
+        return _REASONS[row['reason']].format(**detail)
+    except (KeyError, IndexError):
+        return row.get('reason', '')
+
+
+def _lines(result):
+    command = result['command']
+    lines = []
+    if command == 'kur' and result['status'] == 'listed':
+        lines.append('Hiçbir istemciye kayıt yapılmadı. Bulunan istemciler:')
+        for row in result['clients']:
+            if 'file' in row:
+                lines.append('- ' + row['label'] + ': ' + row['file'] + ('' if row['exists'] else ' (dosya yok, kur oluşturur)'))
+            else:
+                lines.append('- ' + row['label'] + ': ' + _reason(dict(row, reason=row['state'])))
+        lines.append('Kaydetmek için istemciyi adıyla seç, örneğin: beyin.py sohbet kur --istemci claude')
+        lines.append('Seçenekler: --istemci claude, codex, antigravity (birden çok kez yazılabilir); '
+                     'önce görmek için --plan.')
+        return lines
+    if command == 'kur':
+        words = {'add': 'eklenecek', 'update': 'güncellenecek', 'added': 'eklendi', 'updated': 'güncellendi',
+                 'unchanged': 'zaten kayıtlı, değişiklik yok'}
+        lines.append('Plan (hiçbir şey yazılmadı):' if result['status'] == 'planned' else 'Sohbet kaydı:')
+        lines.append('Python: ' + result['python'] + ' (' + str(result['python_version']) + ')')
+        for row in result['clients']:
+            head = '- ' + row['label'] + (' [' + row['name'] + ']' if row.get('name') else '')
+            if row['action'] in words:
+                lines.append(head + ': ' + words[row['action']] + (' (' + row['file'] + ')' if row.get('file') else ''))
+                if row.get('backup'):
+                    lines.append('  Önceki dosyanın yedeği: ' + row['backup'])
+            else:
+                lines.append(head + ': ' + _reason(row))
+                if row.get('error'):
+                    lines.append('  Hata: ' + row['error'])
+                if row.get('reason') in _MANUAL:
+                    lines.append('  Elle eklenecek kayıt:')
+                    lines.extend(_snippet(row['client'], row.get('name') or DEFAULT_NAME, result['entry']))
+        done = [row['label'] for row in result['clients'] if row['action'] in ('added', 'updated')]
+        if done:
+            lines.append('Değişikliğin geçmesi için şu istemcileri tamamen kapatıp yeniden aç (yalnız pencereyi '
+                         'kapatmak yetmez): ' + ', '.join(done) + '.')
+            lines.append('Bu kayıt aynı istemcinin kod oturumlarında da görünür (Claude Desktop\'ın Code sekmesi; '
+                         'Codex için ChatGPT masaüstü, Codex CLI ve IDE eklentisi aynı dosyayı okur).')
+            lines.append('Geri almak için: beyin.py sohbet kaldir')
+        return lines
+    if command == 'kaldir':
+        words = {'remove': 'silinecek', 'removed': 'silindi', 'absent': 'kayıt zaten yok',
+                 'not_ours': 'bu addaki kayıt artık bu kasanın değil, dokunulmadı'}
+        if not result['clients']:
+            return ['Bu kasanın kayıtlı bir sohbet sunucusu yok; hiçbir şey değişmedi.']
+        lines.append('Plan (hiçbir şey yazılmadı):' if result['status'] == 'planned' else 'Sohbet kaydı kaldırma:')
+        for row in result['clients']:
+            head = '- ' + row['label'] + (' [' + row['name'] + ']' if row.get('name') else '')
+            if row['action'] in words:
+                lines.append(head + ': ' + words[row['action']] + (' (' + row['file'] + ')' if row.get('file') else ''))
+                if row.get('backup'):
+                    lines.append('  Önceki dosyanın yedeği: ' + row['backup'])
+            else:
+                lines.append(head + ': ' + _reason(row).replace('Yine de yapmak için', 'Yine de silmek için'))
+                if row.get('error'):
+                    lines.append('  Hata: ' + row['error'])
+        done = [row['label'] for row in result['clients'] if row['action'] == 'removed']
+        if done:
+            lines.append('Şu istemcileri tamamen kapatıp yeniden aç: ' + ', '.join(done) + '.')
+        return lines
+    # durum
+    if result['record'] == 'too_new':
+        lines.append('Sohbet kurulum kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
+    elif result['record'] == 'unreadable':
+        lines.append('Sohbet kurulum kaydı okunamadı.')
+    elif result['record'] == 'other_vault':
+        lines.append('Sohbet kurulum kaydı başka bir kasaya ait. Bu kopyayı kendi durum klasörüyle kur.')
+    for row in result['clients']:
+        lines.append(row['label'] + ':')
+        if len(row['candidates']) > 1:
+            for candidate in row['candidates']:
+                lines.append('  Olası ayar dosyası: ' + candidate['file'] + (' (var)' if candidate['exists'] else ' (yok)'))
+        if row.get('file'):
+            lines.append('  Ayar dosyası: ' + row['file'])
+        if row['state'] not in ('ok', 'no_file'):
+            lines.append('  ' + _reason(dict(row, reason=row['state'], name=row.get('name', DEFAULT_NAME))))
+            continue
+        if row['state'] == 'no_file':
+            lines.append('  Ayar dosyası yok; kayıt yok.')
+            continue
+        lines.append('  Kayıt "' + row['name'] + '": ' + _ENTRY_WORDS[row['entry_state']] +
+                     (' (kayıt defterinde ' + str(row['recorded_at']) + ')' if row.get('recorded_at') else ''))
+        if 'this_vault' in row:
+            lines.append('  Kayıtlı kasa bu kasa: ' + ('evet' if row['this_vault'] else 'hayır'))
+            lines.append('  beyin.py: ' + ('var' if row['entry_script'] else 'yok') +
+                         '; sohbet sunucusu modülü: ' + ('var' if row['server_module'] else 'yok'))
+        if row.get('python'):
+            probe = row['python']
+            text = '  Python: ' + _plain(probe['path']) + ' (' + _PYTHON_WORDS[probe['state']]
+            text += (', ' + probe['version'] + ')') if probe.get('version') else ')'
+            lines.append(text)
+            if probe['state'] != 'runs':
+                lines.append('  Kayıtlı Python çalışmıyor. Yeniden kaydet: beyin.py sohbet kur --istemci ' + row['client'])
+        if row.get('marked') is False:
+            lines.append('  Uyarı: kayıt Beyin işaret satırları olmadan duruyor; kaldir onu elle silmeni isteyecek.')
+        if row['entry_state'] == 'mine' and row.get('this_vault') and not row.get('server_module'):
+            lines.append('  Sohbet sunucusu modülü yok; kasayı güncelle ya da kaydı kaldır.')
+    start = result.get('last_start')
+    if start is None:
+        lines.append('Son başlatma: kayıt yok (sunucu bu kasayla hiç başlamamış).')
+    elif start.get('unreadable'):
+        lines.append('Son başlatma: kayıt okunamadı.')
+    else:
+        client = start['client']
+        who = ' '.join(v for v in (client.get('name'), client.get('version')) if v) or 'bilinmeyen istemci'
+        lines.append('Son başlatma: ' + str(start['at']) + ', ' + who + ', protokol ' + str(start['protocol']) +
+                     ', Beyin ' + str(start['version']))
+        if start['scrubbed']:
+            lines.append('  Başlarken kaldırılan oturum değişkenleri: ' + ', '.join(start['scrubbed']))
+    return lines
+
+
+def _print(text, stream):
+    try:
+        print(text, file=stream)
+    except UnicodeEncodeError:  # a legacy console code page: keep the line, lose the letters
+        encoding = getattr(stream, 'encoding', None) or 'ascii'
+        print(text.encode(encoding, 'replace').decode(encoding), file=stream)
+
+
+def main(argv, vault, state, as_json=False):
+    """argv[0] is one of 'kur', 'kaldir', 'durum'. Prints for a person in Turkish, or JSON with
+    --json. Returns the exit code."""
+    parser = argparse.ArgumentParser(prog='beyin.py sohbet', description='Sohbet sunucusunu masaüstü istemcilere kaydet')
+    sub = parser.add_subparsers(dest='komut', required=True)
+    setup = sub.add_parser('kur', help='Sohbet sunucusunu seçilen istemcilerin ayarına yaz')
+    setup.add_argument('--istemci', action='append', choices=CLIENTS, help='Bu istemci (tekrarlanabilir)')
+    setup.add_argument('--ad', help='Sunucu adı (varsayılan: beyin)')
+    setup.add_argument('--replace', action='store_true', help='Aynı addaki başka bir kasanın kaydını değiştir')
+    setup.add_argument('--zorla', action='store_true', help='Elle değiştirilmiş kaydın üzerine yaz')
+    setup.add_argument('--plan', action='store_true', help='Ne değişeceğini göster, hiçbir şey yazma')
+    teardown = sub.add_parser('kaldir', help='kur\'un yazdığı kayıtları sil')
+    teardown.add_argument('--istemci', action='append', choices=CLIENTS)
+    teardown.add_argument('--ad', help='Kayıt defterinde olmayan bir kaydın adı (varsayılan: beyin)')
+    teardown.add_argument('--zorla', action='store_true', help='Elle değiştirilmiş kaydı da sil')
+    teardown.add_argument('--plan', action='store_true')
+    show = sub.add_parser('durum', help='İstemcilerdeki kayıt, Python ve son başlatma')
+    show.add_argument('--istemci', action='append', choices=CLIENTS)
+    for each in (setup, teardown, show):
+        each.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    as_json = as_json or args.json
+    try:
+        if args.komut == 'kur':
+            result = install(vault, state, args.istemci, args.ad, args.replace, args.zorla, args.plan)
+        elif args.komut == 'kaldir':
+            result = uninstall(vault, state, args.istemci, args.ad, args.zorla, args.plan)
+        else:
+            result = status(vault, state, args.istemci)
+    except SohbetError as exc:
+        if as_json:
+            print(json.dumps({'error': exc.code, 'message': str(exc)}, ensure_ascii=True))
+        else:
+            _print(str(exc), sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+    else:
+        _print('\n'.join(_lines(result)), sys.stdout)
+    planned_refusal = any(row.get('action') in ('refused', 'error') for row in result.get('clients', ()))
+    return 1 if result['status'] in ('partial', 'refused') or planned_refusal else 0
