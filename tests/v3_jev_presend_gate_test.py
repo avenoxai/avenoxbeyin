@@ -232,9 +232,9 @@ class AutoContextBudgetTest(_Base):
         local = self.store.context_for('claude', QUERY, strict=True)
         with self.slow_candidates(0.5):
             advisor.auto_context(self.store, 'claude', QUERY, local, budget_chars=6000,
-                                 timeout_cap=2.0, transport=self.transport)
+                                 timeout_cap=3.0, transport=self.transport)
         self.assertEqual(len(self.calls), 1)
-        self.assertLessEqual(self.calls[0][1], 1.5)
+        self.assertLessEqual(self.calls[0][1], 2.5)
 
     def test_no_full_index_eligibility_pass_on_the_hook_path(self):
         local = self.store.context_for('claude', QUERY, strict=True)
@@ -265,6 +265,132 @@ class AutoContextBudgetTest(_Base):
                 narrow = advisor._eligible(self.store, project, ids=ids)
                 self.assertEqual(narrow, {k: v for k, v in full.items() if k in ids})
 
+
+
+class HomepageStaysOnTheBudgetPathTest(unittest.TestCase):
+    """A workspace homepage among the involved records must not bring back a full-index pass."""
+
+    QUERY = 'quartz deploy rollback dashboard date'
+
+    def setUp(self):
+        from beyin_v3_homepages import create
+        from beyin_v3_sync import SyncEngine
+        env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.vault = Path(tmp.name) / 'vault'
+        self.vault.mkdir()
+        self.engine = SyncEngine(self.vault, Path(tmp.name) / 'state')
+        self.addCleanup(self.engine.store.close)
+        self.engine.note_create('notes/source.md', 'Quartz deploy rollback date.', {
+            'id': 'appointment', 'project': 'quartz', 'facts': {'date': '2026-12-01'}})
+        create(self.engine, {'source': 'notes/Home.md', 'expected_sha256': None,
+                             'title': 'Quartz deploy rollback dashboard', 'project': 'quartz',
+                             'selections': [{'source': 'notes/source.md', 'fields': [
+                                 {'field': 'facts.date', 'label': 'Quartz rollback date', 'editable': False}]}]})
+        self.store = self.engine.store
+        self.page = next(r for r in self.store._records() if r['source'] == 'notes/Home.md')
+        self.assertTrue(self.store._homepage_dependent([self.page]))
+        client.set_mode(self.store.state_dir, 'on', enable=['auto_context'])
+        self.calls = []
+
+    def transport(self, url, body, key, timeout):
+        self.calls.append(body)
+        return _answer(body)
+
+    def test_homepage_strict_hit_makes_no_full_index_pass(self):
+        local = self.store.context_for('claude', self.QUERY, strict=True)
+        self.assertIn(self.page['id'], [r['id'] for r in local['records']])
+        real = self.store._retrieve
+        passes = []
+
+        def spy(query, *args, **kwargs):
+            if kwargs.get('limit') == 100000:
+                passes.append(query)
+            return real(query, *args, **kwargs)
+        with patch.object(self.store, '_retrieve', side_effect=spy):
+            advisor.auto_context(self.store, 'claude', self.QUERY, local, budget_chars=6000,
+                                 transport=self.transport)
+        self.assertEqual(passes, [])
+        # The homepage was judged, so the guard and the re-checks after the answer ran on it.
+        self.assertEqual(len(self.calls), 1)
+        titles = [n['title'] for n in self.calls[0]['state']['notes'].values()]
+        self.assertIn('Quartz deploy rollback dashboard', titles)
+
+    def test_lookup_by_ids_matches_the_full_pass_for_a_homepage(self):
+        ids = {self.page['id'], 'appointment'}
+        source = self.vault / 'notes/source.md'
+        cases = [('valid', lambda: None),
+                 ('changed dependency', lambda: source.write_bytes(source.read_bytes() + b'\nchanged\n')),
+                 ('missing dependency', source.unlink)]
+        for name, change in cases:
+            change()
+            with self.subTest(name):
+                for project in (None, 'quartz'):
+                    full = advisor._eligible(self.store, project)
+                    narrow = advisor._eligible(self.store, project, ids=ids)
+                    self.assertEqual(narrow, {k: v for k, v in full.items() if k in ids})
+                    if name == 'valid':
+                        self.assertIn(self.page['id'], narrow)
+                    else:
+                        self.assertNotIn(self.page['id'], narrow)
+
+
+class SecretScanKeepsTheBudgetTest(_Base):
+    """The whole-note secret scan grows with note length, so it runs under the hook's deadline."""
+
+    def setUp(self):
+        super().setUp()
+        filler = '\n'.join('Quartz deploy rollback transcript line %d about the site.' % i for i in range(300))
+        self.texts = {}
+        for i in range(10):
+            ident = 'transcript%d' % i
+            self.texts[ident] = '# Transcript %d\n\nquartz deploy rollback pipeline notes\n' % i + filler
+            self.note(ident, self.texts[ident])
+        client.set_mode(self.state, 'on', enable=['auto_context'])
+        self.query = 'how does the quartz deploy rollback pipeline work here'
+
+    def scans(self, delay=0.0):
+        """Count the scanner's reads of each note, optionally as slow as a long note under load."""
+        real = advisor.redact
+        counts = {}
+
+        def counting(text, state, **kwargs):
+            for ident, body in self.texts.items():
+                if text.startswith(body):
+                    counts[ident] = counts.get(ident, 0) + 1
+            if delay and text.startswith('# Transcript'):
+                time.sleep(delay)
+            return real(text, state, **kwargs)
+        return patch.object(advisor, 'redact', side_effect=counting), counts
+
+    def test_each_note_is_scanned_once(self):
+        local = self.store.context_for('claude', self.query, strict=True)
+        spy, counts = self.scans()
+        with spy:
+            advisor.auto_context(self.store, 'claude', self.query, local, budget_chars=6000,
+                                 timeout_cap=30.0, transport=self.transport)
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(counts)
+        self.assertEqual({ident: n for ident, n in counts.items() if n != 1}, {})
+
+    def test_slow_secret_scans_end_at_the_budget_and_nothing_unscanned_is_sent(self):
+        local = self.store.context_for('claude', self.query, strict=True)
+        spy, counts = self.scans(delay=0.5)
+        with spy:
+            started = time.monotonic()
+            result = advisor.auto_context(self.store, 'claude', self.query, local, budget_chars=6000,
+                                          timeout_cap=1.0, transport=self.transport)
+            elapsed = time.monotonic() - started
+        self.assertFalse(self.calls, 'the provider was asked after the hook budget was spent')
+        self.assertEqual(result, local)
+        # Ten scans of 0.5 s each are not waited for (generous for loaded runners).
+        self.assertLess(elapsed, 2.5)
+        # The abandoned selection stops at its next step instead of scanning the whole pool.
+        time.sleep(1.0)
+        self.assertLessEqual(sum(counts.values()), 4)
 
 if __name__ == '__main__':
     unittest.main()

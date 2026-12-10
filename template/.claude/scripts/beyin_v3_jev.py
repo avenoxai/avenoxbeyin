@@ -115,11 +115,16 @@ def _holds_secret(store, record):
     BEGIN line, the name before `=`), so the cut card alone can look clean. Any failure counts
     as a match: the record then stays local.
     """
-    parts = [record.get('text')] + [record.get(k) for k in ('title', 'project', 'status', 'kind', 'updated_at')]
     try:
-        return bool(redact('\n'.join(str(p) for p in parts if p is not None), store.state_dir)[1])
+        return bool(redact(_scan_text(record), store.state_dir)[1])
     except (ValueError, OSError, TypeError):
         return True
+
+
+def _scan_text(record):
+    """Every field of a record that a card can carry, as one plain text."""
+    parts = [record.get('text')] + [record.get(k) for k in ('title', 'project', 'status', 'kind', 'updated_at')]
+    return '\n'.join(str(p) for p in parts if p is not None)
 
 
 def _fresh(store, records):
@@ -407,6 +412,10 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
     return text[:limit]
 
 
+class _OutOfTime(Exception):
+    """auto_context's deadline passed between two steps of its local work."""
+
+
 def _within(seconds, function, *args, **kwargs):
     """function's result, or None when it does not finish within seconds.
 
@@ -441,8 +450,10 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     word-overlap bar is lower, and a loose record enters only above AUTO_RESCUE. Any failure
     or doubt returns the strict result untouched.
 
-    timeout_cap bounds the whole call, local work included: the hook passes what is left of
-    its own budget, so out of time means the strict result, never a later hook.
+    timeout_cap bounds the call, local work included: the hook passes what is left of its own
+    budget, so out of time means the strict result, never a later hook. The checks after the
+    answer read only the records involved and fit in AUTO_RESERVE; only a source that changes
+    during the call makes the strict pass run again.
     """
     deadline = time.monotonic() + timeout_cap
 
@@ -490,95 +501,123 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return (record['id'] not in known and sendable(record) and not source.startswith(store.STRICT_EXCLUDE)
                 and not (exclude_prefixes and _path_key(source).startswith(exclude_prefixes)))
 
-    # Filter before the cutoff (#533): session logs, strict matches and local-only notes used to
-    # take places in the first 2 * AUTO_POOL hits and were dropped only afterwards, leaving the
-    # remote slots empty. The store ranks every match anyway; a longer slice costs nothing.
-    # The loose scan ranks the whole index, as the hook's strict pass did; on a large vault it
-    # alone can outlast the budget, so it gets only what is left and is abandoned past that.
-    found = _within(left() - AUTO_RESERVE - AUTO_MIN_WAIT, store.candidates, query, project=project, limit=AUTO_SCAN)
-    if found is None or left() < AUTO_RESERVE + AUTO_MIN_WAIT:
-        return context
-    by_words = [r for r in found if loose_admissible(r)]
-    # A second, passage-level order puts a long note whose one section answers the prompt next
-    # to the short notes whole-note BM25 prefers. The orders alternate, so the first word match
-    # keeps its slot; the same gates apply to both, and the cards sent stay AUTO_POOL.
-    ranked_ids = loose_ranking(store, query, project, AUTO_SCAN)
-    passage_pool = _eligible(store, project, ids=set(ranked_ids), records=indexed) if ranked_ids else {}
-    by_passage = [passage_pool[i] for i in ranked_ids
-                  if i in passage_pool and loose_admissible(passage_pool[i])]
-    loose_remote = _interleave([by_words, by_passage])
-
-    # The secret gate reads each record whole, before a card window can hide part of a secret.
-    # A strict record may be a passage of its note, so the indexed note is read as well.
-    # Only records about to take a slot are scanned; a withheld one stays local.
-    whole = {r.get('id'): r for r in indexed}
-    withheld = []
-
-    def clean(records, slots):
-        chosen = []
-        for record in records:
-            if len(chosen) >= slots:
-                break
-            note = whole.get(record['id'], record)
-            if _holds_secret(store, record) or (note is not record and _holds_secret(store, note)):
-                withheld.append(record['id'])
-            else:
-                chosen.append(record)
-        return chosen
-
-    # Strict records have verified lexical matches and take precedence in the advisor pool.
-    strict_remote = [r for r in strict if sendable(r)]
-
-    # Fill up to AUTO_POOL with remote-allowed candidates: strict first, then loose.
-    evaluated_strict = clean(strict_remote, AUTO_POOL)
-    remaining_slots = max(0, AUTO_POOL - len(evaluated_strict))
-    evaluated_loose = clean(loose_remote, remaining_slots)
-
     from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
     extensions = dict(getattr(context, 'extensions', {}))
     evidence = dict(getattr(context, 'evidence', {}))
-    selected_loose = []
-    for record in evaluated_loose:
-        narrow, broad, ref = loose_passages(record, query, project)
-        selected_loose.append(narrow)
-        evidence[record['id']] = ref
-        if broad is not None:
-            wider[record['id']] = broad
-    evaluated_loose = selected_loose
+    whole = {r.get('id'): r for r in indexed}
+    # Strict records have verified lexical matches and take precedence in the advisor pool.
+    strict_remote = [r for r in strict if sendable(r)]
 
-    remote_pool = evaluated_strict + evaluated_loose
-    records = list(remote_pool)
-    # Overflow or local-only strict records remain eligible locally without consuming remote slots.
-    unevaluated_strict = [r for r in strict if r not in remote_pool]
-    records += unevaluated_strict
+    def due():
+        if left() < AUTO_RESERVE + AUTO_MIN_WAIT:
+            raise _OutOfTime
 
-    keys = {'k' + str(i): r for i, r in enumerate(remote_pool) if str(r.get('text', '')).strip()}
+    def select():
+        """The loose pool, the secret gate and the cards: local work that grows with note length.
+
+        It runs under the deadline and stops at the next step once the deadline has passed, so
+        an abandoned run ends after the step it is in rather than finishing the whole pool.
+        """
+        # Filter before the cutoff (#533): session logs, strict matches and local-only notes used to
+        # take places in the first 2 * AUTO_POOL hits and were dropped only afterwards, leaving the
+        # remote slots empty. The store ranks every match anyway; a longer slice costs nothing.
+        found = store.candidates(query, project=project, limit=AUTO_SCAN)
+        due()
+        by_words = [r for r in found if loose_admissible(r)]
+        # A second, passage-level order puts a long note whose one section answers the prompt next
+        # to the short notes whole-note BM25 prefers. The orders alternate, so the first word match
+        # keeps its slot; the same gates apply to both, and the cards sent stay AUTO_POOL.
+        ranked_ids = loose_ranking(store, query, project, AUTO_SCAN)
+        passage_pool = _eligible(store, project, ids=set(ranked_ids), records=indexed) if ranked_ids else {}
+        by_passage = [passage_pool[i] for i in ranked_ids
+                      if i in passage_pool and loose_admissible(passage_pool[i])]
+        loose_remote = _interleave([by_words, by_passage])
+
+        # The secret gate reads each record whole, before a card window can hide part of a secret.
+        # A strict record may be a passage of its note, so the indexed note is read as well, once;
+        # the record itself only when its text differs. Only records about to take a slot are
+        # scanned; a withheld one stays local.
+        notes, withheld = {}, []
+
+        def holds_secret(record):
+            note = whole.get(record['id'])
+            if note is None:
+                return _holds_secret(store, record)
+            if record['id'] not in notes:
+                notes[record['id']] = _holds_secret(store, note)
+            return notes[record['id']] or (_scan_text(record) != _scan_text(note) and _holds_secret(store, record))
+
+        def clean(records, slots):
+            chosen = []
+            for record in records:
+                if len(chosen) >= slots:
+                    break
+                due()
+                if holds_secret(record):
+                    withheld.append(record['id'])
+                else:
+                    chosen.append(record)
+            return chosen
+
+        # Fill up to AUTO_POOL with remote-allowed candidates: strict first, then loose.
+        evaluated_strict = clean(strict_remote, AUTO_POOL)
+        evaluated_loose = clean(loose_remote, max(0, AUTO_POOL - len(evaluated_strict)))
+        selected_loose = []
+        for record in evaluated_loose:
+            due()
+            narrow, broad, ref = loose_passages(record, query, project)
+            selected_loose.append(narrow)
+            evidence[record['id']] = ref
+            if broad is not None:
+                wider[record['id']] = broad
+
+        remote_pool = evaluated_strict + selected_loose
+        records = list(remote_pool)
+        # Overflow or local-only strict records remain eligible locally without consuming remote slots.
+        records += [r for r in strict if r not in remote_pool]
+        keys = {'k' + str(i): r for i, r in enumerate(remote_pool) if str(r.get('text', '')).strip()}
+        if not keys:
+            return records, keys, None, withheld
+
+        def excerpt(record):
+            # Selected ranges give each passage its share of the card. A strict record
+            # without them (the note-level fallback while the passage index builds) keeps
+            # the heading-aware best block of #507: one card implementation per case.
+            due()
+            ref = evidence.get(record['id'])
+            if ref is None:
+                return card_excerpt(record, query, project)
+            return passage_card(query, record, wider.get(record['id']), ref, AUTO_EXCERPT, project=project)
+
+        cards = [dict(id=k, title=str(r.get('title') or '')[:160], excerpt=excerpt(r),
+                      project=str(r.get('project') or ''), status=str(r.get('status') or ''),
+                      updated_at=str(r.get('updated_at') or '')) for k, r in keys.items()]
+        try:
+            _safe(store, [query, cards])
+        except (ValueError, OSError):
+            cards = None
+        return records, keys, cards, withheld
+
+    # On a large vault or with long notes this alone can outlast the budget, so it gets only what
+    # is left and is abandoned past that: out of time means the strict result and no call.
+    try:
+        selected = _within(left() - AUTO_RESERVE - AUTO_MIN_WAIT, select)
+    except _OutOfTime:
+        return context
+    if selected is None or left() < AUTO_RESERVE + AUTO_MIN_WAIT:
+        return context
+    records, keys, cards, withheld = selected
     if not keys:
         if withheld:
             client.log_event(store.state_dir, dict(event='auto_context', mode=mode['mode'], strict=0, loose=0,
                                                    outcome='skipped_sensitive'))
         return context
     before = _signature(records)
-
-    def excerpt(record):
-        # Selected ranges give each passage its share of the card. A strict record
-        # without them (the note-level fallback while the passage index builds) keeps
-        # the heading-aware best block of #507: one card implementation per case.
-        ref = evidence.get(record['id'])
-        if ref is None:
-            return card_excerpt(record, query, project)
-        return passage_card(query, record, wider.get(record['id']), ref, AUTO_EXCERPT, project=project)
-
-    cards = [dict(id=k, title=str(r.get('title') or '')[:160], excerpt=excerpt(r),
-                  project=str(r.get('project') or ''), status=str(r.get('status') or ''),
-                  updated_at=str(r.get('updated_at') or '')) for k, r in keys.items()]
     sent_strict = sum(1 for r in keys.values() if r['id'] in known)
     sent_loose = sum(1 for r in keys.values() if r['id'] not in known)
     outcome = dict(event='auto_context', mode=mode['mode'], strict=sent_strict, loose=sent_loose)
-    try:
-        _safe(store, [query, cards])
-    except (ValueError, OSError):
+    if cards is None:
         client.log_event(store.state_dir, dict(outcome, outcome='skipped_sensitive'))
         return context
     if not _fresh(store, records):
@@ -694,18 +733,18 @@ def _eligible(store, project, ids=None, records=None):
     """Records that pass the runtime gates: scope, visibility, trust, freshness, supersession, status.
 
     With `ids`, only those records are checked: one index decode and a read of their sources,
-    instead of every source in the vault. Supersession is still resolved over the whole index,
-    and a homepage-dependent subset falls back to the full pass. `records` reuses an index
-    already decoded in the same step.
+    instead of every source in the vault. Supersession is still resolved over the whole index.
+    A workspace homepage is resolved by the store against the whole index too, reading only the
+    page and its dependency sources, so a homepage costs no full pass either. `records` reuses
+    an index already decoded in the same step.
     """
     if ids is not None:
         everything = store._records() if records is None else records
         wanted = [r for r in everything if r.get('id') in ids]
-        if not store._homepage_dependent(wanted):
-            passed, _stale = store._eligible('internal', project, records=wanted)
-            superseded = store._superseded_ids(everything)
-            return {r['id']: r for r in passed if r['id'] not in superseded
-                    and _status_allowed(r, None) and not r.get('text_truncated')}
+        passed, _stale = store._eligible('internal', project, records=wanted)
+        superseded = store._superseded_ids(everything)
+        return {r['id']: r for r in passed if r['id'] not in superseded
+                and _status_allowed(r, None) and not r.get('text_truncated')}
     # Existing runtime gates enforce scope, visibility, trust, freshness and supersession.
     eligible = store._retrieve('', project=project, audience='internal',
                                limit=100000, budget_chars=10000000, snapshot=True)['records']
