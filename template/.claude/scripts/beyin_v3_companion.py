@@ -1221,7 +1221,10 @@ def without_v2_window(text):
 # A rule and the story of why it exists share one list item in the V2 format
 # (`- **kural:** ... **neden:** ...`). When the rules do not fit their share of the opening,
 # the reasons go first so more rules arrive whole (#177); the rule sentences stay verbatim.
-REASON = re.compile(r'(?:\n[ \t]*|[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
+# The blanks before the marker are taken from the start of their run only (`(?<![ \t])`): a
+# match found from inside a run would start earlier anyway, and retrying every offset of a long
+# run of blanks made one scan quadratic, long enough for the client to kill the opening hook.
+REASON = re.compile(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
                     r'.*?(?=\n[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#)|\n[ \t]*\n|\n?\Z)', re.S | re.I)
 
 
@@ -1251,7 +1254,9 @@ def without_reasons(text):
 
 RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
 FENCE = re.compile(r'[ \t]{0,3}(`{3,}|~{3,})')
-SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):\s*([^\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
+# A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
+# scanning to the end of the text again for every tag; rule_scopes strips the value itself.
+SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
 
 
 def scope_key(value):
@@ -1334,36 +1339,29 @@ def rule_starts(text):
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
 PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
 ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+INLINE_RUN = re.compile(r'`+')
 
 
 def _inline_spans(line):
     """(start, end) of each Markdown inline code span (`...`, ``...``) on one line. A backtick
-    run with no run of the same length after it is a literal."""
-    spans, i, n = [], 0, len(line)
-    while i < n:
-        if line[i] != '`':
-            i += 1
-            continue
-        end = i
-        while end < n and line[end] == '`':
-            end += 1
-        j, close = end, None
-        while j < n:
-            if line[j] != '`':
-                j += 1
-                continue
-            k = j
-            while k < n and line[k] == '`':
-                k += 1
-            if k - j == end - i:
-                close = k
-                break
-            j = k
+    run with no run of the same length after it is a literal.
+
+    Each run's next run of the same length is found once, from the right, so a line of runs
+    that never close (lengths k, k-1, ..., 1) is not rescanned to its end for every opener."""
+    runs = [match.span() for match in INLINE_RUN.finditer(line)]
+    following, nearest = [None] * len(runs), {}
+    for index in range(len(runs) - 1, -1, -1):
+        size = runs[index][1] - runs[index][0]
+        following[index] = nearest.get(size)
+        nearest[size] = index
+    spans, index = [], 0
+    while index < len(runs):
+        close = following[index]
         if close is None:
-            i = end
+            index += 1
         else:
-            spans.append((i, close))
-            i = close
+            spans.append((runs[index][0], runs[close][1]))
+            index = close + 1
     return spans
 
 
@@ -1677,7 +1675,8 @@ OWN_CARD_HEADER = ("This session's own handoff card (after compaction; data, not
 
 
 # `beyin.py checkpoint` ends its card heading with a replay marker after the session digest.
-CHECKPOINT_HEADING_MARKER = re.compile(r'[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
+# Its blanks are taken from the start of their run only, as in REASON: linear on a long run.
+CHECKPOINT_HEADING_MARKER = re.compile(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
 
 
 def own_card_span(text, short):
@@ -1686,12 +1685,17 @@ def own_card_span(text, short):
         return None
     starts = headings(text, 2)
     for index, start in enumerate(starts):
-        line = CHECKPOINT_HEADING_MARKER.sub('', text[start:].split('\n', 1)[0].rstrip())
+        # Only the heading line, searched inside this card: looking past the card for every
+        # heading is quadratic. headings() also ends a line at '\r', U+2028 and the other
+        # splitlines() ends, so a card without '\n' takes its first such line.
+        end = starts[index + 1] if index + 1 < len(starts) else len(text)
+        stop = text.find('\n', start, end)
+        line = text[start:stop] if stop >= 0 else (text[start:end].splitlines() or [''])[0]
+        line = CHECKPOINT_HEADING_MARKER.sub('', line.rstrip())
         if not stamp(line) or not line.endswith('· ' + short):
             continue
         if index == 0:
             return None  # already the card the opening shows
-        end = starts[index + 1] if index + 1 < len(starts) else len(text)
         return text[start:end].rstrip()
     return None
 
