@@ -199,12 +199,94 @@ def enqueue_mutation(state, action, source, payload, vault=None, mutation_id=Non
     # The CLI always passes its vault; a library call without one records no binding.
     binding = None if vault is None else _bound_vault(state, vault)
     with _queue_lock(state):
+        privacy = None
         if vault is not None:
             # First-use initializers can both observe no binding; only the committed
             # owner may enqueue after they contend for the queue lock.
             from beyin_v3_sync import MemoryStore
             MemoryStore(state, vault, read_only=True)
-        return _enqueue_mutation(state, action, source, payload, binding, mutation_id)
+            privacy = _target_privacy(vault, action, source)
+        return _enqueue_mutation(state, action, source, payload, binding, mutation_id, privacy)
+
+
+# Field values that keep a note out of remote or background use (beyin_v3_jev.remote_allowed,
+# the Yakala agent's note gate). Anything else in these fields narrows, so it is kept.
+_OPEN_SENSITIVITY = ("public", "internal", "normal")
+_BLOCKED_SOURCE_TRUST = ("blocked", "engellendi", "yasak")
+
+
+def _privacy_marks(metadata):
+    """The restrictive privacy fields of note metadata, in canonical form.
+
+    A conflict copy carries the note's text but not its frontmatter, so these are the fields
+    it must not lose: private (in any spelling), untrusted, remote_allowed not true, and a
+    restricting sensitivity or kaynak_guveni value.
+    """
+    marks = {}
+    if not isinstance(metadata, dict):
+        return marks
+    from beyin_v3 import effective_visibility, normalize_privacy_metadata
+    normalized, _, conflict = normalize_privacy_metadata(metadata)
+    if conflict or effective_visibility(normalized) not in ("public", "internal"):
+        marks["visibility"] = "private"
+    try:
+        from beyin_v3 import _untrusted
+    except ImportError:  # an older beyin_v3 next to this module during an interrupted update
+        def _untrusted(record):
+            return record.get("trusted") is False or str(record.get("trust", "")).strip().casefold() == "untrusted"
+    if _untrusted(metadata):
+        marks["trust"] = "untrusted"
+    if "remote_allowed" in metadata and metadata["remote_allowed"] is not True:
+        marks["remote_allowed"] = False
+    sensitivity = metadata.get("sensitivity")
+    if sensitivity is not None and str(sensitivity).strip().casefold() not in _OPEN_SENSITIVITY:
+        marks["sensitivity"] = sensitivity if isinstance(sensitivity, str) else "restricted"
+    source_trust = metadata.get("kaynak_guveni")
+    if isinstance(source_trust, str) and source_trust.strip().casefold() in _BLOCKED_SOURCE_TRUST:
+        marks["kaynak_guveni"] = source_trust
+    return marks
+
+
+def _target_privacy(vault, action, source):
+    """Privacy marks of the note a mutation may later copy, or None when it cannot be read."""
+    if action not in ("note_create", "note_update", "task_create"):
+        return None
+    from beyin_v3_notes import _bytes, _unlinked
+    from beyin_v3_sync import parse
+    root = Path(vault).resolve()
+    path = root.joinpath(*PurePosixPath(source).parts)  # _check_payload: relative, no '..'
+    try:
+        cursor = path
+        while cursor != root and cursor != cursor.parent:
+            _unlinked(cursor)
+            cursor = cursor.parent
+        raw = _bytes(path)
+        return None if raw is None else _privacy_marks(parse(raw.decode("utf-8"))[0])
+    except (OSError, ValueError):
+        return None
+
+
+def _keep_privacy(metadata, sources, *, unknown):
+    """metadata narrowed by the most restrictive privacy marks of sources.
+
+    unknown: neither the note nor its queue record says how private it was, so the copy
+    fails closed. A conflict copy is a review artifact; private costs nothing there.
+    """
+    marks = {}
+    for item in sources:
+        for key, value in _privacy_marks(item).items():
+            marks.setdefault(key, value)
+    if unknown:
+        marks.setdefault("visibility", "private")
+        marks.setdefault("remote_allowed", False)
+    if not marks:
+        return metadata
+    if "visibility" in marks:
+        from beyin_v3 import normalize_privacy_metadata
+        metadata = normalize_privacy_metadata(metadata)[0]
+    metadata = dict(metadata)
+    metadata.update(marks)
+    return metadata
 
 
 def _enqueue_mutation(
@@ -214,6 +296,7 @@ def _enqueue_mutation(
     payload: dict,
     binding: str | None = None,
     client_id: str | None = None,
+    privacy: dict | None = None,
 ) -> dict:
     """Enqueue an offline mutation to state/mutation-queue.jsonl."""
     state_dir = Path(state)
@@ -255,6 +338,9 @@ def _enqueue_mutation(
     }
     if binding is not None:
         mutation["vault_binding"] = binding
+    if privacy is not None:
+        # The target's privacy at enqueue, for a conflict copy made after the note moved.
+        mutation["target_privacy"] = privacy
 
     queue_file = _queue_path(state_dir)
     line = json.dumps(mutation, ensure_ascii=False) + "\n"
@@ -381,8 +467,17 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
         original = source_path(engine, source)
     payload = mutation.get('payload', {})
     text, _ = engine._protect(payload.get('text', ''))
-    metadata = parse(original.read_text(encoding='utf-8'))[0] if original.is_file() else {}
-    metadata.update(payload.get('metadata') or {})
+    from beyin_v3_notes import _bytes
+    raw = _bytes(original)  # a regular file only: a pipe here would hang the queue lock
+    current = parse(raw.decode('utf-8'))[0] if raw is not None else None
+    recorded = mutation.get('target_privacy')
+    recorded = recorded if isinstance(recorded, dict) else None
+    requested = payload.get('metadata') or {}
+    metadata = dict(current or {})
+    metadata.update(requested)
+    # The text keeps the privacy of the note it was queued for, even if that note moved away.
+    metadata = _keep_privacy(metadata, [item for item in (current, recorded, requested) if item is not None],
+                             unknown=current is None and recorded is None)
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
     # The queue file is local state, not trusted input: check the copy history before any file I/O.
@@ -565,6 +660,15 @@ def _replay_mutations(vault: str | Path, state: str | Path, sync_engine=None, *,
             on_write()
 
 
+def _present_bytes(path):
+    """A target that is_file() reported: its bytes if it is still a regular file, else an error."""
+    from beyin_v3_notes import _bytes
+    raw = _bytes(path)  # a pipe swapped in would hang the queue lock
+    if raw is None:
+        raise FileNotFoundError("queued target disappeared during replay")
+    return raw
+
+
 def _apply_pending(vpath, state_dir, sync_engine, pending, total):
     from beyin_v3_notes import source_path, NoteConflict
     from beyin_v3_sync import parse, ReceiptConflict, RevisionConflict, SyncEngine
@@ -592,7 +696,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                 if target_path.is_file():
                     expected_bytes = _created_note(sync_engine, payload)
                     # A source that disappeared after is_file() must fail even if the payload cannot match.
-                    stored_bytes = target_path.read_bytes()
+                    stored_bytes = _present_bytes(target_path)
                     if (expected_bytes is not None and
                             stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
                         mut["status"] = "applied"
@@ -639,7 +743,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
 
             elif action == "task_create":
                 if target_path.is_file():
-                    stored_meta, stored_text = parse(target_path.read_bytes().decode('utf-8'))
+                    stored_meta, stored_text = parse(_present_bytes(target_path).decode('utf-8'))
                     meta = _stored_task_fields(sync_engine, payload.get('metadata'))
                     text, _ = sync_engine._protect(payload.get('text', ''))
                     if (meta is not None and meta.get('id') and stored_meta.get('kind') == 'task' and

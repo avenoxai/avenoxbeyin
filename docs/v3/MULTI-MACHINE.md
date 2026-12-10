@@ -592,6 +592,10 @@ Replay kuralları:
   değişmez ve özel olarak oluşturulan benzersiz bir `.sync-conflict-*.md` kopyası açılır
   (`sync` bunu uyarı olarak gösterir, indekslemez). Verilmeyen metadata korunur
   (`visibility`, `project` dahil). Açık sır süzgeci hem güncellemeye hem kopyaya uygulanır.
+  Kopya, notun gizlilik alanlarını (`visibility: private`, `trust: untrusted`,
+  `remote_allowed: false`, kısıtlayıcı `sensitivity`) taşır: kuyruk kaydı bunları kuyruğa
+  alındığı anda saklar, not sonradan taşınsa ya da silinse de en kısıtlayıcı değer geçerlidir.
+  Notun gizliliği hiç bilinmiyorsa kopya `visibility: private` ve `remote_allowed: false` açılır.
 - `note_create` ve `task_create` aynı içerik zaten diskteyse yeniden yazmaz, uygulanmış sayar.
   Karşılaştırmada CRLF ve LF satır sonları eşdeğerdir. Diskteki satır sonları korunur.
   `receipt` aynı `event_id` için motorun kendi idempotens kuralına uyar.
