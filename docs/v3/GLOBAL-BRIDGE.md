@@ -347,8 +347,9 @@ kurulmuş köprüye kendiliğinden eklenmez: güncellemeden sonra aynı `bridge 
 komutunu yeniden çalıştırın. Komut satırı değişmediği için bu handler'ı içeren ayarla
 eski bir sürüme dönülürse eski köprü `PostToolUse` olayına `{}` cevabı verir; eski
 `--uninstall` da tüm olaylardaki köprü handler'larını kaldırır. Köprüyü içermeyen eski sürüme rollback veya
-uninstall yapmadan **önce global handler'ları kaldırın** (`--uninstall`). Olmayan scripti global
-hook'ta bırakmak istemci hatası üretir. Yeniden etkinleştirirken güncel JSON'u
+uninstall yapmadan **önce global handler'ları kaldırın** (`--uninstall`). 3.25.1'den sonraki bir
+sürümle kurulan ya da yenilenen handler, vault betiği yoksa hiçbir şey çalıştırmadan 0 ile çıkar;
+daha eski bir kurulumdan kalan handler olmayan scripti çalıştırır ve istemci hatası üretir. Yeniden etkinleştirirken güncel JSON'u
 üretin ve gerekli güven incelemesini tamamlayın.
 
 ## Codex açılış maliyetini yerelde karşılaştırma
