@@ -1654,6 +1654,13 @@ dosyaları okur. Kartın `## Dosyalar` bölümü elle ya da eşitlenen bir cihaz
 geri kalanı (kasa türü klasörler, `.obsidian/`, başka notlar) `.ham/` içine kopyalanmaz; `dosyalar/`
 başka bir yere bağlantı (symlink, junction) ise hiçbir dosya okunmaz.
 
+`isle`, kartın ön bilgisindeki `ekli_dosyalar` listesini ve `## Dosyalar` altında tek başına duran
+`- [[...]]` satırlarını okur; bir satıra sıkıştırılmış ya da adın içindeki `]]` ile yarıda kesilmiş
+bağlantı hiçbir dosyayı açmaz. Bu yüzden kopyanın adında wikilink'i bölen karakterler (`[ ] | # ^`),
+`\`, `:` ve satır sonu `_` ile değiştirilir; örneğin `rapor #3.pdf`, `dosyalar/` içine
+`rapor _3.pdf` olarak kopyalanır. Seçilen dosya bir sembolik bağlantıysa (kısayol) yakalama
+reddedilir: bağlantının gösterdiği dosya, kullanıcının seçtiği ad değildir. Asıl dosyayı seç.
+
 ### Web sayfasında eksik bölüm uyarısı
 
 Defuddle metin döndürdükten sonra `isle`, aynı kaynak URL'sine **bir ek kaynak alımı** yaparak
