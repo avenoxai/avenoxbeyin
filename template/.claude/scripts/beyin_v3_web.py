@@ -389,7 +389,9 @@ class Core:
             raise WebError(400, 'Kullanım ambarı için kasa dışında bir state klasörü gerekli.')
         args = [sys.executable, '-I', str(folder / 'panel.py'), 'ac', '--state', str(self.state)]
         if os.name == 'nt':
-            command = '& ' + ' '.join("'" + arg.replace("'", "''") + "'" for arg in args)
+            # PowerShell also closes a literal at U+2018..U+201B; the shared helper doubles all five.
+            from beyin_v3_launchers import _powershell_literal
+            command = '& ' + ' '.join(_powershell_literal(arg) for arg in args)
         else:
             command = shlex.join(args)
         return {'kurulu': True, 'komut': command, 'kabuk': 'PowerShell' if os.name == 'nt' else 'Terminal',
