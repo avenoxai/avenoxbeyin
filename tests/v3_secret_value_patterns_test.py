@@ -337,6 +337,9 @@ class SecretValuePatternsTest(unittest.TestCase):
                     stored = engine.note_create(f'notes/gorev{index}-{len(text)}.md', text + '\n')
                     stored = (self.vault / stored['source']).read_text(encoding='utf-8')
                     self.assertNotIn('L9amN2pQ', stored)
+        # The backslash of the closing quote counts toward the eight characters, as in 3.17.0.
+        self.assertEqual(redact('{\\"password\\":\\"Xy7kL9a\\",\\"user\\":\\"ahmet\\"}', self.state),
+                         ('{[REDACTED],\\"user\\":\\"ahmet\\"}', 1))
         # Short or empty fields in the same form stay text.
         for text in (json.dumps({'command': 'Write-Host "`"done`""'}),
                      json.dumps(json.dumps({'password': '', 'user': 'ahmetcanadmin12'})),

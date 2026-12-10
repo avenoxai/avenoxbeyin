@@ -81,9 +81,10 @@ _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + 
 # hook config) writes the same escapes with the depth of its opening quote:
 # `\" , \"\" and \\\" at one level, more backslashes at each further level
 # (qe counts them). Only the same depth closes the value, so a short or empty
-# escaped field still ends at once.
+# escaped field still ends at once. As in 3.17.0, the backslash of the closing
+# quote counts toward the eight characters there.
 _QUOTED_VALUE = (r"""(?:(?P<qe>\\{1,8})(?:"(?:\x60(?P=qe)"|(?!(?P=qe)")[^"\s])"""
-                 r"""(?:\x60(?P=qe)"|(?P=qe)"(?P=qe)"|(?P=qe)(?P=qe)\\"|(?!(?P=qe)")[^"\s]){7,}"""
+                 r"""(?:\x60(?P=qe)"|(?P=qe)"(?P=qe)"|(?P=qe)(?P=qe)\\"|(?!(?P=qe)")[^"\s]){6,}"""
                  r"""\\{0,8}"|'[^'\s]{8,}\\{0,8}')"""
                  r"""|"{1,3}(?:\x60"|[^"\\\s]|\\\S)(?:\x60"|[^"\\\s]|\\\S|""){7,}\\{0,8}"{1,3}"""
                  r"""|'{1,3}(?:[^'\\\s]|\\\S)(?:[^'\\\s]|\\\S|''|'\\{0,8}"'\\{0,8}"'|'\\{1,8}''){7,}"""
