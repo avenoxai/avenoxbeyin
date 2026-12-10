@@ -21,7 +21,8 @@ Diğer alt komutlar:
   --prompts DIR|a.txt b.txt     her .txt bir iş; iş adı dosya adı
   --temel T.txt --acilar A.txt  T ortak sahne tarifi, A'nın her dolu satırı bir varyasyon (v01, v02, ...)
   --jobs J.jsonl                satır başına {"id", "prompt" ya da "prompt_file", "refs"?, "model"?,
-                                "size"?, "quality"?}; göreli yollar JSONL dosyasının klasörüne göre
+                                "size"?, "quality"?}; göreli yollar JSONL dosyasının klasörüne göre,
+                                prompt_file o klasörün içinde, refs PNG/JPEG/WebP görseli olmalı
   --ortak B.txt                 her isteğin başına eklenir (brif: görsel modeli dosya açmaz)
   --refs a.png b.png            her işe giden referans görseller (sıra "reference 1, 2, ..." sırası)
 
@@ -52,6 +53,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -94,6 +96,7 @@ ORTAM_AGY_BIN = 'KAPAK_AGY_BIN'
 ORTAM_AGY_BRAIN = 'KAPAK_AGY_BRAIN'
 
 MAX_REFS = 16
+REF_EN_BUYUK = 50 * 1024 * 1024               # OpenAI görsel düzenleme sınırı: görsel başı 50 MB
 RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504}
 BACKOFF = (5, 15, 45)
 CODEX_EN_COK = 3
@@ -277,6 +280,27 @@ def read_text(path):
         die(f'okunamadı: {path} ({type(exc).__name__})')
 
 
+def ref_sorunu(path):
+    """Referans PNG, JPEG ya da WebP görseli değilse ya da çok büyükse Türkçe neden, yoksa ''.
+    Yalnız baştaki birkaç bayt okunur: görsel olmayan bir dosya yüklemeye girmeden durur."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return 'düz bir dosya değil'
+            if info.st_size > REF_EN_BUYUK:
+                return f'çok büyük ({info.st_size // (1024 * 1024)} MB, en çok {REF_EN_BUYUK // (1024 * 1024)} MB)'
+            head = os.read(fd, 16)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        return f'okunamadı ({type(exc).__name__})'
+    if head[:8] == PNG_IMZA or head[:2] == b'\xff\xd8' or (head[:4] == b'RIFF' and head[8:12] == b'WEBP'):
+        return ''
+    return 'PNG, JPEG ya da WebP görseli değil'
+
+
 def check_size(size):
     if size == 'auto':
         return
@@ -304,9 +328,26 @@ def build_jobs(args, yol):
         jsonl = Path(args.jobs).expanduser()
         here = jsonl.resolve().parent
 
-        def yerel(p):
-            p = Path(p).expanduser()
-            return str(p if p.is_absolute() else (here / p).resolve())
+        def cozulmus(p, n, field):
+            try:
+                return (here / Path(p).expanduser()).resolve()
+            except (OSError, RuntimeError, ValueError):  # NUL baytı, bağlantı döngüsü
+                die(f'{jsonl.name}:{n} "{field}" içinde geçersiz yol: {p!r}')
+
+        def yerel(p, n):
+            path = Path(p).expanduser()
+            return str(path if path.is_absolute() else cozulmus(p, n, 'refs'))
+
+        def istek_dosyasi(p, n):
+            # İstek metni gönderilir ve istek/ altına yazılır: JSONL başkasından geldiyse klasör dışındaki
+            # bir dosyayı (anahtar, kimlik bilgisi) okutamasın. Bağlantı çözülerek denetlenir.
+            path = cozulmus(p, n, 'prompt_file')
+            if not path.is_relative_to(here):
+                die(f'{jsonl.name}:{n} "prompt_file" JSONL dosyasının klasöründe olmalı: {p} '
+                    '(dosyayı JSONL dosyasının yanına koy ya da metni "prompt" alanına yaz)')
+            if not path.is_file():
+                die(f'{jsonl.name}:{n} "prompt_file" bulunamadı ya da düz bir dosya değil: {p}')
+            return str(path)
         for n, line in enumerate(read_text(jsonl).splitlines(), 1):
             if not line.strip():
                 continue
@@ -323,14 +364,16 @@ def build_jobs(args, yol):
                     die(f'{jsonl.name}:{n} "{field}" metin olmalı')
             if 'refs' in row and not (isinstance(row['refs'], list) and all(isinstance(r, str) for r in row['refs'])):
                 die(f'{jsonl.name}:{n} "refs" metin listesi olmalı, örnek ["ref.png"]')
-            prompt = row.get('prompt') or (read_text(yerel(row['prompt_file'])) if row.get('prompt_file') else '')
-            refs = [yerel(r) for r in row['refs']] if 'refs' in row else base_refs
+            source = istek_dosyasi(row['prompt_file'], n) if row.get('prompt_file') and not row.get('prompt') else None
+            prompt = row.get('prompt') or (read_text(source) if source else '')
+            refs = [yerel(r, n) for r in row['refs']] if 'refs' in row else base_refs
             model = defaults['model']
             if yol == 'api' and row.get('model'):
                 model = api_model_adi(row['model'])
             jobs.append({'id': str(row.get('id') or f'j{n:02d}'), 'prompt': common + prompt, 'refs': refs,
                          'model': model, 'size': row.get('size') or defaults['size'],
-                         'quality': row.get('quality') or defaults['quality']})
+                         'quality': row.get('quality') or defaults['quality'],
+                         'istek_kaynagi': source, 'jsonl_klasoru': str(here)})
     elif args.temel or args.acilar:
         if not (args.temel and args.acilar):
             die('--temel ve --acilar birlikte verilir')
@@ -374,8 +417,23 @@ def build_jobs(args, yol):
         for ref in job['refs']:
             if not Path(ref).is_file():
                 die(f'{safe}: referans görsel yok: {ref}')
+            problem = ref_sorunu(ref)  # referans olduğu gibi yüklenir: görsel olmayan dosya gitmesin
+            if problem:
+                die(f'{safe}: referans kullanılamaz: {ref} ({problem})')
         check_size(job['size'])
     return jobs
+
+
+def kaynak_satirlari(job):
+    """--kuru için işin okuyup göndereceği dosyalar, tam yollarıyla. JSONL klasörü dışındaki referans
+    işaretlenir: başkasından gelen bir iş dosyası neyi yüklettiğini koşudan önce göstersin."""
+    here = Path(job['jsonl_klasoru']) if job.get('jsonl_klasoru') else None
+    lines = [f"    istek dosyası: {job['istek_kaynagi']}"] if job.get('istek_kaynagi') else []
+    for ref in job['refs']:
+        real = Path(ref).resolve()
+        lines.append(f'    referans: {ref}' + (f' -> {real}' if str(real) != ref else '')
+                     + (' (JSONL klasörünün dışında)' if here and not real.is_relative_to(here) else ''))
+    return lines
 
 
 # ---------------------------------------------------------------------------------------------
@@ -747,6 +805,8 @@ def cmd_api(args):
         for job in jobs:
             print(f"  {job['id']}: {len(job['prompt'])} karakter, {len(job['refs'])} referans"
                   + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+            for line in kaynak_satirlari(job):
+                print(line)
         print('Hiçbir şey üretilmedi (--kuru).')
         return 0
     key = api_key()
@@ -881,6 +941,8 @@ def cmd_codex(args):
         for job in jobs:
             print(f"  {job['id']}: {len(job['prompt'])} karakter, {len(job['refs'])} referans"
                   + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+            for line in kaynak_satirlari(job):
+                print(line)
         print('Hiçbir şey üretilmedi (--kuru).')
         return 0
     binary = codex_bul(args.codex_bin)
