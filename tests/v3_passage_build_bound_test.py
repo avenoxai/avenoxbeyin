@@ -150,9 +150,67 @@ class PassageBuildBoundTest(unittest.TestCase):
         word = lambda: ''.join(rng.choice('abcdefghijklmnoprstuvyz') for _ in range(15))
         heading = lambda: ' '.join(word() for _ in range(10))
         text = ('# ' + heading() + '\n## ' + heading() + '\n\n' + '\n\n'.join('x' for _ in range(1024)) + '\n')
-        self.ingest('planted', text, 'notes/planted.md', title=' '.join(word() for _ in range(400)))
+        title = ' '.join(word() for _ in range(400))
+        self.ingest('planted', text, 'notes/planted.md', title=title)
         _record, entry = self.assert_bounded('planted')
-        self.assertLessEqual(len(json.dumps(entry, ensure_ascii=False)), passage.CACHE_MAX_BYTES // 64)
+        # Relative to the note itself, not a flat allowance per note.
+        self.assertLessEqual(len(json.dumps(entry, ensure_ascii=False)), 8 * (len(text) + len(title)))
+
+    def test_many_small_notes_still_fit_the_cache(self):
+        # Each note is a few kilobytes: a title at the metadata caps, two long headings and a
+        # handful of one-character paragraphs. A per-record allowance that does not shrink with the
+        # note let every one of them cost hundreds of kilobytes, so a couple of hundred such notes
+        # kept the whole cache from being written and strict retrieval pending on every turn.
+        rng = random.Random(23)
+        notes = []
+        for number in range(200):
+            text = ('# ' + _words(rng, 40)[:160] + '\n## ' + _words(rng, 40)[:160] + '\n\n' +
+                    '\n\n'.join('x' for _ in range(80)) + '\n')
+            notes.append({'id': f'planted{number}', 'source': f'notes/planted{number:03d}.md',
+                          'title': _words(rng, 400), 'text': text, 'aliases': [], 'facts': {}})
+        notes.append({'id': 'ok', 'source': 'notes/ok.md', 'title': 'Kuantum toplantisi', 'text': OK_TEXT,
+                      'aliases': [], 'facts': {}})
+        state = self.store.state_dir
+        passage.build(state, notes, write=True)
+        path = state / passage.CACHE_NAME
+        self.assertTrue(path.is_file(), 'the passage cache was never written, so every turn rebuilds it')
+        blob = json.loads(path.read_text(encoding='utf-8'))
+        self.assertIn('pool', blob, 'the complete index must be persisted')
+        self.assertEqual(len(blob['records']), len(notes))
+        # Within a small multiple of what was planted, like an ordinary vault of the same size.
+        planted = sum(len(note['text']) + len(note['title']) for note in notes)
+        stored = sum(len(json.dumps(entry, ensure_ascii=False)) for entry in blob['records'].values())
+        self.assertLessEqual(stored, 8 * planted)
+        # The next build reads every entry instead of tokenising the notes again.
+        started = time.monotonic()
+        index = passage.build(state, notes, write=True, deadline=time.monotonic() - 1)
+        self.assertLess(time.monotonic() - started, SECONDS)
+        self.assertEqual(index.sources, len(notes))
+
+    def test_ordinary_long_notes_are_not_merged(self):
+        # Meeting logs and FAQs: hundreds of dated or question headings, one to three short
+        # paragraphs under each, a short title. Their heading copies are about as large as their
+        # text, so every block stays its own passage.
+        rng = random.Random(29)
+        parts = ['# Ekip toplanti notlari 2026\n']
+        for number in range(333):
+            parts.append(f'## 2026-{1 + number % 12:02d}-{1 + number % 28:02d} Haftalik ekip toplantisi ve '
+                         f'kararlar {number}\n')
+            parts.extend(_words(rng, rng.randint(15, 35)) + '.\n' for _ in range(3))
+        log = '\n'.join(parts)
+        parts = ['# Sik sorulan sorular ve destek ekibinin hazirladigi ayrintili yanitlar, surum 2026\n']
+        for number in range(500):
+            parts.append(f'## Soru {number}: ' + _words(rng, 14)[:80] + '\n')
+            parts.append(_words(rng, rng.randint(25, 45)) + '.\n')
+        faq = '\n'.join(parts)
+        lists = '# Alisveris\n\n' + '\n\n'.join(f'- {_words(rng, 5)}' for _ in range(200)) + '\n'
+        for id, text, title in (('log', log, 'Ekip toplanti notlari'), ('faq', faq, 'Sik sorulan sorular'),
+                                ('list', lists, 'Haftalik alisveris listesi ve ev isleri plani')):
+            self.ingest(id, text, f'notes/{id}.md', title=title, aliases=['ikinci ad'], facts={'durum': 'acik'})
+            record = next(r for r in self.store._records() if r['id'] == id)
+            entry = passage._passages(record)
+            self.assertEqual([item[:3] for item in entry], [list(span) for span in passage.split_blocks(record['text'])],
+                             f'{id}: an ordinary note was merged')
 
     def test_matched_paragraph_survives_merging(self):
         # A chat export kept as one note: thousands of short messages, then a pasted document of
@@ -173,7 +231,7 @@ class PassageBuildBoundTest(unittest.TestCase):
                         f'notes/other{index}.md')
         record = next(r for r in self.store._records() if r['id'] == 'chat')
         entry = passage._passages(record)
-        self.assertLessEqual(len(entry), passage.MAX_PASSAGES)
+        self.assertLessEqual(len(entry), 1024)
         self.assertLessEqual(max(item[2] - item[1] for item in entry),
                              2 * (passage.BLOCK_TARGET + passage.BLOCK_OVERLAP))
         for position in (21, 29):
