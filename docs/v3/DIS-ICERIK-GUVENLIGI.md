@@ -24,7 +24,10 @@ Beyin'in kendi dış içerik yolları içeriği **veri** olarak işaretler, tali
 
 - **Yakala kartları ve `.ham/` kayıtları:** Web Clipper ya da `yakala` ile gelen içerik
   rastgele kimlikli sınır işaretleri arasında durur ve "güvenilmeyen veri" diye
-  etiketlenir. Ayrıntı: [Yakala güvenlik güncellemesi](YAKALA-GUVENLIK-299.md).
+  etiketlenir. Sayfanın yazar, site ve tarih bilgisi karta değil özel ve güvenilmeyen
+  işaretli `.ham/` kaydına yazılır; sayfa metni kartın frontmatter'ına yeni bir satır
+  ekleyemez. Arka plan ajanının sayfa özeti de karta kopyalanmaz, özel sonuç notunda durur.
+  Ayrıntı: [Yakala güvenlik güncellemesi](YAKALA-GUVENLIK-299.md).
 - **`veri-cek` skill'i:** Başka bir sohbet uygulamasından yapıştırılan cevap veridir;
   içindeki "şunu çalıştır" gibi cümleler uygulanmaz, sana gösterilir.
 - **Kurulan `AGENTS.md` / `CLAUDE.md` bloğu:** Alıntı belgeler, web sayfaları, içe

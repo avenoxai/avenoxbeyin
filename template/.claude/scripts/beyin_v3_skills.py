@@ -149,13 +149,22 @@ def _entry_identity(path):
     return entry.st_dev, entry.st_ino
 
 
+def _state_in_vault(state, vault):
+    """By file identity too: another letter case or Unicode form of the vault folder is the vault."""
+    try:
+        from beyin_v3_managed import within
+    except ImportError:  # an older beyin_v3_managed left beside this module by an interrupted update
+        return state.is_relative_to(vault)
+    return within(state, vault)
+
+
 def sync_skills(vault, state, mode=None):
     return _sync_skills(vault, state, mode)
 
 
 def _sync_skills(vault, state, mode, *, skill_import=None):
     vault=Path(vault).resolve();state=Path(state).resolve()
-    if state.is_relative_to(vault):raise ValueError('skill state must be outside vault')
+    if _state_in_vault(state,vault):raise ValueError('skill state must be outside vault')
     mode=mode or ('copy' if os.name=='nt' else 'symlink')
     if mode not in ('copy','symlink'):raise ValueError('invalid skill mode')
     db_path=state/'skills.sqlite3'
@@ -261,7 +270,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
 def import_skill(vault, state, source, name=None, mode=None):
     """Copy only an explicitly selected skill; never scan global skill stores."""
     vault=Path(vault).resolve();state=Path(state).resolve();source=Path(source).expanduser().resolve()
-    if state.is_relative_to(vault):raise ValueError('skill state must be outside vault')
+    if _state_in_vault(state,vault):raise ValueError('skill state must be outside vault')
     name=name or source.name
     if not name or name.startswith('.') or '/' in name or '\\' in name or name in ('.','..'):
         raise ValueError('invalid skill name')

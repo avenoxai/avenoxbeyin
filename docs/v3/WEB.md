@@ -80,6 +80,10 @@ Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kay
   porta hiç istek göndermez. Süreç yaşıyorsa portu tutan dinleyiciden önce belirteci bildiğini
   kanıtlamasını ister; belirteç ancak bu kanıttan sonra gönderilir. Başka bir program o portu
   almışsa web görünümü sanılmaz.
+- Bir isteğin tamamı (istek satırı, başlıklar, gövde) 10 saniye içinde gelmelidir; baytlarını
+  yavaş yavaş gönderen bir bağlantı bu sürede kesilir. İstekler ayrı ayrı okunur, bu yüzden yavaş
+  bir bağlantı sayfayı, `web durum` ve `web durdur` komutlarını bekletemez; okunan isteklerin işi
+  yine sırayla, birer birer yapılır. Sunucu kapanırken süren iş önce tamamlanır.
 - Sayfadan gelen her yazma isteği oturum çerezi, aynı kaynaktan `Origin`, `application/json`
   gövdesi ve o oturumun CSRF belirtecini taşımalıdır. Tek istisna `beyin.py web durdur`: belirteci
   `Authorization` başlığında gönderir, `Origin` taşımaz ve yalnız sunucuyu kapatır. CORS başlığı

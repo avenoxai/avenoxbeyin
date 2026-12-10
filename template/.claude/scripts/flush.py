@@ -523,23 +523,59 @@ def _append_daily(
     reason: str,
     now: dt.datetime,
 ) -> None:
+    # A cloned or synced vault can carry a link at daily/ or at today's log; following it
+    # would append the summary to a file outside the vault. Refuse both before writing.
     daily_dir = vault_root / "daily"
-    daily_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        daily_stat = daily_dir.lstat()
+    except FileNotFoundError:
+        daily_dir.mkdir(parents=True, exist_ok=True)
+        daily_stat = daily_dir.lstat()
+    if _link_like(daily_stat) or not stat.S_ISDIR(daily_stat.st_mode):
+        raise OSError("unsafe-daily-directory")
     date_text = now.strftime("%Y-%m-%d")
     daily_path = daily_dir / f"{date_text}.md"
-    if not daily_path.exists():
-        daily_path.write_text(
-            f"# Günlük Log: {date_text}\n\n## Oturumlar\n",
-            encoding="utf-8",
-        )
+    try:
+        path_stat = daily_path.lstat()
+    except FileNotFoundError:
+        path_stat = None
+    if path_stat is not None and (
+        _link_like(path_stat) or not stat.S_ISREG(path_stat.st_mode)
+    ):
+        raise OSError("unsafe-daily-file")
 
     suffix = ", compaction öncesi" if reason == "precompact" else ""
     entry = (
         f"\n### Oturum ({now.strftime('%H:%M')}){suffix}\n\n"
         f"{summary}\n"
     )
-    with daily_path.open("a", encoding="utf-8") as daily_file:
+    if path_stat is None:
+        entry = f"# Günlük Log: {date_text}\n\n## Oturumlar\n" + entry
+    flags = (
+        os.O_WRONLY
+        | os.O_APPEND
+        | os.O_CREAT
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    descriptor = os.open(daily_path, flags, 0o666)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError("unsafe-daily-file")
+        daily_file = os.fdopen(descriptor, "a", encoding="utf-8")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with daily_file:
         daily_file.write(entry)
+
+
+def _link_like(status: os.stat_result) -> bool:
+    """A symbolic link, or on Windows a directory junction."""
+    if stat.S_ISLNK(status.st_mode):
+        return True
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    return getattr(status, "st_reparse_tag", 0) == junction
 
 
 def _sha256(path: Path) -> str:
