@@ -129,7 +129,20 @@ TOKEN_CAP = 10 ** 9  # tek istekte makul üst sınır; SQLite toplamları taşma
 
 
 def _str(value):
-    return value if isinstance(value, str) else ''
+    """Yalnız UTF-8'e çevrilebilen metin döndürür; tek başına vekil karakter kaçışla yazılır."""
+    if not isinstance(value, str):
+        return ''
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+    return value
+
+
+# Ambar yazımında satır verisinden doğabilecek hatalar; kilit, disk ya da bozuk ambar gibi ortam
+# hataları (OperationalError, DatabaseError) taramayı durdurmaya devam eder.
+_WRITE_ERRORS = (sqlite3.IntegrityError, sqlite3.InterfaceError, sqlite3.ProgrammingError, sqlite3.DataError,
+                 UnicodeError, ValueError, OverflowError, TypeError)
 
 
 def _count(value):
@@ -370,13 +383,17 @@ def ingest(state, projects_dir=None):
         known = {r['path']: (r['mtime'], r['size']) for r in con.execute('SELECT path, mtime, size FROM files')}
         for path, session, project, agent_id, agent_type in _discover(root):
             scanned += 1
+            # Linux'ta UTF-8 olmayan dosya/klasör adı surrogateescape ile gelir; ambara yazılabilir hale getir.
+            session, project = _str(session), _str(project)
+            agent_id = None if agent_id is None else _str(agent_id)
             try:
                 st = path.stat()
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue  # klasör, FIFO ya da aygıt transkript değildir; açmak taramayı kilitleyebilir
-            if known.get(str(path)) == (st.st_mtime, st.st_size):
+            f = _str(str(path))
+            if known.get(f) == (st.st_mtime, st.st_size):
                 continue
             try:
                 data = parse_file(path, session, project, agent_type)
@@ -385,29 +402,35 @@ def ingest(state, projects_dir=None):
                 # dosya kaydedilmediği için sonraki taramada yeniden denenir.
                 failed += 1
                 continue
-            f = str(path)
-            with con:
-                for table in ('requests', 'hooks', 'tools'):
-                    con.execute(f'DELETE FROM {table} WHERE file=?', (f,))
-                con.executemany(
-                    'INSERT INTO requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                    [(f, k, r[0], r[1], session, project, r[2], agent_type, r[3], r[4], r[5], r[6], r[7], r[8], r[9])
-                     for k, r in data['requests'].items()])
-                con.executemany('INSERT OR REPLACE INTO hooks VALUES(?,?,?,?,?,?,?)',
-                                [(f, session, project, i, d, n, c) for i, (d, n, c) in data['hooks'].items()])
-                con.executemany('INSERT OR REPLACE INTO tools VALUES(?,?,?,?,?,?,?)',
-                                [(f, session, project, i, d, n, c) for i, (d, n, c) in data['tools'].items()])
-                if agent_type is None:
-                    row = con.execute('SELECT first_ts FROM sessions WHERE session=?', (session,)).fetchone()
-                    first = min((x for x in (data['first_ts'], row['first_ts'] if row else None) if x), default=None)
-                    con.execute('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?)',
-                                (session, project, first, data['last_ts']))
-                    if data['startup']:
-                        ts, ctx, parts = data['startup']
-                        con.execute('INSERT OR REPLACE INTO startup VALUES(?,?,?,?,?)',
-                                    (session, ts, project, ctx, json.dumps(parts, ensure_ascii=False)))
-                con.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?,?)',
-                            (f, st.st_mtime, st.st_size, session, project, agent_id, agent_type, time.time()))
+            try:
+                with con:
+                    for table in ('requests', 'hooks', 'tools'):
+                        con.execute(f'DELETE FROM {table} WHERE file=?', (f,))
+                    con.executemany(
+                        'INSERT INTO requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        [(f, k, r[0], r[1], session, project, r[2], agent_type,
+                          r[3], r[4], r[5], r[6], r[7], r[8], r[9])
+                         for k, r in data['requests'].items()])
+                    con.executemany('INSERT OR REPLACE INTO hooks VALUES(?,?,?,?,?,?,?)',
+                                    [(f, session, project, i, d, n, c) for i, (d, n, c) in data['hooks'].items()])
+                    con.executemany('INSERT OR REPLACE INTO tools VALUES(?,?,?,?,?,?,?)',
+                                    [(f, session, project, i, d, n, c) for i, (d, n, c) in data['tools'].items()])
+                    if agent_type is None:
+                        row = con.execute('SELECT first_ts FROM sessions WHERE session=?', (session,)).fetchone()
+                        first = min((x for x in (data['first_ts'], row['first_ts'] if row else None) if x),
+                                    default=None)
+                        con.execute('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?)',
+                                    (session, project, first, data['last_ts']))
+                        if data['startup']:
+                            ts, ctx, parts = data['startup']
+                            con.execute('INSERT OR REPLACE INTO startup VALUES(?,?,?,?,?)',
+                                        (session, ts, project, ctx, json.dumps(parts, ensure_ascii=False)))
+                    con.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?,?)',
+                                (f, st.st_mtime, st.st_size, session, project, agent_id, agent_type, time.time()))
+            except _WRITE_ERRORS:
+                # 'with con' yarım yazımı geri aldı; dosya kaydedilmedi, sonraki taramada yeniden denenir.
+                failed += 1
+                continue
             changed += 1
         con.execute("INSERT OR REPLACE INTO meta VALUES('last_ingest', ?)",
                     (datetime.now().astimezone().isoformat(timespec='seconds'),))

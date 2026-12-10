@@ -63,6 +63,21 @@ HOSTILE = {
     'hookname_dict': _line({'type': 'attachment', 'timestamp': TS, 'attachment': {
         'type': 'hook_additional_context', 'hookName': {'a': 1}, 'content': 'x'}}),
     'attachment_list': _line({'type': 'attachment', 'timestamp': TS, 'attachment': [1, 2]}),
+    # Tek başına vekil (surrogate) kaçışı geçerli JSON'dur ama UTF-8'e çevrilemez; SQLite bağlaması patlar.
+    'surrogate_model': _line({'type': 'assistant', 'timestamp': TS, 'requestId': 'rx', 'message': {
+        'id': 'mx', 'model': 'claude\ud800', 'usage': {'input_tokens': 1}}}),
+    'surrogate_timestamp': _line({'type': 'assistant', 'timestamp': TS + '\udfff', 'requestId': 'rx',
+                                  'message': {'id': 'mx', 'model': 'm', 'usage': {'input_tokens': 1}}}),
+    'surrogate_request_id': _line({'type': 'assistant', 'timestamp': TS, 'requestId': 'r\ud800', 'message': {
+        'id': 'm\udc00', 'model': 'm', 'usage': {'input_tokens': 1}}}),
+    'surrogate_uuid_key': _line({'type': 'assistant', 'timestamp': TS, 'uuid': 'u\ud800', 'message': {
+        'model': 'm', 'usage': {'input_tokens': 1}}}),
+    'surrogate_hookname': _line({'type': 'attachment', 'timestamp': TS, 'uuid': 'h\ud800', 'attachment': {
+        'type': 'hook_additional_context', 'hookName': 'SessionStart\ud800', 'content': 'x'}}),
+    'surrogate_tool_use_id': _line({'type': 'assistant', 'timestamp': TS, 'message': {
+        'content': [{'type': 'tool_use', 'id': 't\ud800', 'name': 'Bash\udfff'}]}}) + '\n' + _line(
+        {'type': 'user', 'timestamp': TS, 'message': {
+            'content': [{'type': 'tool_result', 'tool_use_id': 't\ud800', 'content': 'x'}]}}),
 }
 
 
@@ -162,6 +177,89 @@ class HostileTranscriptTest(unittest.TestCase):
             rows = sorted((Path(p).name, t) for p, t in con.execute('SELECT path, agent_type FROM files'))
         self.assertEqual(rows, [('agent-x.jsonl', 'bilinmeyen'), ('agent-y.jsonl', 'bilinmeyen'),
                                 ('z-later.jsonl', None)])
+
+    def test_surrogate_in_subagent_meta_does_not_break_ingest(self):
+        sub = self.proj / 'sess' / 'subagents'
+        sub.mkdir(parents=True)
+        (sub / 'agent-x.jsonl').write_text(_assistant(1) + '\n', encoding='utf-8')
+        (sub / 'agent-x.meta.json').write_text('{"agentType":"Explore\\ud800"}', encoding='utf-8')
+        (self.proj / 'z-later.jsonl').write_text(_assistant(3) + '\n', encoding='utf-8')
+        result = usage.ingest(self.tmp / 'state', projects_dir=self.projects)
+        self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
+        files, keys = self._stored(self.tmp / 'state')
+        self.assertEqual(files, ['agent-x.jsonl', 'z-later.jsonl'])
+        self.assertEqual(keys, ['m1:r1', 'm3:r3'])
+        stats = usage.summary(self.tmp / 'state', days=0, projects_dir=self.projects)
+        self.assertEqual(stats['toplam']['istek'], 2)
+
+    def test_write_error_in_one_file_does_not_block_the_rest(self):
+        # Ayrıştırma geçse de ambar yazımında çıkan veri kaynaklı hata yalnız o dosyayı atlatır.
+        (self.proj / 'a-good.jsonl').write_text(_assistant(1) + '\n', encoding='utf-8')
+        (self.proj / 'b-bad.jsonl').write_text(_assistant(2) + '\n', encoding='utf-8')
+        (self.proj / 'c-later.jsonl').write_text(_assistant(3) + '\n', encoding='utf-8')
+        real = usage.parse_file
+
+        def unbindable(path, *args):
+            data = real(path, *args)
+            if Path(path).name == 'b-bad.jsonl':
+                data['requests'] = {k: (object(),) + tuple(r[1:]) for k, r in data['requests'].items()}
+            return data
+
+        with mock.patch.object(usage, 'parse_file', unbindable):
+            result = usage.ingest(self.tmp / 'state', projects_dir=self.projects)
+        self.assertEqual((result['durum'], result.get('hatali')), ('tamam', 1))
+        files, keys = self._stored(self.tmp / 'state')
+        self.assertEqual(files, ['a-good.jsonl', 'c-later.jsonl'])
+        # Yarım kalan yazım geri alınır: bozuk dosyadan satır kalmaz.
+        self.assertEqual(keys, ['m1:r1', 'm3:r3'])
+        result = usage.ingest(self.tmp / 'state', projects_dir=self.projects)
+        self.assertEqual(result.get('hatali', 0), 0)
+        files, _ = self._stored(self.tmp / 'state')
+        self.assertEqual(files, ['a-good.jsonl', 'b-bad.jsonl', 'c-later.jsonl'])
+
+    def test_non_utf8_file_and_folder_names_are_counted(self):
+        # Linux'ta UTF-8 olmayan ad surrogateescape ile çözülür; macOS ve Windows böyle adı kabul etmez.
+        folder = os.fsencode(self.projects) + b'/-proj\xff'
+        try:
+            os.mkdir(folder)
+            fd = os.open(folder + b'/sess\xfe.jsonl', os.O_WRONLY | os.O_CREAT, 0o600)
+        except (OSError, UnicodeError, TypeError, ValueError):
+            self.skipTest('dosya sistemi UTF-8 olmayan adı kabul etmiyor')
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(_assistant(2) + '\n')
+        (self.proj / 'z-later.jsonl').write_text(_assistant(3) + '\n', encoding='utf-8')
+        for _ in range(2):
+            result = usage.ingest(self.tmp / 'state', projects_dir=self.projects)
+            self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
+        _, keys = self._stored(self.tmp / 'state')
+        self.assertEqual(keys, ['m2:r2', 'm3:r3'])
+        # İkinci taramada değişmeyen dosya yeniden yazılmaz.
+        self.assertEqual(result['guncellenen'], 0)
+        stats = usage.summary(self.tmp / 'state', days=0, projects_dir=self.projects)
+        self.assertEqual(stats['toplam']['istek'], 2)
+
+    def test_surrogateescape_names_from_discovery_are_stored(self):
+        # Linux'taki UTF-8 olmayan adların taşınabilir benzeri: keşif vekil karakterli ad döndürür.
+        (self.proj / 'a-good.jsonl').write_text(_assistant(1) + '\n', encoding='utf-8')
+        sub = self.proj / 'sess' / 'subagents'
+        sub.mkdir(parents=True)
+        (sub / 'agent-x.jsonl').write_text(_assistant(2) + '\n', encoding='utf-8')
+        (self.proj / 'z-later.jsonl').write_text(_assistant(3) + '\n', encoding='utf-8')
+        real = usage._discover
+
+        def odd_names(root):
+            for path, session, project, agent_id, agent_type in real(root):
+                yield (path, session + '\udcff', project + '\udcfe',
+                       None if agent_id is None else agent_id + '\udcfd', agent_type)
+
+        with mock.patch.object(usage, '_discover', odd_names):
+            result = usage.ingest(self.tmp / 'state', projects_dir=self.projects)
+            self.assertEqual((result['durum'], result.get('hatali', 0)), ('tamam', 0))
+            stats = usage.summary(self.tmp / 'state', days=0, projects_dir=self.projects)
+        self.assertEqual(stats['toplam']['istek'], 3)
+        files, keys = self._stored(self.tmp / 'state')
+        self.assertEqual(files, ['a-good.jsonl', 'agent-x.jsonl', 'z-later.jsonl'])
+        self.assertEqual(keys, ['m1:r1', 'm2:r2', 'm3:r3'])
 
     def test_transcript_without_timestamps_can_be_ingested_again(self):
         no_ts = json.dumps({'type': 'assistant', 'requestId': 'r1', 'message': {
