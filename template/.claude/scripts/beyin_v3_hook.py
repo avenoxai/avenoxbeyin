@@ -1196,7 +1196,7 @@ def antigravity_latest_checkpoint(transcript_path):
             continue
         try:
             row = json.loads(raw)
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             continue
         if (not isinstance(row, dict) or row.get('type') != 'CHECKPOINT'
                 or row.get('source') not in (None, 'SYSTEM')):
@@ -1587,7 +1587,9 @@ def main(*, grant_origin=None):
                 try:
                     early_payload = json.loads(raw_stdin.lstrip("\ufeff").strip() or "{}")
                     has_early_payload = True
-                except ValueError:
+                except (ValueError, RecursionError):
+                    # Deep nesting stops the decoder with RecursionError, not ValueError. Either
+                    # way the guarded parse below fails again, records it and answers quietly.
                     pass
                 if isinstance(early_payload, dict):
                     early_event = early_payload.get("hook_event_name", args.event)
