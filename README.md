@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.25.0** terminalden `beyin` komutunu, terim sözlüğünü, Jev için klasörle yerelde tutmayı, `receipt-forget` ve `session-undo` komutlarını ve isteğe bağlı hivemind ile three.js motoru paketlerini ekler; açılışta kimlik payı ve sıkıştırmada açık işler için düzeltmeler getirir. [Sürüm notu](docs/v3/releases/3.25.0.md) · [Önceki sürüm](docs/v3/releases/3.24.0.md).
+> **V3.25.1** bir güvenlik ve sağlamlık turunun ilk düzeltmelerini getirir: Yakala'nın kasa dışına yazması, kasadaki yabancı dosyaların çalıştırılması, güvenilmeyen ve gizli notların otomatik bağlama sızması ve ayar dosyası izinleri. [Sürüm notu](docs/v3/releases/3.25.1.md) · [Önceki sürüm](docs/v3/releases/3.25.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
