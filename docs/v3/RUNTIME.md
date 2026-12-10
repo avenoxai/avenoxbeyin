@@ -277,6 +277,8 @@ görmek için bayraksız `project-scope list` kullan.
   MOC'unkinden dar olmamalı (`visibility: public` bir MOC yalnız public notları listeler) ve
   `trust: untrusted` ya da reddedilmiş çıkarım olmamalı. İç içe kapsamda her proje klasörü için
   ayrı `moc --folder <klasör>` çalıştır; atlanan notlar çıktıdaki `skipped` sayılarında görünür.
+  Yolunda `[`, `]`, `|`, `#`, `^`, satır sonu veya MOC işaret metni geçen not wikilink ile
+  bağlanamaz; listeye girmez ve `skipped.unlinkable` içinde sayılır.
   Bağlantı etiketi JSON veya YAML ön bilgisindeki `title` alanından alınır. Bu alan kullanılamıyorsa
   çitli kod blokları dışındaki ilk kullanılabilir H1 başlığı (`# Başlık`) seçilir.
   Böyle bir başlık da yoksa uzantısız dosya adı kullanılır.
