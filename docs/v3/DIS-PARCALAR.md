@@ -217,6 +217,12 @@ asıl kopya (`.agents/skills/<ad>`, bağ olmayan bir klasör) değilse ya da hi�
 - `--origin` ne yazılırsa onu saklar: tam bir yerel yol yazılırsa o da kasayla eşitlenir.
 - Kayıt yazıldıktan sonra, skill yerine geçmeden süreç ölürse kayıt kalır, skill gelmez; geçici kopya
   `.skill-backups/` altında kalır. Sonraki inceleme bunu kökte `missing` ve sapma olarak gösterir.
+- İnceleme çıktısı ve kayıt her dosyanın sha256 özetini taşır, `.env` gibi dosyalar dahil. Kısa ya
+  da tahmin edilebilir bir sır özetinden deneyerek geri bulunabilir ve kayıt kasayla eşitlenir:
+  klasöre kendi sırrını yazdıysan içe aktarmadan önce çıkar. `env_file` bulgusu bu dosyaları
+  gösterir.
+- Kanca, MCP ve ajan tanımı tespiti ile `SKILL.md` başlığı dosyanın ilk 64 KiB'ına bakar; daha
+  ileride duran bir tanım bulgu vermez.
 
 **Rollback.** `.beyin-imports.json` dosyasını tanımayan önceki bir sürüme dönülürse dosya yerinde
 kalır; o sürüm onu okumaz ve yazmaz. Yeniden güncelleyince kayıt kaldığı yerden kullanılır.
