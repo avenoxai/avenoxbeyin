@@ -19,6 +19,7 @@ import re
 import tempfile
 import uuid
 
+from beyin_v3 import load_json
 from beyin_v3_projects import (
     PROJECT_SCOPES_FILE,
     _save_project_scopes,
@@ -105,7 +106,7 @@ def _read_registry(vault_root):
     if not path.exists():
         return {"schema_version": REGISTRY_SCHEMA_VERSION, "workspaces": {}}, False
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = load_json(path.read_text(encoding="utf-8-sig"))
     except (ValueError, OSError) as exc:
         raise ValueError(f"invalid workspace registry {WORKSPACES_FILE}; expected JSON") from exc
     if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict):
@@ -160,7 +161,7 @@ def _read_scopes(vault_root):
         return None
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = load_json(path.read_text(encoding="utf-8-sig"))
     except (ValueError, OSError) as exc:
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if (not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}

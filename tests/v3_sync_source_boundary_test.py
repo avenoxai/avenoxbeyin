@@ -306,6 +306,98 @@ class NestingBoundTest(unittest.TestCase):
         self.assertEqual(outputs[0], outputs[1])
 
 
+class DeepVaultJsonFileTest(unittest.TestCase):
+    """Sync, context and doctor also decode small JSON files from the vault itself (receipt view
+    provenance sidecars, quarantine markers, scope and workspace files, query aliases, exclusions).
+    Nested past the decoder's limit, each one must fail like any malformed file: a warning or the
+    reader's usual error for that file alone, never a RecursionError that stops everything."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='beyin-sync-deep-vault-json-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.vault, self.state = root / 'vault', root / 'state'
+        (self.vault / 'notes').mkdir(parents=True)
+        (self.vault / 'notes/ok.md').write_bytes(b'---\nid: note-ok\n---\nZirkon temel not.\n')
+        self.engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(self.engine.store.close)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+
+    def write(self, relative, content):
+        path = self.vault / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode('utf-8'))
+
+    def sync_names(self, planted, reason):
+        (self.vault / 'notes/new.md').write_bytes(b'Zirkon yeni not.\n')
+        result = self.engine.sync()
+        self.assertEqual(result['status'], 'degraded', result)
+        named = {w['source']: w['reason'] for w in result['warnings'] if w.get('source') in planted}
+        self.assertEqual(set(named), set(planted), result['warnings'])
+        for text in named.values():
+            self.assertIn(reason, text)
+        with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:
+            sources = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
+        self.assertIn('notes/new.md', sources)
+        return result
+
+    def test_the_shared_loader_turns_deep_nesting_into_malformed_json(self):
+        for text in ('[' * DEEP + ']' * DEEP, '{"a":' * DEEP + '1' + '}' * DEEP):
+            with self.assertRaisesRegex(json.JSONDecodeError, 'nested too deeply'):
+                beyin_v3.load_json(text)
+            with self.assertRaises(ValueError):
+                beyin_v3.load_json(text.encode('utf-8'))
+        self.assertEqual(beyin_v3.load_json('[[1]]'), [[1]])
+
+    def test_a_deep_receipt_view_provenance_sidecar_is_one_warning(self):
+        # Each sidecar stays under the reader's 64 KiB cap.
+        planted = {'daily/.archive/2026-12-10.md.provenance.json': '[' * 30000 + ']' * 30000,
+                   'knowledge/v3/.archive/x.md.provenance.json': '[' * 2040 + ']' * 2040}
+        for relative, content in planted.items():
+            self.write(relative, content)
+        self.sync_names(planted, 'receipt view provenance unreadable')
+        self.assertEqual(self.engine.sync()['status'], 'degraded')
+
+    def test_a_deep_receipt_quarantine_marker_is_one_warning_and_stays_closed(self):
+        event_id = 'evt-planted'
+        digest = hashlib.sha256(event_id.encode()).hexdigest()
+        meta = {'kind': 'receipt', 'event_id': event_id, 'harness': 'manual', 'refs': ['notes/ok.md']}
+        self.write(f'receipts/{digest}.md', '---\n' + json.dumps(meta) + '\n---\nplanted summary\n')
+        marker = f'receipts/{digest}.md.view-provenance.json'
+        self.write(marker, '[' * 2048 + ']' * 2048)  # the reader's 4096-byte cap
+        self.sync_names({marker}, 'receipt quarantine provenance unavailable')
+        with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:
+            withheld = {row[0] for row in db.execute('SELECT id FROM receipt_view_receipts')}
+        self.assertIn(event_id, withheld)  # an unreadable marker keeps its receipt fail-closed
+
+    def test_deep_vault_settings_files_fail_like_malformed_ones(self):
+        import beyin_v3_exclusions
+        import beyin_v3_workspaces
+        readers = (
+            ('.beyin-workspaces.json', lambda: beyin_v3_workspaces._read_registry(self.vault), 'invalid workspace registry'),
+            ('.beyin-projects.json', lambda: beyin_v3.read_project_scopes(self.vault), 'invalid project scopes file'),
+            ('.beyin-projects.json', lambda: beyin_v3_workspaces._read_scopes(self.vault), 'invalid project scopes file'),
+            ('knowledge/v3/query-aliases.json', lambda: beyin_v3._dictation_aliases(self.vault),
+             r'\(char \d+\)|dictation aliases'),  # its JSONDecodeError or its shape error
+            ('.beyin-exclusions.json', lambda: beyin_v3_exclusions.read_exclusions(self.vault), 'is not valid JSON'),
+        )
+        for relative, read, reason in readers:
+            # query-aliases.json has a 64 KiB cap: there 60 KB, past python3.11's nesting limit.
+            depth = 30000 if relative.endswith('query-aliases.json') else DEEP
+            for content in ('[[[ kirik', '[' * depth + ']' * depth):
+                self.write(relative, content)
+                with self.assertRaisesRegex(ValueError, reason, msg=(relative, content[:8])):
+                    read()
+            (self.vault / relative).unlink()
+        # doctor reads the exclusions file too and reports it instead of stopping.
+        self.write('.beyin-exclusions.json', '[' * DEEP + ']' * DEEP)
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
+             'doctor'], capture_output=True, text=True, encoding='utf-8', timeout=600, env=inherited_env())
+        self.assertNotIn('RecursionError', proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stdout[-400:] + proc.stderr[-400:])
+
+
 class NonUtf8NameTest(unittest.TestCase):
     """A file name that is not UTF-8 (an unzip of a Windows archive, a Latin-1 checkout on Linux)
     reaches Python as surrogate escapes, which SQLite cannot store: one such name must not stop sync."""

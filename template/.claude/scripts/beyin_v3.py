@@ -415,6 +415,22 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def load_json(text, **kwargs):
+    """json.loads for JSON read from a file in the vault (settings, sidecars, markers, note text).
+
+    Nesting past the decoder's limit raises RecursionError, a RuntimeError that the per-file
+    handlers written for malformed JSON never caught, so one small planted file stopped every
+    sync, context and hook. Here it is the json.JSONDecodeError (a ValueError) any other
+    malformed file gives, and each caller's own handler turns it into its usual warning.
+    Modules the installer loads by file path (exclusions, preferences, writelog) cannot import
+    this; a vault JSON reader there catches RecursionError in its own handler.
+    """
+    try:
+        return json.loads(text, **kwargs)
+    except RecursionError:
+        raise json.JSONDecodeError("JSON nested too deeply", "", 0) from None
+
+
 def _rejected_inference(record):
     """A rejected personal inference is history, not current context.
 
@@ -850,8 +866,8 @@ def read_project_scopes(vault_root):
         return None
     try:
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (ValueError, OSError, RecursionError) as exc:  # RecursionError: nested too deeply
+        data = load_json(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError) as exc:
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
         raise ValueError("project scopes accept only folders and shared_unscoped")
@@ -1325,7 +1341,7 @@ def _dictation_aliases(vault):
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError('query-aliases.json exceeds 64 KiB')
-    aliases = json.loads(raw)
+    aliases = load_json(raw)
     if not isinstance(aliases, dict) or not all(isinstance(word, str) and
             re.fullmatch(r'[a-z]{1,64}', _fold(word)) for pair in aliases.items() for word in pair):
         raise ValueError('query-aliases.json requires single-word dictation aliases')
