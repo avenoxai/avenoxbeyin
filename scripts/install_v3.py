@@ -673,27 +673,32 @@ def import_bypasses(vault, names):
     .pyc, or when its recorded mtime and size match. For an import by name, a package folder or
     a native extension of the same name wins over the .py. Beyin writes none of these into a
     vault (every entry point turns bytecode writing off), so in a vault they came from somewhere
-    else, and the verified bytes would not be what runs. Only folders under .claude are checked:
-    the vault-root beyin.py runs as a script, and Python never reads a cache for that.
+    else, and the verified bytes would not be what runs. `names` are the planned paths with links
+    resolved, so a linked folder is checked where its files really are. Every folder but the vault
+    root is checked: the vault-root beyin.py runs as a script, and Python never reads a cache for that.
 
     Returns (caches, shadows): cache files to delete, and vault-relative shadow names, which stop
-    the install like any other unmanaged file instead of being deleted."""
+    the install like any other unmanaged file instead of being deleted. A folder that cannot be
+    checked is a shadow too: Python opens a cache file by its path, which needs no listing, so a
+    folder the installer cannot list, or a cache folder it cannot delete from, fails closed."""
     caches, shadows, folders = [], [], {}
     for name in names:
         folder, _, filename = name.rpartition("/")
-        if folder.startswith(".claude/") and filename.endswith(".py"):
+        if folder and filename.endswith(".py"):
             folders.setdefault(folder, set()).add(filename[:-3])
     for folder, stems in sorted(folders.items()):
         directory = vault / folder
         try:
             entries = {entry.name: entry for entry in os.scandir(directory)}
+        except FileNotFoundError:
+            continue  # a first install creates the folder: nothing in it yet
         except OSError:
+            shadows.append(folder)
             continue
-        # Only Beyin's own modules are imported by name from the scripts folder (the import guard).
-        by_name = [stem for stem in stems if stem == "beyin_v3" or stem.startswith("beyin_v3_")] \
-            if folder == ".claude/scripts" else []
+        # Only Beyin's own modules are imported by name, from the scripts folder (the import guard).
+        by_name = [stem for stem in stems if stem == "beyin_v3" or stem.startswith("beyin_v3_")]
         for entry_name, entry in sorted(entries.items()):
-            if any((entry_name == stem and entry.is_dir()) or
+            if any((entry_name == stem and _folder_or_unknown(entry)) or
                    (entry_name.startswith(stem + ".") and entry_name.endswith((".so", ".pyd")))
                    for stem in by_name):
                 shadows.append(folder + "/" + entry_name)
@@ -703,23 +708,33 @@ def import_bypasses(vault, names):
         # bytecode Python rebuilds anyway.
         prefixes = tuple(stem.casefold() + "." for stem in stems)
         for cache_name, cache in sorted(entries.items()):
-            if cache_name.casefold() != "__pycache__" or not cache.is_dir():
-                continue
-            # A linked cache folder (symlink or junction) is never entered: it may lead out of the vault.
-            expected = os.path.normcase(os.path.join(os.path.realpath(directory), cache_name))
-            if cache.is_symlink() or os.path.normcase(os.path.realpath(cache.path)) != expected:
-                shadows.append(folder + "/" + cache_name)
+            if cache_name.casefold() != "__pycache__" or not _folder_or_unknown(cache):
                 continue
             try:
-                compiled = list(os.scandir(cache.path))
+                # A linked cache folder (symlink or junction) is never entered: it may lead out of the vault.
+                expected = os.path.normcase(os.path.join(os.path.realpath(directory), cache_name))
+                if cache.is_symlink() or os.path.normcase(os.path.realpath(cache.path)) != expected:
+                    raise OSError("linked cache folder")
+                found = [Path(entry.path) for entry in os.scandir(cache.path)
+                         if entry.name.casefold().endswith(".pyc") and entry.name.casefold().startswith(prefixes)
+                         and not entry.is_dir(follow_symlinks=False)]
+                # The files are deleted after the plan has passed; a folder that keeps them would
+                # stop the install halfway, so it stops the plan instead.
+                if found and not os.access(cache.path, os.W_OK | os.X_OK):
+                    raise OSError("cache folder cannot be changed")
             except OSError:
+                shadows.append(folder + "/" + cache_name)
                 continue
-            for entry in compiled:
-                caseless = entry.name.casefold()
-                if caseless.endswith(".pyc") and caseless.startswith(prefixes) and \
-                        not entry.is_dir(follow_symlinks=False):
-                    caches.append(Path(entry.path))
+            caches.extend(found)
     return caches, shadows
+
+
+def _folder_or_unknown(entry):
+    """Whether a scanned entry is a folder (following a link); one that cannot be checked counts."""
+    try:
+        return entry.is_dir()
+    except OSError:
+        return True
 
 
 def foreign_skill(vault, manifest, name, content):

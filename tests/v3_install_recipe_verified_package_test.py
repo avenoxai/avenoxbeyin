@@ -301,6 +301,83 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertTrue((scripts / 'beyin_v3/__init__.py').is_file() and native.is_file())
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX folder modes; a deny-list ACL is the Windows equivalent')
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root reads and writes any folder')
+    def test_folders_the_installer_cannot_list_or_change_stop_the_plan(self):
+        # Python opens __pycache__/<module>.<tag>.pyc by path, which needs only search permission
+        # on each folder; listing one needs read permission, and deleting from it write permission.
+        # A folder the installer cannot check or clean must stop the recipe, not pass silently.
+        victim, env = self.received_release_copy('kilitli')
+        marker = self.base / 'KILITLI-ISARET'
+        evil_source = self.base / 'kilitli-kaynak.py'
+        evil_source.write_text(f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n",
+                               encoding='utf-8')
+        scripts = victim / '.claude/scripts'
+        cache = scripts / '__pycache__'
+        tag = sys.implementation.cache_tag
+        planted = [cache / f'{m}.{tag}.pyc' for m in ('beyin_v3', 'beyin_v3_cli', 'beyin_v3_import_guard')]
+        for path in planted:
+            py_compile.compile(str(evil_source), cfile=str(path), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        cases = [('onbellek-listelenmez', cache, 0o311, '.claude/scripts/__pycache__'),
+                 ('betikler-listelenmez', scripts, 0o311, '.claude/scripts'),
+                 ('onbellek-salt-okunur', cache, 0o555, '.claude/scripts/__pycache__')]
+        for case, folder, mode, conflict in cases:
+            with self.subTest(case=case):
+                original = folder.stat().st_mode & 0o777
+                os.chmod(folder, mode)
+                self.addCleanup(os.chmod, folder, original)
+                try:
+                    results = self.follow_recipe(victim, env)
+                    after = [path.is_file() for path in planted]
+                finally:
+                    os.chmod(folder, original)
+                self.assertEqual(len(results), 1, 'the recipe went past the plan: '
+                                 + results[-1][1].stdout.decode('utf-8', 'replace')[:300])
+                self.assertNotEqual(results[0][1].returncode, 0)
+                message = json.loads(results[0][1].stderr.decode('utf-8'))['message']
+                self.assertEqual(message, 'Unmanaged file conflict ' + conflict)
+                self.assertFalse(marker.exists())
+                self.assertEqual(after, [True] * len(planted), 'a failed plan deleted files')
+
+    def test_bytecode_behind_a_linked_scripts_folder_is_checked_where_it_lives(self):
+        # The installer plans paths with links resolved, so a scripts folder that is a link
+        # (a symlink, or a junction on Windows) to another folder in the vault puts the engine
+        # files there; Python follows the same link to the same cache folder.
+        victim, env = self.received_release_copy('bagli')
+        marker = self.base / 'BAGLI-ISARET'
+        evil_source = self.base / 'bagli-kaynak.py'
+        evil_source.write_text(f"open({str(marker)!r}, 'a', encoding='utf-8').write(__name__ + '\\n')\n",
+                               encoding='utf-8')
+        scripts = victim / '.claude/scripts'
+        real = victim / 'arsiv/betikler'
+        real.parent.mkdir()
+        os.rename(scripts, real)
+        try:
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(real), str(scripts))
+            else:
+                os.symlink(os.path.join('..', 'arsiv', 'betikler'), scripts)
+        except (OSError, AttributeError) as error:
+            self.skipTest('no folder link here: ' + str(error))
+        tag = sys.implementation.cache_tag
+        planted = [real / '__pycache__' / f'{m}.{tag}.pyc' for m in ('beyin_v3', 'beyin_v3_cli', 'beyin_v3_import_guard')]
+        for path in planted:
+            py_compile.compile(str(evil_source), cfile=str(path), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+
+        results = self.follow_recipe(victim, env)
+
+        # On POSIX the migration guard refuses a linked scripts folder and the recipe stops there.
+        # A Windows junction is not a symlink to that guard, so there the install goes through and
+        # the cache behind the junction is the installer's to clean before step 4.
+        if all(r.returncode == 0 for _, r in results):
+            self.assertEqual([path for path in planted if path.exists()], [])
+            subprocess.run([sys.executable, 'beyin.py', 'doctor', '--human'], cwd=victim, env=env,
+                           capture_output=True, timeout=300)
+        self.assertFalse(marker.exists(), 'bytecode behind a linked scripts folder ran')
+
     def test_recipe_runs_no_folder_updater_before_the_verified_installer(self):
         text = RECIPE.read_text(encoding='utf-8')
         install = section(text, '## 3.', '## 4.')
