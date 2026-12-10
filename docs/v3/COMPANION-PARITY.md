@@ -248,8 +248,11 @@ Düzeltme dört parçadır:
   kurallar ve yalnız özetiyle gelen konular dahil). Etkin kimlik dosyası yalnız bu işaretle geliyorsa ya da 400 karakterin altına
   kırpılıyorsa `companion_opening.status` `warn` olur ve `--human` çıktısında tek satır görünür.
   Bu durumda kimliğin kendi boyutu belirleyici değildir: açılış payını önce `Kurallar.md`, en
-  yeni devir kartı ve konu özeti alır (#528). Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu
-  değiştirmez ve hiçbir dosya yazmaz.
+  yeni devir kartı ve konu özeti alır (#528). Onlardan kalan yer, bilgi haritası, receipt, eski
+  kartlar ve kırpılan açılışta gelen vadesi gelmiş görev özeti gibi isteğe bağlı parçalardan önce
+  etkin kimliğe gider; kimliğin bu korunan payı bütçenin en çok dörtte biridir (`IDENTITY_SHARE`,
+  #1239). Kurallar, en yeni kart ve konuların sonraki adımları bu paydan etkilenmez. Bu ölçüm de
+  bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`
