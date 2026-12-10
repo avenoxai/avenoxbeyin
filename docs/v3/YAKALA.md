@@ -106,8 +106,9 @@ görebilir; bu yüzden pencere kaydedilecek şeyin kendisini değil, yalnız tü
 
 Parola yöneticileri kopyaladıkları sırrı "kaydetme" işaretiyle panoya koyar: Windows'ta
 `ExcludeClipboardContentFromMonitorProcessing` (ya da `CanIncludeInClipboardHistory` = 0), macOS'ta
-`org.nspasteboard.ConcealedType`/`TransientType`, Linux'ta `x-kde-passwordManagerHint` (Linux'ta
-yalnız `wl-paste` ya da `xclip` ile görülebilir). Hatırla'nın özel pasaj kopyası da bu işareti taşır.
+`org.nspasteboard.ConcealedType`/`TransientType`, Linux'ta `x-kde-passwordManagerHint` (tam pencere
+bu işareti `wl-paste`, `xclip` ya da Tk ile görür; `tkinter` olmayan yolda yalnız `xsel` varsa
+göremez). Hatırla'nın Windows'taki özel pasaj kopyası da bu işareti taşır.
 Pano böyle işaretliyse yakalama penceresi o panodan metin, görsel ya da dosya önermez; sır seçili
 gelmez, kart adına ve başlığına girmez. Böyle bir metni gerçekten kaydetmek istersen
 `yakala ekle --metin` kullan.

@@ -5660,13 +5660,29 @@ def _mac_pasteboard_types(board=None):
             send(pool, b'drain', None)
 
 
-def _clipboard_concealed():
-    """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker."""
+def _tk_clipboard_targets(root):
+    """Targets Tk itself lists for the clipboard (X11 or XWayland); an empty set when it cannot."""
+    try:
+        listed = root.clipboard_get(type='TARGETS') if root is not None else ''
+    except Exception:
+        return set()
+    if isinstance(listed, (tuple, list)):
+        return {str(name) for name in listed}
+    return set(str(listed or '').split())
+
+
+def _clipboard_concealed(root=None):
+    """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker.
+
+    On Linux the targets come from wl-paste or xclip; without either (X11 needs neither, since the
+    window reads the text through Tk), Tk lists them. A listing that fails counts as unmarked.
+    """
     if sys.platform == 'darwin':
         return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
     if sys.platform.startswith('linux'):
         targets = _linux_clipboard_targets()
-        return bool(targets and LINUX_CONCEALED_TYPES & targets[1])
+        offered = (targets[1] if targets else set()) or _tk_clipboard_targets(root)
+        return bool(LINUX_CONCEALED_TYPES & offered)
     return False
 
 
@@ -6610,7 +6626,7 @@ def _wl_paste():
 
 
 def _clipboard(root):
-    if _clipboard_concealed():
+    if _clipboard_concealed(root):
         return ''  # a password manager's copy is neither shown, preselected nor saved
     value = _wl_paste()
     if value:

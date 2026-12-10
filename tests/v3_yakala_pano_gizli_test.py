@@ -135,6 +135,36 @@ class LinuxConcealedClipboardTest(unittest.TestCase):
             clip, _ = self.run_linux('text/plain', lambda: yakala._clipboard(Root()), wayland)
             self.assertEqual(clip, SECRET, wayland)
 
+    def test_window_asks_tk_for_the_targets_without_xclip(self):
+        """X11 (or XWayland) with neither xclip nor wl-paste: the window reads the text through Tk, so Tk lists the targets."""
+        class Root:
+            def __init__(self, targets):
+                self.targets, self.asked = targets, []
+
+            def clipboard_get(self, **options):
+                self.asked.append(options.get('type'))
+                if options.get('type') == 'TARGETS':
+                    if isinstance(self.targets, Exception):
+                        raise self.targets
+                    return self.targets
+                return SECRET
+
+        def read(root):
+            environment = dict(yakala.os.environ)
+            environment.pop('WAYLAND_DISPLAY', None)
+            with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, environment, clear=True), \
+                    patch.object(yakala, '_which', lambda *_names: None), \
+                    patch.object(yakala.subprocess, 'run', side_effect=AssertionError('no clipboard tool exists')):
+                return yakala._clipboard(root)
+        marked = 'TARGETS MULTIPLE TIMESTAMP text/plain UTF8_STRING STRING x-kde-passwordManagerHint'
+        for listed in (marked, tuple(marked.split())):
+            root = Root(listed)
+            self.assertEqual(read(root), '', listed)
+            self.assertNotIn(None, root.asked)  # the secret itself is never read
+        for listed in ('TARGETS text/plain UTF8_STRING STRING', ('UTF8_STRING', 'STRING'), '',
+                       ValueError('CLIPBOARD selection doesn\'t exist or form "TARGETS" not defined')):
+            self.assertEqual(read(Root(listed)), SECRET, listed)
+
 
 class MacConcealedClipboardTest(unittest.TestCase):
 
