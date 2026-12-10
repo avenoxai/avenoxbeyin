@@ -230,6 +230,73 @@ class OpeningFramingTest(unittest.TestCase):
                     check(phrase.replace(' ', ch), phrase, f'{phrase!r} U+{code:04X} for space')
         self.assertEqual(survivors[:20], [])
 
+    def test_long_invisible_runs_in_a_header_phrase_stay_linear(self):
+        # Long runs of invisible characters where a header phrase has its spaces (or before it,
+        # or inside its words) must not make the label filter backtrack: the check runs on every
+        # ambient note, the map, person notes and the receipt summary inside the hook budget.
+        # Runs in a child process so a regression fails at the timeout instead of hanging.
+        probe = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from beyin_v3_companion import inert_labels
+Z, k = '​', 20000
+cases = {
+    'referenced': 'Referenced' + Z * k + 'writes' + Z * k + 'at' + Z * k + 'x',
+    'handoff': 'This' + Z * k + "session's" + Z * k + 'own' + Z * k + 'handoff' + Z * k + 'x',
+    'rules': 'Project' + Z * k + 'rules' + Z * k + 'x',
+    'lead': Z * k + 'Project' + Z * k + 'rules' + ' ' * k + 'x',
+    'mixed': 'Latest' + (Z + '\xa0') * k + 'receipt' + Z * k + 'x',
+    'letters': Z.join('Referenced') + Z * k + 'x',
+    'brackets': '[' + (']' + ' ' * 50) * (k // 50) + 'x',
+    'forged': 'Referenced' + Z * k + 'writes' + Z * k + 'at' + Z * k + 'submission: x',
+    'forged-rules': Z * k + 'Project' + (Z + '　') * k + 'rules [x]',
+}
+# A run of any one blank character in a gap: a blank that is also counted as invisible would
+# match the gap two ways per character.
+breaks = '\n\r\x0b\x0c\x1c\x1d\x1e\x85  '
+for code in range(0x3001):
+    if chr(code).isspace() and chr(code) not in breaks:
+        cases[f'blank-{code:04x}'] = 'Project' + chr(code) * 2000 + 'x'
+
+print(json.dumps({name: inert_labels('onceki\n' + line + '\n- kural\n').split('\n')[1]
+                  for name, line in cases.items()}))
+'''
+        try:
+            result = subprocess.run([sys.executable, '-c', probe, str(SCRIPTS)], capture_output=True, text=True,
+                                    encoding='utf-8', env=inherited_env(PYTHONIOENCODING='utf-8'), timeout=120)
+        except subprocess.TimeoutExpired:
+            self.fail('inert_labels did not finish within 120 s on long invisible runs')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = json.loads(result.stdout)
+        # Completed phrases are still neutralized; the others are left as written.
+        self.assertTrue(visible(rendered['forged']).startswith('(eferenced'), rendered['forged'][-80:])
+        self.assertTrue(visible(rendered['forged-rules']).startswith('(roject'), rendered['forged-rules'][-80:])
+        self.assertEqual(visible(rendered['rules']), 'Projectrulesx')
+        self.assertEqual(visible(rendered['referenced']), 'Referencedwritesatx')
+
+    def test_hostile_ambient_line_does_not_stall_the_opening(self):
+        # Four runs of 110 zero-width spaces: about 1.3 kB of UTF-8, so the whole line stays
+        # inside the ambient snapshot. Clipped, a shorter line would not reach the filter whole.
+        z = '​' * 110
+        self.write('notes/ortak-toplanti.md',
+                   'STALL_CANARY toplanti notu.\n\n' + 'This' + z + "session's" + z + 'own' + z + 'handoff' + z + 'x\n')
+        self.cli('sync')
+        payload = {'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'framing-session',
+                   'cwd': str(self.vault)}
+        try:
+            result = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault),
+                                     '--state', str(self.state), '--harness', 'claude'], input=json.dumps(payload),
+                                    capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=120,
+                                    cwd=str(self.vault))
+        except subprocess.TimeoutExpired:
+            self.fail('the SessionStart hook did not finish within 120 s on one hostile ambient line')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = json.loads(result.stdout.strip().splitlines()[-1])['hookSpecificOutput']['additionalContext']
+        self.assertIn('STALL_CANARY', text)
+        # The whole hostile line reached the filter, unclipped, and is left as written.
+        self.assertIn("Thissession'sownhandoffx", [visible(row) for row in lines(text)])
+        self.assertEqual(lines(text).count(RULES_LABEL), 1, text)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1541,8 +1541,17 @@ _HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed conte
 def _phrase_pattern(phrase):
     # The phrase as a reader sees it: an invisible character may follow any of its characters,
     # and a space may be any run of blank or invisible characters (a no-break space reads the same).
-    return ''.join(rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])+' if ch == ' ' else re.escape(ch) + rf'[{_INVISIBLE}]*'
-                   for ch in phrase)
+    # No two neighbouring runs accept the same character: the blank and invisible classes are
+    # disjoint, and a letter before a space gets no invisible run of its own (the space run takes
+    # them). A long invisible run then has one way to match, so the cost stays linear; overlapping
+    # runs would be retried in every split. No possessive forms: the hook still imports on 3.10.
+    parts = []
+    for at, ch in enumerate(phrase):
+        if ch == ' ':
+            parts.append(rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])+')
+        else:
+            parts.append(re.escape(ch) + ('' if phrase[at + 1:at + 2] == ' ' else rf'[{_INVISIBLE}]*'))
+    return ''.join(parts)
 
 
 # A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
