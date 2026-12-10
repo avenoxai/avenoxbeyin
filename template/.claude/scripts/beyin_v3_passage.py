@@ -52,6 +52,27 @@ MAX_EXCLUDES = 64
 # Tokenising budget per call for records the cache does not know yet. At least one record
 # is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
+# The deadline is checked between records, so one record's work is bounded on its own: its
+# metadata and heading-path tokens are copied into every passage, and a note with a huge title,
+# facts or headings, tens of thousands of tiny paragraphs or megabytes of text must neither hold
+# a turn past the hook budget nor yield an entry too large for the cache (then every turn would
+# rebuild it). Ordinary prose, logs and FAQs stay below every limit and are indexed as before.
+META_CHARS = 16384  # title and facts text tokenised for a record's metadata
+META_TOKENS = 256  # metadata tokens per record; source and title come first
+META_TOKEN_CHARS = 2048  # total characters of those tokens; a longer token is left out
+HEAD_TITLE_CHARS = 160  # characters kept of each heading title in a block's heading path
+PASSAGE_TEXT_CHARS = 1_000_000  # leading text of a record that is split into passages
+MAX_PASSAGES = 1024  # passages per record; above it adjacent short blocks are merged
+# Bytes that the heading path, the heading and metadata tokens and the list itself add to every
+# passage of one record in the cache, summed over its passages: at most COPY_BYTES plus COPY_FACTOR
+# times the UTF-8 size of the indexed text. Above it adjacent short blocks are merged too. The
+# allowance grows with the note rather than being a flat amount per note, so many small notes
+# cannot fill the cache with copies of their titles and headings. Copies are measured as stored
+# (JSON-escaped, UTF-8), the unit of CACHE_MAX_BYTES: a control character in a heading is six
+# bytes there and an emoji four.
+COPY_BYTES = 2048
+COPY_FACTOR = 8
+PASSAGE_OVERHEAD = 32  # list brackets, quotes and offsets of one passage in the cache
 
 
 # A prompt that is only an acknowledgement or a continuation ("evet", "tamam, devam", "Yes, done") names no topic, yet
@@ -346,7 +367,7 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
             level = heading[0]
             while heads and heads[-1][0] >= level:
                 heads.pop()
-            heads.append(heading)
+            heads.append((level, heading[1][:HEAD_TITLE_CHARS].rstrip()))
             continue
         if not bare.strip():
             close()
@@ -370,8 +391,37 @@ def _meta(record):
     aliases = aliases if isinstance(aliases, list) else []
     alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str))
     facts = record.get("facts") or {}
-    return _passage_tokens(record["source"] + " " + str(record.get("title", "")) + " " + alias_text +
-                           (" " + _json(facts) if facts else ""))
+    name = record["source"] + " " + str(record.get("title", ""))[:META_CHARS]
+    facts_text = _json(facts)[:META_CHARS] if facts else ""
+    tokens = _passage_tokens(name + " " + alias_text + (" " + facts_text if facts else ""))
+    if len(tokens) <= META_TOKENS and sum(map(len, tokens)) + len(tokens) <= META_TOKEN_CHARS:
+        return tokens
+    # Over a cap: the source and title part first, then aliases, then facts. Within a part the
+    # order is alphabetical, not the order of the words in the text.
+    kept, size = set(), 0
+    for part in (name, alias_text, facts_text):
+        for token in sorted(_passage_tokens(part) & tokens):
+            if len(kept) >= META_TOKENS:
+                return kept
+            if token not in kept and size + len(token) + 1 <= META_TOKEN_CHARS:
+                kept.add(token)
+                size += len(token) + 1
+    return kept
+
+
+def _merge(spans, limit):
+    """Adjacent spans joined, in note order, while a joined span stays within `limit` characters.
+
+    Merging is by length, not by count: short blocks are grouped and a long paragraph stays its
+    own passage, so the paragraph that matches is still the one delivered.
+    """
+    merged = []
+    for head, start, end in spans:
+        if merged and max(end, merged[-1][2]) - merged[-1][1] <= limit:
+            merged[-1] = (merged[-1][0], merged[-1][1], max(end, merged[-1][2]))
+        else:
+            merged.append((head, start, end))
+    return merged
 
 
 def _key(record):
@@ -382,6 +432,11 @@ def _key(record):
     return digest.hexdigest()
 
 
+def _stored(value):
+    """Bytes of a string as the cache stores it: JSON-escaped, then UTF-8."""
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+
+
 def _passages(record):
     """[head, start, end, tokens, head-only tokens] per passage.
 
@@ -389,11 +444,32 @@ def _passages(record):
     so search can tell a body match from a match every passage of the note shares.
     """
     meta = _meta(record)
-    text = record["text"]
+    text = record["text"][:PASSAGE_TEXT_CHARS]
+    spans = split_blocks(text)
+    # Too many passages: merge short neighbours with a limit that starts at one block's size and
+    # doubles. Merging is by length, so a long paragraph stays its own passage.
+    limit = BLOCK_TARGET + BLOCK_OVERLAP
+    while len(spans) > MAX_PASSAGES:
+        spans, limit = _merge(spans, limit), 2 * limit
+    # Every passage carries its heading path and the tokens of that heading and of the metadata,
+    # once in its tokens and at most once more in its head-only tokens. Each distinct heading is
+    # tokenised once (at most MAX_PASSAGES of them, each path at most two capped titles) and its
+    # copy is measured, not estimated. When the copies exceed the allowance for the note's size,
+    # short neighbours are merged, starting small, so a note is merged only as far as it must be.
+    heads = {}
+    for head, _start, _end in spans:
+        if head not in heads:
+            heads[head] = _passage_tokens(head) | meta
+    copy = {head: PASSAGE_OVERHEAD + _stored(head) + 2 * _stored(" ".join(tokens))
+            for head, tokens in heads.items()}
+    budget = COPY_BYTES + COPY_FACTOR * len(text.encode("utf-8", "surrogatepass"))
+    limit = 64
+    while len(spans) > 1 and sum(copy[head] for head, _s, _e in spans) > budget:
+        spans, limit = _merge(spans, limit), 2 * limit
     out = []
-    for head, start, end in split_blocks(text):
+    for head, start, end in spans:
         body = _passage_tokens(text[start:end])
-        heading = _passage_tokens(head) | meta
+        heading = heads[head]
         out.append([head, start, end, " ".join(sorted(heading | body)),
                     " ".join(sorted(heading - body))])
     meta = " ".join(sorted(meta))
@@ -433,17 +509,18 @@ def _read_cache(path):
 def _write_cache(path, blob):
     temporary = None
     try:
-        data = json.dumps(blob, ensure_ascii=False, separators=(",", ":"))
+        # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
+        data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > CACHE_MAX_BYTES or path.is_symlink():
             return
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=".passages-",
+        with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
                                          suffix=".tmp", delete=False) as handle:
             temporary = handle.name
             os.chmod(temporary, 0o600)
             handle.write(data)
         os.replace(temporary, path)
         temporary = None
-    except OSError:
+    except (OSError, ValueError):
         pass  # a cache that cannot be written (or is locked on Windows) is a slow path
     finally:
         if temporary:
