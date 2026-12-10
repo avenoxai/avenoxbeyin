@@ -208,7 +208,7 @@ class NarrowOpeningTest(unittest.TestCase):
         # Older cards are optional detail, so the identity's share can move this session's own
         # card (below a parallel session's newest one) out of the opening. The compaction copy
         # (#1409, #1420) then carries it: once, inside the client's measure, and the rules and
-        # next steps stay what they are without the share.
+        # next steps stay what they are without the share. A guard test: it also passes without the share.
         session = 'synthetic-compact'
         marker = 'OWN_STEP: sahne 25 yeniden çizilecek.'
         path = self.vault / '🔮 850-Companion' / 'Last-Session.md'
@@ -226,6 +226,32 @@ class NarrowOpeningTest(unittest.TestCase):
                     self.assertEqual(text.count(marker), 1)
                     self.assertLessEqual(companion.client_size(harness, text), 10000)
                     self.assertEqual(self.opening(harness, budget, session_id=session, source='compact')[:2], before)
+
+    def test_a_multibyte_identity_never_opens_shorter_than_its_head_for_codex(self):
+        # Codex counts a CJK letter as three bytes and an emoji as four. A share counted in
+        # characters overgrew the opening, the hook's one re-render shrank the budget below the
+        # protected core and the identity fell to the omitted marker: shorter than without it.
+        # The other sources are plain ASCII here, so only the identity is multi-byte.
+        folder = self.vault / '🔮 850-Companion'
+        for name in ('Kurallar.md', 'Last-Session.md', 'Threads.md'):
+            text = (folder / name).read_text(encoding='utf-8').translate(str.maketrans('ğüşıöçİ', 'gusiocI'))
+            (folder / name).write_text(''.join(ch for ch in text if ord(ch) < 128), encoding='utf-8', newline='\n')
+        path = folder / 'Core.md'
+        for kind, line in (('cjk', '- 思考伙伴说话坦率直接而温暖，把推论和事实分开，先听再答。\n'),
+                           ('emoji', '- 🧠🤝💬🔍📌🧭🪪✨🎯🧩 ' * 3 + '\n')):
+            body = '# 身份 🪪\n' + line * 120
+            path.write_text(body, encoding='utf-8', newline='\n')
+            SyncEngine(self.vault, self.state).sync(full=True)
+            for budget in (9000, 9500):
+                with self.subTest(kind=kind, budget=budget):
+                    with patch.object(companion, 'IDENTITY_SHARE', 0, create=True):
+                        before = self.hook_text('codex', budget)
+                    text = self.hook_text('codex', budget)
+                    shown = [max(k for k in range(len(body) + 1) if body[:k] in opening)
+                             for opening in (before, text)]
+                    self.assertGreater(shown[0], 0)
+                    self.assertGreaterEqual(shown[1], shown[0])
+                    self.assertLessEqual(companion.client_size('codex', text), 10000)
 
 
 if __name__ == '__main__':

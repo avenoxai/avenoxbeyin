@@ -2112,8 +2112,20 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # the rest of it to the knowledge map and the latest receipt (#1239). The cap keeps a long
     # identity file from taking the floors' detail.
     identity = 'Soul.md' if 'Soul.md' in opened and 'Core.md' not in opened else 'Core.md'
-    reserve = [min(len(body), max(80, int(budget * IDENTITY_SHARE))) if name == identity else 0
-               for _, body, name in sections]
+
+    def identity_reserve(body):
+        # The share is held in the client's own measure: Codex counts a CJK letter or an emoji
+        # as three or four bytes, and a character share then overgrows the hook's one re-render.
+        # The client's headroom still absorbs the multi-byte letters of an ordinary Turkish text.
+        share, limit = int(budget * IDENTITY_SHARE), CLIENT_TEXT_LIMITS.get(harness)
+        cap = min(len(body), max(80, share))
+        if not limit:
+            return cap
+        room = share * limit[0] // (limit[0] - CLIENT_HEADROOM)
+        size = client_size(harness, body[:cap])
+        return cap if size <= room else min(cap, max(80, cap * room // size))
+
+    reserve = [identity_reserve(body) if name == identity else 0 for _, body, name in sections]
 
     repeated_by_source = {}
 
