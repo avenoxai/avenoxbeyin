@@ -80,10 +80,18 @@ DECISIONS = 'Kararlar.md'
 DECISION = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:Karar(?:[ \t]+\d+)?(?:[ \t]+\([^*\n)]{1,40}\))?|Decision):[ \t]*\*\*', re.I)
 DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 # A card's open-work line: `**Açık:**`, `**Açık iş:**`, `**Open:**` (colon inside or after the bold).
-# The label ends at a word boundary, so `**Açıklama:**` and `**Opening:**` are not open work.
-OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?![^\W\d_])(?:[ \t][^*:\n]{1,40})?'
+# The label ends at a word boundary, so `**Açıklama:**` and `**Opening:**` are not open work, and
+# only these words extend it: `**Açık kaynak:**` is a license, not open work.
+OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:iş|işler|kalan|items?|work)){0,2}'
+                       r'(?![^\W\d_])'
                        r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
 OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
+# A value that says there is nothing open (`**Açık:** yok.`), compared whole after the Turkish
+# dotted/dotless i is folded and a trailing period dropped; `yok şimdilik` is still carried.
+OPEN_PLACEHOLDERS = {'yok', 'none', 'n/a', '-', '—', '–', 'hiç', 'kalmadi', 'nothing'}
+# A list item that is a card field (`- **Dosyalar:** ...`) or a thematic break ends an open list.
+CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
+RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
 HTML_COMMENT = re.compile(r'[ \t]*<!--.*?-->')
 # Only cards dated within this many days of the run carry their open work: a first compaction of
 # a long history must not fill the opening's topics with stale items. Older cards stay verbatim
@@ -738,6 +746,8 @@ def _following_open_list(lines, start, moved):
             break
         line = lines[index].rstrip('\r\n')
         if not line.strip():
+            if indent is None:  # the list starts on the very next line, or there is none
+                break
             continue
         body = line.lstrip(' ')
         column = len(line) - len(body)
@@ -750,10 +760,10 @@ def _following_open_list(lines, start, moved):
                 items[-1] += ' ' + body.strip()
             continue
         bullet = ITEM.match(body)
-        if not bullet or column > 3 or (indent is not None and indent != column):
+        if not bullet or column > 3 or (indent is not None and indent != column) or RULE.match(line):
             break
         item = body[bullet.end():].strip()
-        if not item or _open_fence(item) or OPEN_ITEM.match(body):
+        if not item or _open_fence(item) or OPEN_ITEM.match(body) or CARD_FIELD.match(item):
             break
         indent, nested = column, False
         items.append(item)
@@ -779,7 +789,11 @@ def open_items(text, moved_lines, now):
                 found.append((heading, item))
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
-    return found
+    return [(heading, item) for heading, item in found if not _placeholder(item)]
+
+
+def _placeholder(item):
+    return item.replace('İ', 'i').replace('I', 'i').replace('ı', 'i').lower().rstrip('. ') in OPEN_PLACEHOLDERS
 
 
 def _threads_check(target, vault, *, preview_text=None):
@@ -818,6 +832,9 @@ def _known_open_item(known, item):
 def _new_open_items(existing, found):
     """Items Threads.md does not already hold, each once: a retry or a hand-copied item adds nothing."""
     known = (existing or '').replace('\r\n', '\n')
+    # Only the active section: an item closed under the same words is open again, not a duplicate.
+    active, closed = thread_section(known)
+    known = known[active or 0:closed]
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):

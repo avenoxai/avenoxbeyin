@@ -303,16 +303,21 @@ Düzeltme dört parçadır:
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
   kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
 - **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
-  `**Open:**`; liste maddesi olabilir, kod bloğu içindekiler ve `**Açıklama:**` sayılmaz) kart canlı
+  `**Open:**`; etiketi yalnız `iş`, `işler`, `kalan`, `items`, `work` sözcükleri uzatır; liste maddesi
+  olabilir, kod bloğu içindekiler, `**Açıklama:**` ve `**Açık kaynak:**` sayılmaz) kart canlı
   dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
   başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
   yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Etiket liste işareti olmadan
-  tek başına duruyorsa hemen altındaki aynı girintideki maddeler de aktarılır; alt satıra sarılan
+  tek başına duruyorsa hemen altındaki aynı girintideki maddeler de aktarılır; liste etiketin bir
+  sonraki satırında başlamalıdır (arada boş satır varsa liste yok sayılır), metni `**Alan:**` gibi bir
+  kart alanıyla başlayan madde ve `* * *`, `---` gibi yatay ayraç listeyi bitirir. Alt satıra sarılan
   madde metni bütün olarak alınır, iç içe alt madde üst maddesiyle arşivde kalır ve sonraki
-  kardeş madde yine aktarılır.
+  kardeş madde yine aktarılır. Değeri yalnız bir yer tutucu olan satır ya da madde (`yok`, `none`,
+  `n/a`, `-`, `hiç`, `kalmadı`, `nothing`; büyük/küçük harf ve sondaki nokta fark etmez) aktarılmaz.
   Yalnız çalıştırma anından en çok 14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi
   kelimesine kalır. Aynı metin
-  `Threads.md`'de zaten varsa eklenmez. Aktarım yazılamazsa kart canlıda kalır, durum
+  `Threads.md`'nin aktif bölümünde zaten varsa eklenmez; kapalı bölümdeki aynı metin yeni açık işi
+  engellemez. Aktarım yazılamazsa kart canlıda kalır, durum
   `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
   veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan bir Last-Session yalnız uzak
   modele kapalı bir `Threads.md`'ye aktarılır. Sync'in reddettiği (birleştirme işaretli ya da ön

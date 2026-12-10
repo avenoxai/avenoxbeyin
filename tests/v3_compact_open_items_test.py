@@ -341,5 +341,69 @@ class OpenItemCarryGuardTest(unittest.TestCase):
         self.assertNotIn('beyin-checkpoint', threads, 'the writer marker stays on the archived card')
 
 
+class OpenItemNoiseTest(unittest.TestCase):
+    """Second review: no placeholder, card field or rule reaches Threads.md and a closed topic hides nothing."""
+
+    setUp, write, compact = OpenItemCarryTest.setUp, OpenItemCarryTest.write, OpenItemCarryTest.compact
+
+    def carry(self, *lines, threads=THREADS):
+        self.write(self.last, '# Son oturum\n\n' + card(24, 18, 'a0000001') + card(23, 10, 'b0000002', *lines))
+        self.write(self.threads, threads)
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        return report, self.threads.read_text(encoding='utf-8')
+
+    def test_a_placeholder_value_is_not_open_work(self):
+        for value in ('yok.', 'Yok', 'YOK.', '-', '—', '–', 'none', 'None.', 'N/A', 'n/a', 'hiç', 'HİÇ.',
+                      'kalmadı', 'KALMADI.', 'nothing', 'NOTHING'):
+            for label in ('**Açık:** ', '- **Açık:** ', '**AÇIK:** ', '**Open:** '):
+                with self.subTest(label=label, value=value):
+                    report, threads = self.carry(label + value)
+                    self.assertEqual(report.get('open_items_carried', 0), 0)
+                    self.assertEqual(threads, THREADS)
+        report, threads = self.carry('**Açık:**', '- yok', '- Yok edilen yedeği geri yükle.')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: Yok edilen yedeği geri yükle. (kart:', threads)
+        self.assertNotIn('- Açık: yok (kart:', threads)
+
+    def test_card_fields_after_a_blank_line_are_not_open_work(self):
+        report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
+                                     '* * *', '- Sonraki kartın maddesi.')
+        self.assertEqual(report.get('open_items_carried', 0), 0)
+        self.assertEqual(threads, THREADS)
+
+    def test_a_field_item_or_a_rule_ends_the_open_list(self):
+        for end in ('- **Dosyalar:** a.py', '- **Sonuç**: testler geçti.', '* * *', '- - -', '***', '---'):
+            with self.subTest(end=end):
+                report, threads = self.carry('**Açık:**', '- Replace the amber valve.', end, '- Not open work.')
+                self.assertEqual(report['open_items_carried'], 1)
+                self.assertIn('- Açık: Replace the amber valve. (kart:', threads)
+                self.assertNotIn('Not open work', threads)
+                self.assertNotIn('a.py', threads)
+                self.assertNotIn('testler', threads)
+        report, threads = self.carry('**Açık:**', '- **Önemli** valfi değiştir.', '- Rölesi ölçülecek.')
+        self.assertEqual(report['open_items_carried'], 2, 'a bold word without a colon is not a field')
+
+    def test_a_closed_topic_with_the_same_text_does_not_swallow_a_new_open_item(self):
+        closed = THREADS + '### Eski deploy\n- Açık: deploy the hotfix. (kart: eski)\n'
+        report, threads = self.carry('**Açık:** deploy the hotfix.', threads=closed)
+        self.assertEqual(report['open_items_carried'], 1)
+        active, rest = threads.split('## Closed Threads', 1)
+        self.assertIn(HEADING + '\n- Açık: deploy the hotfix. (kart:', active)
+        self.assertIn('### Eski deploy\n- Açık: deploy the hotfix. (kart: eski)\n', rest)
+        report, again = self.carry('**Açık:** deploy the hotfix.', threads=threads)
+        self.assertEqual(report.get('open_items_carried', 0), 0, 'the active copy still counts')
+        self.assertEqual(again, threads)
+
+    def test_only_known_words_extend_the_open_label(self):
+        for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):
+            with self.subTest(label=label):
+                self.assertIsNone(compact_module.OPEN_ITEM.match(label))
+        for label in ('**Açık iş:** x', '**AÇIK İŞLER:** x', '**Açık kalan:** x', '**Open items:** x',
+                      '**Open work:** x', '**Open**: x', '- **Açık:** x'):
+            with self.subTest(label=label):
+                self.assertEqual(compact_module.OPEN_ITEM.match(label)[1], 'x')
+
+
 if __name__ == '__main__':
     unittest.main()
