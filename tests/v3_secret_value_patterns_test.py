@@ -59,6 +59,15 @@ URL_SECRETS = (
     'postgres://u:P@ss?' + PW + '@host/db',
     'postgres://u:P@ss/' + PW + '@host/db',
     'mongodb://u:P@ss?' + PW + '@10.0.0.5:27017/?authSource=admin',
+    # An @ and later a colon with digits in the password is not a host and port.
+    'mysql://root:P@ss:1234' + PW + '@db.example.com/app',
+    'postgres://app:Passw@rd:2024' + PW + '@db.example.com/app',
+    'DATABASE_URL=postgresql://app:Pa@ss:5432' + PW + '@db.internal:5432/app',
+    'amqp://guest:G@ss:1234xyz' + PW + '@localhost:5672/',
+    'redis://:P@ss:1234' + PW + '@cache.example.com:6379/0',
+    # An e-mail address as the user name, as in SMTP and IMAP URLs.
+    'smtp://user@example.com:Xy7k#' + PW + '@smtp.example.com:587',
+    'smtps://ali@firma.com.tr:Sifre?' + PW + '@mail.firma.com.tr:465/',
 )
 URL_TEXT = (
     'https://example.com/path?x=a:b@c',
@@ -77,6 +86,37 @@ URL_TEXT = (
     'Open http://<host>:<port>/@vite/client in the browser',
     'http://127.0.0.1:port/@fs/Users/x',
     'http://localhost:${PORT}/@vite/client@x',
+    # A user name with @ before a host and a path or port, not a password.
+    'ssh://git@github.com:org/repo.git@v1.0',
+    'pip install git+ssh://git@github.com:org/repo.git#egg=x@1',
+    'http://a@localhost:3000?email=b@c.com',
+    'http://a@localhost:3000#b@c.com',
+    'http://me@host.com:8080/?q=x@y.com',
+)
+# A credentialed URL with a bare service host (db, postgres, cache) inside compact JSON or an
+# env line: only its user and password go, the fields after it stay.
+URL_FIELDS = (
+    ('["DATABASE_URL=postgres://app:Pw4Xk9zz@db/app","ADMIN_EMAIL=admin@example.com","TZ=UTC"]',
+     '["DATABASE_URL=postgres://[REDACTED]@db/app","ADMIN_EMAIL=admin@example.com","TZ=UTC"]'),
+    ('{"mcpServers":{"pg":{"env":{"PG_URL":"postgresql://app:Pw4Xk9zz@postgres/app"},'
+     '"owner":"ops@example.com"}}}',
+     '{"mcpServers":{"pg":{"env":{"PG_URL":"postgresql://[REDACTED]@postgres/app"},'
+     '"owner":"ops@example.com"}}}'),
+    ('{"DATABASE_URL":"postgres://app:Pw4Xk9zz@db/app","ADMIN_EMAIL":"admin@example.com",'
+     '"DEBUG":true}',
+     '{"DATABASE_URL":"postgres://[REDACTED]@db/app","ADMIN_EMAIL":"admin@example.com",'
+     '"DEBUG":true}'),
+    ('{"redis":"redis://:pw4Xk9@cache/0","admin":"admin@example.com"}',
+     '{"redis":"redis://[REDACTED]@cache/0","admin":"admin@example.com"}'),
+    ('DATABASE_URL=postgres://app:Pw4Xk9zz@db/app;ADMIN=ops@example.com',
+     'DATABASE_URL=postgres://[REDACTED]@db/app;ADMIN=ops@example.com'),
+    ('DATABASE_URL=postgres://app:Pw4Xk9zz@db/app,ADMIN_EMAIL=ops@example.com',
+     'DATABASE_URL=postgres://[REDACTED]@db/app,ADMIN_EMAIL=ops@example.com'),
+    ('amqp://guest:Gst4Xk9zz@rabbitmq//,mailto:ops@example.com',
+     'amqp://[REDACTED]@rabbitmq//,mailto:ops@example.com'),
+    # The same with a dotted host and a port, and a # password in a JSON string.
+    ('{"url":"mysql://root:P@ss#Xk9zz@db.example.com:3306","owner":"ops@example.com"}',
+     '{"url":"mysql://[REDACTED]@db.example.com:3306","owner":"ops@example.com"}'),
 )
 
 PROSE = (
@@ -164,6 +204,23 @@ class SecretValuePatternsTest(unittest.TestCase):
                          ('mysql://[REDACTED]@localhost/db', 1))
         self.assertEqual(redact(URL_SECRETS[6], self.state),
                          ('Bağlantı: (mysql://[REDACTED]@localhost).', 1))
+        for text, expected in (
+                ('mysql://root:P@ss:1234@db.example.com/app', 'mysql://[REDACTED]@db.example.com/app'),
+                ('amqp://guest:G@ss:1234xyz@localhost:5672/', 'amqp://[REDACTED]@localhost:5672/'),
+                ('smtp://user@example.com:Xy7k#L9amN2pQ@smtp.example.com:587',
+                 'smtp://[REDACTED]@smtp.example.com:587'),
+                ('postgres://u:P#x@h1:5432,h2:5432/db', 'postgres://[REDACTED]@h1:5432,h2:5432/db')):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+
+    def test_url_mask_stays_inside_its_own_field(self):
+        for text, expected in URL_FIELDS:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+                if text.startswith(('{', '[')):
+                    json.loads(redact(text, self.state)[0])
+                with self.assertRaises(ValueError):
+                    advisor._safe(self.store, {'statement': text})
 
     def test_url_with_port_path_or_query_at_sign_stays_text(self):
         for text in URL_TEXT:
@@ -253,7 +310,7 @@ class SecretValuePatternsTest(unittest.TestCase):
 
     def test_note_create_with_the_filter_keeps_prose_and_masks_secrets(self):
         save(self.vault, {'secret_filter': True})
-        doc = (PROSE[0] + '\n\n' + PROSE[1] + '\n\n```json\n'
+        doc = (URL_FIELDS[1][0] + '\n\n' + PROSE[0] + '\n\n' + PROSE[1] + '\n\n```json\n'
                '{"password":"Synth3ticValue99","user":"ahmet","role":"admin"}\n```\n\n'
                + URL_SECRETS[0] + '\n\n' + armor('PGP PRIVATE KEY BLOCK') + '\n\n'
                'Wifi parolası:\nLone7Token99\n\npassword: Nbsp7Value99\n\n'
@@ -263,10 +320,10 @@ class SecretValuePatternsTest(unittest.TestCase):
         stored = (self.vault / result['source']).read_text(encoding='utf-8')
         for kept in ('## API key:', 'Aşağıdaki adımları', 'Token:', 'Kurulumdan sonra',
                      '"user":"ahmet"', '"role":"admin"', 'mysql://[REDACTED]@localhost/db',
-                     'http://localhost:${PORT}/@vite/client'):
+                     'http://localhost:${PORT}/@vite/client', URL_FIELDS[1][1]):
             self.assertIn(kept, stored)
         for secret in ('Synth3ticValue99', PW, *BODY, 'Lone7Token99', 'Nbsp7Value99', 'Quote99x',
-                       'Hash7Tail99'):
+                       'Hash7Tail99', 'Pw4Xk9zz'):
             self.assertNotIn(secret, stored)
 
     def test_hostile_shapes_stay_linear(self):
@@ -276,7 +333,9 @@ class SecretValuePatternsTest(unittest.TestCase):
                      'Private-Lines: 9\n' + 'AAAA\n' * 30000,
                      'x://u:' + '/@' * 30000, 'x://u:p#q@' * 30000,
                      'password:' + '\\n\\t' * 30000, 'password:\n\n\n' * 10000,
-                     'password: "a' + '"' * 30000, "password: 'a" + "'\\''" * 10000):
+                     'password: "a' + '"' * 30000, "password: 'a" + "'\\''" * 10000,
+                     'x://a@b:' + '#' * 50000 + '@', 'x://a@b:#' + ',x=' * 30000,
+                     'x://u:p@db/' + ';x=' * 30000 + '@a.b'):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 redact(text, self.state)

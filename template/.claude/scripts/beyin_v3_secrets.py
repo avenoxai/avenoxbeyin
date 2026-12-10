@@ -262,6 +262,9 @@ def _prefixed(prefix, rest):
 
 
 _PRIVATE_KEY_LABEL = r"[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)"
+# One character of a URL password that may hold @, #, ? or /: no space, no
+# quote, no /@ path segment and no start of a following NAME= or scheme: field.
+_URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
 
 
 BUILTIN_PATTERNS = (
@@ -303,12 +306,21 @@ BUILTIN_PATTERNS = (
     # segment that opens with @ (/@vite, /@user) is never part of a password,
     # whatever stands in the port (:PORT, :${PORT}). A user part that holds @
     # is an scp-style git address there (git@host:org/repo.git@v1), so these
-    # branches take no @ before the colon.
+    # branches take no @ before the colon. A port ends the host only before a
+    # path, a separator or a quote, so P@ss:1234@host is one password. The run
+    # stays inside its own string: it crosses no quote and no ,NAME= or ;NAME=
+    # field, so a bare service host (@db/app) in compact JSON or an env line
+    # never pulls the mask into the next field. An e-mail user name (SMTP,
+    # IMAP) takes a #, ? password that holds no / or @.
     re.compile(r"(?<=://)(?!\[)(?:"
-               r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])(?:(?!/@)\S){1,256}?(?<!/)"
+               r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
                r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
+               r"(?=@[^\s@/?#:\x22\x27]{1,255}(?::[0-9]{1,5}(?=[/?#,;\x22\x27)>\]\\]|\s|\Z)"
+               r"|(?=[/?#\x22\x27]|\s|\Z)))"
+               r"|[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}(?<!/)"
                r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
-               r"|[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])(?:(?!/@)\S){1,256}(?<!/)"
+               r"|[^/\s?#:@]+@[^/\s?#:@]+:(?=[^\s/@?#\x22\x27]*[^\s/@?#0-9\x22\x27])"
+               r"(?=[^\s/@\x22\x27]*[#?])[^\s/@\x22\x27]{1,256}"
                r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
                r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))"),
     re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
