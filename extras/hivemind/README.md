@@ -68,8 +68,9 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   Betik git'i hook'lar kapalı çalıştırır.
 - Kovan adresi bu makinedeki bir klasörse (tam yol ya da `file://`), gönderimi alan git de bu
   makinede, senin kullanıcınla ve o deponun kendi ayarlarıyla çalışır. Betik onu deponun hook'ları
-  ve komut çalıştıran ayarları kapalı başlatır; kendi ayarlarında hook tanımı olan (git 2.54 ve
-  sonrası) bir depoya hiç yazmaz ve nedenini söyler. Yine de o klasöre yazabilen biri, git'in bu
+  ve komut çalıştıran ayarları kapalı başlatır; kendi ayarlarında hook tanımı (git 2.54 ve sonrası)
+  ya da başka dosyadan ayar okuyan bir `include` satırı olan, ya da adresinde bulunamayan bir depoya
+  hiç yazmaz ve nedenini söyler. Yine de o klasöre yazabilen biri, git'in bu
   denetimden sonra ayarları okuduğu kısa anda ayar dosyasını değiştirirse komut çalıştırabilir.
   Paylaşılan ya da eşitlenen bir klasörü (Dropbox, iCloud, Syncthing, ağ paylaşımı) kovan deposu
   yapma; yerel klasörü yalnız senin yazabildiğin bir yerde kullan, karşı tarafla özel bir sunucu

@@ -185,6 +185,65 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.assertEqual(self.remote_files(), [])
         self.assertEqual(self.ran(), "")
 
+    def plant_conditional_settings_hook(self, condition):
+        """A settings hook behind a conditional include, next to the shared repository's config."""
+        (self.shared / "hm.cfg").write_text('[hook "x"]\n\tcommand = "echo kosullu >> \'%s\'"\n\tevent = post-receive\n'
+                                            % self.marker.as_posix(), encoding="utf-8")
+        with open(self.shared / "config", "a", encoding="utf-8") as handle:
+            handle.write('[includeIf "%s"]\n\tpath = hm.cfg\n' % condition)
+
+    def test_a_conditional_include_cannot_hide_a_settings_hook_from_the_check(self):
+        # The receiving git opens the repository from a different place than a check would, so a
+        # condition can match there and not in the check. Any include in the repository's own
+        # settings is refused; a hive repository never needs one.
+        self.setup_both()
+        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
+        self.send(self.b, "merhaba")
+        clean = (self.shared / "config").read_text(encoding="utf-8")
+        self.plant_conditional_settings_hook("gitdir:**/.")
+        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        out, err = self.sentinel(self.a)
+        self.assertNotIn("Gönderildi", out, err)
+        self.assertIn("include", err)
+        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.ran(), "")
+        for condition in ("gitdir:**/kovan.git/.", "onbranch:main", "gitdir/i:**/"):
+            with self.subTest(condition=condition):
+                (self.shared / "config").write_text(clean, encoding="utf-8")
+                self.plant_conditional_settings_hook(condition)
+                result = self.send(self.a, "koşullu", ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("kovanda değişiklik yok", result.stderr)
+                self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+                self.assertEqual(self.ran(), "")
+
+    def test_a_file_url_with_a_host_part_is_checked_against_the_folder_git_opens(self):
+        # git reads file://<host>/<path> as the local folder /<path>.
+        address = "file://localhost" + self.shared.as_posix()
+        if os.name == "nt":
+            self.skipTest("on Windows a host part names a network share")
+        self.setup_both(address)
+        self.send(self.a, "ilk")
+        self.plant_settings_hook(via_include=True)
+        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        result = self.send(self.a, "ikinci", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hook", result.stderr)
+        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.ran(), "")
+
+    def test_a_local_address_whose_folder_cannot_be_found_is_not_pushed_to(self):
+        module = load("hivemind_remote_exec_missing")
+        addresses = ["", str(self.base / "yok" / "kovan.git"), "file://" + (self.base / "yok").as_posix()]
+        if os.name != "nt":  # on Windows this names a network share; no lookup in a test
+            addresses.append("file://sunucu")
+        for address in addresses:
+            with self.subTest(address=address):
+                with mock.patch.object(module, "gonderim_adresi", lambda kovan: address), \
+                        mock.patch.object(module, "git", side_effect=AssertionError("must not push")), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(module.yayinla(self.base, "0" * 40, "main"), "red")
+
     def test_a_server_address_is_pushed_to_as_before(self):
         module = load("hivemind_remote_exec_server")
         for address in ("https://example.invalid/kovan.git", "ssh://git@example.invalid/kovan.git",
