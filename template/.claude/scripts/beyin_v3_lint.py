@@ -37,10 +37,10 @@ MOC_START_MARKER = "<!-- beyin-moc:start -->"
 MOC_END_MARKER = "<!-- beyin-moc:end -->"
 
 # A heading line; [ \t] instead of \s so a lone "#" never joins the next line into a heading.
-HEADING_PATTERN = re.compile(r"#{1,6}[ \t]+(.+)")
+HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
-INLINE_CODE_PATTERN = re.compile(r"`[^`\r\n]*`")
+BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
 ARCHIVE_DIR_NAMES = ("arsiv", "arsivler", "archive", "archives")
 # The official template numbers and decorates its folders: "📦 900-Archive" is the archive.
@@ -66,6 +66,35 @@ def _norm_key(text):
     return unicodedata.normalize("NFC", text.replace("\\", "/")).strip().casefold()
 
 
+def _inline_code_candidates(line):
+    """Yield each valid backtick opener and its next same-length closer, including overlaps."""
+    runs = [match.span() for match in BACKTICK_RUN_PATTERN.finditer(line)]
+    closer, openers, later = [None] * len(runs), [0] * len(runs), {}
+    for index in range(len(runs) - 1, -1, -1):
+        start, stop = runs[index]
+        before = start
+        while before and line[before - 1] == "\\":
+            before -= 1
+        # Outside code an odd backslash escapes the first opening tick. Inside, all ticks close literally.
+        opener = start + (start - before) % 2
+        openers[index] = opener
+        closer[index] = later.get(stop - opener)
+        later[stop - start] = index
+    for opener, end in zip(openers, closer):
+        if end is not None:
+            yield opener, runs[end][1]
+
+
+def _blank_inline_code(line):
+    """Blank code spans in opening order, leaving unmatched runs as text."""
+    parts, kept = [], 0
+    for start, stop in _inline_code_candidates(line):
+        if start >= kept:
+            parts += [line[kept:start], " " * (stop - start)]
+            kept = stop
+    return "".join(parts) + line[kept:]
+
+
 def _lines_outside_code(text, *, blank_inline_code=True):
     """Yield (line number, line) pairs outside fences, masking inline code by default."""
     fence = None
@@ -80,16 +109,18 @@ def _lines_outside_code(text, *, blank_inline_code=True):
             fence = opener.group(1)
             continue
         if blank_inline_code:
-            line = INLINE_CODE_PATTERN.sub(lambda match: " " * len(match.group(0)), line)
+            line = _blank_inline_code(line)
         yield line_idx, line
 
 
 def _headings(text):
     headings = set()
-    for _, line in _lines_outside_code(text):
+    for _, line in _lines_outside_code(text, blank_inline_code=False):
+        # Match the raw line: a masked `a` span must not pass for heading indentation.
         match = HEADING_PATTERN.fullmatch(line)
         if match:
-            headings.add(_norm_key(match.group(1).strip().rstrip("#").strip()))
+            title = _blank_inline_code(line)[match.start(1):]
+            headings.add(_norm_key(title.strip().rstrip("#").strip()))
     return headings
 
 
@@ -166,7 +197,14 @@ def extract_wikilinks(text):
     return results
 
 
-MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\(([^)\r\n]{1,500})\)")
+# A destination is <angle bracketed> (group 3: may hold parentheses, a title may follow) or bare
+# (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
+MARKDOWN_LINK_PATTERN = re.compile(r"(!?)\s*\[([^\]\r\n]{1,500})\]\("
+                                   r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>"
+                                   # an optional "title", 'title' or (title) after <...> may hold parentheses
+                                   r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
+                                   r"[ \t]{0,500}"
+                                   r"|((?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500}))\)")
 
 
 def extract_markdown_links(text):
@@ -182,19 +220,21 @@ def extract_markdown_links(text):
         for match in MARKDOWN_LINK_PATTERN.finditer(line):
             is_embed = bool(match.group(1))
             display_part = match.group(2).strip()
-            raw_target = match.group(3).strip()
+            if match.group(3) is not None:
+                # <...> may hold spaces and parentheses; a title may follow the closing >.
+                raw_target = match.group(3).strip()
+            else:
+                raw_target = match.group(4).strip()
+                # An unclosed <draft.md is not a destination in CommonMark (an unfinished edit).
+                if raw_target.startswith("<"):
+                    continue
+                # Trim title attribute if present (e.g. target.md "title")
+                parts = raw_target.split(None, 1)
+                if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
+                    raw_target = parts[0]
 
             if not raw_target:
                 continue
-
-            # Strip <...> wrapper if present
-            if raw_target.startswith("<") and raw_target.endswith(">") and len(raw_target) >= 2:
-                raw_target = raw_target[1:-1].strip()
-
-            # Trim title attribute if present (e.g. target.md "title")
-            parts = raw_target.split(None, 1)
-            if len(parts) == 2 and (parts[1].startswith('"') or parts[1].startswith("'") or parts[1].startswith("(")):
-                raw_target = parts[0]
 
             # Ignore pure anchor-only links (#section)
             if raw_target.startswith("#"):
@@ -213,6 +253,8 @@ def extract_markdown_links(text):
                 file_target = raw_target
                 heading_part = None
 
+            # Strip the URI query before unquoting so %3F remains part of the filename.
+            file_target = file_target.partition("?")[0]
             if not file_target:
                 continue
 
@@ -248,8 +290,11 @@ def _withheld_metadata(metadata):
             or _status_word(metadata) in RETIRED_STATUSES)
 
 
-def _note_metadata(vault_root, path, *, include_withheld=False):
-    """Read note metadata, or flag unparseable frontmatter / withheld path for the withheld index."""
+def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
+    """Read note metadata or flag a withheld path or unparseable frontmatter for the index.
+
+    With include_content, return the metadata, parsed body and source text from the same read.
+    """
     from beyin_v3_sync import _has_conflict_markers, parse
     try:
         relative = path.relative_to(vault_root).as_posix()
@@ -259,8 +304,8 @@ def _note_metadata(vault_root, path, *, include_withheld=False):
             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
         text = path.read_text(encoding='utf-8-sig')
         try:
-            metadata, _ = parse(text)
-        except ValueError:
+            metadata, body = parse(text)
+        except (ValueError, RecursionError):
             if include_withheld and path.is_file() and not _has_conflict_markers(text):
                 return _UNPARSEABLE_FRONTMATTER
             return None
@@ -268,7 +313,7 @@ def _note_metadata(vault_root, path, *, include_withheld=False):
         return None
     if not include_withheld and _withheld_metadata(metadata):
         return None
-    return metadata
+    return (metadata, body, text) if include_content else metadata
 
 
 def build_vault_index(vault_root, target_folder=None):
@@ -634,39 +679,60 @@ def lint_vault(vault_root, folder=None, *, state=None):
 
 
 def extract_note_title(full_path):
-    """Extract human-readable title from markdown note (title: in frontmatter or # Heading or stem)."""
+    """Extract human-readable title from markdown note (frontmatter title, first # Heading, or stem)."""
+    from beyin_v3_sync import parse
+    path = Path(full_path)
     try:
-        content = Path(full_path).read_text(encoding="utf-8-sig")
+        content = path.read_text(encoding="utf-8-sig")
     except Exception:
-        return Path(full_path).stem
+        return path.stem
 
-    lines = content.splitlines()
-    in_fm = False
-    fm_title = None
-    first_heading = None
+    try:
+        metadata, body = parse(content)
+    except (ValueError, RecursionError):
+        metadata, body = {}, content
+        lines = content.splitlines()
+        if lines and lines[0].strip() == "---":
+            for idx, line in enumerate(lines[1:], 1):
+                stripped = line.strip()
+                if stripped == "---":
+                    body = "\n".join(lines[idx + 1:])
+                    break
+                if stripped.startswith("title:"):
+                    val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
+                    if val:
+                        return val
+    return _note_title(path.stem, metadata, body, content)
 
-    for idx, line in enumerate(lines[:30]):
+
+def _note_title(stem, metadata, body, content):
+    title = metadata.get("title")
+    if isinstance(title, str):
+        title = title.strip()
+        try:
+            title.encode("utf-8")
+        except UnicodeEncodeError:
+            # A JSON escape can decode to a lone surrogate even in a UTF-8 source.
+            title = ""
+    if "title" in metadata and (title is None or isinstance(title, (str, int, float))) and title != "":
+        # Keep the legacy YAML label, using the same line boundaries as the parser.
+        header = "\n".join(content[:len(content) - len(body)].splitlines()[1:]).lstrip()
+        if not header.startswith("{"):
+            for line in header.splitlines():
+                if line.startswith("title:"):
+                    title = line.partition(":")[2].strip().strip('"').strip("'")
+                    break
+    if isinstance(title, (int, float)) and not isinstance(title, bool):
+        title = str(title)
+    if isinstance(title, str) and _link_title(title, ""):
+        return title
+    for _line_idx, line in _lines_outside_code(body, blank_inline_code=False):
         stripped = line.strip()
-        if idx == 0 and stripped == "---":
-            in_fm = True
-            continue
-        if in_fm:
-            if stripped == "---":
-                in_fm = False
-            elif stripped.startswith("title:"):
-                val = stripped.split("title:", 1)[1].strip().strip('"').strip("'")
-                if val:
-                    fm_title = val
-            continue
-        if stripped.startswith("# ") and not stripped.startswith("## "):
-            first_heading = stripped[2:].strip()
-            break
-
-    if fm_title:
-        return fm_title
-    if first_heading:
-        return first_heading
-    return Path(full_path).stem
+        if stripped.startswith(("# ", "#\t")):
+            heading = stripped[2:].strip()
+            if _link_title(heading, ""):
+                return heading
+    return stem
 
 
 class MocConflict(ValueError):
@@ -676,6 +742,8 @@ class MocConflict(ValueError):
 def _link_title(title, fallback):
     # "]]", "[[" or "|" inside a title would end or split the generated wikilink.
     cleaned = " ".join(re.sub(r"[\[\]|]", " ", title).split())
+    if MOC_START_MARKER in cleaned or MOC_END_MARKER in cleaned:
+        return fallback
     if len(cleaned) > MAX_MOC_TITLE_CHARS:
         cleaned = cleaned[:MAX_MOC_TITLE_CHARS].rstrip() + "…"
     return cleaned or fallback
@@ -698,10 +766,8 @@ def _moc_reader(metadata, relative, scopes):
 
 def _moc_skip_reason(metadata, relative, scopes, moc_scope, moc_rank):
     """Why a note's title must stay out of this MOC, or None when every MOC reader may read it."""
-    from beyin_v3 import _rejected_inference, record_scope
-    if (metadata.get("trust") == "untrusted" or metadata.get("trusted") is False
-            or metadata.get("status") == "untrusted" or metadata.get("kind") == "untrusted"
-            or _rejected_inference(metadata)):
+    from beyin_v3 import _rejected_inference, _untrusted, record_scope
+    if _untrusted(metadata) or _rejected_inference(metadata):
         return "untrusted"  # the same records retrieval never delivers
     project = metadata.get("project")
     if project is not None and not isinstance(project, str):
@@ -900,9 +966,10 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             f_path = Path(root) / f
             if f_path == moc_path or f_path.resolve() == moc_path.resolve():
                 continue
-            metadata = _note_metadata(vault_root, f_path)
-            if metadata is None:
+            note = _note_metadata(vault_root, f_path, include_content=True)
+            if note is None:
                 continue
+            metadata, body, content = note
 
             rel_to_vault = f_path.relative_to(vault_root).as_posix()
             if _norm_key(rel_to_vault) in withheld_paths:
@@ -912,7 +979,7 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
                 skipped[reason] += 1
                 continue
             rel_to_folder = f_path.relative_to(folder_path).as_posix()
-            title = _link_title(extract_note_title(f_path), f_path.stem)
+            title = _link_title(_note_title(f_path.stem, metadata, body, content), f_path.stem)
 
             category = Path(rel_to_folder).parent.as_posix()
             if category == ".":

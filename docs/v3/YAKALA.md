@@ -24,6 +24,8 @@ Kurulum şunları yapar:
 
 Kısayol ek paket istemez; Python'un kendisiyle çalışır. Mac'te bir oturum açılış servisi
 (LaunchAgent), Windows'ta oturum açılışında başlayan küçük bir dinleyici tuşu dinler.
+Mac'te LaunchAgent hata çıktısı `~/Library/Logs/beyin-yakala.log` dosyasına yazılır; launchd bu dosyayı
+süreçten önce açtığı için kasa harici bir diskteyse bile yolu kasadan bağımsız kalır.
 Yalnız şablon ve skill istiyorsan: `python3 beyin.py yakala kur --kisayol-yok`.
 
 **Mevcut kurulum:** [#299 güvenlik güncellemesini](YAKALA-GUVENLIK-299.md) aldıktan sonra
@@ -31,6 +33,11 @@ vault klasöründe `python3 beyin.py yakala kur` komutunu bir kez yeniden çalı
 (Windows'ta `py -3 beyin.py yakala kur`). Böylece daha önce yazılmış `beyin-yakala` skill'i
 yeni güvenilmeyen içerik ve rastgele sınır kurallarını alır. Yalnız şablon/skill kullanıyorsan
 `--kisayol-yok` ekle; kullanıcının kendi işaretsiz skill'i korunur.
+
+Etkileşimli kart işleme tercihleriniz için yönetilen skill'i değiştirmek yerine
+vault kökünde `.agents/skills-local/beyin-yakala.md` kullanabilirsiniz. Yenilenen
+skill, ilk kartı işlemeden önce bu eki okumayı ister. Bu, açılış bağlamını büyütmez
+ve kısıtlı arka plan ajanına ek dosya izni vermez.
 
 ### Linux
 
@@ -1587,6 +1594,8 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | Mail | Seçili metin; tamamı için ajanın Gmail/Outlook bağlantısı |
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
 | DOCX dosyası | Metin ve tablo hücreleri yerel olarak okunur; görsel, ek içerik veya metinsiz belge ajan incelemesine bırakılır, eksik kalan kısım kartın `uyari` alanında yazar |
+
+Yalnızca boşluk, sekme, sayfa sonu veya satır sonu içeren DOCX paragrafları yok sayılır. Kartın tek eki metin çıkarılamayan bir DOCX ise Yakala kartı `ajan-okusun` olarak işaretler.
 
 Metin ekleri UTF-8 olarak okunur; BOM çıkarılır. Kodlaması bozuk ek ham metne alınmaz, dosya adı kartta uyarı olarak gösterilir.
 

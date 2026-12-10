@@ -161,6 +161,18 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertEqual([(link['file_target'], link['display']) for link in links],
                          [('knowledge/plan.md', 'Taslak Plan v2')])
 
+    def test_atx_heading_links_accept_up_to_three_leading_spaces(self):
+        (self.vault / 'b.md').write_text(' ## One\n\n   ## Two Words\n\n    ## Code\n   ##Broken\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#One]] [Two](b.md#two-words) [[b#Code]] [[b#Broken]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Code]]', '[[b#Broken]]'})
+
+    def test_masked_inline_code_is_not_heading_indentation(self):
+        (self.vault / 'b.md').write_text('`C`# Dili\n\n`a`## Notlar\n\n  ## Use `x` now\n## Var Olan\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#Dili]] [[b#Notlar]] [[b#Use `x` now]] [[b#Var Olan]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Dili]]', '[[b#Notlar]]'})
+
     def test_heading_link_needs_the_heading_on_one_line(self):
         (self.vault / 'b.md').write_text('#\nMissing\n## Var Olan\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#Missing]] [[b#Var Olan]]', encoding='utf-8')
@@ -285,6 +297,41 @@ class KnowledgeLintTest(unittest.TestCase):
     def test_wikilink_scan_stays_linear_on_adversarial_lines(self):
         import time
         for line in ('[[' + 'a' * 200000, '[[a' * 70000, '[[' + 'a|' * 100000, '![[' * 70000):
+            started = time.monotonic()
+            linter.extract_wikilinks(line + '\n' + line)
+            self.assertLess(time.monotonic() - started, 5)
+
+    def test_double_backtick_code_span_quotes_links_like_a_single_one(self):
+        """``[[x]]`` is a code span in CommonMark and Obsidian; a lone ` opens nothing."""
+        text = ('Write ``[[missing]]`` or ``[a](gone.md)`` like this.\n'
+                'Span ``with ` inside [[also-code]]`` and `[[single-code]]`.\n'
+                'Real [[real]] after an unclosed ` here.\n'
+                'Mismatched `` [[real2]] ` runs stay text.\n')
+        self.assertEqual([link['file_target'] for link in linter.extract_wikilinks(text)], ['real', 'real2'])
+        self.assertEqual(linter.extract_markdown_links(text), [])
+
+    def test_escaped_backtick_openers_and_literal_closers(self):
+        cases = [
+            (r'Escaped \`` [real](real.md) `` end.', True),
+            (r'Code `` [inside](inside.md) \`` [real](real.md)', True),
+            (r'Escaped \` [real](real.md) ` end.', True),
+            (r'Even \\`` [inside](inside.md) `` end.', False),
+            (r'Odd \`` [inside](inside.md) ` end.', False),
+            (r'Plain ` [inside](inside.md) \` [real](real.md)', True),
+        ]
+        for line, expected in cases:
+            with self.subTest(line=line):
+                targets = linter.extract_markdown_links(line)
+                self.assertEqual(len(targets), int(expected))
+                if expected:
+                    self.assertEqual(targets[0]['file_target'], 'real.md')
+        self._write_notes(self.vault, {'knowledge/links.md': '\n'.join(line for line, _ in cases)})
+        report = self._lint_cli()
+        self.assertEqual({entry['target'] for entry in report['broken_links']}, {'real.md'})
+
+    def test_inline_code_scan_stays_linear_on_adversarial_lines(self):
+        import time
+        for line in ('`' * 200000, '` ' * 100000, ''.join('`' * n + 'x' for n in range(1, 600)), '`` `' * 50000):
             started = time.monotonic()
             linter.extract_wikilinks(line + '\n' + line)
             self.assertLess(time.monotonic() - started, 5)
@@ -960,6 +1007,53 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["broken_links_count"], 0)
 
+    def test_markdown_link_query_is_not_part_of_the_filename(self):
+        self._write_notes(self.vault, {
+            'notes/source.md': '[note](target.md?view=1#Details)\n'
+                               '[same](?view=1) [unfinished](<draft.md?view=1)\n'
+                               '[missing](missing.md?view=1)\n'
+                               '[encoded](missing%3Fname.md?view=1)\n'
+                               '[section](<target.md?view=1#Missing>)\n',
+            'notes/target.md': '# Target\n## Details\n',
+        })
+        broken = self._lint_cli()['broken_links']
+        self.assertEqual([(link['line'], link['target']) for link in broken],
+                         [(3, 'missing.md'), (4, 'missing?name.md'), (5, 'target.md')])
+
+    def test_markdown_link_target_may_hold_parentheses(self):
+        # CommonMark keeps balanced parentheses in a destination, and <...> may hold any; Obsidian
+        # writes [a](Toplantı%20(eski).md) for such a file. The target was cut at the first ")".
+        self._write_notes(self.vault, {
+            'notes/a.md': '# A\n[a](Toplantı%20(eski).md) [b](<Toplantı (eski).md> "Başlık")\n'
+                          '[c](Toplantı%20(yeni).md)\n',
+            'notes/Toplantı (eski).md': '[[a]]\n',
+        })
+        links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
+        self.assertEqual([link['file_target'] for link in links],
+                         ['Toplantı (eski).md', 'Toplantı (eski).md', 'Toplantı (yeni).md'])
+        report = self._lint_cli()
+        self.assertEqual([link['target'] for link in report['broken_links']], ['Toplantı (yeni).md'])
+
+    def test_unfinished_angle_bracket_link_does_not_crash_lint(self):
+        # An unclosed <draft.md is no destination in CommonMark; lint must not raise on it.
+        self._write_notes(self.vault, {
+            'notes/a.md': '# A\n[r](<draft.md) [k]( <b.md> "B") [m](<missing.md)\n'
+                          # A title after <...> may hold parentheses; a missing target stays visible.
+                          '[x](<missing.md> "Draft (new)") [y](<another.md> (Draft)) [z](<b.md> \'T (1)\')\n',
+            'notes/b.md': '[[a]]\n',
+        })
+        links = linter.extract_markdown_links((self.vault / 'notes/a.md').read_text(encoding='utf-8'))
+        self.assertEqual([link['file_target'] for link in links], ['b.md', 'missing.md', 'another.md', 'b.md'])
+        self.assertEqual([link['target'] for link in self._lint_cli()['broken_links']], ['missing.md', 'another.md'])
+
+    def test_markdown_link_scan_stays_linear_on_adversarial_lines(self):
+        import time
+        for line in ('[a](' + '(' * 200000, '[a](x' * 70000, '[a](<' + '(' * 200000, '[a]((' * 70000,
+                     '[a](<x> "' + '(' * 200000, '[a](<x> (' * 40000, '[a](<x>' + '\t' * 500 + 'y' * 200000):
+            started = time.monotonic()
+            linter.extract_markdown_links(line + '\n' + line)
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_inline_markdown_link_requires_an_adjacent_open_parenthesis(self):
         self._write_notes(self.vault, {
             'notes/a.md': '# A\n'
@@ -1053,6 +1147,141 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(result["broken_links_count"], 2)
         self.assertEqual({link["target"] for link in result["broken_links"]}, {"yok.md", "../../outside.md"})
         self.assertTrue(all(link["type"] == "markdown" for link in result["broken_links"]))
+
+    def test_extract_note_title_and_moc_read_json_frontmatter_long_yaml_and_skip_code_fences(self):
+        import beyin_v3_sync as sync_mod
+        (self.vault / "knowledge").mkdir(exist_ok=True)
+        engine = sync_mod.SyncEngine(self.vault, self.state)
+        engine.note_create(
+            "knowledge/pg-wal.md",
+            "PostgreSQL WAL ayarları burada.\n",
+            {"id": "pg-wal", "title": "PostgreSQL WAL Rehberi"},
+        )
+        (self.vault / "knowledge/long-fm.md").write_text(
+            "---\n" + "".join(f"k{i}: v{i}\n" for i in range(32)) + "title: Uzun Frontmatter Başlığı\n---\nGövde.\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/long-fm-heading.md").write_text(
+            "---\n" + "".join(f"k{i}: v{i}\n" for i in range(32)) + "---\n# Uzun Başlık\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/code-first.md").write_text(
+            "```bash\n# kurulum yorumu\necho merhaba\n```\n\n# `beyin.py` Kılavuzu\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/empty-and-num.md").write_text(
+            "---\ntitle:\n---\n# Boş Title Sonrası\n",
+            encoding="utf-8",
+        )
+        (self.vault / "knowledge/year-note.md").write_text(
+            "---\ntitle: 2026\n---\nYıllık özet.\n",
+            encoding="utf-8",
+        )
+
+        expected = {
+            "pg-wal.md": "PostgreSQL WAL Rehberi",
+            "long-fm.md": "Uzun Frontmatter Başlığı",
+            "long-fm-heading.md": "Uzun Başlık",
+            "code-first.md": "`beyin.py` Kılavuzu",
+            "empty-and-num.md": "Boş Title Sonrası",
+            "year-note.md": "2026",
+        }
+        for name, title in expected.items():
+            with self.subTest(note=name):
+                self.assertEqual(linter.extract_note_title(self.vault / "knowledge" / name), title)
+
+        linter.generate_moc(self.vault, "knowledge")
+        moc = (self.vault / "knowledge/MOC.md").read_text(encoding="utf-8")
+        self.assertIn("- [[knowledge/pg-wal.md|PostgreSQL WAL Rehberi]]", moc)
+        self.assertIn("- [[knowledge/long-fm.md|Uzun Frontmatter Başlığı]]", moc)
+        self.assertIn("- [[knowledge/code-first.md|`beyin.py` Kılavuzu]]", moc)
+        self.assertNotIn("kurulum yorumu", moc)
+
+    def test_moc_title_uses_the_same_snapshot_as_visibility(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "snapshot.md"
+        note.write_text('---\n{"title": "Ortak Başlık"}\n---\n', encoding="utf-8")
+        private_source = '---\n{"visibility": "private", "title": "Gizli Başlık"}\n---\n'
+        original_skip_reason = linter._moc_skip_reason
+
+        def change_after_check(metadata, relative, *args):
+            reason = original_skip_reason(metadata, relative, *args)
+            if relative == "knowledge/snapshot.md":
+                note.write_text(private_source, encoding="utf-8")
+            return reason
+
+        with patch.object(linter, "_moc_skip_reason", side_effect=change_after_check):
+            linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("[[knowledge/snapshot.md|Ortak Başlık]]", moc)
+        self.assertNotIn("Gizli Başlık", moc)
+
+    def test_moc_title_falls_back_when_json_decodes_to_a_lone_surrogate(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "unicode.md"
+        note.write_text('---\n{"title": "\\ud800"}\n---\n# Geçerli Başlık\n', encoding="utf-8")
+        linter.generate_moc(self.vault)
+        self.assertIn("[[knowledge/unicode.md|Geçerli Başlık]]",
+                      (folder / "MOC.md").read_text(encoding="utf-8"))
+        self.assertEqual(linter.extract_note_title(note), "Geçerli Başlık")
+
+    def test_moc_title_preserves_yaml_number_spelling(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        for name, title in (("exponent", "1e3"), ("decimal", "1.20"), ("zero", "-0")):
+            note = folder / f"{name}.md"
+            note.write_text(f"---\ntitle: {title}\n---\n", encoding="utf-8")
+            with self.subTest(title=title):
+                self.assertEqual(linter.extract_note_title(note), title)
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("[[knowledge/exponent.md|1e3]]", moc)
+        self.assertIn("[[knowledge/decimal.md|1.20]]", moc)
+        self.assertIn("[[knowledge/zero.md|-0]]", moc)
+
+    def test_moc_title_preserves_legacy_yaml_labels(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        cases = (
+            ("separator", "---\u2028title: 1.20\n---\n", "1.20"),
+            ("number-comment", "---\ntitle: 1.20 # sürüm\n---\n", "1.20 # sürüm"),
+            ("text-comment", "---\ntitle: Kılavuz # etiket\n---\n", "Kılavuz # etiket"),
+            ("boolean", "---\ntitle: false\n---\n", "false"),
+            ("null", "---\ntitle: null\n---\n", "null"),
+        )
+        for name, frontmatter, _ in cases:
+            (folder / f"{name}.md").write_text(frontmatter + "# Başka\n", encoding="utf-8", newline="\n")
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        for name, _, label in cases:
+            with self.subTest(note=name):
+                self.assertIn(f"[[knowledge/{name}.md|{label}]]", moc)
+
+    def test_moc_title_discards_unusable_labels_and_keeps_markers_unique(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        for name, unsafe in (("marker", "<!--\t beyin-moc:end -->"), ("delimiters", "[[|]]")):
+            source = "---\n" + json.dumps({"title": unsafe}) + "\n---\n#\tGeçerli\n"
+            (folder / f"{name}.md").write_text(source, encoding="utf-8", newline="\n")
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertEqual(moc.count(linter.MOC_END_MARKER), 1)
+        self.assertIn("[[knowledge/marker.md|Geçerli]]", moc)
+        self.assertIn("[[knowledge/delimiters.md|Geçerli]]", moc)
+        self.assertEqual(linter.generate_moc(self.vault)["status"], "unchanged")
+
+    def test_moc_title_handles_unparseably_deep_frontmatter(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        note = folder / "deep.md"
+        source = '---\n{"title":[[0]]}\n---\n# Başlık\n'
+        note.write_text(source, encoding="utf-8", newline="\n")
+        # The decoder's nesting limit depends on the Python version and platform.
+        with patch("beyin_v3_sync.parse", side_effect=RecursionError):
+            self.assertEqual(linter.extract_note_title(note), "Başlık")
+            self.assertEqual(linter.generate_moc(self.vault)["indexed_notes_count"], 0)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,16 @@ def _stamp(info):
 
 class _DarwinAttributes:
     """Python does not expose Darwin's descriptor-based extended attribute API."""
+
+    # macOS stamps this on a file for the application that created it and does
+    # not let another writer copy, add or remove it, so a staged note can differ
+    # here: another value, or the stamp on one side only (launchd and git write none).
+    system_managed = frozenset({b'com.apple.provenance'})
+    # macOS also manages the access label. A staged note may lack the original's
+    # label or carry another value; macOS may reapply it after replacement,
+    # depending on the destination. A staged note may not gain one.
+    system_restamped = frozenset({b'com.apple.macl'})
+
     def __init__(self):
         import ctypes
         self.lib = ctypes.CDLL(None, use_errno=True)
@@ -54,13 +64,18 @@ class _DarwinAttributes:
         if error != errno.ENOENT:  # Darwin reports no ACL on this open inode.
             raise OSError(error, 'cannot inspect note ACL')
 
-    def _read(self, function, args, tail):
+    def _size(self, function, args, tail):
         import ctypes
         size = function(*args, None, 0, *tail)
         if size < 0:
             raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
         if size > 1024 * 1024:
             raise OSError('note extended attribute exceeds the supported copy size')
+        return size
+
+    def _read(self, function, args, tail):
+        import ctypes
+        size = self._size(function, args, tail)
         buffer = ctypes.create_string_buffer(size)
         count = function(*args, buffer, size, *tail)
         if count != size:
@@ -69,7 +84,11 @@ class _DarwinAttributes:
 
     def names(self, fd):
         names = self._read(self.lib.flistxattr, (fd,), (0,))
-        return set(filter(None, names.split(b'\0')))
+        names = set(filter(None, names.split(b'\0')))
+        # The access-label exception still enforces the size limit.
+        for name in names & self.system_restamped:
+            self._size(self.lib.fgetxattr, (fd, name), (0, 0))
+        return names
 
     def get(self, fd, name):
         return self._read(self.lib.fgetxattr, (fd, name), (0, 0))
@@ -95,7 +114,8 @@ class _LinuxAttributes:
 
 
 def _apply_permissions_and_attributes(api, source, staged, mode):
-    names, inherited = api.names(source), api.names(staged)
+    system_managed = getattr(api, 'system_managed', frozenset())
+    names, inherited = api.names(source) - system_managed, api.names(staged) - system_managed
     if b'system.posix_acl_access' in names | inherited:
         raise OSError('cannot safely replace a note with an extended ACL')
     if inherited - names:
@@ -103,19 +123,29 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
     if b'com.apple.decmpfs' in names - inherited:
         # Compression metadata can describe the old contents; never transplant it.
         raise OSError('cannot safely transfer a non-user note extended attribute: com.apple.decmpfs')
+    restamped = names & getattr(api, 'system_restamped', frozenset())
     for name in names:
         if name.startswith(b'user.'):
             api.set(staged, name, api.get(source, name))
-        elif name not in inherited:
+        elif name not in inherited and name not in restamped:
             raise OSError('cannot safely transfer a non-user note extended attribute')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
-    if api.names(staged) != names or any(api.get(source, n) != api.get(staged, n) for n in names):
+    if (api.names(staged) - system_managed) | restamped != names:
         raise OSError('could not verify note extended attributes after applying permissions')
+    changed = sorted(n for n in names - restamped if api.get(source, n) != api.get(staged, n))
+    if changed:
+        listed = ', '.join(os.fsdecode(n) for n in changed)
+        raise OSError(f'could not verify note extended attributes after applying permissions: {listed}')
+
+
+# iCloud puts UF_TRACKED (rename/delete tracking) on every synced file and re-adds it after replace (#1068).
+_IGNORED_FLAGS = getattr(stat, 'UF_TRACKED', 0x40) if sys.platform == 'darwin' else 0
 
 
 def _prepare_posix(source, staged, info, api):
-    if info.st_mode & 0o7000 or getattr(info, 'st_flags', 0):
+    flags = getattr(info, 'st_flags', 0) & ~_IGNORED_FLAGS
+    if info.st_mode & 0o7000 or flags:
         raise OSError('cannot safely replace a note with special permission bits or file flags')
     target = os.fstat(staged)
     if target.st_uid != info.st_uid:
@@ -126,7 +156,7 @@ def _prepare_posix(source, staged, info, api):
     target = os.fstat(staged)
     if (target.st_uid, target.st_gid, target.st_mode) != (info.st_uid, info.st_gid, info.st_mode):
         raise OSError('could not verify note owner, group and permissions')
-    if getattr(target, 'st_flags', 0) != getattr(info, 'st_flags', 0):
+    if getattr(target, 'st_flags', 0) & ~_IGNORED_FLAGS != flags:
         raise OSError('staged note has different file flags')
 
 
@@ -163,7 +193,11 @@ def staged_note(path, data, *, expected_exists=None):
             if sys.platform == 'darwin':
                 api.check_acl(source)
                 api.check_acl(directory_fd)
-        fd, name = tempfile.mkstemp(prefix='.beyin-note-', suffix='.tmp', dir=directory)
+        # Darwin exFAT can persist the hidden flag of a dot-named file across rename.
+        # For replacements the private, dot-named directory already hides the temp
+        # contents; do not give the file a hidden basename or ignore the flag check.
+        prefix = 'beyin-note-' if source is not None and sys.platform == 'darwin' else '.beyin-note-'
+        fd, name = tempfile.mkstemp(prefix=prefix, suffix='.tmp', dir=directory)
         try:
             with os.fdopen(fd, 'wb') as handle:
                 if source is not None and sys.platform == 'darwin':

@@ -247,6 +247,17 @@ class BackfillTest(unittest.TestCase):
         # A later summary is still possible for a skipped session.
         self.assertEqual(self.backfill.write(self.vault, self.state, self.s5, 'Sentetik ikinci özet.')['backfill'], 'written')
 
+    def test_a_session_traced_while_it_ran_is_not_offered_again(self):
+        # chat-trace write and a checkpoint's chat_trace are the live paths; once the session ends,
+        # a pending entry would make the agent write a second summary of the same session.
+        self.enable()
+        self.trace.write(self.vault, self.state, 'claude', self.s5, 'Kamera rayı planı canlı kaydedildi.')
+        self.trace.write(self.vault, self.state, 'claude', self.s1, 'Ray kararı checkpoint ile kaydedildi.',
+                         checkpoint_key=hashlib.sha256(b'checkpoint-step').hexdigest())
+        plan = self.plan()
+        self.assertEqual(plan['pending'], [])
+        self.assertEqual(plan['counts']['written'], 2)
+
     def test_writer_lock_taken_right_after_the_note_write_cannot_leave_the_session_pending(self):
         # #766: the note and the ledger entry used to be two separately locked steps. A prompt hook or
         # another writer taking the lock in between made the ledger step fail, the session stayed
@@ -440,6 +451,25 @@ class BackfillTest(unittest.TestCase):
         res = self.backfill.show(self.vault, self.state, self.s5)
         self.assertIn('messages', res)
 
+    def test_two_given_reminders_do_not_suppress_backfill(self):
+        # Only an empty pair (an older hook's [kaydetme]) is an opt-out; reminders the hook gave are not.
+        from beyin_v3_hook import receipt_reminder
+        from beyin_v3_sync import SyncEngine
+
+        def event(name):
+            return receipt_reminder({'session_id': self.latest.stem, 'hook_event_name': name},
+                                    self.state, 'claude', name, vault=self.vault)
+        (self.vault / 'notes').mkdir()
+        (self.vault / 'notes/x.md').write_text('# Ray\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        engine.sync()
+        event('PostToolUse')
+        self.assertEqual(event('Stop')['decision'], 'block')
+        engine.receipt('both-1', 'Not yazıldı.\nÖğrenilen: ray en az 2 m.', ['notes/x.md'], 'claude', session=self.s5)
+        self.assertEqual(event('Stop')['decision'], 'block')
+        self.enable()
+        self.assertIn(self.s5, [item['session'] for item in self.plan()['pending']])
+
     def test_private_keys_and_literals_cut_by_the_limit_are_hidden_whole(self):
         import base64
         import random
@@ -495,6 +525,26 @@ class BackfillTest(unittest.TestCase):
             self.skipTest('symlinks unavailable on this platform')
         with self.assertRaisesRegex(ValueError, 'not a link'):
             self.plan(projects_dir=link)
+
+    def test_a_bridged_session_traced_while_it_ran_is_not_offered_by_project_backfill(self):
+        # In an external project the bridge prints a receipt session scoped to that project, while
+        # the transcript is named by the raw Claude Code session id.
+        from beyin_v3_writelog import session_key
+        repo = self.root / 'code repo'
+        repo.mkdir()
+        folder = self.config / 'projects' / '-synthetic-code-repo'
+        raw = '77777777-aaaa-4aaa-8aaa-000000000007'
+        Transcript(raw, repo, '2026-08-30').user('Depo için test komutu belirlendi.').save(folder, self.base)
+        self.enable()
+        previous = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, previous)
+        os.environ['CLAUDE_CODE_SESSION_ID'] = raw
+        scoped = session_key(raw, self.vault, repo, state=self.state, harness='claude')
+        self.assertNotEqual(scoped, h(raw))
+        self.trace.write(self.vault, self.state, 'claude', scoped, 'Depo izi canlı kaydedildi.')
+        del os.environ['CLAUDE_CODE_SESSION_ID']
+        self.assertEqual(self.plan(projects_dir=folder)['pending'], [])
 
     def test_summary_with_secret_email_or_phone_is_rejected_before_any_write(self):
         self.enable()
@@ -585,6 +635,76 @@ class BackfillTest(unittest.TestCase):
         self.assertNotIn(self.backfill._key(str(self.vault) + '-kopya'), keys)
         self.assertEqual(self.backfill._key('C:\\Users\\Ada\\Kasa\\'), 'c:/users/ada/kasa')
 
+    def test_show_handles_lone_utf16_surrogates_and_still_redacts_secrets(self):
+        sid = '66666666-aaaa-4aaa-8aaa-000000000006'
+        sid_hash = h(sid)
+        folder = self.config / 'projects' / self.backfill.sanitized(str(self.vault))
+        t = Transcript(sid, self.vault, '2026-10-03')
+        t.raw(
+            '{"type":"user","cwd":' + json.dumps(str(self.vault))
+            + ',"sessionId":' + json.dumps(sid)
+            + ',"timestamp":"2026-10-03T12:00:00.000Z","message":{"role":"user","content":"Soru \\ud83d ve \\ud83d\\ude00 ile '
+            + SECRET + ' ' + TURKISH + '"}}'
+        )
+        t.raw(
+            '{"type":"assistant","cwd":' + json.dumps(str(self.vault))
+            + ',"sessionId":' + json.dumps(sid)
+            + ',"timestamp":"2026-10-03T12:00:05.000Z","message":{"role":"assistant","model":"claude-synthetic","content":[{"type":"text","text":"Yanıt \\udc00 tamam"}]}}'
+        )
+        t.save(folder, self.base + 500)
+        self.assertIn(sid_hash, [item['session'] for item in self.plan()['pending']])
+        self.enable()
+        digest = self.backfill.show(self.vault, self.state, sid_hash)
+        self.assertEqual(len(digest['messages']), 2)
+        user_text = digest['messages'][0]['text']
+        assistant_text = digest['messages'][1]['text']
+        self.assertIn('Soru ? ve 😀', user_text)
+        self.assertEqual(assistant_text, 'Yanıt ? tamam')
+        self.assertIn(TURKISH, user_text)
+        self.assertNotIn(SECRET, user_text)
+        self.assertGreaterEqual(digest['redacted'], 1)
+        for msg in digest['messages']:
+            self.assertFalse(any(0xD800 <= ord(ch) <= 0xDFFF for ch in msg['text']))
+
+    def test_show_masks_url_credentials_before_replacing_lone_surrogates(self):
+        sid = '77777777-aaaa-4aaa-8aaa-000000000007'
+        day = '2026-10-03'
+        transcript = Transcript(sid, self.vault, day)
+        transcript.raw(json.dumps({
+            'type': 'user', 'cwd': str(self.vault), 'sessionId': sid, 'timestamp': stamp(day),
+            'message': {'role': 'user',
+                        'content': 'Bağlantı: postgres://tester:Sentetik\ud800Değer42@127.0.0.1/db'},
+        }, ensure_ascii=True))
+        transcript.save(self.folder, self.base + 500)
+        self.enable()
+
+        digest = self.backfill.show(self.vault, self.state, h(sid))
+
+        self.assertEqual(digest['messages'][0]['text'], 'Bağlantı: postgres://[REDACTED]@127.0.0.1/db')
+        self.assertEqual(digest['redacted'], 1)
+
+    def test_show_checks_original_and_display_text_when_replacing_lone_surrogates(self):
+        from beyin_v3_secrets import redact
+
+        sid = '88888888-aaaa-4aaa-8aaa-000000000008'
+        day = '2026-10-03'
+        original = 'Soru\ud800 Yanıt'
+        transcript = Transcript(sid, self.vault, day)
+        transcript.raw(json.dumps({
+            'type': 'user', 'cwd': str(self.vault), 'timestamp': stamp(day),
+            'message': {'role': 'user', 'content': original},
+        }, ensure_ascii=True))
+        transcript.save(self.folder, self.base + 500)
+        self.enable()
+
+        with patch('beyin_v3_secrets.redact', wraps=redact) as filter_text:
+            digest = self.backfill.show(self.vault, self.state, h(sid))
+
+        displayed = 'Soru? Yanıt'
+        self.assertEqual(digest['messages'][0]['text'], displayed)
+        filter_text.assert_any_call(original, self.state)
+        filter_text.assert_any_call(displayed, self.state)
+
 
 class InstalledBackfillTest(unittest.TestCase):
     def setUp(self):
@@ -654,6 +774,34 @@ class InstalledBackfillTest(unittest.TestCase):
                 self.assertIn(message, err)
         self.assertFalse((self.vault / 'knowledge/conversations').exists())
         self.assertFalse((self.state / 'chat-trace-backfill.json').exists())
+
+    def test_installed_cli_show_outputs_utf8_for_lone_surrogate_transcript(self):
+        import beyin_v3_chat_backfill as backfill
+        sid = 'bbbbbbbb-bbbb-4bbb-8bbb-00000000000b'
+        folder = self.config / 'projects' / backfill.sanitized(str(self.vault))
+        t = Transcript(sid, self.vault, '2026-09-22')
+        t.raw(
+            '{"type":"user","cwd":' + json.dumps(str(self.vault))
+            + ',"sessionId":' + json.dumps(sid)
+            + ',"timestamp":"2026-09-22T12:00:00.000Z","message":{"role":"user","content":"CLI \\ud83d ve \\ud83d\\ude00 '
+            + TURKISH + '"}}'
+        )
+        t.raw(
+            '{"type":"assistant","cwd":' + json.dumps(str(self.vault))
+            + ',"sessionId":' + json.dumps(sid)
+            + ',"timestamp":"2026-09-22T12:00:05.000Z","message":{"role":"assistant","model":"claude-synthetic","content":[{"type":"text","text":"Tamam \\udc00"}]}}'
+        )
+        t.save(folder, 1_790_000_100)
+        self.assertEqual(self.cli('chat-trace', 'on')[0], 0)
+        code, out, err = self.cli('chat-trace', 'backfill', '--session', h(sid), '--show')
+        self.assertEqual(code, 0, err)
+        parsed = json.loads(out)
+        self.assertEqual(len(parsed['messages']), 2)
+        self.assertIn('CLI ? ve 😀', parsed['messages'][0]['text'])
+        self.assertEqual(parsed['messages'][1]['text'], 'Tamam ?')
+        self.assertIn(TURKISH, parsed['messages'][0]['text'])
+        for msg in parsed['messages']:
+            self.assertFalse(any(0xD800 <= ord(ch) <= 0xDFFF for ch in msg['text']))
 
 
 if __name__ == '__main__':

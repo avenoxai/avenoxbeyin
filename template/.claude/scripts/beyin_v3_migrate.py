@@ -53,6 +53,9 @@ def _inventory(vault):
     from beyin_v3_source_paths import EXCLUDED_FILES
     sources = {}
     for directory, dirs, files in os.walk(vault, followlinks=False):
+        if Path(directory) != vault and ('.git' in dirs or '.git' in files):
+            dirs.clear()
+            continue
         dirs[:] = [name for name in dirs if not name.startswith('.') and name != 'node_modules' and not (Path(directory)/name).is_symlink()]
         for name in files:
             p = Path(directory)/name

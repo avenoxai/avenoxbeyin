@@ -1004,7 +1004,7 @@ class YakalaUnitTest(unittest.TestCase):
         for part in ('services', 'beyne-at.desktop', '_launch', 'Ctrl+Alt+B'):
             self.assertIn(part, write)
         keys = next(c for c in calls if 'org.kde.KGlobalAccel.setShortcutKeys' in c)
-        self.assertEqual(keys[-2:], ['[([201326658],)]', '6'])
+        self.assertEqual(keys[-2:], ['[([201326658, 0, 0, 0],)]', '6'])
         self.assertTrue(yakala.status(self.vault, state)['dinleyici_calisiyor'])
         removed = yakala.uninstall(self.vault, state)['kaldirilan']
         self.assertIn('beyne-at.desktop', removed)
@@ -1460,6 +1460,7 @@ class YakalaUnitTest(unittest.TestCase):
         state = Path(self.tmp.name) / 'mac-state'
         agent = Path(self.tmp.name) / 'agent.plist'
         with patch.object(yakala, '_launch_agent', return_value=agent), \
+                patch.object(yakala.Path, 'home', return_value=Path(self.tmp.name) / 'home'), \
                 patch.object(yakala.sys, 'platform', 'darwin'), \
                 patch.object(yakala.os, 'getuid', return_value=501, create=True), \
                 patch.object(yakala, '_listener_ok', return_value=True), \
@@ -1469,11 +1470,21 @@ class YakalaUnitTest(unittest.TestCase):
             plist = plistlib.loads(agent.read_bytes())
             self.assertIs(plist['KeepAlive'], True)
 
+    def test_mac_install_keeps_launchd_log_out_of_the_vault_state(self):
+        import plistlib
+        state, agent = Path(self.tmp.name) / 'volumes-state', Path(self.tmp.name) / 'agent.plist'
+        with self.mac(agent, lambda cmd, **_opt: subprocess.CompletedProcess(cmd, 0, b'\tstate = running\n', b'')):
+            yakala.install(self.vault, state)
+        log = Path(plistlib.loads(agent.read_bytes())['StandardErrorPath'])
+        self.assertEqual(log, agent.parent / 'home/Library/Logs/beyin-yakala.log')
+        self.assertTrue(log.parent.is_dir())
+
     def mac(self, agent, launchctl):
         """The macOS branches on any OS: a temp LaunchAgent path, `launchctl` answers every subprocess.run."""
         import contextlib
         stack = contextlib.ExitStack()
         for item in (patch.object(yakala, '_launch_agent', return_value=agent), patch.object(yakala.sys, 'platform', 'darwin'),
+                     patch.object(yakala.Path, 'home', return_value=agent.parent / 'home'),
                      patch.object(yakala.os, 'getuid', return_value=501, create=True), patch('time.sleep'),
                      patch.object(yakala.subprocess, 'run', side_effect=launchctl)):
             stack.enter_context(item)
@@ -1731,10 +1742,12 @@ class YakalaInboxTest(unittest.TestCase):
         import beyin_v3_hygiene as hygiene
         self.assertEqual(yakala.INBOX_WORDS.pattern, hygiene.INBOX_WORDS.pattern)
         self.assertEqual(yakala.SENSITIVE_WORDS.pattern, hygiene.SENSITIVE_WORDS.pattern)
+        import beyin_v3
+        self.assertEqual(yakala._KASA_WORD.pattern, beyin_v3._KASA_WORD.pattern)
         for name in ('📥 000-Inbox', '00_INBOX', 'GELEN KUTUSU', 'İNBOX', 'ınbox', 'MÜŞTERİLER',
                      unicodedata.normalize('NFD', 'Inbox Arşivi')):
             self.assertEqual(yakala._name_words(name), hygiene._name_words(name), name)
-        for name in ('📥 000-Inbox', '00_INBOX', 'Gelen Kutusu', 'GelenKutum', 'Gelen Belgeler', '🔐 Kasa Inbox', 'Notlar'):
+        for name in ('📥 000-Inbox', '00_INBOX', 'Gelen Kutusu', 'GelenKutum', 'Gelen Belgeler', '🔐 Kasa Inbox', 'Yazar Kasa Inbox', 'Yazar Kasa Şifre Inbox', 'Notlar'):
             doctor = hygiene._inbox_folder(name, None) and not hygiene.sensitive_excluded(name)
             self.assertEqual(yakala._inbox_name(name), doctor, name)
         # The doctor reports an archive that carries the word; yakala never writes into one by a guess.
@@ -2310,6 +2323,21 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertIsNone(self.entry('durum')['dinleyici_calisiyor'])
         self.assertIn('beyne-at.desktop', self.entry('kaldir')['kaldirilan'])
         self.assertFalse(entry.exists() or runner.exists())
+
+    def test_foreground_skill_routes_to_local_addendum_before_processing(self):
+        relative = '.agents/skills-local/beyin-yakala.md'
+        local = self.vault / relative
+        local.parent.mkdir(parents=True, exist_ok=True)
+        original = 'İlk kart bitmeden diğerine geçme.\n'.encode('utf-8')
+        local.write_bytes(original)
+        self.entry('kur', '--kisayol-yok')
+        for root in ('.agents', '.claude'):
+            path = self.vault / root / 'skills/beyin-yakala/SKILL.md'
+            text = path.read_text(encoding='utf-8')
+            foreground = text.split('## Akış', 1)[1].split('## Kurallar', 1)[0]
+            self.assertLess(foreground.index(relative), foreground.index('yakala isle'))
+        self.entry('kaldir')
+        self.assertEqual(local.read_bytes(), original)
 
     def test_user_skill_with_same_name_is_kept(self):
         own = self.vault / '.agents/skills/beyin-yakala/SKILL.md'

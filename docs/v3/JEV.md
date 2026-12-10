@@ -37,11 +37,11 @@ Kapalı bir özelliğin amacı çağrılırsa istemci anahtar okumadan ve ağa �
 
 ### Acil kapatma
 
-`BEYIN_JEV_DISABLE=1` ortam değişkeni veya state dizinindeki `jev.disabled` dosyası, kayıtlı modu değiştirmeden çağrıları durdurur. `status` bu durumda `mode: "off"`, eski değeriyle `saved_mode` ve `kill_switch: true` gösterir. Değişken kaldırılınca veya dosya silinince kayıtlı moda dönülür.
+`BEYIN_JEV_DISABLE=1` ortam değişkeni veya state dizinindeki `jev.disabled` dosyası, kayıtlı modu değiştirmeden çağrıları durdurur. `status` bu durumda `mode: "off"`, eski değeriyle `saved_mode` ve `kill_switch: true` gösterir; `kill_switch_source` dosya için `file`, değişken için `env` olur. Değişken yalnız onu taşıyan süreçleri durdurur; değişken olmadan başlamış bir istemci hook'u kendi ayarına göre çalışır. Değişken kaldırılınca veya dosya silinince kayıtlı moda dönülür.
 
 ### Çağrı kaydı
 
-Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`) ve zaman. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
+Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`) ve zaman; OpenRouter sağlayıcısında ayrıca cevabı veren model (`reported_model`, ör. `typesafe/jev-1.14-20261014`), OpenRouter'ın bildirdiği sağlayıcı adı (`reported_provider`, ör. `TypeSafe`) ve ücret (`cost`, OpenRouter'ın `usage.cost` değeri). Diğer sağlayıcıların satırları değişmedi. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
 
 ### Elle düzenleme
 
@@ -50,6 +50,8 @@ Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık saya�
 ```json
 {"mode":"shadow","model":"jev-1.13.0","provider":"typesafe","timeout":3,"max_candidates":32,"max_questions":96,"max_input_chars":24000,"cache_ttl":3600}
 ```
+
+Jev'e TypeSafe yerine OpenRouter hesabıyla da ulaşılabilir; bu yalnız `--provider openrouter` ile açıkça seçilince olur, bkz. [OpenRouter bölümü](#openrouter-üzerinden-jev-isteğe-bağlı). Ortamda `OPENROUTER_API_KEY` bulunması tek başına sağlayıcıyı, istekleri veya çıktıları değiştirmez.
 
 `TYPESAFE_API_KEY` ortam değişkeninde olmalıdır. Anahtarı Markdown'a, sürüm kontrolüne veya komut argümanına yazmayın. `env_file` kullanılırsa mutlak yol gerekir. Sağlayıcı URL'si `base_url` veya `TYPESAFE_BASE_URL` ile seçilir; HTTPS ve yerel HTTP desteklenir. Yerel adreslere (`localhost`, `127.0.0.1`, `::1`) giden çağrılar `HTTP_PROXY`, `ALL_PROXY` veya sistem proxy ayarlarını kullanmaz; uzak HTTPS adresleri tanımlı proxy üzerinden gitmeye devam eder. Vercel uyumlu bir köprü kullanılıyorsa `provider: "vercel"` seçilebilir; bu bir Vercel hesap/anahtar kurucusu değildir. Anahtarsız, yerelde çalışan açık ağırlıklı model için [Laya bölümüne](#yerel-laya-arka-ucu-isteğe-bağlı) bakın.
 
@@ -299,6 +301,169 @@ Bedeli açıkça: her mesajda mesaj metni ve aday notların başlığı ile sorg
 
 Ölçüm (2026-09-20, canlı Jev, 12 sentetik Türkçe/İngilizce not, 26 mesaj, tek koşu): ilgili notu bulma 13/17'den 15/17'ye çıktı, alakasız not enjeksiyonu 2'den 1'e indi, strict'in bulduğu hiçbir ilgili not kaybedilmedi, bir çağrı zaman aşımına uğrayıp yerel sonuca döndü. Bir yanlış ekleme oldu ("bu fonksiyonu test için refactor et" mesajına test stratejisi notu). Bu sentetik bir ölçümdür ve Jev aynı isteğe her seferinde biraz farklı puan verir; gerçek kasada isabet daha düşük çıkabilir. Kendi notlarınızda önce `shadow` ile birkaç gün sayaçlara bakın, sonra `on` yapın.
 
+## OpenRouter üzerinden Jev (isteğe bağlı)
+
+Jev'e TypeSafe API'si yerine OpenRouter'ın Decisions API'si üzerinden de ulaşılabilir. Model aynıdır (TypeSafe'in Jev'i); değişen, isteğin gittiği adres, kullanılan anahtar ve faturadır. TypeSafe hesabı olmayan ama OpenRouter hesabı olan kullanıcı içindir. Varsayılan sağlayıcı (`typesafe`) ve varsayılan kapalı mod değişmez.
+
+### Yalnız açık seçimle
+
+OpenRouter not metnini alan bir sağlayıcıdır; bu yüzden yalnız kullanıcı açıkça seçince kullanılır:
+
+```sh
+export OPENROUTER_API_KEY=...                   # ya da env_file içinde
+python beyin.py jev shadow --provider openrouter # önce ölç
+python beyin.py jev on --provider openrouter
+python beyin.py jev status
+```
+
+`--provider openrouter` `jev.json`'a yazılır ve sonraki `jev on|shadow|off` ve `--enable/--disable` komutlarında korunur. Ortamda (ya da `env_file` içinde) `OPENROUTER_API_KEY` bulunması onay sayılmaz: sağlayıcı seçilmemişse bu değişken hiç okunmaz; seçilen sağlayıcı, gönderilen istekler, `jev.json`, `jev status` (JSON ve insan çıktısı; `doctor` aynı durumu okur), danışman sonuçları ve çağrı kaydı değişkenin olmadığı durumla birebir aynıdır (`tests/v3_jev_openrouter_test.py`, `ExplicitChoiceTest`, `CommandTest`). TypeSafe ve OpenRouter anahtarları birlikte varsa da sağlayıcı `typesafe` kalır.
+
+OpenRouter seçiliyken anahtar yoksa ya da sonradan kaybolursa çağrı, diğer sağlayıcılardaki gibi `credentials_missing` ile yerel sonuca düşer; `TYPESAFE_API_KEY` yerine kullanılmaz ve sağlayıcı kendiliğinden değişmez. `jev status` bunu `warning` (`OPENROUTER_API_KEY is not set; calls degrade to local results.`) ve insan çıktısında `OPENROUTER_API_KEY yok: cagrilar yerel sonuca duser.` ile söyler. TypeSafe'e dönmek için `jev on --provider typesafe`.
+
+- Anahtar: `OPENROUTER_API_KEY`, ortamda ya da `env_file` içinde (diğer anahtarlarla aynı ayrıştırma: `export`, tırnak, kabuk genişletmesi yok). Ortam değişkeni dosyadakine üstün gelir. Komut anahtarı kabul etmez, yazdırmaz; `status` yalnız değişkenin adını (`key_variable`) ve var olup olmadığını (`key_present`) gösterir.
+- Ayar `jev.json` içinde ayrı bir `openrouter` bloğunda durur; üst düzeydeki TypeSafe `model` değeri korunur. Komutun yazdığı dosya:
+
+  ```json
+  {"mode": "on", "provider": "openrouter", "openrouter": {"model": "typesafe/jev-1.14-20261014"}}
+  ```
+
+- `jev status --check` OpenRouter'ı yoklamaz (`server.reason: not_applicable`); her yoklama ücretli bir karar isteği olurdu. `doctor` ağa çıkmaz; Jev satırında sağlayıcıyı gösterir ("sağlayıcı: openrouter").
+
+### Ne gönderilir, nereye
+
+Adres sabittir: `POST https://openrouter.ai/api/alpha/decisions`. `base_url` ve `TYPESAFE_BASE_URL` bu sağlayıcıda kullanılmaz; yönlendirme (redirect) reddedilir; tanımlı HTTPS proxy, uzak TypeSafe çağrılarında olduğu gibi kullanılır. `TYPESAFE_API_KEY` OpenRouter'a hiç gönderilmez, `OPENROUTER_API_KEY` de TypeSafe'e.
+
+OpenRouter'a TypeSafe'e gidenle aynı metin gider; gövde aynıdır, yalnız `model` alanı OpenRouter model adıdır ve gövdeye uç nokta sabitlemesi (`provider` alanı, [aşağıda](#uç-nokta-sabitleme-sıfır-veri-saklama)) eklenir. Amaca göre:
+
+- `auto_context` (her tur, `--enable auto_context` ile): istem (en çok 2.000 karakter) ve en çok 8 `internal`/`public` notun başlığı ile en çok 600 karakterlik pasaj görünümü, proje/durum/tarih bilgisi.
+- `context --jev`: sorgu ve en çok 16 adayın başlığı (160 karakter), metin kesiti (800 karakter), proje/durum/tarih bilgisi.
+- `jev-answer`, `jev-review`, `jev-memory`: iddia ya da öneri metni, tam alıntılar ve kaynağın bu bölümlerde anlatılan bağlam penceresi.
+
+Gizlilik kuralları değişmez: `private`, `remote_allowed: false`, `sensitivity: sensitive`, `daily/` kayıtları ve sır taramasına takılan metin gönderilmez; acil kapatma, özellik anahtarları, zaman aşımı ve hook'un 2 saniyelik sınırı aynen uygulanır. Fark, verinin önce OpenRouter'a, oradan TypeSafe'e gitmesidir: iki şirketin veri politikası birlikte geçerlidir. OpenRouter bu model için AB içi yönlendirme sunmuyor (2026-12-02).
+
+### Uç nokta sabitleme (sıfır veri saklama)
+
+OpenRouter Jev'i TypeSafe'in iki uç noktasından sunuyor: `typesafe` ve `typesafe/zdr` (`GET /api/v1/models/typesafe/jev-1.14/endpoints`, 2026-12-03; iki satırın `provider_name` değeri de `TypeSafe`, listede veri politikası alanı yok). OpenRouter'ın sıfır veri saklama listesinde (`GET /api/v1/endpoints/zdr`) bu modelden yalnız `typesafe/zdr` var; OpenRouter arayüzü bu uç noktayı, sağlayıcının istemlerle eğitim yapmadığı ve istem verisini saklamadığı bir uç nokta olarak tanımlıyor. Her OpenRouter isteği bu uç noktaya sabitlenir; gövdeye şu alan eklenir ve ayarla kapatılamaz:
+
+```json
+"provider": {"only": ["typesafe/zdr"], "zdr": true, "allow_fallbacks": false}
+```
+
+- `only` yalnız bu uç noktaya izin verir, `zdr: true` OpenRouter'ın ZDR listesinde olmayan uç noktaları eler, `allow_fallbacks: false` başka sağlayıcıya geçişi kapatır. İki süzgeç birbirinden bağımsız olarak canlı denendi (aşağıda). Koşul karşılanamazsa OpenRouter isteği başka bir uç noktaya göndermez, 404 döndürür; danışman yerel sonuca düşer (`http_error`, `http_status: 404`) ve ikinci istek göndermez.
+- Cevaptaki `provider` alanı `TypeSafe` olmalıdır. Eksikse ya da başka bir ad taşıyorsa cevap atılır ve yerel sonuç kullanılır (`answers_invalid`, `answer_issue: provider_mismatch`). Bu alan şirketi adlandırır, uç noktayı değil: `typesafe` uç noktasına yönlendirilen istek de `TypeSafe` döndü. Cevap tarafındaki denetim bu yüzden ZDR uç noktasını kanıtlamaz, yalnız cevabın TypeSafe'ten geldiğini gösterir; uç noktayı belirleyen istekteki sabitlemedir ve onu OpenRouter uygular.
+- Bildirilen ad sonuçta ve kayıtta `reported_provider` olarak durur ve önbelleğe yazılır. Sabitleme önbellek anahtarına girer, bu yüzden sabitlemeden önce yazılmış cevaplar bulunmaz. Sağlayıcı adı olmayan ya da `TypeSafe` olmayan bir önbellek kaydı kullanılmaz, istek yeniden gönderilir (`cache_provider_unverified`).
+- TypeSafe, Vercel ve Laya istekleri değişmedi; `provider` alanı yalnız OpenRouter'a gider.
+
+Canlı gözlem (2026-12-03, sentetik metin, model `typesafe/jev-1.14-20261014`, 20 Decisions isteği; ham gözlemler bu depoya alınmadı):
+
+| İstekteki `provider` | HTTP | Gözlem |
+| --- | --- | --- |
+| yok | 200 | cevapta `provider: "TypeSafe"` |
+| `only: ["typesafe/zdr"]`, `allow_fallbacks: false` | 200 | `TypeSafe` |
+| `zdr: true` | 200 | `TypeSafe` |
+| motorun gönderdiği biçim (yukarıda), motorun kendi istemcisiyle | 200 | `TypeSafe`, `typesafe/jev-1.14-20261014`; ikinci çağrı önbellekten |
+| `only: ["parasail"]` (modeli sunmayan sağlayıcı) | 404 | "No allowed providers are available for the selected model" |
+| `only: ["typesafe/no-such-variant"]` | 404 | aynı ileti: uç nokta kısmı da denetleniyor |
+| `only` ve `ignore` ikisi de `typesafe/zdr` | 404 | OpenRouter'ın yönlendirme dökümü `only` adımında 2 uç noktayı 1'e indirdi |
+| `zdr: true`, `ignore: ["typesafe/zdr"]` | 404 | "No endpoints found matching your data policy (Zero data retention)" |
+| `data_collection: "deny"`, `ignore: ["typesafe/zdr"]` | 200 | `deny` ZDR olmayan `typesafe` uç noktasını elemiyor; bu yüzden kullanılmadı |
+| `only: ["typesafe"]`, `ignore: ["typesafe/zdr"]` | 200 | yine `provider: "TypeSafe"`: cevap iki uç noktayı ayırt etmiyor |
+| `{"no_such_field": true}` | 200 | bilinmeyen yönlendirme alanı hata vermeden yok sayılıyor |
+| `"typesafe/zdr"` (nesne yerine dize) | 400 | şema hatası |
+| `only: ["parasail"]`, motorun istemcisiyle | 404 | yerel sonuç, `http_error`, tek istek |
+
+Ne söylenebilir, ne söylenemez:
+
+- "Eğitim yapmaz, saklamaz" ifadesi OpenRouter'ın bu uç nokta için verdiği tanımdır. Motor bunu denetleyemez; yalnız isteğin bu uç noktayı istediğini ve cevabın TypeSafe adıyla döndüğünü bilir. OpenRouter'ın kendi tuttuğu kayıtlar (istek meta verisi, ücret, üretim kaydı) bu tanımın dışındadır; iki şirketin politikası geçerli olmaya devam eder.
+- Decisions API (`alpha`) `provider` alanını belgelemiyor; OpenRouter belgesi bu alanı sohbet ve yanıt API'leri için anlatıyor. Davranış 2026-12-03'teki canlı gözlemdir. Bilinmeyen yönlendirme alanları sessizce yok sayıldığından, OpenRouter bu API'de `provider` desteğini kaldırırsa sabitlemenin de hata vermeden etkisiz kalabileceği varsayılmalıdır (çıkarım; denenmedi). Cevap tarafındaki denetim bunu yakalamaz. Sabitlemenin hâlâ uygulandığını görmenin yolu, modeli sunmayan bir sağlayıcıya sabitlenmiş tek bir isteğin 404 döndüğünü yeniden denemektir.
+- OpenRouter'ın üretim kaydı sorgusu (`GET /api/v1/generation?id=...`) iki uç nokta için farklı `endpoint_id` gösterdi; bu kimlikler herkese açık uç nokta listesinde yok ve her çağrıya ikinci bir istek eklerdi. Motor bunu kullanmaz.
+
+Decisions API Jev'in `{model, state, questions}` biçimini ve `noul`/`choice`/`score` soru tiplerini aynen kabul ediyor; anahtarlı öğeler ve backtick içindeki yollar (`notes.k3`, `items.k1`), faset ve paketleme sınırları değişmez. Cevaplar da aynı tiplerle döner ve aynı doğrulamadan geçer. Farklar yalnız OpenRouter sağlayıcısında geçerlidir:
+
+- Olasılıklar iki ondalığa yuvarlanmış gelir (canlı: `{"0":0.07,"1":0.04,"2":0.89}`). Vercel köprüsü için kullanılan dar tolerans OpenRouter'a da uygulanır: yalnız bağımsız yuvarlamanın üretebileceği dağılımlar kabul edilir, toplamı tutmayan veya puanla çelişen dağılım reddedilir. Doğrudan TypeSafe doğrulaması gevşetilmez.
+- Sağlayıcı soruyu reddedebilir (`type: "refusal"`); o istek atılır ve yerel sonuç kullanılır (`answer_issue: answer_refusal`). Cevaptaki `legend`, `id` ve `cost_details` alanları saklanmaz.
+- Cevaptaki `model` alanı denetlenir: Jev ailesinden gelmeyen ya da sabitlenen sürümle uyuşmayan cevap atılır (`answers_invalid`, `answer_issue: model_mismatch`).
+- Cevaptaki `provider` alanı denetlenir: `TypeSafe` değilse ya da yoksa cevap atılır (`answers_invalid`, `answer_issue: provider_mismatch`). Ad, sınırlı bir tanımlayıcıysa `reported_provider` olarak sonuçta, kayıtta ve önbellekte durur. Bu denetimin neyi kanıtlamadığı [Uç nokta sabitleme](#uç-nokta-sabitleme-sıfır-veri-saklama) bölümündedir.
+
+**Alpha API.** Yol `alpha`'dır: biçim veya hata davranışı haber vermeden değişebilir. Böyle bir değişiklik yanlış puan değil, doğrulama hatası ve yerel sonuç üretir. HTTP hataları mevcut kodlara eşlenir: 401 `http_unauthorized`, 402 `http_error`, 403 `http_forbidden`, 404 `http_error` (ör. sabitlenen uç nokta kullanılamıyor), 429 `http_rate_limited`, 5xx `http_server_error`.
+
+### Model ve modele göre kalibrasyon
+
+Eşikler (kapı 0,25, tutma 0,4, kurtarma 0,6, güven 0,8) OpenRouter üzerinden yalnız bir modelde ölçüldü: `typesafe/jev-1.14-20261014` (ölçüm sırasında `~typesafe/jev-latest` takma adı buna gidiyordu). `THRESHOLDS` içinde yalnız `('openrouter', 'typesafe/jev-1.14-20261014')` satırı `verified: true`'dur; `('openrouter', '*')` gibi bütün modelleri kapsayan bir satır yoktur.
+
+Hangi satırın geçerli olduğuna ayardaki ad değil, **cevabı veren model** karar verir: Decisions API her cevapta modeli bildirir (canlı, 2026-12-03: `typesafe/jev-1.14-20261014`, `~typesafe/jev-latest` ve `typesafe/jev-1.14` istekleri bu adla döndü). Cevap ölçülen modelden gelmediyse (takma ad yeni bir sürüme geçtiyse, `typesafe/jev-1.13` gibi başka bir sürüm sabitlendiyse ya da model alanı okunamadıysa) o cevap ölçülmemiş sayılır ve `on` modunda bile `shadow` gibi işlenir: puanlar sonuçta ve kayıtta görünür, hiçbir şeyi değiştirmez. Mevcut "ölçülmemiş" işareti yalnız `auto_context`'i durduruyordu (`context --jev` ona bakmıyor, `jev-answer` yalnız işaret ekliyordu); OpenRouter için bu yetmediğinden kural bütün yollarda geçerlidir:
+
+| Yol | Ölçülen modelin cevabı | Başka modelin cevabı |
+| --- | --- | --- |
+| `auto_context` | eşiklerle uygulanır | bağlam değişmez; kayıtta `outcome: scored_unverified` |
+| `context --jev` | sıralama/süzme uygulanır | yerel sonuç; `jev.mode: "shadow"`, `jev.calibration: "unverified_for_model"` |
+| `jev-answer` | etiket ve güven uygulanır | her iddia `uncertain` (`semantic_shadow`); `calibration: "unverified_for_model"` |
+| `jev-memory` | yol (`route`) hesaplanır | `shadow_not_applied`; `calibration: "unverified_for_model"` |
+
+Danışman sonucunda (`evaluate`) bu durum `mode: "shadow"`, `calibration: "unverified_for_model"`, `diagnostics` içinde `model_unverified` olarak görünür; ölçülen modelin cevabı `calibration: "measured"` taşır. Kayıttaki `reported_model` takma adın ne zaman başka sürüme geçtiğini gösterir. Paketlere bölünen bir `context --jev` havuzunda tek bir paket bile başka modelden geldiyse havuzun tamamı uygulanmaz. Önbellek, cevabı veren modeli ve sağlayıcı adını da saklar: önbellekten okunan cevap aynı kurallara tabidir.
+
+Varsayılan model sabit `typesafe/jev-1.14-20261014`'tür (OpenRouter bu adı istek modeli olarak kabul etti ve aynı adla cevap verdi, 2026-12-03). Takma ad ya da başka sürüm `--model` ile seçilebilir:
+
+```sh
+python beyin.py jev on --provider openrouter --model '~typesafe/jev-latest'   # en yeni Jev; yalnız ölçülen modelden gelen cevaplar uygulanır
+python beyin.py jev on --model typesafe/jev-1.14                              # sürüm; aynı kural
+python beyin.py jev on --model typesafe/jev-1.14-20261014                     # varsayılana dönüş
+```
+
+`--model` OpenRouter sağlayıcısında (kayıtlı veya aynı komutta seçilmiş) Jev ailesini (`~typesafe/jev-latest` veya `typesafe/jev-X.Y[.Z][-YYYYMMDD]`) kabul eder; Laya'da checkpoint seçer. Laya checkpoint'i ya da Jev adı olmayan değer, önceki sürümdeki gibi argparse tarafından reddedilir (çıkış 2); OpenRouter'da Laya checkpoint adı `openrouter_model_invalid` ile reddedilir ve `jev.json` değişmez. `--base-url` yalnız Laya içindir.
+
+`jev status` ayardaki modele göre ne bekleneceğini söyler (`openrouter.measured_model`, `calibration`, `calibration_notice`):
+
+| Ayardaki model | `calibration` | Anlamı |
+| --- | --- | --- |
+| `typesafe/jev-1.14-20261014` (varsayılan) | `measured` | cevaplar ölçülen modelden gelir ve uygulanır |
+| `~typesafe/jev-latest`, `typesafe/jev-1.14` | `checked_per_answer` | yalnız ölçülen modelden gelen cevaplar uygulanır; takma ad başka sürüme geçerse puanlar yalnız kaydedilir |
+| başka her model | `jev_thresholds_unverified_for_openrouter` | puanlar hiçbir zaman uygulanmaz, yalnız kaydedilir (`auto_context_applied: false`) |
+
+Yeni bir modeli ölçülmüş saymak, onun için `THRESHOLDS`'a ayrı bir satır eklemek demektir; bu, o model üzerinde aşağıdaki gibi bir ölçüm gerektirir.
+
+### Ücret
+
+OpenRouter her cevapta `usage.cost` bildirir; değer sonuçta `usage.cost`, kayıtta `cost` olarak durur. 2026-12-02'deki kalibrasyonda 458 istek (çoğu 8 kartlık `auto_context` isteği) 0,047 USD tuttu, istek başına ortalama yaklaşık 0,0001 USD; ücret neredeyse yalnız giriş token'ına bağlı (iki kısa notlu bir istek 504 token, 0,000021 USD). Bu fiyatlar OpenRouter'ın o günkü fiyatıdır ve takma ad yeni sürüme geçince değişebilir. Ödeme ve harcama sınırı OpenRouter hesabındadır; 402 (kredi yok) ve 403 (harcama sınırı) yerel sonuca düşer.
+
+### Ölçüm
+
+Ölçüm (2026-12-02, canlı OpenRouter, tek koşu). Motorun kendi istek kurucuları ve doğrulayıcıları kullanıldı; sorular `beyin-retrieval-eval` deposunun yalnız geliştirme setlerinden (`paraphrase_v2_dev`, `controls_v2_dev`) ve 12 sentetik selamlaşmadan geldi. Her soruya 8 kart: hedef not, aynı klasörden kardeş notlar (aynı konu, başka ayrıntı) ve başka konulardan notlar. İki model ölçüldü: takma ad (`jev-1.14-20261014`) ve sabit `typesafe/jev-1.13` (TypeSafe API'sinde eşiklerin ayarlandığı sürüm ailesi).
+
+| Ölçüt | Eşik | jev-latest (1.14) | jev-1.13 | TypeSafe API, 2026-09-20 |
+| --- | --- | --- | --- | --- |
+| Konu kapısı, selam/teşekkür (12) | 0,25 | en çok 0,09 | en çok 0,11 | ≤ 0,16 |
+| Konu kapısı, gerçek konular (150 soru) | 0,25 | en az 0,39, ortanca 0,95 | en az 0,53, ortanca 0,90 | ≥ 0,39 |
+| Konu kapısı, ajan komutları (11) | 0,25 | 6/11 geçti, en çok 0,71 | 6/11 geçti, en çok 0,67 | ölçülmedi |
+| Konu dışı notlar (615) | tutma 0,4 / kurtarma 0,6 | en çok 0,14 | en çok 0,18 | ≤ 0,31 |
+| Kontrol istemlerindeki notlar (352) | kurtarma 0,6 | en çok 0,55, 0 geçti | en çok 0,47, 0 geçti | ölçülmedi |
+| Kardeş notlar (435) | kurtarma 0,6 | ortanca 0,01, 2 geçti | ortanca 0,02, 2 geçti | ölçülmedi |
+| Hedef notlar (150) | tutma 0,4 / kurtarma 0,6 | ortanca 0,96; 145 tutma, 133 kurtarma üstünde | ortanca 0,91; 147 / 136 | ≥ 0,76 |
+| `context --jev` puanı, hedef (30) / diğer (210) | 1,0 | hedef en az 1,53; diğerlerinden 1'i ≥ 1 | hedef en az 1,71; 4'ü ≥ 1 | ölçülmedi |
+| `jev-answer`, 36 sentetik iddia | güven 0,8 | 36/36 doğru seçim, 34 güvenli, yanlış güvenli 0 | 36/36, 33 güvenli, 0 | 26 iddia, yanlış net etiket 0 |
+| Gecikme (bu makineden, n=224) | | ortanca 447 ms, p90 612 ms | ortanca 415 ms, p90 657 ms | ortanca 1,3 s (İstanbul) |
+
+Selam ile gerçek konu arasındaki boşluk, konu dışı notlar ile kurtarma eşiği arasındaki boşluk iki sürümde de en az TypeSafe API ölçümündeki kadar geniş; iki sürüm birbirine yakın. Bu yüzden eşikler değiştirilmedi. Ölçülmüş sayılan satır yalnız `typesafe/jev-1.14-20261014` içindir; `typesafe/jev-1.13` sütunu karşılaştırma içindir ve bu sürüm `THRESHOLDS`'ta doğrulanmış değildir. Ajan komutlarının yarısı konu kapısını geçiyor ("bu SQL sorgusunu daha hızlı hale getir"); ikinci aşamada bu istemlerin hiçbir notu kurtarma eşiğini geçmedi. Hedef notların yaklaşık onda biri kurtarma eşiğinin altında kaldı (en düşük 0,17); gevşek aday olarak gelselerdi eklenmezlerdi.
+
+Sınırlar: tek koşu, sentetik ve Türkçe; sorular ile notları aynı yazar hazırladı. TypeSafe API ile aynı istekler yan yana çalıştırılmadı (bu ortamda TypeSafe anahtarı yoktu); karşılaştırma eski ölçümün belgelenmiş aralıklarıyladır. Takma adın gideceği sonraki sürümler ölçülmedi; yukarıdaki kural onların cevaplarını uygulamaz. Kendi notlarınızda önce `shadow` ile sayaçlara bakın. Ham veri ve betik: `beyin-retrieval-eval/engine_runs/jev_openrouter_calibration.py`, `jev-openrouter-calibration.json`.
+
+**Kurulu ürün üzerinden (2026-12-02, tek koşu).** Ölçüm, bu değişikliğin öncülü olan daldan üretilen release ZIP'iyle yapıldı; o dalda sağlayıcı ortamdaki anahtara göre kendiliğinden seçiliyordu, bu sürümde aynı ayar için `--provider openrouter` gerekir. Paket yönlendirilmiş bir ev dizininde temiz kuruldu; 105 sentetik not gerçek Markdown dosyası olarak yazılıp `beyin.py sync` ile indekslendi; Jev `shadow --enable auto_context` ile, sağlayıcı `openrouter` ve model `~typesafe/jev-latest` (cevaplayan `typesafe/jev-1.14-20261014`) olarak açıldı. Her modda 40 soru (ifade başına 8) ve 32 kontrol istemi iki yoldan soruldu: kurulumun yazdığı `UserPromptSubmit` hook komutu (`auto_context`) ve `beyin.py context "<soru>" --project eval --jev` (proje kapsamı notlara dokunmadan `.beyin-projects.json` ile verildi).
+
+| Yol / mod | İlk kayıt doğru (40) | Yalnız yanlış not | Boş | Kayıt gelen kontrol (32) | Ortanca / p95 süre |
+| --- | --- | --- | --- | --- | --- |
+| hook, off | 17 | 5 | 18 | 5 | 292 / 351 ms |
+| hook, shadow | 17 | 5 | 18 | 5 | 777 / 1.140 ms |
+| hook, on | 20 | 0 | 20 | 2 | 816 / 1.036 ms |
+| `context --jev`, off | 17 | 20 | 0 | 32 | 188 / 195 ms |
+| `context --jev`, shadow | 17 | 20 | 0 | 32 | 773 / 1.051 ms |
+| `context --jev`, on | 21 | 1 | 18 | 3 | 762 / 1.064 ms |
+
+Shadow ve on modlarında 72'şer `auto_context` ve 80'er `retrieval` isteği gitti (bazı `context --jev` havuzları iki pakete bölündü); hiçbiri `degraded` olmadı, zaman aşımı yok; sağlayıcının bildirdiği gecikme ortanca 419-498 ms. Toplam ücret 0,053 USD (mod başına `auto_context` 0,0067, `context --jev` 0,0199 USD). Hook'ta `on` üç `partial` soruyu kurtardı, hedefin gelmediği beş soruda gelen yanlış notları çıkardı, hedefin geldiği dört soruda yanındaki ilgisiz notları da çıkardı, kontrol istemlerindeki yanlış notları 5'ten 2'ye indirdi; ikisi de konu kapısını geçen ajan komutlarıydı (biri kurulumun `Kurallar.md` notunu getirdi). `context --jev` `on` modunda 1,0 altındaki kartları attığı için cevapsız sorular boş döndü; bir `inflected` soruda yerel sıranın ilk kaydı olan hedef 1,0 altında puanlanıp düştü. Başka sözcüklerle sorulan (`para_a`, `para_b`) 16 sorunun hiçbiri çözülmedi: bu aşamada adaylar hâlâ yalnız yerel sözcük aramasından geliyor, Jev yalnız bu adayları süzer. Çalışma dizinindeki 1.124 dosyanın hiçbirinde anahtar yoktu; gerçek ev dizini değişmedi. Shadow modunun bir bölümünde aynı makinede ilgisiz bir dosya sistemi taraması çalıştı; o moddaki süreler biraz yüksek olabilir. Betik ve ham veri: `beyin-retrieval-eval/engine_runs/jev_openrouter_e2e.py`, `jev-openrouter-e2e.json`.
+
+### Geri alma
+
+OpenRouter seçildiğinde `jev.json` her zaman `openrouter` bloğunu taşır. Bu bloğu tanımayan önceki sürümler (Laya bloğunu tanıyanlar dahil) dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`): model adını veya bir anahtarı TypeSafe'e göndermez, ağa çıkmaz, yerel sonuç değişmez. Eski sürümde Jev'i yeniden açmak için bloğu `jev.json`'dan silin (eski `jev` komutu da geçersiz dosyaya yazmaz). `typesafe`'e dönüş (`jev on --provider typesafe`) bloğu saklar; bu yüzden dönüşten sonra da önceki sürüm danışmanı kapalı tutar. Elle yazılmış, bloksuz `{"provider":"openrouter"}` yeni sürümde varsayılan modelle çalışır; önceki sürümler ise bilinmeyen sağlayıcı adını `typesafe` gibi okur, bu yüzden elle yazmak yerine komutu kullanın.
+
 ## Yerel Laya arka ucu (isteğe bağlı)
 
 [Laya](https://github.com/NandhaKishorM/laya), Convai Innovations'ın Apache 2.0 lisanslı, açık ağırlıklı System One karar modelidir. `laya-serve` sunucusu Jev ile aynı `POST /v1/systemone` protokolünü konuşur. Beyin, Laya'yı ayrı kurulan yerel bir sunucu olarak kullanır: Beyin paketine Laya kodu, model ağırlığı veya PyTorch girmez; hook ve CLI `torch` ya da `laya` içe aktarmaz (`tests/v3_stdlib_imports_test.py` bunu denetler). Varsayılan sağlayıcı değişmez; Laya yalnız açıkça seçilince kullanılır ve yalnız gölge modda çalışır: puanları ölçüm için kaydedilir, kullanıcının gördüğü sonucu değiştirmez ([Yalnız gölge mod](#yalnız-gölge-mod)).
@@ -330,6 +495,7 @@ Ayar `jev.json` içinde ayrı bir `laya` bloğunda durur:
     {"mode":"shadow","provider":"laya","laya":{"base_url":"http://127.0.0.1:8765","model":"multilingual"}}
 
 - `base_url` yalnız `127.0.0.1` veya `::1` olabilir; `localhost` bile kabul edilmez, çünkü hosts dosyası onu başka bir adrese yönlendirebilir. `TYPESAFE_BASE_URL` Laya çağrılarını yönlendirmez; ortamdaki HTTP proxy ayarları bu çağrılarda kullanılmaz.
+- Adreste kullanıcı adı veya parola alanı varsa boş olsa bile reddedilir. Örneğin `http://@127.0.0.1:8765` geçersizdir.
 - Anahtar gerekmez. `laya-serve` `LAYA_API_KEY` ile çalışıyorsa aynı değer Beyin'in ortamında (veya `env_file` içinde) `LAYA_API_KEY` olarak bulunmalıdır. `TYPESAFE_API_KEY` Laya'ya hiçbir zaman gönderilmez.
 - `model`: `multilingual` (varsayılan; Türkçe ve İngilizce, satır başına 1024 token) veya `english` (yalnız İngilizce, 512 token). Tek model sabitlenir; aynı sorudaki adaylar farklı modellerle puanlanmaz. Sunucu başka bir modelle cevap verirse sonuç atılır (`laya_checkpoint_mismatch`). `typed-decisions` desteklenmez: başka iş akışlarına göre eğitilmiştir ve yüklü olmayan bir sunucuda ilk istekte 843 MB indirme başlatır.
 - `timeout` en fazla 10 saniyedir, varsayılan 8. Hook yolu yine en fazla 2 saniye bekler; yetişmezse yerel sonuç kullanılır.
