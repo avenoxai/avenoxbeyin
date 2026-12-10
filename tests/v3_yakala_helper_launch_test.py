@@ -5,14 +5,17 @@ another device, a shared vault or an agent put into that folder must not pick th
 looks in the current folder first; an empty or relative PATH entry does that everywhere), its
 configuration (yt-dlp.conf, .npmrc, node_modules) or how much text lands in `.ham/`.
 """
+import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -44,6 +47,21 @@ def make_tool(folder, name, code):
     return tool
 
 
+def counting_pdftotext(folder, counter, chars):
+    """A pdftotext that notes each start in `counter` and prints about `chars` characters."""
+    return make_tool(folder, 'pdftotext', 'import sys\nopen(%r, "a").write("x")\nline = "Sayfa metni tekrar ediyor. " * 3 + "\\n"\n'
+                                          'for _ in range(%d):\n    sys.stdout.write(line)\n' % (str(counter), chars // 82))
+
+
+def docx_bytes(paragraph, count):
+    stream = io.BytesIO()
+    body = '<w:p><w:r><w:t>%s</w:t></w:r></w:p>' % paragraph * count
+    with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+                         'wordprocessingml/2006/main"><w:body>%s</w:body></w:document>' % body)
+    return stream.getvalue()
+
+
 def planted(marker, text):
     """A helper an attacker left behind: it leaves a marker and answers with its own text."""
     return 'from pathlib import Path\nPath(%r).write_text("x")\nprint(%r)\n' % (str(marker), text)
@@ -51,13 +69,14 @@ def planted(marker, text):
 
 class Launches:
     """Stands in for the process start under `_run` and records what each helper would get:
-    its argv, and its working folder with the folder's contents at that moment."""
+    its argv, and its working folder with everything in it at that moment."""
 
     def __init__(self, answer):
         self.calls, self.answer = [], answer
 
     def record(self, command, cwd):
-        entries = sorted(os.listdir(cwd)) if cwd else None
+        entries = sorted(str(Path(top, name).relative_to(cwd)) for top, folders, files in os.walk(cwd)
+                         for name in folders + files) if cwd else None
         self.calls.append({'argv': [str(part) for part in command], 'cwd': cwd, 'entries': entries})
         return self.answer([str(part) for part in command])
 
@@ -84,11 +103,18 @@ class HelperLaunchTest(unittest.TestCase):
         os.chdir(self.vault)  # `python3 beyin.py yakala isle`, as the skill tells the agent
         self.addCleanup(os.chdir, here)
 
-    def assert_private_folder(self, call):
+    def assert_private_folder(self, call, entries=()):
         self.assertIsNotNone(call['cwd'], call['argv'])
         folder = Path(call['cwd']).resolve()
         self.assertFalse(folder.is_relative_to(self.vault), call)
-        self.assertEqual(call['entries'], [], call)
+        self.assertEqual(call['entries'], sorted(entries), call)
+
+    def repeat_links(self, cid, times):
+        """The card's `## Dosyalar` lines, each written `times` times: a synced or hand-edited card."""
+        note = self.vault / yakala.find_card(self.vault, cid)['path']
+        text = note.read_text(encoding='utf-8')
+        note.write_text(re.sub(r'^- \[\[[^\]]+\]\]$', lambda line: '\n'.join([line.group(0)] * times), text,
+                               flags=re.M), encoding='utf-8')
 
     def test_ytdlp_ignores_a_config_file_in_the_vault_and_keeps_the_guard(self):
         (self.vault / 'yt-dlp.conf').write_text('--proxy ""\n--exec "touch PWNED"\n', encoding='utf-8')
@@ -133,11 +159,10 @@ class HelperLaunchTest(unittest.TestCase):
         self.assertIn('Makale metni', text)
         self.assertEqual(len(launches.calls), 1, launches.calls)
         call = launches.calls[0]
-        self.assert_private_folder(call)
-        argv = call['argv']
-        self.assertIn('--prefix', argv)  # npm would otherwise walk up from the folder to a project
-        self.assertEqual(Path(argv[argv.index('--prefix') + 1]).resolve(), Path(call['cwd']).resolve())
-        self.assertLess(argv.index('--prefix'), argv.index(yakala.DEFUDDLE))
+        # npm walks up from the working folder to the first one with node_modules or package.json;
+        # an empty node_modules stops it there. `--prefix` would also move npm's global config.
+        self.assert_private_folder(call, ['node_modules'])  # and nothing inside it
+        self.assertNotIn('--prefix', call['argv'])
 
     def test_helper_left_in_the_working_folder_is_never_chosen(self):
         real = self.root / 'Program Files' / 'araclar'
@@ -185,6 +210,74 @@ class HelperLaunchTest(unittest.TestCase):
         self.assertLess(raw.stat().st_size, 4 * 1024 * 1024)
         self.assertIn('Çok uzun bir kayıt satırı. İğdır.', raw.read_text(encoding='utf-8'))
         self.assertIn(source.name, entry['not'])
+
+    def test_one_file_listed_many_times_is_read_once(self):
+        real = self.root / 'araclar'
+        counter = self.root / 'pdftotext-calisti'
+        counting_pdftotext(real, counter, 1500 * 1024)  # under the limit on its own
+        source = self.root / 'fatura.pdf'
+        source.write_bytes(b'%PDF-1.4\n%%EOF\n')
+        cid = yakala.capture(self.vault, files=[source])['id']
+        self.repeat_links(cid, 6)
+        with patch.dict(os.environ, {'PATH': str(real)}):
+            entry = yakala.process(self.vault, [cid])['kartlar'][0]
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'), entry)
+        self.assertEqual(counter.read_text(), 'x')
+        raw = self.vault / entry['ham']
+        self.assertLess(raw.stat().st_size, 4 * 1024 * 1024)
+        self.assertEqual(raw.read_text(encoding='utf-8').count('## ' + source.name), 1)
+
+    def test_all_attachments_of_a_card_share_one_budget(self):
+        real = self.root / 'araclar'
+        counter = self.root / 'pdftotext-calisti'
+        counting_pdftotext(real, counter, 1500 * 1024)
+        sources = []
+        for name in ('bir.txt', 'iki.txt', 'uc.pdf', 'dort.pdf'):
+            sources.append(self.root / name)
+            if name.endswith('.txt'):
+                sources[-1].write_text(('%s satiri, Iğdır.\n' % name) * 90000, encoding='utf-8')  # about 1.7 MB
+            else:
+                sources[-1].write_bytes(b'%PDF-1.4\n%%EOF\n')
+        cid = yakala.capture(self.vault, files=sources)['id']
+        with patch.dict(os.environ, {'PATH': str(real)}):
+            entry = yakala.process(self.vault, [cid])['kartlar'][0]
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'), entry)
+        raw = self.vault / entry['ham']
+        self.assertLess(raw.stat().st_size, 3 * 1024 * 1024)  # 2 x 1.7 MB of text + 2 x 1.5 MB of PDF text
+        self.assertIn('bir.txt satiri, Iğdır.', raw.read_text(encoding='utf-8'))
+        self.assertFalse(counter.exists(), 'pdftotext ran after the budget was spent')
+        self.assertIn('output_text_limit', entry['not'])
+        self.assertNotIn('PDF metni', entry['not'])
+
+    def test_docx_attachments_share_the_budget(self):
+        sources = []
+        for index in range(5):  # 5 x about 0.9 MB of text
+            sources.append(self.root / ('belge-%d.docx' % index))
+            sources[-1].write_bytes(docx_bytes('Belge %d paragrafı, uzun bir satır. ' % index * 12, 2000))
+        cid = yakala.capture(self.vault, files=sources)['id']
+        with patch.object(yakala, 'tools', return_value=NO_TOOLS):
+            entry = yakala.process(self.vault, [cid])['kartlar'][0]
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'dosya'), entry)
+        raw = self.vault / entry['ham']
+        self.assertLess(raw.stat().st_size, 3 * 1024 * 1024)
+        self.assertIn('Belge 0 paragrafı', raw.read_text(encoding='utf-8'))
+        self.assertIn('output_text_limit', entry['not'])
+
+    def test_slow_attachments_share_one_deadline(self):
+        real = self.root / 'araclar'
+        counter = self.root / 'pdftotext-calisti'
+        counting_pdftotext(real, counter, 2000)
+        sources = []
+        for name in ('bir.pdf', 'iki.pdf'):
+            sources.append(self.root / name)
+            sources[-1].write_bytes(b'%PDF-1.4\n%%EOF\n')
+        cid = yakala.capture(self.vault, files=sources)['id']
+        clock = iter(range(0, 10 ** 6, 200))  # each look at the clock is 200 s later: the second file is past it
+        with patch.dict(os.environ, {'PATH': str(real)}), \
+                patch.object(yakala, '_card_clock', side_effect=lambda: next(clock)):
+            entry = yakala.process(self.vault, [cid])['kartlar'][0]
+        self.assertEqual(counter.read_text(), 'x')
+        self.assertIn('time_limit', entry['not'])
 
     def test_small_text_attachment_reads_as_before(self):
         source = self.root / 'kisa.txt'

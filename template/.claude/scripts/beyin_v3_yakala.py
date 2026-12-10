@@ -1488,11 +1488,14 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
     _safe_network_url(url)
     try:
         # npm takes its project (node_modules, .npmrc, package.json) from the working folder or the
-        # first parent that has one. An empty private folder that is also named as the prefix leaves
-        # it none, so only the npm cache or the user's registry can supply the pinned Defuddle.
+        # first parent that has node_modules or package.json. A private folder holding only an empty
+        # node_modules ends that walk there, so no project in the vault or the temp folder's parent
+        # reaches npx; the user's own and global npmrc still apply. (`--prefix` would also move the
+        # global npmrc and put the temp path on a Windows batch command line.)
         with tempfile.TemporaryDirectory(prefix='beyin-defuddle-', ignore_cleanup_errors=True) as project, \
                 _HelperNetwork() as guard:  # Defuddle reads ALL_PROXY for the page and each redirect
-            code, out, _ = _run([found['npx'], '--prefix', project, '-y', DEFUDDLE, 'parse', '--json', '--markdown']
+            os.mkdir(os.path.join(project, 'node_modules'))
+            code, out, _ = _run([found['npx'], '-y', DEFUDDLE, 'parse', '--json', '--markdown']
                                 + (['--lang', lang] if lang else []) + ['--', url], timeout=180, cwd=project)
         if info is not None and guard is not None and guard.blocked:
             info['ag_engeli'] = True
@@ -2168,9 +2171,20 @@ def _docx_reader():
     return module
 
 
-# Text taken from one attached file: a text file or what pdftotext prints. A 9 KB PDF can inflate to
-# gigabytes; past this the start is kept and the card says the rest is for the agent to read.
+# Text taken from the attachments of one file card, all together: text files, what pdftotext prints and
+# DOCX text. A 9 KB PDF can inflate to gigabytes, and a synced or edited card can list it many times;
+# past this the start is kept and the card says the rest is for the agent to read.
 FILE_TEXT_LIMIT = 2 * 1024 * 1024
+FILE_CARD_SECONDS = 300  # all helper time for one file card; each PDF still has its own 120 s
+_card_clock = time.monotonic
+
+
+def _fit_text(text, budget):
+    """(text, bytes used, cut) for text kept within `budget` UTF-8 bytes."""
+    data = text.encode('utf-8', 'replace')
+    if len(data) <= budget:
+        return text, len(data), False
+    return _head_text(data[:budget]), budget, True
 
 
 def extract(vault, card, found, allow_audio=True, info=None, state=None):
@@ -2203,31 +2217,51 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         document_issues = []
         warnings = []
         vault_root = Path(vault).resolve()
+        budget, deadline = FILE_TEXT_LIMIT, _card_clock() + FILE_CARD_SECONDS
+        seen, skipped = set(), {}
+
+        def keep(path, text, cut=False):
+            nonlocal budget
+            text, used, over = _fit_text(text, budget)
+            budget -= used
+            parts.append('## ' + path.name + '\n\n' + text)
+            if cut or over:
+                document_issues.append(path.name + ': output_text_limit')
+
         for link in re.findall(r'\[\[([^\]]+)\]\]', _section(body, 'Dosyalar')):
             path = _card_file(vault_root, card, link)
+            identity = path.stat()
+            identity = (identity.st_dev, identity.st_ino) if identity.st_ino else str(path)
+            if identity in seen:
+                continue  # a file listed again (or under another name) is read once
+            seen.add(identity)
+            left = deadline - _card_clock()
+            if budget <= 0 or left <= 0:
+                reason = 'output_text_limit' if budget <= 0 else 'time_limit'
+                skipped[reason] = skipped.get(reason, 0) + 1
+                continue
             if path.suffix.lower() in ('.md', '.txt', '.csv', '.json', '.html', '.srt', '.vtt'):
                 try:
                     with path.open('rb') as source:
-                        data = source.read(FILE_TEXT_LIMIT + 1)
-                    cut = len(data) > FILE_TEXT_LIMIT
-                    content = _head_text(data[:FILE_TEXT_LIMIT], 'utf-8-sig', 'strict', final=not cut)
+                        data = source.read(budget + 1)
+                    cut = len(data) > budget
+                    content = _head_text(data[:budget], 'utf-8-sig', 'strict', final=not cut)
                     content = content.replace('\r\n', '\n').replace('\r', '\n')  # as read_text did
                 except UnicodeDecodeError:
                     warnings.append(f'{path.name}: okunamadı (UTF-8)')
                 else:
-                    parts.append('## ' + path.name + '\n\n' + content)
-                    if cut:
-                        document_issues.append(path.name + ': output_text_limit')
+                    keep(path, content, cut)
             elif path.suffix.lower() == '.pdf' and found['pdftotext']:
+                cut = False
                 try:
-                    code, out, _ = _run([found['pdftotext'], '-layout', str(path), '-'], timeout=120, limit=FILE_TEXT_LIMIT)
-                except _HelperOutputLimit as cut:  # a small PDF can inflate to gigabytes of text: keep the start
-                    code, out = 0, cut.output
-                    document_issues.append(path.name + ': output_text_limit')
+                    code, out, _ = _run([found['pdftotext'], '-layout', str(path), '-'], timeout=max(1, min(120, left)),
+                                        limit=budget)
+                except _HelperOutputLimit as stopped:  # a small PDF can inflate to gigabytes of text: keep the start
+                    code, out, cut = 0, stopped.output, True
                 except (OSError, subprocess.TimeoutExpired):
                     code, out = None, ''
                 if code == 0 and out.strip():
-                    parts.append('## ' + path.name + '\n\n' + out)
+                    keep(path, out, cut)
                     continue
             elif path.suffix.lower() == '.docx':
                 reader = _docx_reader()
@@ -2237,11 +2271,13 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 with path.open('rb') as source:
                     result = reader.extract_docx(source.read(reader.MAX_SOURCE + 1))
                 if result['text']:
-                    parts.append('## ' + path.name + '\n\n' + result['text'])
+                    keep(path, result['text'])
                 if result['state'] != 'ready':
                     document_issues.append(path.name + ': ' + ', '.join(result['issues']))
             if path.suffix.lower() == '.pdf':
                 warnings.append(f'{path.name}: PDF metni çıkarılamadı')
+        for reason, count in skipped.items():
+            document_issues.append(f'okunmayan {count} dosya: {reason}')
         note = 'İçerik çıkarılamayan dosyalar: ' + '; '.join(warnings) + '. Dosyaları ajan doğrudan incelemeli.' if warnings else None
         if document_issues:
             detail = '; '.join(document_issues) + '; cikarilan metin eksik olabilir, kalan icerik icin dosyayi ajan incelesin.'
