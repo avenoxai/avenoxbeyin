@@ -28,14 +28,16 @@ def _evidence(vault, relative):
     env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
 
     def read(*args):
-        return subprocess.run(['git', '--no-optional-locks', '-C', str(vault), *args],
+        # The preview only reads; a program named in the user's Git config must not run for it.
+        return subprocess.run(['git', '-c', 'core.fsmonitor=false', '--no-optional-locks', '-C', str(vault), *args],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4,
                               stdin=subprocess.DEVNULL, env=env)
     try:
         if read('rev-parse', '--is-inside-work-tree').stdout.strip() != b'true':
             return {'status': 'not_in_worktree_or_unavailable'}
         def seen(revision):
-            result = read('log', '--no-ext-diff', '--no-textconv', '-1', '--format=%H', revision, '--', relative)
+            result = read('log', '--no-ext-diff', '--no-textconv', '--no-show-signature', '-1', '--format=%H', revision,
+                          '--', relative)
             if result.returncode:
                 raise ValueError()
             return bool(result.stdout.strip())

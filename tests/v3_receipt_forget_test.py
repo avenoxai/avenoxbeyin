@@ -87,6 +87,27 @@ class ReceiptForgetTest(unittest.TestCase):
         with closing(sqlite3.connect(self.state/'memory.sqlite3')) as db:
             self.assertIsNone(db.execute('SELECT id FROM receipts WHERE id=?',(self.key,)).fetchone())
 
+    @unittest.skipIf(os.name == 'nt', 'the fixture hook is a POSIX shell script')
+    def test_preview_does_not_run_programs_named_in_git_config(self):
+        git = shutil.which('git')
+        self.assertIsNotNone(git, 'Git is required for the local history fixture')
+        self.env['PATH'] = os.pathsep.join((str(Path(git).parent), self.env['PATH']))
+        ran = self.root / 'ran'
+        for name in ('monitor', 'verify'):
+            script = self.root / name
+            script.write_text('#!/bin/sh\necho ' + name + ' >> "' + str(ran) + '"\nexit 1\n', encoding='utf-8')
+            script.chmod(0o755)
+        for args in (['init', '-q'], ['add', '--', self.source.relative_to(self.vault).as_posix()],
+                     ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'one receipt'],
+                     ['config', 'core.fsmonitor', str(self.root / 'monitor')],
+                     ['config', 'log.showSignature', 'true'],
+                     ['config', 'gpg.program', str(self.root / 'verify')]):
+            subprocess.run([git, *args], cwd=self.vault, env=self.env, check=True, capture_output=True)
+        history = self.command('receipt-forget', '--hash', self.digest)['git']
+        self.assertEqual(history['status'], 'checked_local_refs')
+        self.assertTrue(history['seen_in_local_refs'])
+        self.assertFalse(ran.exists(), ran.read_text(encoding='utf-8') if ran.exists() else '')
+
     def test_preview_never_lazy_fetches_from_a_partial_clone_remote(self):
         git = shutil.which('git')
         self.assertIsNotNone(git, 'Git is required for the partial clone fixture')
