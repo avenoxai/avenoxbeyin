@@ -89,7 +89,7 @@ def _forgotten_here(state):
             data = json.loads(handle.read(1 << 20))
         digests = data.get('digests') if isinstance(data, dict) else None
         return {item for item in digests if isinstance(item, str)} if isinstance(digests, list) else set()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return set()
 
 

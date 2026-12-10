@@ -4,6 +4,8 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -143,6 +145,45 @@ class ReceiptForgetResidueTest(unittest.TestCase):
         again = self.command('mutation-queue', '--enqueue', '--file', str(request))
         self.assertTrue(again.get('duplicate'), again)
         self.assertEqual(_state_hits(self.state, 'CANARYQ'), [])
+
+    def test_busy_queue_lock_never_aborts_a_committed_forget(self):
+        """The queue scrub runs after the vault transaction committed; a busy queue lock (a long replay)
+        must not turn that forget into an error with the generated views left unrefreshed."""
+        key = 'ev-LOCKCANARY'
+        self.command('receipt', '--event-id', key, '--ref', 'note.md', '--summary', 'Secret LOCKSUM9 outcome')
+        self.command('mutation-queue', '--enable')
+        request = self.root / 'u.json'
+        request.write_text(json.dumps({'action': 'receipt', 'source': 'receipts', 'payload': {
+            'event_id': 'unrelated-1', 'summary': 'Unrelated', 'refs': ['note.md']}}), encoding='utf-8')
+        self.command('mutation-queue', '--enqueue', '--file', str(request))
+
+        def views():
+            return sorted(p.relative_to(self.vault).as_posix() for p in self.vault.rglob('*.md')
+                          if not p.relative_to(self.vault).as_posix().startswith('receipts/')
+                          and 'LOCKSUM9' in p.read_text(encoding='utf-8', errors='replace'))
+        self.assertTrue(views())
+
+        holder = subprocess.Popen(
+            [sys.executable, '-c',
+             'import sys, time; sys.path.insert(0, sys.argv[1]);'
+             'from beyin_v3_mutation import _queue_lock;'
+             'lock = _queue_lock(sys.argv[2]); lock.__enter__(); print("held", flush=True); time.sleep(300)',
+             str(self.vault / '.claude' / 'scripts'), str(self.state)],
+            env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), 'held')
+        try:
+            result = self.command('receipt-forget', '--event-id', key, '--apply')
+        finally:
+            holder.kill()
+            holder.stdout.close()
+        self.assertEqual(result['status'], 'forgotten', result)
+        self.assertEqual(result['view_sync'], 'succeeded', result)
+        self.assertIsNone(result['queue_records_scrubbed'], result)
+        self.assertIn('mutation_queue', result['uninspected'])
+        self.assertEqual(views(), [])
+        self.assertNotIn('LOCKSUM9', json.dumps(result))
 
 
 if __name__ == '__main__':

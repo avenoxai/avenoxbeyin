@@ -64,11 +64,15 @@ def plan(vault, state, event_id, digest):
 
 
 def _queue(state, digest, *, scrub):
-    """Matching mutation-queue records (removed when scrub), or None if the queue was not inspected."""
+    """Matching mutation-queue records (removed when scrub), or None if the queue was not inspected.
+
+    Best effort by design: apply scrubs after the forget has committed, so nothing here (an old
+    module, a damaged queue, a queue lock another process holds past its timeout) may abort it.
+    """
     try:
         from beyin_v3_mutation import forget_receipt, receipt_records
         return forget_receipt(state, digest) if scrub else receipt_records(state, digest)
-    except (ImportError, ValueError, OSError):
+    except Exception:
         return None
 
 
@@ -81,7 +85,7 @@ def _record_local(state, digest):
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         digests = [item for item in data['digests'] if isinstance(item, str) and item != digest]
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         digests = []
     atomic(path, json.dumps({'schema': 1, 'digests': (digests + [digest])[-LOCAL_RECORD_MAX:]}) + '\n')
 
