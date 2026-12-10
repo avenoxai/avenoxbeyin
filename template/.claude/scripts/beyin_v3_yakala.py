@@ -9203,8 +9203,38 @@ def _linux_hotkey_install(kde, qt, gnome, command):
     return None
 
 
+def _hotkey_registered(vault):
+    """This vault's listener or launcher entry is in place (the owner checks `durum` and `kaldir` use)."""
+    vault = str(Path(vault).resolve())
+    if sys.platform == 'darwin':
+        return _agent_vault() == vault
+    if sys.platform.startswith('linux'):
+        return _desktop_owner(_desktop_file()) == vault
+    if os.name == 'nt':
+        return _windows_listener_link(vault).exists()
+    return False
+
+
+def _saved_hotkey_choice(vault, state):
+    """Whether `kur` without a key flag sets up the hotkey: a fresh install does, and an earlier
+    --kisayol-yok stays off. A saved null key with this vault's listener still in place (a Linux
+    desktop that could not be bound, an older opt-out that left it running) keeps it refreshed."""
+    try:
+        saved = json.loads(_state_path(state).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(saved, dict) or 'kisayol' not in saved or saved['kisayol']:
+        return True
+    return _hotkey_registered(vault)
+
+
 def install(vault, state, hotkey=True, spec=None, folder_spec=None):
+    """hotkey=None: no choice in this call (plain `kur`), the saved one stands; a named key turns it on."""
     vault, state = Path(vault).resolve(), Path(state).resolve()
+    kept_off = False
+    if hotkey is None:
+        hotkey = bool(spec) or _saved_hotkey_choice(vault, state)
+        kept_off = not hotkey
     spec = spec or saved_hotkey(state)
     # Validate before anything is written, so a bad key or folder changes nothing.
     if hotkey and sys.platform == 'darwin':
@@ -9231,6 +9261,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
             'kisayol': None, 'gonder_menusu': False, 'skill': []}
     if left:
         done.update(onceki_klasor=previous, onceki_klasorde_kalan=len(left))
+    if kept_off:
+        done['ipucu'] = ('Onceki --kisayol-yok secimi korundu; kisayol kurulmadi. Acmak icin: '
+                         'beyin.py yakala kur --tus ' + DEFAULT_HOTKEY)
     # A vault without the beyin.py entry (standalone use) gets the direct module command.
     if (vault / 'beyin.py').is_file():
         prefix = 'python3 beyin.py yakala'
@@ -14864,7 +14897,9 @@ def main(argv=None, vault=None, state=None):
         if args.ajan:
             client, selection = _agent_select_client(args.ajan, as_json)
             _agent_validate_settings(dict(agent_settings(vault, state), client=client), vault)
-        result = install(vault, state, hotkey=not args.kisayol_yok, spec=args.tus, folder_spec=args.klasor)
+        # No flag keeps the saved choice: the after-update refresh must not undo --kisayol-yok.
+        hotkey = False if args.kisayol_yok else True if args.tus else None
+        result = install(vault, state, hotkey=hotkey, spec=args.tus, folder_spec=args.klasor)
         if args.ajan:
             view = args.ajan_gorunum or _agent_ask_view(client, as_json)
             result['ajan'] = configure_agent(vault, state, client, view=view)
