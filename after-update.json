@@ -10,6 +10,11 @@
       "id": "local-skill-additions",
       "condition": "always",
       "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur."
+    },
+    {
+      "id": "restart-hermes-backend",
+      "condition": "always",
+      "text": "Hermes profilinde Beyin eklentisi etkinse çalışan işleri bitirdikten sonra o profilin gateway servisini yeniden başlat veya elle başlattığın serve/Desktop arka ucunu kapatıp yeniden aç. Beyin bunu otomatik yapmaz."
     }
   ]
 }

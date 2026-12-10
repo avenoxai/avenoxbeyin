@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -195,6 +196,17 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(target.read_text(encoding='utf-8'), '# Kendi kuralım\n\n' + current)
         self.assertNotIn('antigravity_pointer', json.loads(self.cli(self.old, 'doctor')))
         self.assertNotIn('GEMINI.md dosyasında', self.cli(self.old, 'doctor', '--human'))
+
+    def test_doctor_in_a_copied_vault_does_not_claim_the_original_antigravity_bridge(self):
+        # The copy keeps the state pin; its reinstall needs --replace, so doctor must not say "mine".
+        self.bridge(self.old, 'antigravity')
+        copy = self.root / 'Copied Brain'
+        shutil.copytree(self.old, copy)
+        target = self.home / '.gemini/config/GEMINI.md'
+        target.write_text('# Kendi kuralım\n\n' + self.legacy_pointer() + '\n', encoding='utf-8')
+        self.assertEqual(json.loads(self.cli(self.old, 'doctor'))['antigravity_pointer']['owner'], 'mine')
+        self.assertEqual(json.loads(self.cli(copy, 'doctor'))['antigravity_pointer']['owner'], 'other')
+        self.assertIn('Antigravity köprüsü bu kasaya ait değil', self.cli(copy, 'doctor', '--human'))
 
     def test_doctor_names_an_orphaned_pointer_and_uninstall_removes_it(self):
         # An older hooks.json restored without the handler still leaves the paths loaded in every workspace.

@@ -587,6 +587,46 @@ class HygieneCliTest(unittest.TestCase):
     def test_compaction_preserves_active_checkpoint_with_explicit_raw_session(self):
         self.check_active_checkpoint_survives_compaction(explicit_raw=True)
 
+    def test_compaction_keeps_a_prompting_session_card_with_the_parallel_notice_off(self):
+        # Default install: no parallel-sessions.json, so no session marker; the prompt hook still records the turn.
+        raw_session = 'running-session-a'
+        key = hashlib.sha256(raw_session.encode()).hexdigest()[:8]
+        last = self.write('Last-Session.md', '# Son oturum\n\n'
+                          '## 2026-09-21 12:00 · newest · a1111111\nNEWEST_CARD\n\n'
+                          '## 2026-09-20 18:00 · ended · b2222222\nENDED_CARD ' + 'ended detail ' * 48 + '\n\n'
+                          f'## 2026-09-20 10:00 · running · {key}\nRUNNING_CARD ' + 'running detail ' * 44 + '\n')
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000})
+        self.run_cli('--vault', self.vault, '--state', self.state, '--harness', 'claude',
+                     payload={'hook_event_name': 'UserPromptSubmit', 'session_id': raw_session,
+                              'prompt': 'Devam et', 'cwd': str(self.vault)},
+                     script='template/.claude/scripts/beyin_v3_hook.py')
+        drained = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+                                  '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
+                                  '--drain-queue'], capture_output=True, text=True, encoding='utf-8',
+                                 env=self.env, cwd=self.vault, timeout=60)
+        self.assertEqual(drained.returncode, 0, drained.stderr)
+        self.assertFalse((self.state / 'parallel-sessions.json').exists())
+        self.assertFalse((self.state / 'session-markers').exists())
+        report = self.run_cli('companion-compact')['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        live = last.read_text(encoding='utf-8')
+        self.assertIn('RUNNING_CARD', live, 'the card of the session that prompted just now stays live')
+        self.assertIn('NEWEST_CARD', live)
+        self.assertNotIn('ENDED_CARD', live)
+
+    def test_compaction_moves_no_card_when_running_sessions_cannot_be_read(self):
+        text = ('# Son oturum\n\n## 2026-09-21 12:00 · newest · a1111111\nNEWEST_CARD\n\n'
+                '## 2026-09-20 10:00 · older · c3333333\nOLDER_CARD ' + 'older detail ' * 90 + '\n')
+        last = self.write('Last-Session.md', text)
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000})
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'memory.sqlite3').write_bytes(b'not a database ' * 512)
+        # companion-compact refuses a damaged index first; checkpoint's own compaction does not (beyin_v3_checkpoint).
+        report = compact_module.compact(self.vault, self.state, now=NOW)['files']['Last-Session.md']
+        self.assertEqual(last.read_text(encoding='utf-8'), text, 'an unreadable session record moves no card')
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertFalse((self.directory / 'Arşiv').exists())
+
     def test_private_source_decisions_are_not_promoted_to_internal_ledger(self):
         cards = ['---\n{"visibility":"private"}\n---\n# Son oturum\n\n']
         cards += [f'## 2026-09-{day:02d}: PRIVATE_CARD_{day}\n**Karar:** PRIVATE_ONLY_{day}\n' + FILLER * 5 + '\n'
@@ -1250,6 +1290,11 @@ class CompactionRaceTest(unittest.TestCase):
         self.assertEqual(report['over_limit'], ['Last-Session.md'])
         self.assertIn('Memory hygiene: Last-Session.md is', companion_module.hygiene_notice(report))
 
+    def test_hygiene_without_state_uses_the_default_limits(self):
+        report = companion_module.hygiene(self.vault)
+        self.assertEqual(report['limits'], companion_module.LIMITS)
+        self.assertEqual(report['over_limit'], ['Last-Session.md'])
+
     def test_compact_rejects_unreadable_identity_without_writing(self):
         blocked = self.vault / 'Blocked Companion'
         blocked.mkdir()
@@ -1372,6 +1417,44 @@ class CompactionRaceTest(unittest.TestCase):
         self.assertEqual(rep['status'], 'over_limit')
         self.assertIn('projects/demo/Threads.md', rep['over_limit'])
         self.assertNotIn('projects/secret_proj', rep['project_directories'])
+
+
+    def test_hygiene_notice_scopes_compaction_advice_to_main_companion(self):
+        project = self.vault / 'projects' / 'demo'
+        project.mkdir(parents=True)
+        (project / 'Threads.md').write_text('x' * 8100, encoding='utf-8')
+
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel):
+                report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+                notice = companion_module.hygiene_notice(report, parallel=parallel)
+                main_line, project_line = notice.splitlines()
+                self.assertIn('Last-Session.md', main_line)
+                self.assertIn('fresh cards' if parallel else 'companion-compact', main_line)
+                self.assertIn('projects/demo/Threads.md is 8100 chars', project_line)
+                self.assertIn('separate archive note', project_line)
+                self.assertNotIn('companion-compact', project_line)
+
+        self.live.unlink()
+        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+        notice = companion_module.hygiene_notice(report)
+        self.assertIn('projects/demo/Threads.md is 8100 chars', notice)
+        self.assertNotIn('companion-compact', notice)
+
+    def test_project_handoff_notice_defers_archiving_during_parallel_sessions(self):
+        project = self.vault / 'projects' / 'demo'
+        project.mkdir(parents=True)
+        (project / 'Last-Session.md').write_text('x' * 3100, encoding='utf-8')
+        self.live.unlink()
+        (self.directory / 'Threads.md').write_text('x' * 8100, encoding='utf-8')
+
+        report = companion_module.hygiene(self.vault, self.state, include_projects=True)
+        main_line, project_line = companion_module.hygiene_notice(report, parallel=True).splitlines()
+        self.assertIn('Threads.md is 8100 chars', main_line)
+        self.assertIn('companion-compact', main_line)
+        self.assertIn('projects/demo/Last-Session.md is 3100 chars', project_line)
+        self.assertIn('After other sessions finish', project_line)
+        self.assertNotIn('companion-compact', project_line)
 
 
 if __name__ == '__main__':

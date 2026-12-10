@@ -3,6 +3,7 @@
 Reads files only: no model call, no network, no write. Code (fenced blocks and inline spans) is
 skipped so examples in skills never count, and a link that leaves the vault is not ours to judge.
 """
+from heapq import merge
 import os
 from pathlib import Path
 import re
@@ -11,11 +12,11 @@ import unicodedata
 from urllib.parse import unquote
 
 # A fence closes only on a run of the same character at least as long; an unclosed one runs to the end.
-FENCE = re.compile(r'(?ms)^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)')
-INLINE = re.compile(r'(`+)[^\n]*?\1')
-COMMENT = re.compile(r'(?s)<!--.*?-->|%%.*?%%')
-WIKI = re.compile(r'!?\[\[([^\]\n]+)\]\]')
-LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\)')
+FENCE_START = re.compile(r'^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n', re.MULTILINE)
+FENCE = re.compile(FENCE_START.pattern + r'.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)', re.MULTILINE | re.DOTALL)
+# A masked comment can occur within a Markdown label, but must not splice a link or target.
+WIKI = re.compile(r'!?\[\[([^\]\n\x00]+)\]\]')
+LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n\x00]+>|(?:[^()\s\x00]|\([^()\s\x00]*\))+)(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\)')
 SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 DRIVE = re.compile(r'^(?:[A-Za-z]:[\\/]|\\\\)')  # a drive or a UNC share, not a one-letter URI
 PLACEHOLDER = set('<>{}*$')
@@ -96,12 +97,48 @@ def _note_index(vault):
     return keys
 
 
+def _comment_candidates(text, opener, closer):
+    """Yield each complete comment candidate, keeping the closing search forward-only."""
+    start, close = text.find(opener), -1
+    while start != -1:
+        after_opener = start + len(opener)
+        if close < after_opener:
+            close = text.find(closer, after_opener)
+            if close == -1:
+                return
+        yield start, close + len(closer), True
+        start = text.find(opener, after_opener)
+
+
 def _blank_code(text):
-    """Blank code while keeping every newline, so reported line numbers stay true."""
-    def lines(match):
-        return '\n' * match.group(0).count('\n')
-    text = INLINE.sub(lambda match: ' ' * len(match.group(0)), FENCE.sub(lines, text))
-    return COMMENT.sub(lines, text)
+    """Blank code and comments while keeping every newline, so line numbers stay true."""
+    from beyin_v3_lint import _inline_code_candidates
+
+    def inline_candidates():
+        offset = 0
+        for line in text.split('\n'):
+            for start, stop in _inline_code_candidates(line):
+                yield offset + start, offset + stop, False
+            offset += len(line) + 1
+
+    # A fence wins at the same opening offset as an inline span. Find its end only if selected.
+    fences = ((match.start(), match.start(), True) for match in FENCE_START.finditer(text))
+    candidates = merge(fences, inline_candidates(), _comment_candidates(text, '<!--', '-->'),
+                       _comment_candidates(text, '%%', '%%'))
+    parts, kept = [], 0
+    for start, stop, is_comment in candidates:
+        if start < kept:
+            continue
+        if start == stop:
+            stop = FENCE.match(text, start).end()
+            blank = '\n' * text.count('\n', start, stop)
+        elif is_comment:
+            blank = '\n' * text.count('\n', start, stop) or '\x00'
+        else:
+            blank = ' ' * (stop - start)
+        parts.extend((text[kept:start], blank))
+        kept = stop
+    return ''.join(parts) + text[kept:]
 
 
 def _inside(vault, path):
@@ -204,7 +241,7 @@ def _wiki_dead(vault, source, target, index):
 
 
 def _link_dead(vault, source, target, index):
-    target = unquote(target.strip('<>')).split('#', 1)[0].split('?', 1)[0].strip()
+    target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0]).strip()
     if not target or target.startswith('//') or PLACEHOLDER & set(target):
         return None
     if SCHEME.match(target) and not _absolute(target):  # `C:\\x` is a drive, not a one-letter URI

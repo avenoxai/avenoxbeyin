@@ -186,15 +186,25 @@ def _agents_bytes(original, owner, remove, replace):
     if content.count(start) != 1 or content.count(end) != 1:
         raise ValueError("Ambiguous OpenBot markers; inspect AGENTS.md manually")
     pos = content.index(start)
-    match = OWNER.match(content, pos + len(start) + 1)
+    eol = b"\r\n" if content.startswith(b"\r\n", pos + len(start)) else b"\n"
+    match = OWNER.match(content, pos + len(start) + len(eol))
     if match:
         found = match[1].decode()
         for existed in (False, True):
             frame = _block(found, existed)
-            index = pos - int(existed)
+            if eol != b"\n":
+                frame = frame.replace(b"\n", eol)
+            index = pos - (len(eol) if existed else 0)
             if index >= 0 and content.startswith(frame, index):
                 _check_owner(found, owner, replace)
-                replacement = b"" if remove else _block(owner, existed)
+                if remove:
+                    replacement = b""
+                elif found == owner:
+                    replacement = frame
+                else:
+                    replacement = _block(owner, existed)
+                    if eol != b"\n":
+                        replacement = replacement.replace(b"\n", eol)
                 updated = content[:index] + replacement + content[index + len(frame):]
                 return updated if updated or existed else None
     raise ValueError("Unrecognized or edited OpenBot block; inspect AGENTS.md manually")
@@ -203,11 +213,23 @@ def _agents_bytes(original, owner, remove, replace):
 def _skill_bytes(original, owner, remove, replace):
     if original is not None:
         marker = OWNER.search(original)
-        if marker is None or original != _skill(marker[1].decode()):
+        if marker is None:
             if remove:
                 return original
             raise ValueError("Existing OpenBot skill has no matching installer template; preserved")
-        _check_owner(marker[1].decode(), owner, replace)
+        found = marker[1].decode()
+        expected_lf = _skill(found)
+        expected_crlf = expected_lf.replace(b"\n", b"\r\n")
+        if original not in (expected_lf, expected_crlf):
+            if remove:
+                return original
+            raise ValueError("Existing OpenBot skill has no matching installer template; preserved")
+        _check_owner(found, owner, replace)
+        if remove:
+            return None
+        if found == owner:
+            return original
+        return _skill(owner).replace(b"\n", b"\r\n") if original == expected_crlf else _skill(owner)
     return None if remove else _skill(owner)
 
 

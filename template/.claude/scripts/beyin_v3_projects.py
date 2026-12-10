@@ -390,7 +390,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
     raise ValueError("unknown project-scope action: " + str(action))
 
 
-STANDARD_PROJECT_FOLDERS = ('projects', 'Projeler', 'projeler', 'Projects', '🏰 300-Projects', '300-Projects')
+
 
 
 def candidate_project_folders(vault_root=None) -> list[str]:
@@ -544,6 +544,8 @@ def _project_rule_triggers(store, query):
 
 
 def _query_mentions(key, query):
+    # casefold() keeps İ as i + U+0307 and ı apart from i: "izmir", "İZMİR" and "İzmir" name one project.
+    key, query = (text.replace('i\u0307', 'i').replace('ı', 'i') for text in (key, query))
     return len(key) >= 3 and re.search(r'(?<![\w\-])' + re.escape(key) + r'(?![\w\-])', query)
 
 

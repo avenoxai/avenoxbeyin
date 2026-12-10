@@ -46,6 +46,8 @@ Each local submission can receive Beyin context there. A terminal opened outside
 the vault can resume the same conversation and receives no **new** context.
 Earlier messages remain in that conversation’s history.
 
+On a Hermes revision the package does not support, the plugin still serves messaging channels, but the local CLI and TUI receive no automatic context. The plugin notes this when Hermes loads it, and `py -3 beyin.py doctor` (`--human` too) then reports on the Hermes line that the local CLI/TUI automatic context is off while messaging channels are unaffected. Run `check` above against the checkout for the exact revision and the supported builds.
+
 To undo the Hermes change, run the following from the vault and restart Hermes. Do this
 before changing Hermes revisions. After an upgrade, use `check` on the new checkout
 to see whether this Beyin package supports it.
@@ -344,6 +346,12 @@ turunun etiketini, o da yoksa vault'u taşır. Bu etiket yalnız eklenti süreci
 Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilitleyip yeniden yazabilir.
 
 #### Güncellemeden sonra yerel oturumlar ve kanallar
+
+Beyin 3.21.0 dahil, Beyin güncellemesi diskteki eklentiyi yeniler; çalışan Hermes arka ucu
+önceki sürümü kullanmaya devam edebilir. Beyin eklentisini etkinleştirdiğin profilde çalışan
+işler bitince gateway servisini yeniden başlat veya elle başlattığın `hermes serve` / Desktop
+arka ucunu kapatıp yeniden aç. Birden çok profil varsa yalnız ilgili profilleri yeniden başlat.
+Bu adım yerel CLI/TUI uyarlamasından ayrıdır; Beyin güncelleyicisi servisleri yeniden başlatmaz.
 
 - **Normal CLI ve TUI.** Yukarıdaki uyarlamayı kullandığın Hermes kaynak kopyasına uygula.
   Profili kullanan gateway ve istemcileri yeniden başlat. Kasada veya altında açtığın

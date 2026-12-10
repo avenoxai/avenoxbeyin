@@ -204,9 +204,12 @@ Düzeltme dört parçadır:
   klasöründeki `companion-limits.json` dosyasına yazılır. Eski sürümler bilinmeyen tercih
   alanını reddettiği için bu seçim rollback sonrasında hook'ları bozmaz; karşılığında ayar
   makineye özeldir. Bozuk bir sınır dosyası sessizce ezilmez, varsayılanlar kullanılır.
-- **Görünürlük.** Sınır aşılırsa companion bağlamının ilk satırı tek bir `Memory hygiene:`
-  uyarısıdır. Uyarı dosya adını, gerçek boyutu ve sınırı yazar, ajana dosyayı baştan sona
-  okumamasını ve `companion-compact` çalıştırmasını söyler. Uyarı bağlam bütçesinin
+- **Görünürlük.** Sınır aşılırsa companion bağlamı `Memory hygiene:` uyarısıyla başlar.
+  Uyarı dosya adını, gerçek boyutu ve sınırı yazar. Ana companion için
+  `companion-compact` önerir. Proje dosyaları için ayrı bir uyarı, eski kayıtları
+  olduğu gibi ayrı bir arşiv notuna taşımayı önerir. Paralel oturum bildirimi açıkken
+  proje `Last-Session.md` uyarısı arşivlemeyi diğer oturumlar bitene kadar erteler.
+  Uyarı bağlam bütçesinin
   içindedir. Paralel oturum bildirimi açıkken `Last-Session.md` sınırı aşılırsa uyarı,
   başka oturumların taze kartlarını sırf uyarıyı kaldırmak için arşivlememeyi söyler.
   Mevcut dosyayı sığdıran, 1.000 karaktere yuvarlanmış `--last-session-chars` önerisini
@@ -234,8 +237,13 @@ Düzeltme dört parçadır:
   dışındaki bir kaynağın açılış payı kullanılabilir bir parçaya yetmiyorsa (50 karakter ve altı)
   yarım başlık yerine tek satırlık `[omitted (<N> chars); read source]` işareti gelir (#916).
   `doctor` her companion dosyasının açılış payını `companion_opening.files` altında (`chars`,
-  `share`, `clipped`, `omitted`) aynı referans açılışla verir. `chars` dosyanın değil açılışa
-  giren bölümün boyudur (örneğin `Journal.md`'de son kayıt, `Threads.md`'de açık konular bölümü);
+  `share`, `clipped`, `omitted`, `rendered_chars`) aynı referans açılışla verir. `chars` dosyanın değil
+  açılış için değerlendirilen bölümün boyudur (örneğin `Journal.md`'de son kayıt, `Threads.md`'de
+  açık konular bölümü). `share` ayrılan pay, `rendered_chars` ise kaynak başlığı hariç, varsa
+  işaret dahil oluşturulan metnin boyudur. Kimlik dosyalarında `source_chars` işaretleri saymaz.
+  Üst düzey `rendered_chars` ve `client_units` referans metnin tamamını sırasıyla karakter ve
+  Claude Code'un UTF-16 birimiyle ölçer; gerçek oturumun ek bildirimlerini veya istemcide
+  teslim edilen metni ölçmez.
   `clipped` bu bölümün tamamının gelmediğini söyler (`share` < `chars`; gerekçeleri atılan
   kurallar ve yalnız özetiyle gelen konular dahil). Etkin kimlik dosyası yalnız bu işaretle geliyorsa ya da 400 karakterin altına
   kırpılıyorsa `companion_opening.status` `warn` olur ve `--human` çıktısında tek satır görünür.
@@ -255,7 +263,15 @@ Düzeltme dört parçadır:
   ve her konu başlığının en yeni kaydı yerinde kalır. Threads'te `## Active`/`## Aktif`/`## Açık`
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
-  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Arşiv `visibility: private` işaretlidir;
+  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Tek istisna #1289: arşiv bir klasör derinde
+  olduğu için düz bir paragraf satırındaki tek satırlık `[metin](../yol)` ve `![alt](../yol)`
+  bağlantısının hedefine bir `../` daha eklenir; bağlantı arşivden aynı dosyaya gider, `#başlık`,
+  başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları
+  ve satır içi kod, HTML ve HTML yorumları, `%%` yorumları ve matematik, alıntı blokları,
+  girintili ya da liste içi kod, referans tanımları (`[x]: ../yol`), tablolar, dipnotlar, wiki
+  bağlantıları, URL'ler, `/` ve `#` ile başlayan hedefler, `../` ile başlamayan göreli hedefler
+  (`not.md`, `./not.md`) ve kasanın dışına çıkan hedefler. Paragrafında ya da dosyada
+  ayrıştırması belirsiz bir yapı varsa bağlantı da olduğu gibi kalır. Arşiv `visibility: private` işaretlidir;
   otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Canlı dosyada
   arşiv yolunu gösteren tek bir satır kalır. Frontmatter, kod blokları, CRLF satır sonları
   ve tarihsiz yapı korunur. Taşınacak tarihli kayıt yoksa ya da taşımadan sonra dosya

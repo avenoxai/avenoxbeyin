@@ -158,6 +158,19 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         # No raw body from broken note leaked
         self.assertNotIn('Bozuk not metni', text)
 
+    def test_indexed_numbered_note_is_not_listed_as_unreadable(self):
+        """A numbered name beside its name is indexed; only a broken note asks the person to act."""
+        _, vault, _, env = self._make_vault()
+        (vault / 'notes').mkdir(parents=True, exist_ok=True)
+        (vault / 'notes/Sezon.md').write_text('# Sezon\n\nBirinci sezon.\n', encoding='utf-8')
+        (vault / 'notes/Sezon 2.md').write_text('# Sezon 2\n\nİkinci sezon.\n', encoding='utf-8')
+        (vault / 'notes/bozuk-not.md').write_text('---\nrevision: invalid\n---\nBozuk.\n', encoding='utf-8')
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        sec_attention = _section_text(done.stdout.decode('utf-8'), 'Sizden beklenen')
+        self.assertIn('notes/bozuk-not.md', sec_attention)
+        self.assertNotIn('Sezon 2.md', sec_attention)
+
     def test_same_session_receipts_grouped_and_evidence_status_privacy_safe(self):
         """Receipts in the same session merge to one line; private and missing refs handled cleanly."""
         _, vault, _, env = self._make_vault()
@@ -305,6 +318,14 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertTrue(sec_done, 'Empty done section must still have a calm Turkish sentence')
         self.assertTrue(sec_pending, 'Empty pending section must still have a calm Turkish sentence')
         self.assertTrue(sec_attention, 'Empty attention section must still have a calm Turkish sentence')
+
+    def test_clean_vault_does_not_claim_unchecked_lengths(self):
+        """A clean vault must not print the false unchecked-lengths warning (#1243)."""
+        _, vault, _, env = self._make_vault()
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        text = done.stdout.decode('utf-8')
+        self.assertNotIn('Dosya uzunluklarının tamamı kontrol edilemedi.', text)
 
     def test_unavailable_thread_source_does_not_report_empty_pending_work(self):
         _, vault, state, env = self._make_vault()

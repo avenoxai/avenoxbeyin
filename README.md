@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.20.0** ile bir oturumda hangi notların yazıldığını görebilir, geri alma planını dosyalara dokunmadan inceleyebilirsin. [Sürüm notu](docs/v3/releases/3.20.0.md) · [Önceki sürüm](docs/v3/releases/3.19.0.md).
+> **V3.24.0** kurulu sürümü gösteren `beyin.py --version` seçeneğini ekler; sıkıştırma sonrası açılış bütçesi, Threads adımları, arşiv bağlantıları ve Windows ekran ölçeği için düzeltmeler getirir. [Sürüm notu](docs/v3/releases/3.24.0.md) · [Önceki sürüm](docs/v3/releases/3.23.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -109,7 +109,11 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 **İsteğe bağlı paket:** [Video motoru](extras/video-motoru/README.md), boş başlayıp her videoda markanı ve düzeltmelerini not alarak gelişen bir video skill'i. Kurucu onu getirmez; istersen `skill-import` ile alırsın.
 
+Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
+
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
+
+Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) iki yol verir: OpenAI görsel API'siyle paralel üretim ya da Codex üyeliğinin kotasıyla üretim. Stil getirmez; brifi ve referansları sen verirsin.
 
 </details>
 
@@ -131,7 +135,7 @@ Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı refer
 
 İstemcilerin hook ve güven akışları farklıdır. Codex Desktop'ta açık skill kullanımı ile otomatik hook teslimi aynı şey değildir; otomatik Desktop akışı henüz doğrulanmış sayılmaz. [Gerçek istemci kontrolleri](docs/v3/LIVE-CLIENTS.md).
 
-Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md).
+Başka proje klasörlerinde çalışırken merkezi beynine erişmek için [isteğe bağlı global köprü](docs/v3/GLOBAL-BRIDGE.md) var. Bir projeyi tek cümleyle bağlamak için bir kez `beyin.py kapi kur`, sonra proje klasöründe ajana "hafızamı burada kullan" de: [Kapı](docs/v3/KAPI.md). Birden çok bağımsız Git deposuyla çalışıyorsan her depoyu kendi yerinde bağlayıp son oturum özetini klasör yoluyla seçebilirsin. [İki depolu örnek](docs/v3/KAPI.md#birden-çok-git-deposuyla-çalışma)
 
 ## Bir kaynağı tek tuşla yakala
 
@@ -171,6 +175,7 @@ Güncellemek için ajanına **“beynimi güncelle”**, sorun varsa **“beyin-
 python3 beyin.py update --check   # Yeni sürümü kontrol et
 python3 beyin.py update          # Güncelle
 python3 beyin.py doctor          # Kurulumu ve bağlantıları kontrol et
+python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
 ```
 
 **Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime
-from itertools import zip_longest
+from itertools import chain, zip_longest
 import functools
 import difflib
 import hashlib
@@ -336,9 +336,20 @@ def sensitive_fold(name):
     return unicodedata.normalize('NFC', text.replace('̇', '')).translate(_SENSITIVE_FOLD)
 
 
+# "Yazar kasa" is a cash register, not a vault (#1207); the joined "yazarkasa" already passed.
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')
+
+
+def sensitive_words(words):
+    """Folded name words that count for privacy: a kasa word right after "yazar" names a device."""
+    return [word for i, word in enumerate(words)
+            if not (i and words[i - 1] == 'yazar' and _KASA_WORD.fullmatch(word))]
+
+
 def sensitive_excluded(name):
     """True when a directory name carries a kasa-class word (any position, any case/normal form)."""
-    return any(SENSITIVE_WORDS.fullmatch(word) for word in re.findall(r'[^\W\d_]+', sensitive_fold(name)))
+    words = sensitive_words(re.findall(r'[^\W\d_]+', sensitive_fold(name)))
+    return any(SENSITIVE_WORDS.fullmatch(word) for word in words)
 
 
 def sensitive_source(source):
@@ -395,8 +406,8 @@ def _rejected_inference(record):
 
     Old sources may use status=rejected; status is still the task lifecycle field.
     """
-    return (record.get("kind") in ("inference", "preference") and
-            (record.get("validity") == "rejected" or record.get("status") == "rejected"))
+    return (_rejection_kind(record) and
+            (record.get("validity") == "rejected" or _marker(_status_value(record)) == "rejected"))
 
 
 # A note whose own status says it was replaced is history, like a note another trusted note
@@ -408,14 +419,32 @@ RETIRED_STATUSES = frozenset(("superseded", "retired", "archived", "archive", "d
 _STATUS_FOLD = str.maketrans("ŞşĞğÜüÇçÖöİIı", "SsGgUuCcOoiii")
 
 
+def _status_value(record):
+    """The status field, or its Turkish alias `durum` when the status is missing or blank."""
+    value = record.get("status")
+    if (value is None or (isinstance(value, str) and not value.strip())) and record.get("durum") is not None:
+        value = record.get("durum")
+    return value
+
+
+def _marker(value):
+    """A whole trust or rejection marker, case and Turkish-letter folded; '' when not a string.
+
+    Unlike a lifecycle status, a marker is never its first word: `untrusted-source-review` is not one.
+    """
+    return unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold() if isinstance(value, str) else ""
+
+
+def _rejection_kind(record):
+    return _marker(record.get("kind")) in ("inference", "preference")
+
+
 def _status_word(record):
     """First word of the status, case and Turkish-letter folded; missing status means active.
 
     A task without a status is not active: task_create always writes one.
     """
-    value = record.get("status")
-    if (value is None or (isinstance(value, str) and not value.strip())) and record.get("durum") is not None:
-        value = record.get("durum")
+    value = _status_value(record)
     if not isinstance(value, str) or not value.strip():
         return "" if record.get("kind") == "task" else "active"
     word = re.match(r"[^\W_]+", unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold())
@@ -428,6 +457,12 @@ def _status_allowed(record, allowed):
     return word not in RETIRED_STATUSES if allowed is None else word in allowed
 
 
+def _untrusted(record):
+    """Untrusted marker in trust, status (or durum) or kind, folded like the retirement gate."""
+    return record.get("trusted") is False or "untrusted" in (
+        _marker(record.get("trust")), _marker(_status_value(record)), _marker(record.get("kind")))
+
+
 def _allowed_statuses(statuses):
     if statuses is None:
         return None
@@ -437,9 +472,12 @@ def _allowed_statuses(statuses):
 
 
 CLOSED_TASK_STATUSES = frozenset((
-    "done", "cancelled", "canceled", "kapandi", "completed",
+    "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
+
+
+TASK_SEARCH_FIELDS = ("next_action", "completion_criterion")
 
 
 def _is_task(record):
@@ -478,9 +516,7 @@ def _supersedes_key(value):
 
 
 def _trusted_record(record):
-    return (record.get("trust") != "untrusted" and record.get("trusted") is not False
-            and record.get("status") != "untrusted" and record.get("kind") != "untrusted"
-            and not _rejected_inference(record))
+    return not _untrusted(record) and not _rejected_inference(record)
 
 
 def _cyclic_supersedes(edges):
@@ -590,8 +626,11 @@ def resolve_supersedes(records):
 
 
 _WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
-# A destination is <angle bracketed> (may hold spaces) or a bare path; an optional "title" may follow.
-_MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|([^()<>\s]+))(?:\s+\"[^\"]*\")?\s*\)")
+# A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
+# balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
+_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
+                            r"(?:\s+\"[^\"]*\")?\s*\)")
+
 
 
 def _link_fold(value):
@@ -604,9 +643,12 @@ def _link_fold(value):
 def _link_keys(record):
     """Vault-relative link targets in a record's text: [[wikilinks]] by name, Markdown links by path.
 
-    A Markdown link is resolved against the note's folder; URLs and in-page anchors are skipped.
+    A Markdown link is resolved against the note's folder; URLs, in-page anchors and links quoted
+    in code are skipped.
     """
     text = record.get("text") if isinstance(record.get("text"), str) else ""
+    from beyin_v3_lint import _lines_outside_code
+    text = "\n".join(line for _, line in _lines_outside_code(text))
     keys = []
     for match in _WIKI_LINK.finditer(text):
         keys.append((match.group(0), _supersedes_key(match.group(0))))
@@ -1438,14 +1480,14 @@ def _query_compounds(query, terms):
     return terms, alternatives
 
 
-def _fold_query_roots(term_counts, terms, ignored, compounds=None):
+def _fold_query_roots(term_counts, terms, ignored, compounds=None, *, related_counts=()):
     """Count each note's _query_roots occurrences under the query term, in place.
 
     compounds (_query_compounds) fold the same way where neither the term nor its root is in the note.
     """
     term_counts = list(term_counts)
     alternatives = _query_roots(terms, lambda token: sum(1 for counts in term_counts if token in counts), ignored)
-    for counts in term_counts:
+    for counts in chain(term_counts, related_counts):
         for term, root in alternatives.items():
             if root in counts:
                 counts[term] += counts.pop(root)
@@ -1505,6 +1547,18 @@ def _name_match_score(record, terms):
     return best_score
 
 
+def inside_nested_checkout(root, target):
+    """Check a resolved target already proven inside root for an intervening checkout."""
+    if target == root:
+        return False
+    for folder in target.parents:
+        if folder == root:
+            break
+        if os.path.lexists(folder / '.git'):
+            return True
+    return False
+
+
 def _path_redirected(path):
     """Symlinks and Windows reparse points require a fresh realpath check."""
     try:
@@ -1513,6 +1567,10 @@ def _path_redirected(path):
         # Let the original resolver/type check decide missing or inaccessible paths.
         return True
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+
+
+class ReadBudgetExceeded(Exception):
+    """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
 
 
 class MemoryStore:
@@ -1572,8 +1630,10 @@ class MemoryStore:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
             # Stable across a supported vault move, distinct for a new index at the same path.
-            created = db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
-            if created.rowcount and os.path.lexists(self.state_dir / 'writes.sqlite3'):
+            # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
+            before = db.total_changes
+            db.execute("INSERT OR IGNORE INTO metadata VALUES ('index_id', lower(hex(randomblob(16))))")
+            if db.total_changes != before and os.path.lexists(self.state_dir / 'writes.sqlite3'):
                 # A rebuilt index may sit beside a previous index's log. Keep that log intact,
                 # even if locked, and persist the new log choice before any writer can use it.
                 db.execute("INSERT OR REPLACE INTO metadata SELECT 'write_log_generation', value FROM metadata "
@@ -1638,6 +1698,8 @@ class MemoryStore:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
             raise ValueError("source missing or outside vault")
+        if inside_nested_checkout(self.vault_root, target):
+            raise ValueError("source belongs to a nested Git repository")
         return Path(value).as_posix()
 
     def _validate(self, record, *, _resolved_source=None):
@@ -1681,7 +1743,7 @@ class MemoryStore:
         for field in ("project", "kind", "status", "updated_at"):
             if field in record and not isinstance(record[field], str):
                 raise ValueError(field + " must be a string")
-        if record.get("kind") in ("inference", "preference"):
+        if _rejection_kind(record):
             if record.get("validity", "current") not in ("current", "rejected"):
                 raise ValueError("inference validity must be current or rejected")
             for field in ("rejected_reason", "rejected_at"):
@@ -1787,9 +1849,7 @@ class MemoryStore:
         # trail. Later clean notes at a retired path have sequences past the cutoff.
         if rows[-1][0] <= quarantined.get(boundary.get("source"), 0):
             return []
-        if (effective_visibility(boundary) not in allowed or boundary.get("trust") == "untrusted" or
-                boundary.get("trusted") is False or boundary.get("status") == "untrusted" or
-                boundary.get("kind") == "untrusted"):
+        if effective_visibility(boundary) not in allowed or _untrusted(boundary):
             return []
         if current:
             try:
@@ -1802,9 +1862,7 @@ class MemoryStore:
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
                  "record": dict(record, remote_allowed=False) if boundary.get('remote_allowed') is False else record}
                 for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
-                row[0] > quarantined.get(record.get("source"), 0) and
-                record.get("trust") != "untrusted" and record.get("trusted") is not False and
-                record.get("status") != "untrusted" and record.get("kind") != "untrusted"]
+                row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
         self._require_writable()
@@ -1915,9 +1973,7 @@ class MemoryStore:
         for record in records:
             if sensitive_source(record.get("source")):
                 continue
-            if (effective_visibility(record) not in allowed or record.get("trust") == "untrusted" or
-                    record.get("trusted") is False or record.get("status") == "untrusted" or
-                    record.get("kind") == "untrusted" or _rejected_inference(record)):
+            if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record):
                 continue
             source = record.get("source", "")
             if source_directory is not None and Path(source).parent.as_posix() != source_directory:
@@ -2011,7 +2067,7 @@ class MemoryStore:
         """(weight, shared_count, record) for every candidate; see the strict comment for the formula."""
         frequency = {}
         for vocabulary in vocabularies.values():
-            for token in vocabulary:
+            for token in terms & vocabulary:
                 frequency[token] = frequency.get(token, 0) + 1
         total = max(1, len(vocabularies))
         idf_max = math.log((total + 1) / 2) + 1
@@ -2064,7 +2120,7 @@ class MemoryStore:
     CLOSED_TASK_PENALTY = 50.0
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None):
+                       factors=None, task_field_matches_only=frozenset()):
         """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
 
         A raw shared-term count favours whichever note has the largest vocabulary, so one long
@@ -2090,7 +2146,7 @@ class MemoryStore:
                 weight *= factors[record["id"]]
             if name_scores and record["id"] in name_scores:
                 weight += self.NAME_MATCH_WEIGHT * name_scores[record["id"]]
-            if is_due_task(record, today_iso):
+            if record["id"] not in task_field_matches_only and is_due_task(record, today_iso):
                 weight += self.DUE_BONUS
             elif allowed_statuses is None and _is_closed_task(record):
                 weight -= self.CLOSED_TASK_PENALTY
@@ -2196,23 +2252,30 @@ class MemoryStore:
         with self._connect() as db:
             return [json.loads(row[0]) for row in db.execute("SELECT payload FROM records ORDER BY id")]
 
+    @staticmethod
+    def _homepage_dependent(records):
+        """True when _homepage_policy resolves these records against the full index."""
+        return any(r.get('workspace_homepage') is True or '<!-- beyin-field:' in r.get('text', '')
+                   or '<!-- beyin-homepage-create:' in r.get('text', '') for r in records)
+
     def _homepage_policy(self, records, available=None):
         # Import only for this opt-in format; ordinary vault retrieval stays unchanged.
-        if not any(r.get('workspace_homepage') is True or '<!-- beyin-field:' in r.get('text', '')
-                   or '<!-- beyin-homepage-create:' in r.get('text', '') for r in records):
+        if not self._homepage_dependent(records):
             return records
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None):
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
         rejected_only inverts the rejection gate alone, for rejected_matches: the same
         scope applies to history that is looked up but never delivered. records lets a
         caller narrow the returned set. Homepage dependencies are resolved against
         the full index, never just that subset. Ordinary subsets need no table scan.
+        max_read bounds the bytes the freshness gate reads in total; past it the gate
+        raises ReadBudgetExceeded instead of returning a partial answer.
         """
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -2226,11 +2289,12 @@ class MemoryStore:
         scopes = read_project_scopes(self.vault_root) if project is not None else None
         eligible = []
         stale_count = 0
+        remaining = max_read
         for record in records:
             # Old indexes can still hold these notes until the next sync. Never deliver them.
             if sensitive_source(record.get("source")):
                 continue
-            if effective_visibility(record) not in allowed or record.get("trust") == "untrusted" or record.get("trusted") is False or record.get("status") == "untrusted" or record.get("kind") == "untrusted" or _rejected_inference(record) != rejected_only:
+            if effective_visibility(record) not in allowed or _untrusted(record) or _rejected_inference(record) != rejected_only:
                 continue
             if project is not None:
                 if scopes is None:
@@ -2243,7 +2307,16 @@ class MemoryStore:
                         continue
             try:
                 self._source(record["source"])
-                actual = hashlib.sha256((self.vault_root / record["source"]).read_bytes()).hexdigest()
+                path = self.vault_root / record["source"]
+                if remaining is None:
+                    raw = path.read_bytes()
+                else:
+                    with open(path, "rb") as handle:
+                        raw = handle.read(remaining + 1)
+                    remaining -= len(raw)
+                    if remaining < 0:
+                        raise ReadBudgetExceeded
+                actual = hashlib.sha256(raw).hexdigest()
                 if actual != record.get("source_sha256"):
                     stale_count += 1
                     continue
@@ -2287,6 +2360,17 @@ class MemoryStore:
                         if not _path_key(str(record.get("source", ""))).startswith("receipts/")
                         and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
                              or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
+        screen_task_fields = False
+        redact_task_fields = None
+        if explicit and not strict and not snapshot:
+            try:
+                from beyin_v3_preferences import read as read_preferences
+                screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
+                if screen_task_fields:
+                    from beyin_v3_secrets import redact as redact_task_fields
+            except (ImportError, OSError, ValueError):
+                # Standalone readers and invalid settings cannot safely expose these fields.
+                screen_task_fields = True
         scanned = []
         for record in eligible:
             if record["id"] in superseded:
@@ -2298,6 +2382,14 @@ class MemoryStore:
                 key = _path_key(source)
                 if source.startswith(self.STRICT_EXCLUDE) and not _matches_keep(key, strict_keep_prefixes):
                     continue
+            if screen_task_fields and _is_task(record):
+                # Hand-edited Markdown can carry unscreened metadata in an existing index.
+                record = dict(record)
+                for key in TASK_SEARCH_FIELDS:
+                    if redact_task_fields is None:
+                        record.pop(key, None)
+                    elif isinstance(record.get(key), str):
+                        record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
             scanned.append(record)
         multi = also is not None and also != query
         if multi and today is None:
@@ -2372,6 +2464,7 @@ class MemoryStore:
         ranked = []
         vocabularies = {}
         term_counts = {}
+        task_counts_without_fields = {}
         name_scores = {}
         methods = {}
         if terms and count_cache is None:
@@ -2400,13 +2493,22 @@ class MemoryStore:
                 search_body = _STOCK_RULE_HEADING.sub("", search_body)
             counts = (count_cache.counts(search_body + " " + _json(record["facts"]) + " " + title_text + " " + alias_text + " " + source_stem)
                       if terms else Counter())
+            if terms and explicit and not strict and not snapshot and _is_task(record):
+                fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS
+                                  if isinstance(record.get(key), str))
+                if fields.strip():
+                    # A new metadata-only hit can earn lexical weight but must not jump to the
+                    # top of an unrelated search just because the task is overdue.
+                    task_counts_without_fields[record["id"]] = counts.copy()
+                    counts.update(count_cache.counts(fields))
             for stopword in STOPWORDS & counts.keys():
                 del counts[stopword]
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score
         # Root use is counted over every scanned note, so the counts are final only after the scan.
-        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds)
+        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds,
+                          related_counts=task_counts_without_fields.values())
         for record in scanned:
             vocabulary = set(term_counts[record["id"]])
             vocabularies[record["id"]] = vocabulary
@@ -2440,8 +2542,8 @@ class MemoryStore:
                 terms = terms | fixes
                 seen = {record["id"] for _, record in ranked}
                 ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
-                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in eligible
-                           if record["id"] in vocabularies and record["id"] not in seen
+                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in scanned
+                           if record["id"] not in seen
                            and terms & vocabularies[record["id"]]]
         if strict and not snapshot:
             ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=name_scores,
@@ -2453,9 +2555,12 @@ class MemoryStore:
                 if min_shared > 1 or dominant_weight < 1:
                     ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
                                                            name_scores, min_shared, dominant_weight)
+            field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                          if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
-                                         today=today, allowed_statuses=allowed_statuses, factors=factors)
+                                         today=today, allowed_statuses=allowed_statuses, factors=factors,
+                                         task_field_matches_only=field_only)
         if mapped:
             typo_fixes.update(mapped)
             for source, targets in mapped.items():

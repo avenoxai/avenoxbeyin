@@ -21,10 +21,25 @@ if _SCRIPTS not in sys.path:
 import beyin_v3_triage as triage_module
 import beyin_v3_hygiene as hygiene_module
 from beyin_entry import human_result
-from tests.v3_package_helpers import inherited_env
+from tests.v3_package_helpers import inherited_env, isolated_env
 
 
 class TriageTest(unittest.TestCase):
+    def test_flat_yaml_values_match_sync_parser(self):
+        # A `#` starts a YAML comment only after whitespace; quotes inside a value are text.
+        from beyin_v3_sync import parse
+        lines = ['title: C# notları', 'baslik: "Bekir\'in planı" # yorum', "durum: Bekir's plan",
+                 'status: done # bitti', 'type:', 'tur: 2 # high']
+        text = '---\n' + '\n'.join(lines) + '\n---\nGövde\n'
+        expected = {'title': 'C# notları', 'baslik': "Bekir'in planı", 'durum': "Bekir's plan",
+                    'status': 'done', 'type': '', 'tur': '2'}
+        metadata, _ = parse(text)
+        self.assertEqual({key: '' if value is None else str(value) for key, value in metadata.items()},
+                         expected)
+        self.assertEqual(triage_module._front_values(text, tuple(expected), fold_values=False), expected)
+        self.assertEqual(hygiene_module._front_values(text, tuple(expected)),
+                         {key: hygiene_module.fold(value) for key, value in expected.items()})
+
     def test_frontmatter_reader_never_consumes_unbounded_body(self):
         import io
         from unittest.mock import Mock
@@ -84,6 +99,20 @@ class TriageTest(unittest.TestCase):
         if marker:
             (self.state / 'companion-bootstrap.json').write_text(json.dumps({'directory': directory}), encoding='utf-8')
         return source
+
+    def test_thread_report_survives_a_date_outside_local_timestamp_range(self):
+        self.thread_source('# Threads\n## Active Threads\n### Topic\n1900-01-01 and 2026-09-01\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+        self.assertEqual(report['open_count'], 1)
+        self.assertEqual([row['last_date'] for row in report['stale_threads']], ['2026-09-01'])
+
+    def test_unsupported_local_timestamps_are_ignored_in_each_date_format(self):
+        from unittest.mock import patch
+        with patch.object(triage_module, 'datetime') as dates:
+            dates.return_value.timestamp.side_effect = OSError('outside platform range')
+            for value in ('1900-01-01', '01.01.1900', '1900/01/01'):
+                with self.subTest(value=value):
+                    self.assertIsNone(triage_module._parse_timestamp(value))
 
     def test_thread_dates_are_latest_valid_iso_mentions_never_mtime(self):
         source = self.thread_source('# Threads\n## Active Threads\n'
@@ -328,6 +357,31 @@ class TriageTest(unittest.TestCase):
         self.assertIn('Undated', human.stdout)
         self.assertEqual(before, {p.relative_to(vault): p.read_bytes() for p in vault.rglob('*') if p.is_file()})
 
+    def test_installed_triage_reports_missing_hygiene_instead_of_a_healthy_inbox(self):
+        # Let earlier launcher dependencies load normally; simulate a broken import
+        # at the triage boundary, where the old fallback returned a healthy report.
+        launcher = """
+import builtins, runpy, sys
+original_import = builtins.__import__
+def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == 'beyin_v3_hygiene' and (globals or {}).get('__name__') == 'beyin_v3_triage':
+        raise ModuleNotFoundError("No module named 'beyin_v3_hygiene'", name=name)
+    return original_import(name, globals, locals, fromlist, level)
+builtins.__import__ = checked_import
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        command = [sys.executable, '-c', launcher, str(self.vault / 'beyin.py'),
+                   '--state', str(self.state), 'triage']
+        env = isolated_env(self.vault.parent / 'home')
+        result = subprocess.run(command, cwd=self.vault, env=env, capture_output=True,
+                                text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn('inbox', result.stdout)
+        error = json.loads(result.stderr)
+        self.assertEqual(error['error'], 'ModuleNotFoundError')
+        self.assertIn('beyin_v3_hygiene', error['message'])
+
     def test_yakala_recommendation_requires_skill_file(self):
         inbox = self.vault / 'inbox'
         inbox.mkdir()
@@ -358,6 +412,28 @@ class TriageTest(unittest.TestCase):
     def test_timestamp_respects_explicit_offset(self):
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+03:00'), self.now)
         self.assertEqual(triage_module._parse_timestamp('2026-10-12T12:00:00Z'), self.now)
+        # ISO 8601 basic offset, as `date +%FT%T%z` and Templater's ZZ token write it.
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00:00+0300'), self.now)
+        self.assertEqual(triage_module._parse_timestamp('2026-10-12T15:00+0300'), self.now)
+
+    def test_stale_task_with_compact_offset_is_dated(self):
+        tasks = self.vault / 'tasks'
+        tasks.mkdir(parents=True)
+        # Without an early offset rejection, 17.09-1260 can be read as a legacy date.
+        for seconds_and_offset, age in (('00+0300', 25.1), ('00+03:00', 25.1),
+                                        ('00+0360', None), ('00+03:60', None),
+                                        ('17.09-1260', None), ('17.09-2460', None)):
+            with self.subTest(seconds_and_offset=seconds_and_offset):
+                (tasks / 'old.md').write_text(
+                    f'---\ntitle: Ofsetli Görev\nstatus: open\nupdated_at: 2026-09-17T12:00:{seconds_and_offset}\n---\nİş.\n',
+                    encoding='utf-8', newline='\n',
+                )
+                report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14, state=self.state)
+                self.assertEqual(report['open_count'], 1)
+                bucket = 'undated' if age is None else 'stale'
+                self.assertEqual((report['stale_count'], report['undated_count']), (0, 1) if age is None else (1, 0))
+                self.assertEqual([(task['title'], task['age_days']) for task in report[f'{bucket}_tasks']],
+                                 [('Ofsetli Görev', age)])
 
     def test_inbox_scanning_with_hygiene_report_and_sync_immunity(self):
         # 1. Emoji inbox folder matching generic INBOX_WORDS
@@ -406,6 +482,18 @@ class TriageTest(unittest.TestCase):
         # Only f1 in '📥 000-Inbox' should be counted (.json, processed and sensitive ignored)
         self.assertEqual(report_default['count'], 1)
         self.assertGreaterEqual(report_default['oldest_days'], 19)
+
+    def test_bom_task_frontmatter_is_read_like_sync_reads_it(self):
+        """Windows Notepad saves UTF-8 with a BOM; sync strips it before the --- line, so triage must too."""
+        tasks = self.vault / 'tasks'
+        tasks.mkdir(parents=True)
+        (tasks / 'done.md').write_text('\ufeff---\n{"id": "done", "kind": "task", "status": "done"}\n---\nBitti.\n',
+                                       encoding='utf-8')
+        (tasks / 'old.md').write_text('\ufeff---\ntitle: Eski BOM Gorevi\nstatus: open\nupdated_at: 2026-09-17\n---\nIs.\n',
+                                      encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual((report['open_count'], report['undated_count']), (1, 0))
+        self.assertEqual([task['title'] for task in report['stale_tasks']], ['Eski BOM Gorevi'])
 
     def test_stale_tasks_detection_sync_immunity_and_waiting_status(self):
         tasks = self.vault / 'tasks'
@@ -473,6 +561,56 @@ class TriageTest(unittest.TestCase):
         open_titles = [t['title'] for t in report.get('stale_tasks', []) + report.get('undated_tasks', [])]
         for name in ['t_bitti.md', 't_cozuldu.md', 't_resolved.md', 't_canceled.md']:
             self.assertNotIn(name, open_titles)
+
+    def test_triage_closes_a_task_by_the_core_status_word(self):
+        # One task file, two surfaces (#761): triage must call a task closed exactly when the core does.
+        import beyin_v3
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        statuses = {'t_emoji.md': 'done ✅', 't_dated.md': 'Done (2026-09-20)',
+                    't_turkish.md': 'Tamamlandı - teslim edildi', 't_plain.md': 'done', 't_active.md': 'active',
+                    't_kapali.md': 'kapalı'}
+        for name, status in statuses.items():
+            (tasks / name).write_text(f'---\ntitle: {name}\nstatus: {status}\nupdated_at: 2026-09-01\n---\nBody\n',
+                                      encoding='utf-8')
+            # task-create writes JSON frontmatter.
+            meta = {'id': name, 'kind': 'task', 'title': 'j_' + name, 'status': status, 'updated_at': '2026-09-01'}
+            (tasks / ('j_' + name)).write_text('---\n' + json.dumps(meta, ensure_ascii=False) + '\n---\nBody\n',
+                                               encoding='utf-8')
+        (tasks / 't_body.md').write_text('# t_body.md\nstatus: Tamamlandı\n', encoding='utf-8')
+        # Headers that only a full frontmatter parse reads: the core closes all three.
+        long_meta = {'id': 'long', 'kind': 'task', 'status': 'done', 'title': 'long', 'facts': {'note': 'x' * 5000}}
+        (tasks / 't_long.md').write_text('---\n' + json.dumps(long_meta) + '\n---\nBody\n', encoding='utf-8')
+        (tasks / 't_bom.md').write_text('\ufeff---\n' + json.dumps({'id': 'bom', 'kind': 'task', 'status': 'done',
+                                                                      'title': 'bom'}) + '\n---\nBody\n',
+                                        encoding='utf-8')
+        (tasks / 't_quoted.md').write_text('---\ntitle: t_quoted.md\nstatus: "done #4"\nupdated_at: 2026-09-01\n---\nB\n',
+                                           encoding='utf-8')
+        # A nested status is not the task status; this task stays open.
+        (tasks / 't_nested.md').write_text('---\ntitle: t_nested.md\nstatus: active\nupdated_at: 2026-09-01\n'
+                                           'facts:\n  status: Tamamlandı\n---\nBody\n', encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        open_titles = sorted(t['title'] for t in report['stale_tasks'] + report['undated_tasks'])
+        core_open = sorted(name for name, status in statuses.items()
+                           if not beyin_v3._is_closed_task({'kind': 'task', 'status': status}))
+        self.assertEqual(core_open, ['t_active.md'])
+        self.assertEqual(open_titles, ['j_t_active.md', 't_active.md', 't_nested.md'])
+        self.assertEqual((report['open_count'], report['stale_count']), (3, 3))
+
+    def test_body_status_is_only_a_legacy_fallback(self):
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        for name, head, body in (
+                ('active', {'status': 'active'}, 'status: Tamamlandı'),
+                ('waiting', {'durum': 'waiting'}, 'status: done'),
+                ('legacy-open', {'status': 'open'}, 'status: Tamamlandı'),
+                ('structured', {'status': [], 'durum': 'Kapalı'}, 'pending'),
+                ('body', {}, 'status: Tamamlandı'),
+                ('example', {}, '```text\nstatus: Tamamlandı\n```')):
+            header = dict(head, title=name, updated_at='2026-09-01')
+            (tasks / (name + '.md')).write_text('---\n' + json.dumps(header) + '\n---\n' + body, encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual(sorted(t['title'] for t in report['stale_tasks']), ['active', 'example', 'structured', 'waiting'])
 
     def test_knowledge_digest_scanning(self):
         knowledge = self.vault / '🧠 500-Knowledge' / 'concepts'

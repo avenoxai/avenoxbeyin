@@ -89,12 +89,15 @@ with tempfile.TemporaryDirectory(prefix="beyin-v3-smoke-") as temporary:
 `python3 beyin.py audit --human` compares eligible notes for overlap and possible
 status contradictions without editing them. `audit knowledge/note.md` limits the
 comparison to one note. Findings are advice, not independently verified facts.
+The vault-wide scan skips archive and template folders, including numbered or decorated
+names such as `📦 900-Archive` and `📋 Templates`.
 
 Chronology comes from each note's own creation/update metadata, never file mtime.
-ISO dates and timezone-free timestamps use UTC; timestamps with `Z` or a signed
-`HH:MM` offset are compared as instants, retaining fractional seconds. Equal or
-unknown dates do not establish a status change. Invalid date values, including
-unrecognized trailing text, do not establish chronology.
+ISO dates and timezone-free timestamps use UTC. Timestamps with `Z` or a signed
+`HH:MM` or `HHMM` offset (such as `+03:00` or `+0300`) are compared as instants,
+retaining fractional seconds. Equal or unknown dates do not establish a status
+change. Invalid date values, including unrecognized trailing text, do not
+establish chronology.
 
 ## JSON input and retrieval
 
@@ -122,8 +125,9 @@ Retrieval JSON accepts `query`, `project`, `audience`, `statuses`, `limit`, and
 `budget_chars`. JSON fields override corresponding command-line retrieval
 options. `audience` accepts only `internal` and `public`; any other value is
 rejected. Command-line `--status` can be repeated. `--limit` defaults to 5 and
-`--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`;
-choose its harness using `--harness`. Reuse an event ID only for the same outcome.
+`--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`.
+The `--harness` option takes precedence over the JSON `harness` field, and omitting
+both uses `codex`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
 `--summary` or `--summary-file PATH` (UTF-8), and at least one repeatable `--ref`.
 `--session` is optional. `--link URL` (JSON `links`) names an external result such as
@@ -136,6 +140,27 @@ conflict requires reading current state and reconciling the intended change.
 `history RECORD_ID` synchronizes first, like `context`, and returns ordered revision
 snapshots, including the original source synchronization, subsequent updates and a
 final `delete` event for removed sources, so changes can be reviewed from local state.
+
+`observation add --session SESSION --type TYPE --text TEXT --quote QUOTE` keeps what the
+user showed in a session as a pending row of the machine-local `state/observations.jsonl`:
+TYPE is `tendency`, `reaction` or `correction`, TEXT the agent's one-line reading (1-300
+characters), QUOTE the user's exact words (1-500 characters; line breaks become one space).
+SESSION is the hook's `Receipt session` value; without it the client session of this shell
+is used. A text or quote with a known secret pattern is refused, never redacted; the same
+input again returns the same id; at most 50 observations wait at a time. Pending rows are
+local state like learning candidates: no receipt, note, context or other device sees them.
+The ledger holds the user's words, so each write first proves that only this user can open
+it (POSIX: owner, no group or other bits, no extended ACL; Windows: a protected access list
+that grants only the user's account) and refuses to write where it cannot.
+`observation list [--all]` shows the pending ones (id, day, type, text, quote, confirm).
+`observation approve ID --confirm CODE` (CODE: the `confirm` value that list shows beside that
+reading and quote) writes the user's yes as one `kind: inference` note,
+`notes/gozlemler/ID.md` (`validity: current`, `approved_at`, text and quote copied from the
+ledger after a fresh secret check). `observation reject ID --reason TEXT` only records the no
+in the local ledger: the words of a refused reading never enter the vault. A malformed ID or
+a missing ledger row produces an unknown observation error. The same decision again changes
+nothing; the other decision is refused. To withdraw an approval later, set
+`validity: rejected` with `note-edit` (the #91 fields); the note then leaves retrieval.
 
 **Preview the local scope of one receipt.** Use the 64-digit filename stem from
 `receipts/` when the event ID itself is sensitive. The shell may retain arguments
@@ -185,6 +210,7 @@ receipt summaries remain agent-authored claims. `recap --human --days 7` covers 
 last seven local calendar days. The human view refreshes only the local index and
 changes no vault file; with `--since`/`--until` it keeps the dated receipt list.
 Stored control characters are shown as `?`.
+The daily summary flags clipped rule files and warns when its project rule scan is incomplete.
 
 `recap --since DATE` and `--until DATE` replace the `--days` window with an explicit
 range; `--days` cannot be combined with either. `DATE` is `YYYY-MM-DD` or a full ISO
@@ -255,11 +281,15 @@ CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olma
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
 için sonraki çağrılarda aynı kimliği ver. Yeni veya güncellenen Checkpoint
 kartlarının başlığında ham kimlik değil, receipt oturum anahtarının ilk sekiz
-karakteri kullanılır. Paralel oturum işareti etkin kaldıkça `companion-compact`
-bu kartın tamamını canlı dosyada tutar. Eski sürümde ham kimlik önekiyle yazılmış
+karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son gerçek
+isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç
+çağrıları ve yanıtın bitmesi bu süreyi uzatmaz. Eski sürümde ham kimlik önekiyle yazılmış
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 
-`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Bir metni değiştirmek için
+`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
+aktif bölümün dışındaysa (ör. `## Closed Threads` altında) isteğin Threads adımlarının
+hiçbiri yazılmaz ve kapalı konu yeniden açılmaz; `steps.threads` `needs_attention` döner.
+Bir metni değiştirmek için
 `{"old": "eski metin", "new": "yeni metin"}` kullan. `learn` içindeki `source`
 verildiyse mevcut bir vault dosyasını göstermelidir. `chat_trace` seçeneği bir
 kısa metin alır ve sohbet izi açıkken geçerlidir. Bunun için Claude veya Codex'in
@@ -279,6 +309,9 @@ bir kart yazılmadığı sürece tekrar denemede de arşive taşınmaz. Taşına
 kayıt kalmazsa `steps.compact` değeri `needs_rewrite`, sonuç `partial` olur;
 önizleme de aynı sonucu gösterir.
 
+Checkpoint, `receipt` adımını `learn` adımından önce çalıştırır. Makbuz aynı oturumun
+atıf yapılan kaynaklara bağlı önceki adaylarını sonuçlandırabilir, o çağrıda açılan adaylar açık kalır.
+
 Checkpoint makbuzu, bağımsız `receipt` komutuyla aynı yerel not atfı sayacını kullanır.
 Uygun notlara yapılan atıflar bir `event_id` için yalnız bir kez sayılır. Sayaç yazılamazsa
 makbuz geçerli kalır; aynı makbuz tekrar gönderildiğinde eksik sayaç tamamlanabilir.
@@ -295,6 +328,10 @@ and adds a bounded managed instruction block to AGENTS.md. Claude Code by defaul
 reads AGENTS.md only when no CLAUDE.md exists, so a missing CLAUDE.md is created as
 a single `@AGENTS.md` import, a CLAUDE.md that already imports AGENTS.md gets no
 second copy, and any other CLAUDE.md receives the same block.
+A UTF-8 BOM directly before the import at the start of `CLAUDE.md` is accepted.
+With `agents_block` enabled, `doctor` reports drift if a recorded BOM-prefixed
+import is removed and no valid import remains. Update stops on that drift unless
+`CLAUDE.md` already matches the update plan.
 Recognized legacy adapters are retired to prevent duplicate writes. An exact
 pre-install backup and installed hashes live in the external runtime directory.
 Repeating installation is idempotent; edits to managed files require reconciliation.
@@ -340,6 +377,10 @@ Shared skills live in `.agents/skills`; Claude and Kiro see project-local mirror
 POSIX defaults to symlinks and Windows to tracked copies. Copy reconciliation
 preserves simultaneous conflicting changes and reports them. `skill-import`
 imports only the explicitly selected directory; no global skill scan occurs.
+After a skill is removed from all three roots, `skill-sync` clears its recorded
+state so the same name can be recreated, and `skill-import` can reuse the name
+without an intervening sync. Removing only the canonical or Claude copy of a
+managed skill still requires conflict review.
 Uninstall preserves canonical skills and skill mirror state as user content.
 Entries beside the skills that are not skill directories, such as a license file
 or a shared helper folder, are never owned: `doctor` lists them under
@@ -353,8 +394,10 @@ only source synchronization failures do that.
 every Markdown file under `.agents/skills`, `.claude/skills` and `.kiro/skills` for `[[wikilink]]`
 and `[text](path)` links that resolve to nothing inside the vault, and lists them
 with file and line under `instruction_references`. Code blocks, inline code,
-URLs and links that leave the vault are skipped. It is information only: it
-makes no model call, writes nothing and does not change the doctor status.
+complete HTML and Obsidian comments, URLs and links that leave the vault are
+skipped. Escaped opening backticks and unmatched inline backtick runs are
+treated as text. The check makes no model call, writes nothing and does not
+change the doctor status.
 If discovering instruction files, building the visible note-path index, or
 reading or decoding an instruction file fails, the report is
 `status: unavailable` with only the exception type, rather than a successful
@@ -444,6 +487,8 @@ guessed to be pending from file mtime; readable counts remain available. Human o
 labels these counts incomplete and shows the error code.
 Other triage sections still run, and the command retains its normal exit behavior.
 Healthy inbox JSON is unchanged. Neither settings nor notes are repaired or rewritten.
+If the required `beyin_v3_hygiene` module fails to import, triage exits with code `1`
+and reports the import error on stderr.
 
 The additive `threads` section reports stale and undated `###` topics in the
 configured/discovered companion `Threads.md`, alongside the existing task report.
@@ -464,10 +509,15 @@ headings first, then legacy active `Status`/`Durum` records, then list topics.
 In mixed legacy-status/list documents, the legacy count wins; use one topic format
 consistently. Code fences and frontmatter are never list topics.
 
-Task triage ignores fenced examples when reading body-level `status:` lines and
+Task triage ignores fenced and indented code examples when reading body-level `status:` lines and
 fallback headings. An example `status: done` cannot hide an open task, and an
 example heading cannot replace its title. Frontmatter and unfenced legacy status
-lines keep their existing behavior.
+lines keep their existing behavior. Any line indented by four or more spaces or a
+tab counts as an example, also under a list item or right after a paragraph line;
+write a real legacy `status:` line with at most three leading spaces.
+
+Task and knowledge-note timestamps accept both `+0300` and `+03:00` as UTC offsets.
+Tasks with no valid frontmatter date remain undated, including dates with invalid offsets such as `+0360` or `+03:60`.
 
 For each topic, `last_date` is the newest valid `YYYY-MM-DD` mention in its heading
 or body. This is a freshness hint, **not evidence that its status was verified**:
