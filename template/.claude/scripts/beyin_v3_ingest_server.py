@@ -8,6 +8,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hmac
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -198,7 +200,27 @@ class IngestHandler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        self.connection.settimeout(5)
+        self.connection.settimeout(READ_TIMEOUT_SECONDS)
+        self.connection_started = time.monotonic()
+        self.read_deadline = self.connection_started + HEADER_DEADLINE_SECONDS
+        # Drop the makefile() reader so its socket reference does not keep the
+        # descriptor open after close; read through the deadline-aware reader.
+        self.rfile.close()
+        self.rfile = io.BufferedReader(_DeadlineSocketReader(self.connection, self))
+
+    def parse_request(self):
+        parsed = super().parse_request()
+        if not parsed:
+            return parsed
+        headers_received = getattr(self.server, "headers_received", None)
+        if headers_received is not None and not headers_received(self.request):
+            # The server already closed this slow connection to make room.
+            self.close_connection = True
+            return False
+        if hasattr(self, "connection_started"):
+            # Headers are in; the body may use the rest of the request budget.
+            self.read_deadline = self.connection_started + REQUEST_DEADLINE_SECONDS
+        return parsed
 
     def handle(self):
         try:
@@ -359,6 +381,84 @@ class IngestHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"[ingest-server] {self.address_string()} request completed\n")
 
 
+# A single read may wait this long; the deadlines below bound the whole request.
+READ_TIMEOUT_SECONDS = 5.0
+# Request line and headers must arrive within this time of the connection,
+# before the Bearer token is even known.
+HEADER_DEADLINE_SECONDS = 5.0
+# Absolute limit for one connection, body included.
+REQUEST_DEADLINE_SECONDS = 30.0
+
+
+def _default_connection_cap() -> int:
+    """Connection cap that stays below the process descriptor limit.
+
+    Evicted sockets may stay open for a moment while their thread exits (a
+    quarter of the cap at most), and the server needs a few descriptors of its
+    own for the capture files.
+    """
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        if soft == resource.RLIM_INFINITY or soft <= 0:
+            return 256
+    except (ImportError, AttributeError, OSError, ValueError):
+        return 128
+    return max(16, min(256, (soft - 64) * 4 // 5))
+
+
+MAX_CONNECTIONS = _default_connection_cap()
+# Applies to remote peers only: every local client shares the loopback address.
+MAX_CONNECTIONS_PER_ADDRESS = 8
+_HEADER_END = re.compile(rb"\r?\n\r?\n")
+_BUSY_BODY = b'{"error": "busy", "message": "Sunucu mesgul, birazdan tekrar deneyin."}'
+_BUSY_RESPONSE = (b"HTTP/1.0 503 Service Unavailable\r\n"
+                  b"Content-Type: application/json; charset=utf-8\r\n"
+                  b"Content-Length: " + str(len(_BUSY_BODY)).encode("ascii") + b"\r\n"
+                  b"Retry-After: 5\r\nConnection: close\r\n\r\n" + _BUSY_BODY)
+
+
+class _DeadlineSocketReader(io.RawIOBase):
+    """Socket reader where every recv also honours the handler's absolute deadline.
+
+    A plain socket timeout bounds each recv, so a client sending one byte at a
+    time could keep a request open forever.
+    """
+
+    def __init__(self, sock: socket.socket, handler: "IngestHandler"):
+        super().__init__()
+        self._sock = sock
+        self._handler = handler
+        self._tail = b""
+        self._header_end_seen = False
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        remaining = self._handler.read_deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout("request deadline exceeded")
+        self._sock.settimeout(min(READ_TIMEOUT_SECONDS, remaining))
+        try:
+            count = self._sock.recv_into(buffer)
+        finally:
+            try:
+                self._sock.settimeout(READ_TIMEOUT_SECONDS)
+            except OSError:
+                pass
+        if not self._header_end_seen and count:
+            # Keep three bytes so a terminator split across reads is still found.
+            seen = self._tail + bytes(memoryview(buffer)[:count])
+            self._tail = seen[-3:]
+            if _HEADER_END.search(seen):
+                self._header_end_seen = True
+                headers_received = getattr(self._handler.server, "headers_received", None)
+                if headers_received is not None:
+                    headers_received(self._sock)
+        return count
+
+
 class IngestServer(ThreadingHTTPServer):
     """Threading HTTP server with platform-safe address reuse.
 
@@ -366,8 +466,134 @@ class IngestServer(ThreadingHTTPServer):
     TIME_WAIT sockets to clear. On Windows (nt/cygwin), SO_REUSEADDR permits
     multiple listeners to bind the exact same port simultaneously, so address
     reuse is disabled there (see socket.create_server() in Python stdlib).
+
+    Open connections are capped in total and per remote address. At the cap
+    the oldest connection that has not finished its headers is closed to make
+    room. A real client sends its whole header block at once, so a connection
+    whose header block has arrived (read by its thread or still buffered) is
+    never chosen; a slow client never gets there. Only when no such connection
+    exists does the newcomer get a short 503 instead of a thread.
     """
     allow_reuse_address = os.name not in ("nt", "cygwin")
+    # Slow clients that reconnect when cut keep arriving; a deeper accept queue
+    # keeps a real client's connect from being refused while they are processed.
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        self._slot_lock = threading.Lock()
+        # Open connections in arrival order: request socket -> [address key, headers done].
+        self._slots: dict[socket.socket, list] = {}
+        self._open_by_address: dict[str, int] = {}
+        # Evicted sockets whose thread has not closed them yet.
+        self._evicted: set[socket.socket] = set()
+        super().__init__(*args, **kwargs)
+
+    @staticmethod
+    def _address_key(client_address) -> str:
+        if isinstance(client_address, tuple) and client_address:
+            return str(client_address[0])
+        return str(client_address)
+
+    @staticmethod
+    def _per_address_limited(key: str) -> bool:
+        try:
+            address = ipaddress.ip_address(key.partition("%")[0])
+        except ValueError:
+            return True
+        mapped = getattr(address, "ipv4_mapped", None)
+        return not (mapped or address).is_loopback
+
+    @staticmethod
+    def _headers_buffered(request) -> bool:
+        """True when a whole header block already waits in the kernel buffer."""
+        try:
+            # A duplicate in non-blocking mode peeks without waiting; the handler
+            # sets the same non-blocking mode on the shared socket for its timeout.
+            peek = request.dup()
+        except OSError:
+            return False
+        try:
+            peek.settimeout(0)
+            head = peek.recv(16384, socket.MSG_PEEK)
+        except OSError:
+            return False
+        finally:
+            peek.close()
+        return _HEADER_END.search(head) is not None
+
+    def _pick_victim(self, key: str | None):
+        for sock, slot in self._slots.items():
+            if slot[1] or (key is not None and slot[0] != key):
+                continue
+            if self._headers_buffered(sock):
+                # A complete request waiting for its thread: not a slow client.
+                slot[1] = True
+                continue
+            return sock
+        return None
+
+    def _claim_slot(self, request, key: str) -> bool:
+        with self._slot_lock:
+            address_full = (self._per_address_limited(key) and
+                            self._open_by_address.get(key, 0) >= MAX_CONNECTIONS_PER_ADDRESS)
+            if address_full or len(self._slots) >= MAX_CONNECTIONS:
+                victim = None
+                if len(self._evicted) < max(4, MAX_CONNECTIONS // 4):
+                    victim = self._pick_victim(key if address_full else None)
+                if victim is None:
+                    return False
+                self._forget(victim)
+                self._evicted.add(victim)
+                try:
+                    # Under the lock: the victim's thread cannot have closed it yet.
+                    victim.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            self._slots[request] = [key, False]
+            self._open_by_address[key] = self._open_by_address.get(key, 0) + 1
+            return True
+
+    def _forget(self, request) -> bool:
+        slot = self._slots.pop(request, None)
+        if slot is None:
+            return False
+        left = self._open_by_address.get(slot[0], 0) - 1
+        if left > 0:
+            self._open_by_address[slot[0]] = left
+        else:
+            self._open_by_address.pop(slot[0], None)
+        return True
+
+    def headers_received(self, request) -> bool:
+        """Mark a connection as past its headers; False if it was already evicted."""
+        with self._slot_lock:
+            slot = self._slots.get(request)
+            if slot is None:
+                return request not in self._evicted
+            slot[1] = True
+            return True
+
+    def process_request(self, request, client_address):
+        if not self._claim_slot(request, self._address_key(client_address)):
+            try:
+                # A fresh socket's send buffer is empty: this never blocks the accept loop.
+                request.setblocking(False)
+                request.send(_BUSY_RESPONSE)
+                request.shutdown(socket.SHUT_WR)
+                # Read what already arrived so the close does not reset the reply away.
+                request.recv(65536)
+            except OSError:
+                pass
+            self.close_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        # Also reached when starting the thread fails.
+        with self._slot_lock:
+            if not self._forget(request):
+                self._evicted.discard(request)
+        super().shutdown_request(request)
 
 
 def create_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: str | None = None) -> ThreadingHTTPServer:
