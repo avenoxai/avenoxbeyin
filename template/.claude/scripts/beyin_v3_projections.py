@@ -88,7 +88,9 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
 
     With a vault, a ref that is neither a regular file inside it nor an indexed source is
     withheld too: renaming, moving or deleting a private note leaves its receipts pointing at
-    a path with no record, and that must not open them either. Refs in may_be_missing are exempt
+    a path with no record, and that must not open them either. A file reached only through a
+    symlink or junction counts as unresolved: sync never indexes through one, so a folder moved
+    with a link left at its old name has no record either. Refs in may_be_missing are exempt
     from this rule only (an external-work receipt's self-reference); a set passed as unresolved
     receives the refs withheld for this reason alone.
     """
@@ -156,11 +158,29 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
     if vault is not None:
         # Only refs the checks above let through; those already resolved inside the vault.
         gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing
-                and not _vault_file(vault, ref)}
+                and not _plain_vault_file(root, ref)}
         hidden.update(gone)
         if unresolved is not None:
             unresolved.update(gone)
     return hidden
+
+def _plain_vault_file(root, relative):
+    """A regular file under the resolved vault root with no symlink or junction on the way: the
+    only kind of path sync indexes. Lexical, one lstat per component, no resolve()."""
+    from beyin_v3 import _path_redirected
+    parts = Path(relative).parts
+    if not parts or Path(relative).anchor or '..' in parts:
+        return False
+    path = root
+    try:
+        for part in parts:
+            path = path / part
+            if _path_redirected(path):
+                return False
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
 
 def _vault_file(vault, relative):
     try:
@@ -275,6 +295,10 @@ def review_health(store, today=None, source_verified=False):
         result['stale_count'] = stale_count
     return result
 
+# Bounds of the latest_receipts walk past withheld receipts: candidates looked at and refs checked.
+LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
+
+
 def latest_receipts(db, vault, sessions=None):
     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
 
@@ -300,14 +324,22 @@ def latest_receipts(db, vault, sessions=None):
         if instant is not None:
             candidates.append((instant, event['event_id'], event))
     candidates.sort(key=lambda item: item[:2], reverse=True)
+    # The caller has no deadline of its own (SessionStart). A folder reorganization can withhold
+    # every older receipt at once, so the walk is bounded: past the bound it shows nothing.
+    del candidates[LATEST_RECEIPT_CANDIDATES:]
+    refs_left = LATEST_RECEIPT_REFS
     position, batch_size = 0, 1
-    while position < len(candidates):
+    while position < len(candidates) and refs_left > 0:
         end = min(position + batch_size, len(candidates))
         readable = []
         for index in range(position, end):
             _, ident, event = candidates[index]
             source = 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
             refs = [ref for ref in event.get('refs') or [] if isinstance(ref, str)] if isinstance(event.get('refs'), list) else []
+            if len(refs) + 1 > refs_left:
+                refs_left, end = 0, index
+                break
+            refs_left -= len(refs) + 1
             if not (vault / source).is_symlink() and _vault_file(vault, source):
                 readable.append((index, source, event, [source, *refs]))
         hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault)
@@ -427,6 +459,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
             elif ref in hidden:
                 private += 1
             elif vault is not None and not _vault_file(vault, ref):
+                # Indexed at the last sync but gone since; the next sync makes it unresolved.
                 missing += 1
             elif source_allowed and not source_allowed(ref, reference=True):
                 private += 1
