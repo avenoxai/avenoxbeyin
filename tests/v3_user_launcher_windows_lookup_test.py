@@ -141,6 +141,63 @@ class SimulatedWindowsLookupTest(unittest.TestCase):
         self.assertEqual((kw.get('env') or {}).get('NoDefaultCurrentDirectoryInExePath'), '1')
 
 
+@unittest.skipIf(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
+                 'a mode-000 folder is untraversable only on POSIX and only for a non-root user')
+class UnreadablePathEntryTest(unittest.TestCase):
+    """A PATH entry the user cannot look into is skipped, as shutil.which skips it.
+
+    Another user's bin folder under a closed home, or a folder macOS privacy settings deny, sits
+    on many PATHs. Python 3.11's pathlib raises PermissionError for a file inside it."""
+
+    def setUp(self):
+        self.launcher = load_launcher()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.vault = self.home / 'vault'
+        self.vault.mkdir()
+        (self.vault / 'beyin.py').write_text('# the entry point every vault has\n', encoding='utf-8')
+        self.tools = self.home / 'tools'
+        self.tools.mkdir()
+        locked = self.home / 'other-user'
+        (locked / 'bin').mkdir(parents=True)
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        self.directory, self.config = self.home / 'Beyin/bin', self.home / 'Beyin/beyin-launcher.json'
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.vault)
+        for patcher in (mock.patch.object(self.launcher, 'directories', return_value=(self.directory, self.config)),
+                        mock.patch.object(self.launcher, 'wrapper', return_value=b'launcher stub'),
+                        mock.patch.object(self.launcher, 'settings_lock', lambda _: nullcontext()),
+                        mock.patch.dict(os.environ, {'PATH': os.pathsep.join((str(locked / 'bin'), str(self.tools)))})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_install_skips_an_unreadable_path_entry(self):
+        trace = self.launcher.manage(self.vault, ['install', '--default', 'codex'], report=False)
+        self.assertEqual(Path(trace['command']).read_bytes(), b'launcher stub')
+
+    def test_a_competitor_after_an_unreadable_path_entry_is_still_kept(self):
+        competitor = self.tools / 'beyin'
+        competitor.write_bytes(b'theirs')
+        competitor.chmod(0o700)
+        with self.assertRaisesRegex(ValueError, 'Mevcut komut korundu'):
+            self.launcher.manage(self.vault, ['install', '--default', 'codex'], report=False)
+        self.assertEqual(competitor.read_bytes(), b'theirs')
+
+    def test_a_client_after_an_unreadable_path_entry_still_starts(self):
+        client = self.tools / 'codex'
+        client.write_bytes(b'#!/bin/sh\n')
+        client.chmod(0o700)
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text(json.dumps({'vault': str(self.vault), 'default': 'codex'}), encoding='utf-8')
+        calls = []
+        with mock.patch.object(self.launcher.subprocess, 'call', lambda argv, **kw: calls.append(argv) or 0):
+            self.assertEqual(self.launcher.entry(self.vault, ['codex', '--version']), 0)
+        self.assertEqual(calls, [[str(client), '--version']])
+
+
 @unittest.skipUnless(os.name == 'nt', 'cmd.exe and the Windows command lookup run only on Windows')
 class RealWindowsLookupTest(unittest.TestCase):
     def setUp(self):

@@ -92,6 +92,17 @@ def update_path(directory, data, config, remove=False):
             stream.write(block)
 
 
+def runnable(path):
+    """True for an executable file; a candidate the user cannot look at is simply not one.
+
+    Python 3.11's pathlib raises PermissionError for a file inside an untraversable PATH entry
+    (another user's bin folder, a folder macOS privacy settings deny); shutil.which skips it."""
+    try:
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+    except (OSError, ValueError):
+        return False
+
+
 def native(client, suffixes=None):
     # Only absolute PATH entries. On Windows shutil.which may implicitly search cwd.
     for item in os.get_exec_path():
@@ -100,7 +111,7 @@ def native(client, suffixes=None):
             continue
         for suffix in suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)):
             path = folder / (client + suffix)
-            if path.is_file() and os.access(path, os.X_OK):
+            if runnable(path):
                 return path
     raise ValueError(f'{client} PATH üzerinde bulunamadı')
 
@@ -120,7 +131,7 @@ def path_command(name):
             continue
         for suffix in suffixes:
             path = folder / (name + suffix)
-            if path.is_file() and os.access(path, os.X_OK):
+            if runnable(path):
                 return path
     return None
 
