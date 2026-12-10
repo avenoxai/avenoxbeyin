@@ -131,6 +131,10 @@ Beyni Guncelle.cmd
 **/.beyin-compact.lock
 # Aynı makinedeki not yazarlarının yerel kilidi, istekleri ve tam bayt yedekleri
 .beyin-note-write/
+# Python önbelleği: her makine kendisininkini üretir; başka cihazdan gelirse devices --sync-once durur
+__pycache__/
+*.pyc
+*.pyo
 # Yerel veritabanından üretilen görünümler: her makine kendisininkini üretir
 daily/v3/
 knowledge/v3/
