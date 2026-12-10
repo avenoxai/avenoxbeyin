@@ -879,6 +879,59 @@ class ComputersSyncTest(Base):
         with mock.patch.object(devices.subprocess, "run", side_effect=check_stash_env):
             self.assertEqual(devices.status(vault, state).get("stash_count"), 1)
 
+    def test_sync_once_records_degraded_state_and_nonzero_exit_when_callback_raises(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_a, state_a, {"level": "computers"})
+        devices.apply(vault_b, state_b, {"level": "computers"})
+
+        # Machine B pushes a commit so Machine A will rebase during --sync-once
+        (vault_b / "from_b.md").write_text("# From B\n", encoding="utf-8")
+        git(vault_b, "add", "from_b.md")
+        git(vault_b, "commit", "-q", "-m", "commit from B")
+        git(vault_b, "push", "-q", "origin", "main")
+
+        # Machine A also has a local commit so push=True would push if callback didn't fail
+        (vault_a / "from_a.md").write_text("# From A\n", encoding="utf-8")
+        git(vault_a, "add", "from_a.md")
+        git(vault_a, "commit", "-q", "-m", "commit from A")
+
+        def failing_sync():
+            raise RuntimeError("index database locked")
+
+        result = devices.sync_once(vault_a, state_a, push=True, sync_callback=failing_sync)
+        self.assertEqual(result["status"], "sync_degraded")
+        self.assertEqual(result["phase"], "local_sync")
+        self.assertTrue(result["rebased"])
+        self.assertFalse(result["pushed"])
+        self.assertEqual(result["error_type"], "RuntimeError")
+        self.assertTrue(result.get("recovery_steps"))
+
+        last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(last_sync["status"], "sync_degraded")
+        self.assertTrue(last_sync["rebased"])
+        self.assertFalse(last_sync["pushed"])
+        self.assertEqual(last_sync["error_type"], "RuntimeError")
+        self.assertEqual(devices.doctor(state_a, vault=vault_a)["last_sync"]["status"], "sync_degraded")
+
+        # CLI must not exit 0 when sync_callback raises
+        spec = importlib.util.spec_from_file_location("devices_cli_callback_err_test", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        engine = mock.Mock(spec_set=["sync"])
+        engine.sync.side_effect = RuntimeError("cli index failure")
+        with (
+            mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+            mock.patch.object(cli, "load_sync", return_value=mock.Mock(return_value=engine)),
+        ):
+            cli_result, exit_code = cli.main(
+                ["--vault", str(vault_a), "--state", str(state_a), "devices", "--sync-once"],
+                return_result=True,
+            )
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(cli_result["status"], "sync_degraded")
+        self.assertEqual(cli_result["error_type"], "RuntimeError")
+
 
 if __name__ == "__main__":
     unittest.main()

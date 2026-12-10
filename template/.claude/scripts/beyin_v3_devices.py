@@ -159,7 +159,7 @@ def _read_last_sync(state):
         return None
     if not isinstance(data, dict) or 'status' not in data:
         return None
-    return {key: data.get(key) for key in ('status', 'at', 'conflicts_count', 'pushed', 'rebased')
+    return {key: data.get(key) for key in ('status', 'at', 'conflicts_count', 'pushed', 'rebased', 'error_type')
             if key in data}
 
 
@@ -171,6 +171,8 @@ def _write_last_sync(state, result):
         'pushed': bool(result.get('pushed', False)),
         'rebased': bool(result.get('rebased', False)),
     }
+    if result.get('error_type'):
+        summary['error_type'] = result['error_type']
     _atomic(Path(state) / LAST_SYNC_FILE, json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
 
 
@@ -709,7 +711,24 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             return result
         rebased = True
 
-    sync_out = sync_callback() if sync_callback is not None else None
+    try:
+        sync_out = sync_callback() if sync_callback is not None else None
+    except Exception as exc:
+        result = {
+            'status': 'sync_degraded',
+            'phase': 'local_sync',
+            'ahead_before': ahead_before,
+            'behind_before': behind_before,
+            'rebased': rebased,
+            'pushed': False,
+            'error_type': type(exc).__name__,
+            'message': str(exc)[:240],
+            'recovery_steps': [
+                'Run `beyin.py sync` to inspect and resolve local vault sync errors before pushing.',
+            ],
+        }
+        _write_last_sync(state, result)
+        return result
     sync_summary = _sync_summary(sync_out)
     if isinstance(sync_out, dict) and (sync_out.get('status') in ('conflict', 'degraded') or sync_out.get('conflicts')):
         result = {
