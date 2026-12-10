@@ -284,6 +284,11 @@ python3 -I <paket>/hivemind.py defter --kovan <kovan> --sil 3
   çıkacağına sen karar verirsin.
 - Satır, mesajla aynı sır taramasından geçer. Anahtar varsa defter de şifrelenir ve sahibinin
   adına bağlanır: başka bir üyenin defteri diye gösterilemez.
+- Kovana yazabilen biri (anahtar varsa onu bilen karşı taraf da) senin defter dosyanı yeniden
+  yazabilir. Bu makine en son gönderdiği defteri hatırlar: kovandaki dosya o değilse `defter` ve
+  `durum` onu "DEĞİŞMİŞ, bu makineden yazılmamış" diye gösterir ve yeni taslak kovandaki dosyanın
+  değil, bu makineden en son gönderilen defterin üstüne kurulur. Bu makineden hiç defter
+  gönderilmediyse (yeni kurulum, başka bir makinedeki aynı ad) kaynağın bilinmediği söylenir.
 - Depoyu barındıran taraf bir defteri eski bir haline geri alabilir; defterde bunu fark ettiren
   bir zincir yoktur. Defter karar kaydı değildir, kanıt da değildir.
 
