@@ -9001,6 +9001,19 @@ def _agent_root(state):
     return Path(state).resolve() / 'yakala' / 'ajan'
 
 
+def _agent_local_path(text):
+    """A drive path is local, also when written with the long-path prefix (\\\\?\\C:\\...).
+
+    Python inside an MSIX package (the Claude desktop app) resolves the state folder to that
+    spelling. Shares (\\\\server, \\\\?\\UNC\\), device paths (\\\\.\\) and volume GUIDs stay refused.
+    """
+    text = str(text).replace('/', '\\')
+    if text.startswith('\\\\?\\'):
+        rest = text[4:]
+        return len(rest) >= 3 and rest[0].isascii() and rest[0].isalpha() and rest[1:3] == ':\\'
+    return not text.startswith('\\\\')
+
+
 def _agent_no_links(path):
     """Inspect ancestors before descendants, including Windows junctions and dangling links.
 
@@ -9009,7 +9022,7 @@ def _agent_no_links(path):
     root is still refused.
     """
     path = Path(path).absolute()
-    if str(path).startswith(('\\\\', '//')):
+    if not _agent_local_path(path):
         raise ValueError('Ajan durum ve indirme yolu yerel diskte olmali.')
     for part in reversed((path, *path.parents)):
         try:
