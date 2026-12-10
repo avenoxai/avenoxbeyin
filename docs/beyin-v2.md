@@ -817,7 +817,8 @@ Then give the user this report, in Turkish:
   Makaleleri aynı dakikaya söz verme.
 - 🩺 **Bir şey ters giderse:** `beyin doktor` yaz. Tek tabloda tanı ve düzeltme komutu gelir.
 - 📦 **Eski geçmişin varsa:** `geçmiş import` yaz. ChatGPT, Claude veya Gemini dışa aktarımını
-  yerel olarak günlük loglara çevirir, hiçbir yere yüklenmez.
+  yerel olarak günlük loglara çevirir, dosyanın kendisi yüklenmez. Bu loglar diğer günlük loglar
+  gibi derlemede Claude'a ya da Antigravity'de seçili modele gider.
 - 💸 **Maliyet:** Ekstra ücret yok; arka plan özetleyici ve derleyici mevcut Claude aboneliğinin
   günlük limitinden küçük bir pay kullanır (özet: her oturum sonunda küçük bir Haiku çağrısı;
   derleme: günde bir Sonnet çağrısı).

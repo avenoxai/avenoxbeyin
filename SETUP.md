@@ -573,9 +573,12 @@ and only then write `.beyin-version` atomically as the final filesystem write. I
 it prints the failing rows, writes nothing, and the vault stays honestly on v1.
 
 Then offer this in one Turkish line, do not push it: **"Eski ChatGPT, Claude veya Gemini geçmişini
-de bu beyne aktarmak ister misin? `geçmiş import` yeter."** The `gecmis-import` skill does
-everything locally; nothing is uploaded anywhere. Large exports take several evenings to compile,
-and that is fine.
+de bu beyne aktarmak ister misin? `geçmiş import` yeter."** The `gecmis-import` skill reads the
+export locally and writes the chosen conversations into `daily/`; the export file itself is never
+uploaded. The evening compiler then sends that text to the model of whichever client runs it:
+Claude through `claude -p`, or the model selected in Antigravity through `agy -p`. The skill's
+consent gate says this to the user and asks for confirmation; do not promise more. Large exports
+take several evenings to compile, and that is fine.
 
 ## What the script guarantees, so you do not have to promise it yourself
 
