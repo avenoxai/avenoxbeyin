@@ -115,6 +115,8 @@ Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı refer
 
 Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) iki yol verir: OpenAI görsel API'siyle paralel üretim ya da Codex üyeliğinin kotasıyla üretim. Stil getirmez; brifi ve referansları sen verirsin.
 
+Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
+
 </details>
 
 <a id="istemciler"></a>
