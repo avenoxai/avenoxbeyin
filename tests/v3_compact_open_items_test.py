@@ -405,5 +405,45 @@ class OpenItemNoiseTest(unittest.TestCase):
                 self.assertEqual(compact_module.OPEN_ITEM.match(label)[1], 'x')
 
 
+class OpenItemThirdReviewTest(unittest.TestCase):
+    """Third review: a blank line, a wider label or a punctuated placeholder does not drop real work."""
+
+    setUp, write, compact = OpenItemCarryTest.setUp, OpenItemCarryTest.write, OpenItemCarryTest.compact
+    carry = OpenItemNoiseTest.carry
+
+    def test_a_list_after_a_blank_line_is_carried_and_card_fields_are_not(self):
+        report, threads = self.carry('**Açık:**', '', '- Calibrate the quartz coil.', '- Replace the amber valve.')
+        self.assertEqual(report['open_items_carried'], 2)
+        self.assertIn('- Açık: Calibrate the quartz coil. (kart:', threads)
+        self.assertIn('- Açık: Replace the amber valve. (kart:', threads)
+        report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- Not open work.')
+        self.assertEqual(report.get('open_items_carried', 0), 0)
+        self.assertEqual(threads, THREADS)
+
+    def test_task_and_ascii_labels_carry_and_other_words_do_not(self):
+        for label in ('**Acik is:**', '**Açık görevler:**', '**Acik gorevler:**', '**Açık maddeler:**',
+                      '**Open tasks:**', '**Open task:**', '**Acik isler:**'):
+            with self.subTest(label=label):
+                report, threads = self.carry(label + ' Calibrate the quartz coil.')
+                self.assertEqual(report['open_items_carried'], 1)
+                self.assertIn('- Açık: Calibrate the quartz coil. (kart:', threads)
+        for label in ('**Açık kaynak:** MIT lisansı.', '**Açıklama:** ayrıntı.'):
+            with self.subTest(label=label):
+                report, threads = self.carry(label)
+                self.assertEqual(report.get('open_items_carried', 0), 0)
+                self.assertEqual(threads, THREADS)
+
+    def test_a_punctuated_or_labelled_placeholder_is_not_open_work(self):
+        for value in ('Yok!', '(yok)', '(Yok).', 'Açık iş yok.', 'AÇIK İŞ YOK', 'Open items none',
+                      '(none)', 'Yok?'):
+            with self.subTest(value=value):
+                report, threads = self.carry('**Açık:** ' + value)
+                self.assertEqual(report.get('open_items_carried', 0), 0)
+                self.assertEqual(threads, THREADS)
+        report, threads = self.carry('**Açık:** Yok edilecek eski kayıtlar.')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: Yok edilecek eski kayıtlar. (kart:', threads)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -82,13 +82,16 @@ DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 # A card's open-work line: `**Açık:**`, `**Açık iş:**`, `**Open:**` (colon inside or after the bold).
 # The label ends at a word boundary, so `**Açıklama:**` and `**Opening:**` are not open work, and
 # only these words extend it: `**Açık kaynak:**` is a license, not open work.
-OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:iş|işler|kalan|items?|work)){0,2}'
+OPEN_WORDS = r'iş|işler|is|isler|kalan|items?|work|tasks?|görevler|gorevler|maddeler'
+OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
                        r'(?![^\W\d_])'
                        r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
 OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
-# A value that says there is nothing open (`**Açık:** yok.`), compared whole after the Turkish
-# dotted/dotless i is folded and a trailing period dropped; `yok şimdilik` is still carried.
+# A value that says there is nothing open (`**Açık:** yok.`, `(yok)`, `Açık iş yok!`), compared whole
+# after the Turkish dotted/dotless i is folded, trailing punctuation, enclosing parentheses and a
+# leading open-work label dropped; `yok şimdilik` is still carried.
 OPEN_PLACEHOLDERS = {'yok', 'none', 'n/a', '-', '—', '–', 'hiç', 'kalmadi', 'nothing'}
+OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}[ \t]+')
 # A list item that is a card field (`- **Dosyalar:** ...`) or a thematic break ends an open list.
 CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
 RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
@@ -735,7 +738,7 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
 
 
 def _following_open_list(lines, start, moved):
-    """Sibling list items immediately below an empty open-work label, each whole.
+    """Sibling list items below an empty open-work label, blank lines between skipped, each whole.
 
     A deeper-indented line belongs to the item above it: a wrapped line joins that item's text,
     a nested item stays with its parent in the archive, and the next sibling is still read, so
@@ -746,8 +749,6 @@ def _following_open_list(lines, start, moved):
             break
         line = lines[index].rstrip('\r\n')
         if not line.strip():
-            if indent is None:  # the list starts on the very next line, or there is none
-                break
             continue
         body = line.lstrip(' ')
         column = len(line) - len(body)
@@ -793,7 +794,11 @@ def open_items(text, moved_lines, now):
 
 
 def _placeholder(item):
-    return item.replace('İ', 'i').replace('I', 'i').replace('ı', 'i').lower().rstrip('. ') in OPEN_PLACEHOLDERS
+    value = item.replace('İ', 'i').replace('I', 'i').replace('ı', 'i').lower().rstrip('.!?… ')
+    if value.startswith('(') and value.endswith(')'):
+        value = value[1:-1].strip().rstrip('.!?… ')
+    label = OPEN_PLACEHOLDER_LABEL.match(value)
+    return (value[label.end():] if label else value) in OPEN_PLACEHOLDERS
 
 
 def _threads_check(target, vault, *, preview_text=None):
