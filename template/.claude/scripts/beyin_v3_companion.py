@@ -2122,6 +2122,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if not limit:
             return cap
         room = share * limit[0] // (limit[0] - CLIENT_HEADROOM)
+        # Multi-byte rules, handoff or threads already use part of the client's room: the share
+        # only takes what the protected core leaves, or the re-render drops the identity.
+        other = client_size(harness, header + notice + ''.join(
+            label + body[:need] for (label, body, name), need in zip(sections, needs) if name != identity))
+        room = min(room, max(0, limit[0] - CLIENT_HEADROOM - other))
         size = client_size(harness, body[:cap])
         return cap if size <= room else min(cap, max(80, cap * room // size))
 
