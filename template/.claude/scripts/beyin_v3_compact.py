@@ -639,14 +639,16 @@ def open_items(text, moved_lines, now):
     return found
 
 
-def _threads_check(target, vault):
+def _threads_check(target, vault, *, preview_text=None):
     path = target / 'Threads.md'
     _inside(path, vault)
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('Threads.md must be a real UTF-8 file inside the vault')
-    if not path.exists():
-        return None
-    text = path.read_bytes().decode('utf-8')
+    text = preview_text
+    if text is None:
+        if not path.exists():
+            return None
+        text = path.read_bytes().decode('utf-8')
     # A Threads.md that sync rejects (merge markers, broken front matter) would hide the
     # carried items from search while their cards leave the live file.
     from beyin_v3_sync import parse
@@ -981,8 +983,9 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 continue
         carried = open_items(text, result['moved_lines'], now) if allowed and name == 'Last-Session.md' else []
         if carried:
+            threads_preview = overrides.get('Threads.md') if dry_run and overrides else None
             try:
-                threads_text = _threads_check(target, vault)
+                threads_text = _threads_check(target, vault, preview_text=threads_preview)
             except (ValueError, UnicodeError, OSError) as exc:
                 files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
                 continue

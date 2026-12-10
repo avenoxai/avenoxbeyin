@@ -149,6 +149,33 @@ class OpenItemCarryTest(unittest.TestCase):
         self.assertEqual(self.threads.read_text(encoding='utf-8'), THREADS)
         self.assertFalse(self.archive.exists())
 
+    def test_checkpoint_dry_run_counts_open_items_against_its_threads_preview(self):
+        import beyin_v3_checkpoint as checkpoint
+
+        last = self.cards()
+        self.write(self.last, last)
+        self.write(self.threads, THREADS)
+        request = {'now': NOW.isoformat(), 'threads': [
+            {'heading': 'Örnek konu', 'next_step': 'OPEN_B render the second shot again.'},
+        ]}
+        reports = []
+
+        def capture_preview(*args, **kwargs):
+            preview = compact_module.compact(*args, **kwargs)
+            reports.append(preview['files']['Last-Session.md'])
+            return preview
+
+        with mock.patch.object(checkpoint, 'companion_compact', side_effect=capture_preview):
+            result = checkpoint.run_checkpoint(None, self.vault, self.state, request,
+                                               session='threads-preview', dry_run=True)
+
+        self.assertEqual(result['steps'], {'threads': 'planned', 'compact': 'planned'})
+        report, = reports
+        self.assertEqual(report['open_items_planned'], 2)
+        self.assertEqual(self.last.read_bytes(), last.encode('utf-8'))
+        self.assertEqual(self.threads.read_bytes(), THREADS.encode('utf-8'))
+        self.assertFalse(self.archive.exists())
+
     def test_card_stays_live_when_threads_cannot_be_written(self):
         text = self.cards()
         self.write(self.last, text)
