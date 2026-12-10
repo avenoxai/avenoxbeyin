@@ -1143,10 +1143,37 @@ def _replace_unprintable(stream):
         stream.reconfigure(errors='replace')
 
 
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin(vault):
+    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
+    """
+    import stat
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+    try:
+        return json.loads(data.decode('utf-8-sig'))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
+
+
 def _state_for(vault, cli):
     """The state root beyin.py itself would use for this vault."""
     try:
-        raw = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8')).get('state')
+        raw = _runtime_pin(vault).get('state')
     except (OSError, ValueError, AttributeError):
         raw = None
     if isinstance(raw, str) and raw and Path(raw).expanduser().is_absolute():
