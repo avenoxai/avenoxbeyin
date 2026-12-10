@@ -1830,6 +1830,8 @@ def human_result(result, command, installed_version=None):
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')))
+    if command == 'skill-sync' and status == 'off' and result.get('note'):
+        message += '\n' + plain_text(result['note'])
     if isinstance(result.get('evidence'), dict):
         # Receipt evidence (#967): the status word, so a terminal does not hide a partial or claim-only receipt.
         evidence_status = result['evidence'].get('status', 'unknown')

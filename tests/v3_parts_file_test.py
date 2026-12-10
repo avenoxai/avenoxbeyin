@@ -227,6 +227,34 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(doctor['companion_sources']['status'], 'absent')
         self.assertEqual(doctor['skill_conflicts'], [])
 
+    def test_worker_syncs_when_the_parts_module_cannot_load(self):
+        # A release caught half way: the worker must still drain, with both parts on as without the file.
+        self.install()
+        self.switch_off()
+        self.write('.claude/scripts/beyin_v3_parts.py', "raise RuntimeError('yarim guncelleme')\n")
+        self.hook_turn()
+        self.assertFalse((self.state / 'hook-error.json').exists())
+        self.assertIn('.agents/skills/kendi-skill/SKILL.md', self.mirror_area())
+
+    def test_human_output_keeps_names_from_the_file_on_one_safe_line(self):
+        self.install()
+        names = {'\x1b[2J\x1b]8;;http://ornek.invalid\x07ad\nSahte satir: ' + '\u202e' + 'x' * 200: 'off',
+                 **{'parca-' + str(index): 'off' for index in range(200)}}
+        self.write(parts.PARTS_FILE, json.dumps({'parts': names}))
+        done = run_python(self.vault / 'beyin.py', ['--human', 'parts'], self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        text = done.stdout.decode('utf-8').replace('\r\n', '\n')
+        line = next(line for line in text.split('\n') if 'yok sayılanlar' in line)
+        self.assertNotIn('\nSahte satir', text)
+        self.assertFalse([ch for ch in line if not ch.isprintable()], line)
+        self.assertIn('ve 191 tane daha', line)
+        self.assertLess(len(line), 1500)
+        # The human line of a switched-off skill-sync says why nothing was written.
+        self.write(parts.PARTS_FILE, json.dumps(OFF))
+        done = run_python(self.vault / 'beyin.py', ['--human', 'skill-sync'], self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        self.assertIn(parts.PARTS_FILE + ' ile kapalı', done.stdout.decode('utf-8'))
+
     def test_file_with_only_unknown_entries_changes_nothing(self):
         # Forward compatibility: a newer release's entries leave this one's install as without the file.
         self.write(parts.PARTS_FILE, json.dumps({'version': 2, 'parts': {'gelecek/parca': 'replaced'}}))
@@ -262,7 +290,7 @@ class InstalledVaultTest(unittest.TestCase):
 
 class HookPathTest(unittest.TestCase):
     def test_only_the_worker_reads_the_file(self):
-        # The hook a client waits for must not gain a file read (docs/v3/PARTS.md, invariant 11).
+        # One read per worker run and none in the hook itself (docs/v3/PARTS.md, invariant 11).
         text = (ROOT / 'template/.claude/scripts/beyin_v3_hook.py').read_text(encoding='utf-8')
         start = text.index('\ndef drain_queue(')
         end = text.index('\ndef ', start + 1)

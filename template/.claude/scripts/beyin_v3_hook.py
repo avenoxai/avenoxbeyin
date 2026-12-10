@@ -957,9 +957,13 @@ def drain_queue(vault, state, maintenance=False):
     from beyin_v3_sync import SyncEngine
     pending = list((state / "hook-queue").glob("*.json"))
     try:
-        # Read here in the worker, once per run, never on the hook path a client waits for.
-        from beyin_v3_parts import read_switches
-        off = read_switches(vault)['off']
+        # Read in the worker, once per run. A release caught half way (this module missing or broken)
+        # must still sync: the two optional parts then run as they do without the file.
+        try:
+            from beyin_v3_parts import read_switches
+            off = read_switches(vault)['off']
+        except Exception:
+            off = ()
         if (state / 'v3-install.json').exists() and 'seed/companion' not in off:
             from beyin_v3_companion import initialize
             initialize(vault, state)

@@ -123,6 +123,15 @@ def read_switches(vault):
     return result
 
 
+SHOWN_NAMES, SHOWN_LENGTH = 10, 60
+
+
+def _shown(name):
+    """A name read from the user's file as one short token a terminal prints as is."""
+    text = ''.join(ch if ch.isprintable() else '?' for ch in str(name))
+    return text if len(text) <= SHOWN_LENGTH else text[:SHOWN_LENGTH - 3] + '...'
+
+
 def _relative(path):
     return unicodedata.normalize('NFC', str(path).replace('\\', '/')).removeprefix('./')
 
@@ -225,8 +234,10 @@ def format_human(result):
                'unknown_part': 'bu sürüm tanımıyor', 'unknown_state': 'bu sürüm yalnız "off" değerini bilir'}
     ignored = result.get('parts_file_ignored') or []
     if ignored:
+        more = len(ignored) - SHOWN_NAMES
         lines.append(PARTS_FILE + ' içinde yok sayılanlar: ' + '; '.join(
-            entry['name'] + ' (' + reasons.get(entry['reason'], entry['reason']) + ')' for entry in ignored) + '.')
+            _shown(entry['name']) + ' (' + reasons.get(entry['reason'], entry['reason']) + ')'
+            for entry in ignored[:SHOWN_NAMES]) + (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
     lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir hariç tutma bir sonraki '
                  'kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı beyin.py doctor '
                  'pending_exclusions alanında gösterir. ' + PARTS_FILE + ' kararı kurulumda ve bir sonraki '

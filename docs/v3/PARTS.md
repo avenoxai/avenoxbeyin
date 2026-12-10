@@ -82,8 +82,10 @@ ayrı bir iştir: kurulu kopyaların kaldırılması kendi planını ve rollback
 
 ## Değişmezler
 
-Sözleşmenin her dilimi bu kurallara uyar. İlk üçü ve yedincisi bugün testle sabittir
-(`tests/v3_parts_contract_test.py`, `tests/v3_parts_file_test.py`).
+Sözleşmenin her dilimi bu kurallara uyar. İkincisi, üçüncüsü ve yedincisi bugün testle sabittir
+(`tests/v3_parts_contract_test.py`, `tests/v3_parts_file_test.py`). Birincisi için test, yalnız
+tanınmayan girdiler taşıyan ayar dosyasının kurulumu değiştirmediğini sınar; bir önceki sürümle
+karşılaştırma ve o sürüme rollback her dilimde elle koşulur.
 
 1. **Ayarsız kurulum aynıdır.** Parça ayarı olmayan kasada kurulumun yazdığı dosyalar, kanca
    girdileri ve çıktılar bir önceki sürümle aynıdır.
@@ -219,7 +221,9 @@ onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
   eşitler.
 - Kapatmak silmez: daha önce oluşturulmuş notlar ve skill kopyaları yerinde kalır; Beyin yalnız
   onları yazmayı ve yeniden oluşturmayı bırakır. Karar kurulumda ve bir sonraki kanca işçisi
-  turunda uygulanır; kullanıcının beklediği kanca yolu dosyayı okumaz.
+  turunda uygulanır. Dosyayı kanca değil işçi okur; oturum açılışı işçiyi kısa bir süre
+  beklediği için okumanın maliyeti ölçüldü: modül yüklemesi yaklaşık 2 ms, okuma 0,1 ms'nin
+  altında. İşçi bu modülü yükleyemezse eşitleme durmaz, iki parça açık çalışır.
 - Bu sürümün tanımadığı parça adı, değer ya da üst düzey anahtar hata değildir: yok sayılır.
   Hariç tutma adları (`.beyin-exclusions.json` tek yeridir), çekirdek parçalar ve bu dosyayla
   kapatılamayan parçalar da yok sayılır; `beyin.py parts` bunları nedeniyle listeler.
