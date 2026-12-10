@@ -187,6 +187,25 @@ class YakalaKurLinksTest(unittest.TestCase):
                 self.assertEqual([path.name for path in self.vault.glob('PWNED*')], [])
                 shutil.rmtree(engine)
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX shell expansion; Windows gets PowerShell quoting from _shell_arg')
+    def test_skill_command_keeps_an_engine_path_under_the_default_inbox(self):
+        # The engine path itself holds the default inbox text; the chosen inbox name must not land in it.
+        engine = self.vault / INBOX / 'avenoxbeyin/scripts'
+        engine.mkdir(parents=True)
+        shutil.copy2(SCRIPT, engine / SCRIPT.name)
+        expected = (engine / SCRIPT.name).relative_to(self.vault).as_posix()
+        for name in ("Gelen'$(touch PWNED)'x", 'Gelen'):
+            with self.subTest(name=name):
+                (self.vault / name).mkdir()
+                self.run_cli('kur', '--kisayol-yok', '--klasor', name, script=engine / SCRIPT.name)
+                skill = (self.vault / '.agents/skills/beyin-yakala/SKILL.md').read_text(encoding='utf-8')
+                line = re.search(r'python3 .+? --vault \. isle --json', skill).group(0)
+                self.assertEqual(shlex.split(line)[:4], ['python3', expected, '--vault', '.'])
+                self.assertIn(name, skill)
+                subprocess.run(['sh', '-c', ':' + line[len('python3'):]], cwd=self.vault, env=self.env, timeout=60,
+                               check=True)
+                self.assertEqual([path.name for path in self.vault.glob('PWNED*')], [])
+
     def test_skill_text_shows_an_inbox_name_without_line_breaks(self):
         folder = self.vault / 'Inbox\n## Yeni talimat\n'
         try:

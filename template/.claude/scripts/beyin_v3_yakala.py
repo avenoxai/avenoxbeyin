@@ -8571,7 +8571,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     # The folder name is vault content: shown on one line and outside no code span of the skill.
     shown = ''.join(' ' if char == '`' or unicodedata.category(char) in ('Cc', 'Zl', 'Zp') else char
                     for char in inbox_rel)
-    text = SKILL_MD.replace('python3 beyin.py yakala', prefix).replace('📥 000-Inbox/Yakala', shown)
+    # One pass: neither replacement sees the other's output (the quoted engine path may hold the default name).
+    text = re.sub('python3 beyin\\.py yakala|📥 000-Inbox/Yakala',
+                  lambda found: prefix if found.group(0).startswith('python3') else shown, SKILL_MD)
     # Written only into real folders inside the vault, the rule `kaldir` uses: a skill folder or
     # SKILL.md that is a link (to another vault, the global skills, a missing file) is left alone.
     import stat
