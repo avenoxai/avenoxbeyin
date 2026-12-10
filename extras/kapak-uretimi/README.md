@@ -80,6 +80,15 @@ bir örnek iş: [ornek](ornek/).
   başlamadan alınmış, üretilmiş adlı bir kopyadan gider.
   `--sandbox danger-full-access` iş süresince diskte tam erişim verir; yalnız istek ve referanslara
   güveniyorsan ve dar kip görseli kaydedemediyse kullan.
+- agy yolunda da istek metni ajana komut olarak değil, çizilecek resmin tarifi olarak verilir. agy başsız
+  koşuda (`-p`) kendi kayıtlı ayarlarını uygular; orada `always-proceed` ya da "hep izin ver" kuralların
+  varsa bunlar istekteki bir cümleye de açık olurdu. Betik bu koşu için agy'yi daraltır, ayar dosyana
+  dokunmaz: `--settings` ile `toolPermission: strict` (yalnız bu oturum için; onay isteyen her araç başsız
+  koşuda reddedilir), `--sandbox` (kısıtlı terminal), `--disable-slash-commands`, `--mode accept-edits`. Ajan
+  her iş için boş bir geçici klasörde çalışır (iş bitince silinir) ve ortamdan yalnız sistemin, vekil
+  sunucunun ve agy oturumunun ihtiyacı olan değişkenleri alır; `GH_TOKEN`, bulut anahtarları ve
+  `OPENAI_API_KEY` ona verilmez. agy ajanın bir işlemini reddettiyse (JSON'daki `denied_actions`) iş `hata`
+  sayılır ve görsel alınmaz: istekte ajana komut veren bir cümle olabilir, `istek/<id>.txt` dosyasına bak.
 
 ## Sınırlar
 
@@ -92,6 +101,8 @@ bir örnek iş: [ornek](ornek/).
   Türkçe başlıklar doğru çıktı). macOS, Linux ve 3'ten fazla paralel denenmedi. agy görseli hedef yola
   yazmaz, konuşma klasörüne yazar (`~/.gemini/antigravity-cli/brain/<konuşma>/`); betik oradan alır. Klasör
   başka yerdeyse `KAPAK_AGY_BRAIN`. agy bir istekte birden çok deneme çizerse betik en yenisini alır.
+  Koşu için daraltılmış izinler (`toolPermission: strict`, `--sandbox`, boş geçici klasör) bu ölçümden sonra
+  eklendi; agy görsel aracını da reddederse iş `hata` olur ve reddedilen işlem hata satırında yazar.
 - agy boyutu seçer ve ölçümde hep 1344x756 döndü; `--boyut` yalnız oranı etkiler. `teslim` 1280x720'ye ölçekler.
 - Kota bitince agy'nin ne döndürdüğü denenmedi. Betik agy'nin `status` ve `error` alanını işin hatasına
   yazar ve işi `hata` sayar; aynı komutla yeniden çalıştırınca yalnız eksikler üretilir. Kalan payı `agy usage` gösterir.

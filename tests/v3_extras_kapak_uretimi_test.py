@@ -260,7 +260,8 @@ assert args[args.index("--mode") + 1] == "accept-edits", args
 assert args[args.index("--output-format") + 1] == "json", args
 assert "--model" in args and "--print-timeout" in args, args
 prompt = args[args.index("-p") + 1]
-job = prompt.strip().splitlines()[-1]          # the last prompt line is the variation text
+lines = prompt.strip().splitlines()           # the description sits between marker lines; its last line
+job = lines[-2] if lines[-1].startswith("<<<IMAGE DESCRIPTION ") else lines[-1]  # is the variation text
 (state / "calls").mkdir(parents=True, exist_ok=True)
 (state / "calls" / f"{abs(hash(job))}-{os.getpid()}").write_text(job)
 running = state / "running"
@@ -682,6 +683,12 @@ class AgyPathTest(Base):
         self.state = self.tmp / "state"; self.state.mkdir()
         self.brain = self.tmp / "brain"; self.brain.mkdir()
         patcher = mock.patch.object(uret, "agy_komutu", fake_agy_command(self.script))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # agy gets a small environment; the fake's own switches (FAKE_AGY_*, the brain folder) ride along with it.
+        real_env = uret.agy_ortami
+        patcher = mock.patch.object(uret, "agy_ortami", lambda: {
+            **real_env(), **{k: v for k, v in os.environ.items() if k.startswith("FAKE_AGY_") or k == "KAPAK_AGY_BRAIN"}})
         patcher.start()
         self.addCleanup(patcher.stop)
 
