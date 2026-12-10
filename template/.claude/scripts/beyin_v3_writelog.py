@@ -672,6 +672,7 @@ def _rollback_restore(engine, folder, saved):
 
     The pending journal then names only the notes still to compensate: a retry must not revert a note
     that this rollback already restored and a newer reviewed plan has changed since."""
+    from beyin_v3_notes import NoteConflict
     from beyin_v3_sync import atomic
     remaining = saved.get('remaining')
     failures, kept = [], []
@@ -692,7 +693,7 @@ def _rollback_restore(engine, folder, saved):
             elif not path.is_file() or _sha(path) != row['before']:
                 current = _checked_bytes(path, row['target'])
                 _rewrite(engine, row['source'], current, _checked_bytes(original, row['before']))
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, NoteConflict) as exc:  # NotePartialWrite included
             failures.append(exc)
             kept.append(row['source'])
     if failures:
@@ -701,6 +702,40 @@ def _rollback_restore(engine, folder, saved):
     if failures:
         raise ValueError('rollback preserved a changed source; backups and pending journal remain in '
                          + str(folder)) from failures[0]
+
+
+def pending_restores(vault, sources, own=None):
+    """Plan ids of other interrupted restores that would still compensate one of these notes.
+
+    Their retry rewrites notes back to session bytes, so a newer plan over the same notes must wait.
+    An unreadable journal counts as touching every note."""
+    from beyin_v3_notes import LOCAL_DIRECTORY, _unlinked
+    if not sources:
+        return []
+    root = Path(vault).resolve() / LOCAL_DIRECTORY / 'session-undo'
+    try:
+        _unlinked(root)
+        journals = sorted(root.glob('*/transaction.json')) if root.is_dir() else []
+    except (OSError, ValueError):
+        return ['session-undo']
+    found = []
+    for journal in journals:
+        if journal.parent.name == own:
+            continue
+        try:
+            _unlinked(journal.parent)
+            _unlinked(journal)
+            saved = json.loads(journal.read_bytes())
+            if saved['status'] != 'pending':
+                continue
+            touched = saved.get('remaining')
+            if touched is None:
+                touched = [row['source'] for row in saved['selection']['entries']]
+            if set(touched) & set(sources):
+                found.append(journal.parent.name)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            found.append(journal.parent.name)
+    return found
 
 
 def apply_restore(engine, key, client, audience, note, token):
@@ -738,6 +773,10 @@ def apply_restore(engine, key, client, audience, note, token):
             raise ValueError('reviewed plan expired or contains no applicable notes')
         if len(entries) > 100:
             raise ValueError('select one note for a session with over 100 candidates')
+        blocking = pending_restores(engine.root, {row['source'] for row in entries}, own=token)
+        if blocking:
+            raise ValueError('an interrupted plan still covers these notes; first rerun --apply with plan_id '
+                             + ', '.join(blocking))
         root.mkdir(mode=0o700, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
         payloads = []

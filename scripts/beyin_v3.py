@@ -3136,6 +3136,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['apply_actions'] = [{'source': row['source'], 'action': row['action']} for row in selected['entries']]
                 if selected['entries']:
                     result['plan_id'] = write_log.restore_token(selected)
+                pending = write_log.pending_restores(vault, {row['source'] for row in selected['entries']})
+                if pending:
+                    result['pending_transactions'] = pending
         elif args.command == "session-writes":
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log

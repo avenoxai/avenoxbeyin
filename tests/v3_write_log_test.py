@@ -799,6 +799,75 @@ log.apply_restore(engine, log.session_key('crash-session'), 'claude', 'internal'
         self.assertEqual(untouched[0].read_bytes(), hand)
         self.assertTrue(all(path.read_bytes() == raw for path, raw in restored.items()))
 
+    def test_an_interrupted_plan_blocks_a_newer_plan_over_the_same_notes(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        for name in ('a', 'b', 'c'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'changed', 'cut')
+        session = {path: path.read_bytes() for path in (self.vault / 'notes').glob('*.md')}
+        engine = SyncEngine(self.vault, self.state)
+        key = session_key('cut')
+        token = self.plan('--session', 'cut')['plan_id']
+        rewrite = log._rewrite
+        def interrupt(*args):
+            rewrite(*args)
+            raise KeyboardInterrupt  # no remaining list: the retry compensates every selected note
+        with patch.object(log, '_rewrite', side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        mid = {path: path.read_bytes() for path in session}
+        newer = self.plan('--session', 'cut')
+        self.assertEqual(newer['pending_transactions'], [token])
+        with self.assertRaisesRegex(ValueError, 'interrupted plan'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, newer['plan_id'])
+        self.assertEqual({path: path.read_bytes() for path in session}, mid)
+        self.assertEqual(self.plan('--session', 'cut', '--apply', token)['status'], 'rolled_back')
+        self.assertEqual({path: path.read_bytes() for path in session}, session)
+        fresh = self.plan('--session', 'cut')
+        self.assertNotIn('pending_transactions', fresh)
+        self.assertEqual(self.plan('--session', 'cut', '--apply', fresh['plan_id'])['status'], 'committed')
+        self.assertTrue(all(path.read_bytes() != raw for path, raw in session.items()))
+
+    def test_an_unreadable_restore_journal_blocks_apply(self):
+        import beyin_v3_writelog as log
+        self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'original'}, session='seed')
+        self.edit_as('notes/a.md', 'original', 'changed', 'junk')
+        changed = (self.vault / 'notes/a.md').read_bytes()
+        folder = self.vault / '.beyin-note-write/session-undo' / ('0' * 64)
+        folder.mkdir(parents=True)
+        (folder / 'transaction.json').write_bytes(b'{not json')
+        plan = self.plan('--session', 'junk')
+        self.assertEqual(plan['pending_transactions'], ['0' * 64])
+        engine = SyncEngine(self.vault, self.state)
+        with self.assertRaisesRegex(ValueError, 'interrupted plan'):
+            log.apply_restore(engine, session_key('junk'), 'claude', 'internal', None, plan['plan_id'])
+        self.assertEqual((self.vault / 'notes/a.md').read_bytes(), changed)
+
+    def test_a_note_conflict_during_rollback_keeps_the_note_pending(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        from beyin_v3_notes import NotePartialWrite
+        for name in ('a', 'b'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'changed', 'conflict')
+        engine = SyncEngine(self.vault, self.state)
+        token = self.plan('--session', 'conflict')['plan_id']
+        rewrite = log._rewrite
+        calls = []
+        def fail(*args):
+            calls.append(args[1])
+            if len(calls) == 2:
+                raise OSError('simulated disk error')
+            if len(calls) == 3:
+                raise NotePartialWrite({}, OSError('verify'))
+            return rewrite(*args)
+        with patch.object(log, '_rewrite', side_effect=fail), self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            log.apply_restore(engine, session_key('conflict'), 'claude', 'internal', None, token)
+        journal = json.loads((self.vault / '.beyin-note-write/session-undo' / token / 'transaction.json').read_bytes())
+        self.assertEqual((journal['status'], journal['remaining']), ('pending', [calls[0]]))
+
     def test_reviewed_plan_restores_two_notes_and_archives_created_note(self):
         before = {}
         for name in ('a', 'b'):
