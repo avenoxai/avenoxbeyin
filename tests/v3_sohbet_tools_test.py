@@ -1073,25 +1073,53 @@ class SecondRoundTest(SohbetFixture):
         self.assertNotEqual(handle, public)  # the damaged key was replaced
         self.assertEqual([path.name for path in (self.state / 'sohbet').iterdir() if path.name.startswith('.')], [])
 
-    def test_unknown_and_stale_handles_do_the_same_work(self):
-        stale = self.handle_of('notes/acik.md')
-        self.write('notes/acik.md', 'değişti\n')  # live check now fails: the indexed hash is stale
+    def test_unknown_valid_and_stale_handles_walk_the_same_rows(self):
+        valid, stale = self.handle_of('notes/yeni-karar.md'), self.handle_of('notes/acik.md')
+        self.write('notes/acik.md', 'değişti\n')  # its live check now fails: the indexed hash is stale
         self.frozen_index()
-        counts = []
-        for handle in (stale, 'k' + '1' * 24):
-            calls = []
-            real = self.server._live_one
+        walked = {}
+        for label, handle in (('unknown', 'k' + '1' * 24), ('valid', valid), ('stale', stale)):
+            rows, digests, answers = [], [], []
+            real_in_row, real_handle = self.server._in_row, self.server._handle
 
-            def counting(record, scope, real=real, calls=calls):
-                calls.append(record['source'])
-                return real(record, scope)
+            def in_row(record, scope, real=real_in_row, rows=rows, **options):
+                rows.append(record['id'])
+                return real(record, scope, **options)
 
-            with patch.object(self.server, '_live_one', counting), self.assertRaises(wire.ToolError) as caught:
-                self.call('beyin_oku', {'id': handle})
-            self.assertEqual(str(caught.exception), sohbet.NOT_FOUND)
-            counts.append(sorted(calls))
-        self.assertEqual(counts[0], counts[1])
-        self.assertGreater(len(counts[0]), 3)
+            def keyed(record, real=real_handle, digests=digests):
+                digests.append(record['id'])
+                return real(record)
+
+            with patch.object(self.server, '_in_row', in_row), patch.object(self.server, '_handle', keyed):
+                answers.append(self.answer('beyin_oku', {'id': handle}))
+            walked[label] = (sorted(rows), sorted(digests), answers[0])
+        self.assertEqual(walked['unknown'][:2], walked['valid'][:2])
+        self.assertEqual(walked['unknown'][:2], walked['stale'][:2])
+        self.assertGreater(len(walked['unknown'][1]), 3)
+        self.assertEqual(walked['unknown'][2], walked['stale'][2])
+        self.assertIn(sohbet.NOT_FOUND, walked['stale'][2])
+        self.assertIn('YENIKARAR7731', walked['valid'][2])
+
+    def test_a_read_opens_at_most_one_note_file(self):
+        for number in range(200):
+            self.write(f'notes/cok-{number}.md', f'Papatya çok not {number}.\n')
+        self.refreshed()
+        handle = self.handle_of('notes/cok-7.md')
+        self.frozen_index()
+        opened = []
+        real_open = os.open
+
+        def counting(path, *arguments, **options):
+            if str(path).endswith('.md'):
+                opened.append(str(path))
+            return real_open(path, *arguments, **options)
+
+        for value in (handle, 'k' + '2' * 24):
+            opened.clear()
+            with patch.object(sohbet.os, 'open', counting):
+                self.answer('beyin_oku', {'id': value})
+            self.assertLessEqual(len(opened), 1, value)
+        self.assertEqual(len(opened), 0)  # an unknown handle opens no note at all
 
     def test_one_start_record_per_process_whatever_comes_first(self):
         record_path = self.state / 'sohbet' / sohbet.LAST_START
