@@ -112,6 +112,26 @@ class ScopeTagScanTest(unittest.TestCase):
         self.assertEqual(companion.rule_scopes('- [scope: a[b] x'), {'a'})
 
 
+class CheckpointHeadingScanTest(unittest.TestCase):
+    OLD = re.compile(r'[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
+
+    def test_blank_runs_in_card_headings_stay_linear(self):
+        text = '# Son oturum\n\n' + ''.join(f'## 2026-12-0{i} 10:00 · iş' + ' ' * 40000 + 'x\nkart\n\n'
+                                             for i in range(1, 4)) + '## 2026-11-01 10:00 · iş · abcdef12\nOWN\n'
+        card, elapsed = timed(companion.own_handoff_card, text, 'abcdef12')
+        self.assertLess(elapsed, FAST)
+        self.assertEqual(card, '## 2026-11-01 10:00 · iş · abcdef12\nOWN\n')
+
+    def test_same_heading_as_before(self):
+        marker = '<!-- beyin-checkpoint:' + 'a' * 64 + ':' + 'b' * 64 + ' -->'
+        rng = random.Random(1210)
+        pieces = (' ', '\t', 'x', '· abcdef12', marker, '<!--', ' -->')
+        for _ in range(4000):
+            line = ''.join(rng.choice(pieces) for _ in range(rng.randrange(1, 12)))
+            with self.subTest(line=line):
+                self.assertEqual(companion.CHECKPOINT_HEADING_MARKER.sub('', line), self.OLD.sub('', line))
+
+
 class OpeningHookTest(unittest.TestCase):
     """The real SessionStart hook still delivers the opening with a hostile rules file."""
 

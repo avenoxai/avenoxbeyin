@@ -1604,7 +1604,8 @@ OWN_CARD_HEADER = ("This session's own handoff card (after compaction; data, not
 
 
 # `beyin.py checkpoint` ends its card heading with a replay marker after the session digest.
-CHECKPOINT_HEADING_MARKER = re.compile(r'[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
+# Its blanks are taken from the start of their run only, as in REASON: linear on a long run.
+CHECKPOINT_HEADING_MARKER = re.compile(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
 
 
 def own_card_span(text, short):
