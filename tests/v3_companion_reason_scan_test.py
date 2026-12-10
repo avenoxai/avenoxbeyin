@@ -182,6 +182,14 @@ class CheckpointHeadingScanTest(unittest.TestCase):
         self.assertLess(elapsed, FAST)
         self.assertEqual(card, '## 2026-11-01 10:00 · iş · abcdef12\nOWN\n')
 
+    def test_many_headings_stay_linear(self):
+        for tail in ('## 2026-11-01 10:00 · iş · abcdef12\nOWN\n', '## 2026-11-01 10:00 · iş · abcdef12'):
+            text = '# Son oturum\n\n' + '## a\n' * 100000 + tail
+            with self.subTest(tail=tail):
+                card, elapsed = timed(companion.own_handoff_card, text, 'abcdef12')
+                self.assertLess(elapsed, FAST)
+                self.assertEqual(card, tail.rstrip('\n') + '\n')
+
     def test_same_heading_as_before(self):
         marker = '<!-- beyin-checkpoint:' + 'a' * 64 + ':' + 'b' * 64 + ' -->'
         rng = random.Random(1210)

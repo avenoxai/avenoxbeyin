@@ -1607,7 +1607,9 @@ def own_card_span(text, short):
         return None
     starts = headings(text, 2)
     for index, start in enumerate(starts):
-        line = CHECKPOINT_HEADING_MARKER.sub('', text[start:].split('\n', 1)[0].rstrip())
+        # Only the heading line: slicing the rest of the text for every heading is quadratic.
+        stop = text.find('\n', start)
+        line = CHECKPOINT_HEADING_MARKER.sub('', text[start:stop if stop >= 0 else len(text)].rstrip())
         if not stamp(line) or not line.endswith('· ' + short):
             continue
         if index == 0:
