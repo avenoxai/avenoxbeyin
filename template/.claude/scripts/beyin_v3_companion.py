@@ -1057,8 +1057,10 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 if files[name].get('withheld'):
                     withheld += 1
                     continue
-                prefix = (f'Memory hygiene: {proj["directory"]}/{name} is {files[name]["chars"]} chars '
-                          f'(limit {files[name]["limit"]}). ')
+                # The project folder name is not the user's text: shown quoted on one line.
+                from beyin_v3_hygiene import display_name
+                prefix = (f'Memory hygiene: {display_name(proj["directory"] + "/" + name)} is '
+                          f'{files[name]["chars"]} chars (limit {files[name]["limit"]}). ')
                 if parallel and name == 'Last-Session.md':
                     prefix += 'Only edit your own card. After other sessions finish, '
                     lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
