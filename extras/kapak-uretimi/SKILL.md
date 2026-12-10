@@ -43,7 +43,9 @@ olduğunu sırayla söyle ("reference 1 is ..., reference 2 is ...").
   `#` ile başlayan satır yorumdur.
 - `--prompts klasör/` ya da `--prompts a.txt b.txt`: her `.txt` bir iş, iş adı dosya adı.
 - `--jobs isler.jsonl`: satır başına `{"id", "prompt" ya da "prompt_file", "refs", "model", "size", "quality"}`.
-  Göreli yollar JSONL dosyasının klasörüne göredir. `model` yalnız API yolunda kullanılır.
+  Göreli yollar JSONL dosyasının klasörüne göredir. `prompt_file` o klasörün içinde olmalı; `refs`
+  başka yerde olabilir ama PNG, JPEG ya da WebP görseli olmalı (en çok 50 MB). `--kuru` her işin okuyacağı
+  dosyaları tam yoluyla gösterir. `model` yalnız API yolunda kullanılır.
 
 `--refs` her işe aynı referansları ekler. Örnek dosyalar [ornek](ornek/) klasöründe.
 
