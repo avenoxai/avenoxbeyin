@@ -7,6 +7,7 @@ Synthetic vaults only, no network.
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from v3_package_helpers import isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3 as runtime
 import beyin_v3_jev as advisor
 
 POLICY = '.beyin-remote.json'
@@ -79,6 +81,35 @@ class RemotePolicyMissingFilesTest(unittest.TestCase):
         status = advisor.remote_policy_status(self.vault)
         self.assertEqual(status['missing_files'], ['Notlar/Taslak v2.md/x.md', 'Notlar', 'Yok/x.md'])
         self.assertEqual(status['files_naming_folders'], ['Notlar'])
+
+    def test_an_entry_written_through_a_link_is_missing(self):
+        # Sync never indexes a note under a link spelling and the gate does not resolve entries,
+        # so an entry through a folder link or naming a file link keeps nothing local.
+        try:
+            os.symlink('Notlar', self.vault / 'Takma', target_is_directory=True)
+            os.symlink('Kök.md', self.vault / 'kisayol.md')
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        self.policy({'local_only_files': ['Takma/Taslak v2.md', 'kisayol.md', 'Takma', 'Notlar/Taslak v2.md']})
+        env = isolated_env(self.root / 'home')
+        state = self.root / 'state'
+        for arguments in (('sync',), ('jev', 'shadow'), ('jev', 'status')):
+            output = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', state, *arguments],
+                                ROOT, env)
+            self.assertEqual(output.returncode, 0, output.stderr)
+        policy = json.loads(output.stdout)['remote_policy']
+        self.assertEqual(policy['status'], 'ok')
+        self.assertEqual(policy['missing_files'], ['Takma/Taslak v2.md', 'kisayol.md', 'Takma'])
+        self.assertEqual(policy['files_naming_folders'], [])
+        # The gate agrees: none of the link spellings keeps a note local, the real path does.
+        store = runtime.MemoryStore(state, self.vault)
+        self.addCleanup(store.close)
+        records = {record['source']: record for record in store._records()}
+        self.assertNotIn('Takma/Taslak v2.md', records)
+        self.assertNotIn('kisayol.md', records)
+        gate = advisor.remote_gate(store)
+        self.assertFalse(gate(records['Notlar/Taslak v2.md']))
+        self.assertTrue(gate(records['Kök.md']))
 
     def test_nothing_missing_keeps_the_human_line(self):
         self.policy({'local_only_files': ['Kök.md']})

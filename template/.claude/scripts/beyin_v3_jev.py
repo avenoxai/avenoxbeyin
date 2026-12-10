@@ -308,7 +308,8 @@ def remote_policy_status(vault_root):
 
     An entry that names nothing keeps nothing local, so it is listed: missing_folders, and
     missing_files for file entries with no file under the send-time folding (a renamed note,
-    or a folder written as a file; the latter also in files_naming_folders). A warning only.
+    a path through a link, or a folder written as a file; the latter also in
+    files_naming_folders). A warning only.
     """
     try:
         policy = read_remote_policy(vault_root)
@@ -319,16 +320,21 @@ def remote_policy_status(vault_root):
     listings = {}
 
     def listing(folder):
-        # (key, is folder, is file) per child, once per folder; links are followed as at send time.
+        # (key, is folder, is file) per child, once per folder. A link or other reparse point is
+        # neither: sync never indexes a note under such a spelling and the gate matches entries
+        # against indexed sources without resolving them, so such an entry keeps nothing local.
         if folder not in listings:
             children = []
             try:
                 with os.scandir(folder) as entries:
                     for entry in entries:
                         try:
-                            children.append((_policy_key(entry.name), entry.is_dir(), entry.is_file(), entry.path))
+                            info = entry.stat(follow_symlinks=False)
                         except OSError:
                             continue
+                        plain = not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+                        children.append((_policy_key(entry.name), plain and stat.S_ISDIR(info.st_mode),
+                                         plain and stat.S_ISREG(info.st_mode), entry.path))
             except OSError:
                 pass
             listings[folder] = children
