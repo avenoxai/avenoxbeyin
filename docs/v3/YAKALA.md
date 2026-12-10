@@ -1725,6 +1725,8 @@ Hiçbiri zorunlu değil; varsa işleme genişler, yoksa elde olanla devam edilir
   `cublas64_12.dll` yok) ses bir kez CPU ile yeniden yazıya dökülür ve kartın uyarısı hatayı adıyla söyler.
   Hızlandırmak için eksik kütüphaneyi kur (ör. `pip install nvidia-cublas-cu12` ve klasörünü PATH'e ekle).
   Whisper hiç metin üretmezse kartta Whisper'ın kendi son hata satırı yazar.
+  Canlı ya da henüz başlamamış bir yayının sesi indirilmez (yayın bitmediği için indirme süre sınırına
+  kadar sürer ve metin çıkmaz); kart bunu söyler, yayın bitince `yakala isle <kart>` ile yeniden dene.
 - **pdftotext** (Poppler): PDF metni.
 
 Görüntü tabanlı PDF'den metin çıkmazsa dosya adı işlem sonucunda ve kartın uyarısında gösterilir.

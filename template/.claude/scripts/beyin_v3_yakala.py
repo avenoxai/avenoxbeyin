@@ -1876,9 +1876,25 @@ def _last_line(text, pattern=None):
     return lines[-1][:160] if lines else ''
 
 
+LIVE_FILTER = '!is_live & live_status!=?is_upcoming'  # yt-dlp --match-filter: not live, not yet started
+LIVE_SKIPPED = 'Canli ya da henuz baslamamis yayin; ses indirilmedi. Yayin bitince `yakala isle <kart>` ile yeniden dene.'
+
+
+def _live_stream(workdir):
+    """True when the metadata `youtube_tracks` wrote into `workdir` names a live or upcoming stream."""
+    try:
+        data = json.loads((Path(workdir) / YT_INFO).read_text(encoding='utf-8', errors='replace'))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and (data.get('is_live') is True or data.get('live_status') in ('is_live', 'is_upcoming'))
+
+
 def via_audio(url, found, workdir, lang=None, problems=None):
     """Last resort: download only the audio, transcribe locally, delete the audio.
 
+    A live or upcoming stream is never downloaded: it does not end, so the download would only spend
+    the whole helper budget pulling the stream and leave no transcript. The metadata `youtube_tracks`
+    wrote says so; without it yt-dlp's own filter skips such a video. The card then names the reason.
     `lang` is the spoken language when yt-dlp could tell it; see `_whisper_options`. whisper-ctranslate2
     picks CUDA by itself on an NVIDIA machine, and a CUDA library it cannot load (cuBLAS is not in the
     ctranslate2 wheel) fails the run while the tool still exits 0. That run is tried once more on the
@@ -1888,13 +1904,20 @@ def via_audio(url, found, workdir, lang=None, problems=None):
     if not (found['yt_dlp'] and found['whisper']):
         return None
     _safe_network_url(url)
+    if _live_stream(workdir):
+        if problems is not None:
+            problems.append(LIVE_SKIPPED)
+        return None
     audio = Path(workdir) / 'ses'
     try:
         with _HelperNetwork(system=True) as guard:
-            _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist', '-o', str(audio) + '.%(ext)s', '--', url),
-                 timeout=900)
+            _code, out, err = _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist',
+                                          '--match-filter', LIVE_FILTER, '-o', str(audio) + '.%(ext)s', '--', url),
+                                   timeout=900)
         files = sorted(Path(workdir).glob('ses.*'))
         if not files:
+            if 'does not pass filter' in out + err and problems is not None:
+                problems.append(LIVE_SKIPPED)
             return None
         whisper = Path(found['whisper']).name.lower()
         model, language = _whisper_options(lang)
