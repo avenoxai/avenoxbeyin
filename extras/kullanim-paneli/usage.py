@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import threading
 import time
 
@@ -122,10 +123,40 @@ def _project_name(folder):
     return name or folder.name
 
 
+# Transkript satırı dış veri sayılır: alan türleri doğrulanmadan kullanılmaz.
+_LINE_ERRORS = (TypeError, ValueError, AttributeError, KeyError, OverflowError, RecursionError)
+TOKEN_CAP = 10 ** 9  # tek istekte makul üst sınır; SQLite toplamları taşmasın
+
+
+def _str(value):
+    return value if isinstance(value, str) else ''
+
+
+def _count(value):
+    """Token sayacını güvenle tamsayıya çevirir; bozuk, negatif ya da sonsuz değer 0 olur."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, str):
+        value = value.strip()
+        value = int(value) if value.isascii() and value.isdigit() and len(value) < 19 else 0
+    if isinstance(value, float):
+        value = int(value) if value == value and abs(value) != float('inf') else 0
+    if not isinstance(value, int):
+        return 0
+    return min(max(value, 0), TOKEN_CAP)
+
+
+def _json_len(value):
+    try:
+        return len(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError, RecursionError):
+        return 0
+
+
 def _local_day(ts):
     try:
         return datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone().strftime('%Y-%m-%d')
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, OverflowError):
         return None
 
 
@@ -137,15 +168,15 @@ def _text_len(content):
         for part in content:
             if isinstance(part, dict):
                 if part.get('type') == 'text':
-                    total += len(part.get('text') or '')
+                    total += len(_str(part.get('text')))
                 elif part.get('type') == 'image':
                     total += 0
                 else:
-                    total += len(json.dumps(part, ensure_ascii=False))
+                    total += _json_len(part)
             else:
-                total += len(str(part))
+                total += _json_len(part) if isinstance(part, list) else len(str(part))
         return total
-    return len(json.dumps(content, ensure_ascii=False)) if content is not None else 0
+    return _json_len(content) if content is not None else 0
 
 
 def _has_user_prompt(message):
@@ -157,7 +188,8 @@ def _has_user_prompt(message):
     if isinstance(content, list):
         if any(isinstance(p, dict) and p.get('type') == 'tool_result' for p in content):
             return False
-        texts = [p.get('text') for p in content if isinstance(p, dict) and p.get('type') == 'text' and p.get('text')]
+        texts = [p.get('text') for p in content
+                 if isinstance(p, dict) and p.get('type') == 'text' and _str(p.get('text'))]
         if not texts:
             return False
         joined = '\n'.join(texts).strip()
@@ -167,10 +199,10 @@ def _has_user_prompt(message):
 
 def _joined_len(value):
     if isinstance(value, list):
-        return sum(len(v) if isinstance(v, str) else len(json.dumps(v, ensure_ascii=False)) for v in value)
+        return sum(len(v) if isinstance(v, str) else _json_len(v) for v in value)
     if isinstance(value, str):
         return len(value)
-    return len(json.dumps(value, ensure_ascii=False)) if value else 0
+    return _json_len(value) if value else 0
 
 
 # Açılış bileşenleri: attachment türü -> (etiket, karakteri veren alanlar)
@@ -191,12 +223,14 @@ def _instruction_chars(files):
     if isinstance(files, list):
         for item in files:
             if isinstance(item, dict):
-                total += len(item.get('content') or '')
+                total += len(_str(item.get('content')))
     return total
 
 
 def parse_file(path, session, project, agent_type):
-    """Bir transkripti satır satır okuyup metinsiz metrikleri döndürür; hiçbir şey yazmaz."""
+    """Bir transkripti satır satır okuyup metinsiz metrikleri döndürür; hiçbir şey yazmaz.
+
+    Bozuk, aşırı derin ya da beklenmeyen türde alan taşıyan satır yalnız kendisi atlanır."""
     requests, hooks, tools = {}, {}, {}
     tool_names = {}
     first_ts, last_ts = None, None
@@ -206,76 +240,82 @@ def parse_file(path, session, project, agent_type):
         for line in handle:
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(entry, dict):
                 continue
-            kind = entry.get('type')
-            ts = entry.get('timestamp')
-            if ts:
-                first_ts = first_ts or ts
-                last_ts = ts
-            if kind in ('ai-title', 'custom-title', 'summary'):
-                # Başlık ve özet metinleri konuşma içeriği taşıyabildiği için saklanmaz.
-                continue
-            if kind == 'attachment':
-                att = entry.get('attachment') or {}
-                atype = att.get('type')
-                if atype == 'hook_additional_context':
-                    name = att.get('hookName') or att.get('hookEvent') or 'hook'
-                    ident = entry.get('uuid') or f'{name}:{ts}:{len(hooks)}'
-                    chars = _joined_len(att.get('content'))
-                    hooks[ident] = (_local_day(ts) or '', name, chars)
-                    if not seen_assistant:
-                        label = 'Hook bağlamı: ' + name
+            try:
+                kind = entry.get('type')
+                ts = _str(entry.get('timestamp')) or None
+                if ts:
+                    first_ts = first_ts or ts
+                    last_ts = ts
+                if kind in ('ai-title', 'custom-title', 'summary'):
+                    # Başlık ve özet metinleri konuşma içeriği taşıyabildiği için saklanmaz.
+                    continue
+                if kind == 'attachment':
+                    att = entry.get('attachment')
+                    att = att if isinstance(att, dict) else {}
+                    atype = att.get('type')
+                    if atype == 'hook_additional_context':
+                        name = _str(att.get('hookName')) or _str(att.get('hookEvent')) or 'hook'
+                        ident = _str(entry.get('uuid')) or f'{name}:{ts}:{len(hooks)}'
+                        chars = _joined_len(att.get('content'))
+                        hooks[ident] = (_local_day(ts) or '', name, chars)
+                        if not seen_assistant:
+                            label = 'Hook bağlamı: ' + name
+                            startup_parts[label] = startup_parts.get(label, 0) + chars
+                    elif not seen_assistant and isinstance(atype, str) and atype in STARTUP_PARTS:
+                        label, fields = STARTUP_PARTS[atype]
+                        if atype == 'instructions':
+                            chars = _instruction_chars(att.get('files'))
+                        else:
+                            chars = sum(_joined_len(att.get(f)) for f in fields)
                         startup_parts[label] = startup_parts.get(label, 0) + chars
-                elif not seen_assistant and atype in STARTUP_PARTS:
-                    label, fields = STARTUP_PARTS[atype]
-                    if atype == 'instructions':
-                        chars = _instruction_chars(att.get('files'))
-                    else:
-                        chars = sum(_joined_len(att.get(f)) for f in fields)
-                    startup_parts[label] = startup_parts.get(label, 0) + chars
-                continue
-            message = entry.get('message')
-            if not isinstance(message, dict):
-                continue
-            if kind == 'user':
+                    continue
+                message = entry.get('message')
+                if not isinstance(message, dict):
+                    continue
+                if kind == 'user':
+                    content = message.get('content')
+                    if isinstance(content, list):
+                        for part in content:
+                            if isinstance(part, dict) and part.get('type') == 'tool_result':
+                                use_id = _str(part.get('tool_use_id'))
+                                ident = use_id or f'{ts}:{len(tools)}'
+                                name = tool_names.get(use_id, 'bilinmeyen')
+                                tools[ident] = (_local_day(ts) or '', name, _text_len(part.get('content')))
+                    if entry.get('isMeta') or entry.get('isCompactSummary'):
+                        continue
+                    if _has_user_prompt(message):
+                        prompt_idx += 1
+                    continue
+                if kind != 'assistant':
+                    continue
                 content = message.get('content')
                 if isinstance(content, list):
                     for part in content:
-                        if isinstance(part, dict) and part.get('type') == 'tool_result':
-                            ident = part.get('tool_use_id') or f'{ts}:{len(tools)}'
-                            name = tool_names.get(part.get('tool_use_id'), 'bilinmeyen')
-                            tools[ident] = (_local_day(ts) or '', name, _text_len(part.get('content')))
-                if entry.get('isMeta') or entry.get('isCompactSummary'):
+                        if isinstance(part, dict) and part.get('type') == 'tool_use':
+                            tool_names[_str(part.get('id'))] = _str(part.get('name')) or 'bilinmeyen'
+                usage = message.get('usage')
+                model = _str(message.get('model'))
+                if not isinstance(usage, dict) or not model or model == '<synthetic>':
                     continue
-                if _has_user_prompt(message):
-                    prompt_idx += 1
+                key = _str(message.get('id')) + ':' + _str(entry.get('requestId'))
+                if key == ':':
+                    key = _str(entry.get('uuid')) or str(len(requests))
+                cache = usage.get('cache_creation')
+                cache = cache if isinstance(cache, dict) else {}
+                cc_total = _count(usage.get('cache_creation_input_tokens'))
+                cc1h = _count(cache.get('ephemeral_1h_input_tokens'))
+                cc5 = _count(cache.get('ephemeral_5m_input_tokens'))
+                if cc5 + cc1h != cc_total:
+                    cc5 = max(cc_total - cc1h, 0)
+                row = [ts, _local_day(ts) or '', model, max(prompt_idx, 0), 0,
+                       _count(usage.get('input_tokens')), _count(usage.get('output_tokens')),
+                       cc5, cc1h, _count(usage.get('cache_read_input_tokens'))]
+            except _LINE_ERRORS:
                 continue
-            if kind != 'assistant':
-                continue
-            content = message.get('content')
-            if isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict) and part.get('type') == 'tool_use':
-                        tool_names[part.get('id')] = part.get('name') or 'bilinmeyen'
-            usage = message.get('usage')
-            model = message.get('model')
-            if not isinstance(usage, dict) or not model or model == '<synthetic>':
-                continue
-            key = (message.get('id') or '') + ':' + (entry.get('requestId') or '')
-            if key == ':':
-                key = entry.get('uuid') or str(len(requests))
-            cache = usage.get('cache_creation') or {}
-            cc_total = int(usage.get('cache_creation_input_tokens') or 0)
-            cc1h = int(cache.get('ephemeral_1h_input_tokens') or 0)
-            cc5 = int(cache.get('ephemeral_5m_input_tokens') or 0)
-            if cc5 + cc1h != cc_total:
-                cc5 = max(cc_total - cc1h, 0)
-            row = [ts, _local_day(ts) or '', model, max(prompt_idx, 0), 0,
-                   int(usage.get('input_tokens') or 0), int(usage.get('output_tokens') or 0),
-                   cc5, cc1h, int(usage.get('cache_read_input_tokens') or 0)]
             old = requests.get(key)
             if old is None:
                 ctx_idx += 1
@@ -312,8 +352,8 @@ def _discover(root):
             try:
                 data = json.loads(meta.read_text(encoding='utf-8'))
                 if isinstance(data, dict):
-                    agent_type = data.get('agentType') or agent_type
-            except (OSError, ValueError):
+                    agent_type = _str(data.get('agentType')) or agent_type
+            except (OSError, ValueError, RecursionError):
                 pass
             yield path, session, project, agent_id, agent_type
 
@@ -326,7 +366,7 @@ def ingest(state, projects_dir=None):
     con = None
     try:
         con = connect(state)
-        started, changed, scanned = time.time(), 0, 0
+        started, changed, scanned, failed = time.time(), 0, 0, 0
         known = {r['path']: (r['mtime'], r['size']) for r in con.execute('SELECT path, mtime, size FROM files')}
         for path, session, project, agent_id, agent_type in _discover(root):
             scanned += 1
@@ -334,9 +374,17 @@ def ingest(state, projects_dir=None):
                 st = path.stat()
             except OSError:
                 continue
+            if not stat.S_ISREG(st.st_mode):
+                continue  # klasör, FIFO ya da aygıt transkript değildir; açmak taramayı kilitleyebilir
             if known.get(str(path)) == (st.st_mtime, st.st_size):
                 continue
-            data = parse_file(path, session, project, agent_type)
+            try:
+                data = parse_file(path, session, project, agent_type)
+            except Exception:
+                # Bir dosyanın okunamaması ya da beklenmeyen bozukluğu diğer transkriptleri durdurmaz;
+                # dosya kaydedilmediği için sonraki taramada yeniden denenir.
+                failed += 1
+                continue
             f = str(path)
             with con:
                 for table in ('requests', 'hooks', 'tools'):
@@ -351,7 +399,7 @@ def ingest(state, projects_dir=None):
                                 [(f, session, project, i, d, n, c) for i, (d, n, c) in data['tools'].items()])
                 if agent_type is None:
                     row = con.execute('SELECT first_ts FROM sessions WHERE session=?', (session,)).fetchone()
-                    first = min(x for x in (data['first_ts'], row['first_ts'] if row else None) if x) if (data['first_ts'] or row) else None
+                    first = min((x for x in (data['first_ts'], row['first_ts'] if row else None) if x), default=None)
                     con.execute('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?)',
                                 (session, project, first, data['last_ts']))
                     if data['startup']:
@@ -364,7 +412,10 @@ def ingest(state, projects_dir=None):
         con.execute("INSERT OR REPLACE INTO meta VALUES('last_ingest', ?)",
                     (datetime.now().astimezone().isoformat(timespec='seconds'),))
         con.commit()
-        return {'durum': 'tamam', 'taranan': scanned, 'guncellenen': changed, 'sure_sn': round(time.time() - started, 1)}
+        result = {'durum': 'tamam', 'taranan': scanned, 'guncellenen': changed, 'sure_sn': round(time.time() - started, 1)}
+        if failed:
+            result['hatali'] = failed
+        return result
     finally:
         if con is not None:
             con.close()
