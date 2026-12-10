@@ -10,13 +10,33 @@ import uuid
 
 
 def _real(path):
-    # Path.resolve() raises RuntimeError on a link loop before Python 3.13; realpath never
-    # raises, so a looping link in vault content is judged like any other entry.
-    return Path(os.path.realpath(path))
+    """Where path really leads, or None when that cannot be proven.
+
+    Vault content decides the links here. Every existing component is looked up (strict),
+    so a lookup the OS refuses (a name past the path limit, a loop, a link chain too long
+    for Python 3.11's recursion) fails closed instead of being joined as a plain name,
+    which can read as inside the vault while the OS follows the link out of it. Only a
+    missing component, which nothing can be reached through, is judged by its name.
+    """
+    try:
+        return Path(os.path.realpath(path, strict=True))
+    except FileNotFoundError:
+        pass
+    except (OSError, RuntimeError):
+        return None
+    try:
+        return Path(os.path.realpath(path))
+    except (OSError, RuntimeError):
+        return None
+
+
+def _inside(path, vault):
+    real = _real(path)
+    return real is not None and real.is_relative_to(vault)
 
 
 def _tree(path, vault):
-    if not _real(path).is_relative_to(vault):
+    if not _inside(path, vault):
         raise ValueError('skill escapes vault')
     if not path.is_dir() or not (path / 'SKILL.md').is_file():
         raise ValueError('skill must contain SKILL.md')
@@ -51,13 +71,13 @@ def _backup_root(skills_root, vault):
     refused = ValueError('skill backup folder must be a plain folder inside the vault')
     # The skills root can link back into the vault while its parent sits outside;
     # nothing, not even an empty folder, is created there.
-    if not _real(root.parent).is_relative_to(vault):
+    if not _inside(root.parent, vault):
         raise refused
     try:
         root.lstat()
     except FileNotFoundError:
         root.mkdir(exist_ok=True)
-    if not _plain_dir(root) or not _real(root).is_relative_to(vault):
+    if not _plain_dir(root) or not _inside(root, vault):
         raise refused
     # Backups pile up with every mirrored edit; keep them out of a versioned vault.
     # Created only, never through an existing name: a planted link stays unwritten.
@@ -143,7 +163,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     state.mkdir(parents=True,exist_ok=True)
     roots=(vault/'.agents/skills',vault/'.claude/skills',vault/'.kiro/skills')
     for p in roots:
-        if not _real(p).is_relative_to(vault):raise ValueError('skill root escapes vault')
+        if not _inside(p,vault):raise ValueError('skill root escapes vault')
         p.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(db_path,timeout=10)
     result={'synced':[],'conflicts':[],'unmanaged':[],'mode':mode}
@@ -193,7 +213,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
             paths=[root / disk_names.get((root, name), name) for root in roots]
             try:
                 present=[p.exists() or p.is_symlink() for p in paths]
-                external=[exists and not _real(p).is_relative_to(vault) for p,exists in zip(paths,present)]
+                external=[exists and not _inside(p,vault) for p,exists in zip(paths,present)]
                 if any(external):
                     # External project skills are intentionally outside this
                     # vault's ownership. Never traverse, copy, or mirror them.

@@ -213,6 +213,94 @@ class SkillLinkConfinementTest(unittest.TestCase):
         self.assertTrue((parked / 'SKILL.md').is_file())
         self.assertIn('.v3-backup-old', result['conflicts'])
 
+    def long_link(self, link, target):
+        """A link in the vault that reaches `target` through folders too deep to name.
+
+        Each hop stays short for the OS, but the folder chain is longer than the path limit,
+        so a lookup by absolute path cannot follow it while the OS itself still can.
+        """
+        if os.name == 'nt' or not {os.mkdir, os.open, os.symlink} <= os.supports_dir_fd:
+            self.skipTest('needs POSIX folder descriptors')
+        try:
+            limit = os.pathconf(self.vault, 'PC_PATH_MAX')
+        except (OSError, ValueError):
+            limit = 4096
+        chain = self.vault / '.deep'
+        chain.mkdir()
+        names, hops = [], ['.hop0']
+        # `.hop0` -> `.deep`, then each `hopN` sits two folders above the next one.
+        os.symlink('.deep', self.vault / '.hop0')
+        fd = os.open(chain, os.O_RDONLY)
+        anchor = os.dup(fd)
+        try:
+            while len(str(chain)) + 201 * len(names) <= limit + 400:
+                name = chr(ord('a') + len(names) % 26) * 200
+                os.mkdir(name, dir_fd=fd)
+                child = os.open(name, os.O_RDONLY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                names.append(name)
+                if len(names) % 2 == 0:
+                    hops.append(f'hop{len(hops)}')
+                    os.symlink(f'{names[-2]}/{names[-1]}', hops[-1], dir_fd=anchor)
+                    os.close(anchor)
+                    anchor = os.dup(fd)
+            os.symlink(str(target), 'out', dir_fd=fd)
+        finally:
+            os.close(fd)
+            os.close(anchor)
+        tail = [names[-1]] if len(names) % 2 else []
+        self.link(link, os.path.relpath(self.vault, link.parent) + '/' + '/'.join(hops + tail + ['out']))
+        self.assertTrue(link.exists(), 'the OS must follow the long link')
+
+    def test_link_through_folders_past_the_path_limit_never_leaves_the_vault(self):
+        # The lookup by absolute name gives up partway and would join the rest as plain names,
+        # which looks like a path inside the vault; the OS follows the links out of it.
+        cases = {
+            'harness folder': lambda: self.long_link(self.vault / '.agents', self.outside),
+            'skills root': lambda: self.long_link(self.vault / '.agents/skills', self.outside / 'skills'),
+        }
+        for label, plant in cases.items():
+            with self.subTest(link=label):
+                self.fresh('long-' + label.replace(' ', '-'))
+                (self.outside / 'skills').mkdir()
+                plant()
+                self.skill('.claude', 'helper', 'vault skill')
+                result, health = self.drain_one()
+                self.assertEqual(self.outside_entries(), ['skills'])
+                self.assertEqual(result['processed'], 1)
+                self.assertEqual(result['failed'], 0)
+                self.assertTrue(health['sync']['skill_conflicts'])
+
+    def test_skill_link_through_folders_past_the_path_limit_is_not_imported(self):
+        secret = self.outside / 'secret'
+        secret.mkdir()
+        (secret / 'SKILL.md').write_text('outside the vault', encoding='utf-8')
+        (self.vault / '.agents/skills').mkdir(parents=True)
+        self.long_link(self.vault / '.agents/skills/secret', secret)
+        self.skill('.agents', 'good', 'kept')
+        result = self.skills.sync_skills(self.vault, self.state, mode='copy')
+        self.assertIn('secret', result['unmanaged'])
+        self.assertIn('good', result['synced'])
+        for side in ('.claude', '.kiro'):
+            self.assertFalse(os.path.lexists(self.vault / side / 'skills/secret'))
+
+    def test_overlong_link_chain_does_not_stop_other_skills(self):
+        # Python 3.11 resolves a link chain recursively; a very long one must stay one entry.
+        chain = self.vault / 'chain'
+        chain.mkdir()
+        (chain / 'c0').mkdir()
+        for index in range(1, 1200):
+            try:
+                os.symlink(f'c{index - 1}', chain / f'c{index}', target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest('symlink unavailable on host')
+        self.link(self.vault / '.claude/skills/deep', os.path.join('..', '..', 'chain', 'c1199'))
+        self.skill('.agents', 'good', 'kept')
+        result = self.skills.sync_skills(self.vault, self.state, mode='copy')
+        self.assertIn('good', result['synced'])
+        self.assertIn('deep', result['unmanaged'] + result['conflicts'])
+
     def test_looping_skill_link_does_not_wedge_the_queue(self):
         self.link(self.vault / '.claude/skills/loop', 'loop')
         result, health = self.drain_one()
