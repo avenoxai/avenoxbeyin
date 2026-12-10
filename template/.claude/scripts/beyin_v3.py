@@ -753,7 +753,8 @@ def resolve_supersedes(records):
 _WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 # A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
 # balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
-_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
+# The label holds no '[': a nested '[' opens the next candidate, so a line of brackets is read in linear time.
+_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\[\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
                             r"(?:\s+\"[^\"]*\")?\s*\)")
 
 
