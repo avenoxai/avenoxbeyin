@@ -192,6 +192,29 @@ an error. With sidecars present, retry when the index is idle. Counts describe
 the inspected locations only. The original report and preview proposal came
 from EmreTekir in [#948](https://github.com/avenoxai/avenoxbeyin/issues/948).
 
+**Forget one receipt.** Inspect first, then use the same filename hash to apply the deletion.
+
+```sh
+python3 beyin.py receipt-forget --hash HASH
+python3 beyin.py receipt-forget --hash HASH --apply
+```
+
+The default preview is read-only. It reports the file, local index, possible generated
+views, and whether the filename appears in this checkout's Git index, local refs or
+remote-tracking refs. Remote-tracking refs reflect your last fetch. No network operation
+or Git history rewrite occurs. On apply, Beyin checks the immutable receipt's identity,
+removes its canonical local source and SQLite row and regenerates owned views. Manually
+changed or aliased sources are preserved for inspection. `view_sync` reports whether
+projection finished. If the process was interrupted, repeat the command with the same hash.
+
+Keep the empty `receipts/HASH.forgotten` file when syncing between devices. A compatible
+client removes a matching indexed row on sync, skips re-import and refuses to write the
+same ID again. If an old source is still present on another device, inspect it and run
+the apply command there to remove that copy. Older clients need to be updated first.
+Independently authored notes, past note revisions, manual edits to generated views,
+conflict archives, exports, backups and previously committed Git objects may still contain
+the text. This operation performs a logical deletion and makes no secure-erasure claim.
+
 `recap` is an on-demand activity view over dated receipts. It infers nothing: the
 result lists the most recent agent-authored outcome claims, their receipt source
 paths, and the references submitted with each receipt. The default covers today
