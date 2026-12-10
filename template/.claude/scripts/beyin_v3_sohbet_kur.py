@@ -80,7 +80,7 @@ def _folder(variable, fallback):
     value = os.environ.get(variable)
     if not value:
         return fallback
-    if not os.path.isabs(value):
+    if not _native_absolute(value):
         raise _Refused('relative_home', variable=variable)
     return Path(value)
 
@@ -88,7 +88,7 @@ def _folder(variable, fallback):
 def config_candidates(client):
     """Every place the client may read its MCP servers from on this OS, existing or not."""
     home = Path.home()
-    if not home.is_absolute():
+    if not _native_absolute(str(home)):
         raise _Refused('relative_home', variable='HOME')
     if client == 'claude':
         if PLATFORM == 'darwin':
@@ -144,8 +144,11 @@ def _snapshot(path):
     return bridge._global_json_snapshot(Path(path))
 
 
-def _read(path):
-    """(bytes or None when absent, snapshot). The file is regular, bounded and unchanged by the read."""
+def _read(path, repair=False):
+    """(bytes or None when absent, snapshot). The file is regular, bounded and unchanged by the read.
+
+    repair: a writer under the config lock may first remove a staging name left by an interrupted
+    create of ours; readers (durum, --plan) never change anything."""
     path = Path(path)
     if path.is_symlink() and not path.exists():
         raise _Refused('unreadable')
@@ -154,6 +157,9 @@ def _read(path):
         target, stamp = snapshot
         if stamp is None:
             return None, snapshot
+        if stamp[2] > 1 and repair and _drop_staging_twins(target):
+            snapshot = _snapshot(path)
+            target, stamp = snapshot
         if stamp[2] > 1:  # st_nlink: another name shares this file; no safe replace exists
             raise _Refused('hardlink')
         if stamp[-1] > MAX_BYTES:
@@ -196,6 +202,9 @@ MISSING = _Missing()
 
 
 def entry_for(vault, python, read_only=False):
+    # Deferred: the registered command does not add Python's isolation flag (-I). The command line
+    # is fixed by the shared contract and recognised in ownership checks; a change has to move
+    # both together, and -I alone would not stop site-packages startup hooks either.
     args = [os.path.join(vault, 'beyin.py'), 'sohbet', 'calistir'] + ([READ_ONLY] if read_only else [])
     return {'command': python, 'args': args}
 
@@ -275,7 +284,19 @@ def classify(entry, vault, recorded_sha=None):
 
 
 def _absolute(path):
+    """Absolute in either OS's spelling: only for recognising entries, never for opening a file."""
     return isinstance(path, str) and (ntpath.isabs(path) if _windows_style(path) else posixpath.isabs(path))
+
+
+def _native_absolute(path):
+    """Absolute for the system we run on, before anything is opened: on Windows a drive or UNC
+    share is required (a rooted `\\x` is relative to the current drive), and a Windows path is
+    not absolute on POSIX."""
+    if not isinstance(path, str) or not path or '\x00' in path:
+        return False
+    if os.name == 'nt':  # pragma: no cover - Windows only
+        return ntpath.isabs(path) and bool(ntpath.splitdrive(path)[0])
+    return posixpath.isabs(path)
 
 
 # --- JSON configs (Claude Desktop, Antigravity) -----------------------------------------------
@@ -670,6 +691,9 @@ _BACKUP = re.compile(r'\.bak(?:\.(\d+))?$')
 
 
 def _private_backup(path, data):
+    # Deferred (A15): on Windows a new file takes its access list from the folder, so 0600 here
+    # does not make the backup more private than the client's own folder; a config with a tighter
+    # explicit ACL can therefore get a broader copy. Documented as a known limit.
     """<config>.bak, .bak.1 ... beside the configured path, created 0600 and never overwritten.
 
     A backup with exactly these bytes already there is reused: every copy also holds the other
@@ -704,34 +728,98 @@ def _private_backup(path, data):
     raise OSError('no free backup name')
 
 
+STAGING = '.beyin-sohbet-yeni-'
+
+
+class _Partial(OSError):
+    """A config we created could not be completed nor taken back out; the path is named."""
+
+
+def _remove_if_same(path, created):
+    """Take back a file this run created, and only that file (same device and inode)."""
+    try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if (current.st_dev, current.st_ino) != (created.st_dev, created.st_ino):
+        return  # someone else's file now: not ours to remove
+    try:
+        os.unlink(path)
+    except OSError:
+        raise _Partial(str(path)) from None
+
+
 def _create_exclusive(target, text):
-    """Create an absent config without ever replacing one that appeared meanwhile."""
+    """Create an absent config without replacing one that appeared meanwhile, and never leave a
+    half-made one behind: the complete file is published under its name in one step where the
+    system allows it, and anything this run created is removed again if a later step fails."""
     import tempfile
     payload = text.encode('utf-8')
-    fd, staged = tempfile.mkstemp(prefix='.beyin-', dir=target.parent)
+    fd, staged = tempfile.mkstemp(prefix=STAGING, dir=target.parent)
     try:
         with os.fdopen(fd, 'wb') as out:
             out.write(payload)
             out.flush()
             os.fsync(out.fileno())
+        if os.name == 'nt':  # pragma: no cover - Windows only
+            try:
+                os.rename(staged, target)  # a Windows rename never replaces: atomic and exclusive
+            except FileExistsError:
+                raise _Changed('config appeared') from None
+            return
         try:
             os.link(staged, target)  # fails when the name exists: an exclusive, complete create
-            return
         except FileExistsError:
             raise _Changed('config appeared') from None
         except (OSError, NotImplementedError):
-            pass  # a file system without hard links
+            pass  # no hard links on this file system: the direct create below
+        else:
+            published = os.lstat(target)
+            try:
+                os.unlink(staged)
+            except OSError:
+                # The staging name would keep sharing the config: take the new name back out.
+                _remove_if_same(target, published)
+                raise
+            return
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
         try:
-            out_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+            out_fd = os.open(target, flags, 0o600)
         except FileExistsError:
             raise _Changed('config appeared') from None
-        with os.fdopen(out_fd, 'wb') as out:
-            out.write(payload)
-            out.flush()
-            os.fsync(out.fileno())
+        created = os.fstat(out_fd)
+        try:
+            with os.fdopen(out_fd, 'wb') as out:
+                out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+        except BaseException:
+            _remove_if_same(target, created)
+            raise
     finally:
-        if os.path.exists(staged):
-            os.unlink(staged)
+        if os.path.lexists(staged):
+            with contextlib.suppress(OSError):
+                os.unlink(staged)
+
+
+def _drop_staging_twins(target):
+    """After an interrupted create the config still shares its inode with our staging name (and
+    so looks hard-linked). Remove only such a name of ours; True when one was removed."""
+    try:
+        info = os.lstat(target)
+        names = [n for n in os.listdir(target.parent) if n.startswith(STAGING)]
+    except OSError:
+        return False
+    removed = False
+    for name in names:
+        twin = target.parent / name
+        try:
+            if os.path.samestat(os.lstat(twin), info):
+                os.unlink(twin)
+                removed = True
+        except OSError:
+            continue
+    return removed
 
 
 def _commit(path, old, snapshot, text):
@@ -930,6 +1018,47 @@ def python_identity(path):
 
 # --- record ----------------------------------------------------------------------------------
 
+_HEX64 = re.compile(r'[0-9a-f]{64}')
+_ENTRY_KEYS = {'file', 'name', 'sha256', 'python', 'python_version', 'python_id', 'read_only', 'file_state',
+               'empty_text', 'toml_prefix', 'created_parent', 'at'}
+# What the first build wrote. Its fields are not carried over: such an entry proves only which
+# file and name kur wrote (by digest); its mode and restore notes are ignored until kur runs again.
+_OLD_KEYS = {'file', 'name', 'sha256', 'python', 'at', 'toml_prefix', 'created_parent', 'was_empty'}
+
+
+def _whitespace(text):
+    return isinstance(text, str) and not text.lstrip('\ufeff').strip(' \t\r\n')
+
+
+def _valid_entry(row):
+    """The entry as this version uses it, or None when it is not one kur could have written."""
+    if not isinstance(row, dict) or not set(row) >= {'file', 'name', 'sha256'}:
+        return None
+    if (not _native_absolute(row['file']) or not isinstance(row['name'], str) or not _NAME.fullmatch(row['name'])
+            or not isinstance(row['sha256'], str) or not _HEX64.fullmatch(row['sha256'])):
+        return None
+    if not {'read_only', 'file_state', 'python_id'} & set(row):
+        if not set(row) <= _OLD_KEYS:
+            return None
+        return {'file': row['file'], 'name': row['name'], 'sha256': row['sha256'], 'old': True}
+    identity = row.get('python_id')
+    checks = (
+        set(row) <= _ENTRY_KEYS,
+        _native_absolute(row.get('python')),
+        isinstance(row.get('python_version'), str) and re.fullmatch(r'3\.\d{1,3}', row['python_version']),
+        identity is None or (isinstance(identity, dict) and set(identity) == {'real', 'size', 'mtime_ns'}
+                             and _native_absolute(identity['real']) and type(identity['size']) is int
+                             and type(identity['mtime_ns']) is int),
+        type(row.get('read_only')) is bool,
+        row.get('file_state') in ('absent', 'empty', 'present'),
+        'empty_text' not in row or (row['file_state'] == 'empty' and _whitespace(row['empty_text'])),
+        'toml_prefix' not in row or (isinstance(row['toml_prefix'], str) and not row['toml_prefix'].strip('\r\n')),
+        'created_parent' not in row or type(row['created_parent']) is bool,
+        isinstance(row.get('at'), str),
+    )
+    return dict(row) if all(checks) else None
+
+
 def _read_record(state):
     path = Path(state) / RECORD
     try:
@@ -941,20 +1070,25 @@ def _read_record(state):
         raise SohbetError('unreadable', 'Sohbet kurulum kaydı okunamadı: ' + str(path)) from exc
     if isinstance(data, dict) and type(data.get('schema')) is int and data['schema'] > SCHEMA:
         raise SohbetError('too_new', 'Sohbet kurulum kaydı daha yeni bir Beyin sürümünden; önce kasayı güncelle.')
-    if not isinstance(data, dict) or not isinstance(data.get('entries'), dict):
-        raise SohbetError('unreadable', 'Sohbet kurulum kaydı okunamadı: ' + str(path))
+    unreadable = SohbetError('unreadable', 'Sohbet kurulum kaydı okunamadı: ' + str(path))
+    if (not isinstance(data, dict) or set(data) != {'schema', 'vault', 'entries'} or data['schema'] != SCHEMA
+            or not isinstance(data['entries'], dict)
+            or not (data['vault'] is None or _native_absolute(data['vault']))):
+        raise unreadable
     entries = {}
     for client, row in data['entries'].items():
-        if (client in CLIENTS and isinstance(row, dict) and isinstance(row.get('file'), str)
-                and isinstance(row.get('name'), str) and isinstance(row.get('sha256'), str)):
-            if not _absolute(row['file']):
-                # Read from another working directory it would name another file.
-                raise SohbetError('unreadable', 'Sohbet kurulum kaydı okunamadı: ' + str(path))
-            entries[client] = row
-    return {'vault': data.get('vault') if isinstance(data.get('vault'), str) else None, 'entries': entries}
+        valid = _valid_entry(row) if client in CLIENTS else None
+        if valid is None:
+            raise unreadable  # never guess which file or mode a damaged ledger meant
+        entries[client] = valid
+    return {'vault': data['vault'], 'entries': entries}
 
 
 def _write_record(state, record):
+    # Deferred (rest of A16): the ledger stores the config's path, not the identity of the file
+    # it resolved to, so a symlink retargeted between kur and kaldir sends kaldir to the new
+    # target (where the ownership check still applies); and the ledger is written before the
+    # config, so a crash between the two leaves an entry that kaldir finds absent and forgets.
     path = Path(state) / RECORD
     if not record['entries']:
         path.unlink(missing_ok=True)
@@ -978,6 +1112,10 @@ class _FileLock:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
         try:
+            if os.path.lexists(self.path):  # Windows has no O_NOFOLLOW: refuse a link or reparse point first
+                existing = os.lstat(self.path)
+                if not stat.S_ISREG(existing.st_mode) or getattr(existing, 'st_file_attributes', 0) & 0x400:
+                    raise OSError('not a regular file')
             self.fd = os.open(self.path, flags, 0o600)
         except OSError:
             raise SohbetError('busy', 'Kilit dosyası açılamadı: ' + self.path) from None
@@ -1023,17 +1161,60 @@ def _state_lock(state):
     return _FileLock(os.path.join(os.fspath(state), LOCK))
 
 
-def _config_lock(path):
-    """One Beyin writer at a time per config file, whichever vault it belongs to. The lock lives
-    in this user's temporary folder, keyed by the file's resolved path, so no lock file is left
-    in the client's own folder."""
-    import tempfile
+def _lock_dir():
+    """The private per-user folder for per-config locks: <base>/beyin-v3/sohbet-kilit, with the
+    same base the engine uses for every vault's default state (Application Support on macOS,
+    LOCALAPPDATA on Windows, XDG_STATE_HOME or ~/.local/state elsewhere). Every vault of this
+    account finds the same lock whatever TMPDIR says, and no other account can plant a file in it.
+    There is no fallback: without such a folder, kur and kaldir refuse rather than lock in a
+    shared place."""
+    home = Path.home()
+    if sys.platform == 'win32':  # pragma: no cover - Windows only
+        local = os.environ.get('LOCALAPPDATA')
+        base = Path(local) if local and _native_absolute(local) else home / 'AppData' / 'Local'
+    elif sys.platform == 'darwin':
+        base = home / 'Library' / 'Application Support'
+    else:
+        xdg = os.environ.get('XDG_STATE_HOME')
+        base = Path(xdg) if xdg and _native_absolute(xdg) else home / '.local' / 'state'
+    folder = base / 'beyin-v3' / 'sohbet-kilit'
+    refusal = SohbetError('lock_dir', 'Kilit klasörü kullanılamıyor: ' + str(folder) + '. Bu kullanıcıya ait, '
+                          'bağlantı olmayan bir klasör olmalı.')
     try:
-        target = os.path.realpath(path)
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        info = os.lstat(folder)
     except OSError:
-        target = os.fspath(path)
-    key = hashlib.sha256(os.path.normcase(target).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
-    return _FileLock(os.path.join(tempfile.gettempdir(), 'beyin-sohbet-kur-' + key + '.lock'))
+        raise refusal from None
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:  # link or reparse point
+        raise refusal
+    if hasattr(os, 'geteuid'):
+        if info.st_uid != os.geteuid():
+            raise refusal
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            try:
+                os.chmod(folder, 0o700)
+            except OSError:
+                raise refusal from None
+    return folder
+
+
+def _config_key(path):
+    """The destination's identity, the same for every spelling and whether or not it exists yet:
+    the real parent folder's device and inode, plus the file name in NFC, case-folded."""
+    real = os.path.realpath(path)
+    parent = os.stat(os.path.dirname(real))
+    name = unicodedata.normalize('NFC', os.path.basename(real)).casefold()
+    text = '%d:%d:%s' % (parent.st_dev, parent.st_ino, name)
+    return hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+
+
+def _config_lock(path):
+    """One Beyin writer at a time per config file, whichever vault or state folder it comes from."""
+    try:
+        key = _config_key(path)
+    except OSError:
+        raise _Refused('unreadable') from None
+    return _FileLock(_lock_dir() / (key + '.lock'))
 
 
 def _guard(vault, record):
@@ -1117,21 +1298,29 @@ def install(vault, state, clients=None, name=None, replace=False, force=False, p
                 _install_one(row, client, vault, state, record, python, name, replace, force, plan, mode)
             except _Refused as exc:
                 row.update(action='refused', reason=exc.reason, **exc.detail)
-            row.setdefault('entry', entry_for(vault, python['path'], _read_only_for(client, mode, None)))
+            row.setdefault('entry', entry_for(vault, python['path'], _read_only_for(client, mode)))
     refused = [r for r in results if r['action'] in ('refused', 'error')]
     status = 'planned' if plan else ('installed' if not refused else ('partial' if len(refused) < len(results) else 'refused'))
     return {'command': 'kur', 'status': status, 'python': python['path'], 'python_version': python['version'],
             'clients': results}
 
 
-def _read_only_for(client, mode, existing):
+def _read_only_for(client, mode, current=MISSING, owner='absent', previous=None, recorded_sha=None):
+    """Whether to register without capture.
+
+    An explicit flag in this run decides. Otherwise Codex is read-only (its config is shared with
+    coding sessions) unless this version's ledger records the person's --yakala for exactly this
+    entry; an entry's own arguments are no evidence of a choice, and an old ledger records none.
+    The other clients default to capture and keep a read-only setting of ours."""
     if mode == 'salt':
         return True
     if mode == 'yakala':
         return False
-    if existing is not None:
-        return read_only_of(existing)
-    return client == 'codex'  # Codex's config is shared with coding sessions: capture is opt-in there
+    if client == 'codex':
+        chosen = (owner == 'mine' and recorded_sha is not None and previous is not None
+                  and not previous.get('old') and previous.get('read_only') is False)
+        return not chosen
+    return owner in ('mine', 'changed') and read_only_of(current)
 
 
 _SETTLED = ('absent', 'other', 'foreign')  # the recorded entry is verifiably no longer ours
@@ -1152,7 +1341,7 @@ def _install_one(row, client, vault, state, record, python, name, replace, force
             raise _Refused('other_config', recorded_file=previous['file'])
         previous = None
     with _lock_unless(plan, _config_lock, path):
-        old, snapshot = _read(path)
+        old, snapshot = _read(path, repair=not plan)
         doc = _document(client, old)
         recorded_sha = previous['sha256'] if previous is not None and previous['name'] == name else None
         owner, _registered, current = _owner(client, doc, name, vault, recorded_sha)
@@ -1163,17 +1352,19 @@ def _install_one(row, client, vault, state, record, python, name, replace, force
             raise _Refused('other')
         if owner == 'changed' and not force:
             raise _Refused('changed')
-        read_only = _read_only_for(client, mode, current if owner in ('mine', 'changed') else None)
+        read_only = _read_only_for(client, mode, current, owner, previous, recorded_sha)
         entry = entry_for(vault, python['path'], read_only)
         row.update(entry=entry, read_only=read_only)
         fields = {'file': str(path), 'name': name, 'sha256': entry_sha(entry), 'python': entry['command'],
-                  'python_id': python.get('identity'), 'read_only': read_only}
+                  'python_version': python['version'], 'python_id': python.get('identity'), 'read_only': read_only}
         if owner == 'mine' and current == entry:
             row['action'] = 'unchanged'
-            if not plan and (previous is None or any(previous.get(k) != v for k, v in fields.items()
-                                                     if k in ('sha256', 'python_id', 'read_only'))):
+            fresh = previous is not None and not previous.get('old') and all(
+                previous.get(k) == v for k, v in fields.items() if k != 'file')
+            if not plan and not fresh:
                 record['vault'] = vault
-                kept = previous or {'file_state': 'present'}  # adopted: kaldir removes the entry, keeps the file
+                # Adopted or from an old ledger: kaldir removes the entry and keeps the file.
+                kept = previous if previous is not None and not previous.get('old') else {'file_state': 'present'}
                 record['entries'][client] = dict(kept, **fields, at=_now())
                 _write_record(state, record)
             return
@@ -1201,6 +1392,8 @@ def _install_one(row, client, vault, state, record, python, name, replace, force
             _write_record(state, record)
             if isinstance(exc, _Changed):
                 raise _Refused('changed_during') from None
+            if isinstance(exc, _Partial):
+                raise _Refused('partial') from None
             row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
             return
     row['backup'] = str(backup) if backup else None
@@ -1257,7 +1450,7 @@ def _uninstall_one(row, client, vault, state, record, name, force, plan):
             row['action'] = 'absent'
             _forget(state, record, client, plan)
             return
-        old, snapshot = _read(path)
+        old, snapshot = _read(path, repair=not plan)
         doc = _document(client, old)
         owner, _registered, _entry = _owner(client, doc, name, vault, previous['sha256'] if previous else None)
         row['entry_state'] = owner
@@ -1278,6 +1471,8 @@ def _uninstall_one(row, client, vault, state, record, name, force, plan):
             backup = _commit(path, old, snapshot, text)
         except _Changed:
             raise _Refused('changed_during') from None
+        except _Partial:
+            raise _Refused('partial') from None
         except OSError as exc:
             row.update(action='error', reason='write_failed', error=_plain(str(exc))[:200])
             return
@@ -1301,23 +1496,69 @@ def _plain(value, limit=200):
     return _PRINTABLE.sub(' ', str(value))[:limit]
 
 
+# The start record is written by the server module (another lane); these mirror its own checks so
+# durum shows only what that writer could have written.
+_START_LIMIT = 16 * 1024
+_START_AT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)')
+_START_FIELDS = {
+    'name': re.compile(r'[A-Za-z0-9][A-Za-z0-9._ -]{0,63}'),
+    'client_version': re.compile(r'[A-Za-z0-9][A-Za-z0-9.+_-]{0,39}'),
+    'protocol': re.compile(r'\d{4}-\d{2}-\d{2}'),
+    'version': re.compile(r'(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})'),
+}
+SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
+                     'BEYIN_V3_SESSION_ID', 'CODEX_THREAD_ID')
+
+
+def _read_start(path):
+    """The record's bytes: a regular file, opened without following a link, at most 16 KiB."""
+    if os.path.lexists(path):
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise OSError('not a regular file')
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+                 | getattr(os, 'O_NONBLOCK', 0))
+    with os.fdopen(fd, 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise OSError('not a regular file')
+        data = source.read(_START_LIMIT + 1)
+    if len(data) > _START_LIMIT:
+        raise OSError('too large')
+    return data
+
+
 def last_start(state):
-    """The server's own note of its last start, reduced to the fields it promises."""
+    """The server's own note of its last start, reduced to fields that pass the writer's grammar
+    and carry nothing the secret filter recognises; anything else is left out."""
     path = Path(state).joinpath(*LAST_START)
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(_read_start(path).decode('utf-8'))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
         return {'unreadable': True}
     if not isinstance(data, dict) or data.get('schema') != 1:
         return {'unreadable': True}
+    import beyin_v3_secrets as secrets
+
+    def pick(value, pattern):
+        if not isinstance(value, str) or not pattern.fullmatch(value):
+            return None
+        try:
+            return None if secrets.redact(value, state)[1] else value
+        except (ValueError, OSError):
+            return None
+
     client = data.get('client') if isinstance(data.get('client'), dict) else {}
-    pick = lambda value: _plain(value) if isinstance(value, str) else None  # noqa: E731
+    python = data.get('python')
     scrubbed = data.get('scrubbed') if isinstance(data.get('scrubbed'), list) else []
-    return {'at': pick(data.get('at')), 'client': {'name': pick(client.get('name')), 'version': pick(client.get('version'))},
-            'protocol': pick(data.get('protocol')), 'python': pick(data.get('python')), 'version': pick(data.get('version')),
-            'scrubbed': [_plain(item, 80) for item in scrubbed[:20] if isinstance(item, str)]}
+    return {'at': pick(data.get('at'), _START_AT),
+            'client': {'name': pick(client.get('name'), _START_FIELDS['name']),
+                       'version': pick(client.get('version'), _START_FIELDS['client_version'])},
+            'protocol': pick(data.get('protocol'), _START_FIELDS['protocol']),
+            'python': python if _native_absolute(python) and len(python) <= 1024 and not _PRINTABLE.search(python) else None,
+            'version': pick(data.get('version'), _START_FIELDS['version']),
+            'scrubbed': sorted({name for name in scrubbed if name in SESSION_VARIABLES})}
 
 
 def status(vault, state, clients=None):
@@ -1377,13 +1618,19 @@ def _status_one(client, vault, record):
 
 
 def _status_python(entry, previous, owner):
-    """The interpreter check. A command read from a config file is data: it is executed only when
-    it is exactly the interpreter kur recorded in its own ledger, the entry is still the one kur
-    wrote, and the path still names the same unchanged file kur probed."""
+    """What is known about the interpreter, without running anything: durum executes nothing.
+
+    It reports the interpreter kur probed and recorded, whether that path still exists, and
+    whether its recorded identity (real path, size, modification time) still matches. Matching
+    metadata is not proof of unchanged contents, so the state says only that it looks the same;
+    kur is the one step that runs an interpreter, and only one it chose itself."""
     command = entry.get('command') if isinstance(entry, dict) else None
     result = {'path': command if isinstance(command, str) else None, 'state': 'unverified', 'version': None}
+    if previous is not None and previous.get('old') and owner == 'mine':
+        return dict(result, state='old_record')
     if previous is None or owner != 'mine' or command != previous.get('python'):
         return result
+    result['version'] = previous.get('python_version')
     if not os.path.lexists(command):
         return dict(result, state='missing')
     if _store_stub(command):
@@ -1391,7 +1638,7 @@ def _status_python(entry, previous, owner):
     identity = previous.get('python_id')
     if identity is None or python_identity(command) != identity:
         return dict(result, state='replaced')
-    return probe_python(command)
+    return dict(result, state='recorded')
 
 
 # --- output ----------------------------------------------------------------------------------
@@ -1432,6 +1679,8 @@ _REASONS = {
     'hardlink': 'Ayar dosyasının başka bir adı daha var (sabit bağlantı); bütün adlarıyla güvenle değiştirilemez, '
                 'dokunulmadı. Kaydı elle ekle.',
     'relative_home': '{variable} tam bir yol değil; ayar dosyasının yeri belirsiz, dokunulmadı.',
+    'partial': 'Ayar dosyası oluşturulurken hata oldu ve yarım kalan dosya geri alınamadı: {file}. '
+               'Bu dosyayı sil, sonra yeniden dene.',
 }
 
 _MANUAL = ('ambiguous', 'shape', 'verify', 'invalid', 'hardlink')
@@ -1442,8 +1691,10 @@ _ENTRY_WORDS = {'absent': 'kayıt yok', 'mine': 'bu kasanın kaydı', 'changed':
 
 _PYTHON_WORDS = {'runs': 'çalışıyor', 'missing': 'bulunamadı', 'too_old': 'sürümü 3.11\'den eski',
                  'store_stub': 'Microsoft Store yer tutucusu', 'not_absolute': 'tam yol değil', 'fails': 'çalışmadı',
-                 'unverified': 'doğrulanmadı: kayıt kur\'un yazdığıyla aynı değil, çalıştırılmadı',
-                 'replaced': 'dosya kur\'dan sonra değişmiş (güncelleme olabilir), çalıştırılmadı'}
+                 'unverified': 'doğrulanmadı: kayıt kur\'un yazdığıyla aynı değil',
+                 'replaced': 'dosya kur\'dan sonra değişmiş (güncelleme olabilir)',
+                 'recorded': 'kur\'un doğruladığı; dosya yerinde ve kayıttaki haliyle aynı görünüyor',
+                 'old_record': 'eski kayıt, kur\'u yeniden çalıştır'}
 
 _MODE = {True: 'salt okunur, yakala kapalı', False: 'yakala açık'}
 
@@ -1562,9 +1813,8 @@ def _lines(result):
             if probe['state'] == 'unverified':
                 lines.append('  Kaydı bu kasadan yeniden yazmak için: beyin.py sohbet kur --istemci ' + row['client'] +
                              (' --zorla' if row['entry_state'] == 'changed' else ''))
-            elif probe['state'] != 'runs':
-                lines.append('  Kayıtlı Python çalışmıyor ya da doğrulanamadı. Yeniden kaydet: '
-                             'beyin.py sohbet kur --istemci ' + row['client'])
+            elif probe['state'] != 'recorded':
+                lines.append('  Yeniden kaydet: beyin.py sohbet kur --istemci ' + row['client'])
         if row.get('marked') is False:
             lines.append('  Uyarı: kayıt Beyin işaret satırları olmadan duruyor; kaldir onu elle silmeni isteyecek.')
         if row['entry_state'] == 'mine' and row.get('this_vault') and not row.get('server_module'):
@@ -1579,8 +1829,12 @@ def _lines(result):
     else:
         client = start['client']
         who = ' '.join(v for v in (client.get('name'), client.get('version')) if v) or 'bilinmeyen istemci'
-        lines.append('Sunucunun son başlatılması (hangi istemciden olursa olsun): ' + str(start['at']) +
-                     ', başlatan ' + who + ', protokol ' + str(start['protocol']) + ', Beyin ' + str(start['version']))
+        parts = [start['at'] or 'zamanı okunamadı', 'başlatan ' + who]
+        if start['protocol']:
+            parts.append('protokol ' + start['protocol'])
+        if start['version']:
+            parts.append('Beyin ' + start['version'])
+        lines.append('Sunucunun son başlatılması (hangi istemciden olursa olsun): ' + ', '.join(parts))
         if start['scrubbed']:
             lines.append('  Başlarken kaldırılan oturum değişkenleri: ' + ', '.join(start['scrubbed']))
     return lines
