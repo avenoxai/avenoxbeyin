@@ -22,10 +22,15 @@ def _checked_folder(vault):
 
 def _evidence(vault, relative):
     """Only local Git refs are evidence. No fetching, content, paths or remote URLs in output."""
+    from beyin_v3_devices import _GIT_REPO_ENV
+    # A parent Git process must not redirect -C, and a partial clone must not fetch missing trees.
+    env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
+
     def read(*args):
         return subprocess.run(['git', '--no-optional-locks', '-C', str(vault), *args],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, env=env)
     try:
         if read('rev-parse', '--is-inside-work-tree').stdout.strip() != b'true':
             return {'status': 'not_in_worktree_or_unavailable'}
@@ -114,6 +119,8 @@ def apply(engine, event_id, digest):
     marker = folder / (digest + SUFFIX)
     pending = folder / ('.' + digest + '.forget-pending')
     with vault_locked(engine.root), engine.store._connect() as db:
+        # Zero the deleted row's bytes in the page instead of leaving them as free space.
+        db.execute('PRAGMA secure_delete=ON')
         db.execute('BEGIN IMMEDIATE')
         already = receipt_forgotten(engine.root, digest)
         if event_id is None:

@@ -49,6 +49,7 @@ class ReceiptForgetTest(unittest.TestCase):
         self.assertEqual(self.command('receipt-forget', '--hash', self.digest, '--apply')['status'], 'forgotten')
         self.assertFalse(self.source.exists())
         self.assertFalse(any(self.secret in p.read_text(encoding='utf-8') for p in views if p.exists()))
+        self.assertFalse(self.secret.encode() in (self.state / 'memory.sqlite3').read_bytes())
         marker = self.source.with_suffix('.forgotten')
         self.assertEqual(marker.read_bytes(), b'')
         self.assertEqual(self.command('receipt-forget', '--hash', self.digest, '--apply')['source_removed'], False)
@@ -65,6 +66,7 @@ class ReceiptForgetTest(unittest.TestCase):
         shutil.copy2(marker, target.parent / marker.name)
         self.command('sync', vault=other)
         self.assertEqual(self.command('receipt-forget-preview', '--hash', self.digest, vault=other)['indexed_rows'], 0)
+        self.assertFalse(self.secret.encode() in (state / 'memory.sqlite3').read_bytes())
         self.assertEqual(target.read_bytes(), original)
         self.assertEqual(self.command('receipt-forget', '--hash', self.digest, '--apply', vault=other)['source_removed'], True)
         self.assertEqual((other / 'note.md').read_text(), 'Existing local note')
@@ -84,6 +86,27 @@ class ReceiptForgetTest(unittest.TestCase):
         self.assertEqual(self.command('receipt-forget','--hash',self.digest,'--apply')['status'], 'forgotten')
         with closing(sqlite3.connect(self.state/'memory.sqlite3')) as db:
             self.assertIsNone(db.execute('SELECT id FROM receipts WHERE id=?',(self.key,)).fetchone())
+
+    def test_preview_never_lazy_fetches_from_a_partial_clone_remote(self):
+        git = shutil.which('git')
+        self.assertIsNotNone(git, 'Git is required for the partial clone fixture')
+        self.env['PATH'] = os.pathsep.join((str(Path(git).parent), self.env['PATH']))
+        origin = self.root / 'origin'
+        name = self.source.relative_to(self.vault).as_posix()
+        (origin / 'receipts').mkdir(parents=True)
+        (origin / name).write_bytes(self.source.read_bytes())
+        author = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid']
+        for cwd, args in ((origin, ['init', '-q']), (origin, ['add', '--', name]),
+                          (origin, [*author, 'commit', '-qm', 'one receipt']),
+                          (origin, ['config', 'uploadpack.allowFilter', 'true']),
+                          (self.vault, ['init', '-q']),
+                          (self.vault, ['remote', 'add', 'origin', origin.as_uri()]),
+                          (self.vault, ['fetch', '-q', '--filter=tree:0', 'origin'])):
+            subprocess.run([git, *args], cwd=cwd, env=self.env, check=True, capture_output=True)
+        before = snapshot(self.vault / '.git')
+        # Trees are missing locally; reading history must not ask the remote for them.
+        self.assertNotEqual(self.command('receipt-forget', '--hash', self.digest)['git'].get('seen_in_remote_tracking_refs'), True)
+        self.assertEqual(snapshot(self.vault / '.git'), before)
 
     def test_preview_with_git_unavailable_preserves_local_footprint(self):
         self.env['PATH'] = str(self.root / 'missing-tools')

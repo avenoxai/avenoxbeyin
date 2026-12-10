@@ -1114,6 +1114,8 @@ class SyncEngine:
                 warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
         for filename, event in known.items():
             if filename[:-3] in forgotten:
+                # As on the forgetting device: zero the row's bytes rather than leave free space.
+                db.execute('PRAGMA secure_delete=ON')
                 db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
         for name in names:
             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
