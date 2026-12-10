@@ -150,6 +150,15 @@ def motor():
     return _MOTOR["deger"]
 
 
+def tam_suzgec():
+    """Çekirdek sır filtresi kasanın kendi değer listesiyle birlikte çalışıyor mu.
+
+    Kaynak deposunda (kasa yok) liste de yoktur; kasada state çözülemezse liste okunamaz.
+    """
+    m = motor()
+    return bool(m) and (m["kasa"] is None or bool(m["durum"]))
+
+
 def _cekirdek_maske(t):
     """(maskeli metin, eşleşme sayısı); motor yoksa metin olduğu gibi ve sayı None."""
     m = motor()
@@ -525,7 +534,9 @@ def ozet_yaz(a):
               "klasor_kimlik": kimlik(klasor),
               "not": not_yolu.name if not_yolu else None,
               "aday": aday, "jev_kayitlari": jev_kayitlari,
-              "jev_gizli_atlanan": jev_atlanan, "jev_suzgec": JEV_SUZGEC,
+              "jev_gizli_atlanan": jev_atlanan,
+              # Pencereler tam süzgeçten geçmeden kesildiyse bu görüntü sonradan güvenle taranamaz.
+              "jev_suzgec": JEV_SUZGEC if tam_suzgec() else None,
               "atlanan_baglanti": sayac.get("atlanan", 0)}
     fd = os.open(klasor / ISARET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:

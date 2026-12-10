@@ -109,10 +109,11 @@ def sor(key, adres, kayit, acici):
 
 
 def eski_suzgec(isaret):
-    """Anlık görüntü bu süzgeç sürümünden önce alındıysa durur; satırlar sonradan güvenle taranamaz."""
+    """Anlık görüntü bu süzgeç sürümünden önce ya da çekirdek süzgeç olmadan alındıysa durur;
+    satırlar sonradan güvenle taranamaz."""
     if isaret.get("jev_suzgec") != ozet.JEV_SUZGEC:
-        sys.exit("Bu koşunun mesaj anlık görüntüsü eski bir sürümle alınmış; gönderim yapılmadı. "
-                 "Önizleme için yeni bir özet oluştur.")
+        sys.exit("Bu koşunun mesaj anlık görüntüsü eski bir sürümle ya da kasanın çekirdek sır filtresi "
+                 "olmadan alınmış; gönderim yapılmadı. Önizleme için motor yerindeyken yeni bir özet oluştur.")
 
 
 def onizle(a):

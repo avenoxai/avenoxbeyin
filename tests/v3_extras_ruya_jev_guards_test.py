@@ -207,6 +207,45 @@ class RuyaJevGuardsTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(preview.exists())
 
+    def test_a_snapshot_taken_without_the_full_core_filter_is_neither_previewed_nor_sent(self):
+        # When the summary ran without the core redactor (engine not importable) or without the vault's
+        # state (its own secret list), the windows were cut before the full filter ran. The engine being
+        # back at send time cannot recover a value whose label the cut dropped.
+        value = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        reply = "Kaydettim, aws_secret_access_key = " + value + " ve sonra devam ediyoruz, plan ayni kaliyor" * 10
+        reply = reply[: reply.index(value) + 297]  # the 300-char window starts right after the label
+        rows = [{"type": "user", "timestamp": "2026-02-03T10:00:00Z", "message": {"content": "anahtari kaydet"}},
+                {"type": "assistant", "timestamp": "2026-02-03T10:01:00Z",
+                 "message": {"content": [{"type": "text", "text": reply}]}},
+                {"type": "user", "timestamp": "2026-02-03T10:02:00Z", "message": {"content": "tamam devam"}}]
+        vault, _state = self.install()
+        (self.projects / "-home-u-kasa" / "ffffffff6666.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        stub = Stub(self)
+        for missing in ("beyin_v3_secrets.py", "beyin_v3.py"):  # no redactor; redactor but no vault state
+            with self.subTest(missing=missing):
+                module = vault / ".claude/scripts" / missing
+                module.rename(module.with_name(missing + ".off"))
+                try:
+                    info = self.summary("--cevap-sinir", "400")
+                finally:
+                    module.with_name(missing + ".off").rename(module)
+                result = self.run_script("jev_onele.py", "--onizle", info["yol"])
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("çekirdek sır filtresi olmadan", result.stderr)
+                self.assertFalse((Path(info["yol"]).parent / "jev-onizleme.jsonl").exists())
+                result = self.send(info, stub.url)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("çekirdek sır filtresi olmadan", result.stderr)
+        self.assertEqual(stub.hits, [])
+        # Control: the same transcript summarized with the full filter is sent, without the value.
+        info = self.summary("--cevap-sinir", "400")
+        self.preview(info)
+        result = self.send(info, stub.url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(stub.hits)
+        self.assertNotIn("EXAMPLEKEY", "\n".join(hit["body"] for hit in stub.hits))
+
     # --- the vault engine folder serves only Beyin modules ---
 
     def test_a_stdlib_named_file_in_the_vault_engine_folder_never_runs(self):
