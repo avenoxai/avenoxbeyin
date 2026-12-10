@@ -1520,7 +1520,7 @@ def _main(argv=None):
             if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
                     try:
-                        rt = json.loads((vault_dir / '.beyin-runtime.json').read_text(encoding='utf-8'))
+                        rt = json.loads((vault_dir / '.beyin-runtime.json').read_text(encoding='utf-8-sig'))
                         target_state = Path(rt['state'])
                     except Exception:
                         pass
@@ -1562,7 +1562,7 @@ def _main(argv=None):
         else:
             # A file that does not parse names itself (#587); the exception type is kept.
             try:
-                runtime = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
+                runtime = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8-sig'))
             except json.JSONDecodeError as exc:
                 raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
             except UnicodeDecodeError as exc:
