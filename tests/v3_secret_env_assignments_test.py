@@ -403,7 +403,7 @@ class SecretEnvAssignmentsTest(unittest.TestCase):
         # characters has to be quoted or put in backticks (known limit).
         for text, expected in (
                 ('{"password":"abcdefghij","host":"db.example.com","port":5432}',
-                 '{[REDACTED]:5432}'),
+                 '{[REDACTED],"host":"db.example.com","port":5432}'),
                 ("Server=x;Password=abcdefgh;Database=foo;", "Server=x;[REDACTED];Database=foo;"),
                 ("token=abcdefgh,mode=fast", "[REDACTED],mode=fast"),
                 ("DB_PASSWORD=Xy7#kL9a,mN2$pQ4!", "[REDACTED],mN2$pQ4!"),
@@ -677,7 +677,7 @@ class SecretEnvAssignmentsTest(unittest.TestCase):
                 (f'[Environment]::SetEnvironmentVariable("TYPESAFE_API_KEY", "{VALUE}", "User")',
                  '[Environment]::[REDACTED], "User")'),
                 (f"[System.Environment]::SetEnvironmentVariable('DB_PASSWORD','{VALUE}','Machine')",
-                 '[System.Environment]::[REDACTED])'),
+                 "[System.Environment]::[REDACTED],'Machine')"),
                 (f'set -gx TYPESAFE_API_KEY "{VALUE}"', '[REDACTED]'),
                 (f'set -Ux MY_SECRET {VALUE}', '[REDACTED]')):
             with self.subTest(text=text):

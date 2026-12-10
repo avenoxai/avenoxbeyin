@@ -46,6 +46,23 @@ deponun ya da kasanın üstündeki klasörler dahil, çalıştırmak o klasörü
 yazmaz ve çekirdek web sunucusuyla çakışmaz (varsayılan port aralığı `7474–7494`, çalışma kaydı
 `<state>/kullanim-paneli/running.json`).
 
+## Oturum ve bağlantılar
+
+- Tarayıcı tek kullanımlık giriş bağlantısıyla gelir; sunucu `HttpOnly; SameSite=Strict` bir oturum
+  çerezi verir ve paneli her açılışta değişen rastgele bir yolda (`/s/<rastgele>/`) açar.
+- Çerezler porta göre ayrılmaz: tarayıcı `127.0.0.1` için verilen bir çerezi o bilgisayardaki her
+  porta gönderebilir. Bu yüzden oturum çerezi yalnız bu rastgele yolda geçerlidir; başka bir porttan
+  yayın yapan yerel bir sunucu (bir geliştirme sunucusu ya da `127.0.0.1`'e açılmış bir konteyner)
+  çerezi almaz. Kalan sınır: yol adres çubuğunda ve tarayıcı geçmişinde görünür. Yolu öğrenen bir
+  yerel sunucu, tarayıcıyı kendi portunda o yola yönlendirirse çerezi yine alabilir. Böyle bir
+  sunucu çalışırken işin bitince paneli `panel.py durdur` ile kapat; yol ve çerez sunucuyla birlikte
+  geçersiz olur.
+- Kök adres (`http://127.0.0.1:<port>/`) oturum açıkken de giriş ekranını gösterir; paneli yeniden
+  açmak için `panel.py ac` çalıştır.
+- Boşta kalan ya da yarım gönderilmiş bir bağlantı 10 saniye sonra kapatılır ve aynı anda en çok 32
+  bağlantı kabul edilir; fazlası beklemeden kapatılır. Böylece bir yerel süreç sunucunun iş
+  parçacıklarını ve dosya tanıtıcılarını tüketemez.
+
 ## Dosyalar
 
 - `panel.py`: bağımsız loopback web sunucusu ve CLI (`ac`, `durum`, `durdur`, `guncelle`, `ozet`).

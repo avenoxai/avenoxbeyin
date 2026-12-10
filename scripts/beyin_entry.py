@@ -145,8 +145,9 @@ def jev_lines(result):
 
 
 def ascii_text(value):
-    """Human lines stay ASCII even if a field ever carries something else."""
-    return str(value if value is not None else '?').encode('ascii', 'replace').decode('ascii')
+    """Human lines stay ASCII even if a field ever carries something else; ESC/BEL become '?'."""
+    text = str(value if value is not None else '?').encode('ascii', 'replace').decode('ascii')
+    return ''.join('?' if unicodedata.category(ch) == 'Cc' else ch for ch in text)
 
 
 def turkish_to_ascii(value):
@@ -199,7 +200,7 @@ def safe_stream_text(text, stream=None):
 def print_human(text, stream=None):
     """Write human output safely for stream encoding without raising UnicodeEncodeError."""
     target = sys.stdout if stream is None else stream
-    print(safe_stream_text(text, target), file=target)
+    print(safe_stream_text(terminal_text(text), target), file=target)
 
 
 # Bidirectional overrides can reorder what a terminal shows (Trojan Source); category Cc covers ESC/BEL.
@@ -211,6 +212,16 @@ def plain_text(value):
     text = str(value if value is not None else '?').replace('\r\n', '\n')
     return ''.join(' / ' if ch in '\n\r\u2028\u2029\x85' else ' ' if ch == '\t' else
                    '?' if unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS else ch for ch in text)
+
+
+# Category Cc is exactly U+0000-U+001F and U+007F-U+009F; newline and tab keep the layout.
+_TERMINAL_CONTROLS = {code: '?' for code in [*range(0x20), *range(0x7f, 0xa0), *map(ord, _BIDI_CONTROLS)]
+                      if code not in (0x09, 0x0a)}
+
+
+def terminal_text(value):
+    """Multi-line terminal text: lines and tabs stay, every other control and bidi character becomes '?'."""
+    return str(value if value is not None else '?').replace('\r\n', '\n').translate(_TERMINAL_CONTROLS)
 
 
 def state_location_lines(location):
@@ -781,7 +792,7 @@ def unreadable_note_reason(reason):
     if 'invalid visibility' in low:
         return 'geçersiz visibility değeri; public, internal veya private kullanın'
     if 'positive revision required' in low:
-        return 'geçersiz revision değeri; 1 veya daha büyük bir tam sayı olmalı'
+        return 'geçersiz revision değeri; 1 ile 9007199254740991 arasında bir tam sayı olmalı'
     if 'facts must be an object' in low:
         return 'geçersiz facts alanı; anahtar-değer nesnesi olmalı'
     if low.endswith(' must be a string'):
@@ -811,6 +822,14 @@ def unreadable_note_reason(reason):
         return 'dosya kasanın dışında ya da bulunamadı'
     if 'source changed while scanning' in low:
         return 'tarama sırasında değişti; beyin.py sync ile tekrar deneyin'
+    if 'source too large to index' in low or 'record too large to store' in low:
+        return 'dosya indekslenemeyecek kadar büyük; bölün ya da kasanın dışına taşıyın'
+    if 'frontmatter nested too deeply' in low or 'record nested too deeply' in low:
+        return 'üst bilgi (frontmatter) çok derin iç içe; sadeleştirin'
+    if 'file name is not valid utf-8' in low:
+        return 'dosya adı geçerli UTF-8 değil; dosyayı yeniden adlandırın'
+    if 'lone surrogate escape' in low:
+        return "üst bilgide geçersiz karakter kaçışı (ör. \\ud800); yerine asıl karakteri yazın"
     if 'invalid daily layout' in low:
         return '.beyin-daily-layout.json geçersiz; dosyayı düzeltin'
     if 'state regression detected' in low:
@@ -1732,15 +1751,19 @@ def human_result(result, command, installed_version=None):
         message = 'Beyin guncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
         message = 'Bu surumun oturum bildirimi susturuldu: ' + result['version']
-    elif status == 'uninstalled':
-        message = 'Kurulum geri alindi. Kullanici notlari korundu.'
-    elif status == 'rolled_back':
-        message = 'Onceki surume donuldu: ' + str(result.get('version', '?'))
+    elif status in ('uninstalled', 'rolled_back'):
+        message = ('Kurulum geri alindi. Kullanici notlari korundu.' if status == 'uninstalled'
+                   else 'Onceki surume donuldu: ' + str(result.get('version', '?')))
+        if result.get('kept_conflicts'):
+            message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
+                        ', '.join(plain_text(name) for name in result['kept_conflicts']) +
+                        '. Islem kaydi state klasorunde saklandi: ' + plain_text(str(result.get('abandoned_journal', ''))))
     elif status == 'recovered':
         message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
     elif command == 'context':
         records = result.get('records', [])
-        message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
+        message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+                                for r in records) or 'Eslesen kaynak bulunamadi.'
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
     elif command == 'project-scope':
@@ -1920,6 +1943,34 @@ def read_runtime_pin(vault):
     return json.loads(data.decode('utf-8-sig'))
 
 
+def _guard_scripts_folder(directory):
+    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
+
+    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
+    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
+    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
+    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
+    after the standard library instead."""
+    folder = str(directory)
+    path = Path(directory) / 'beyin_v3_import_guard.py'
+    try:
+        guard = sys.modules.get('beyin_v3_import_guard')
+        known = getattr(guard, '__file__', None)
+        if not known or Path(known).resolve() != path.resolve():
+            guard = type(sys)('beyin_v3_import_guard')
+            guard.__file__ = str(path)  # read by path, never written back as a bytecode cache
+            exec(compile(path.read_bytes(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        protected = guard.protect(folder) is True
+    except Exception:  # an older runtime folder without the guard
+        protected = False
+    if protected:
+        sys.modules['beyin_v3_import_guard'] = guard
+        if sys.path[:1] != [folder]:
+            sys.path.insert(0, folder)
+    elif folder not in sys.path:
+        sys.path.append(folder)
+
+
 def load_cli(directory):
     """The installed CLI module, loaded from its file like every other entry-point command."""
     spec = importlib.util.spec_from_file_location('beyin_installed_cli', directory / 'beyin_v3_cli.py')
@@ -2038,15 +2089,7 @@ def main(argv=None):
         except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
-        # After the standard library, serving only Beyin's own modules: a stray json.py or
-        # msvcrt.py in the scripts folder must not replace the standard library.
-        if str(directory) not in sys.path:
-            sys.path.append(str(directory))
-        try:
-            import beyin_v3_import_guard
-            beyin_v3_import_guard.protect(str(directory))
-        except ImportError:  # an older runtime folder without the guard
-            pass
+        _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
         if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():

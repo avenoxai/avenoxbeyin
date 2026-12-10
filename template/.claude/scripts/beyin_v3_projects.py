@@ -155,7 +155,7 @@ def read_project_scopes(vault_root):
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:  # RecursionError: nested too deeply
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
         raise ValueError("project scopes accept only folders and shared_unscoped")
@@ -187,7 +187,11 @@ def check_project_scopes(vault_root):
                 "folders": {}, "shared_unscoped": False, "missing_folders": [],
                 "duplicate_folders": [], "invalid_entries": [], "warnings": ["symlink_not_allowed"]}
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        from beyin_v3 import load_json  # nested too deeply reads as the same JSONDecodeError
+    except ImportError:  # a 3.25.0 beyin_v3.py beside this file: the handler below takes any error
+        load_json = json.loads
+    try:
+        data = load_json(path.read_text(encoding="utf-8-sig"))
     except Exception as exc:
         return {"status": "error", "error": f"invalid JSON: {type(exc).__name__}",
                 "folders": {}, "shared_unscoped": False, "missing_folders": [],
