@@ -58,8 +58,35 @@ def entity_encoded(text, *, hexadecimal=False):
     return ''.join(table.get(c, c) for c in text)
 
 
+def all_punctuation_escaped(text):
+    # A Markdown escape is valid before any ASCII punctuation; a JSON encoder escapes '/'.
+    return ''.join('\\' + c if c in '_-.:/+=' else c for c in text)
+
+
+def escape_between_references(text):
+    # Each escaped punctuation character sits between two numeric references, so neither
+    # neighbour of the backslash is a token character before the references are read.
+    # assert_secret also checks the doubled backslash of the JSON form.
+    out = []
+    for i, c in enumerate(text):
+        before = i + 1 < len(text) and text[i + 1] in '_-.' and c not in '_-.'
+        after = i > 0 and text[i - 1] in '_-.' and c not in '_-.'
+        if c in '_-.':
+            out.append('\\' + c)
+        elif before or after:
+            out.append(f'&#{ord(c)};')
+        else:
+            out.append(c)
+    return ''.join(out)
+
+
 def hidden_forms(value):
     yield 'markdown escape', markdown_escaped(value)
+    yield 'every punctuation escaped', all_punctuation_escaped(value)
+    yield 'escape between references', escape_between_references(value)
+    yield 'escape next to a zero-width reference', (
+        markdown_escaped(value).replace('\\', '&#8203;\\', 1)
+        .replace('\\_', '\\_&#x200b;').replace('\\-', '\\-&#x200b;'))
     yield 'decimal entity', entity_encoded(value)
     yield 'hex entity', entity_encoded(value, hexadecimal=True)
     yield 'padded entity', value.replace('_', '&#0095;').replace('-', '&#00045;')
@@ -119,6 +146,17 @@ class InvisibleNormalizationTest(unittest.TestCase):
     def test_assignments_in_hidden_forms_are_secrets(self):
         for line, value in ASSIGNMENTS:
             for _, text in hidden_forms(line):
+                self.assert_secret(text, value)
+
+    def test_escaped_url_and_bot_token_punctuation_is_read(self):
+        # A colon, slash, plus or equals sign can be escaped too; PHP and some loggers write
+        # every '/' in a JSON string as '\\/' (assert_secret also checks the JSON form).
+        telegram = '123456789:AA' + 'Q7xK2mN9pL4vR8tZ1wY6sB3dF5hJ0cA2e'
+        webhook = 'https://hooks.slack.com/services/' + 'T0A1B2C3D/B4E5F6G7H/' + 'Zq9Wm2Lp7Rt4Kx8Vb3Nc6Hd'
+        for text, value in ((telegram.replace(':', '\\:'), telegram),
+                            (webhook.replace('/', '\\/'), webhook),
+                            ('AWS_SECRET_ACCESS_KEY\\=' + PW, PW)):
+            with self.subTest(text=text):
                 self.assert_secret(text, value)
 
     def test_an_escaped_private_key_block_is_a_secret(self):

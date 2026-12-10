@@ -684,14 +684,17 @@ _BASIC_AUTH = re.compile(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+
 _INVISIBLE = re.compile(
     '[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f'
     '\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]')
-# A Markdown backslash escape of token punctuation next to a token character or
-# another escape (ghp\_, sk\-proj, \-\-\-\-\-BEGIN; doubled as a JSON string holds it)
-# and a numeric character reference (&#95;, &#x2d;, &#350;) render as the bare
-# character. A backslash elsewhere (C:\Users, \n, a lone \- before a list item)
-# is left alone.
+# A Markdown backslash escape of token punctuation next to a token character, another
+# escape or a character reference (ghp\_, sk\-proj, \-\-\-\-\-BEGIN, gh&#112;\_&#81;;
+# doubled as a JSON string holds it, https:\/\/ as some JSON encoders write it), an
+# escaped ':' or '=' anywhere, and a numeric character reference (&#95;, &#x2d;, &#350;)
+# render as the bare character. The neighbours are read before any reference is decoded,
+# so ';' (a reference's end) and '&' (its start) count as token neighbours. A backslash
+# elsewhere (C:\Users, \n, a lone \- before a list item) is left alone.
 _ESCAPE_OR_ENTITY = re.compile(
-    r"(?<=[A-Za-z0-9_.*-])\\{1,2}(?=[-_*.])"
-    r"|\\{1,2}(?=[-_*.][A-Za-z0-9_.*\\-])"
+    r"(?<=[A-Za-z0-9;_.*/+=:-])\\{1,2}(?=[-_*./+])"
+    r"|\\{1,2}(?=[-_*./+][A-Za-z0-9&_.*/+=:\\-])"
+    r"|\\{1,2}(?=[:=])"
     r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
 
 
