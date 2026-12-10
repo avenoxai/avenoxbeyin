@@ -100,6 +100,8 @@ def _private_store(path):
         pass
     except OSError:
         return
+    if os.path.islink(path):
+        return
     try:
         os.chmod(path, 0o600)
     except OSError:

@@ -39,9 +39,10 @@ klasörünü `/tmp` gibi herkesin yazabildiği bir yere koymayın.
 Açıkça `--state` verildiğinde çalışma dizini bir kasa olsa bile kasanın Python modülleri yüklenmez.
 
 Bir beyin kasasının state klasörünü kullanmak için `--vault /kasa/yolu` verin; panel o kasanın
-`.claude/scripts` modüllerini yalnız bu durumda yükler. Çalışma dizini, yalnız panel o kasanın
-içine kopyalanmışsa (ör. `scripts/kullanim-paneli/`) kendiliğinden kasa sayılır; kasaya benzeyen
-başka bir klasörde çalıştırmak o klasörün kodunu çalıştırmaz. Panel yine de kasaya hiçbir şey
+`.claude/scripts` modüllerini yalnız bu durumda yükler. Çalışma dizini, yalnız panelin
+kopyalandığı kasanın kendisiyse (`<kasa>/scripts/kullanim-paneli/` ya da
+`<kasa>/extras/kullanim-paneli/`) kendiliğinden kasa sayılır. Kasaya benzeyen başka bir klasörde,
+deponun ya da kasanın üstündeki klasörler dahil, çalıştırmak o klasörün kodunu çalıştırmaz. Panel yine de kasaya hiçbir şey
 yazmaz ve çekirdek web sunucusuyla çakışmaz (varsayılan port aralığı `7474–7494`, çalışma kaydı
 `<state>/kullanim-paneli/running.json`).
 

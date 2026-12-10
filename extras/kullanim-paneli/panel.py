@@ -167,11 +167,8 @@ def load_cli(vault=None):
     candidates = []
     if vault is not None:
         candidates.append(Path(vault) / '.claude' / 'scripts' / 'beyin_v3_cli.py')
-    for parent in HERE.parents:
-        candidate = parent / 'scripts' / 'beyin_v3.py'
-        if candidate.is_file():
-            candidates.append(candidate)
-            break
+    # Yalnız panelin kendi deposu (extras/kullanim-paneli -> depo kökü); üst klasörler taranmaz.
+    candidates.append(HERE.parent.parent / 'scripts' / 'beyin_v3.py')
     for path in candidates:
         if path.is_file():
             with _without_bytecode():
@@ -768,14 +765,15 @@ def _human_ozet(usage_data, jev_data):
 
 
 def _detect_cwd_vault():
-    """Çalışma dizini yalnız panel o kasanın içine kurulmuşsa kasa sayılır. Başka bir klasör
-    (indirilen, paylaşılan, kopyalanan) kasaya benzese de Python modülleri yüklenmez ve
-    .beyin-runtime.json dosyası ambarın yerini seçemez; o kasa için --vault açıkça verilmeli."""
+    """Çalışma dizini yalnız panel o kasanın içine kurulmuşsa (<kasa>/scripts/kullanim-paneli ya da
+    <kasa>/extras/kullanim-paneli) kasa sayılır. Başka bir klasör, deponun ya da kasanın üstündeki
+    klasörler dahil, kasaya benzese de Python modülleri yüklenmez ve .beyin-runtime.json dosyası
+    ambarın yerini seçemez; o kasa için --vault açıkça verilmeli."""
     try:
         cwd = Path.cwd().resolve()
     except OSError:
         return None
-    if cwd not in HERE.parents:
+    if HERE.parent.name not in ('scripts', 'extras') or cwd != HERE.parent.parent:
         return None
     if (cwd / '.beyin-runtime.json').is_file() or (cwd / 'beyin.py').is_file():
         return cwd
