@@ -190,6 +190,23 @@ class IncomingTreeTest(unittest.TestCase):
         self.assert_refused([INBOX + "/.ham/kart.md", INBOX + "/.HAM/baska.md", INBOX + "/dosyalar/kart/ek.pdf",
                              ".claude/settings.local.json", ".claude/scripts/json.py"])
 
+    def test_change_to_a_file_this_machine_stopped_tracking_is_refused(self):
+        rel = ".claude/scripts/motor.py"
+        (self.a / ".claude/scripts").mkdir(parents=True)
+        (self.a / rel).write_text("v1\n", encoding="utf-8")
+        git(self.a, "add", "-f", rel)
+        self.push_from_a("tracked install file")
+        git(self.b, "pull", "-q", "--rebase")
+        # B keeps its own copy from now on (the documented way to separate install files).
+        git(self.b, "rm", "-q", "--cached", rel)
+        git(self.b, "commit", "-q", "-m", "stop tracking the install file")
+        (self.b / rel).write_text("yerel kurulum\n", encoding="utf-8")
+        (self.a / rel).write_text("uzaktan gelen\n", encoding="utf-8")
+        git(self.a, "add", "-f", rel)
+        self.push_from_a("remote edit")
+        self.assert_refused([rel])
+        self.assertEqual((self.b / rel).read_text(encoding="utf-8"), "yerel kurulum\n")
+
     def test_unrelated_history_counts_the_whole_upstream_as_incoming(self):
         git(self.b, "checkout", "-q", "--orphan", "own")
         git(self.b, "rm", "-rq", "--cached", ".")

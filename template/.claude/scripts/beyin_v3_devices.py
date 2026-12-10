@@ -719,7 +719,7 @@ def _incoming_unsafe(vault, target):
     if diff.returncode != 0:
         raise DevicesError('cannot inspect incoming changes: ' + _short_err(diff))
     fields = diff.stdout.split('\0')
-    unsafe, added = {}, []
+    unsafe, landing = {}, []
     for header, path in zip(fields[0::2], fields[1::2]):
         meta = header.lstrip(':').split()
         if len(meta) < 5 or not path:
@@ -730,12 +730,14 @@ def _incoming_unsafe(vault, target):
         reason = _ENTRY_MODES.get(mode) or _incoming_reason(path, change == 'A')
         if reason:
             unsafe[path] = reason
-        elif change == 'A':
-            added.append(path)
-    if added:
-        # A new path this machine ignores (and does not track) would replace or remove a local-only
-        # file, for example this machine's installation or its local settings.
-        ignored = _git(vault, 'check-ignore', '-z', '--stdin', stdin='\0'.join(added) + '\0', timeout=SYNC_TIMEOUT)
+        else:
+            landing.append(path)
+    if landing:
+        # A path this machine ignores and does not track (check-ignore skips tracked paths) would
+        # replace or remove a local-only file, for example this machine's installation or its local
+        # settings. That holds for a modified path too, when this machine stopped tracking it.
+        ignored = _git(vault, 'check-ignore', '-z', '--stdin', stdin='\0'.join(landing) + '\0',
+                       timeout=SYNC_TIMEOUT)
         if ignored.returncode not in (0, 1):
             raise DevicesError('cannot inspect incoming changes: ' + _short_err(ignored))
         for path in ignored.stdout.split('\0'):
