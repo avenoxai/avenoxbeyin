@@ -266,6 +266,8 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
             self.skipTest('symlinks unavailable')
         result = self._run_entry(vault, ['journey', '--write'], env)
         self.assertNotEqual(result.returncode, 0)
+        # The refusal must come from the publication guard, not from an unknown --write option.
+        self.assertIn('symlink or junction path rejected', result.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(outside.read_bytes(), b'untouched')
         self.assertFalse((folder / 'MOC.md').exists())
 

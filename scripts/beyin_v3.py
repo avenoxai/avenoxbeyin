@@ -1744,7 +1744,7 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     recap.add_argument("--human", action="store_true",
                        help="Plain-language Turkish daily summary (defaults to --days 1 unless specified)")
     recap.set_defaults(usage_error=recap.error)  # cross-flag checks in main() report with recap's own usage
-    journey = sub.add_parser("journey", help="Read-only monthly counts of records with verifiable dates and sources")
+    journey = sub.add_parser("journey", help="Monthly counts of records with verifiable dates and sources; --write publishes a private aggregate page")
     journey.add_argument("--months", type=int, default=None,
                          help="Optional number of recent local calendar months to include (1..120)")
     journey.add_argument("--details", action="store_true", help="Show dated concept titles and first observed project/tag sources")
