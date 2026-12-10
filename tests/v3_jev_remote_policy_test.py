@@ -426,7 +426,7 @@ class RemotePolicyTest(unittest.TestCase):
         self.policy({'local_only_folders': ['Yerel', 'Yok'], 'local_only_files': ['tek.md']})
         self.assertEqual(advisor.remote_policy_status(self.vault),
                          {'status': 'ok', 'local_only_folders': ['Yerel', 'Yok'], 'local_only_files': ['tek.md'],
-                          'missing_folders': ['Yok']})
+                          'missing_folders': ['Yok'], 'missing_files': ['tek.md'], 'files_naming_folders': []})
         self.policy('{')
         status = advisor.remote_policy_status(self.vault)
         self.assertEqual((status['status'], status['remote_requests']), ('error', 'blocked'))
