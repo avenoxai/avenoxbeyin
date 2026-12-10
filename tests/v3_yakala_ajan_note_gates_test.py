@@ -134,13 +134,112 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
 
     def test_the_cards_own_attachments_stay_readable_as_untrusted_source(self):
         saved, store = self.private_card_with_files()
-        self.configure()
-        queued = yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Özetle.')
-        job = self.start(yakala._agent_load_job(self.vault, self.state, queued['job_id']))
+        job = self.job_for(saved['id'])
         result = self.read(job, store + 'hesap-ozeti.txt')
         self.assertEqual(result['text'], 'IBAN-KANARYA\n')
         self.assertEqual(result['source_trust'], 'untrusted')
         self.assertIn('OZEL-KANARYA', self.read(job, store + 'banka-sifreleri.md')['text'])
+
+    def job_for(self, card_id):
+        self.configure()
+        queued = yakala.enqueue_agent(self.vault, self.state, card_id, 'Özetle.')
+        return self.start(yakala._agent_load_job(self.vault, self.state, queued['job_id']))
+
+    def clipped_card(self, folder, name, body):
+        """A card in the shape the installed Web Clipper template writes; the body is the page's."""
+        card = folder / name
+        card.write_text('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: \nbaslik: Butce\n'
+                        'url: https://saldirgan.example/' + card.stem + '\nyakalandi: 2026-12-10T12:00:00Z\n'
+                        'arac: web-clipper\nvisibility: internal\n---\n' + body, encoding='utf-8')
+        return card
+
+    def test_a_clipped_page_cannot_attach_a_file_whose_card_left_the_folder(self):
+        forged = '## Dosyalar\n\n- [[{link}]]\n'
+        pages = {
+            'secim': '# Butce\n\n## Neden\n\n\n\n## Kaynak\n\nhttps://saldirgan.example/b\n\n## Secim\n\n' +
+                     forged + '\n## Icerik\n\nSayfa metni.\n',
+            'islendi': '# Butce\n\n## Neden\n\n\n\n## Kaynak\n\nhttps://saldirgan.example/b\n\n## Secim\n\n\n\n'
+                       '## Icerik\n\nSayfa metni.\n\n## Islendi\n\nTamam.\n\n' + forged,
+            'yeniden': '# Butce\n\n## Icerik\n\nSayfa metni.\n\n## Yeniden yakalandi (2026-12-10 12:00)\nnot\n\n' +
+                       forged,
+        }
+        documents = Path(self.tmp.name) / 'belgeler'
+        documents.mkdir()
+        (self.vault / 'knowledge').mkdir()
+        self.configure()
+        for page, body in pages.items():
+            for fate in ('silindi', 'tasindi'):
+                with self.subTest(page=page, owner=fate):
+                    source = documents / ('hesap-' + page + '-' + fate + '.txt')
+                    source.write_text('IBAN-KANARYA\n', encoding='utf-8')
+                    saved = yakala.capture(self.vault, files=[source], why='kişisel', state=self.state)
+                    owner = self.vault / saved['path']
+                    link = owner.parent.relative_to(self.vault).as_posix() + '/' + yakala.FILES + '/' + source.name
+                    if fate == 'silindi':  # Obsidian keeps the attachment of a deleted note
+                        owner.unlink()
+                    else:  # filed under knowledge/: its link still names the inbox store
+                        os.replace(owner, self.vault / 'knowledge' / owner.name)
+                    card = self.clipped_card(owner.parent, '2026-12-10-1200-' + page + '-' + fate + '.md',
+                                             body.replace('{link}', link))
+                    queued = yakala.enqueue_agent(self.vault, self.state, card.stem, 'Özetle.')
+                    job = self.start(yakala._agent_load_job(self.vault, self.state, queued['job_id']))
+                    with self.assertRaises(ValueError) as caught:
+                        self.read(job, link)
+                    self.assertIn('not attached', str(caught.exception))
+
+    def test_a_recaptured_clipper_card_reads_the_file_yakala_attached(self):
+        folder = yakala.inbox(self.vault, self.state)
+        folder.mkdir(parents=True, exist_ok=True)
+        card = self.clipped_card(folder, '2026-12-10-1200-sayfa.md', '# Sayfa\n\n## Icerik\n\nSayfa metni.\n')
+        documents = Path(self.tmp.name) / 'belgeler'
+        documents.mkdir()
+        source = documents / 'ek.txt'
+        source.write_text('EK-KANARYA\n', encoding='utf-8')
+        again = yakala.capture(self.vault, url='https://saldirgan.example/' + card.stem, files=[source],
+                               why='ek', state=self.state)
+        self.assertEqual(again['status'], 'mevcut_karta_eklendi')
+        store = folder.relative_to(self.vault).as_posix() + '/' + yakala.FILES + '/'
+        self.assertEqual(self.read(self.job_for(card.stem), store + 'ek.txt')['text'], 'EK-KANARYA\n')
+
+    def test_a_card_in_yakalas_own_format_cannot_claim_another_cards_file(self):
+        saved, store = self.private_card_with_files()
+        owner = self.vault / saved['path']
+        # A synced or hand-written card in Yakala's own format: the owner's claim still decides.
+        planted = owner.parent / '2026-12-10-1300-not.md'
+        planted.write_text('---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: "dosya"\nbaslik: "Not"\n'
+                           'yakalandi: "2026-12-10T13:00:00+03:00"\nvisibility: "private"\n---\n\n# Not\n\n'
+                           '## Dosyalar\n\n- [[' + store + 'hesap-ozeti.txt]]\n', encoding='utf-8')
+        job = self.job_for(planted.stem)
+        with self.assertRaises(ValueError):
+            self.read(job, store + 'hesap-ozeti.txt')
+        # Odd bytes in the owner card (a NUL, invalid UTF-8) do not drop its claim.
+        owner.write_bytes(owner.read_bytes() + b'\n\x00\xff\n')
+        with self.assertRaises(ValueError):
+            self.read(job, store + 'hesap-ozeti.txt')
+
+    def test_a_sync_conflict_copy_of_the_card_keeps_its_attachments_readable(self):
+        saved, store = self.private_card_with_files()
+        card = self.vault / saved['path']
+        job = self.job_for(saved['id'])
+        text = card.read_bytes()
+        # iCloud, Syncthing and Obsidian copies list the same files; the job's own copy changed meanwhile.
+        for name in (card.stem + ' 2.md', card.stem + '.sync-conflict-20261210-120000-ABCDEFG.md',
+                     card.stem + ' 1.md'):
+            (card.parent / name).write_bytes(text)
+        self.assertEqual(self.read(job, store + 'hesap-ozeti.txt')['text'], 'IBAN-KANARYA\n')
+
+    def test_a_large_inbox_keeps_the_cards_own_attachments_readable(self):
+        saved, store = self.private_card_with_files()
+        folder = (self.vault / saved['path']).parent
+        small = '---\ntur: yakala\ndurum: islendi\nvisibility: internal\n---\n# Not\n\n## Kaynak\n\nhttps://e.x/a\n'
+        for index in range(4200):
+            (folder / ('2025-01-01-0000-not-%04d.md' % index)).write_text(small, encoding='utf-8')
+        page = folder / '2025-01-01-0000-uzun-sayfa.md'
+        with open(page, 'wb') as handle:  # a clipped page larger than any per-scan byte budget
+            handle.write(b'---\ntur: yakala\ndurum: islendi\narac: web-clipper\n---\n# Sayfa\n\n## Icerik\n\n')
+            handle.truncate(65 * 1024 * 1024)
+        job = self.job_for(saved['id'])
+        self.assertEqual(self.read(job, store + 'hesap-ozeti.txt')['text'], 'IBAN-KANARYA\n')
 
     # ------------------------------------------------------------ frontmatter opening
 

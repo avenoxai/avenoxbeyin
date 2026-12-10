@@ -844,10 +844,16 @@ ayırmayan bir diskte `ſecrets/` ya da `Paßwords/` gibi bir yazım gerçek `se
 Ajan kendisine verilen karti adi ne olursa olsun okur; diger hassas notlara erisim degismez.
 `remote_allowed: false`, hassas `sensitivity` veya engellenmiş `kaynak_guveni` metadata'sı olan
 notları okumaz. `visibility: private` notlar hook bağlamına girmediği gibi bu işe de açılmaz;
-yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur. Bir ek, kartın
-`## Dosyalar` başlığı altında Yakala'nın yazdığı `- [[...]]` satırıyla bu karta bağlıysa ve
-aynı klasördeki başka bir kart onu listelemiyorsa okunur; yakalanan metinde geçen bir bağlantı
-başka kartın ekini açmaz.
+yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur. Yakala bir karta
+kopyaladığı dosyaları kartın frontmatter'ındaki `ekli_dosyalar` listesine de yazar. Bir ek bu
+listede ya da, bu listeden önce yazılmış bir kartta, `## Dosyalar` başlığı altındaki
+`- [[...]]` satırlarında geçiyorsa ve aynı klasördeki başka bir yakalama onu listelemiyorsa
+okunur. Web Clipper kartının gövdesini sayfa yazdığı için orada yalnız frontmatter listesi
+sayılır; yakalanan metinde ya da kırpılmış sayfada geçen bir bağlantı başka kartın ekini açmaz.
+Aynı kartın eşitleme çakışması ya da Obsidian kopyası (aynı `yakalandi`, `url` ve `baslik`)
+rakip sayılmaz; klasördeki kart sayısı veya boyutu bir eki okunmaz hale getirmez. Bu sürümden
+önce yeniden yakalanarak dosya eklenmiş bir Web Clipper kartının eki ajana açılmaz; dosya karta
+yeniden yakalanırsa yeni kopyası listeye yazılır.
 `Dosyalar` adı tek başına engelleme nedeni değildir. Güncel yakalama klasörünün ve kart ya da
 Yakala'nın `*` içeren `.gitignore` iziyle tanınan eski yakalama klasörlerinin ek depoları
 korunur; ilgisiz `knowledge/Dosyalar` notları diğer notlarla aynı politikadan geçer. Kartları
