@@ -89,6 +89,19 @@ class HermesHarnessTest(unittest.TestCase):
                 self.module.run_hook(self.vault, self.state, {})
             self.assertEqual(run.call_args.kwargs['timeout'], 12.0)
 
+        # Unset keeps main's behaviour exactly; both documented bounds are accepted silently.
+        self.module._INVALID_HOOK_TIMEOUT_WARNED = False
+        succeeded = type('Completed', (), {'returncode': 0, 'stdout': '{}'})()
+        for value, expected in ((None, self.module.HOOK_TIMEOUT), ('1', 1.0), ('25', 25.0), ('7.5', 7.5)):
+            with self.subTest(value=value), patch.dict(os.environ):
+                os.environ.pop('BEYIN_HERMES_HOOK_TIMEOUT', None)
+                if value is not None:
+                    os.environ['BEYIN_HERMES_HOOK_TIMEOUT'] = value
+                with self.assertNoLogs(self.module.LOGGER, level='WARNING'):
+                    with patch.object(self.module.subprocess, 'run', return_value=succeeded) as run:
+                        self.module.run_hook(self.vault, self.state, {})
+                self.assertEqual(run.call_args.kwargs['timeout'], expected)
+
         for invalid in ('', 'nan', 'inf', '0', '25.1', 'not-a-number'):
             with self.subTest(value=invalid), patch.dict(os.environ, {'BEYIN_HERMES_HOOK_TIMEOUT': invalid}):
                 self.module._INVALID_HOOK_TIMEOUT_WARNED = False
