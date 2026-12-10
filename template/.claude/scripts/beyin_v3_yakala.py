@@ -8549,12 +8549,13 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         inbox_rel, left = previous, []  # one spelling for one folder (NFC typed for an NFD name, letter case)
     else:  # cards are never moved for the user; the ones still queued in the old folder are reported
         left = [card for card in cards(vault, folder=vault / previous) if card['meta'].get('durum') != 'islendi']
+    # A real folder inside the vault, no link on the way, or _LinkedFolder before the hotkey is touched.
+    folder = _confined_folder(vault, vault / inbox_rel)
     if hotkey and os.name == 'nt' and sys.platform == 'win32':
         _windows_stop_listener()
-    folder = vault / inbox_rel
-    folder.mkdir(parents=True, exist_ok=True)
     template = folder / (TEMPLATE_NAME.replace(' ', '-').lower() + '-web-clipper.json')
-    template.write_text(json.dumps(clipper_template(inbox_rel), ensure_ascii=False, indent='\t') + '\n', encoding='utf-8')
+    # Replaced, never written through: a link planted under this name is swapped for the file.
+    _atomic_text(template, json.dumps(clipper_template(inbox_rel), ensure_ascii=False, indent='\t') + '\n')
     script = Path(__file__).resolve()
     done = {'status': 'kuruldu', 'klasor': inbox_rel, 'web_clipper_sablonu': template.relative_to(vault).as_posix(),
             'kisayol': None, 'gonder_menusu': False, 'skill': []}
@@ -8566,22 +8567,53 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     elif vault in script.parents:
         prefix = 'python3 ' + script.relative_to(vault).as_posix() + ' --vault .'
     else:
-        prefix = 'python3 "' + str(script) + '" --vault .'
+        prefix = 'python3 ' + _shell_arg(script) + ' --vault .'
+    # The folder name is vault content: shown on one line and outside no code span of the skill.
+    shown = ''.join(' ' if char == '`' or unicodedata.category(char) in ('Cc', 'Zl', 'Zp') else char
+                    for char in inbox_rel)
+    text = SKILL_MD.replace('python3 beyin.py yakala', prefix).replace('📥 000-Inbox/Yakala', shown)
+    # Written only into real folders inside the vault, the rule `kaldir` uses: a skill folder or
+    # SKILL.md that is a link (to another vault, the global skills, a missing file) is left alone.
+    import stat
+    canonical, agents_real, ours, skipped = vault / '.agents/skills/beyin-yakala', False, False, []
     for root in ('.agents', '.claude'):
-        skill = vault / root / 'skills/beyin-yakala/SKILL.md'
-        if skill.exists() and SKILL_MARK not in skill.read_text(encoding='utf-8', errors='ignore'):
-            continue  # the user's own skill with this name stays untouched
-        folder_skill = skill.parent
-        if root == '.claude' and not os.path.lexists(folder_skill) and _links_skills(folder_skill.parent):
-            try:  # vaults that keep one source under .agents and link it from .claude
-                folder_skill.symlink_to(Path('../../.agents/skills/beyin-yakala'), target_is_directory=True)
+        skills = vault / root / 'skills'
+        folder_skill = skills / 'beyin-yakala'
+        skill = folder_skill / 'SKILL.md'
+        if root == '.claude' and agents_real and os.path.lexists(folder_skill) and \
+                folder_skill.resolve() == canonical.resolve():
+            if ours:  # vaults that keep one source under .agents and link it from .claude
                 done['skill'].append(folder_skill.relative_to(vault).as_posix() + ' -> .agents')
-                continue
-            except OSError:
-                pass
-        folder_skill.mkdir(parents=True, exist_ok=True)
-        skill.write_text(SKILL_MD.replace('python3 beyin.py yakala', prefix).replace('📥 000-Inbox/Yakala', inbox_rel), encoding='utf-8', newline='\n')
+            continue
+        try:
+            if root == '.claude' and not os.path.lexists(folder_skill) and _links_skills(_confined_folder(vault, skills)):
+                if not ours:
+                    continue  # the one source under .agents is not Yakala's
+                try:
+                    folder_skill.symlink_to(Path('../../.agents/skills/beyin-yakala'), target_is_directory=True)
+                    done['skill'].append(folder_skill.relative_to(vault).as_posix() + ' -> .agents')
+                    continue
+                except OSError:
+                    pass
+            _confined_folder(vault, folder_skill)
+        except _LinkedFolder:
+            skipped.append(folder_skill.relative_to(vault).as_posix())
+            continue
+        agents_real = agents_real or root == '.agents'
+        try:
+            info = os.lstat(skill)
+        except FileNotFoundError:
+            info = None
+        if info is not None and (_is_link(info) or not stat.S_ISREG(info.st_mode)):
+            skipped.append(folder_skill.relative_to(vault).as_posix())
+            continue
+        if info is not None and SKILL_MARK not in skill.read_text(encoding='utf-8', errors='ignore'):
+            continue  # the user's own skill with this name stays untouched
+        _atomic_text(skill, text)
+        ours = ours or root == '.agents'
         done['skill'].append(skill.relative_to(vault).as_posix())
+    if skipped:
+        done['skill_atlandi'] = skipped
     if hotkey and sys.platform == 'darwin':
         # The listener runs from a copy outside the vault: a synced folder may evict the original.
         runner = state / 'yakala' / script.name
@@ -8704,7 +8736,10 @@ def uninstall(vault, state):
         if folder.parent.resolve() != folder.parent:
             continue
         if folder.is_symlink():
-            if root != '.agents' and folder.resolve() == canonical:
+            # Only a link to Yakala's own skill: one to the user's unmarked skill of this name stays.
+            mark = canonical / 'SKILL.md'
+            if root != '.agents' and folder.resolve() == canonical and mark.resolve() == mark and mark.is_file() and \
+                    SKILL_MARK in mark.read_text(encoding='utf-8', errors='ignore'):
                 folder.unlink()
                 removed.append(root + '/skills/beyin-yakala')
             continue
@@ -13730,6 +13765,9 @@ def human(result, command):
             lines.append('UYARI: ' + result['pano_uyarisi'])
         if command == 'kisayol':
             return '\n'.join(lines)
+        if result.get('skill_atlandi'):
+            lines.append('UYARI: skill yazilmadi (sembolik bag ya da vault disina cikan yol, dokunulmadi): ' +
+                         ', '.join(result['skill_atlandi']))
         if result.get('onceki_klasorde_kalan'):
             lines.append('UYARI: ' + str(result['onceki_klasorde_kalan']) + ' kart eski klasorde kaldi (' + result['onceki_klasor'] +
                          '); tasinmadi. Islenmeleri icin yeni klasore tasi: ' + result['klasor'])
