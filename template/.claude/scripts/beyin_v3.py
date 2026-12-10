@@ -841,18 +841,19 @@ def _scope_key(value):
     return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
 
 
-def _scope_folder_exists(vault_root, folder):
+def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
     """Every configured folder must name a real vault folder under the matching rule.
 
     A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
-    its notes would silently join every other project's scope.
+    its notes would silently join every other project's scope. A caller with a wider
+    matching rule passes its own scope_key.
     """
     current = Path(vault_root)
     for part in folder.split("/"):
-        key = _scope_key(part)
+        key = scope_key(part)
         try:
             with os.scandir(current) as entries:
-                match = next((entry.name for entry in entries if entry.is_dir() and _scope_key(entry.name) == key), None)
+                match = next((entry.name for entry in entries if entry.is_dir() and scope_key(entry.name) == key), None)
         except OSError:
             return False
         if match is None:
@@ -1411,6 +1412,70 @@ def _dictation_aliases(vault):
     return {_fold(key): _fold(value) for key, value in aliases.items()}
 
 
+TERM_DICTIONARY_SOURCE = 'knowledge/Sozluk.md'
+TERM_DICTIONARY_CAP = 8          # words added per dictionary term, shared across all its lines
+TERM_DICTIONARY_TOTAL_CAP = 16   # words added per query, whatever the number of terms
+TERM_DICTIONARY_MAX_BYTES = 65536
+TERM_DICTIONARY_MAX_LINES = 512
+
+
+def _term_dictionary(records, superseded=frozenset()):
+    """User term dictionary: lines like `- auth = kimlik dogrulama = login`, as stem sets.
+
+    One bounded read of the eligible record, so visibility and exclusion rules apply to it like
+    any note. A retired (archived, superseded, ...) or superseded dictionary is ignored, the same
+    gates the default search applies to every note.
+    """
+    for record in records:
+        if (record.get('source') == TERM_DICTIONARY_SOURCE and record.get('id') not in superseded
+                and _status_allowed(record, None)):
+            break
+    else:
+        return []
+    # A character is at least one byte: one more character than the limit tells a cut text apart.
+    raw = str(record.get('text', ''))[:TERM_DICTIONARY_MAX_BYTES + 1].encode('utf-8')
+    cut = raw[:TERM_DICTIONARY_MAX_BYTES]
+    # A file saved with a UTF-8 BOM keeps it in the indexed text; it must not hide the first line.
+    rows = cut.decode('utf-8', 'ignore').removeprefix('\ufeff').splitlines()
+    if len(raw) > TERM_DICTIONARY_MAX_BYTES and not cut.endswith(b'\n'):
+        rows = rows[:-1]  # the byte limit ended inside a line; a cut word is not a term
+    lines = []
+    for line in rows[:TERM_DICTIONARY_MAX_LINES]:
+        line = line.strip()
+        if line[:2] in ('- ', '* ') and '=' in line:
+            # Sorted: which words the caps keep must not depend on a process's set order.
+            parts = [sorted(_tokens(part) - STOPWORDS) for part in line[2:].split('=')]
+            lines.append([part for part in parts if part])
+    return lines
+
+
+def _dictionary_expansion(dictionary, terms, by_term=None):
+    """Stems of the other terms on every dictionary line that holds a query term.
+
+    Each matched dictionary term adds at most TERM_DICTIONARY_CAP words over all its lines
+    together, and one query at most TERM_DICTIONARY_TOTAL_CAP, in dictionary order.
+    by_term, when given, receives the kept words per query word they stand for.
+    """
+    taken = {}
+    for parts in dictionary:
+        for part in parts:
+            if terms.issuperset(part):
+                words = taken.setdefault(frozenset(part), {})
+                for other in parts:
+                    if other is part:
+                        continue
+                    for token in other:
+                        if len(words) < TERM_DICTIONARY_CAP and token not in terms:
+                            words[token] = None
+    expanded = dict.fromkeys(token for words in taken.values() for token in words)
+    kept = set(list(expanded)[:TERM_DICTIONARY_TOTAL_CAP])
+    if by_term is not None:
+        for part, words in taken.items():
+            for term in part:
+                by_term.setdefault(term, set()).update(kept.intersection(words))
+    return kept
+
+
 def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
     """Explain only unique expansions that scored a delivered record and are visible in it."""
     unique = {term: next(iter(words)) for term, words in typo_fixes.items()
@@ -1638,6 +1703,22 @@ def _name_match_score(record, terms):
             if len(meaningful) > best_score:
                 best_score = len(meaningful)
     return best_score
+
+
+def receipt_forgotten(vault, digest):
+    """Read the identity-only marker without depending on the optional receipt CLI."""
+    folder = vault / 'receipts'
+    try:
+        parent = folder.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or getattr(parent, 'st_reparse_tag', 0):
+            raise ValueError('Redirected or non-directory receipts path')
+        marker = (folder / (digest + '.forgotten')).lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(marker.st_mode) or getattr(marker, 'st_reparse_tag', 0)
+            or marker.st_size or marker.st_nlink != 1):
+        raise ValueError('Invalid receipt deletion marker')
+    return True
 
 
 def inside_nested_checkout(root, target):
@@ -1978,6 +2059,8 @@ class MemoryStore:
         payload = _json(event)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if receipt_forgotten(self.vault_root, hashlib.sha256(event_id.encode('utf-8')).hexdigest()):
+                raise ReceiptConflict('Receipt was explicitly forgotten')
             old = db.execute("SELECT payload FROM receipts WHERE id=?", (event_id,)).fetchone()
             if old:
                 previous = json.loads(old[0])
@@ -1988,10 +2071,11 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
+    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
         return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name)
+                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
+                              term_dictionary=term_dictionary)
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
         """Bounded eligible candidates before any final context packing.
@@ -2424,7 +2508,7 @@ class MemoryStore:
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         return resolve_supersedes(self._records() if records is None else records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
+    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
         if (not isinstance(query, str) or type(limit) is not int or limit < 0
@@ -2435,6 +2519,8 @@ class MemoryStore:
         if also is not None and (not explicit or strict or snapshot or candidate_only
                                  or not isinstance(also, str) or not also.strip()):
             raise ValueError("also requires a nonempty alternate for explicit local context")
+        if term_dictionary and (type(term_dictionary) is not bool or not explicit or strict or snapshot):
+            raise ValueError("term_dictionary requires explicit non-strict local context")
         records = self._records()
         eligible, stale_count = self._eligible(audience, project, records=records)
         superseded = self._superseded_ids(records)
@@ -2489,12 +2575,15 @@ class MemoryStore:
         if multi and today is None:
             today = date.today()
         dictation = _dictation_aliases(self.vault_root) if explicit and not strict else {}
+        # Opt-in per call (the `context` command only); hooks, Jev and plain retrieve never pass it.
+        # Not with --also: interleaving two rankings would put synonym-only notes between direct ones.
+        dictionary = _term_dictionary(eligible, superseded) if term_dictionary and not multi else []
         primary_query = query
         ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
-                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation)
+                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary)
         if multi:
             alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
-                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation)
+                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation, dictionary=dictionary)
             ranked, query, terms = _interleave_rankings((ranked, query, terms), (alternate, also, other_terms))
         if cache is not None and not self.read_only:
             cache.save()
@@ -2525,7 +2614,7 @@ class MemoryStore:
         return result
 
     def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
-                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None):
+                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None, dictionary=()):
         names = set()
         if explicit and (near_name or dictation):
             for record in scanned:
@@ -2639,11 +2728,14 @@ class MemoryStore:
                 ranked += [(len(terms & vocabularies[record["id"]]), record) for record in scanned
                            if record["id"] not in seen
                            and terms & vocabularies[record["id"]]]
+        synonyms = {}
+        expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
         if strict and not snapshot:
             ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=name_scores,
                                        today=today, allowed_statuses=allowed_statuses)
         else:
             factors = None
+            min_shared = 1
             if explicit and project is None and not snapshot and not strict and query_terms:
                 min_shared, dominant_weight = self._unscoped_settings()
                 if min_shared > 1 or dominant_weight < 1:
@@ -2655,6 +2747,29 @@ class MemoryStore:
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors,
                                          task_field_matches_only=field_only)
+            if expanded:
+                # Synonym-only notes never outrank or reorder a direct match: they follow it.
+                direct = {record["id"] for _, record in ranked}
+                extra = [(len(expanded & vocabularies[record["id"]]), record) for record in scanned
+                         if record["id"] not in direct and record.get("source") != TERM_DICTIONARY_SOURCE
+                         and expanded & vocabularies[record["id"]]]
+                if min_shared > 1:
+                    # The opt-in admission holds here too: a synonym counts once, for the query
+                    # word it stands for, like a typo fix, never as a second shared word.
+                    stands_for = {term: typo_fixes.get(term, set()) | synonyms.get(term, set())
+                                  for term in query_terms}
+                    extra, _ = self._unscoped_rules(extra, query_terms, stands_for, vocabularies, eligible,
+                                                    name_scores, min_shared, 1.0)
+                # A synonym hit only in task fields earns no overdue boost, as for direct words (#1382).
+                extra_field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                                    if not expanded.intersection(baseline)}
+                extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
+                                            allowed_statuses=allowed_statuses,
+                                            task_field_matches_only=extra_field_only)
+                # Strictly below the last direct score, so no later tie-break can move one ahead of it.
+                ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
+                ranked += [(min(weight, ceiling), record) for weight, record in extra]
+                terms = terms | expanded
         if mapped:
             typo_fixes.update(mapped)
             for source, targets in mapped.items():

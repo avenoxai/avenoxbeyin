@@ -923,19 +923,19 @@ def _similar_rule(engine, source, original, updated, edits=None):
     return hint
 
 
-def repeated_rules(store, vault, state):
+def repeated_rules(store, vault, state, *, with_evidence=False):
     from beyin_v3_recap import source_filter
     from beyin_v3_writelog import authorized, connect_log
     with connect_log(store) as db:
         if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='repeated_rules'").fetchone():
             return []
-        rows = db.execute('SELECT source, rule, count FROM repeated_rules ORDER BY count DESC, source, rule').fetchall()
+        rows = db.execute('SELECT source, rule, count, last_at FROM repeated_rules ORDER BY count DESC, source, rule').fetchall()
     allowed = source_filter(vault, state)
-    keys = {source for source, _, _ in rows}
+    keys = {source for source, _, _, _ in rows}
     visible = authorized(store, vault, keys, 'internal')
     by_source = {}
     matched = []
-    for source_hash, key, count in rows:
+    for source_hash, key, count, last_at in rows:
         record = visible.get(source_hash)
         if not record:
             continue
@@ -949,7 +949,10 @@ def repeated_rules(store, vault, state):
                         lines[hashlib.sha256(line.encode()).hexdigest()] = line
             by_source[source] = lines
         if key in by_source[source]:
-            matched.append({'line': by_source[source][key], 'count': count})
+            entry = {'line': by_source[source][key], 'count': count}
+            if with_evidence:
+                entry.update(source=source, last_at=last_at)
+            matched.append(entry)
     return matched
 
 
