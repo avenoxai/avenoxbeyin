@@ -3,6 +3,7 @@
 import hashlib
 from contextlib import closing
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -258,6 +259,84 @@ class HookDoneLedgerTest(unittest.TestCase):
 
         self.assertTrue(path1.exists())
         self.assertFalse(path2.exists())
+
+    def test_prune_recovers_from_malformed_and_nonfinite_last_scan_metadata(self):
+        for index, bad in enumerate(("corrupt", "inf", "-inf", "nan")):
+            with self.subTest(bad=bad):
+                key, old = self.marker(f"bad-meta-{index}")
+                with closing(sqlite3.connect(self.store.database)) as db:
+                    db.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES('hook_done_last_scan', ?)", (bad,))
+                    db.commit()
+                now = time.time() + index * (ledger.CHECK_INTERVAL_SECONDS + 120)
+                try:
+                    self.assertEqual(ledger.prune(self.store, now=now), 1)
+                    self.assertFalse(old.exists())
+                    self.assertTrue(ledger.acknowledged(self.state, key))
+                    with closing(sqlite3.connect(self.store.database)) as db:
+                        row = db.execute("SELECT value FROM metadata WHERE key='hook_done_last_scan'").fetchone()
+                    self.assertIsNotNone(row)
+                    recorded = float(row[0])
+                    self.assertTrue(math.isfinite(recorded))
+                    self.assertEqual(recorded, now)
+                    with patch.object(Path, "glob", side_effect=AssertionError("unexpected directory scan")):
+                        self.assertEqual(ledger.prune(self.store, now=now + 1), 0)
+                finally:
+                    old.unlink(missing_ok=True)
+
+    def test_prune_recovers_from_future_last_scan_after_clock_step_back(self):
+        now = time.time()
+        key, old = self.marker("future-meta")
+        with closing(sqlite3.connect(self.store.database)) as db:
+            db.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES('hook_done_last_scan', ?)",
+                       (str(now + 7 * 86400),))
+            db.commit()
+        self.assertEqual(ledger.prune(self.store, now=now), 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(ledger.acknowledged(self.state, key))
+        with closing(sqlite3.connect(self.store.database)) as db:
+            row = db.execute("SELECT value FROM metadata WHERE key='hook_done_last_scan'").fetchone()
+        self.assertEqual(float(row[0]), now)
+        with patch.object(Path, "glob", side_effect=AssertionError("unexpected directory scan")):
+            self.assertEqual(ledger.prune(self.store, now=now + 1), 0)
+
+        # Empty hook-done directory with a future scan stamp also resets to `now`.
+        with closing(sqlite3.connect(self.store.database)) as db:
+            db.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES('hook_done_last_scan', ?)",
+                       (str(now + 7 * 86400),))
+            db.commit()
+        self.assertEqual(ledger.prune(self.store, now=now + 5), 0)
+        with closing(sqlite3.connect(self.store.database)) as db:
+            row = db.execute("SELECT value FROM metadata WHERE key='hook_done_last_scan'").fetchone()
+        self.assertEqual(float(row[0]), now + 5)
+        with patch.object(Path, "glob", side_effect=AssertionError("unexpected directory scan")):
+            self.assertEqual(ledger.prune(self.store, now=now + 6), 0)
+
+        # A newer concurrent stamp written during unlink is never regressed back to `now`.
+        for label, prior in (("old", str(now - ledger.CHECK_INTERVAL_SECONDS - 60)),
+                             ("future", str(now + 7 * 86400))):
+            with self.subTest(concurrent=label):
+                _, conc = self.marker(f"concurrent-{label}")
+                with closing(sqlite3.connect(self.store.database)) as db:
+                    db.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES('hook_done_last_scan', ?)",
+                               (prior,))
+                    db.commit()
+                real_unlink = Path.unlink
+                def unlink_and_bump(path, *args, **kwargs):
+                    res = real_unlink(path, *args, **kwargs)
+                    if path == conc:
+                        with closing(sqlite3.connect(self.store.database)) as db:
+                            db.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES('hook_done_last_scan', ?)",
+                                       (str(now + 100),))
+                            db.commit()
+                    return res
+                try:
+                    with patch.object(Path, "unlink", unlink_and_bump):
+                        self.assertEqual(ledger.prune(self.store, now=now), 1)
+                    with closing(sqlite3.connect(self.store.database)) as db:
+                        row = db.execute("SELECT value FROM metadata WHERE key='hook_done_last_scan'").fetchone()
+                    self.assertEqual(float(row[0]), now + 100)
+                finally:
+                    conc.unlink(missing_ok=True)
 
 if __name__ == "__main__":
     unittest.main()

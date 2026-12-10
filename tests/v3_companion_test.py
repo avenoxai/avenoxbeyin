@@ -87,6 +87,22 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual(core.read_text(), 'USER_OWNED_IDENTITY')
         self.assertEqual(detail.read_text(encoding='utf-8'), 'USER_OWNED_RULE_DETAIL')
 
+    def test_installed_hygiene_guidance_respects_parallel_sessions(self):
+        self.install()
+        handoff = self.vault / COMPANION / 'Last-Session.md'
+        handoff.write_text('# Son oturum\n' + 'x' * 3100, encoding='utf-8')
+        self.run_cli(self.vault / 'beyin.py', 'preferences', '--parallel-sessions', 'on')
+        notice = next(line for line in self.hook().splitlines() if line.startswith('Memory hygiene:'))
+        self.assertIn('coordinate compaction after other sessions finish', notice)
+
+        for relative in ('AGENTS.md', '.agents/skills/beyin/SKILL.md'):
+            with self.subTest(file=relative):
+                text = (self.vault / relative).read_text(encoding='utf-8')
+                guidance = next(line for line in text.splitlines() if '`Memory hygiene:`' in line)
+                self.assertIn('arşivlemeyi diğer oturumlar bitene kadar ertele', guidance)
+                self.assertIn('yalnız ana companion', guidance)
+                self.assertIn('uyarı açıkça önerirse', guidance)
+
     def test_rich_identity_survives_all_three_client_contexts(self):
         self.seed()
         contexts = []

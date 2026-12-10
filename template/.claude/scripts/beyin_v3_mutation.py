@@ -29,13 +29,17 @@ import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import tempfile
 import time
 import uuid
 
 MUTATION_QUEUE_FILE = "mutation-queue.jsonl"
+# The ids --clear-applied prunes, so a resend of a pruned mutation stays a no-op. Bounded: past
+# TOMBSTONE_MAX_RECORDS the oldest are forgotten, and a resend that late is queued again.
+TOMBSTONE_FILE = "mutation-tombstones.json"
+TOMBSTONE_MAX_RECORDS = 1024
 SETTINGS_FILE = "mutation-queue-settings.json"
 DEVICE_FILE = "device.json"
 PRESENCE_DEVICE_FILE = "parallel-presence-device.json"
@@ -222,6 +226,13 @@ def _enqueue_mutation(
                         (binding is not None and item.get("vault_binding", binding) != binding)):
                     raise ValueError("mutation_id already used for a different mutation")
                 return dict(item, duplicate=True)
+        for item in _read_tombstones(state_dir):
+            if item["mutation_id"] == client_id:
+                if ((item.get("action"), item.get("source"), item.get("payload_sha256")) !=
+                        (action, source, _payload_digest(payload)) or
+                        (binding is not None and item.get("vault_binding", binding) != binding)):
+                    raise ValueError("mutation_id already used for a different mutation")
+                return dict(item, duplicate=True)
     machine_id = get_machine_id(state_dir)
 
     now = time.time()
@@ -283,6 +294,31 @@ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
             if status is None or item.get('status') == status:
                 mutations.append(item)
     return mutations
+
+
+def _payload_digest(payload):
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _tombstone_path(state):
+    from beyin_v3_notes import _unlinked
+    path = Path(state) / TOMBSTONE_FILE
+    _unlinked(path)
+    return path
+
+
+def _read_tombstones(state):
+    path = _tombstone_path(state)
+    if not path.is_file():
+        return []
+    try:
+        items = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError("invalid " + TOMBSTONE_FILE + "; preserve and repair it") from exc
+    if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("mutation_id"), str)
+                                              for i in items):
+        raise ValueError("invalid " + TOMBSTONE_FILE + "; preserve and repair it")
+    return items
 
 
 def _save_all_mutations(state: str | Path, mutations: list[dict]) -> None:
@@ -349,6 +385,31 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
     metadata.update(payload.get('metadata') or {})
     metadata, _ = engine._protect_metadata(metadata)
     content = render(metadata, text.rstrip('\n') + '\n')
+    # The queue file is local state, not trusted input: check the copy history before any file I/O.
+    history = mutation.get('conflict_paths')
+    if history is None:
+        history = [mutation['conflict_path']] if mutation.get('conflict_path') is not None else []
+    folder = PurePosixPath(original.relative_to(engine.root).as_posix()).parent
+    stamped = re.compile(re.escape(original.stem) + r'\.sync-conflict-\d{8}-\d{6}-[0-9a-f]{8}\.md')
+    if not isinstance(history, list) or not all(
+            isinstance(item, str) and PurePosixPath(item).parent == folder and stamped.fullmatch(PurePosixPath(item).name)
+            for item in history):
+        raise ValueError('invalid conflict copy history; preserve and repair the queue record')
+    from beyin_v3_notes import _unlinked
+    for previous in reversed(history):
+        # A retry that would copy the same bytes again reuses that earlier copy.
+        copy = cursor = engine._path(previous)
+        while cursor != engine.root:
+            _unlinked(cursor)
+            cursor = cursor.parent
+        try:
+            expected = content.encode('utf-8')
+            if copy.is_file() and copy.stat().st_size == len(expected):
+                with copy.open('rb') as stream:
+                    if stream.read(len(expected) + 1) == expected:
+                        return previous
+        except FileNotFoundError:
+            continue  # the person deleted that copy
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')
     # An exclusive create plus a fresh suffix prevents same-second overwrites.
     with locked(engine):
@@ -374,6 +435,14 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
             except FileExistsError:
                 continue
     raise ValueError('could not allocate a unique conflict copy')
+
+
+def _conflict_copy(mutation, relative):
+    """conflict_path names the newest copy; conflict_paths lists every copy the record made."""
+    paths = mutation.get('conflict_paths') or ([mutation['conflict_path']] if mutation.get('conflict_path') else [])
+    if relative not in paths:
+        paths.append(relative)
+    mutation.update(status='conflict', conflict_path=relative, conflict_paths=paths)
 
 
 def _created_note(engine, payload):
@@ -521,14 +590,16 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                 target_path = source_path(sync_engine, source)
             if action == "note_create":
                 if target_path.is_file():
-                    if target_path.read_bytes() == _created_note(sync_engine, payload):
+                    expected_bytes = _created_note(sync_engine, payload)
+                    # A source that disappeared after is_file() must fail even if the payload cannot match.
+                    stored_bytes = target_path.read_bytes()
+                    if (expected_bytes is not None and
+                            stored_bytes.replace(b"\r\n", b"\n") == expected_bytes.replace(b"\r\n", b"\n")):
                         mut["status"] = "applied"
                         mut["idempotent"] = True
                         applied_count += 1
                     else:
-                        conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                        mut["status"] = "conflict"
-                        mut["conflict_path"] = conflict_rel
+                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
                         conflict_count += 1
                 else:
                     res = sync_engine.note_create(source, payload.get("text", ""), payload.get("metadata"))
@@ -550,8 +621,7 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     mut.update(status='applied', idempotent=True, reconciled=True)
                     applied_count += 1
                 elif raw is None or snapshot['sha256'] != expected:
-                    conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                    mut.update(status='conflict', conflict_path=conflict_rel)
+                    _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
                     conflict_count += 1
                 else:
                     desired = _updated_note(sync_engine, raw, payload)
@@ -563,8 +633,8 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     except NoteConflict as exc:
                         if getattr(exc, 'write_occurred', False):
                             raise  # written but unverified: never pile a conflict copy on top
-                        conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                        mut.update(status='conflict', conflict_path=conflict_rel, error=str(exc))
+                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
+                        mut['error'] = str(exc)
                         conflict_count += 1
 
             elif action == "task_create":
@@ -575,12 +645,11 @@ def _apply_pending(vpath, state_dir, sync_engine, pending, total):
                     if (meta is not None and meta.get('id') and stored_meta.get('kind') == 'task' and
                             stored_meta.get('revision') == 1 and
                             all(stored_meta.get(k) == v for k, v in meta.items()) and
-                            stored_text == text + '\n'):
+                            stored_text.replace('\r\n', '\n') == (text + '\n').replace('\r\n', '\n')):
                         mut.update(status='applied', idempotent=True)
                         applied_count += 1
                     else:
-                        conflict_rel = isolate_conflict(vpath, mut, sync_engine)
-                        mut.update(status='conflict', conflict_path=conflict_rel)
+                        _conflict_copy(mut, isolate_conflict(vpath, mut, sync_engine))
                         conflict_count += 1
                 else:
                     res = sync_engine.task_create(source, payload.get("text", ""), payload.get("metadata"))
@@ -671,6 +740,17 @@ def _clear_applied(state: str | Path) -> dict:
     remaining = [m for m in all_mutations if m.get("status") not in ("applied", "dismissed")]
     pruned = len(all_mutations) - len(remaining)
     if pruned:
+        from beyin_v3_sync import atomic
+        # One entry per id, newest last: a clear retried after a failed queue rewrite adds no second copy.
+        tombstones = {}
+        for item in _read_tombstones(state_dir) + [
+                {key: m[key] for key in ("mutation_id", "action", "source", "status", "vault_binding") if key in m}
+                | {"payload_sha256": _payload_digest(m.get("payload"))}
+                for m in all_mutations if m.get("status") in ("applied", "dismissed")]:
+            tombstones.pop(item["mutation_id"], None)
+            tombstones[item["mutation_id"]] = item
+        kept = list(tombstones.values())[-TOMBSTONE_MAX_RECORDS:]
+        atomic(_tombstone_path(state_dir), json.dumps(kept, ensure_ascii=False) + "\n")
         _save_all_mutations(state_dir, remaining)
     return {"status": "succeeded", "pruned": pruned, "remaining": len(remaining)}
 
@@ -689,9 +769,10 @@ def resolve(state, mutation_id, retry=False):
         item["status"] = "pending" if retry else "dismissed"
         item["resolved_at"] = time.time()
         if retry:
-            item["error"] = None  # a conflict copy from the earlier attempt stays listed in conflict_path
+            item["error"] = None  # each conflict copy of an earlier attempt stays listed in conflict_paths
         _save_all_mutations(state, mutations)
-        return {key: item.get(key) for key in ("mutation_id", "status", "action", "source", "conflict_path")}
+        return {key: item.get(key) for key in ("mutation_id", "status", "action", "source", "conflict_path",
+                                               "conflict_paths")}
 
 
 def status(state: str | Path) -> dict:
@@ -705,6 +786,7 @@ def status(state: str | Path) -> dict:
         queue_file = _queue_path(state)
         result["queue_exists"] = queue_file.is_file()
         all_mutations = list_mutations(state) if result["queue_exists"] else []
+        _read_tombstones(state)
     except ValueError as exc:
         result.update(status="invalid", error=str(exc)[:240])
         return result

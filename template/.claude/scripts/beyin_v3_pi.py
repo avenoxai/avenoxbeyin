@@ -156,7 +156,7 @@ export default function (pi) {
     let text = context(await send("UserPromptSubmit", ctx, { prompt: event.prompt }))
     if (!firstPromptSeen) {
       firstPromptSeen = true
-      text = pinned + (pinned && text ? "\n\n" : "") + text
+      if (pinned && pinned !== text) text = pinned + (text ? "\n\n" + text : "")
       pinned = ""
     }
     if (text) return { message: { customType: "beyin-v3-context", content: text, display: false } }

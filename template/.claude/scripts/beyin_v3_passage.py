@@ -100,18 +100,51 @@ def _passage_tokens(text):
     return _tokens(text) | _identifier_tokens(text)
 
 
+def _clean_query_urls(query):
+    """Clean scheme hosts and bare www, generic-TLD or second-level ccTLD hosts.
+    Other dotted words and URL paths remain unchanged."""
+    pattern = r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]*://)(?:[^\s/@]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])"
+
+    def clean(match):
+        host = (match.group("host") or match.group("bare")).lower()
+        labels = host.split(".")
+        second_levels = {"co", "com", "net", "org", "gov", "edu", "ac"}
+        if (not match.group("scheme") and labels[0] != "www"
+                and labels[-1] not in {"com", "net", "org", "io", "dev", "app", "ai", "info", "xyz"}
+                and not (len(labels[-1]) == 2 and labels[-2] in second_levels)):
+            return match.group()
+        if len(labels) == 4 and all(label.isdigit() for label in labels):
+            return " "
+        if len(labels) > 1:
+            tld = labels.pop()
+            if len(tld) == 2 and labels[-1] in second_levels:
+                labels.pop()
+        return " ".join(label for label in labels if label != "www") + " "
+
+    return re.sub(pattern, clean, query, flags=re.IGNORECASE)
+
+
 def _query_terms(query, ignored):
     """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
+    query = _clean_query_urls(query)
     terms, compounds = _query_compounds(query, _strict_terms(_particle_stripped_tokens(query) - ignored))
-    taken = set(compounds.values())
+    owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
         if "-" not in identifier:
             continue
         terms.add(identifier)
         joined = identifier.replace("-", "")
-        if joined not in taken and joined not in terms:
+        if joined in terms:
+            continue
+        # _query_compounds already attaches joined (e.g. adr0007) to a component part (adr, 100);
+        # rebind it to the identifier so search() matches it even when the part also appears alone.
+        previous = owner.get(joined)
+        if previous is not None and not _IDENTIFIER.fullmatch(previous):
+            del compounds[previous]
+            owner.pop(joined, None)
+        if joined not in owner:
             compounds[identifier] = joined
-            taken.add(joined)
+            owner[joined] = identifier
     return terms, compounds
 
 
@@ -131,10 +164,21 @@ def _long_prompt_terms(index, terms, compounds):
     """(terms, compounds) of a long prompt reduced to its rarest terms that still occur in the vault."""
     total = max(1, index.sources)
     max_sources = max(1, int(LONG_SHARE * total))
-    usable = [term for term in terms if 0 < index.source_df.get(term, 0) <= max_sources]
-    usable.sort(key=lambda term: (index.source_df.get(term, 0), -len(term), term))
+    frequency = {}
+    for term in terms:
+        count = index.source_df.get(term, 0)
+        # The joined spelling may be indexed even when the hyphenated spelling is absent.
+        if not count and term in compounds and _IDENTIFIER.fullmatch(term):
+            count = index.source_df.get(compounds[term], 0)
+        if 0 < count <= max_sources:
+            frequency[term] = count
+    usable = sorted(frequency, key=lambda term: (frequency[term], -len(term), term))
     kept = set(usable[:LONG_KEEP])
-    return kept, {term: joined for term, joined in compounds.items() if term in kept}
+    # A rare exact spelling can have a joined spelling that is too common for a long paste.
+    return kept, {
+        term: joined for term, joined in compounds.items()
+        if term in kept and (not _IDENTIFIER.fullmatch(term) or index.source_df.get(joined, 0) <= max_sources)
+    }
 
 
 class IndexPending(RuntimeError):
@@ -349,8 +393,9 @@ def _passages(record):
     out = []
     for head, start, end in split_blocks(text):
         body = _passage_tokens(text[start:end])
-        out.append([head, start, end, " ".join(sorted(_passage_tokens(head + " " + text[start:end]) | meta)),
-                    " ".join(sorted((_passage_tokens(head) | meta) - body))])
+        heading = _passage_tokens(head) | meta
+        out.append([head, start, end, " ".join(sorted(heading | body)),
+                    " ".join(sorted(heading - body))])
     meta = " ".join(sorted(meta))
     return out or [["", 0, 0, meta, meta]]  # a title/facts-only record stays findable
 
@@ -485,15 +530,17 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     terms = _strict_terms(terms)
     if not terms:
         return []
+    needs_long_minimum = min_shared >= LONG_MIN_SHARED
     # For a one-word query two shared terms are impossible; keep the calibrated weight floor.
     min_shared = min(min_shared, len(terms))
     passages_total = max(1, len(index.passages))
     sources_total = max(1, index.sources)
     wanted = min(len(terms), COVERAGE_CAP)
     probes = [(term, " " + term + " ") for term in sorted(terms)]
-    # One exact identifier (and its catenated spelling) is enough on its own: it names a thing.
-    named = {term for term in terms if _IDENTIFIER.fullmatch(term)}
-    named |= {(compounds or {})[term] for term in named if term in (compounds or {})}
+    exact = {term for term in terms if _IDENTIFIER.fullmatch(term)}
+    named = exact | {term.replace("-", "") for term in exact}
+    # In a long paste a joined spelling counts toward the minimum like any other rare term.
+    minimum_exempt = exact if needs_long_minimum else named
     # A term may also match a shorter root; shared then holds the root, so its own idf weighs it.
     root_of = _query_roots(terms, lambda token: index.source_df.get(token, 0), ignored)
     roots = [(" " + term + " ", root, " " + root + " ") for term, root in sorted(root_of.items())]
@@ -508,7 +555,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if joined:
             shared += [stem for term_probe, root_probe, stem, probe in joined
                        if term_probe not in tokens and root_probe not in tokens and probe in tokens]
-        if len(shared) < min_shared and not named.intersection(shared):
+        if len(shared) < min_shared and not minimum_exempt.intersection(shared):
             continue
         size = tokens.count(" ") - 1
         coverage = min(1.0, len(shared) / wanted)
