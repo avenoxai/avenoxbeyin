@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.parse import quote
 
 from v3_package_helpers import isolate_user_state
 
@@ -52,6 +53,20 @@ class LinuxClipboardFilesTest(unittest.TestCase):
         self.secret = self.root / 'environ'
         self.secret.write_text('API_KEY_CANARY=abc', encoding='utf-8')
 
+    @staticmethod
+    def linux_path(path):
+        """`path` as a Linux file manager names it: POSIX separators, no drive letter.
+
+        On Windows the drive-less path is rooted on the current drive, and context() runs from the
+        temporary folder, so the reader's own existence check finds the same file on every host.
+        """
+        return path.as_posix()[len(path.drive):]
+
+    def uri(self, path):
+        """The file:// URI a Linux file manager writes. Path.as_uri() on Windows gives
+        file:///C:/..., which no Linux desktop produces and the reader rightly does not resolve."""
+        return 'file://' + quote(self.linux_path(path))
+
     def context(self, offers, wayland, browser=None):
         """gather_context() on Linux. `offers`: clipboard target -> bytes. -> (context, commands run)."""
         commands = []
@@ -69,7 +84,7 @@ class LinuxClipboardFilesTest(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 1, b'', b'not available')
             return subprocess.CompletedProcess(command, 0, offers[kind], b'')
         env = {'WAYLAND_DISPLAY': 'wayland-0'} if wayland else {}
-        with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, env), \
+        with _Cwd(self.root), patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, env), \
                 patch.object(yakala, 'linux_browser_context', return_value=dict(browser or {})), \
                 patch.object(yakala, '_which', lambda *names: '/usr/bin/' + names[0]), \
                 patch.object(yakala.subprocess, 'run', run):
@@ -79,7 +94,7 @@ class LinuxClipboardFilesTest(unittest.TestCase):
 
     def test_plain_text_that_looks_like_a_file_list_stays_text(self):
         # What a page writes with navigator.clipboard.writeText() or a copy handler: plain text only.
-        page_text = self.secret.as_uri()
+        page_text = self.uri(self.secret)
         page = {'uygulama': 'Mozilla Firefox', 'url': 'https://example.com/article', 'baslik': 'Article',
                 'url_yontem': 'linux-atspi-x11'}
         for wayland in (True, False):
@@ -94,24 +109,25 @@ class LinuxClipboardFilesTest(unittest.TestCase):
     def test_file_manager_list_is_read_from_its_own_target(self):
         other = self.root / 'Şifre ığ %50.pdf'
         other.write_text('x', encoding='utf-8')
-        listing = '# kopyalanan\r\n' + self.secret.as_uri() + '\r\n' + other.as_uri() + '\r\n'
+        listing = '# kopyalanan\r\n' + self.uri(self.secret) + '\r\n' + self.uri(other) + '\r\n'
         for wayland in (True, False):
             for offers in ({'text/uri-list': listing.encode(), 'text/plain': listing.encode()},
-                           {'x-special/gnome-copied-files': ('copy\n' + self.secret.as_uri() + '\n' +
-                                                             other.as_uri()).encode(),
-                            'text/plain': (str(self.secret) + '\n' + str(other)).encode()}):
+                           {'x-special/gnome-copied-files': ('copy\n' + self.uri(self.secret) + '\n' +
+                                                             self.uri(other)).encode(),
+                            'text/plain': (self.linux_path(self.secret) + '\n' + self.linux_path(other)).encode()}):
                 with self.subTest(wayland=wayland, offers=list(offers)):
                     context, _ = self.context(offers, wayland)
-                    self.assertEqual(context, {'dosyalar': [str(self.secret), str(other)]})
+                    self.assertEqual(context, {'dosyalar': [self.linux_path(self.secret), self.linux_path(other)]})
 
     def test_folder_or_missing_file_list_is_not_text(self):
-        listing = (self.root.as_uri() + '\n' + (self.root / 'yok.txt').as_uri()).encode()
+        listing = (self.uri(self.root) + '\n' + self.uri(self.root / 'yok.txt')).encode()
         context, _ = self.context({'text/uri-list': listing, 'text/plain': listing}, wayland=False)
         self.assertEqual(context, {})
 
     def test_list_split_only_on_line_ends(self):
         # A URI is percent-encoded; a raw Unicode line separator inside one makes the list not a file list.
-        broken = ('file://' + str(self.root) + '/a ' + str(self.secret)).encode()
+        # Split on U+2028 (str.splitlines), the tail would be a URI of its own naming the secret file.
+        broken = (self.uri(self.root / 'a') + ' ' + self.uri(self.secret)).encode()
         context, _ = self.context({'text/uri-list': broken, 'text/plain': b'x'}, wayland=True)
         self.assertNotIn('dosyalar', context)
 
