@@ -565,6 +565,34 @@ def blocks(lines, name):
     return [block for block in found if block['end'] > block['start']]
 
 
+def _card_session_protected(block, lines, active_keys, owner_keys):
+    if owner_keys and block.get('checkpoint_owner') in owner_keys:
+        return True
+    if not active_keys:
+        return False
+    key = block.get('checkpoint_session')
+    if key is None:
+        first_line = lines[block['start']].rstrip('\r\n')
+        match = CARD_SESSION_KEY.search(first_line)
+        key = match[1].lower() if match else None
+    return key in active_keys
+
+
+def _deferred_active_cards(text, name, active_sessions=None, protected_owners=None):
+    """Count cards when every Last-Session entry (>1) is protected by an active/current session."""
+    if name != 'Last-Session.md':
+        return 0
+    lines = LINE.findall(text)
+    entries = [block for block in blocks(lines, name) if block['kind'] == 'entry']
+    if len(entries) <= 1:
+        return 0
+    active_keys = {k.lower() for k in active_sessions} if active_sessions else set()
+    owner_keys = {k.lower() for k in protected_owners} if protected_owners else set()
+    if not active_keys and not owner_keys:
+        return 0
+    return len(entries) if all(_card_session_protected(block, lines, active_keys, owner_keys) for block in entries) else 0
+
+
 def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None):
     """Decide what moves. Returns None when nothing can move (the file needs a rewrite)."""
     lines = LINE.findall(text)
@@ -593,17 +621,8 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         newest_first = falling if rising != falling else name == 'Last-Session.md'
         for rank, p in enumerate(positions):
             order[p] = (parsed[p]['key'], -rank if newest_first else rank, p)
-            if name == 'Last-Session.md':
-                if owner_keys and parsed[p].get('checkpoint_owner') in owner_keys:
-                    protected.add(p)
-                if active_keys:
-                    key = parsed[p].get('checkpoint_session')
-                    if key is None:
-                        first_line = lines[parsed[p]['start']].rstrip('\r\n')
-                        match = CARD_SESSION_KEY.search(first_line)
-                        key = match[1].lower() if match else None
-                    if key in active_keys:
-                        protected.add(p)
+            if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys):
+                protected.add(p)
         protected.add(max(positions, key=order.get))
     histories = [p for p, block in enumerate(parsed) if block['kind'] == 'history']
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
@@ -938,12 +957,17 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         result = plan(text, name, limit, POINTER.format(archive_relative), active_keys, protected_owners)
         report.update(archive=archive_relative)
         if result is None:
-            backup = text
+            deferred_cards = _deferred_active_cards(text, name, active_keys, protected_owners)
+            backup = None if deferred_cards else text
         else:
             report.update(chars_after=companion_chars(name, result['live']), moved_chars=result['moved_chars'],
                           moved_entries=result['moved_entries'], moved_history=result['moved_history'],
                           within_limit_after=companion_chars(name, result['live']) <= limit)
-            backup = None if report['within_limit_after'] else result['live']
+            deferred_cards = (_deferred_active_cards(result['live'], name, active_keys, protected_owners)
+                              if not report['within_limit_after'] else 0)
+            if deferred_cards:
+                report.update(protected_cards=deferred_cards)
+            backup = None if (report['within_limit_after'] or deferred_cards) else result['live']
         # #168: a file that stays over the limit is rewritten by the agent next, which may
         # summarize. Its full remaining text goes to the archive first, verbatim, so the
         # rewrite can never be the only copy of anything.
@@ -960,9 +984,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             if backup is not None:
                 report.update(backup='planned')
             if result is None:
-                files[name] = dict(report, status='needs_rewrite',
-                                   reason='No Previous/Closed section and no older dated entry to move; a real run backs '
-                                          'up the full file to the archive first. Then rewrite the file within the limit.')
+                if deferred_cards:
+                    files[name] = dict(report, status='deferred_active_sessions',
+                                       protected_cards=deferred_cards,
+                                       reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
+                else:
+                    files[name] = dict(report, status='needs_rewrite',
+                                       reason='No Previous/Closed section and no older dated entry to move; a real run backs '
+                                              'up the full file to the archive first. Then rewrite the file within the limit.')
             else:
                 files[name] = dict(report, status='planned')
             continue
@@ -1077,9 +1106,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
             continue
         if result is None:
-            files[name] = dict(report, status='needs_rewrite',
-                               reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
-                                      'the archive. Rewrite the file within the limit.')
+            if deferred_cards:
+                files[name] = dict(report, status='deferred_active_sessions',
+                                   protected_cards=deferred_cards,
+                                   reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
+            else:
+                files[name] = dict(report, status='needs_rewrite',
+                                   reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
+                                          'the archive. Rewrite the file within the limit.')
             continue
         if found:
             # Store the searchable copy before removing its original live card.
@@ -1088,11 +1122,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         _write(path, result['live'])
         files[name] = dict(report, status='compacted')
     statuses = {entry['status'] for entry in files.values()}
-    still_over = any(entry.get('within_limit_after') is False for entry in files.values())
+    still_over = any(entry.get('within_limit_after') is False and not entry.get('protected_cards')
+                     for entry in files.values())
     status = ('conflict' if 'conflict' in statuses else
               'needs_attention' if 'needs_attention' in statuses else
               'dry_run' if dry_run else
               'needs_rewrite' if 'needs_rewrite' in statuses or still_over else
-              'compacted' if 'compacted' in statuses else 'within_limit')
+              'compacted' if 'compacted' in statuses else
+              'deferred_active_sessions' if 'deferred_active_sessions' in statuses else
+              'within_limit')
     return {'status': status, 'directory': relative, 'files': files, 'dry_run': bool(dry_run),
             'limits_file': 'ok', 'deleted_chars': 0, 'model_calls': False}
