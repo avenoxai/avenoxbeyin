@@ -27,6 +27,8 @@ Kısayol ek paket istemez; Python'un kendisiyle çalışır. Mac'te bir oturum a
 Mac'te LaunchAgent hata çıktısı `~/Library/Logs/beyin-yakala.log` dosyasına yazılır; launchd bu dosyayı
 süreçten önce açtığı için kasa harici bir diskteyse bile yolu kasadan bağımsız kalır.
 Yalnız şablon ve skill istiyorsan: `python3 beyin.py yakala kur --kisayol-yok`.
+Bu seçim kaydedilir: sonraki düz `kur` (güncelleme sonrası yenileme dahil) kısayolu kurmaz.
+Kısayolu sonradan açmak için tuşu adıyla ver: `python3 beyin.py yakala kur --tus ctrl+alt+b`.
 
 **Mevcut kurulum:** [#299 güvenlik güncellemesini](YAKALA-GUVENLIK-299.md) aldıktan sonra
 vault klasöründe `python3 beyin.py yakala kur` komutunu bir kez yeniden çalıştır
