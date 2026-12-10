@@ -99,7 +99,18 @@ Kopyalanan dosyaların yakalanması gerçek masaüstünde denenmedi, yalnız bir
 Tam pencere `tkinter` ister. Arch tabanlı dağıtımlarda Python'un `tk` paketi ayrıdır
 (`sudo pacman -S tk`), Debian ve Ubuntu'da `sudo apt install python3-tk`. `tkinter` yoksa pencere
 yerine `kdialog`, o da yoksa `zenity` ile yalnız "neden" sorulur; iptal edersen kart yazılmaz.
+Bu iki araç metni yalnız komut satırından alır ve komut satırını makinedeki başka hesaplar da
+görebilir; bu yüzden pencere kaydedilecek şeyin kendisini değil, yalnız türünü gösterir
+("Panodaki metin (N karakter)", "Sayfa: alan adı", "N dosya"). Kaydedilen metin yine panonun tamamıdır.
 Üçü de yoksa hiçbir şey kaydedilmez ve `kur` bunu uyarı olarak söyler.
+
+Parola yöneticileri kopyaladıkları sırrı "kaydetme" işaretiyle panoya koyar: Windows'ta
+`ExcludeClipboardContentFromMonitorProcessing` (ya da `CanIncludeInClipboardHistory` = 0), macOS'ta
+`org.nspasteboard.ConcealedType`/`TransientType`, Linux'ta `x-kde-passwordManagerHint` (Linux'ta
+yalnız `wl-paste` ya da `xclip` ile görülebilir). Hatırla'nın özel pasaj kopyası da bu işareti taşır.
+Pano böyle işaretliyse yakalama penceresi o panodan metin, görsel ya da dosya önermez; sır seçili
+gelmez, kart adına ve başlığına girmez. Böyle bir metni gerçekten kaydetmek istersen
+`yakala ekle --metin` kullan.
 Bazı paketli Python/Tk sürümleri yalnız `fixed` yazı tipini görür; Türkçe karakterler ve oklar
 pencerede Unicode kaçışları gibi görünebilir. Linux kısayolunun durum-kopyası, kendi Python'unun
 Tk fontlarını kontrol eder; uygunsuzsa ve `/usr/bin/python3` kullanılabilir Tk fontlarına sahipse

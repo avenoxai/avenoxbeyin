@@ -5613,11 +5613,18 @@ def linux_browser_context(timeout=LINUX_BROWSER_TIMEOUT, cancel=None):
 LINUX_FILE_LIST_TYPES = ('text/uri-list', 'x-special/gnome-copied-files')
 
 
-def _linux_clipboard_files():
-    """Paths copied in a file manager; None when the clipboard holds no file list.
+# "Do not capture" markers a password manager puts next to a copied secret (nspasteboard.org; KDE's
+# hint, which KeePassXC also sets on X11; Microsoft's clipboard monitor opt-out, which Hatirla writes
+# too). Yakala reads the clipboard like any monitor: a marked clipboard is never offered.
+MAC_CONCEALED_TYPES = frozenset({'org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'})
+LINUX_CONCEALED_TYPES = frozenset({'x-kde-passwordManagerHint'})
+WIN_CONCEALED_FORMATS = ('ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore')
 
-    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
-    for a target). The offered targets are listed first, so plain text costs one extra call.
+
+def _linux_clipboard_targets():
+    """(read command without its target, offered targets) of wl-paste on Wayland, else xclip; None without either.
+
+    xsel cannot list targets, so neither copied files nor a password manager's marker can be seen through it.
     """
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
     if tool:
@@ -5628,7 +5635,51 @@ def _linux_clipboard_files():
             return None
         read = [tool, '-o', '-selection', 'clipboard', '-t']
         listing = read + ['TARGETS']
-    offered = set(_tool_text(listing).split())
+    return read, set(_tool_text(listing).split())
+
+
+def _mac_pasteboard_types(board=None):
+    """Type names on the general (or the given) pasteboard; an empty set when AppKit cannot be asked."""
+    import ctypes
+    pool = None
+    try:
+        objc, send = _objc()
+        pool = send(send(objc.objc_getClass(b'NSAutoreleasePool'), b'alloc'), b'init')
+        board = board or send(objc.objc_getClass(b'NSPasteboard'), b'generalPasteboard')
+        listed = send(board, b'types') if board else None
+        found = set()
+        for index in range(min(send(listed, b'count', ctypes.c_ulong), 256) if listed else 0):
+            raw = send(send(listed, b'objectAtIndex:', ctypes.c_void_p, ctypes.c_ulong(index)), b'UTF8String', ctypes.c_char_p)
+            if raw:
+                found.add(raw.decode('utf-8', 'replace'))
+        return found
+    except Exception:
+        return set()
+    finally:
+        if pool:
+            send(pool, b'drain', None)
+
+
+def _clipboard_concealed():
+    """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker."""
+    if sys.platform == 'darwin':
+        return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
+    if sys.platform.startswith('linux'):
+        targets = _linux_clipboard_targets()
+        return bool(targets and LINUX_CONCEALED_TYPES & targets[1])
+    return False
+
+
+def _linux_clipboard_files(targets=None):
+    """Paths copied in a file manager; None when the clipboard holds no file list.
+
+    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
+    for a target). The offered targets are listed first, so plain text costs one extra call.
+    """
+    targets = targets or _linux_clipboard_targets()
+    if not targets:
+        return None
+    read, offered = targets
     kind = next((kind for kind in LINUX_FILE_LIST_TYPES if kind in offered), None)
     if not kind:
         return None
@@ -5643,8 +5694,11 @@ def _linux_clipboard_files():
 
 
 def _linux_clipboard_context():
-    """Portable fallback: copied files, one copied link or plain text."""
-    files = _linux_clipboard_files()
+    """Portable fallback: copied files, one copied link or plain text; nothing from a concealed clipboard."""
+    targets = _linux_clipboard_targets()
+    if targets and LINUX_CONCEALED_TYPES & targets[1]:
+        return {}
+    files = _linux_clipboard_files(targets)
     if files is not None:
         return {'dosyalar': files[:20]} if files else {}  # a folder is not a file to copy into the vault
     text = _linux_clipboard().strip()
@@ -6254,7 +6308,32 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
             return ctypes.string_at(pointer, size)
         finally:
             kernel32.GlobalUnlock(handle)
+
+    def concealed():
+        """A password manager's (or Hatirla's) opt-out from clipboard monitors and history."""
+        for name in WIN_CONCEALED_FORMATS:
+            code = user32.RegisterClipboardFormatW(name)
+            if code and user32.IsClipboardFormatAvailable(code):
+                return True
+        code = user32.RegisterClipboardFormatW('CanIncludeInClipboardHistory')
+        if not code or not user32.IsClipboardFormatAvailable(code):
+            return False
+        handle = user32.GetClipboardData(code)
+        size = kernel32.GlobalSize(handle) if handle else 0
+        pointer = kernel32.GlobalLock(handle) if 4 <= size <= 64 else None
+        if not pointer:
+            return True  # the marker is there but unreadable: treated as the opt-out it usually is
+        try:
+            return ctypes.string_at(pointer, 4) == bytes(4)  # DWORD 0: keep out
+        finally:
+            kernel32.GlobalUnlock(handle)
     try:
+        if concealed():
+            # The marker covers every format on the clipboard: none of it is read or handed on.
+            found['gizli'] = True
+            if snapshot:
+                found.update(text='', sequence=_clipboard_sequence())
+            return found
         if snapshot:
             before = _clipboard_sequence()
             raw = take(13)
@@ -6531,6 +6610,8 @@ def _wl_paste():
 
 
 def _clipboard(root):
+    if _clipboard_concealed():
+        return ''  # a password manager's copy is neither shown, preselected nor saved
     value = _wl_paste()
     if value:
         return repair_mojibake(value)
@@ -7050,10 +7131,30 @@ def _linux_window():
         return _which('kdialog', 'zenity')
 
 
+def _linux_described(url=None, files=(), text=''):
+    """What the Linux dialog says will be saved: a kind and a size, never the value itself.
+
+    kdialog and zenity take their label only as an argument, and every local account can read another
+    process's argv while the dialog waits for up to five minutes. So the label names the page's host,
+    the number of files or the length of the text: never a copied password, a token in a URL's query
+    or a file name.
+    """
+    if url:
+        try:
+            host = urlparse(url).hostname or ''
+        except ValueError:
+            host = ''
+        return 'Sayfa: ' + host if host else 'Sayfa'
+    if files:
+        return str(len(files)) + ' dosya'
+    return 'Panodaki metin (' + str(len(text)) + ' karakter)' if text else ''
+
+
 def _linux_ask(shown=''):
     """Reason typed in kdialog or zenity; None when cancelled. Neither tool: an error, nothing is saved unseen.
 
-    `shown` comes from the clipboard. It is never an argument of its own and never the start of one:
+    `shown` is the fixed description from _linux_described, never captured data (argv is public).
+    It is still never an argument of its own and never the start of one:
     it follows the fixed question inside the value of --inputbox / --text. That fixed first line also
     keeps Qt from reading the label as rich text. Both tools expand backslash escapes, and zenity
     drops a single underscore as a mnemonic (--entry has no Pango markup), hence the doubling.
@@ -7170,7 +7271,7 @@ def _popup_fallback(vault, context, state=None):
         if why is None:  # Cancel, timeout or a dialog error is never an empty confirmation.
             return {'status': 'vazgecildi'}
     elif sys.platform.startswith('linux'):
-        why = _linux_ask(url or ', '.join(Path(f).name for f in files) or text)
+        why = _linux_ask(_linux_described(url, files, text))
         if why is None:
             return {'status': 'vazgecildi'}
     if not (url or files or text or why):
@@ -8578,6 +8679,8 @@ def _collect_windows(context, vault, state, cancel=None):
     success = False
     try:
         payload = _windows_clipboard(cancel)
+        if payload.get('gizli'):  # a password manager's copy: no text, picture or file from it is offered
+            payload = {'sequence': payload.get('sequence'), 'image': False}
         sequence = payload.get('sequence')
         fresh = clipboard_fresh(vault, sequence, state, context.get('clipboard_baseline'),
                                 context.get('clipboard_generation'))
