@@ -1732,6 +1732,10 @@ Hiçbiri zorunlu değil; varsa işleme genişler, yoksa elde olanla devam edilir
 Görüntü tabanlı PDF'den metin çıkmazsa dosya adı işlem sonucunda ve kartın uyarısında gösterilir.
 Diğer eklerden çıkarılan metin korunur; OCR yapılmaz.
 
+Bir aracın başlattığı alt süreçler (npx'in node'u, yt-dlp'nin ffmpeg'i, Whisper'ın işçileri) aracın
+işiyle birlikte biter: süre sınırı dolduğunda, çıktı sınırı aşıldığında ya da araç normal bittiğinde
+hiçbiri arkada çalışmaya devam etmez. `isle` Ctrl-C ile durdurulur ya da kapanırsa araçlar da durur.
+
 Windows'ta bu araçlar bir `.cmd`/`.bat` sarmalayici olarak kuruluysa, argumanlar komut
 yorumlayicidan (cmd.exe) gecmeden dogrudan calistirilir; bu mumkun degilse o arac atlanir ve
 elde olanla devam edilir.

@@ -1470,10 +1470,69 @@ def _wait_bounded(process, timeout, out, limit):
             pass
 
 
-def _posix_run_bounded(command, timeout, cwd, env, limit):
+# Leader of one helper run's process group. It holds the group while the run lasts and ends it,
+# itself included, when its stdin closes: the engine closed it, or the engine itself ended.
+_HELPER_GROUP_LEADER = ('import os, signal\n'
+                        'def stop(*_):\n'
+                        '    raise SystemExit\n'
+                        'for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):\n'
+                        '    signal.signal(sig, stop)\n'
+                        'try:\n'
+                        '    while os.read(0, 512):\n'
+                        '        pass\n'
+                        'finally:\n'
+                        '    os.killpg(os.getpgrp(), signal.SIGKILL)\n')
+
+
+class _HelperGroup:
+    """POSIX: `with _HelperGroup() as options:` puts a helper started with `options` in a process
+    group of its own, and nothing in that group outlives the block: a timeout, a stopped output
+    flood or a normal exit ends npx's node, yt-dlp's ffmpeg and every other descendant too.
+
+    A small leader process owns the group. The group stays in the caller's session, so a closed
+    terminal still reaches the engine, and the engine's end (Ctrl-C, a kill) closes the leader's
+    stdin, so the leader ends the group. The leader is our unreaped child until the group is
+    killed, so its group ID can never belong to anyone else. Without a leader (no interpreter,
+    no process groups) the options are empty and the helper runs as before."""
+
+    def __init__(self):
+        self.leader = None
+
+    def __enter__(self):
+        if os.name == 'nt' or not hasattr(os, 'killpg'):
+            return {}
+        try:
+            self.leader = subprocess.Popen([sys.executable, '-I', '-S', '-c', _HELPER_GROUP_LEADER],
+                                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, process_group=0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+        return {'process_group': self.leader.pid}
+
+    def __exit__(self, *_):
+        leader, self.leader = self.leader, None
+        if leader is None:
+            return
+        import signal
+        try:
+            os.killpg(leader.pid, signal.SIGKILL)  # before the leader is reaped, never after
+        except OSError:
+            pass
+        try:
+            leader.stdin.close()
+        except OSError:
+            pass
+        try:
+            leader.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            leader.kill()
+            leader.wait()
+
+
+def _posix_run_bounded(command, timeout, cwd, env, limit, **group):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                   cwd=cwd, env=env, creationflags=NO_WINDOW)
+                                   cwd=cwd, env=env, creationflags=NO_WINDOW, **group)
         try:
             exceeded = _wait_bounded(process, timeout, out, limit)
         finally:
@@ -1509,10 +1568,11 @@ def _launch(command, timeout, cwd, limit):
         env = _guarded_env(env, guard.url)
     if os.name == 'nt' and sys.platform == 'win32':
         return _windows_run(command, timeout, cwd, env, **({'limit': limit} if limit is not None else {}))
-    if limit is not None:
-        return _posix_run_bounded(command, timeout, cwd, env, limit)
-    result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
-                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    with _HelperGroup() as group:  # the helper's descendants end with this run
+        if limit is not None:
+            return _posix_run_bounded(command, timeout, cwd, env, limit, **group)
+        result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
+                                stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, **group)
     return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
 
 
@@ -1876,7 +1936,9 @@ def _last_line(text, pattern=None):
     return lines[-1][:160] if lines else ''
 
 
-LIVE_FILTER = '!is_live & live_status!=?is_upcoming'  # yt-dlp --match-filter: not live, not yet started
+# yt-dlp --match-filter: not live, not yet started. The old option name is kept on purpose: older
+# yt-dlp releases know only `--match-filter`, today's take it as the prefix of `--match-filters`.
+LIVE_FILTER = '!is_live & live_status!=?is_upcoming'
 LIVE_SKIPPED = 'Canli ya da henuz baslamamis yayin; ses indirilmedi. Yayin bitince `yakala isle <kart>` ile yeniden dene.'
 
 
