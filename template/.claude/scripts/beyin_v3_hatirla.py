@@ -485,10 +485,44 @@ def _which(name):
 
 
 OSASCRIPT = '/usr/bin/osascript'
-# The text arrives on stdin, never as an argument: every local account can read another process's
-# argv on macOS (`ps -axww`), and the passage can come from a private note.
-_MAC_COPY = ['-e', 'set the clipboard to (read (POSIX file "/dev/stdin") as «class utf8»)']
-_MAC_CLEAR = ['-e', 'set the clipboard to ""']  # reading an empty stdin is an end-of-file error
+# The text never goes on the command line: every local account can read another process's argv on
+# macOS (`ps -axww`), and the passage can come from a private note. Nor on stdin: AppleScript's
+# `read` is documented for files and descriptors from `open for access`, not for osascript's own
+# stdin (its man page names stdin only as a place to read the script from); on the macOS 26 CI
+# runner the clipboard came back empty after `read (POSIX file "/dev/stdin")`. The script reads a
+# 0600 file in a 0700 folder of its own, named by path in argv (only the path is visible), and
+# refuses an empty read, so text lost on the way is a failed copy, never a reported one.
+# Not pbcopy either: see _clipboard_command.
+_MAC_COPY = ['-e', 'on run argv',
+             '-e', 'set copied to (read (POSIX file (item 1 of argv)) as «class utf8»)',
+             '-e', 'if (length of copied) is 0 then error "Hatirla: okunan metin bos" number 1',
+             '-e', 'set the clipboard to copied',
+             '-e', 'end run', '--']
+_MAC_CLEAR = ['-e', 'set the clipboard to ""']  # reading an empty file is an end-of-file error
+
+
+def _private_text_file(data):
+    """A fresh 0700 folder holding one 0600 file with `data`: (folder, file). The caller removes both."""
+    import tempfile
+    folder = os.path.realpath(tempfile.mkdtemp(prefix='hatirla-pano-'))
+    path = os.path.join(folder, 'metin.txt')
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+        descriptor = os.open(path, flags, 0o600)
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(data)
+    except BaseException:
+        _remove_private_text_file(folder, path)
+        raise
+    return folder, path
+
+
+def _remove_private_text_file(folder, path):
+    for remove, target in ((os.unlink, path), (os.rmdir, folder)):
+        try:
+            remove(target)
+        except OSError:
+            pass
 
 
 def _clipboard_command():
@@ -515,14 +549,25 @@ def set_clipboard(text):
     if not found:
         raise OSError(NO_CLIPBOARD_TOOL)
     argv, env = found
+    data, private = None, None
     if argv[0] == OSASCRIPT:
         text = text.replace('\0', '')
         if not text:
             argv = [OSASCRIPT] + _MAC_CLEAR
-    data = text.encode('utf-8')
-    # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
-    done = subprocess.run(argv, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          env=env, timeout=CLIP_TIMEOUT)
+        else:
+            private = _private_text_file(text.encode('utf-8'))
+            argv = argv + [private[1]]
+    else:
+        data = text.encode('utf-8')
+    # osascript reads nothing from stdin: it gets none rather than the caller's terminal.
+    feed = {'input': data} if data is not None else {'stdin': subprocess.DEVNULL}
+    try:
+        # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
+        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                              timeout=CLIP_TIMEOUT, **feed)
+    finally:
+        if private:
+            _remove_private_text_file(*private)
     if done.returncode:
         raise OSError('Panoya kopyalanamadi (' + Path(argv[0]).name + ' cikis ' + str(done.returncode) + ').')
     return Path(argv[0]).name

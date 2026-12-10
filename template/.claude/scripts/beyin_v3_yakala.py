@@ -2473,7 +2473,9 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         def keep(path, text, cut=False):
             nonlocal budget
             text, used, over = _fit_text(text, budget)
-            budget -= used
+            # A source cut at the budget took all of it, even when the text kept is a few bytes shorter
+            # (CRLF and a BOM removed, a character split at the cut dropped): nothing more is opened or run.
+            budget = 0 if cut or over else budget - used
             parts.append('## ' + path.name + '\n\n' + text)
             if cut or over:
                 document_issues.append(path.name + ': output_text_limit')
@@ -2513,6 +2515,9 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 if code == 0 and out.strip():
                     keep(path, out, cut)
                     continue
+                if cut:  # the helper filled the rest of the budget with blank output
+                    budget = 0
+                    document_issues.append(path.name + ': output_text_limit')
             elif path.suffix.lower() == '.docx':
                 reader = _docx_reader()
                 if reader is None:

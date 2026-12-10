@@ -22,14 +22,26 @@ def _checked_folder(vault):
 
 def _evidence(vault, relative):
     """Only local Git refs are evidence. No fetching, content, paths or remote URLs in output."""
-    from beyin_v3_devices import _GIT_REPO_ENV
+    try:
+        # The same launcher as devices and doctor. A partly updated vault can pair this module
+        # with an older devices module that lacks these names; that counts as Git unavailable.
+        from beyin_v3_devices import _GIT_REPO_ENV, HARDENED_GIT_CONFIG, find_git
+    except ImportError:
+        return {'status': 'unavailable'}
+    # Absolute PATH entries only: never a git from the vault, the current folder or a relative entry.
+    exe = find_git(vault)
+    if not exe:
+        return {'status': 'unavailable'}
     # A parent Git process must not redirect -C, and a partial clone must not fetch missing trees.
     env = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_REPO_ENV}
     env.update(GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
+    if os.name == 'nt':
+        # Git's own helper lookups on Windows must not fall back to the current folder either.
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
 
     def read(*args):
         # The preview only reads; a program named in the user's Git config must not run for it.
-        return subprocess.run(['git', '-c', 'core.fsmonitor=false', '--no-optional-locks', '-C', str(vault), *args],
+        return subprocess.run([exe, *HARDENED_GIT_CONFIG, '--no-optional-locks', '-C', str(vault), *args],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4,
                               stdin=subprocess.DEVNULL, env=env)
     try:

@@ -1584,6 +1584,19 @@ On an empty local context search, use a configured note-language hint to retry w
     else:
         next_manifest.pop("excluded_components", None)
     if plan_only:
+        # The updater that applies this plan may be an older release that sets these modes as
+        # they are. Ask for no group or other bit an existing file does not already have, the
+        # same rule the current updater applies; a new file keeps its planned mode.
+        for name, content in planned.items() if os.name != "nt" else ():
+            try:
+                info = (vault / name).lstat()
+            except OSError:
+                continue
+            if content is not None and stat.S_ISREG(info.st_mode):
+                wanted = modes.get(name, 0o644)
+                kept = (wanted & ~0o077) | (wanted & stat.S_IMODE(info.st_mode) & 0o077)
+                if kept != wanted:
+                    modes[name] = kept
         plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed, "preserved_excluded": preserved_excluded}
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}

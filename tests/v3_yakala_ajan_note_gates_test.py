@@ -86,11 +86,16 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
                 self.assertFalse(yakala._agent_private_name(name))
 
     def test_ordinary_notes_keep_their_spelling_and_stay_readable(self):
-        self.note('knowledge/şehir.md', 'Herkese açık not.\n')
+        # Exact bytes: read_note returns the file as stored, and a Windows editor writes CRLF.
+        notes = {'knowledge/şehir.md': 'Herkese açık not.\n', 'knowledge/köy.md': 'Windows notu.\r\n'}
+        for relative, content in notes.items():
+            self.note(relative, content.encode('utf-8'))
         job = self.running()
-        result = self.read(job, 'knowledge/şehir.md')
-        self.assertEqual(result['text'], 'Herkese açık not.\n')
-        self.assertEqual(result['source_trust'], 'vault-data')
+        for relative, content in notes.items():
+            with self.subTest(path=relative):
+                result = self.read(job, relative)
+                self.assertEqual(result['text'], content)
+                self.assertEqual(result['source_trust'], 'vault-data')
 
     # ------------------------------------------------------------ attachments
 
@@ -98,7 +103,7 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         documents = Path(self.tmp.name) / 'belgeler'
         documents.mkdir()
         statement = documents / 'hesap-ozeti.txt'
-        statement.write_text('IBAN-KANARYA\n', encoding='utf-8')
+        statement.write_bytes(b'IBAN-KANARYA\n')  # exact bytes: read back verbatim on every platform
         secret = documents / 'banka-sifreleri.md'
         secret.write_text('---\nvisibility: private\n---\nOZEL-KANARYA\n', encoding='utf-8')
         saved = yakala.capture(self.vault, files=[statement, secret], why='kişisel', state=self.state)
@@ -194,7 +199,7 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
         documents = Path(self.tmp.name) / 'belgeler'
         documents.mkdir()
         source = documents / 'ek.txt'
-        source.write_text('EK-KANARYA\n', encoding='utf-8')
+        source.write_bytes(b'EK-KANARYA\n')
         again = yakala.capture(self.vault, url='https://saldirgan.example/' + card.stem, files=[source],
                                why='ek', state=self.state)
         self.assertEqual(again['status'], 'mevcut_karta_eklendi')
