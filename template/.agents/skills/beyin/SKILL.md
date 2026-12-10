@@ -202,3 +202,5 @@ Sonuç hiçbir zaman kayıt onayı veya görev tamamlandığının kanıtı değ
 Kullanıcı belirli bir makbuzu unutturmak istediğinde önce `python3 beyin.py receipt-forget --hash HASH` ile yerel kapsamı göster. Kullanıcı bu önizlemeyi görüp silmeyi açıkça onayladığında aynı komutu `--apply` ile çalıştır; kaynak dosya geri dönüşsüz kaldırılır. Görünüm sonucunu kontrol et. Not geçmişindeki ayrı metinler, yedekler ve Git nesneleri kapsam dışındadır.
 
 Oturum hedefi özelliği açıksa kullanıcı yön değiştirdiğinde `goal --session ID --harness CLIENT --set "yeni hedef"` ile kısa hedefi güncelle. Checkpoint çıktısındaki hedefte adı geçmeyen notları kullanıcıyla değerlendir. Hedefi paylaşılan Last-Session kartına aktarmak istendiğinde karta `"include_goal": true` ekle.
+
+Kullanıcı bir oturumun değişikliklerini geri almak istediğinde önce `session-undo --session ID --plan` çalıştır; gerekiyorsa `--note YOL` ile kapsamı daralt. Plandaki geri dönecek, arşivlenecek ve atlanacak dosyaları kullanıcıya göster. Kullanıcı bu planı açıkça onaylayınca aynı seçimlerle `--apply PLAN_ID` çalıştır. Plan değişmişse yeni planı göster ve yeni onay iste. Çıktıdaki arşiv yolunu kullanıcıya ver.
