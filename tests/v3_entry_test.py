@@ -272,6 +272,21 @@ class CrossPlatformPinTest(unittest.TestCase):
         installed = install(self.vault, self.state, self.env)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
+    def test_installed_entry_and_doctor_read_a_bom_runtime_pin(self):
+        runtime = self.vault / '.beyin-runtime.json'
+        plain = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        location = json.loads(plain.stdout)['state_location']
+        self.assertEqual(Path(location['effective_state']).resolve(), self.state.resolve())
+        self.assertEqual(location['pin_status'], 'present')
+
+        bom_pin = b'\xef\xbb\xbf' + runtime.read_bytes()
+        runtime.write_bytes(bom_pin)
+        doctor = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertEqual(json.loads(doctor.stdout)['state_location'], location)
+        self.assertEqual(runtime.read_bytes(), bom_pin)
+
     def test_foreign_pin_reads_the_default_state_and_doctor_names_it(self):
         pin(self.vault, FOREIGN_PIN)
         elsewhere = self.root / 'elsewhere'

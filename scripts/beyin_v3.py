@@ -363,7 +363,7 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     pinned = None
     if config.is_file():
         try:
-            data = json.loads(config.read_text(encoding="utf-8"))
+            data = json.loads(config.read_text(encoding="utf-8-sig"))
             value = data.get("state") if isinstance(data, dict) else None
         except (ValueError, OSError):
             value = None

@@ -1986,7 +1986,7 @@ def main(argv=None):
         if not config_path.is_file():
             raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')
         try:
-            config = json.loads(config_path.read_text(encoding='utf-8'))
+            config = json.loads(config_path.read_text(encoding='utf-8-sig'))
         except ValueError as exc:  # JSONDecodeError or UnicodeDecodeError: name the file (#587)
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
