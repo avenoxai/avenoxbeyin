@@ -1543,7 +1543,9 @@ tam sarki indirme yolu acmaz.
   cookie/cache kapatma ve sifir yeniden deneme kullanilir. Playlist,
   genel extractor ve model tarafindan verilen URL/komut kullanilmaz.
 - yt-dlp HTTPS erisimi rastgele kimlik bilgili, yalniz loopback'te yasayan
-  bir CONNECT vekilinden gecer. Vekil yalniz ilgili platformun sabit
+  bir CONNECT vekilinden gecer. Kimlik bilgisi komut satirina yazilmaz (komut
+  satirini makinedeki baska hesaplar da gorebilir); yt-dlp onu yalniz o is icin
+  acilan 0600 izinli gecici bir ayar dosyasindan okur. Vekil yalniz ilgili platformun sabit
   platform/CDN alanadi son eklerini, port 443'u ve dogrulanmis genel IP'leri
   kabul eder. IP sabitleme DNS yeniden baglama ve ozel IP yonlendirmesini
   engeller. DNS sonuclari kamu/ozel IP karisiksa reddedilir. Bu bir isletim
@@ -1822,6 +1824,13 @@ denetler ve soketi denetlenen IP adresine açar. Herkese açık bir sayfanın ye
 ya da sonradan değişen DNS cevabı yardımcıyı yerel ağa ulaştıramaz; kart, sayfanın yerel veya özel
 bir ağ adresine yönlendirdiğini söyleyen bir notla hata olur. HTTPS bağlantısı proxy içinde uçtan uca
 şifreli kalır. `NO_PROXY` listesi yardımcıya geçmez.
+
+`127.0.0.1` makinedeki bütün hesaplara ve programlara açıktır. Koruma proxy'si bu yüzden her
+çalıştırmada rastgele bir giriş bilgisi üretir ve bu bilgiyi göstermeyen bağlantıya
+`407 Proxy Authentication Required` ile cevap verir; başka bir yerel program koruma üzerinden,
+hele kullanıcının girişli proxy'si üzerinden dışarı çıkamaz. Giriş bilgisi yardımcıya yalnız
+ortam değişkeninde (`ALL_PROXY`) ve yt-dlp için 0600 izinli geçici bir ayar dosyasında
+(`--config-locations`) verilir; komut satırına yazılmaz, hedef sunucuya da gönderilmez.
 
 Ortamda (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) ya da yt-dlp için işletim sisteminde bir proxy
 ayarlıysa (örneğin `127.0.0.1:7890` gibi yerel bir proxy istemcisi) koruma kapanmaz, o proxy'nin
