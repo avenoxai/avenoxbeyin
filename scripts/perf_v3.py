@@ -506,7 +506,9 @@ class Benchmark:
         text = response.get('hookSpecificOutput', {}).get('additionalContext', '')
         units = len(text.encode('utf-16-le')) // 2
         assert units <= 10000, f'additionalContext exceeded issue #175 budget: {units}'
-        return dict(additional_context_utf16_units=units, sync_pending='sync is pending' in text)
+        sync_pending = ('V3 source sync is pending.' in text
+                        or 'V3 source sync is still running;' in text)
+        return dict(additional_context_utf16_units=units, sync_pending=sync_pending)
 
     def run_lock(self):
         coordination = self.root / 'lock-coordination'

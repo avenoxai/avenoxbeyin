@@ -25,6 +25,23 @@ class PerfHarnessTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return result.stdout
 
+    def test_hook_response_marks_both_source_sync_warnings_pending(self):
+        spec = importlib.util.spec_from_file_location('perf_hook_response', HARNESS)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        benchmark = object.__new__(module.Benchmark)
+        cases = (
+            ('V3 source sync is pending. Verify current Markdown sources before using prior context.', True),
+            ('V3 source sync is still running; this context comes from the previous index. '
+             'Verify current Markdown sources before relying on it.', True),
+            ('V3 automatic check deferred by your interval preference; '
+             'this context comes from the previous index.', False),
+        )
+        for context, pending in cases:
+            with self.subTest(context=context):
+                response = {'hookSpecificOutput': {'additionalContext': context}}
+                self.assertIs(benchmark.hook_response(response)['sync_pending'], pending)
+
     def test_windows_worker_wait_closes_handle_after_exit(self):
         spec = importlib.util.spec_from_file_location('perf_worker_wait', HARNESS)
         module = importlib.util.module_from_spec(spec)
