@@ -656,7 +656,14 @@ class EndToEndTest(InstalledVault):
         process = subprocess.Popen([sys.executable, str(self.vault / 'beyin.py'), 'sohbet', 'calistir'],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    env=env, cwd=self.root)
-        self.addCleanup(process.kill)
+        def finish():
+            if process.poll() is None:
+                process.kill()
+            for stream in (process.stdin, process.stdout, process.stderr):
+                stream.close()
+            process.wait(timeout=20)
+
+        self.addCleanup(finish)
         meta = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
                 'io.modelcontextprotocol/clientInfo': {'name': 'yeni', 'version': '1'}}
 
