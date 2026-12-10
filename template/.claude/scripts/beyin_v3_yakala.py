@@ -2832,14 +2832,21 @@ def _mac_script_result(out, front):
 
 
 def _osascript(script, timeout=2.5, exact=False, args=()):
-    # Fixed script; optional data reaches its run handler only after the option terminator.
+    # Fixed script. Data never goes on argv (any local account reads it with ps, and a dialog lives
+    # while the user types): it becomes the string literals of a top-level `argv` list, and the
+    # whole script travels on stdin. A script given args reads `argv` without a run handler.
     if not isinstance(args, (tuple, list)) or any(not isinstance(arg, str) or '\x00' in arg for arg in args):
         return None
-    argv = ['/usr/bin/osascript', '-e', script]
+    argv, feed = ['/usr/bin/osascript', '-e', script], {'stdin': subprocess.DEVNULL}
     if args:
-        argv.extend(['--', *args])
+        literals = ('"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"' for arg in args)
+        try:
+            feed = {'input': ('set argv to {' + ', '.join(literals) + '}\n' + script).encode('utf-8')}
+        except UnicodeEncodeError:
+            return None
+        argv = ['/usr/bin/osascript', '-']
     try:
-        result = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        result = subprocess.run(argv, capture_output=True, timeout=timeout, **feed)
         if result.returncode:
             return None
         text = result.stdout.decode('utf-8', 'replace')
@@ -6433,11 +6440,9 @@ def _context_line_popup(vault, state=None):
     return popup(vault, json.loads(line.decode('utf-8')), state, root=root)
 
 
-_MAC_FALLBACK_SCRIPT = ('on run argv\n'
-                        'return text returned of (display dialog (item 1 of argv) default answer "" '
+_MAC_FALLBACK_SCRIPT = ('return text returned of (display dialog (item 1 of argv) default answer "" '
                         'with title "Beyne at" buttons {"Vazgec", "Kaydet"} '
-                        'default button "Kaydet" cancel button "Vazgec")\n'
-                        'end run')
+                        'default button "Kaydet" cancel button "Vazgec")')
 
 
 def _popup_fallback(vault, context, state=None):
@@ -6623,6 +6628,37 @@ def saved_hotkey(state):
 
 # ---------------------------------------------------------------- hotkey listeners (macOS & Windows)
 
+WINDOW_CONTEXT_PIPE = 'BEYIN_YAKALA_BAGLAM_STDIN'  # set by the macOS listener: the context waits on stdin
+
+
+def _feed_window(stream, data):
+    """Off the hotkey callback: a large context must not stall the listener on a full pipe."""
+    try:
+        stream.write(data)
+    except OSError:
+        pass  # the window exited first
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _window_context(baglam):
+    """The context the listener handed over; otherwise the window reads it itself."""
+    if os.environ.pop(WINDOW_CONTEXT_PIPE, None) == '1':
+        try:  # never wait on a terminal: only a pipe carries the context
+            raw = b'' if sys.stdin.isatty() else sys.stdin.buffer.read(WIN_MESSAGE_LIMIT + 1)
+            context = json.loads(raw) if 0 < len(raw) <= WIN_MESSAGE_LIMIT else None
+        except (OSError, ValueError, AttributeError):
+            context = None
+        if isinstance(context, dict):
+            return context
+    if baglam:  # a listener copy from before the pipe keeps running until the next `kur`
+        return json.loads(baglam)
+    return gather_context()
+
+
 def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
     """Carbon RegisterEventHotKey: global, no Accessibility permission, standard library only."""
     import ctypes
@@ -6654,8 +6690,14 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
             context = mac_context()
             # Prefer the vault copy so an update reaches the window without reinstalling the listener.
             current = Path(vault) / '.claude/scripts' / Path(script).name
-            subprocess.Popen([sys.executable, str(current if current.is_file() else script), 'pencere', '--vault', str(vault), '--baglam', json.dumps(context)],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            # The page URL, title and Finder paths go over a pipe, never argv: any local account reads
+            # argv with ps while the window is open. The marker is in the environment, so a window from
+            # before the pipe (after a rollback) ignores it and reads the context itself.
+            window = subprocess.Popen([sys.executable, str(current if current.is_file() else script), 'pencere', '--vault', str(vault)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      start_new_session=True, env=dict(os.environ, **{WINDOW_CONTEXT_PIPE: '1'}))
+            threading.Thread(target=_feed_window, args=(window.stdin, json.dumps(context).encode('ascii')),
+                             daemon=True).start()
         except Exception:
             pass
         return 0
@@ -13860,8 +13902,7 @@ def main(argv=None, vault=None, state=None):
                     os._exit(0)
                 return 0  # protocol endpoint, not a second JSON CLI response
         else:
-            context = json.loads(args.baglam) if getattr(args, 'baglam', None) else gather_context()
-            result = popup(vault, context, state)
+            result = popup(vault, _window_context(getattr(args, 'baglam', None)), state)
     elif command == 'dinle':
         if sys.platform == 'darwin':
             listen_mac(vault, Path(__file__).resolve(), args.keycode, args.mods)
