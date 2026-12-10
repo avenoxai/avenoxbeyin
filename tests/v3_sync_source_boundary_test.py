@@ -115,6 +115,13 @@ class SyncSourceBoundaryTest(unittest.TestCase):
             result = self.engine.sync()
         self.assert_only_these_refused(result, {'notes/zeros.md'}, 'too large')
 
+    def test_receipt_bytes_handed_over_obey_the_same_cap(self):
+        # receipt-forget validates bytes it already read (raw=); they meet the cap a file read meets.
+        name = 'receipts/' + hashlib.sha256(b'olay').hexdigest() + '.md'
+        with mock.patch.object(beyin_v3_sync, 'SOURCE_MAX_BYTES', 64):
+            with self.assertRaisesRegex(ValueError, 'too large'):
+                self.engine._receipt_event(name, raw=b'---\n' + b'x' * 80)
+
     def test_a_record_sqlite_cannot_store_is_one_source_warning(self):
         self.write('notes/ok.md', '# Zirkon\n\nZirkon toplantisi persembe.\n')
         self.write('notes/long.md', '# Uzun\n\n' + 'zirkon uzun satir\n' * 20000)
