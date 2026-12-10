@@ -115,6 +115,20 @@ kimliği, bilgi adı, önceki ortak değer ve düzenleme seçimini saklar. Kulla
 bunları düzenlemez. Seçim yapılmamış sayfa otomatik bağlanmaz. Yorumlar Markdown
 okuma görünümünde gizlidir; kaynak modunda görünür. Henüz bir görsel kurucu yoktur.
 
+Bir bilginin esas kayda geri yazılıp yazılamayacağına bu yorumlar karar vermez.
+`homepage-create` her sayfanın seçimini (kaynak, kayıt kimliği, bilgi adı,
+düzenleme seçimi) kasanın dışındaki çalışma durumunda `homepage-selections.json`
+dosyasına kaydeder; geri yazım yalnız orada kayıtlı hücre için yapılır. Elle
+yazılmış, başka bir araçtan veya ajandan gelmiş bir sayfa ya da seçilmiş sayfaya
+sonradan eklenen hücre salt okunur görünüm olarak kalır. Böyle bir hücrede
+değiştirilen değer esas kayda yazılmaz, hücre de geri alınmaz; `sync` sayfayı
+`workspace_homepages.warnings` içinde adıyla bildirir. Sayfadaki düzenleme
+seçimi kayıtlı seçimi genişletemez: salt okunur seçilen bilgi yorum değiştirilse
+de salt okunur kalır. Bu kayıttan önceki bir sürümle ya da aynı kasayı kullanan
+başka bir cihazda oluşturulmuş sayfada düzenlemeyi açmak için aynı
+`homepage-create` isteği bu cihazda bir kez daha çalıştırılır. Sayfa yeniden
+yazılmaz, yalnız seçim kaydedilir ve sonraki `sync` bekleyen değişikliği işler.
+
 `note-edit` ile esas kayıt veya ana sayfa yazıldıktan sonra ve olağan `sync`
 sırasında güncel dosyalar yeniden okunur. Kişisel metin güncelleme aralığına
 alınmaz. Esas kayıt yazımı mevcut kilit, SHA-256 kontrolü, yedek ve indeks geri
