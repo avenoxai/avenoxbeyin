@@ -6032,6 +6032,7 @@ def _image_done(image):
     """The vault has its own copy by now (or the user closed the window): drop the temp file."""
     if image:
         image.pop('thumb', None)
+        image.pop('preview', None)  # the preview's PhotoImage, like the thumbnail: freed while Tk still runs
         shutil.rmtree(image['folder'], ignore_errors=True)
 
 

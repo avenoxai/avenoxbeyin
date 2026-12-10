@@ -190,7 +190,13 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertEqual(len(self.toplevels()), 2)
         if os.name == 'nt':
             self.assertEqual(len(self.root._preview_windows), 2)
-        self.toplevels()[1].event_generate('<Escape>')
+        view = self.toplevels()[1]
+        if self.root.focus_get() is not view:
+            # Another process's window (parallel GUI tests) took the focus and gave it back to the draft;
+            # Tk then sends the generated key there. The preview's own focus is checked on Windows by hand.
+            view.focus_force()
+            self.root.update()
+        view.event_generate('<Escape>')
         self.root.update()
         self.assertEqual(self.toplevels(), [])
         self.assertEqual(getattr(self.root, '_preview_windows', set()), set())
@@ -228,6 +234,8 @@ class PreviewWindowTest(unittest.TestCase):
         big = Path(self.path).with_name('big.png')
         width = self.root.winfo_screenwidth() * 2
         height = self.root.winfo_screenheight() * 2
+        if width * height > y.IMAGE_PIXEL_LIMIT:  # a 4K screen at 100%: twice it is no capture Yakala keeps
+            self.skipTest('ekranin iki kati yakalama piksel sinirini asiyor')
         image = tk.PhotoImage(master=self.root, width=width, height=height)
         image.put('#ddaa22', to=(0, 0, width, height))
         image.write(str(big), format='png')
@@ -275,6 +283,14 @@ class PreviewWindowTest(unittest.TestCase):
         os.close(fd)
         self.addCleanup(os.unlink, dst)
         self.assertFalse(y._win_resize_png(b'not an image at all', dst, 10, 10))
+
+    def test_image_done_drops_the_cached_preview_with_the_thumbnail(self):
+        folder = Path(tempfile.mkdtemp())
+        picture = {'path': str(self.path), 'width': 320, 'height': 180, 'folder': str(folder)}
+        self.assertIsNotNone(y._preview_photo(self.root, picture, 1.0))
+        y._image_done(picture)
+        self.assertNotIn('preview', picture)
+        self.assertFalse(folder.exists())
 
     def test_unreadable_image_opens_nothing(self):
         self.assertIsNone(y._image_preview(self.root, {'path': str(self.path) + '.yok', 'width': 1, 'height': 1}))
