@@ -75,7 +75,10 @@ def update_path(directory, data, config, remove=False):
             if not remaining and data.get('created_profile'):
                 path.unlink()
             else:
-                path.write_bytes(remaining)
+                # One rename: an interrupted removal leaves the profile as it was, block included,
+                # and a rerun finishes it. A symlinked profile keeps its link and its mode.
+                target = path.resolve()
+                write_file(target, remaining, mode=target.stat().st_mode & 0o7777)
     elif block not in current:
         path.parent.mkdir(parents=True, exist_ok=True)
         data['path_setup'] = profile
@@ -176,14 +179,16 @@ def wrapper(vault):
     return stub + ('#!"' + sys.executable + '" -I\n').encode() + data.getvalue()
 
 
-def write_file(path, content, create=False):
-    descriptor, name = tempfile.mkstemp(dir=path.parent)
+def write_file(path, content, create=False, mode=None):
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.beyin-launcher-')
     tmp = Path(name)
     try:
         with os.fdopen(descriptor, 'wb') as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
+        if mode is not None:
+            tmp.chmod(mode)
         if create:
             tmp.chmod(0o700)
             os.link(tmp, path)

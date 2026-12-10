@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.v3_package_helpers import inherited_env
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,7 +18,7 @@ class UserLauncherTest(unittest.TestCase):
             home = Path(tmp).resolve()
             vault = home / 'Beyin kasa'
             vault.mkdir()
-            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, SHELL='/bin/bash',
+            env = inherited_env(HOME=tmp, USERPROFILE=tmp, SHELL='/bin/bash',
                        CODEX_HOME=str(home / 'codex-profile'), CLAUDE_CONFIG_DIR=str(home / 'claude-profile'),
                        XDG_CONFIG_HOME=str(home / 'config'), PYTHONIOENCODING='utf-8')
             def run(*argv, ok=True, cwd=home, payload=None):
@@ -109,6 +111,32 @@ class LauncherRecoveryTest(unittest.TestCase):
                 self.assertFalse(any(directory.iterdir()))
                 trace = self.launcher.manage(home, ['repair'], report=False)
                 self.assertEqual(Path(trace['command']).read_bytes(), b'complete command')
+
+    @unittest.skipIf(os.name == 'nt', 'Windows registers PATH in the registry')
+    def test_interrupted_profile_removal_keeps_the_profile_and_can_rerun(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            dotfiles = home / 'dotfiles'
+            dotfiles.mkdir()
+            target = dotfiles / 'zshrc'
+            target.write_bytes(b'# mine\nalias ll="ls -l"')
+            target.chmod(0o640)
+            (home / '.zshrc').symlink_to(target)
+            directory, config, data = home / '.local/bin', home / 'launcher.json', {}
+            with patch.dict(os.environ, {'HOME': str(home), 'SHELL': '/bin/zsh'}):
+                self.launcher.update_path(directory, data, config)
+                added = target.read_bytes()
+                self.assertEqual(added.count(b'# Beyin user launcher'), 1)
+                with patch.object(self.launcher.os, 'replace', side_effect=OSError('interrupted')):
+                    with self.assertRaisesRegex(OSError, 'interrupted'):
+                        self.launcher.update_path(directory, data, config, remove=True)
+                self.assertEqual(target.read_bytes(), added)
+                self.assertEqual(sorted(path.name for path in dotfiles.iterdir()), ['zshrc'])
+                self.launcher.update_path(directory, data, config, remove=True)
+            self.assertEqual(target.read_bytes(), b'# mine\nalias ll="ls -l"')
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertTrue((home / '.zshrc').is_symlink())
 
     def test_windows_user_path_uses_an_isolated_registry(self):
         from unittest.mock import MagicMock
