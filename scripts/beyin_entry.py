@@ -145,8 +145,9 @@ def jev_lines(result):
 
 
 def ascii_text(value):
-    """Human lines stay ASCII even if a field ever carries something else."""
-    return str(value if value is not None else '?').encode('ascii', 'replace').decode('ascii')
+    """Human lines stay ASCII even if a field ever carries something else; ESC/BEL become '?'."""
+    text = str(value if value is not None else '?').encode('ascii', 'replace').decode('ascii')
+    return ''.join('?' if unicodedata.category(ch) == 'Cc' else ch for ch in text)
 
 
 def turkish_to_ascii(value):
@@ -199,7 +200,7 @@ def safe_stream_text(text, stream=None):
 def print_human(text, stream=None):
     """Write human output safely for stream encoding without raising UnicodeEncodeError."""
     target = sys.stdout if stream is None else stream
-    print(safe_stream_text(text, target), file=target)
+    print(safe_stream_text(terminal_text(text), target), file=target)
 
 
 # Bidirectional overrides can reorder what a terminal shows (Trojan Source); category Cc covers ESC/BEL.
@@ -211,6 +212,16 @@ def plain_text(value):
     text = str(value if value is not None else '?').replace('\r\n', '\n')
     return ''.join(' / ' if ch in '\n\r\u2028\u2029\x85' else ' ' if ch == '\t' else
                    '?' if unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS else ch for ch in text)
+
+
+# Category Cc is exactly U+0000-U+001F and U+007F-U+009F; newline and tab keep the layout.
+_TERMINAL_CONTROLS = {code: '?' for code in [*range(0x20), *range(0x7f, 0xa0), *map(ord, _BIDI_CONTROLS)]
+                      if code not in (0x09, 0x0a)}
+
+
+def terminal_text(value):
+    """Multi-line terminal text: lines and tabs stay, every other control and bidi character becomes '?'."""
+    return str(value if value is not None else '?').replace('\r\n', '\n').translate(_TERMINAL_CONTROLS)
 
 
 def state_location_lines(location):
@@ -1725,7 +1736,8 @@ def human_result(result, command, installed_version=None):
         message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
     elif command == 'context':
         records = result.get('records', [])
-        message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
+        message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+                                for r in records) or 'Eslesen kaynak bulunamadi.'
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
     elif command == 'project-scope':
