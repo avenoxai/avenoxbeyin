@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unicodedata
 import unittest
 from unittest.mock import patch
@@ -346,6 +347,43 @@ class RemotePolicyTest(unittest.TestCase):
         self.assertEqual(self.manual(transport=self.refuse)['jev']['diagnostics'], ['remote_policy_invalid'])
         self.assertFalse(self.calls)
 
+    def test_directory_link_into_a_listed_folder_is_not_sent(self):
+        try:
+            (self.vault / 'Takma').symlink_to(self.vault / 'Yerel', target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        self.note('linked', 'Takma/linked.md', TEXT + ' ' + MARKER + ' linked.')
+        self.policy({'local_only_folders': ['Yerel']})
+        self.config()
+        self.manual()
+        self.assertEqual(self.sent_ids(), {'open'})
+        self.assertNotIn(MARKER, self.payload())
+        self.policy({'local_only_files': ['Yerel/linked.md']})
+        self.calls.clear()
+        self.manual()
+        self.assertNotIn('linked', self.sent_ids())
+
+    def test_policy_changed_while_read_is_invalid(self):
+        self.policy({'local_only_folders': []})
+        real_fstat = os.fstat
+        seen = []
+
+        def later_fstat(fd):
+            result = real_fstat(fd)
+            seen.append(result)
+            if len(seen) == 1:
+                return result
+            # The second look at the same handle sees a newer write.
+            return SimpleNamespace(st_mode=result.st_mode, st_size=result.st_size,
+                                   st_mtime_ns=result.st_mtime_ns + 1)
+        with patch.object(advisor.os, 'fstat', later_fstat):
+            status = advisor.remote_policy_status(self.vault)
+        self.assertEqual((status['status'], status.get('error')), ('error', 'remote policy file changed while it was read'))
+        with patch.object(advisor.os.path, 'samestat', return_value=False):
+            status = advisor.remote_policy_status(self.vault)
+        self.assertEqual((status['status'], status.get('error')), ('error', 'remote policy file changed while it was read'))
+        self.assertEqual(advisor.remote_policy_status(self.vault)['status'], 'ok')
+
     def test_unreadable_policy_is_invalid_not_absent(self):
         self.policy({'local_only_folders': []})
         self.config()
@@ -423,6 +461,18 @@ class RemotePolicyCliTest(unittest.TestCase):
             entry = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(entry)
             self.assertIn('(.beyin-remote.json) gecersiz', entry.human_result(status, 'jev'))
+
+    def test_human_status_counts_missing_folders(self):
+        spec = importlib.util.spec_from_file_location('v3_remote_policy_entry', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        policy = dict(status='ok', local_only_folders=['Yerell'], local_only_files=[], missing_folders=['Yerell'])
+        self.assertIn('Yalniz yerelde kalan (.beyin-remote.json): 1 klasor, 0 dosya; bulunamayan: 1.',
+                      entry.jev_lines(dict(remote_policy=policy)))
+        # Nothing missing: the line is the same as before.
+        policy['missing_folders'] = []
+        self.assertIn('Yalniz yerelde kalan (.beyin-remote.json): 1 klasor, 0 dosya.',
+                      entry.jev_lines(dict(remote_policy=policy)))
 
 
 if __name__ == '__main__':

@@ -241,10 +241,27 @@ def remote_gate(store):
         return remote_allowed
     folders = tuple(_policy_key(folder) + '/' for folder in policy['local_only_folders'])
     files = {_policy_key(name) for name in policy['local_only_files']}
+    root = os.path.realpath(store.vault_root)
+
+    def matches(path):
+        key = _policy_key(path)
+        return key in files or key.startswith(folders)
 
     def local_only(source):
-        key = _policy_key(str(source))
-        return key in files or key.startswith(folders)
+        source = str(source)
+        if matches(source):
+            return True
+        if not source:
+            return False
+        # A directory link inside the vault (Takma -> Yerel) must not route around the rule:
+        # match the resolved vault-relative path too; unresolvable or outside the vault stays local.
+        try:
+            real = os.path.relpath(os.path.realpath(os.path.join(root, source)), root)
+        except (OSError, ValueError):
+            return True
+        if os.path.isabs(real) or real == os.pardir or real.startswith(os.pardir + os.sep):
+            return True
+        return matches(real)
 
     def allowed(record):
         # A workspace homepage carries text from its dependencies; any local-only one keeps it local.
