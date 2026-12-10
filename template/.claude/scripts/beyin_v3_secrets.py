@@ -64,32 +64,80 @@ _AFTER_VALUE = (r"""[.,;:!?)\]}'"*_~|\u2019\u201d\u00bb\u203a\u2026\u2014\u2013]
 # bounded, so it cannot take with it a long piece of a value that holds a quote
 # after a backtick, and the lookahead stays linear.
 _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + ")"
-# A quoted value ends at its own closing quote, so compact JSON
-# ({"password":"...","user":"..."}) keeps the next field; 3.17.0 read on to
-# the last quote of the token and took the fields after it too. The other
-# quote may stand inside the value ("Xk9'mQ2!vL", 'Pa"ssword123'), and after a
-# plain opening quote a backslash escapes the next character ("Xy7\"kL9amN2").
-# An escaped opening quote (\" in the JSON form Jev scans) ends at the next
-# quote, so an empty field there cannot run on into the next one.
-# A plain value may open and close with up to three quotes (Python and TOML
-# """...""", cmd.exe ""...""), and the escapes that keep a quote inside a
-# value of the same quote are part of it: a doubled quote (PowerShell, YAML,
-# CSV), PowerShell's backtick (`") and the shell forms '"'"' and '\''. Each
-# of them may also be the first character (a password that opens with a
-# quote, as shlex.quote writes it). JSON never glues two strings, so an empty
-# field ("password":"","user":...) still ends at once.
-# A command kept as a JSON string (tasks.json, package.json scripts, an MCP or
-# hook config) writes the same escapes with the depth of its opening quote:
-# `\" , \"\" and \\\" at one level, more backslashes at each further level
-# (qe counts them); the value opens and closes with up to three such quotes.
-# Only the same depth closes the value, so a short or empty escaped field
-# still ends at once. As in 3.17.0, the backslash of the closing quote counts
-# toward the eight characters there.
-_QUOTED_VALUE = (r"""(?:(?P<qe>\\{1,8})(?:"(?:(?P=qe)"){0,2}"""
-                 r"""(?:\x60(?P=qe)"|(?P=qe)"(?P=qe)"|(?P=qe)(?P=qe)\\"|(?!(?P=qe)")[^"\s]){7,}"""
-                 r"""\\{0,8}"(?:(?P=qe)"){0,2}|'[^'\s]{8,}\\{0,8}')"""
-                 r"""|"{1,3}(?:\x60"|[^"\\\s]|\\\S|""){8,}\\{0,8}"{1,3}"""
-                 r"""|'{1,3}(?:[^'\\\s]|\\\S|''|'\\{0,8}"'\\{0,8}"'|'\\{1,8}''){8,}\\{0,8}'{1,3})""")
+# A quoted value is read as in 3.17.0, from its opening quote through the
+# last quote of its token, except where its own closing quote is clear from
+# the structure alone: compact JSON ({"password":"...","user":"..."}) then
+# keeps the fields after it. No quoting language is modelled. A closing quote
+# is one that no language reads as escaped: it does not follow a backslash, a
+# backtick or another quote, it is not doubled (a run of 1 or 3
+# quotes) and a separator follows it: a space, the end, a comma, a semicolon
+# or a closing bracket. In the JSON form Jev scans, the closing quote carries
+# the backslashes of the opening one, and an escaped line break or the end of
+# the enclosing string also follows it. A value that is complete and shorter
+# than eight characters there stays text, as it does in 3.17.0 when no other
+# field follows; any other shape (a quote glued to more text, an escape this
+# rule does not know, no closing quote) falls back to the 3.17.0 reading, so
+# the mask never ends before the one 3.17.0 drew except at such a separator.
+_BASE_QUOTED_VALUE = r"""\\{0,8}["\']\S{8,}\\{0,8}["\']"""
+_FREE_QUOTE = r"""(?<![\\\x60"'])"""
+_STRUCTURAL_END = r"""(?=[,;)\]}]|\s|\Z)"""
+
+
+def _quoted_values():
+    """The guard that keeps a short complete quoted value as text, and the rule.
+
+    A value opened by one quote closes with a run of 1 or 3, one opened by
+    a run of three (a Python or TOML string) only with a run of 3; any other
+    opening run is read as in 3.17.0. An even run of backslashes may stand
+    before the closing quote (escaped backslashes, in pairs of the depth's
+    width in the JSON form): every language reads that quote as a closing one,
+    whatever stands before the run. A short value is one that 3.17.0 would
+    not mask had it ended there: fewer than eight characters between the
+    outer quotes, the backslashes of the closing quote included. The short
+    rule knows every closing quote of a one-quote value, so the first one
+    after it is at least eight characters away.
+    """
+    values, short = [], []
+    marks = [(quote, 0, _STRUCTURAL_END) for quote in '"\'']
+    # The JSON form nests up to three levels (a command in a JSON string in a
+    # card, 1, 3 or 7 backslashes before a quote); any other depth is read as
+    # in 3.17.0. A line break of the text that holds the value carries one
+    # backslash more than a quote one level up (\n beside \", \\n beside \\\"),
+    # and a quote with fewer backslashes ends the enclosing string.
+    marks += [(r"\\{%d}" % depth + '"', depth,
+               r"(?=[,;)\]}]|\s|\Z|\\{%d}[nrt]|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")')
+              for depth in (1, 3, 7)]
+    for mark, depth, end in marks:
+        single, alone, pair = mark + "(?!" + mark + ")", "(?!" + mark + ")", r"\\{%d}" % (2 * depth + 2)
+
+        def close(closing, pairs=None):
+            run = ("(?:" + pair + ")*" if pairs is None else pair * pairs)
+            before = (_FREE_QUOTE + closing + "|" + r"(?<!\\)(?:" + pair + ")+" + closing
+                      if pairs is None else (r"(?<!\\)" if pairs else _FREE_QUOTE) + run + closing)
+            return "(?:" + before + ")" + alone + end
+
+        triple = mark * 3
+        values.append(single + r"\S*?" + close(mark + "(?:" + mark * 2 + ")?"))
+        values.append(triple + alone + r"\S{%d,}?" % (8 - depth) + close(triple))
+        short.append(mark * 2 + alone + end)
+        # A value made only of one quote mark (an empty Python, PowerShell or
+        # shell string) holds nothing to hide where 3.17.0 could not read on
+        # either: before a space, the end or, in the JSON form, a line break
+        # or the end of the enclosing string. Before a comma it may open a
+        # string ("""",...), so it is read as above.
+        short.append("(?:" + mark + "){2,24}" + alone + (
+            r"(?=\s|\Z)" if not depth else
+            r"(?=\s|\Z|\\{%d}[nrt]|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")'))
+        for closing, extra in ((mark, 0), (triple, 2 * depth + 2)):
+            for pairs in range(4):
+                room = 7 - depth - extra - pairs * (2 * depth + 2)
+                if room >= 0:
+                    short.append(single + r"\S{0,%d}?" % room + close(closing, pairs))
+    return "(?!(?:" + "|".join(short) + "))", "|".join(values) + "|" + _BASE_QUOTED_VALUE
+
+
+_SHORT_QUOTED_GUARD, _QUOTED_ALTERNATIVES = _quoted_values()
+_QUOTED_VALUE = _SHORT_QUOTED_GUARD + "(?:" + _QUOTED_ALTERNATIVES + ")"
 
 
 def _unquoted_value(start="", head_runs=False, suffix=True):
@@ -180,11 +228,11 @@ _EMPTY_END = (r"""(?:\\{0,8}["']|[.,;:!?)\]}*_~|\u2019\u201d\u00bb\u203a\u2026\u
 _EMPTY_ASSIGNMENT = (r"""(?!(?-i:\x60+[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+="""
                      r"""(?:\\{0,8}"\\{0,8}"|\\{0,8}'\\{0,8}')?\x60+)(?="""
                      + _EMPTY_END + r"|['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _EMPTY_END + ")))")
-# A value that opens with an escaped quote is a quoted value in the JSON form
-# and only the quoted rule reads it: a short one ("password":"kisa") stays text
-# there as it does in the note.
-_SECRET_VALUE = ("(?:" + _QUOTED_VALUE + "|" + _EMPTY_ASSIGNMENT + _backtick_span()
-                 + r"""|(?!\\{1,8}["'])""" + _unquoted_value() + ")")
+# A short complete quoted value stays text in the JSON form too
+# ("password":"kisa"), as it does in the note; the unquoted rule does not
+# read it either.
+_SECRET_VALUE = (_SHORT_QUOTED_GUARD + "(?:" + _QUOTED_ALTERNATIVES + "|" + _EMPTY_ASSIGNMENT
+                 + _backtick_span() + "|" + _unquoted_value() + ")")
 
 # The setx value of 3.17.0 may start with a backtick and counts backticks among
 # its first eight characters. A setx value that the span and unquoted rules

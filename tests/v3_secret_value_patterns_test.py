@@ -416,6 +416,118 @@ class SecretValuePatternsTest(unittest.TestCase):
                        'Hash7Tail99', 'Pw4Xk9zz'):
             self.assertNotIn(secret, stored)
 
+    def test_a_backslash_before_a_doubled_quote_stays_in_the_value(self):
+        # PowerShell, YAML single quotes and shell single quotes keep a backslash as written and
+        # escape a quote by doubling it; the backslash must not end the value there.
+        for text in ('$env:DB_PASSWORD = "Xy7k\\""' + PW + '"; npm start',
+                     "$env:DB_PASSWORD = 'Xy7k\\''" + PW + "'; npm start",
+                     "password: 'Xy7k\\''" + PW + "'",
+                     "export DB_PASSWORD='Xy7k\\'\"'\"'" + PW + "'",
+                     '$env:DB_PASSWORD = "\\""Xy7k' + PW + '"; npm start'):
+            save(self.vault, {'secret_filter': True})
+            for form in (text, json.dumps({'command': text})):
+                with self.subTest(text=form):
+                    self.assert_secret(form, (PW,))
+                    result = SyncEngine(self.vault, self.state).note_create('notes/komut.md', form + '\n')
+                    stored = (self.vault / result['source']).read_text(encoding='utf-8')
+                    (self.vault / result['source']).unlink()
+                    self.assertNotIn(PW, stored)
+
+    def test_masks_every_secret_character_that_3_24_masked(self):
+        # Differential property against the 3.24.0 value rule, rebuilt from the same module
+        # with only its quoted value and separator put back: whatever quoting a password uses,
+        # every character of it that 3.24.0 masked is masked now. The shapes that may keep
+        # more text are structural (a short or empty complete value, a label that ends its
+        # line); the fields after a value and prose after a label keep their text.
+        import random
+        import re
+        import beyin_v3_secrets as secrets
+        base_quoted = r"""\\{0,8}["\']\S{8,}\\{0,8}["\']"""
+        gap = secrets._SPACE + '*(?::=|=>|[:=])' + secrets._VALUE_GAP
+        value = ('(?:' + base_quoted + '|' + secrets._EMPTY_ASSIGNMENT + secrets._backtick_span()
+                 + '|' + secrets._unquoted_value() + ')')
+        base = [re.compile(p.pattern.replace(gap, r'\s*(?::=|=>|[:=])\s*')
+                           .replace(secrets._SECRET_VALUE, value).replace(secrets._QUOTED_VALUE, base_quoted))
+                for p in secrets.BUILTIN_PATTERNS if secrets._QUOTED_ALTERNATIVES in p.pattern]
+        self.assertTrue(all(secrets._QUOTED_ALTERNATIVES not in p.pattern for p in base))
+        self.assertEqual(len(base), 3)
+
+        def masked(text):
+            spans, positions = [], list(range(len(text)))
+
+            def collect(masks):
+                nonlocal positions
+                mapped, end = [], 0
+                for start, stop, value in masks:
+                    spans.append((positions[start], positions[stop - 1] + 1))
+                    mapped.extend(positions[end:start])
+                    mapped.extend([positions[start]] * len(value))
+                    end = stop
+                mapped.extend(positions[end:])
+                positions = mapped
+
+            secrets._redact_secrets(text, (), False, collect)
+            return {index for start, stop in spans for index in range(start, stop)}
+
+        plain = 'Xy7kL9amN2pQSynth3tic0123,;)]}#@:=!$%&*+-./<>?|~^'
+        dialects = (  # opening, closing, atoms that put a quote or a backslash inside
+            ('"', '"', ('\\"', '\\\\', '\\$', "'", '\\`')),                 # bash, double
+            ("'", "'", ("'\\''", "'\"'\"'", '\\', '"', '`')),               # bash, single
+            ('"', '"', ('`"', '""', '``', '\\', "'", '`$')),                # PowerShell, double
+            ("'", "'", ("''", '\\', '"', '`')),                             # PowerShell, single
+            ('"', '"', ('""', '^', '\\', "'")),                             # cmd
+            ("'", "'", ("''", '\\', '"')),                                  # YAML, single
+            ('"', '"', ('\\"', '\\\\', "'")),                               # YAML and JSON
+            ('"""', '"""', ('"x', '\\"', "'", '\\\\')))                     # Python, triple
+        labels = ('password=', 'PASSWORD: ', 'export DB_PASSWORD=', '$env:DB_PASSWORD = ',
+                  '{"password":', '"api_key": ', 'setx API_KEY ', '--password ', 'token := ',
+                  'SetEnvironmentVariable("DB_PASSWORD", ', "os.environ['SECRET_KEY'] = ", 'parola: ')
+        suffixes = ('', '; npm start', ' # yorum', ',"user":"bob"}', '}', ')', ' && echo ok', '\n',
+                    ', "Machine")', 'x', 'Tail9', '.', '", "', "'", '"', '\\n', ',', ';x"', ')y')
+
+        def encode(text, depth):
+            for _ in range(depth):
+                text = json.dumps(text, ensure_ascii=False)[1:-1]
+            return text
+
+        for seed in (7, 11, 13):
+            rng = random.Random(seed)
+            for _ in range(700):
+                opening, closing, atoms = rng.choice(dialects)
+                body = ''.join(rng.choice(atoms) if rng.random() < 0.45 else
+                               ''.join(rng.choice(plain) for _ in range(rng.randint(1, 5)))
+                               for _ in range(rng.randint(1, 8)))
+                while len(body) < 8 or not any(c.isalnum() for c in body):
+                    body += rng.choice(plain)
+                depth = rng.choice((0, 0, 1, 2, 3))
+                pieces = [encode(piece, depth) for piece in
+                          (rng.choice(labels), opening, body, closing, rng.choice(suffixes))]
+                text = ''.join(pieces)
+                start = len(pieces[0]) + len(pieces[1])
+                secret = set(range(start, start + len(pieces[2])))
+                covered = masked(text)
+                before = {index for pattern in base for match in pattern.finditer(text)
+                          for index in range(*match.span())}
+                with self.subTest(seed=seed, text=text):
+                    self.assertFalse((before & secret) - covered)
+                    # The spans above are the ones redact() replaces.
+                    shown = redact(text, self.state)[0]
+                    self.assertEqual(shown.replace('[REDACTED]', ''), ''.join(
+                        char for index, char in enumerate(text) if index not in covered))
+            # Compact JSON keeps the fields after a password, raw and in the JSON form Jev scans.
+            for _ in range(100):
+                password = ''.join(rng.choice(plain) for _ in range(rng.randint(8, 20)))
+                for text in (json.dumps({'password': password, 'user': 'bob'}, separators=(',', ':')),
+                             json.dumps({'note': json.dumps({'api_key': password, 'role': 'admin'})})):
+                    with self.subTest(seed=seed, text=text):
+                        shown, count = redact(text, self.state)
+                        self.assertEqual(count, 1)
+                        self.assertNotIn(password, shown)
+                        self.assertTrue('"user":"bob"' in shown or 'role' in shown)
+        for text in PROSE:
+            with self.subTest(text=text):
+                self.assert_text(text)
+
     def test_hostile_shapes_stay_linear(self):
         for text in ('x://u:' + '#' * 50000 + '@', 'x://u:' + '@a' * 30000,
                      'password: "' + '\\"' * 30000, 'password:' + '\n ' * 30000,
@@ -433,7 +545,11 @@ class SecretValuePatternsTest(unittest.TestCase):
                      ('password: \\"aaaa\\"\\"bbbbbbbb\\" ') * 20000,
                      'password: \\"\\"\\"' + 'a\\"\\"\\"' * 20000,
                      'password: "' + '""' * 50000, "password: '" + "'\"'\"'" * 20000,
-                     'password: \\"' + '\\"\\"' * 50000, 'password: \\"' + '\\\\\\"' * 50000):
+                     'password: \\"' + '\\"\\"' * 50000, 'password: \\"' + '\\\\\\"' * 50000,
+                     'password: "' + 'a"x' * 50000, 'password: "abcdefgh' + '\\\\' * 50000 + 'x',
+                     'password: \\"abcdefgh' + '\\\\\\\\' * 30000 + 'x', 'password="' * 20000,
+                     'password = """' + 'a"' * 50000, 'password=' + '"""""""a' * 20000,
+                     '{"password":"ab","user":"x"}' * 10000):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 redact(text, self.state)
