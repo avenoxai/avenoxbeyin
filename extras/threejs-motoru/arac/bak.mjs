@@ -26,7 +26,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
+import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 
 const argv = process.argv.slice(2);
@@ -68,12 +69,28 @@ if (!fs.existsSync(path.join(KOK, sahne, 'index.html'))) hataVer(`Sahne bulunama
 
 // playwright-core yalnız <KOK>/node_modules'tan yüklenir. Node üst klasörlere ve NODE_PATH'e de bakar; oradaki
 // bir kopyayı (ör. /tmp/node_modules, C:\node_modules) başka biri koymuş olabilir, o yüzden çözülen dosya
-// projenin kendi paketinin içinde değilse yüklenmez.
+// projenin kendi paketinin içinde değilse yüklenmez. Aynı kural playwright-core'un kendi require'larına da
+// uygulanır: isteğe bağlı paketler (ws'nin bufferutil ve utf-8-validate'i gibi) yalnız projenin
+// node_modules'undan gelebilir, dışarıda bulunan "yok" sayılır.
 let chromium;
 try {
-  const yerelPaket = fs.realpathSync(path.join(KOK, 'node_modules', 'playwright-core'));
+  const yerelModuller = fs.realpathSync(path.join(KOK, 'node_modules'));
+  const yerelPaket = fs.realpathSync(path.join(yerelModuller, 'playwright-core'));
   const giris = fs.realpathSync(createRequire(path.join(KOK, 'package.json')).resolve('playwright-core'));
   if (!icinde(giris, yerelPaket)) throw new Error('proje dışındaki kopya');
+  process.env.WS_NO_BUFFER_UTIL = '1';
+  process.env.WS_NO_UTF_8_VALIDATE = '1';
+  const asilCozucu = Module._resolveFilename;
+  Module._resolveFilename = function projeIcindenCoz(istek, ...geriKalan) {
+    const sonuc = asilCozucu.call(this, istek, ...geriKalan);
+    if (sonuc.startsWith('node:') || Module.builtinModules.includes(sonuc)) return sonuc;
+    let gercek;
+    try { gercek = fs.realpathSync(sonuc); } catch { gercek = sonuc; }
+    if (icinde(gercek, yerelModuller)) return sonuc;
+    const hata = new Error(`Cannot find module '${istek}': proje dışındaki kopya yüklenmez`);
+    hata.code = 'MODULE_NOT_FOUND';
+    throw hata;
+  };
   const pw = await import(pathToFileURL(giris).href);
   chromium = pw.chromium || pw.default?.chromium;
   if (!chromium) throw new Error('chromium dışa aktarımı yok');
@@ -145,10 +162,19 @@ const adresYap = (port, ekT) => {
 };
 const goreli = (p) => path.relative(KOK, p).split(path.sep).join('/');
 
+// Ölü vekil: tarayıcının geçici sunucu dışındaki bütün trafiği buraya yönlenir ve bağlantı hemen kapatılır.
+// route() yalnız sayfa isteklerini görür; worker'daki WebSocket, WebTransport ve WebRTC'nin TCP yolu bu vekilde
+// biter. Port bak.mjs'in kendi dinleyicisidir, boşta bırakılmış bir port değildir (başkası alamaz).
+const oluVekil = net.createServer((soket) => soket.destroy());
+
 async function tarayiciAc() {
   const args = ['--enable-gpu', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', '--mute-audio',
-    // sahne kodu dışarı çıkamasın: ad çözümü yalnız 127.0.0.1, WebRTC UDP kapalı (istekler ayrıca route ile kesilir)
-    '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
+    // sahne kodu dışarı çıkamasın: ad çözümü yalnız 127.0.0.1; geçici sunucu dışındaki her bağlantı ölü vekile
+    // gider (<-loopback> 127.0.0.1'in öteki portlarını da vekile sokar, son kural kendi portumuzu dışarıda tutar);
+    // WebRTC vekilsiz UDP kullanamaz, TCP'si de ölü vekilde biter.
+    '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
+    `--proxy-server=http://127.0.0.1:${oluVekil.address().port}`, `--proxy-bypass-list=<-loopback>;127.0.0.1:${sunucuPortu}`,
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp'];
   if (process.platform === 'darwin') args.push('--use-angle=metal');
   if (webgpu) args.push('--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU');
   const denemeler = tarayiciYolu ? [{ executablePath: tarayiciYolu }] : [{ channel: 'chrome' }, { channel: 'msedge' }];
@@ -162,6 +188,7 @@ async function tarayiciAc() {
 
 async function calis() {
   await new Promise((r) => sunucu.listen(0, '127.0.0.1', r));
+  await new Promise((r) => oluVekil.listen(0, '127.0.0.1', r));
   const port = sunucu.address().port;
   sunucuPortu = port;
   ciktiHazirla();
@@ -182,6 +209,12 @@ async function calis() {
       ...(kayitla ? { recordVideo: { dir: cikti, size: { width: W, height: H } } } : {}) });
     await baglam.route(disariDesen, (r) => r.abort('blockedbyclient'));
     if (typeof baglam.routeWebSocket === 'function') await baglam.routeWebSocket(/.*/, (ws) => ws.close());
+    // İkinci kat: sahnenin her çerçevesinde WebRTC kurucuları silinir (yerel IP'ler de aday olarak sızmaz).
+    await baglam.addInitScript(() => {
+      for (const ad of Object.getOwnPropertyNames(globalThis)) {
+        if (/^(webkit)?RTC/.test(ad)) { try { delete globalThis[ad]; } catch {} }
+      }
+    });
     const sayfa = await baglam.newPage();
     sayfa.on('console', (m) => {
       const metin = m.text().slice(0, 400);
@@ -271,6 +304,7 @@ async function calis() {
 
   await tarayici.close();
   sunucu.close();
+  oluVekil.close();
   const tekil = (a) => [...new Set(a)].slice(0, 25);
   for (const k of ['konsolHatalari', 'konsolUyarilari', 'sayfaHatalari', 'basarisizIstekler']) rapor[k] = tekil(rapor[k]);
   rapor.ok = !rapor.konsolHatalari.length && !rapor.sayfaHatalari.length && !rapor.basarisizIstekler.length;
@@ -278,4 +312,4 @@ async function calis() {
   process.exit(rapor.ok ? 0 : 1);
 }
 
-calis().catch((e) => { console.error('bak.mjs beklenmedik hata:', e); try { sunucu.close(); } catch {} process.exit(3); });
+calis().catch((e) => { console.error('bak.mjs beklenmedik hata:', e); try { sunucu.close(); oluVekil.close(); } catch {} process.exit(3); });

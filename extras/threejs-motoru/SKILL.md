@@ -82,9 +82,10 @@ Komutlarda `<skill>` bu skill'in klasörüdür (ör. `.agents/skills/threejs-mot
 | `arac/sunucu.py` | Önbelleksiz, sessiz statik sunucu (yalnız 127.0.0.1); sahneyi kendi tarayıcında açmak için. Yalnız proje klasörünü sunar: kasa ya da ev klasörü kök olamaz, klasör listesi ve nokta ile başlayan dosyalar verilmez. |
 
 `bak.mjs` proje klasöründen çalıştırılır (ya da `--kok <klasör>`); kendi geçici sunucusunu açar.
-`playwright-core`'u yalnız projenin kendi `node_modules`'undan yükler. Başlıksız tarayıcı yalnız bu geçici
-sunucuya ulaşır, sunucu yalnız proje içindeki dosyaları verir; kareler yalnız proje içine yazılır
-(`--cikti` proje içinde olmalı).
+`playwright-core`'u ve onun isteğe bağlı paketlerini yalnız projenin kendi `node_modules`'undan yükler.
+Başlıksız tarayıcı yalnız bu geçici sunucuya ulaşır: başka adrese giden istek, WebSocket, WebTransport ve
+WebRTC trafiği kesilir, sahnede `RTCPeerConnection` yoktur. Sunucu yalnız proje içindeki dosyaları verir;
+kareler yalnız proje içine yazılır (`--cikti` proje içinde olmalı).
 
 ```text
 node <skill>/arac/bak.mjs <sahne> [--an 2,6,12] [--t 6,6.1] [--cikti ekran/<ad>] [--boyut 1280x720]

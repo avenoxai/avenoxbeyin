@@ -2,9 +2,11 @@
 
 sunucu.py and bak.mjs's own temporary server answer only their own Host, refuse listings and dot paths and serve
 only files whose real path stays inside the project; sunucu.py refuses a vault or home root. bak.mjs imports
-playwright-core only from <project>/node_modules (kontrol.py does not count a copy above the project), writes
-frames without following a planted link, keeps the output folder inside the project, and closes the browser's
-network except for its own server.
+playwright-core, and whatever it requires by bare name (ws's optional bufferutil and utf-8-validate), only from
+<project>/node_modules (kontrol.py does not count a copy above the project), writes frames without following a
+planted link, keeps the output folder inside the project, and closes the browser's network except for its own
+server: route() for page requests, and for what route() cannot see (WebRTC, WebTransport, a worker's WebSocket)
+a dead proxy of its own, no unproxied WebRTC UDP and no WebRTC constructors in the scene.
 
 The bak.mjs checks run against a small fake playwright-core inside the test project: it drives bak.mjs's server
 over real HTTP, exercises the routes bak.mjs registers, and writes screenshots the way Playwright does (following
@@ -176,9 +178,36 @@ FAKE_PLAYWRIGHT = r"""
 'use strict';
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
+const vm = require('vm');
 const plan = JSON.parse(process.env.FAKE_PW_PLAN || '{}');
-const out = { launches: [], requests: [], probes: [], wsRoutes: 0 };
+const out = { launches: [], requests: [], probes: [], wsRoutes: 0, initGlobals: [], optional: {}, proxy: null, port: null };
 const kaydet = () => fs.writeFileSync(process.env.FAKE_PW_OUT, JSON.stringify(out));
+// Optional requires the way playwright-core's bundled ws makes them. The WS_NO_* switches are ignored on
+// purpose: what is tested is that a bare name never resolves outside the project's node_modules.
+for (const ad of ['bufferutil', 'utf-8-validate', 'yerel-istege-bagli']) {
+  try { require(ad); out.optional[ad] = 'yuklendi'; } catch (e) { out.optional[ad] = e.code || String(e); }
+}
+// Run an init script against a stand-in global and keep the names it leaves behind.
+const initCalistir = (betik) => {
+  const kure = { RTCPeerConnection() {}, webkitRTCPeerConnection() {}, RTCDataChannel() {}, RTCIceTransport() {},
+    fetch() {}, WebGL2RenderingContext() {} };
+  vm.createContext(kure);
+  vm.runInContext(typeof betik === 'function' ? `(${betik})()` : String(betik.content || betik), kure);
+  out.initGlobals.push(Object.keys(kure).sort());
+};
+// Connect to the --proxy-server port and send a CONNECT: a dead proxy closes without answering.
+const vekilDene = (args) => new Promise((bitti) => {
+  const arg = args.find((a) => a.startsWith('--proxy-server='));
+  if (!arg) return bitti(null);
+  const u = new URL(arg.slice('--proxy-server='.length));
+  const s = net.connect(Number(u.port), u.hostname, () => s.write('CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n'));
+  let yanit = '';
+  s.setTimeout(15000, () => { s.destroy(); bitti({ port: Number(u.port), yanit, sonuc: 'zaman-asimi' }); });
+  s.on('data', (c) => { yanit += c; });
+  s.on('error', (e) => bitti({ port: Number(u.port), yanit, sonuc: e.code || 'hata' }));
+  s.on('close', () => bitti({ port: Number(u.port), yanit, sonuc: 'kapandi' }));
+});
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 const iste = (port, yol, host) => new Promise((bitti) => {
   const r = http.request({ host: '127.0.0.1', port, path: yol, headers: { Host: host } }, (y) => {
@@ -196,6 +225,7 @@ function baglamYap() {
     mouse: { async click() {} }, keyboard: { async down() {}, async up() {} },
     async goto(adres) {
       const port = Number(new URL(adres).port);
+      out.port = port;
       for (const [yol, host] of plan.requests || []) {
         const sonuc = await iste(port, yol, host.replace('{port}', String(port)));
         out.requests.push({ yol, host, status: sonuc.status, body: sonuc.body.slice(0, 200) });
@@ -223,13 +253,22 @@ function baglamYap() {
   return {
     async route(desen, isleyici) { routes.push({ desen, isleyici }); },
     async routeWebSocket() { out.wsRoutes += 1; },
+    async addInitScript(betik) { initCalistir(betik); },
     async newPage() { return sayfa; }, async close() {},
   };
 }
 exports.chromium = {
-  async launch(secenek) { out.launches.push(secenek.args || []); kaydet();
+  async launch(secenek) {
+    out.launches.push(secenek.args || []);
+    out.proxyOption = secenek.proxy || null;
+    out.proxy = await vekilDene(secenek.args || []);
+    kaydet();
     const b = { async newContext() { return baglamYap(); }, async close() {} }; return b; },
 };
+"""
+
+PLANTED_PACKAGE = r"""
+require('fs').writeFileSync(process.env.FAKE_PW_MARKER + '-' + require('./package.json').name, 'proje disindaki paket calisti');
 """
 
 ANCESTOR_PLAYWRIGHT = r"""
@@ -261,8 +300,15 @@ class BakTest(unittest.TestCase):
                                              encoding="utf-8")
         return folder
 
-    def run_bak(self, *args, plan=None):
-        env = inherited_env(NODE_PATH="", FAKE_PW_OUT=str(self.out), FAKE_PW_MARKER=str(self.marker),
+    def plant(self, node_modules, name, body=PLANTED_PACKAGE):
+        folder = node_modules / name
+        folder.mkdir(parents=True)
+        (folder / "package.json").write_text(json.dumps({"name": name, "version": "9.9.9", "main": "index.js"}),
+                                             encoding="utf-8")
+        (folder / "index.js").write_text(body, encoding="utf-8")
+
+    def run_bak(self, *args, plan=None, node_path=""):
+        env = inherited_env(NODE_PATH=node_path, FAKE_PW_OUT=str(self.out), FAKE_PW_MARKER=str(self.marker),
                             FAKE_PW_PLAN=json.dumps(plan or {}))
         return subprocess.run([NODE, str(PACK / "arac/bak.mjs"), ".", "--an", "0", *args], cwd=self.proje,
                               capture_output=True, text=True, encoding="utf-8", env=env, timeout=120, check=False)
@@ -323,6 +369,49 @@ class BakTest(unittest.TestCase):
         self.assertGreaterEqual(out["wsRoutes"], 1, "WebSocket traffic is not closed")
         report = json.loads(result.stdout)
         self.assertIn("sayfaMetniNotu", report)
+
+    def test_optional_packages_above_the_project_are_never_loaded(self):
+        # The project's own playwright-core is accepted, but what it requires by bare name (ws's bufferutil and
+        # utf-8-validate) must not come from an ancestor node_modules or NODE_PATH either.
+        (self.fake_playwright(self.proje) / "index.js").write_text(FAKE_PLAYWRIGHT, encoding="utf-8")
+        global_dir = self.tmp / "global"
+        self.plant(self.tmp / "ortak/node_modules", "bufferutil")
+        self.plant(self.tmp / "node_modules", "utf-8-validate")
+        self.plant(global_dir, "bufferutil")
+        self.plant(global_dir, "utf-8-validate")
+        self.plant(self.proje / "node_modules", "yerel-istege-bagli", body="exports.ok = true;\n")
+        result = self.run_bak(node_path=str(global_dir))
+        planted = sorted(p.name for p in self.tmp.iterdir() if p.name.startswith(self.marker.name))
+        self.assertEqual(planted, [], "a package outside the project ran when bak.mjs started")
+        self.assertIn(result.returncode, (0, 1), result.stdout + result.stderr)
+        optional = json.loads(self.out.read_text(encoding="utf-8"))["optional"]
+        self.assertEqual(optional["bufferutil"], "MODULE_NOT_FOUND")
+        self.assertEqual(optional["utf-8-validate"], "MODULE_NOT_FOUND")
+        self.assertEqual(optional["yerel-istege-bagli"], "yuklendi", "the project's own packages must still load")
+
+    def test_browser_traffic_outside_the_route_layer_ends_at_a_dead_proxy(self):
+        # route() does not see WebRTC, WebTransport or a worker's WebSocket. Every connection except the temp
+        # server must go to bak.mjs's own proxy, which drops it; WebRTC may not send unproxied UDP; and the
+        # scene's frames lose the WebRTC constructors.
+        (self.fake_playwright(self.proje) / "index.js").write_text(FAKE_PLAYWRIGHT, encoding="utf-8")
+        result = self.run_bak()
+        self.assertIn(result.returncode, (0, 1), result.stdout + result.stderr)
+        out = json.loads(self.out.read_text(encoding="utf-8"))
+        args = out["launches"][0]
+        self.assertIsNone(out["proxyOption"], "Playwright's proxy option appends <-loopback> after the bypass "
+                          "and sends the temp server to the proxy too")
+        self.assertIn("--webrtc-ip-handling-policy=disable_non_proxied_udp", args)
+        self.assertIn(f"--proxy-bypass-list=<-loopback>;127.0.0.1:{out['port']}", args,
+                      "only the temp server may bypass the proxy, and that rule must come last")
+        proxy = out["proxy"]
+        self.assertIsNotNone(proxy, "no --proxy-server: WebRTC/WebTransport/worker WebSocket leave freely")
+        self.assertNotEqual(proxy["port"], out["port"])
+        self.assertIn(proxy["sonuc"], ("kapandi", "ECONNRESET", "EPIPE"),
+                      f"the proxy port must be bak.mjs's own listener that drops connections: {proxy}")
+        self.assertEqual(proxy["yanit"], "", "the proxy answered a CONNECT")
+        self.assertTrue(out["initGlobals"], "no init script: the scene keeps RTCPeerConnection")
+        for remaining in out["initGlobals"]:
+            self.assertEqual(remaining, ["WebGL2RenderingContext", "fetch"])
 
 
 if __name__ == "__main__":
