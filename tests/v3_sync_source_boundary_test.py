@@ -6,6 +6,9 @@ followed injected text) must not stop the index for every other note, and must n
 privacy gates keep closed:
 - deeply nested frontmatter, a lone surrogate escape and an oversized file each become a warning
   that names the source, while every other note is still indexed;
+- frontmatter nested past a fixed bound is refused the same way on every Python and at every
+  caller's stack depth, so what sync stores every reader can decode;
+- a file name that is not UTF-8 is a warning with a printable name, not a crash;
 - a note that copies a private note's record id quarantines both, and the receipts that describe
   the private note stay withheld;
 - a note the user tried to hide with a visibility value the engine does not know keeps its path
@@ -15,6 +18,7 @@ from contextlib import closing
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -186,6 +190,180 @@ class SyncSourceBoundaryTest(unittest.TestCase):
             self.assertIs(page.get('trusted'), False, page)
             self.assertIs(page.get('remote_allowed'), False, page)
         self.assertEqual(self.engine.sync()['status'], result['status'])
+
+
+class NestingBoundTest(unittest.TestCase):
+    """Whether json.loads raises depends on how deep the caller's stack already is, so a note nested
+    just below the line where sync's own scan fails was stored, then broke every reader that decodes
+    it from a deeper stack (context, audit, the homepage refresh in sync). The bound is fixed instead."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='beyin-sync-nesting-bound-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+
+    def write(self, relative, content):
+        path = self.vault / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode('utf-8'))
+
+    def cli(self, *args, returncode=0):
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
+             *args], capture_output=True, text=True, encoding='utf-8', timeout=600, env=inherited_env())
+        self.assertNotIn('RecursionError', proc.stdout + proc.stderr, args)
+        self.assertEqual(proc.returncode, returncode, (args, proc.stdout[-400:], proc.stderr[-400:]))
+        return proc
+
+    def test_frontmatter_nested_past_the_bound_is_refused_and_readers_keep_working(self):
+        self.write('notes/ok.md', '# Zirkon\n\nZirkon toplantisi persembe.\n')
+        # A legitimate workspace homepage makes sync's own refresh pass re-read the index.
+        self.write('notes/home.md', '---\nworkspace_homepage: true\n---\n# Calisma alani\n')
+        self.write('notes/shallow.md', '---\n{"x": ' + '[' * 40 + ']' * 40 + '}\n---\nsiradan not\n')
+        refused = set()
+        # Every depth around the decoder's limit on python3.11, whatever the caller's stack.
+        for depth in list(range(900, 1000)) + [65, 200, 3000]:
+            refused.add(f'notes/gelen/n{depth}.md')
+            self.write(f'notes/gelen/n{depth}.md', '---\n{"x": %s}\n---\nsiradan not\n' % ('[' * depth + ']' * depth))
+        # Readers that walk facts recursively, at a depth python3.14's decoder accepts.
+        refused.add('notes/facts.md')
+        self.write('notes/facts.md', '---\n{"facts": {"a": %s}}\n---\nZirkon olgu.\n' % ('[' * 3000 + ']' * 3000))
+        synced = json.loads(self.cli('sync').stdout)
+        named = {w['source']: w['reason'] for w in synced['warnings'] if w.get('source') in refused}
+        self.assertEqual(set(named), refused, synced['warnings'])
+        for reason in named.values():
+            self.assertIn('nested too deeply', reason)
+        self.assertNotEqual(load_entry().unreadable_note_reason(named['notes/gelen/n65.md']), named['notes/gelen/n65.md'])
+        self.write('notes/new.md', '# Yeni not\n\nZirkon yeni karar: toplanti iptal.\n')
+        self.cli('sync')
+        context = self.cli('context', 'Zirkon yeni karar')
+        self.assertIn('notes/new.md', context.stdout)
+        self.cli('audit')
+        self.cli('context', 'Zirkon olgu')
+        with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:
+            sources = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
+        self.assertTrue({'notes/ok.md', 'notes/home.md', 'notes/shallow.md', 'notes/new.md'} <= sources)
+        self.assertTrue(sources.isdisjoint(refused))
+
+    def test_the_bound_holds_for_records_that_do_not_come_from_markdown(self):
+        self.write('notes/ok.md', 'Zirkon.\n')
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        # The record is level 1 and facts level 2: lists nested bound-1 deep inside facts pass it by one.
+        value = []
+        for _ in range(getattr(beyin_v3, 'MAX_RECORD_DEPTH', 64) - 2):
+            value = [value]
+        with self.assertRaisesRegex(ValueError, 'nested too deeply'):
+            engine.store.ingest(dict(id='synthetic-deep', kind='note', text='x', source='notes/ok.md', facts={'a': value}))
+        loop = []
+        loop.append(loop)  # never written by a parser; the walk still ends
+        with self.assertRaisesRegex(ValueError, 'nested too deeply'):
+            engine.store.ingest(dict(id='synthetic-loop', kind='note', text='x', source='notes/ok.md', facts={'a': loop}))
+        # One level less is a normal record.
+        engine.store.ingest(dict(id='synthetic-ok', kind='note', text='x', source='notes/ok.md', facts={'a': value[0]}))
+        # note_create refuses what sync would refuse before it writes anything.
+        for metadata, reason in (({'facts': {'a': value}}, 'nested too deeply'),
+                                 ({'revision': 2 ** 53 + 5}, 'positive revision required')):
+            with self.assertRaisesRegex(ValueError, reason):
+                engine.note_create('notes/created.md', 'Zirkon yeni.', metadata)
+            self.assertFalse((self.vault / 'notes/created.md').exists())
+        engine.note_create('notes/created.md', 'Zirkon yeni.', {'facts': {'a': value[0]}})
+        self.assertEqual(engine.sync()['status'], 'succeeded')
+
+    def test_a_reader_recursion_in_the_homepage_refresh_does_not_stop_sync(self):
+        self.write('notes/ok.md', 'Zirkon.\n')
+        self.write('notes/home.md', '---\nworkspace_homepage: true\n---\n# Calisma alani\n')
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        import beyin_v3_homepages
+
+        def deep(*args, **kwargs):
+            raise RecursionError('maximum recursion depth exceeded')
+
+        with mock.patch.object(beyin_v3_homepages, 'reconcile', deep):
+            result = engine.sync()
+        self.assertEqual(result['status'], 'degraded', result)
+        self.assertEqual(result['workspace_homepages']['warnings'], [{'reason': 'homepage data nested too deeply'}])
+        with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:
+            sources = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
+        self.assertIn('notes/ok.md', sources)
+
+    def test_a_deeply_nested_project_scopes_file_fails_closed_like_any_malformed_one(self):
+        self.write('notes/ok.md', '# Zirkon\n\nZirkon toplantisi persembe.\n')
+        outputs = []
+        for content in ('{"folders": ', '{"folders": ' + '[' * DEEP + ']' * DEEP + '}'):
+            self.write('.beyin-projects.json', content)
+            for module in (beyin_v3, importlib.import_module('beyin_v3_projects')):
+                with self.assertRaisesRegex(ValueError, 'invalid project scopes file'):
+                    module.read_project_scopes(self.vault)
+            self.cli('sync')
+            context = self.cli('context', 'Zirkon toplantisi', returncode=1)
+            outputs.append(context.stdout + context.stderr)
+        self.assertIn('invalid project scopes file', outputs[1])
+        self.assertEqual(outputs[0], outputs[1])
+
+
+class NonUtf8NameTest(unittest.TestCase):
+    """A file name that is not UTF-8 (an unzip of a Windows archive, a Latin-1 checkout on Linux)
+    reaches Python as surrogate escapes, which SQLite cannot store: one such name must not stop sync."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='beyin-sync-non-utf8-name-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.vault, self.state = root / 'vault', root / 'state'
+        (self.vault / 'notes').mkdir(parents=True)
+        (self.vault / 'notes/ok.md').write_bytes(b'---\nid: note-ok\n---\nZirkon temel not.\n')
+        self.engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(self.engine.store.close)
+        self.engine.sync()
+
+    def check(self, result, expected):
+        self.assertEqual(result['status'], 'degraded', result)
+        named = {w['source']: w['reason'] for w in result['warnings'] if 'UTF-8' in w.get('reason', '')}
+        self.assertEqual(set(named), expected, result['warnings'])
+        # The report, the stored unreadable list and every stored row stay encodable.
+        json.dumps(result, ensure_ascii=False).encode('utf-8')
+        for source in self.engine.unreadable_sources:
+            source.encode('utf-8')
+        with closing(sqlite3.connect(str(self.state / 'memory.sqlite3'))) as db:
+            sources = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
+        self.assertIn('notes/new.md', sources)
+        entry = load_entry()
+        for reason in named.values():
+            self.assertNotEqual(entry.unreadable_note_reason(reason), reason)
+
+    def test_a_name_the_walk_returns_as_surrogate_escapes_is_one_warning(self):
+        real_walk = os.walk
+
+        def walk(top, *args, **kwargs):
+            for directory, dirs, files in real_walk(top, *args, **kwargs):
+                if Path(directory) == Path(top) / 'notes':
+                    files = list(files) + ['caf\udce9.md', 'lone\ud800.md']
+                    dirs.append('klas\udcf6r')
+                yield directory, dirs, files
+
+        (self.vault / 'notes/new.md').write_bytes(b'Zirkon yeni not.\n')
+        with mock.patch.object(beyin_v3_sync.os, 'walk', walk):
+            result = self.engine.sync()
+        self.check(result, {'notes/caf\\xe9.md', 'notes/lone\\ud800.md', 'notes/klas\\xf6r'})
+
+    @unittest.skipIf(os.name == 'nt', 'Windows file names are UTF-16')
+    def test_a_real_non_utf8_file_name_is_one_warning(self):
+        directory = os.fsencode(self.vault / 'notes')
+        try:
+            with open(os.path.join(directory, b'caf\xe9.md'), 'wb') as handle:
+                handle.write(b'Zirkon latin1 adli not.\n')
+            os.mkdir(os.path.join(directory, b'klas\xf6r'))
+            with open(os.path.join(directory, b'klas\xf6r', b'ic.md'), 'wb') as handle:
+                handle.write(b'Zirkon ic not.\n')
+        except OSError as exc:  # APFS and other UTF-8-only file systems refuse such names
+            self.skipTest(f'file system refuses non-UTF-8 names: {exc}')
+        (self.vault / 'notes/new.md').write_bytes(b'Zirkon yeni not.\n')
+        self.check(self.engine.sync(), {'notes/caf\\xe9.md', 'notes/klas\\xf6r'})
 
 
 class QuarantinedPrivateIdTest(unittest.TestCase):

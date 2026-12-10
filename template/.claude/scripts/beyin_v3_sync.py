@@ -41,6 +41,7 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
+from beyin_v3 import MAX_REVISION, _check_record_depth  # the bounds MemoryStore._validate applies
 
 
 def redact_secrets(text, state, *, preserve_status=False):
@@ -309,8 +310,17 @@ def _parse_frontmatter(text):
 
 
 def parse(text):
-    """Parse source text, rejecting an unresolved Git merge before ingest."""
-    metadata, body, _, _ = _parse_frontmatter(text)
+    """Parse source text, rejecting an unresolved Git merge before ingest.
+
+    Frontmatter sync would refuse as nested too deeply is a ValueError here too, so every reader
+    that parses notes itself (audit, lint, recap, note read, ...) skips the same notes, whatever
+    its own stack depth or Python version.
+    """
+    try:
+        metadata, body, _, _ = _parse_frontmatter(text)
+    except RecursionError:
+        raise ValueError('frontmatter nested too deeply') from None
+    _check_record_depth(metadata, 'frontmatter')
     return metadata, body
 
 
@@ -331,6 +341,27 @@ _PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b
 def _check_source_size(size):
     if size > SOURCE_MAX_BYTES:
         raise ValueError(SOURCE_TOO_LARGE)
+
+
+NAME_NOT_UTF8 = 'file name is not valid UTF-8; rename it'
+
+
+def _utf8_name(name):
+    """False for a name SQLite and the reports cannot hold: surrogate escapes of non-UTF-8 bytes
+    (POSIX) or an unpaired surrogate (Windows)."""
+    try:
+        name.encode('utf-8')
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _printable_name(name):
+    """The name for a warning: the original bytes as \\xNN, an unpaired surrogate as \\uNNNN."""
+    try:
+        return name.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
+    except UnicodeEncodeError:
+        return name.encode('utf-8', 'backslashreplace').decode('utf-8')
 
 
 def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
@@ -896,6 +927,12 @@ class SyncEngine:
                 dirs.clear()
                 continue
             dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
+            # A name that is not UTF-8 can be neither stored nor cited by a receipt: one warning,
+            # under a printable name, and nothing below it is read.
+            for name in [d for d in dirs if not _utf8_name(d)]:
+                dirs.remove(name)
+                warnings.append({'source': (Path(directory).relative_to(self.root) / _printable_name(name)).as_posix(),
+                                 'reason': NAME_NOT_UTF8})
             if excluded:
                 # Pruned here, so an excluded tree is never listed, read or hashed.
                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions)
@@ -906,11 +943,17 @@ class SyncEngine:
                     continue
                 if relative_directory is None:
                     relative_directory = Path(directory).relative_to(self.root)
-                relative = (relative_directory / name).as_posix()
                 if stamped_copy(name):
-                    warnings.append({'source': relative, 'reason': 'file sync conflict copy; compare it with the original, '
-                                                                   'keep the right side and delete the other'})
+                    # Never read; a name that is not UTF-8 is shown printable, as below.
+                    warnings.append({'source': (relative_directory / _printable_name(name)).as_posix(),
+                                     'reason': 'file sync conflict copy; compare it with the original, '
+                                               'keep the right side and delete the other'})
                     continue
+                if not _utf8_name(name):
+                    warnings.append({'source': (relative_directory / _printable_name(name)).as_posix(),
+                                     'reason': NAME_NOT_UTF8})
+                    continue
+                relative = (relative_directory / name).as_posix()
                 original = numbered_copy_of(name, siblings)
                 if original is not None:
                     self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
@@ -943,6 +986,7 @@ class SyncEngine:
                     if _has_conflict_markers(text):
                         raise ValueError('unresolved git conflict markers; resolve the merge before sync')
                     metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+                    _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
                     if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
                         raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
                     if metadata.get('kind') == 'receipt' or metadata.get('generated') is True:
@@ -1139,7 +1183,7 @@ class SyncEngine:
                 # copy of an append-only receipt, never indexed, always shown. Other names were
                 # never written by receipt().
                 if re.fullmatch(r'[0-9a-f]{64}.+\.md', name, re.IGNORECASE):
-                    warnings.append({'source': 'receipts/' + name, 'reason': 'file sync copy of a receipt; '
+                    warnings.append({'source': 'receipts/' + _printable_name(name), 'reason': 'file sync copy of a receipt; '
                                      'receipts are append-only, compare it with the original and delete the copy'})
                 continue
             rel = 'receipts/' + name
@@ -1185,9 +1229,11 @@ class SyncEngine:
             from beyin_v3_homepages import reconcile
             try:
                 outcome = reconcile(self, on_write=on_write)
-            except (OSError, ValueError, NoteConflict, sqlite3.Error) as exc:
+            except (OSError, ValueError, NoteConflict, sqlite3.Error, RecursionError) as exc:
                 # Source writes have already succeeded; refresh issues must not undo that result.
-                outcome = {'updated': 0, 'conflicts': [], 'warnings': [{'reason': str(exc)}]}
+                # RecursionError: a stored value nested deeper than this stack can decode.
+                reason = 'homepage data nested too deeply' if isinstance(exc, RecursionError) else str(exc)
+                outcome = {'updated': 0, 'conflicts': [], 'warnings': [{'reason': reason}]}
             if outcome['updated'] or outcome['conflicts'] or outcome['warnings']:
                 result['workspace_homepages'] = outcome
                 if outcome['conflicts'] or outcome['warnings']:
@@ -1785,8 +1831,11 @@ class SyncEngine:
             raise ValueError('record id must be nonempty text')
         if 'facts' in metadata and not isinstance(metadata['facts'], dict):
             raise ValueError('facts must be an object')
-        if 'revision' in metadata and (type(metadata['revision']) is not int or metadata['revision'] < 1):
-            raise ValueError('positive revision required')
+        if 'revision' in metadata and (type(metadata['revision']) is not int or
+                                       not 1 <= metadata['revision'] <= MAX_REVISION):
+            raise ValueError('positive revision required (at most %d)' % MAX_REVISION)
+        # Refused before the file is written: sync would not index it.
+        _check_record_depth(metadata, 'frontmatter')
         metadata, _, privacy_conflict = normalize_privacy_metadata(metadata)
         if privacy_conflict or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid visibility')

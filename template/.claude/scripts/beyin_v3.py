@@ -47,6 +47,10 @@ VALID_VISIBILITIES = ("public", "internal", "private")
 # Revisions are stored as SQLite INTEGER (signed 64-bit) and every edit adds one. The bound
 # leaves room for those increments and is also the largest integer JSON readers keep exact.
 MAX_REVISION = 2 ** 53 - 1
+# Readers decode and walk a stored record recursively, from stacks deeper than the one that
+# accepted it, and the JSON decoder's own limit moves with the Python version. A fixed bound,
+# far above any real frontmatter, keeps every stored record readable by every reader.
+MAX_RECORD_DEPTH = 64
 PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # A `private`/`gizli` flag is honored unless its value is an explicit no (fail closed):
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
@@ -847,7 +851,7 @@ def read_project_scopes(vault_root):
     try:
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:  # RecursionError: nested too deeply
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
         raise ValueError("project scopes accept only folders and shared_unscoped")
@@ -1583,6 +1587,21 @@ class ReadBudgetExceeded(Exception):
     """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
 
 
+def _check_record_depth(record, label="record"):
+    """ValueError when objects and lists nest deeper than MAX_RECORD_DEPTH (the record is level 1).
+
+    Iterative, so the answer does not depend on the caller's stack, and a self-referencing
+    value ends at the bound instead of looping.
+    """
+    stack = [(record, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_RECORD_DEPTH:
+            raise ValueError("%s nested too deeply (at most %d levels)" % (label, MAX_RECORD_DEPTH))
+        children = value.values() if isinstance(value, dict) else value
+        stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -1715,6 +1734,7 @@ class MemoryStore:
     def _validate(self, record, *, _resolved_source=None):
         if not isinstance(record, dict):
             raise ValueError("record must be an object")
+        _check_record_depth(record)
         record = json.loads(_json(record))
         if not isinstance(record.get("id"), str) or not record["id"].strip():
             raise ValueError("record id required")
