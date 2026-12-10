@@ -232,14 +232,18 @@ def _prefixed(prefix, rest):
 
 
 # A wallet recovery phrase (BIP39) is 12 to 24 words from a fixed list of 2048, and
-# whoever reads it holds the wallet. A run of at least twelve list words, each all lower
-# or all upper case, separated by spaces, a comma or up to two line breaks with an
-# optional list number or bullet, is masked whole. Prose breaks such a run quickly:
-# punctuation, a capital, a short word (a, to, is) or any Turkish word is not on the list.
+# whoever reads it holds the wallet. A run of at least twelve list words is masked whole.
+# A word may be lower, upper or title case (a phone keyboard capitalizes the first word
+# of every line). Between two words only list filler counts: spaces of any kind, the
+# separators , ; . / | and quotes, brackets, bullets (- * + •), up to two line breaks
+# and one list number, so a numbered list, a Markdown table or a JSON array keeps the
+# run. Code operators (= _ : < >) break it. Prose breaks such a run quickly: a short
+# word (a, to, is, the) or any Turkish word is not on the list.
 # Only a candidate run reaches the word check, so ordinary text costs one regex scan.
-_PHRASE_WORD = r"(?<![^\W_])(?:[a-z]{3,8}|[A-Z]{3,8})(?![^\W_])"
-_PHRASE_GAP = (r"(?>[ \t]*(?:,[ \t]*)?(?:\r?\n[ \t]*){0,2}"
-               r"(?:(?:\d{1,2}[.):-]?|[-*+•])[ \t]*)?)")
+_PHRASE_WORD = r"(?<![^\W_])(?:[a-z]{3,8}|[A-Z][a-z]{2,7}|[A-Z]{3,8})(?![^\W_])"
+_PHRASE_FILL = r"""(?:[^\S\r\n]|[,;./|"'`()\[\]*+•#-]){0,16}"""
+_PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_FILL + r"){0,2}"
+               r"(?:\d{1,3}" + _PHRASE_FILL + r")?)")
 _PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
 _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 _PHRASE_MIN_WORDS = 12

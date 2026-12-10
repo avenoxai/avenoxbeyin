@@ -47,14 +47,46 @@ SEED_CASES = (
     'Yedek: ' + PHRASE_12 + '. Kasada saklı.',
     'MNEMONIC=' + PHRASE_12.replace(' ', '_'),
 )
+_WORDS_12 = PHRASE_12.split()
+# A phone keyboard capitalizes the first word of every sentence and line, so a phrase
+# typed on a phone starts with a capital; a capital must not break the run.
+AUTO_CAPITALIZED = (
+    ' '.join([_WORDS_12[0].title()] + _WORDS_12[1:]),
+    '\n'.join(word.title() for word in _WORDS_12),
+    '\n'.join(f'{n}. {word.title()}' for n, word in enumerate(_WORDS_12, 1)),
+    'Kurtarma kelimeleri:\n' + ' '.join([_WORDS_12[0].title()] + _WORDS_12[1:]),
+    'Legal Winner Thank Year Wave Sausage Worth Useful Legal Winner Thank Yellow',
+    'Legal winner thank year wave sausage. Worth useful legal winner thank yellow.',
+)
+# Layouts a copied phrase takes in a vault: a Markdown table, a web page with no-break
+# spaces, a JSON array, and other numbering styles and separators.
+COPIED_LAYOUTS = (
+    '\n'.join(f'| {n} | {word} |' for n, word in enumerate(_WORDS_12, 1)),
+    ' '.join(_WORDS_12),
+    '　'.join(_WORDS_12),
+    '\r'.join(_WORDS_12),
+    '[' + ', '.join(f'"{word}"' for word in _WORDS_12) + ']',
+    '{"mnemonic": [' + ', '.join(f'"{word}"' for word in _WORDS_12) + ']}',
+    ' '.join(f'({n}) {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '\n'.join(f'- {n}. {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '\n'.join(f'{n} - {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '\n'.join(f'#{n} {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '\n'.join(f'{n:03d} {word}' for n, word in enumerate(_WORDS_12, 1)),
+    '; '.join(_WORDS_12),
+    ' | '.join(_WORDS_12),
+    ' / '.join(_WORDS_12),
+)
 SEED_PROSE = (
-    # Eleven wordlist words, one short of a phrase.
-    ' '.join(PHRASE_12.split()[:11]),
+    # Eleven wordlist words, one short of a phrase, in any case or layout.
+    ' '.join(_WORDS_12[:11]),
+    ' '.join(word.title() for word in _WORDS_12[:11]),
+    '\n'.join(f'| {n} | {word} |' for n, word in enumerate(_WORDS_12[:11], 1)),
     # English prose: function words such as "the", "to" and "we" are not BIP39 words.
     'We need to review the budget and plan the next release with the whole team after lunch today.',
+    'The Legal Winner Of The Year Was Thanked With A Wave And A Sausage.',
     'Kasım ayında yeni cüzdan uygulamasını deneyip kurtarma ifadesini kağıda yazmayı planlıyorum.',
-    # Title case marks names and sentences, not a copied phrase.
-    'Legal Winner Thank Year Wave Sausage Worth Useful Legal Winner Thank Yellow',
+    # Mixed case and glued words are not phrase words.
+    'LEgal WInner THank YEar WAve SAusage WOrth USeful LEgal WInner THank YEllow',
     'use_mnemonic = True',
     'random seed = 42',
 )
@@ -120,6 +152,24 @@ class RecoveryPhraseTest(unittest.TestCase):
         self.assertNotIn('sausage', filtered)
         self.assertEqual(redact('Yedek: ' + PHRASE_12 + '. Kasada saklı.', self.state),
                          ('Yedek: [REDACTED]. Kasada saklı.', 1))
+
+    def test_capitalized_and_copied_layouts_are_masked(self):
+        for text in AUTO_CAPITALIZED + COPIED_LAYOUTS:
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1)
+                for word in ('sausage', 'useful', 'yellow'):
+                    self.assertNotIn(word, filtered.lower())
+                self.assertEqual(secret_field({'text': text}, self.state, ''), 'text')
+
+    def test_write_filter_stores_no_capitalized_or_copied_phrase(self):
+        save(self.vault, {'secret_filter': True})
+        for n, text in enumerate(AUTO_CAPITALIZED + COPIED_LAYOUTS):
+            with self.subTest(text=text):
+                result = self.engine.note_create(f'notes/cuzdan-{n}.md', text + '\n')
+                stored = (self.vault / result['source']).read_text(encoding='utf-8')
+                self.assertNotIn('sausage', stored.lower())
+                self.assertIn('[REDACTED]', stored)
 
     def test_zero_width_character_does_not_hide_a_phrase(self):
         text = PHRASE_12.replace('thank year', 'thank​ year', 1).replace('worth', 'wo​rth')
