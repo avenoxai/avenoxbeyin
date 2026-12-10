@@ -38,8 +38,11 @@ def git(folder, *args):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="beyin-devices-git-")).resolve()
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # TemporaryDirectory clears read-only flags before deleting, so the read-only Git objects
+        # these tests create are removed on Windows too instead of being left behind.
+        tmp = tempfile.TemporaryDirectory(prefix="beyin-devices-git-", ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
         self.home = self.tmp / "home"
         self.vault = self.tmp / "vault"
         self.state = self.tmp / "state"
@@ -133,9 +136,15 @@ class RepositoryConfigTest(Base):
     def test_detect_and_plan_run_no_repository_program_and_write_no_index(self):
         for payload in ("fsmonitor", "filter"):
             for args in (("devices", "--detect"), ("devices", "--plan", "--level", "computers")):
-                with self.subTest(payload=payload, command=" ".join(args)):
-                    shutil.rmtree(self.vault)
+                # Each case gets its own vault and state. Git leaves its object files read-only and
+                # Windows refuses to delete a read-only file, so a plain shutil.rmtree of the previous
+                # repository fails there; TemporaryDirectory clears the flag before it deletes.
+                with self.subTest(payload=payload, command=" ".join(args)), \
+                        tempfile.TemporaryDirectory(prefix="case-", dir=self.tmp) as case:
+                    self.vault = Path(case) / "vault"
+                    self.state = Path(case) / "state"
                     self.vault.mkdir()
+                    self.state.mkdir()
                     self.hostile_repo(payload)
                     self.marker.unlink(missing_ok=True)
                     index = (self.vault / ".git" / "index").read_bytes()
