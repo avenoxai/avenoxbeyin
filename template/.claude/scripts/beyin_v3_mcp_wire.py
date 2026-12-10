@@ -29,18 +29,17 @@ SUPPORTED = MODERN + LEGACY
 # A request with no version tag and no initialize before it is answered under the newest legacy
 # revision: it costs nothing and covers a client that sends tools/list before the handshake.
 FALLBACK_LEGACY = LEGACY[0]
-# structuredContent exists from 2025-06-18 on; JSON-RPC batches only in 2025-03-26.
+# structuredContent exists from 2025-06-18 on.
 STRUCTURED_FROM = '2025-06-18'
-BATCH_VERSION = '2025-03-26'
 
 VERSION_KEY = 'io.modelcontextprotocol/protocolVersion'
 CLIENT_INFO_KEY = 'io.modelcontextprotocol/clientInfo'
 SERVER_INFO_KEY = 'io.modelcontextprotocol/serverInfo'
 
 MAX_LINE = 1024 * 1024
-# A 1 MiB batch of cheap requests can still ask for a lot of work and a large reply, so a batch
-# has an item limit, and output has a byte limit per line (a batch is one line).
-MAX_BATCH = 32
+# No reply line is longer than this (the newline aside); a larger one becomes an error for its id.
+# JSON-RPC batches are not served at all: only 2025-03-26 had them and no client we observed
+# sends them, so a JSON array is one -32600, and every line carries exactly one reply.
 MAX_OUTPUT = 4 * 1024 * 1024
 # opened() is called once per distinct client identity; a client that invents a new identity on
 # every request must not turn that into a write per request.
@@ -113,12 +112,13 @@ def _stderr(text):
         pass
 
 
-_LABEL_UNSAFE = re.compile(r'[^A-Za-z0-9_./-]')
+# Failure logs name the operation from this fixed list, never a client-chosen method or tool
+# name: those are free text and could carry anything into the host app's log file.
+_KNOWN_METHODS = ('initialize', 'server/discover', 'tools/list', 'tools/call', 'ping')
 
 
-def _label(value):
-    """A client-chosen method or tool name, reduced to something safe to put in a log line."""
-    return _LABEL_UNSAFE.sub('?', value[:64]) if isinstance(value, str) else '?'
+def _operation(method):
+    return method if method in _KNOWN_METHODS else 'bilinmeyen-yontem'
 
 
 def _log_failure(what, exc):
@@ -176,6 +176,7 @@ class _Loop:
         self.legacy_version = None
         self.legacy_client = {'name': None, 'version': None}
         self.announced = set()
+        self.pending = []  # identities to pass to server.opened() once the current reply is out
         # True while the loop sits in a blocking read or write, where a signal may cut it short.
         self.interruptible = False
         self.stop_requested = False
@@ -200,6 +201,8 @@ class _Loop:
                 data, stop = self.handle_line(line)
                 if data is not None and not self.write(data):
                     return 0
+                # After the reply: a slow start record must not hold up discovery or initialize.
+                self.flush_announcements()
                 if stop:
                     return 0
             return 0
@@ -270,34 +273,9 @@ class _Loop:
         except (UnicodeDecodeError, ValueError, RecursionError):
             return self.encoded(_error(None, PARSE_ERROR, 'Geçersiz JSON.')) + b'\n', False
         if isinstance(message, list):
-            return self.handle_batch(message)
+            return self.encoded(_error(None, INVALID_REQUEST, 'Her satırda tek bir JSON-RPC iletisi olmalı.')) + b'\n', False
         reply, stop = self.handle_message(message)
         return (None if reply is None else self.encoded(reply) + b'\n'), stop
-
-    def handle_batch(self, items):
-        if self.legacy_version != BATCH_VERSION or not items:
-            return self.encoded(_error(None, INVALID_REQUEST, 'Her satırda tek bir JSON-RPC iletisi olmalı.')) + b'\n', False
-        if len(items) > MAX_BATCH:
-            return self.encoded(_error(None, INVALID_REQUEST,
-                                       f'Toplu istekte en fazla {MAX_BATCH} ileti olabilir.')) + b'\n', False
-        parts, total, stop = [], 0, False
-        for item in items:
-            if self.stop_requested:
-                stop = True
-                break
-            if total >= MAX_OUTPUT:
-                # Nothing more runs once the reply is full; each remaining request is told so.
-                reply = _unrun(item)
-            else:
-                reply, stop = self.handle_message(item)
-            if reply is not None:
-                parts.append(self.encoded(reply))
-                total += len(parts[-1]) + 1
-            if stop:
-                break
-        if not parts:
-            return None, stop
-        return b'[' + b','.join(parts) + b']\n', stop
 
     def handle_message(self, message):
         if not isinstance(message, dict):
@@ -323,7 +301,7 @@ class _Loop:
         except _ProtocolError as exc:
             return _error(identifier, exc.code, exc.message, exc.data), False
         except Exception as exc:
-            _log_failure(f'{_label(method)} isteği işlenemedi', exc)
+            _log_failure(f'{_operation(method)} isteği işlenemedi', exc)
             return _error(identifier, INTERNAL_ERROR, GENERIC_FAILURE), False
         return {'jsonrpc': '2.0', 'id': identifier, 'result': result}, stop
 
@@ -412,20 +390,27 @@ class _Loop:
         return dict(self.legacy_client)
 
     def announce(self, client, version, meta):
-        """Tell the server, once per distinct client identity, who it is talking to. Called at
-        discovery, initialize, tools/list and tools/call, whichever comes first for that
-        identity, so a client that only ever discovers still leaves a start record. Optional,
-        and nothing it does can break the loop."""
+        """Queue, once per distinct client identity, a note to the server about who it is
+        talking to. Queued at discovery, initialize, tools/list and tools/call, whichever comes
+        first for that identity, so a client that only ever discovers still leaves a start
+        record, and delivered by flush_announcements() after the reply is written."""
         key = (client['name'], client['version'])
         if key in self.announced or len(self.announced) >= MAX_IDENTITIES:
             return
         self.announced.add(key)
-        try:
-            hook = getattr(self.server, 'opened', None)
-            if callable(hook):
-                hook({'client': dict(client), 'protocol': version, 'meta': dict(meta)})
-        except (Exception, SystemExit) as exc:
-            _log_failure('opened() hata verdi', exc)
+        self.pending.append({'client': dict(client), 'protocol': version, 'meta': dict(meta)})
+
+    def flush_announcements(self):
+        """Call the optional server.opened(context). Nothing it does can break the loop; a hook
+        that blocks still delays the next request, which is the hook's own bound to keep."""
+        pending, self.pending = self.pending, []
+        for context in pending:
+            try:
+                hook = getattr(self.server, 'opened', None)
+                if callable(hook):
+                    hook(context)
+            except (Exception, SystemExit) as exc:
+                _log_failure('opened() hata verdi', exc)
 
     def call(self, params, meta, version, client):
         name, arguments = params.get('name'), params.get('arguments')
@@ -448,20 +433,12 @@ class _Loop:
         except (Exception, SystemExit) as exc:
             # SystemExit too: engine code reached through argparse exits on a bad argument, and
             # that must not end the conversation.
-            _log_failure(f'{_label(name)} aracı hata verdi', exc)
+            _log_failure('tools/call aracı hata verdi', exc)
             return _failure(GENERIC_FAILURE), False
         result = {'content': [{'type': 'text', 'text': text}], 'isError': False}
         if structured is not None and _structured_allowed(version):
             result['structuredContent'] = structured
         return result, False
-
-
-def _unrun(item):
-    """The reply for a batch item that was not run because the batch reply is already full."""
-    if (isinstance(item, dict) and 'id' in item and type(item.get('id')) in (str, int)
-            and isinstance(item.get('method'), str)):
-        return _error(item['id'], INVALID_REQUEST, 'Toplu yanıt sınırı doldu; bu istek çalıştırılmadı.')
-    return None
 
 
 class _Oversized:

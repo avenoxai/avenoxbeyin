@@ -452,21 +452,19 @@ class JsonRpcTest(unittest.TestCase):
             self.assertEqual(result['structuredContent']['metin'], TURKISH)
         self.assertEqual([item[1]['metin'] for item in run.server.calls], [TURKISH, TURKISH])
 
-    def test_batches_only_under_2025_03_26(self):
-        batch = json.dumps([request(2, 'ping'), {'jsonrpc': '2.0', 'method': 'notifications/x'}, call(3, 'echo', {'metin': 'b'})])
-        run = serve(request(1, 'initialize', {'protocolVersion': '2025-03-26'}), batch.encode() + b'\n')
-        self.assertEqual(len(run.replies), 2)
-        self.assertEqual([reply['id'] for reply in run.replies[1]], [2, 3])
-        run = serve(request(1, 'initialize', {'protocolVersion': '2025-03-26'}),
-                    json.dumps([{'jsonrpc': '2.0', 'method': 'notifications/x'}]).encode() + b'\n', request(2, 'ping'))
-        self.assertEqual([reply['id'] for reply in run.replies], [1, 2])
-        for opening in ([], [request(1, 'initialize', {'protocolVersion': '2025-06-18'})]):
+    def test_json_arrays_are_refused_whatever_the_version(self):
+        # No batches at all, not even under 2025-03-26, the one revision that had them: each
+        # array is one -32600 and nothing in it runs.
+        batch = json.dumps([request(2, 'ping'), call(3, 'echo', {'metin': 'b'})]).encode() + b'\n'
+        for opening in ([], [request(1, 'initialize', {'protocolVersion': '2025-03-26'})],
+                        [request(1, 'initialize', {'protocolVersion': '2025-06-18'})]):
             with self.subTest(opening=opening):
-                run = serve(*opening, batch.encode() + b'\n')
-                self.assertEqual(run.replies[-1]['error']['code'], -32600)
+                run = serve(*opening, batch, b'[]\n', request(4, 'ping'))
+                refusals = run.replies[len(opening):len(opening) + 2]
+                self.assertEqual([(reply['id'], reply['error']['code']) for reply in refusals],
+                                 [(None, -32600), (None, -32600)])
                 self.assertEqual(run.server.calls, [])
-        run = serve(request(1, 'initialize', {'protocolVersion': '2025-03-26'}), b'[]\n')
-        self.assertEqual(run.replies[-1]['error']['code'], -32600)
+                self.assertEqual(run.by_id(4)['result'], {})
 
     def test_oversized_lines_are_refused_and_the_loop_goes_on(self):
         big = 'x' * (wire.MAX_LINE + 10)
@@ -525,12 +523,6 @@ class ToolCallTest(unittest.TestCase):
         self.assertTrue(result['isError'])
         self.assertEqual(result['content'][0]['text'], 'Beyin güncellendi; sohbeti kapatıp yeniden aç.')
 
-    def test_shutdown_inside_a_batch_sends_what_was_answered(self):
-        batch = json.dumps([request(2, 'ping'), call(3, 'shutdown'), request(4, 'ping')]).encode() + b'\n'
-        run = serve(request(1, 'initialize', {'protocolVersion': '2025-03-26'}), batch, request(5, 'ping'))
-        self.assertEqual([reply['id'] for reply in run.replies[1]], [2, 3])
-        self.assertEqual(len(run.replies), 2)
-
     def test_unexpected_failures_become_a_generic_turkish_result(self):
         for name in ('boom', 'exit', 'bad_value', 'nan'):
             with self.subTest(name=name):
@@ -554,14 +546,16 @@ class ToolCallTest(unittest.TestCase):
         for leak in ('gizli-plan', 'ghp_FAKE', '/Users/', 'someone', 'notlar/ozel', str(Path(__file__).parent)):
             self.assertNotIn(leak, run.err)
 
-    def test_a_client_chosen_method_name_is_not_logged_verbatim(self):
+    def test_failure_logs_name_a_fixed_operation_not_a_client_label(self):
         class Broken(FakeServer):
             def tools(self):
                 raise OSError('x')
         run = serve(request(1, 'tools/list', {'_meta': {V: '2026-07-28', INFO: {'name': 'a'}}}), server=Broken())
         self.assertIn('tools/list', run.err)
-        run = serve(call(1, 'ghp_FAKE token with spaces\nsecond line'))
-        self.assertNotIn('\nsecond line', run.err)
+        run = serve(call(1, 'ghp_FAKE_C:/Users/someone/notlar.md'))
+        self.assertIn('tools/call', run.err)
+        for leak in ('ghp_FAKE', 'someone', 'notlar'):
+            self.assertNotIn(leak, run.err)
 
     def test_a_broken_server_object_gives_internal_errors_not_a_crash(self):
         class Broken(FakeServer):
@@ -636,6 +630,24 @@ class OpenedHookTest(unittest.TestCase):
         self.assertEqual(len(run.server.opened_with), wire.MAX_IDENTITIES)
         self.assertEqual(len(run.replies), 40)
 
+    def test_the_hook_runs_after_the_reply_is_written(self):
+        out = io.BytesIO()
+
+        class Watching(FakeServer):
+            def opened(self, context):
+                self.seen_on_stdout = out.getvalue()
+
+        for opening in (CLAUDE_MODERN[0], request('i', 'initialize', {'protocolVersion': '2025-06-18', 'clientInfo': {'name': 'x'}})):
+            with self.subTest(method=opening['method']):
+                out.seek(0)
+                out.truncate()
+                server = Watching()
+                with patch.object(sys, 'stderr', io.StringIO()):
+                    wire.serve(server, stdin=io.BytesIO(line(opening)), stdout=out)
+                reply = json.loads(server.seen_on_stdout)
+                self.assertEqual(reply['id'], opening['id'])
+                self.assertIn('result', reply)
+
     def test_a_server_without_the_hook_still_works(self):
         class NoHook:
             name, version, instructions = 'avenoxbeyin', '1', ''
@@ -672,51 +684,20 @@ class IdentityTest(unittest.TestCase):
 
 
 class LimitTest(unittest.TestCase):
-    def initialized(self):
-        return request(1, 'initialize', {'protocolVersion': '2025-03-26'})
-
-    def test_a_batch_over_the_item_limit_runs_nothing(self):
-        batch = [call(index, 'echo', {'metin': 'x'}) for index in range(10, 10 + wire.MAX_BATCH + 1)]
-        run = serve(self.initialized(), json.dumps(batch).encode() + b'\n', request(2, 'ping'))
-        self.assertEqual(run.replies[1]['error']['code'], -32600)
-        self.assertEqual(run.server.calls, [])
-        self.assertEqual(run.by_id(2)['result'], {})
-        batch = batch[:wire.MAX_BATCH]
-        run = serve(self.initialized(), json.dumps(batch).encode() + b'\n')
-        self.assertEqual(len(run.replies[1]), wire.MAX_BATCH)
-
-    def test_a_full_batch_reply_stops_running_further_items(self):
-        batch = [call(index, 'echo', {'metin': 'ç' * 200}) for index in range(10, 16)]
-        with patch.object(wire, 'MAX_OUTPUT', 1500):
-            run = serve(self.initialized(), json.dumps(batch).encode() + b'\n')
-        replies = run.replies[1]
-        self.assertEqual([reply['id'] for reply in replies], list(range(10, 16)))
-        ran = [reply['id'] for reply in replies if 'result' in reply]
-        refused = [reply for reply in replies if 'error' in reply]
-        self.assertTrue(ran and refused)
-        self.assertEqual(len(run.server.calls), len(ran))
-        self.assertTrue(all(reply['error']['code'] == -32600 for reply in refused))
-        # The line holds what ran before the limit, at most one more reply (each under the limit)
-        # and a short refusal per item left over.
-        self.assertLess(len(run.raw.split(b'\n')[1]), 2 * 1500 + 120 * len(batch))
-
-    def test_one_reply_over_the_output_limit_becomes_an_error(self):
-        with patch.object(wire, 'MAX_OUTPUT', 1000):
-            run = serve(call(1, 'echo', {'metin': 'y' * 2000}), request(2, 'ping'))
-        self.assertEqual(run.by_id(1)['error']['code'], -32603)
-        self.assertNotIn(b'yyyy', run.raw)
-        self.assertEqual(run.by_id(2)['result'], {})
-
-    @unittest.skipUnless(os.name == 'posix', 'POSIX signals')
-    def test_a_stop_request_ends_a_batch_between_items(self):
-        if threading.current_thread() is not threading.main_thread():
-            self.skipTest('the loop installs signal handlers only in the main thread')
-        batch = [call(10, 'self_signal'), call(11, 'echo', {'metin': 'a'}), call(12, 'echo', {'metin': 'b'})]
-        run = serve(self.initialized(), json.dumps(batch).encode() + b'\n', request(2, 'ping'))
-        self.assertEqual(run.code, 0)
-        self.assertEqual([reply['id'] for reply in run.replies[1]], [10])
-        self.assertEqual([item[0] for item in run.server.calls], ['self_signal'])
-        self.assertEqual(len(run.replies), 2)
+    def test_no_reply_line_is_longer_than_the_output_limit(self):
+        message = 'y' * 2000
+        exact = len(wire._encode({'jsonrpc': '2.0', 'id': 1, 'result': {
+            'content': [{'type': 'text', 'text': message}], 'isError': False, 'structuredContent': {'metin': message}}})) - 1
+        for limit, fits in ((exact, True), (exact - 1, False)):
+            with self.subTest(limit=limit), patch.object(wire, 'MAX_OUTPUT', limit):
+                run = serve(call(1, 'echo', {'metin': message}), request(2, 'ping'))
+                first = run.raw.split(b'\n')[0]
+                self.assertLessEqual(len(first), limit)
+                self.assertEqual('result' in run.by_id(1), fits)
+                if not fits:
+                    self.assertEqual(run.by_id(1)['error']['code'], -32603)
+                    self.assertNotIn(b'yyyy', run.raw)
+                self.assertEqual(run.by_id(2)['result'], {})
 
 
 class UnencodableTest(unittest.TestCase):
