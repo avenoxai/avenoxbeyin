@@ -297,8 +297,12 @@ if [ "$(uname -s)" = "Darwin" ]; then
   osacompile -o "$HOME/Desktop/{{OS_NAME}}.app" \
     -e 'do shell script "open \"obsidian://open?vault={{OS_NAME}}\""'
 
-  # 2) render 🧠 to PNG (Swift + AppKit, present on every Mac with Command Line Tools)
-  cat > /tmp/render_brain.swift <<'SWIFT'
+  # 2) render 🧠 to PNG and 3) set it as the app icon (Swift + AppKit, present on every Mac with
+  #    Command Line Tools). Everything goes into a fresh private folder from mktemp -d, never a
+  #    fixed name in a shared temp folder. Any failed step skips the icon; the launcher still works.
+  if command -v swift >/dev/null 2>&1 && ICON_DIR=$(mktemp -d "${TMPDIR:-/tmp}/beyin-icon.XXXXXX"); then
+    (
+      cat > "$ICON_DIR/render_brain.swift" <<'SWIFT' || exit 1
 import AppKit
 let out = CommandLine.arguments[1]; let size = 1024.0
 let img = NSImage(size: NSSize(width: size, height: size)); img.lockFocus()
@@ -310,16 +314,19 @@ img.unlockFocus()
 if let t = img.tiffRepresentation, let r = NSBitmapImageRep(data: t),
    let p = r.representation(using: .png, properties: [:]) { try? p.write(to: URL(fileURLWithPath: out)) }
 SWIFT
-  command -v swift >/dev/null 2>&1 && swift /tmp/render_brain.swift /tmp/brain.png || echo "swift yok, ikon atlandı"
-
-  # 3) set as app icon (writes the custom Icon resource, overrides the default applet icon)
-  cat > /tmp/set_icon.swift <<'SWIFT'
+      # set_icon writes the custom Icon resource, overriding the default applet icon
+      cat > "$ICON_DIR/set_icon.swift" <<'SWIFT' || exit 1
 import AppKit
 let img = NSImage(contentsOfFile: CommandLine.arguments[1])!
 print(NSWorkspace.shared.setIcon(img, forFile: CommandLine.arguments[2], options: []) ? "icon ✓" : "icon FAILED")
 SWIFT
-  if command -v swift >/dev/null 2>&1 && [ -f /tmp/brain.png ]; then
-    swift /tmp/set_icon.swift /tmp/brain.png "$HOME/Desktop/{{OS_NAME}}.app"
+      swift "$ICON_DIR/render_brain.swift" "$ICON_DIR/brain.png" || exit 1
+      [ -s "$ICON_DIR/brain.png" ] || exit 1
+      swift "$ICON_DIR/set_icon.swift" "$ICON_DIR/brain.png" "$HOME/Desktop/{{OS_NAME}}.app"
+    ) || echo "ikon atlandı, varsayılan ikon kaldı"
+    rm -rf -- "$ICON_DIR"
+  else
+    echo "swift yok ya da geçici klasör açılamadı, ikon atlandı"
   fi
 
   # 4) refresh Finder
