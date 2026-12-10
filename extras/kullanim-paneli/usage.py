@@ -71,9 +71,46 @@ def db_path(state):
     return Path(state) / DB_NAME
 
 
-def connect(state):
+def prepare_state(state, owned=False):
+    """State klasörünü ve eksik üst klasörlerini yalnız bu kullanıcıya açık (0700) oluşturur.
+    Kullanıcının verdiği, zaten var olan bir klasörün iznine dokunmaz; owned yalnız panelin kendi
+    varsayılan klasörü içindir ve eski sürümlerin açık bıraktığı izni de daraltır."""
     state_dir = Path(state)
-    state_dir.mkdir(parents=True, exist_ok=True)
+    missing = []
+    current = state_dir
+    while not current.exists() and current.parent != current:
+        missing.append(current)
+        current = current.parent
+    for folder in reversed(missing):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    if owned:
+        try:
+            os.chmod(state_dir, 0o700)
+        except OSError:
+            pass
+    return state_dir
+
+
+def _private_store(path):
+    """Ambar başka yerel hesaplarca okunmasın: yeni dosya 0600 doğar, eskisi 0600'e çekilir.
+    SQLite günlük (-journal / -wal) dosyalarını ana dosyanın izniyle açar."""
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600))
+    except FileExistsError:
+        pass
+    except OSError:
+        return
+    if os.path.islink(path):
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def connect(state):
+    state_dir = prepare_state(state)
+    _private_store(db_path(state_dir))
     con = sqlite3.connect(str(db_path(state_dir)), timeout=30)
     con.row_factory = sqlite3.Row
     row = None
