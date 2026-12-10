@@ -632,10 +632,12 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
 # ---------------------------------------------------------------------------------------------
 def api_url_dogrula(base):
     parsed = urllib.parse.urlparse(base)
-    local = parsed.hostname in ('127.0.0.1', 'localhost', '::1')
+    # Plain http only to a literal loopback address: the name localhost may resolve to an address
+    # the test server does not listen on, and the key would go to whoever holds that port.
+    local = parsed.hostname in ('127.0.0.1', '::1')
     if parsed.scheme == 'https' or (parsed.scheme == 'http' and local):
         return base.rstrip('/')
-    die('API adresi https olmalı (http yalnız yerel test sunucusu için)')
+    die('API adresi https olmalı (http yalnız 127.0.0.1 ya da [::1] adresindeki yerel test sunucusu için)')
 
 
 def multipart(fields, files):
