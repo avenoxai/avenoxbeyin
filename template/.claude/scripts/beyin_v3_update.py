@@ -488,6 +488,18 @@ def _unlink_skill_mirrors(vault, journal):
             raise ValueError('uninstall skill mirror is no longer a link: ' + name)
 
 
+def _planned_mode(new_mode, old_mode):
+    """Mode for a planned file: the plan's owner bits, group and other bits only where it had them.
+
+    Install and update merge into files the user owns (client configs that may hold credentials,
+    AGENTS.md). A file kept at 0600 stays private; a new file gets the planned mode as it is, and a
+    launcher still gets its execute bit back for its owner.
+    """
+    if new_mode is None or old_mode is None:
+        return new_mode
+    return (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
+
+
 def _apply(vault, state, journal, migration=None):
     finalized_bytes = None
     if journal['direction'] == 'uninstall':
@@ -511,6 +523,12 @@ def _apply(vault, state, journal, migration=None):
                 finalized_bytes = jbytes(journal)
                 atomic(state / 'update-journal.json', finalized_bytes)
         before, after = decode(operation['old']), decode(operation['new'])
+        new_mode = operation.get('new_mode')
+        if journal['direction'] == 'update':
+            # The recorded old mode, not the one on disk: a recovery after the replacement sees the
+            # temporary file's mode and must still land on the same result.
+            new_mode = _planned_mode(new_mode, operation.get('old_mode'))
+        # A rollback restores the mode recorded before the update, as it restores the bytes.
         actual = path.read_bytes() if path.exists() else None
         if actual != after:
             if actual != before:
@@ -528,11 +546,11 @@ def _apply(vault, state, journal, migration=None):
                 path.unlink(missing_ok=True)
             else:
                 atomic(path, after)
-                if operation.get('new_mode') is not None: path.chmod(operation['new_mode'])
+                if new_mode is not None: path.chmod(new_mode)
                 if read_only:
                     path.chmod(stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
-        if path.exists() and operation.get('new_mode') is not None and os.access(path, os.W_OK):
-            path.chmod(operation['new_mode'])
+        if path.exists() and new_mode is not None and os.access(path, os.W_OK):
+            path.chmod(new_mode)
         if path.exists() and operation.get('new_mtime') is not None:
             os.utime(path, (operation['new_mtime'], operation['new_mtime']))
         transaction_hook('after_replace', index)
@@ -661,9 +679,10 @@ def update(vault, state, package=None, check=False, *, preview=False):
             for name, content in sorted(plan['planned'].items()):
                 path = vault / name
                 previous = path.read_bytes() if path.exists() else None
+                current_mode = stat.S_IMODE(path.stat().st_mode) if previous is not None else None
                 mode_changed = (os.name != 'nt' and previous is not None and content is not None
                                 and name != '.beyin-version' and os.access(path, os.W_OK)
-                                and stat.S_IMODE(path.stat().st_mode) != plan.get('modes', {}).get(name, 0o644))
+                                and current_mode != _planned_mode(plan.get('modes', {}).get(name, 0o644), current_mode))
                 if previous == content and not mode_changed:
                     action = 'unchanged'
                 elif previous is None:
