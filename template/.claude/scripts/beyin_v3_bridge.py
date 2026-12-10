@@ -544,17 +544,26 @@ def _backup_file(path, *, source=None):
     if not source.is_file():
         return None
     raw = source.read_bytes()
+    # Client settings can carry API keys: the copy is owner-only whatever the source mode or umask,
+    # and numbered copies keep the .bak suffix so ignore rules written for *.bak still match.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     index = 0
     while True:
-        backup = path.with_name(path.name + '.bak' + ('.' + str(index) if index else ''))
+        backup = path.with_name(path.name + ('.' + str(index) if index else '') + '.bak')
         try:
-            with backup.open('xb') as out:
+            fd = os.open(backup, flags, 0o600)
+        except FileExistsError:
+            index += 1
+            continue
+        try:
+            with os.fdopen(fd, 'wb') as out:
                 out.write(raw)
                 out.flush()
                 os.fsync(out.fileno())
-            return backup
-        except FileExistsError:
-            index += 1
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return backup
 
 
 def _windows_security_descriptor(path, parts):
