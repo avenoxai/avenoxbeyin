@@ -1016,10 +1016,18 @@ class SyncEngine:
                     path = self._path(intent['source'])
                     actual = _hash(path.read_bytes()) if path.exists() else None
                     desired = _hash(intent['content'])
-                    if actual == intent['old_hash']:
+                    if actual == intent['old_hash'] and intent.get('published') is not True:
                         atomic_note(path, intent['content'], expected_exists=actual is not None)
+                        # The replay is a publication too: an undo before this sync commits stays.
+                        # replaced_hash is diagnostic only; nothing reads it.
+                        intent.update(old_hash=desired, replaced_hash=actual, published=True)
+                        try:
+                            atomic(entry, _json(intent))
+                        except OSError:
+                            pass  # Unmarked, the entry still completes when a later sync finds these bytes.
                     elif actual != desired:
                         # A later edit restoring old bytes must never revive this abandoned write.
+                        # A published write that no longer matches was undone after the rename.
                         # Preserve its private journal for inspection outside the replay glob.
                         from uuid import uuid4
                         saved = entry.with_suffix('.' + uuid4().hex + '.diverged')
@@ -1472,6 +1480,13 @@ class SyncEngine:
             if self.writes is not None:
                 # The rename is visible even if stage cleanup or directory fsync subsequently fails.
                 self.writes.append((relative, old_hash, _hash(content), bool(getattr(self, '_refreshing', False))))
+            # Published: from now on the old bytes mean a later undo, never an unfinished write.
+            # Naming the published bytes as old_hash keeps a rolled-back engine from reviving it.
+            intent.update(old_hash=_hash(content), replaced_hash=old_hash, published=True)
+            try:
+                atomic(entry, _json(intent))
+            except OSError:
+                pass  # The unmarked entry still completes when the next sync finds these bytes.
         _fsync_parent(path)
         return entry
 
