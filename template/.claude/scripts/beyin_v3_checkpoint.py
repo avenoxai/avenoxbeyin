@@ -546,6 +546,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 links = receipt_data.get("links")
                 harness_val = harness or "manual"
                 sess_id = session or None
+                if isinstance(sess_id, str) and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sess_id):
+                    # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
+                    # `Receipt session=`. Accepted IDs are passed on unchanged, as before.
+                    sess_id = receipt_session(sess_id)
 
                 receipt_res = sync.receipt(
                     event_id=event_id,
