@@ -259,22 +259,19 @@ def _policy_key(value):
     return _scope_key(value).replace('i\u0307', 'i').replace('ı', 'i')
 
 
-def remote_gate(store):
-    """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
+def policy_local_only(vault_root):
+    """The path half of remote_gate: a predicate for vault-relative paths the remote policy keeps local.
 
-    Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
-    auto_context) builds this once per call and filters with it right before cards are
-    made, so a record read from the index, the passage index or a cached request meets
-    the same decision. Matching is by path, so a note created later in a listed folder is
-    covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
-    Raises ValueError for an unusable policy; callers then make no remote request.
+    None without a policy file. Raises ValueError for an unusable policy, as remote_gate does.
+    A writer that copies text from one note into another asks this as well as remote_allowed(),
+    so a file kept local by path never feeds a note that remote models may read.
     """
-    policy = read_remote_policy(store.vault_root)
+    policy = read_remote_policy(vault_root)
     if policy is None:
-        return remote_allowed
+        return None
     folders = tuple(_policy_key(folder) + '/' for folder in policy['local_only_folders'])
     files = {_policy_key(name) for name in policy['local_only_files']}
-    root = os.path.realpath(store.vault_root)
+    root = os.path.realpath(vault_root)
 
     def matches(path):
         key = _policy_key(path)
@@ -295,6 +292,22 @@ def remote_gate(store):
         if os.path.isabs(real) or real == os.pardir or real.startswith(os.pardir + os.sep):
             return True
         return matches(real)
+    return local_only
+
+
+def remote_gate(store):
+    """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
+
+    Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
+    auto_context) builds this once per call and filters with it right before cards are
+    made, so a record read from the index, the passage index or a cached request meets
+    the same decision. Matching is by path, so a note created later in a listed folder is
+    covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
+    Raises ValueError for an unusable policy; callers then make no remote request.
+    """
+    local_only = policy_local_only(store.vault_root)
+    if local_only is None:
+        return remote_allowed
 
     def allowed(record):
         # A workspace homepage carries text from its dependencies; any local-only one keeps it local.

@@ -101,7 +101,9 @@ HTML_COMMENT = re.compile(r'[ \t]*<!--.*?-->')
 # in the archive.
 OPEN_CARRY_DAYS = 14
 
-ARCHIVE_RECORD = re.compile(r'<!-- beyin-compact-v1: (\{[^\n]+\}) -->\r?\n')
+# A record header is one line: RECORD_START, a JSON object, RECORD_HEADER_END, then \r?\n.
+RECORD_START = '<!-- beyin-compact-v1: '
+RECORD_HEADER_END = ' -->'
 RECORD_END = '<!-- /beyin-compact-v1 -->'
 RECORD_CLOSING = re.compile(r'\r?\n' + re.escape(RECORD_END))
 DELTA_BACKUP = '{} karakter fark yedeği (needs_rewrite)'
@@ -162,6 +164,33 @@ def _newline_equivalent_record(content, start, size, digest):
     return None
 
 
+def _archive_headers(content):
+    """(start, metadata JSON, payload start) of each record header line, in order, never overlapping.
+
+    One pass over the archive: a line full of RECORD_START copies without a closing costs its
+    length once, not once per copy, so a crafted archive line cannot stall a compaction that
+    holds the note lock. A header line starts with RECORD_START, ends with RECORD_HEADER_END
+    and an optional CR before its LF, and holds `{...}` of at least three characters between.
+    """
+    position, line_end = 0, -1
+    while True:
+        start = content.find(RECORD_START, position)
+        if start < 0:
+            return
+        if start > line_end:
+            line_end = content.find('\n', start)
+            if line_end < 0:
+                return  # A header needs its line end, and no later line has one either.
+        stop = (line_end - 1 if content.startswith('\r', line_end - 1) else line_end) - len(RECORD_HEADER_END)
+        first = start + len(RECORD_START)
+        if (stop - first >= 3 and content.startswith(RECORD_HEADER_END, stop)
+                and content[first] == '{' and content[stop - 1] == '}'):
+            yield start, content[first:stop], line_end + 1
+            position = line_end + 1
+        else:
+            position = start + 1
+
+
 def _records(content, source):
     """Verified records of ONE monthly archive for `source`: (moves, versions, latest_full, gaps).
 
@@ -173,25 +202,25 @@ def _records(content, source):
     """
     moves, fulls, deltas, spans = {}, {}, [], []
     latest_full, end = None, 0
-    for match in ARCHIVE_RECORD.finditer(content):
-        if match.start() < end:
+    for header_start, header, body in _archive_headers(content):
+        if header_start < end:
             continue  # Do not interpret markers embedded in a committed payload.
         try:
-            meta = json.loads(match[1])
+            meta = json.loads(header)
             size = meta['chars']
             if type(size) is not int or size < 0:
                 continue
-            stop = match.end() + size
-            payload = content[match.end():stop]
+            stop = body + size
+            payload = content[body:stop]
             closing = next((newline + RECORD_END for newline in ('\n', '\r\n')
                             if content.startswith(newline + RECORD_END, stop)), None)
             if closing is None or _hash(payload) != meta['sha256']:
-                verified = _newline_equivalent_record(content, match.end(), size, meta['sha256'])
+                verified = _newline_equivalent_record(content, body, size, meta['sha256'])
                 if verified is None:
                     continue
                 payload, stop, closing = verified
             end = stop + len(closing)
-            spans.append((match.start(), end))
+            spans.append((header_start, end))
             if not isinstance(meta['source'], str) or unicodedata.normalize('NFC', meta['source']) != source:
                 continue
             if meta['kind'] == 'move':
@@ -818,13 +847,24 @@ def _threads_check(target, vault, *, preview_text=None):
     return text
 
 
-def _carry_policy_allowed(source_text, threads_text):
-    """A local-only Last-Session never feeds a Threads.md that remote models may read."""
-    from beyin_v3_jev import remote_allowed
+def _carry_policy_allowed(vault, target, source_text, threads_text):
+    """A local-only Last-Session never feeds a Threads.md that remote models may read.
+
+    Local-only is either half of Jev's remote gate: the note's front matter or the vault's
+    .beyin-remote.json path policy. An unusable policy carries nothing, as Jev then sends nothing.
+    """
     from beyin_v3_sync import parse
-    if remote_allowed(parse(source_text)[0]):
-        return True
-    return threads_text is not None and not remote_allowed(parse(threads_text)[0])
+    try:
+        from beyin_v3_jev import policy_local_only, remote_allowed
+        by_path = policy_local_only(vault)
+    except (ImportError, ValueError):
+        return False
+
+    def local(name, text):
+        if by_path is not None and by_path(_source(target, name, vault)):
+            return True
+        return text is not None and not remote_allowed(parse(text)[0])
+    return not local('Last-Session.md', source_text) or local('Threads.md', threads_text)
 
 
 def _known_open_item(known, item):
@@ -916,6 +956,59 @@ def _decision_ledger_check(target, vault):
         return text
 
 
+def _archive_private(text):
+    """True when an archive's own front matter keeps it `visibility: private`, as this command writes it.
+
+    Moved text and full-text backups go there verbatim; an archive another tool, device or edit
+    left internal or public would index them and serve them as automatic context. Only the front
+    matter is read: a quoted merge example in the moved text must not block the next move.
+    """
+    from beyin_v3 import effective_visibility
+    from beyin_v3_sync import parse
+    # The front matter exactly as sync delimits it, so both read the same metadata.
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+        return False
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
+    if end is None:
+        return False
+    try:
+        metadata, _ = parse(''.join(lines[:end + 1]))
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return effective_visibility(metadata) == 'private'
+
+
+def _archive_text(vault, relative):
+    path = vault / relative
+    _inside(path, vault)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('companion archive must be a real UTF-8 file inside the vault')
+    return path.read_bytes().decode('utf-8')
+
+
+def _current_bytes(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _undo(path, previous, written):
+    """Put `previous` (bytes, or None for absent) back while `path` still holds exactly `written`.
+
+    #193: a concurrent writer that already replaced the file is never reverted.
+    """
+    if path.exists() and path.read_bytes() == written.encode('utf-8'):
+        if previous is None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            _write(path, previous.decode('utf-8'))
+
+
 def _new_decisions(existing, found, source_relative):
     known = set(DECISION_KEY.findall(existing or ''))
     fresh = []
@@ -927,13 +1020,17 @@ def _new_decisions(existing, found, source_relative):
     return fresh
 
 
-def _record_decisions(target, vault, found, archive_relative, newline, source_relative=None):
-    """Append each source/card/line once, without losing identical decisions in other cards."""
+def _record_decisions(target, vault, found, archive_relative, newline, source_relative=None, written=None):
+    """Append each source/card/line once, without losing identical decisions in other cards.
+
+    `written`, when given, receives (path, previous bytes or None, new text) so the caller can undo the append.
+    """
     path = target / DECISIONS
     _inside(path, vault)
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError('decision ledger must be a real UTF-8 file inside the vault')
-    existing = path.read_bytes().decode('utf-8') if path.exists() else None
+    previous = path.read_bytes() if path.exists() else None
+    existing = previous.decode('utf-8') if previous is not None else None
     fresh = _new_decisions(existing, found, source_relative or archive_relative)
     if not fresh:
         return 0
@@ -953,7 +1050,10 @@ def _record_decisions(target, vault, found, archive_relative, newline, source_re
         added.append(newline + ''.join('<!-- beyin-decision: ' + key + ' -->' + newline for _, key in group))
         added.append((heading if heading else '## (başlıksız)') + newline + 'Arşiv: `' + archive_relative + '`' + newline)
         added.extend(line + newline for line, _ in group)
-    _write(path, existing + ''.join(added))
+    text = existing + ''.join(added)
+    _write(path, text)
+    if written is not None:
+        written.append((path, previous, text))
     return len(fresh)
 
 
@@ -1154,7 +1254,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             except (ValueError, UnicodeError, OSError) as exc:
                 files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
                 continue
-            if not _carry_policy_allowed(text, threads_text):
+            if not _carry_policy_allowed(vault, target, text, threads_text):
                 carried = []
         if dry_run:
             if found:
@@ -1191,7 +1291,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         except (ValueError, UnicodeError, OSError) as exc:
             files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
             continue
-        added = []
+        added, reused, previous_backup = [], None, None
         if result is not None:
             # Identity follows the exact moved payload, including card headings and
             # repeated occurrences. Unrelated live edits and month rollover cannot
@@ -1204,7 +1304,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             if replanned is not None and replanned['archive'] == result['archive']:
                 # A retry in another month must point at the actual committed
                 # archive, including a ledger not yet written before the crash.
-                archive_relative = committed[1]
+                archive_relative = reused = committed[1]
                 result = replanned
                 report.update(archive=archive_relative, chars_after=companion_chars(name, result['live']),
                               within_limit_after=companion_chars(name, result['live']) <= limit)
@@ -1224,6 +1324,23 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 marker = (BACKUP if kind == 'full' else DELTA_BACKUP).format(len(backup))
                 added.append(newline + heading + marker + newline + newline + record)
                 report.update(backup='written', backup_format=kind, backup_archive=archive.relative_to(vault).as_posix())
+        # Moved text and backups are kept only in the archive; one that is no longer private
+        # (another tool, a synced device, an edit) would serve them as automatic context.
+        current_relative = archive.relative_to(vault).as_posix()
+        relied_on = {current_relative} if added and existing is not None else set()
+        relied_on.update(other for other in (reused, previous_backup) if other is not None)
+        try:
+            exposed = sorted(other for other in relied_on if not _archive_private(
+                existing if other == current_relative and existing is not None else _archive_text(vault, other)))
+        except (ValueError, UnicodeError, OSError) as exc:
+            files[name] = dict(report, status='needs_attention', reason=str(exc) + '; nothing moved')
+            continue
+        if exposed:
+            report.pop('backup', None)
+            files[name] = dict(report, status='needs_attention', reason=(
+                'existing archive is not visibility: private (' + ', '.join(exposed) + '); nothing moved. '
+                'Mark it private or move it out of the archive folder, then retry.'))
+            continue
         if result is not None and (added or found or carried):
             # An archive or decision can publish before the live note. Check the
             # later destinations now, while no part of this move has been written.
@@ -1267,14 +1384,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             if path.read_bytes() != raw:
                 # #193: Roll back only if the archive still holds this invocation's exact write.
                 # A concurrent caller that already committed its own archive is never reverted.
-                if archive.exists() and archive.read_bytes() == archive_written.encode('utf-8'):
-                    if previous is None:
-                        try:
-                            archive.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                    else:
-                        _write(archive, previous.decode('utf-8'))
+                _undo(archive, previous, archive_written)
                 report.pop('backup', None)
                 files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
                 continue
@@ -1288,10 +1398,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                                reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
                                       'the archive. Rewrite the file within the limit.')
             continue
+        ledger_written = []
         if found:
             # Store the searchable copy before removing its original live card.
             report.update(decisions_added=_record_decisions(target, vault, found, archive_relative, result['newline'],
-                                                           source_relative=f'{relative}/{name}'))
+                                                           source_relative=f'{relative}/{name}', written=ledger_written))
         if carried:
             # An open item written only on its card reaches Threads.md before the card leaves
             # (#1400). If that fails the card stays live; the next run reuses the archive copy.
@@ -1300,6 +1411,20 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             except (ValueError, UnicodeError, OSError) as exc:
                 files[name] = dict(report, status='needs_attention', reason=str(exc) + '; card kept live, retry')
                 continue
+        # The ledger and Threads.md writes above leave time for an editor, a sync client or
+        # another session to save the live note. Replace it only while it still holds the
+        # bytes this move was planned from; otherwise keep that save and undo this run's
+        # archive and ledger appends. A carried open item stays: it is still on its live
+        # card, and a retry does not carry it twice.
+        if _current_bytes(path) != raw:
+            for ledger, before, after in ledger_written:
+                _undo(ledger, before, after)
+            if added:
+                _undo(archive, previous, archive_written)
+            for key in ('backup', 'decisions_added'):
+                report.pop(key, None)
+            files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
+            continue
         _write(path, result['live'])
         files[name] = dict(report, status='compacted')
     statuses = {entry['status'] for entry in files.values()}
