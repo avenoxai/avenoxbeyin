@@ -993,6 +993,13 @@ class SyncEngine:
                     desired = _hash(intent['content'])
                     if actual == intent['old_hash'] and intent.get('published') is not True:
                         atomic_note(path, intent['content'], expected_exists=actual is not None)
+                        # The replay is a publication too: an undo before this sync commits stays.
+                        # replaced_hash is diagnostic only; nothing reads it.
+                        intent.update(old_hash=desired, replaced_hash=actual, published=True)
+                        try:
+                            atomic(entry, _json(intent))
+                        except OSError:
+                            pass  # Unmarked, the entry still completes when a later sync finds these bytes.
                     elif actual != desired:
                         # A later edit restoring old bytes must never revive this abandoned write.
                         # A published write that no longer matches was undone after the rename.

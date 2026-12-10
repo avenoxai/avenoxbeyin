@@ -48,6 +48,20 @@ else:
     engine.receipt('synthetic-event', 'Synthetic work reviewed.', ['notes/ref.md'], 'codex')
 '''
 
+# A recovery sync replays a journaled write and is killed before it commits.
+RECOVERING_CHILD = r'''
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from beyin_v3_sync import SyncEngine
+engine = SyncEngine(sys.argv[2], sys.argv[3])
+real_recover = engine._recover
+def dying_recover(*args, **kwargs):
+    real_recover(*args, **kwargs)
+    os._exit(137)
+engine._recover = dying_recover
+engine.sync()
+'''
+
 
 class PublishedIntentTest(unittest.TestCase):
     def setUp(self):
@@ -70,6 +84,31 @@ class PublishedIntentTest(unittest.TestCase):
         entries = list(self.engine.journal.glob('*.json'))
         self.assertEqual(len(entries), 1)
         return entries[0]
+
+    def refused_update(self):
+        """A task-update whose final rename fails; its journal entry waits for the next sync."""
+        path, revision = self.task()
+        before = path.read_bytes()
+        original = sync._safe_replace
+
+        def refused(src, dst):
+            if Path(dst).resolve() == path.resolve():
+                raise PermissionError(13, 'synthetic sharing violation', str(dst))
+            return original(src, dst)
+
+        with patch.object(sync, '_safe_replace', side_effect=refused):
+            with self.assertRaises(PermissionError):
+                self.engine.update_task('synthetic-task', revision, {'status': 'done'})
+        self.assertEqual(path.read_bytes(), before)
+        entries = list(self.engine.journal.glob('*.json'))
+        self.assertEqual(len(entries), 1)
+        return path, before, entries[0]
+
+    def killed_recovery(self):
+        child = subprocess.run([sys.executable, '-c', RECOVERING_CHILD, str(SCRIPTS), str(self.vault),
+                                str(self.state)], capture_output=True, text=True, timeout=300,
+                               env=inherited_env(PYTHONDONTWRITEBYTECODE='1', BEYIN_V3_NO_SPAWN='1'))
+        self.assertEqual(child.returncode, 137, child.stdout + child.stderr)
 
     def task(self):
         self.engine.task_create('tasks/t1.md', 'Ship the synthetic build.',
@@ -155,7 +194,7 @@ class PublishedIntentTest(unittest.TestCase):
         original = sync._safe_replace
 
         def interrupted(src, dst):
-            if Path(dst) == path:
+            if Path(dst).resolve() == path.resolve():
                 raise OSError('synthetic interrupted replace')
             return original(src, dst)
 
@@ -167,6 +206,39 @@ class PublishedIntentTest(unittest.TestCase):
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertIn('"status": "done"', path.read_text(encoding='utf-8'))
         self.assertEqual(list(self.engine.journal.glob('*.json')), [])
+
+    def test_undo_after_a_killed_recovery_replay_is_not_rewritten(self):
+        # The replay inside a recovery sync is a publication too. If that sync dies before it
+        # commits and the person then reverts the change, the next sync keeps the revert.
+        path, before, entry = self.refused_update()
+        self.killed_recovery()
+        self.assertIn('"status": "done"', path.read_text(encoding='utf-8'))
+        self.assertTrue(entry.exists())
+        path.write_bytes(before)
+        self.assert_undo_kept(path, before, entry)
+
+    def test_killed_recovery_replay_without_undo_completes_quietly(self):
+        path, _, entry = self.refused_update()
+        self.killed_recovery()
+        written = path.read_bytes()
+        self.assertIn('"status": "done"', written.decode('utf-8'))
+        result = self.engine.sync()
+        self.assertEqual(result['status'], 'succeeded', result)
+        self.assertEqual(result['conflicts'], [])
+        self.assertFalse(entry.exists())
+        self.assertEqual(path.read_bytes(), written)
+        self.assertEqual(list(self.engine.journal.iterdir()), [])
+
+    def test_published_receipt_without_undo_completes_quietly(self):
+        entry = self.killed(kind='receipt')
+        event_id = json.loads(entry.read_text(encoding='utf-8'))['event']['event_id']
+        result = self.engine.sync()
+        self.assertEqual(result['status'], 'succeeded', result)
+        self.assertEqual(result['conflicts'], [])
+        self.assertFalse(entry.exists())
+        with self.engine.store._connect() as db:
+            row = db.execute('SELECT id FROM receipts WHERE id=?', (event_id,)).fetchone()
+        self.assertIsNotNone(row)
 
 
 if __name__ == '__main__':
