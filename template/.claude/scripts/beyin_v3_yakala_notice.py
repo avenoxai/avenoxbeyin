@@ -120,13 +120,55 @@ def find_inbox(vault, state=None):
 def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
+        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
+        # reader and the card rewrite always agree on a field's type. One pass over the line: each
+        # escape, quote and bracket is looked at once, so an unclosed string costs no more than json.
+        depth, quoted = 0, False
+        for match in re.finditer(r'\\.|["\[\]{}]', raw):
+            token = match.group()
+            if token == '"':
+                quoted = not quoted
+            elif quoted or token[0] == '\\':
+                continue
+            elif token in '[{':
+                depth += 1
+                if depth > 64:
+                    return raw.strip('"')
+            else:
+                depth -= 1
         try:
             return json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):  # frontmatter JSON nested too deep stays text
             return raw.strip('"')
     if raw.startswith("'") and raw.endswith("'") and len(raw) > 1:
         return raw[1:-1].replace("''", "'")
     return raw
+
+CARD_BYTES = 16 * 1024 * 1024  # a card is a note; a larger inbox file is not read as one
+
+def _card_bytes(path, limit):
+    """At most limit + 1 bytes of a regular card file, read without following a link.
+
+    A cloned or synced vault can put a link, pipe, device or huge file under a card name.
+    Such an entry raises OSError before any read, so no reader blocks or streams without end.
+    """
+    import stat
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError('Kart normal bir dosya degil: ' + str(path))
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) |
+                         getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError('Kart normal bir dosya degil: ' + str(path))
+        if info.st_size > CARD_BYTES:  # the head readers skip what the card list skips
+            raise OSError('Kart okuma sinirini asiyor: ' + str(path))
+        return stream.read(limit + 1)
+
+def _card_head(path):
+    """The first 600 characters of a card, as SessionStart reads them."""
+    text = _card_bytes(path, 2400)[:2400].decode('utf-8', 'ignore')
+    return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
 
 def _parse_card_text(text):
     """Parse metadata and body from the same byte snapshot used by a commit check."""
@@ -160,12 +202,11 @@ def session_notice(vault, state=None):
     if folder.is_dir():
         for path in folder.glob('*.md'):
             try:
-                with path.open(encoding='utf-8', errors='ignore') as stream:
-                    head = stream.read(600)
-                status = _card_head_status(head)
+                # A link, pipe or device under a card name is skipped before any read.
+                status = _card_head_status(_card_head(path))
                 # pending() counts only regular files with the literal .md suffix;
                 # glob also finds .MD on Windows for the other two notices.
-                if status == 'bekliyor' and path.name.endswith('.md') and path.is_file():
+                if status == 'bekliyor' and path.name.endswith('.md'):
                     count += 1
                 active += status == 'ajanda'
                 approval += status == 'onay-bekliyor'
