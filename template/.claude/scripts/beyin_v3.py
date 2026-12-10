@@ -1450,6 +1450,7 @@ TERM_DICTIONARY_CAP = 8          # words added per dictionary term, shared acros
 TERM_DICTIONARY_TOTAL_CAP = 16   # words added per query, whatever the number of terms
 TERM_DICTIONARY_MAX_BYTES = 65536
 TERM_DICTIONARY_MAX_LINES = 512
+TERM_DICTIONARY_MAX_PARTS = 32   # distinct terms kept per line; the expansion walks a line per term
 
 
 def _term_dictionary(records, superseded=frozenset()):
@@ -1457,7 +1458,8 @@ def _term_dictionary(records, superseded=frozenset()):
 
     One bounded read of the eligible record, so visibility and exclusion rules apply to it like
     any note. A retired (archived, superseded, ...) or superseded dictionary is ignored, the same
-    gates the default search applies to every note.
+    gates the default search applies to every note. A line keeps its first
+    TERM_DICTIONARY_MAX_PARTS distinct terms; a repeated term adds nothing, so it is dropped.
     """
     for record in records:
         if (record.get('source') == TERM_DICTIONARY_SOURCE and record.get('id') not in superseded
@@ -1476,9 +1478,21 @@ def _term_dictionary(records, superseded=frozenset()):
     for line in rows[:TERM_DICTIONARY_MAX_LINES]:
         line = line.strip()
         if line[:2] in ('- ', '* ') and '=' in line:
-            # Sorted: which words the caps keep must not depend on a process's set order.
-            parts = [sorted(_tokens(part) - STOPWORDS) for part in line[2:].split('=')]
-            lines.append([part for part in parts if part])
+            seen_raw, seen, parts = set(), set(), []
+            for raw_part in line[2:].split('='):
+                raw_part = raw_part.strip()
+                if raw_part in seen_raw:
+                    continue
+                seen_raw.add(raw_part)
+                # Sorted: which words the caps keep must not depend on a process's set order.
+                part = sorted(_tokens(raw_part) - STOPWORDS)
+                key = tuple(part)
+                if part and key not in seen:
+                    seen.add(key)
+                    parts.append(part)
+                    if len(parts) == TERM_DICTIONARY_MAX_PARTS:
+                        break
+            lines.append(parts)
     return lines
 
 
@@ -1492,14 +1506,20 @@ def _dictionary_expansion(dictionary, terms, by_term=None):
     taken = {}
     for parts in dictionary:
         for part in parts:
-            if terms.issuperset(part):
-                words = taken.setdefault(frozenset(part), {})
-                for other in parts:
-                    if other is part:
-                        continue
-                    for token in other:
-                        if len(words) < TERM_DICTIONARY_CAP and token not in terms:
-                            words[token] = None
+            if not terms.issuperset(part):
+                continue
+            words = taken.setdefault(frozenset(part), {})
+            # A full term reads no further: the cap ends the walk instead of only the additions.
+            for other in parts:
+                if len(words) >= TERM_DICTIONARY_CAP:
+                    break
+                if other is part:
+                    continue
+                for token in other:
+                    if token not in terms:
+                        words[token] = None
+                        if len(words) >= TERM_DICTIONARY_CAP:
+                            break
     expanded = dict.fromkeys(token for words in taken.values() for token in words)
     kept = set(list(expanded)[:TERM_DICTIONARY_TOTAL_CAP])
     if by_term is not None:
@@ -2818,7 +2838,10 @@ class MemoryStore:
                 # Strictly below the last direct score, so no later tie-break can move one ahead of it.
                 ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
                 ranked += [(min(weight, ceiling), record) for weight, record in extra]
-                terms = terms | expanded
+                # Excerpt terms per record: a direct match keeps the excerpt of the words it matched,
+                # only a synonym-only note centers its excerpt on the synonyms.
+                wide = terms | expanded
+                terms = {record["id"]: terms if record["id"] in direct else wide for _, record in ranked}
         if mapped:
             typo_fixes.update(mapped)
             for source, targets in mapped.items():
