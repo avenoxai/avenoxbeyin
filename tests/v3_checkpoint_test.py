@@ -348,6 +348,71 @@ class CheckpointTest(unittest.TestCase):
                          "\n## Active Threads\n\n### Aktif İşler\n- eski görev\n- yeni adım\n\n"
                          "## Closed Threads\n\n### Eski İş\n- tamamlandı\n")
 
+    def _hidden_thread_step(self, initial, heading, dry_run=False):
+        threads = self.comp / "Threads.md"
+        threads.write_bytes(initial.encode("utf-8"))
+        result = run_checkpoint(self.sync, self.vault, self.state, {
+            "threads": [{"heading": heading, "next_step": "Kapalı konuya adım"}],
+        }, session="thread-section", dry_run=dry_run)
+        self.assertEqual(threads.read_bytes().decode("utf-8"), initial)
+        if not dry_run:
+            self.assertNotEqual(result["status"], "succeeded")
+        return result["steps"]["threads"]
+
+    def test_next_step_outside_opening_section_is_refused(self):
+        # #1407: the opening shows only the active section, so a step under a closed
+        # heading was reported written yet never seen. The file stays as the user left it.
+        layouts = [("# Threads\n\n## Active Threads\n### Açık konu\n- açık adım\n\n"
+                    f"{closed}\n### Eski iş\n- Bitti.\n") for closed in
+                   ("## Closed Threads", "## Kapalı konular", "## Kapanan")]
+        layouts.append("# Threads\n## Closed Threads\n### Eski iş\n- Bitti.\n## Active Threads\n### Açık\n")
+        # #1412: a BOM right before the active heading must not hide that heading.
+        layouts.append("\ufeff## Active Threads\n### Açık\n- a\n\n## Closed Threads\n### Eski iş\n- b\n")
+        for initial in layouts:
+            for dry_run in (True, False):
+                with self.subTest(initial=initial, dry_run=dry_run):
+                    step = self._hidden_thread_step(initial, "Eski iş", dry_run)
+                    self.assertEqual(step["status"], "needs_attention")
+                    self.assertIn("Eski iş", step["message"])
+
+    def test_batch_with_hidden_heading_writes_no_threads_step(self):
+        threads = self.comp / "Threads.md"
+        initial = ("# Threads\n\n## Active Threads\n### Açık konu\n- açık adım\n\n"
+                   "## Closed Threads\n### Eski iş\n- Bitti.\n").encode("utf-8")
+        threads.write_bytes(initial)
+        result = run_checkpoint(self.sync, self.vault, self.state, {"threads": [
+            {"heading": "Açık konu", "next_step": "Aktif konuya adım"},
+            {"heading": "Eski iş", "next_step": "Kapalı konuya adım"},
+        ]}, session="thread-batch")
+        self.assertEqual(threads.read_bytes(), initial)
+        self.assertEqual(result["steps"]["threads"]["status"], "needs_attention")
+        self.assertIn("no Threads step of this request was written", result["steps"]["threads"]["message"])
+
+    def test_active_heading_below_frontmatter_is_written(self):
+        # The section bounds are body offsets; a long frontmatter must not shift the heading
+        # past the closed boundary.
+        frontmatter = ("---\ntitle: Konular\ndescription: " + "Açık işler, kapanmış işler ve sıradaki adımlar; " * 6
+                       + "\n---\n")
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                initial = (frontmatter + "# Threads\n\n## Active Threads\n### Açık konu\n- açık adım\n\n"
+                           "## Closed Threads\n### Eski iş\n- Bitti.\n").replace("\n", newline)
+                threads = self.comp / "Threads.md"
+                threads.write_bytes(initial.encode("utf-8"))
+                result = run_checkpoint(self.sync, self.vault, self.state, {"threads": [
+                    {"heading": "Açık konu", "next_step": "Önbellek şemasını güncelle"},
+                ]}, session="thread-frontmatter-" + str(len(newline)))
+                self.assertEqual(result["steps"]["threads"], "written")
+                written = threads.read_bytes().decode("utf-8")
+                self.assertIn(f"- açık adım{newline}- Önbellek şemasını güncelle{newline}", written)
+                self.assertIn("- Önbellek şemasını güncelle", excerpt("Threads.md", written))
+
+    def test_next_step_without_active_heading_still_written(self):
+        # Without an active heading the opening shows the whole file, closed part included.
+        initial = "# Threads\n\n### Açık konu\n- açık adım\n\n## Closed Threads\n### Eski iş\n- Bitti.\n"
+        written = self._checkpoint_thread_section(initial, "Eski iş", "yeni adım")
+        self.assertIn("- yeni adım", excerpt("Threads.md", written))
+
     def test_new_thread_precedes_kapanan_heading(self):
         initial = STARTERS["Threads.md"].replace("## Closed Threads", "## Kapanan konular")
         lines = self._checkpoint_thread_section(initial).splitlines()
@@ -544,6 +609,35 @@ class CheckpointTest(unittest.TestCase):
         )
         self.assertEqual(later.get("candidates_resolved"), 1)
         self.assertEqual(list_candidates(self.state, status="candidate"), [])
+
+    def test_long_raw_session_receipt_takes_the_card_and_hook_key(self):
+        # Hermes Desktop passes `local-` + 64 hex (#1415): the card took the hook's key but the
+        # receipt kept the raw value and was refused, leaving a card without its receipt.
+        from beyin_v3_hook import _get_session_receipt
+        raw = "local-" + "ab" * 32
+        key = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]  # the hook's `Receipt session=`
+        req = {"card": {"label": "hermes", "body": "uzun kimlik"},
+               "receipt": {"event_id": "ev-1415", "summary": "uzun kimlik", "refs": ["knowledge/test.md"]}}
+        res = run_checkpoint(self.sync, self.vault, self.state, req, "hermes", raw)
+        self.assertEqual((res["status"], res["steps"]["receipt"]), ("succeeded", "succeeded"), res)
+        receipt = _get_session_receipt(self.state / "memory.sqlite3", "hermes", key, 0)
+        self.assertIsNotNone(receipt)
+        card = next(line for line in (self.comp / "Last-Session.md").read_text(encoding="utf-8").splitlines()
+                    if " · hermes · " in line)
+        self.assertIn(" · hermes · " + key[:8] + " <!-- beyin-checkpoint:", card)
+        # An ID the receipt already accepts is stored as given, byte for byte as before.
+        req["receipt"]["event_id"] = "ev-1415-accepted"
+        accepted = "3f2a9c1e-8b7d-4e2f-9a1b-0c5d6e7f8a9b"
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, req, "hermes", accepted)["status"], "succeeded")
+        with self.sync.store._connect() as db:
+            row = db.execute("SELECT payload FROM receipts WHERE id='ev-1415-accepted'").fetchone()
+        self.assertEqual(json.loads(row[0])["session"], accepted)
+        # A short ID is refused for its characters, not its length: it takes the key too.
+        req["receipt"]["event_id"] = "ev-1415-short"
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, req, "hermes", "kisa.kimlik")["status"], "succeeded")
+        with self.sync.store._connect() as db:
+            row = db.execute("SELECT payload FROM receipts WHERE id='ev-1415-short'").fetchone()
+        self.assertEqual(json.loads(row[0])["session"], hashlib.sha256(b"kisa.kimlik").hexdigest()[:24])
 
     def test_cli_checkpoint_and_human_result(self):
         req_file = Path(self.test_dir) / "checkpoint_req.json"

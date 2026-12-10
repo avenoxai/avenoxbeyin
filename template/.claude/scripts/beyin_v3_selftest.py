@@ -1,6 +1,7 @@
 """Vault-local read-only retrieval self-test command (#675)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import stat
@@ -199,7 +200,7 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     regressed = [m for m in missed if m["query"] in previous_passed_queries]
 
     current_state_payload = {
-        "timestamp": runtime._utc_now() if hasattr(runtime, "_utc_now") else "",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "passed_queries": sorted(passed_query_set),
         "passed": passed,
         "total": total
