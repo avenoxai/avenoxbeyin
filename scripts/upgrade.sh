@@ -185,7 +185,7 @@ PY
 }
 
 assert_writes_stay_in_vault() {
-  set -- ".gitignore" ".claude/settings.json" ".claude/settings.local.json" \
+  set -- ".beyin-version" ".gitignore" ".claude/settings.json" ".claude/settings.local.json" \
          ".claude/scripts/.state/upgrade-manifest.txt" ".claude/scripts/.state/upgrade-stage" \
          ".claude/scripts/.state/.gitkeep" "daily/.gitkeep" "knowledge/concepts/.gitkeep" \
          "knowledge/connections/.gitkeep" "knowledge/index.md" "knowledge/log.md" \
@@ -693,7 +693,12 @@ done
 for F in $BEYIN_SCRIPT_FILES; do
   R="ok"
   if [ ! -s "$V/.claude/scripts/$F" ]; then R="dosya yok veya boş"
-  elif ! python3 -m py_compile "$V/.claude/scripts/$F" >/dev/null 2>&1; then R="derlenmiyor"
+  # Compile in memory only: py_compile would write bytecode into .claude/scripts/__pycache__,
+  # and a link there would carry that write outside the vault.
+  elif ! python3 -c 'import sys
+with open(sys.argv[1], "rb") as f:
+    compile(f.read(), sys.argv[1], "exec", dont_inherit=True)' "$V/.claude/scripts/$F" >/dev/null 2>&1
+  then R="derlenmiyor"
   fi
   gate "script $F" "$R"
 done
@@ -881,6 +886,11 @@ fi
 step "sürüm damgası (son işlem, atomik)"
 # mktemp creates a new file and never opens one that already exists, so nothing planted at a
 # guessable name can redirect this write.
+# mv into a link to a folder would drop the file inside that folder, so the stamp itself must be a
+# regular file or missing (assert_writes_stay_in_vault checked it; check again right here).
+if [ -L "$V/.beyin-version" ] || { [ -e "$V/.beyin-version" ] && [ ! -f "$V/.beyin-version" ]; }; then
+  die ".beyin-version normal bir dosya değil (bağlantı ya da klasör), damga yazılmadı"
+fi
 STAMP_TMP=$(mktemp "$V/.beyin-version.tmp.XXXXXX") || die "damga geçici dosyası oluşturulamadı"
 chmod 644 "$STAMP_TMP" 2>/dev/null || :
 printf '%s\n' "$BEYIN_TARGET_VERSION" > "$STAMP_TMP" || { rm -f "$STAMP_TMP"; die "damga geçici dosyası yazılamadı"; }

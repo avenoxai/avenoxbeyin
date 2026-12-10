@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -70,8 +71,19 @@ class LegacyUpgradeLinkTest(unittest.TestCase):
         env = inherited_env(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / '.config'),
                             GIT_CONFIG_NOSYSTEM='1', PYTHONDONTWRITEBYTECODE='1',
                             BEYIN_BACKUP_ROOT=str(self.home / 'yedek'))
-        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'BEYIN_INVOKED_BY'):
+        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'BEYIN_INVOKED_BY',
+                    'PYTHONPYCACHEPREFIX'):
             env.pop(key, None)
+        # upgrade.sh calls a bare python3. Point it at this interpreter so a build that keeps
+        # bytecode in a central cache folder (sys.pycache_prefix) cannot hide a write into the
+        # vault's __pycache__.
+        shim_dir = self.home / 'python-shim'
+        if not shim_dir.is_dir():
+            shim_dir.mkdir()
+            shim = shim_dir / 'python3'
+            shim.write_text('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable, encoding='utf-8')
+            shim.chmod(0o755)
+        env['PATH'] = str(shim_dir) + os.pathsep + env.get('PATH', '')
         return subprocess.run(['bash', str(UPGRADE), '--vault', str(self.vault), '--stage', stage],
                               cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300)
 
@@ -122,6 +134,49 @@ class LegacyUpgradeLinkTest(unittest.TestCase):
         self.assert_refused(result)
         self.assertIn('.claude/hooks/session-end.sh', result.stdout + result.stderr)
         self.assertEqual(sorted(str(p.relative_to(self.vault)) for p in self.vault.rglob('*')), before)
+
+    def apply_and_fill(self):
+        result = self.upgrade('apply')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The user fills the placeholders between apply and finalize, as apply asks.
+        for folder in ('knowledge', MEMORY_DIR, '.claude/skills'):
+            for path in (self.vault / folder).rglob('*.md'):
+                if path.is_symlink():
+                    continue
+                text = path.read_text(encoding='utf-8')
+                if '{{' in text:
+                    path.write_text(re.sub(r'\{\{[^}]*\}\}', 'dolu', text), encoding='utf-8')
+
+    def test_apply_refuses_a_version_stamp_linked_to_an_outside_folder(self):
+        self.link('.beyin-version', self.outside)
+        self.assert_refused(self.upgrade('apply'))
+
+    def test_finalize_refuses_a_version_stamp_linked_to_an_outside_folder(self):
+        self.apply_and_fill()
+        self.link('.beyin-version', self.outside)
+        result = self.upgrade('finalize')
+        self.assert_refused(result)
+        self.assertIn('.beyin-version', result.stdout + result.stderr)
+
+    def test_finalize_compile_gate_writes_no_bytecode_through_a_linked_cache(self):
+        self.apply_and_fill()
+        self.link('.claude/scripts/__pycache__', self.outside)
+        result = self.upgrade('finalize')
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn('YÜKSELTME TAMAM', output)
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ['shellrc'])
+        self.assertTrue((self.vault / '.beyin-version').is_file())
+        self.assertFalse((self.vault / '.beyin-version').is_symlink())
+
+    def test_finalize_compile_gate_still_rejects_a_broken_script(self):
+        self.apply_and_fill()
+        (self.vault / '.claude/scripts/compile.py').write_text('def bozuk(:\n', encoding='utf-8')
+        result = self.upgrade('finalize')
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn('derlenmiyor', output)
+        self.assertFalse((self.vault / '.beyin-version').exists())
 
     def test_apply_still_upgrades_a_vault_without_links(self):
         result = self.upgrade('apply')
