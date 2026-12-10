@@ -24,6 +24,8 @@ Kurulum şunları yapar:
 
 Kısayol ek paket istemez; Python'un kendisiyle çalışır. Mac'te bir oturum açılış servisi
 (LaunchAgent), Windows'ta oturum açılışında başlayan küçük bir dinleyici tuşu dinler.
+Mac'te LaunchAgent hata çıktısı `~/Library/Logs/beyin-yakala.log` dosyasına yazılır; launchd bu dosyayı
+süreçten önce açtığı için kasa harici bir diskteyse bile yolu kasadan bağımsız kalır.
 Yalnız şablon ve skill istiyorsan: `python3 beyin.py yakala kur --kisayol-yok`.
 
 **Mevcut kurulum:** [#299 güvenlik güncellemesini](YAKALA-GUVENLIK-299.md) aldıktan sonra

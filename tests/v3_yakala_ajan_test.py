@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 from v3_package_helpers import inherited_env, isolate_user_state
+from v3_yakala_pano_test import Entry as _PopupEntry, Label, StringVar
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1899,29 +1900,6 @@ class _PopupRoot(_Widget):
             handler(*args)
 
 
-class _PopupEntry(_Widget):
-    def __init__(self, root, **options):
-        self.text, self.handlers = '', {}
-        root.entry = self
-
-    def bind(self, sequence, handler, add=None):
-        self.handlers[sequence] = handler
-
-    def delete(self, first, last=None):
-        self.text = ''
-
-    def insert(self, index, text):
-        self.text += text
-
-    def get(self):
-        return self.text
-
-    def type(self, text):
-        self.handlers['<KeyPress>'](types.SimpleNamespace(char=text[0], keysym=text[0]))
-        self.insert('end', text)
-        self.handlers['<KeyRelease>'](None)
-
-
 class _PopupCanvas(_Widget):
     def __init__(self, root, **options):
         self.items = {}
@@ -1973,6 +1951,7 @@ class AgentPopupTest(AgentFiles):
         fake = types.ModuleType('tkinter')
         fake.Tk = lambda: root
         fake.Canvas, fake.Entry, fake.TclError = _PopupCanvas, _PopupEntry, RuntimeError
+        fake.Label, fake.StringVar = Label, StringVar
         fake.font = types.ModuleType('tkinter.font')
         fake.font.Font = lambda **options: types.SimpleNamespace(measure=lambda text: len(text) * 6)
         system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})

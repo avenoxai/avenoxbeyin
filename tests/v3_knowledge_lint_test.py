@@ -161,6 +161,18 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertEqual([(link['file_target'], link['display']) for link in links],
                          [('knowledge/plan.md', 'Taslak Plan v2')])
 
+    def test_atx_heading_links_accept_up_to_three_leading_spaces(self):
+        (self.vault / 'b.md').write_text(' ## One\n\n   ## Two Words\n\n    ## Code\n   ##Broken\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#One]] [Two](b.md#two-words) [[b#Code]] [[b#Broken]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Code]]', '[[b#Broken]]'})
+
+    def test_masked_inline_code_is_not_heading_indentation(self):
+        (self.vault / 'b.md').write_text('`C`# Dili\n\n`a`## Notlar\n\n  ## Use `x` now\n## Var Olan\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#Dili]] [[b#Notlar]] [[b#Use `x` now]] [[b#Var Olan]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Dili]]', '[[b#Notlar]]'})
+
     def test_heading_link_needs_the_heading_on_one_line(self):
         (self.vault / 'b.md').write_text('#\nMissing\n## Var Olan\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#Missing]] [[b#Var Olan]]', encoding='utf-8')
@@ -994,6 +1006,19 @@ And another link on line 8: [[Components/Auth]].
         result = linter.lint_vault(self.vault)
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["broken_links_count"], 0)
+
+    def test_markdown_link_query_is_not_part_of_the_filename(self):
+        self._write_notes(self.vault, {
+            'notes/source.md': '[note](target.md?view=1#Details)\n'
+                               '[same](?view=1) [unfinished](<draft.md?view=1)\n'
+                               '[missing](missing.md?view=1)\n'
+                               '[encoded](missing%3Fname.md?view=1)\n'
+                               '[section](<target.md?view=1#Missing>)\n',
+            'notes/target.md': '# Target\n## Details\n',
+        })
+        broken = self._lint_cli()['broken_links']
+        self.assertEqual([(link['line'], link['target']) for link in broken],
+                         [(3, 'missing.md'), (4, 'missing?name.md'), (5, 'target.md')])
 
     def test_markdown_link_target_may_hold_parentheses(self):
         # CommonMark keeps balanced parentheses in a destination, and <...> may hold any; Obsidian

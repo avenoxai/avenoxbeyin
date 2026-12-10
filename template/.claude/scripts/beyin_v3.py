@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime
-from itertools import zip_longest
+from itertools import chain, zip_longest
 import functools
 import difflib
 import hashlib
@@ -475,6 +475,9 @@ CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
+
+
+TASK_SEARCH_FIELDS = ("next_action", "completion_criterion")
 
 
 def _is_task(record):
@@ -1541,14 +1544,14 @@ def _query_compounds(query, terms):
     return terms, alternatives
 
 
-def _fold_query_roots(term_counts, terms, ignored, compounds=None):
+def _fold_query_roots(term_counts, terms, ignored, compounds=None, *, related_counts=()):
     """Count each note's _query_roots occurrences under the query term, in place.
 
     compounds (_query_compounds) fold the same way where neither the term nor its root is in the note.
     """
     term_counts = list(term_counts)
     alternatives = _query_roots(terms, lambda token: sum(1 for counts in term_counts if token in counts), ignored)
-    for counts in term_counts:
+    for counts in chain(term_counts, related_counts):
         for term, root in alternatives.items():
             if root in counts:
                 counts[term] += counts.pop(root)
@@ -2182,7 +2185,7 @@ class MemoryStore:
     CLOSED_TASK_PENALTY = 50.0
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None):
+                       factors=None, task_field_matches_only=frozenset()):
         """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
 
         A raw shared-term count favours whichever note has the largest vocabulary, so one long
@@ -2208,7 +2211,7 @@ class MemoryStore:
                 weight *= factors[record["id"]]
             if name_scores and record["id"] in name_scores:
                 weight += self.NAME_MATCH_WEIGHT * name_scores[record["id"]]
-            if is_due_task(record, today_iso):
+            if record["id"] not in task_field_matches_only and is_due_task(record, today_iso):
                 weight += self.DUE_BONUS
             elif allowed_statuses is None and _is_closed_task(record):
                 weight -= self.CLOSED_TASK_PENALTY
@@ -2424,6 +2427,17 @@ class MemoryStore:
                         if not _path_key(str(record.get("source", ""))).startswith("receipts/")
                         and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
                              or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
+        screen_task_fields = False
+        redact_task_fields = None
+        if explicit and not strict and not snapshot:
+            try:
+                from beyin_v3_preferences import read as read_preferences
+                screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
+                if screen_task_fields:
+                    from beyin_v3_secrets import redact as redact_task_fields
+            except (ImportError, OSError, ValueError):
+                # Standalone readers and invalid settings cannot safely expose these fields.
+                screen_task_fields = True
         scanned = []
         for record in eligible:
             if record["id"] in superseded:
@@ -2435,6 +2449,14 @@ class MemoryStore:
                 key = _path_key(source)
                 if source.startswith(self.STRICT_EXCLUDE) and not _matches_keep(key, strict_keep_prefixes):
                     continue
+            if screen_task_fields and _is_task(record):
+                # Hand-edited Markdown can carry unscreened metadata in an existing index.
+                record = dict(record)
+                for key in TASK_SEARCH_FIELDS:
+                    if redact_task_fields is None:
+                        record.pop(key, None)
+                    elif isinstance(record.get(key), str):
+                        record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
             scanned.append(record)
         multi = also is not None and also != query
         if multi and today is None:
@@ -2512,6 +2534,7 @@ class MemoryStore:
         ranked = []
         vocabularies = {}
         term_counts = {}
+        task_counts_without_fields = {}
         name_scores = {}
         methods = {}
         if terms and count_cache is None:
@@ -2540,13 +2563,22 @@ class MemoryStore:
                 search_body = _STOCK_RULE_HEADING.sub("", search_body)
             counts = (count_cache.counts(search_body + " " + _json(record["facts"]) + " " + title_text + " " + alias_text + " " + source_stem)
                       if terms else Counter())
+            if terms and explicit and not strict and not snapshot and _is_task(record):
+                fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS
+                                  if isinstance(record.get(key), str))
+                if fields.strip():
+                    # A new metadata-only hit can earn lexical weight but must not jump to the
+                    # top of an unrelated search just because the task is overdue.
+                    task_counts_without_fields[record["id"]] = counts.copy()
+                    counts.update(count_cache.counts(fields))
             for stopword in STOPWORDS & counts.keys():
                 del counts[stopword]
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score
         # Root use is counted over every scanned note, so the counts are final only after the scan.
-        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds)
+        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds,
+                          related_counts=task_counts_without_fields.values())
         for record in scanned:
             vocabulary = set(term_counts[record["id"]])
             vocabularies[record["id"]] = vocabulary
@@ -2576,15 +2608,15 @@ class MemoryStore:
                             typo_fixes[term], methods[term] = expansion
                 fixes.update(typo_fixes[term])
             fixes -= terms
+            if fixes:
+                terms = terms | fixes
+                seen = {record["id"] for _, record in ranked}
+                ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
+                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in scanned
+                           if record["id"] not in seen
+                           and terms & vocabularies[record["id"]]]
         synonyms = {}
         expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
-        if fixes:
-            terms = terms | fixes
-            seen = {record["id"] for _, record in ranked}
-            ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
-            ranked += [(len(terms & vocabularies[record["id"]]), record) for record in eligible
-                       if record["id"] in vocabularies and record["id"] not in seen
-                       and terms & vocabularies[record["id"]]]
         if strict and not snapshot:
             ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=name_scores,
                                        today=today, allowed_statuses=allowed_statuses)
@@ -2596,9 +2628,12 @@ class MemoryStore:
                 if min_shared > 1 or dominant_weight < 1:
                     ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
                                                            name_scores, min_shared, dominant_weight)
+            field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                          if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
-                                         today=today, allowed_statuses=allowed_statuses, factors=factors)
+                                         today=today, allowed_statuses=allowed_statuses, factors=factors,
+                                         task_field_matches_only=field_only)
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}

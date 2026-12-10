@@ -261,8 +261,9 @@ göre sıralar, en yenisini korur.
   aynı vault'ta son 45 dakikada etkin başka bir oturum varsa ilk isteminde tek satırlık bir
   uyarı alır ([PREFERENCES.md](PREFERENCES.md#paralel-oturum-bildirimi)). Oturumlar vault kökündeki
   hafif `.presence/<session_id[:24]>.json` dosyaları ve makine-yerel runtime işaretleri ile
-  senkronize edilir; oturum kapandığında (`SessionEnd`) dosya temizce silinir, 45 dakikadan eski
-  işaretler otomatik elenir ([#205](https://github.com/avenoxai/avenoxbeyin/issues/205)).
+  senkronize edilir; oturum kapandığında (`SessionEnd`) dosya temizce silinir. Son 45 dakikada
+  istem almamış oturum uyarıda sayılmaz; kalan işaret dosyası 24 saat sonra silinir
+  ([#205](https://github.com/avenoxai/avenoxbeyin/issues/205)).
   Oturumun kendi `.presence` kaydının zaman damgası ileri tarihliyse, bir sonraki gerçek istemde
   kayıt cihazın o anki saatiyle yenilenir.
 - **Çakışma çözülmeden oturum açma:** `pull --rebase` çakışmada durduğunda dosyada
