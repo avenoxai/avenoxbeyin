@@ -91,7 +91,8 @@ def _safe(store, value):
     # Scan raw strings too: JSON escapes a newline as \n, which hides a line-leading key.
     text = json.dumps(value, ensure_ascii=False) + '\n' + '\n'.join(_strings(value))
     _, count = redact(text, store.state_dir)
-    if count:
+    from beyin_v3_secrets import recovery_phrase_paths  # a phrase split over values, one word each
+    if count or recovery_phrase_paths(value):
         raise ValueError('advisor_sensitive_input')
 
 

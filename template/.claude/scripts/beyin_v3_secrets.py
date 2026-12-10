@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 import base64
 import binascii
+import bisect
 import json
 import re
 import unicodedata
@@ -237,16 +238,16 @@ def _prefixed(prefix, rest):
 # of every line). Between two words only list filler counts: spaces of any kind, the
 # separators , ; . / | and quotes, brackets, bullets and dashes (- * + • – — · ◦ ▪), up
 # to two line breaks, each followed by any quote marks (> of a blockquote or callout),
-# and one list number (with a colon, as in a YAML map), so a numbered list, a Markdown
-# table, a callout or a JSON array keeps the run. Code operators (= _ < >, a colon
-# that is not after a number) break it. Prose breaks such a run quickly: a short word
+# and one list number (with a colon, as in a YAML map, quoted or not as in a JSON map), so
+# a numbered list, a Markdown table, a callout, a JSON array or a numbered JSON map keeps
+# the run. Code operators (= _ < >, a colon that is not after a number) break it. Prose breaks such a run quickly: a short word
 # (a, to, is, the) or any Turkish word is not on the list.
 # Only a candidate run reaches the word check, so ordinary text costs one regex scan.
 _PHRASE_WORD = r"(?<![^\W_])(?:[a-z]{3,8}|[A-Z][a-z]{2,7}|[A-Z]{3,8})(?![^\W_])"
 _PHRASE_FILL = r"""(?:[^\S\r\n]|[,;./|"'`()\[\]*+•–—·◦▪#-]){0,16}"""
 _PHRASE_QUOTE = r"(?:[^\S\r\n]{0,16}>){0,8}"
 _PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHRASE_FILL
-               + r"){0,2}(?:\d{1,3}:?" + _PHRASE_FILL + r")?)")
+               + r"){0,2}(?:\d{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
 _PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
 _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 _PHRASE_MIN_WORDS = 12
@@ -818,8 +819,30 @@ def secret_field(value, state, field, key=None):
     Pure: the same detectors as redact(), nothing is recorded or written. Returns None when
     the request is clean; the secret itself is never part of the answer. Like the metadata
     filter's facts walk, a string is also read with the nearest object key in front of it
-    (`password: ...`, plain and JSON-quoted), and list elements keep that key.
+    (`password: ...`, plain and JSON-quoted), and list elements keep that key. A recovery
+    phrase split over several strings (a list, a numbered map, one key per word) is found
+    by reading all the values together once, see recovery_phrase_paths().
     """
+    found = _secret_field(value, state, field, key)
+    if found or isinstance(value, str):
+        return found
+    runs = recovery_phrase_paths(value)
+    if not runs:
+        return None
+    # Name the innermost field that holds the whole phrase (the list, the map).
+    shared = runs[0][0]
+    for path in runs[0][1:]:
+        while path[:len(shared)] != shared:
+            shared = shared[:-1]
+    node = value
+    for part in shared:
+        field = (f'{field}[{part}]' if isinstance(node, (list, tuple))
+                 else (field + '.' if field else '') + (str(part) or "''"))
+        node = node[part]
+    return field
+
+
+def _secret_field(value, state, field, key=None):
     if isinstance(value, str):
         candidates = [value] if key is None else [
             value, key + ': ' + value, key + ': ' + json.dumps(value, ensure_ascii=False)]
@@ -829,43 +852,62 @@ def secret_field(value, state, field, key=None):
         return field if key is not None and redact(key + ': ' + json.dumps(value), state)[1] else None
     if isinstance(value, dict):
         for name, item in value.items():
-            if secret_field(name, state, 'key'):
+            if _secret_field(name, state, 'key'):
                 # A field name is shown to the caller: never spell out a secret used as one.
                 return (field or 'the request') + ' (an object key)'
-            found = secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
-                                 name if isinstance(name, str) else None)
+            found = _secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
+                                  name if isinstance(name, str) else None)
             if found:
                 return found
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
-            found = secret_field(item, state, f'{field}[{index}]', key)
+            found = _secret_field(item, state, f'{field}[{index}]', key)
             if found:
                 return found
-        # A secret split over the elements (a recovery phrase, one word each) is only
-        # visible when the list is read as one text.
-        joined = list_text(value)
-        if joined is not None:
-            return secret_field(joined, state, field, key)
     return None
 
 
-def list_text(items):
-    """The string elements of a list, nested lists included, one per line; None for fewer than two.
+def recovery_phrase_paths(value, sequences=(list, tuple)):
+    """Recovery phrases split over the string values of a structured value, as paths.
 
-    A detector that needs several words together (a recovery phrase) reads a list through this,
-    in the outside-the-vault check and in the metadata filter alike."""
-    strings = []
-
-    def collect(value):
-        for item in value:
-            if isinstance(item, str):
-                if item.strip():  # an empty element must not space the words apart
-                    strings.append(item)
-            elif isinstance(item, (list, tuple)):
-                collect(item)
-
-    collect(items)
-    return '\n'.join(strings) if len(strings) > 1 else None
+    A phrase sent one word per list element, per numbered key or per object is in no
+    single string. Here every string value (object keys left out; an empty one, or one
+    that is only a number, is a list number and is skipped) is read in order, one per
+    line, and the phrase detector runs once over that text, whatever the nesting depth.
+    Returns one list per phrase found, holding the path (a tuple of keys and indexes) of
+    every string the phrase touches; empty when there is none. Pure and linear."""
+    leaves, stack = [], [((), value)]
+    while stack:
+        path, item = stack.pop()
+        if isinstance(item, str):
+            bare = item.strip()
+            if bare and not bare.isdecimal():
+                leaves.append((path, item))
+        elif isinstance(item, dict):
+            stack.extend(((*path, name), child) for name, child in reversed(item.items()))
+        elif isinstance(item, sequences):
+            stack.extend(((*path, index), child) for index, child in reversed(list(enumerate(item))))
+    if len(leaves) < 2:
+        return []
+    starts, offset = [], 0
+    for _, text in leaves:
+        starts.append(offset)
+        offset += len(text) + 1
+    joined = '\n'.join(text for _, text in leaves)
+    positions = []
+    probe = _without_format(joined, positions)
+    runs = []
+    for match in _RECOVERY_PHRASE.finditer(probe):
+        start, end = match.span()
+        if positions:
+            start, end = positions[start], positions[end - 1] + 1
+        index = bisect.bisect_right(starts, start) - 1
+        paths = []
+        while index < len(leaves) and starts[index] < end:
+            paths.append(leaves[index][0])
+            index += 1
+        runs.append(paths)
+    return runs
 
 
 # The BIP39 English wordlist (2048 words, bitcoin/bips bip-0039/english.txt). Its

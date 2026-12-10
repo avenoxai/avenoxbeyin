@@ -89,6 +89,9 @@ COPIED_LAYOUTS = (
     ' · '.join(_WORDS_12),
     '\n'.join('◦ ' + word for word in _WORDS_12),
     '\n'.join('▪ ' + word for word in _WORDS_12),
+    # A numbered JSON map, as front matter stores one, compact and indented.
+    '{' + ', '.join(f'"{n}": "{word}"' for n, word in enumerate(_WORDS_12, 1)) + '}',
+    '{\n' + ',\n'.join(f'    "{n}": "{word}"' for n, word in enumerate(_WORDS_12, 1)) + '\n}',
 )
 SEED_PROSE = (
     # Eleven wordlist words, one short of a phrase, in any case or layout.
@@ -233,6 +236,16 @@ class RecoveryPhraseListTest(unittest.TestCase):
             {'yedek': [{'kelimeler': list(_WORDS_12)}]},
             {'yedek': [[*_WORDS_12[:6]], [*_WORDS_12[6:]]]},
             {'kelimeler': [f'{n}. {word}' for n, word in enumerate(_WORDS_12, 1)]},
+            # The same phrase split over an object: a numbered map, a list of objects, one
+            # key per word, two halves under two keys.
+            {'kurtarma_kelimeleri': {str(n): word for n, word in enumerate(_WORDS_12, 1)}},
+            {'kurtarma': [{'no': n, 'kelime': word} for n, word in enumerate(_WORDS_12, 1)]},
+            {'kurtarma': [{'no': str(n), 'kelime': word} for n, word in enumerate(_WORDS_12, 1)]},
+            {f'kelime_{n}': word for n, word in enumerate(_WORDS_12, 1)},
+            {'ilk': list(_WORDS_12[:6]), 'son': list(_WORDS_12[6:])},
+            # A masked element before the words must not stop the words from being read.
+            {'cuzdan': ['Şifre: ' + VALUE] + list(_WORDS_12)},
+            {'cuzdan': {'sifre': VALUE, **{str(n): word for n, word in enumerate(_WORDS_12, 1)}}},
         )
 
     def test_the_outside_write_check_reads_a_list_as_one_text(self):
@@ -241,8 +254,12 @@ class RecoveryPhraseListTest(unittest.TestCase):
             with self.subTest(facts=facts):
                 found = secret_field(request, self.state, '')
                 self.assertIsNotNone(found)
-                self.assertTrue(found.startswith('metadata.facts.'), found)
+                self.assertTrue(found.startswith('metadata.facts'), found)
         self.assertEqual(secret_field(list(_WORDS_12), self.state, '--tag'), '--tag')
+        # The answer names the field that holds the whole phrase, never a word of it.
+        numbered = {str(n): word for n, word in enumerate(_WORDS_12, 1)}
+        self.assertEqual(secret_field({'metadata': {'facts': {'kelimeler': numbered}}}, self.state, ''),
+                         'metadata.facts.kelimeler')
         self.assertEqual(secret_field(tuple(_WORDS_12), self.state, 'stdin'), 'stdin')
 
     def test_the_write_filter_masks_a_facts_list(self):
@@ -252,7 +269,7 @@ class RecoveryPhraseListTest(unittest.TestCase):
                 result = self.engine.note_create(f'notes/liste-{n}.md', 'Cüzdan yedeği.\n',
                                                  metadata={'facts': facts})
                 stored = (self.vault / result['source']).read_text(encoding='utf-8')
-                for word in ('sausage', 'useful', 'yellow'):
+                for word in ('sausage', 'useful', 'yellow', VALUE.lower()):
                     self.assertNotIn(word, stored.lower())
                 self.assertIn('[REDACTED]', stored)
                 self.assertGreaterEqual(result['redacted'], 1)
@@ -276,6 +293,48 @@ class RecoveryPhraseListTest(unittest.TestCase):
         self.assertEqual(result['redacted'], 0)
         stored = (self.vault / result['source']).read_text(encoding='utf-8')
         self.assertIn('sausage', stored)
+        others = (
+            {'harita': {str(n): word for n, word in enumerate(_WORDS_12[:11], 1)}},
+            {'kayitlar': [{'no': n, 'kelime': word} for n, word in enumerate(_WORDS_12[:11], 1)]},
+            # Short values under a secret-like key are not one long value when read together.
+            {'token': ['none', 'expired'], 'parola': ['güçlü', 'uzun'], 'secret': ['yok', 'var']},
+        )
+        for n, facts in enumerate(others):
+            with self.subTest(facts=facts):
+                self.assertIsNone(secret_field({'metadata': {'facts': facts}}, self.state, ''))
+                result = self.engine.note_create(f'notes/diger-{n}.md', 'Etiketler.\n',
+                                                 metadata={'facts': facts})
+                self.assertEqual(result['redacted'], 0)
+
+    def test_only_the_strings_of_the_phrase_are_masked(self):
+        save(self.vault, {'secret_filter': True})
+        facts = {'proje': 'Cüzdan yedeği', 'tarih': '2026-12-10',
+                 'kelimeler': {str(n): word for n, word in enumerate(_WORDS_12, 1)}}
+        result = self.engine.note_create('notes/kismi.md', 'Yedek.\n', metadata={'facts': facts})
+        self.assertEqual(result['redacted'], 1)
+        stored = (self.vault / result['source']).read_text(encoding='utf-8')
+        self.assertIn('Cüzdan yedeği', stored)
+        self.assertIn('2026-12-10', stored)
+        self.assertNotIn('sausage', stored)
+        self.assertEqual(stored.count('[REDACTED]'), 12)
+
+    def test_a_deeply_nested_request_is_read_once(self):
+        # Every level used to join and read all the strings below it again.
+        nested = ['x' * 20000, 'y' * 20000]
+        for _ in range(300):
+            nested = [nested]
+        self.assertIsNone(secret_field({'metadata': {'facts': {'k': nested}}}, self.state, ''))
+        self.assertEqual(self.engine._protect_metadata({'facts': {'k': nested}})[1], 0)
+
+    def test_the_jev_gate_refuses_a_phrase_split_over_values(self):
+        import types
+        from beyin_v3_jev import _safe
+        store = types.SimpleNamespace(state_dir=self.state)
+        for facts in self.facts_cases():
+            with self.subTest(facts=facts):
+                with self.assertRaises(ValueError):
+                    _safe(store, {'facts': facts})
+        _safe(store, {'facts': {'etiketler': list(_WORDS_12[:11]), 'durum': ['none', 'expired']}})
 
     def test_the_cli_refuses_or_masks_callouts_and_facts_lists(self):
         import json
@@ -289,9 +348,17 @@ class RecoveryPhraseListTest(unittest.TestCase):
                '--state', str(self.state), '--json']
         callout = COPIED_LAYOUTS[14]
         self.assertTrue(callout.startswith('> [!warning]'))
+        numbered = {str(n): word for n, word in enumerate(_WORDS_12, 1)}
         payloads = (('callout', {'text': callout}),
                     ('facts', {'text': 'Cüzdan yedeği.',
-                               'metadata': {'facts': {'kurtarma_kelimeleri': list(_WORDS_12)}}}))
+                               'metadata': {'facts': {'kurtarma_kelimeleri': list(_WORDS_12)}}}),
+                    ('map', {'text': 'Cüzdan yedeği.', 'metadata': {'facts': {'kelimeler': numbered}}}),
+                    ('objects', {'text': 'Cüzdan yedeği.', 'metadata': {'facts': {'kurtarma': [
+                        {'no': n, 'kelime': word} for n, word in enumerate(_WORDS_12, 1)]}}}),
+                    ('keys', {'text': 'Cüzdan yedeği.', 'metadata': {'facts': {
+                        f'kelime_{n}': word for n, word in enumerate(_WORDS_12, 1)}}}),
+                    ('masked-first', {'text': 'Cüzdan yedeği.', 'metadata': {'facts': {
+                        'cuzdan': ['Şifre: ' + VALUE] + list(_WORDS_12)}}}))
 
         def create(name, cwd, payload):
             done = subprocess.run(cli + ['note-create'], cwd=cwd, env=env, capture_output=True,
@@ -311,6 +378,7 @@ class RecoveryPhraseListTest(unittest.TestCase):
                 done, stored = create(name + '-in', self.vault, payload)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertNotIn('sausage', stored)
+                self.assertNotIn(VALUE, stored)
                 self.assertIn('[REDACTED]', stored)
 
 
