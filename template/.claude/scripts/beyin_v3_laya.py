@@ -21,7 +21,9 @@ Nothing here writes files or reads credentials; the client passes LAYA_API_KEY i
 import hashlib
 import json
 import math
+import queue
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -289,14 +291,46 @@ def call(url, body, key, timeout, *, requests, model, sent, guard=None, send=Non
     return dict(model='laya:' + model, answers=answers, usage=dict(input_tokens=input_tokens, output_tokens=0))
 
 
+def _read_health(url, timeout):
+    request = urllib.request.Request(url, method='GET')
+    with _opener().open(request, timeout=timeout) as response:
+        return response.read(4097)
+
+
+def _within(timeout, function, *args):
+    """`function(*args)` in a daemon thread; TimeoutError once `timeout` seconds have passed.
+
+    A socket timeout bounds each recv only, so a peer that sends a byte now and then would
+    hold the caller as long as it likes. A timed-out worker may finish its single request in
+    the background; nothing waits for it and nothing retries it.
+    """
+    output = queue.Queue(maxsize=1)
+
+    def run():
+        try:
+            output.put((True, function(*args)))
+        except Exception as exc:
+            output.put((False, exc))
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        success, value = output.get(timeout=timeout)
+    except queue.Empty:
+        raise TimeoutError('deadline_exceeded') from None
+    if not success:
+        raise value
+    return value
+
+
 def health(base_url, timeout=1.0):
-    """One GET /health on the configured loopback server. Returns only bounded fields."""
+    """One GET /health on the configured loopback server. Returns only bounded fields.
+
+    `timeout` is the total deadline for connecting, the headers and the body. A reply nested
+    too deeply to parse is response_invalid, like any other malformed reply.
+    """
     started = time.monotonic()
     result = dict(reachable=False)
     try:
-        request = urllib.request.Request(_root(base_url) + '/health', method='GET')
-        with _opener().open(request, timeout=timeout) as response:
-            raw = response.read(4097)
+        raw = _within(timeout, _read_health, _root(base_url) + '/health', timeout)
         result['reachable'] = True
         data = json.loads(raw) if len(raw) <= 4096 else None
         if not isinstance(data, dict):
@@ -306,7 +340,7 @@ def health(base_url, timeout=1.0):
         result.update(reachable=True, code='http_error',
                       http_status=exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else None)
         return result
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, RecursionError) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         if isinstance(exc, ValueError) and str(exc) == 'endpoint_invalid':
             result['code'] = 'endpoint_invalid'
