@@ -2,7 +2,6 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
-import json
 import os
 import shutil
 import sqlite3
@@ -221,13 +220,16 @@ def _write_atomic(path, data):
         raise
 
 
-def _record(vault, imports, key, entry):
+def _record(vault, imports, key, entry, fits):
     """Add one import to the record, atomically; return an undo that puts the previous bytes back."""
     path = vault / imports.RECORD
     data, previous = imports.load_record(vault)  # again, under the skill lock: a damaged record stops here
+    if not imports.record_fits(data, *fits):
+        raise ValueError('the import record ' + imports.RECORD + ' would grow past ' + imports._size_text() +
+                         ' with this import; nothing was imported')
     data = data if data is not None else {'version': imports.RECORD_VERSION, 'names_are_untrusted': True, 'imports': {}}
     data['imports'][key] = entry  # a new import of a name whose skill is gone replaces its old entry
-    _write_atomic(path, (json.dumps(data, ensure_ascii=True, indent=2) + '\n').encode('ascii'))
+    _write_atomic(path, imports.record_bytes(data))
 
     def undo():
         try:
@@ -264,7 +266,7 @@ def import_skill(vault, state, source, name=None, mode=None, *, expect_sha256=No
         if secret_field(origin, state, '--origin'):
             raise ValueError('--origin holds what looks like a secret; nothing was written')
         origin = imports._escape(origin)[0]
-    imports.read_record(vault)  # a damaged or newer record is never overwritten
+    record_now = imports.read_record(vault)  # a damaged or newer record is never overwritten
     bounded = not allow_large
     scanned = imports.scan(source, bounded)
     if scanned['large'] and bounded:
@@ -272,6 +274,9 @@ def import_skill(vault, state, source, name=None, mode=None, *, expect_sha256=No
                          'review it and pass --allow-large to import it; nothing was written')
     if expected is not None and scanned['digest'] != expected:
         raise ValueError('skill folder does not match --expect-sha256; nothing was written')
+    if not imports.record_fits(record_now, name, source.name, scanned):
+        raise ValueError('the import record ' + imports.RECORD + ' would grow past ' + imports._size_text() +
+                         ' with this import; nothing was written')
     _tree(source,source)  # Reject all nested symlinks before importing assets.
     done = {}
 
@@ -284,7 +289,7 @@ def import_skill(vault, state, source, name=None, mode=None, *, expect_sha256=No
                              '; nothing was imported')
         when = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
         entry = imports.record_entry(name, source.name, copied, origin, expected is not None, when)
-        undo = _record(vault, imports, imports.record_key(name), entry)
+        undo = _record(vault, imports, imports.record_key(name), entry, (name, source.name, copied))
         done.update(name=entry['name'], tree_sha256=entry['tree_sha256'], pinned=entry['pinned'],
                     record=imports.RECORD)
         return undo

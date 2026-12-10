@@ -214,7 +214,10 @@ class RecordFileTest(Fixture):
     def test_a_damaged_or_newer_record_is_never_overwritten(self):
         source = self.package()
         contents = [b'not json', b'[]', b'{"version": 2, "imports": {}}', b'{"version": 1, "imports": []}',
-                    b'{"version": true, "imports": {}}', b'{"imports": {}}', b'\xff\xfe', b'']
+                    b'{"version": true, "imports": {}}', b'{"imports": {}}', b'\xff\xfe', b'',
+                    # N4: a repeated key would be dropped by a rewrite, so such a record is not one this version knows.
+                    b'{"version": 1, "version": 1, "imports": {}}',
+                    b'{"version": 1, "imports": {"a": {"pinned": true}, "a": {}}}']
         cases = [(content, None) for content in contents] + [(None, 'folder')]
         if POSIX:
             cases.append((None, 'link'))
@@ -239,6 +242,43 @@ class RecordFileTest(Fixture):
                     skills.import_skill(vault, state, source)
                 self.assertEqual(self.snapshot(vault, state, source), before)
                 self.assertIsNone(imports.drift(vault, 'ornek'))
+
+    def test_the_record_has_a_size_bound_the_writer_keeps(self):
+        """D4: the writer never writes a record its reader would refuse; both say it is the size."""
+        self.assertEqual(imports.MAX_RECORD_BYTES, 8 * 1024 * 1024)
+        vault, state = self.fresh('tavan')
+        skills.import_skill(vault, state, self.package('ilk'))
+        size = (vault / imports.RECORD).stat().st_size
+        source = self.package('ikinci')
+        with mock.patch.object(imports, 'MAX_RECORD_BYTES', imports.ORIGIN_RESERVE + size + 10):
+            plan = imports.review(source, vault=vault)
+            self.assertIs(plan['importable'], False)
+            self.assertIn({'code': 'import_record_full', 'path': imports.RECORD}, plan['findings'])
+            before = self.snapshot(vault, state, source)
+            with self.assertRaisesRegex(ValueError, 'grow past .*nothing was written'):
+                skills.import_skill(vault, state, source)
+            self.assertEqual(self.snapshot(vault, state, source), before)
+        with mock.patch.object(imports, 'MAX_RECORD_BYTES', size - 1):
+            with self.assertRaisesRegex(ValueError, 'larger than'):
+                imports.read_record(vault)
+
+    def test_long_text_in_the_record_is_cut_before_it_is_escaped(self):
+        """D3 and M18: a tampered record cannot make the plan process megabytes, nor show them."""
+        vault = self.fresh('uzun')[0]
+        (vault / imports.RECORD).write_text(json.dumps({'version': 1, 'imports': {'ornek': {
+            'imported_at': 'A' * 10 ** 6, 'files': [{'path': 'B' * 10 ** 6, 'sha256': 'x'}]}}}), encoding='utf-8')
+        seen = []
+        real = imports._escape
+
+        def measured(text):
+            seen.append(len(text))
+            return real(text)
+
+        with mock.patch.object(imports, '_escape', side_effect=measured):
+            plan = imports.review(self.package(), vault=vault)
+        self.assertLessEqual(max(seen), 2 * imports.MAX_PATH_CHARS)
+        self.assertLessEqual(len(plan['imported']['imported_at']), imports.MAX_PATH_CHARS + 3)
+        self.assertLessEqual(len(plan['imported']['files_removed'][0]), imports.MAX_PATH_CHARS + 3)
 
     def test_unknown_fields_and_entries_are_kept(self):
         vault, state = self.fresh('ileri')

@@ -79,7 +79,8 @@ Bulgu kodları:
 | `invalid_name` | Ad içe aktarmanın kabul etmediği biçimde ya da tek ad için 255 baytı (Windows'ta 255 karakteri) aşıyor; içe aktarma reddeder |
 | `name_taken` | Skill köklerinden birinde aynı adlı bir öğe var (skill, dosya ya da kırık sembolik bağ); içe aktarma reddeder |
 | `skill_root` | Kasadaki bir skill kökü ya da onu taşıyan klasör (`.agents` gibi) klasör değil, okunamıyor ya da kasa dışına çıkıyor; içe aktarma reddeder |
-| `import_record` | Kasadaki `.beyin-imports.json` okunamıyor, bozuk, bağ ya da bu sürümün tanımadığı biçimde; içe aktarma onu ezmemek için reddeder |
+| `import_record` | Kasadaki `.beyin-imports.json` okunamıyor, bozuk, bağ, 8 MiB'tan büyük ya da bu sürümün tanımadığı biçimde; içe aktarma onu ezmemek için reddeder |
+| `import_record_full` | Bu içe aktarmayla köken kaydı boyut sınırını (8 MiB, `--origin` için 4 KiB pay ayrılarak) aşar; içe aktarma reddeder |
 | `frontmatter` | `SKILL.md` başlığı yok ya da `name` ve `description` alanları eksik |
 | `frontmatter_capability` | `SKILL.md` başlığında `hooks` ya da `allowed-tools` anahtarı var; değeri gösterilmez |
 | `executable` | Çalıştırılabilir dosya, betik uzantılı dosya ya da `#!` ile başlayan dosya |
@@ -186,9 +187,15 @@ ekler. Dosya kasayla birlikte eşitlenir; durum klasöründe değildir.
   yazılır. O yer değiştirme başarısız olursa kaydın önceki baytları geri konur (ya da yeni dosya
   silinir); geri koyma da başarısız olursa hata bunu açıkça söyler. Kayıt yazılamazsa skill köklere
   girmez.
-- Okuyan kod bilmediği alanı ve girdiyi reddetmez, korur. Dosya bozuksa, bir bağsa ya da `version`
-  değeri 1 değilse içe aktarma onu ezmez, açık bir hatayla durur; inceleme bunu `import_record`
-  bulgusuyla gösterir.
+- Okuyan kod bilmediği alanı ve girdiyi reddetmez, korur. Dosya bozuksa, bir bağsa, aynı anahtarı
+  iki kez taşıyorsa (yeniden yazmak birini sessizce düşürürdü) ya da `version` değeri 1 değilse içe
+  aktarma onu ezmez, açık bir hatayla durur; inceleme bunu `import_record` bulgusuyla gösterir.
+- Kayıt en çok 8 MiB olur: her inceleme ve içe aktarma onu baştan okur. Varsayılan sınırlarla bir
+  içe aktarma en çok 2000 dosya, yaklaşık 250 KiB kayıt getirir; sıradan bir skill 1 KiB civarıdır.
+  Yazan kod okuyanın reddedeceği bir kayıt yazmaz: içe aktarma kaydı sınırın ötesine taşıyacaksa
+  hiçbir şey yazmadan durur ve bunu söyler (`import_record_full`).
+- Kayıttan okunan metin çıktıya girmeden önce kesilir, sonra kaçışlanır: eşitlenen bir kasada
+  kurcalanmış bir kayıt da dış metin gibi okunur.
 - Aynı adla yeni bir içe aktarma ancak o skill köklerden kaldırıldıktan sonra mümkündür ve eski
   girdinin yerine geçer.
 

@@ -35,13 +35,16 @@ CHUNK = 64 * 1024
 # The import record: vault-relative, synced with the vault, written only by beyin_v3_skills.import_skill.
 RECORD = '.beyin-imports.json'
 RECORD_VERSION = 1
-MAX_RECORD_BYTES = 64 * 1024 * 1024
+# Read whole and parsed by every plan and import. A default-bounded import records at most 2000 files, about
+# 250 KiB; a usual skill about 1 KiB: thousands of imports fit, and a plan still reads it in well under a second.
+MAX_RECORD_BYTES = 8 * 1024 * 1024
+ORIGIN_RESERVE = 4096  # room kept for --origin (at most 203 shown characters), which the plan cannot know
 FINDINGS = ('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'import_record',
-            'frontmatter', 'frontmatter_capability', 'executable', 'hook_definition', 'mcp_definition',
+            'import_record_full', 'frontmatter', 'frontmatter_capability', 'executable', 'hook_definition', 'mcp_definition',
             'agent_definition', 'vcs_directory', 'env_file', 'large_file', 'large_tree', 'odd_path', 'unreadable')
 # large_tree refuses unless the caller passes allow_large (--allow-large).
 REFUSED = frozenset(('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_root', 'import_record',
-                     'large_tree', 'unreadable'))
+                     'import_record_full', 'large_tree', 'unreadable'))
 SCRIPT_SUFFIXES = frozenset(('.sh', '.bash', '.zsh', '.fish', '.command', '.py', '.pyw', '.js', '.mjs', '.cjs',
                              '.ts', '.rb', '.pl', '.php', '.lua', '.ps1', '.psm1', '.bat', '.cmd', '.vbs', '.exe',
                              '.dll', '.so', '.dylib', '.jar', '.appimage'))
@@ -74,14 +77,17 @@ def _cut(text, limit):
 
 def _name(text):
     """(shown, odd): one name as NFC, visible characters only, bounded; odd if anything was changed."""
-    shown, odd, last = '', False, None  # last: the previous shown character; None at the start or after an escape
+    pieces, odd, last = [], False, None  # last: the previous shown character; None at the start or after an escape
     for ch in unicodedata.normalize('NFC', text):
         category = unicodedata.category(ch)
         if (ch == '\\' or ord(ch) in INVISIBLE or (category[0] in 'CZ' and ch != ' ')
                 or (category in ('Mn', 'Me') and last in (None, ' '))):
-            shown, odd, last = shown + ('\\u%04x' if ord(ch) <= 0xFFFF else '\\U%08x') % ord(ch), True, None
+            pieces.append(('\\u%04x' if ord(ch) <= 0xFFFF else '\\U%08x') % ord(ch))
+            odd, last = True, None
         else:
-            shown, last = shown + ch, ch
+            pieces.append(ch)
+            last = ch
+    shown = ''.join(pieces)  # linear: a long name is never rebuilt character by character
     return _cut(shown, MAX_NAME_CHARS), odd or len(shown) > MAX_NAME_CHARS
 
 
@@ -357,9 +363,10 @@ def _review(source, name, vault, allow_large):
     elif vault is not None:
         found, taken = _vault_findings(vault, name, shown_name)
         findings += found
+    record = None
     if vault is not None:
         try:
-            read_record(vault)
+            record = read_record(vault)
         except FAILED:
             findings.append({'code': 'import_record', 'path': RECORD})
     layout = 'unknown'
@@ -377,6 +384,8 @@ def _review(source, name, vault, allow_large):
         findings.append({'code': 'missing_skill_md', 'path': None})
     scanned = scan(source, bounded=not allow_large)
     findings += scanned['findings']
+    if vault is not None and valid and record is not None and not record_fits(record, name, source.name, scanned):
+        findings.append({'code': 'import_record_full', 'path': RECORD})
     codes = {finding['code'] for finding in findings} - ({'large_tree'} if allow_large else set())
     importable = not (codes & REFUSED or scanned['blocked'])
     components = scanned['components']
@@ -416,10 +425,36 @@ def record_entry(name, source_name, scanned, origin, pinned, when):
             'imported_at': when, 'source': {'folder': _escape(source_name)[0], 'origin': origin}, 'pinned': pinned}
 
 
+def _size_text():
+    return '%g MiB' % (MAX_RECORD_BYTES / 1048576)
+
+
+def _unique(pairs):
+    """A JSON object whose keys are all different; a rewrite would silently drop a repeated one."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError('repeated key')
+    return dict(pairs)
+
+
+def record_bytes(data):
+    """The record as import_skill writes it."""
+    return (json.dumps(data, ensure_ascii=True, indent=2) + '\n').encode('ascii')
+
+
+def record_fits(data, name, source_name, scanned):
+    """Whether the record with this import stays within MAX_RECORD_BYTES, ORIGIN_RESERVE kept for --origin.
+    The plan and the import ask the same question with the same placeholder entry, so they agree."""
+    merged = dict(data) if data is not None else {'version': RECORD_VERSION, 'names_are_untrusted': True}
+    merged['imports'] = {**(data or {}).get('imports', {}),
+                         record_key(name): record_entry(name, source_name, scanned, None, False, '0' * 20)}
+    return len(record_bytes(merged)) <= MAX_RECORD_BYTES - ORIGIN_RESERVE
+
+
 def load_record(vault):
     """(record, its exact bytes); (None, None) when absent. ValueError when it is not one this version
-    knows: unreadable, a link, past MAX_RECORD_BYTES, not JSON, or not {"version": 1, "imports": {...}}.
-    Fields and entries it does not know are kept, never refused."""
+    knows: unreadable, a link, past MAX_RECORD_BYTES, not JSON, a repeated key, or not
+    {"version": 1, "imports": {...}}. Fields and entries it does not know are kept, never refused."""
     path = Path(vault) / RECORD
     try:
         info = path.lstat()
@@ -432,8 +467,14 @@ def load_record(vault):
             raise OSError('a link')
         with _open(path, info) as handle:
             raw = handle.read(MAX_RECORD_BYTES + 1)
-        data = json.loads(raw.decode('utf-8')) if len(raw) <= MAX_RECORD_BYTES else None
-    except (OSError, ValueError, RecursionError):
+    except OSError:
+        raw = None
+    if raw is not None and len(raw) > MAX_RECORD_BYTES:
+        raise ValueError('the import record ' + RECORD + ' is larger than ' + _size_text() +
+                         ', more than this version reads; it was left as it is')
+    try:
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique) if raw is not None else None
+    except (ValueError, RecursionError):
         data = None
     if not (isinstance(data, dict) and type(data.get('version')) is int and data['version'] == RECORD_VERSION
             and isinstance(data.get('imports'), dict)):
@@ -450,6 +491,7 @@ def _again(text):
     escaped again. The record lives in a synced vault, so it is read like any other outside text."""
     if not isinstance(text, str):
         return None
+    text = text[:2 * MAX_PATH_CHARS]  # cut before any escaping: a record field can be megabytes long
     plain = re.sub(SHOWN_ESCAPE, '', text)
     return text if len(text) <= MAX_PATH_CHARS + 3 and not _escape(plain)[1] else _escape(text)[0]
 
