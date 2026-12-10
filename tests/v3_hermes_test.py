@@ -159,6 +159,19 @@ class HermesHarnessTest(unittest.TestCase):
         self.assertEqual(self.module.run_hook(self.vault, self.state, {'hook_event_name': 'SessionStart', 'session_id': 'x'},
                                               python='/nonexistent/python'), '', 'A missing interpreter degrades to no context')
 
+    def test_installed_plugin_registers_with_a_bom_runtime_pin(self):
+        runtime = self.vault / '.beyin-runtime.json'
+        plain = FakeHermesContext()
+        self.module.register(plain, vault=self.vault)
+        self.assertIn('pre_llm_call', plain.hooks)
+
+        bom_pin = b'\xef\xbb\xbf' + runtime.read_bytes()
+        runtime.write_bytes(bom_pin)
+        bom = FakeHermesContext()
+        self.module.register(bom, vault=self.vault)
+        self.assertEqual(set(bom.hooks), set(plain.hooks))
+        self.assertEqual(runtime.read_bytes(), bom_pin)
+
     def test_broken_runtime_file_registers_nothing_and_logs(self):
         runtime = self.vault / '.beyin-runtime.json'
         for broken in ('{not json', '[]', '{"state": ""}', '{"state": "relative/state"}', '{"schema": 1}'):

@@ -934,7 +934,7 @@ def _replace_unprintable(stream):
 def _state_for(vault, cli):
     """The state root beyin.py itself would use for this vault."""
     try:
-        raw = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8')).get('state')
+        raw = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8-sig')).get('state')
     except (OSError, ValueError, AttributeError):
         raw = None
     if isinstance(raw, str) and raw and Path(raw).expanduser().is_absolute():

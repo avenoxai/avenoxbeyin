@@ -378,7 +378,7 @@ def _runtime(vault):
     # A file that does not parse names itself (#587); the exception type, which register()
     # logs, is kept.
     try:
-        data = json.loads(runtime.read_text(encoding="utf-8"))
+        data = json.loads(runtime.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(runtime.name + " is not valid JSON: " + exc.msg, exc.doc, exc.pos) from None
     except UnicodeDecodeError as exc:
