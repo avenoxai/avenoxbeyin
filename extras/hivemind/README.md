@@ -300,7 +300,9 @@ Tek komut paketi günceller ve kurulu nöbetçiyi yeni sürümle yeniden başlat
   burada kullanılmaz.
 - Paket kasana kopyalanmışsa üç dosyası (`hivemind.py`, `README.md`, `SKILL.md`) resmi depodan
   indirilip yerine konur; önceki sürümlerden kalan `otonom.py` silinir, klasördeki başka dosyalara
-  dokunulmaz. İndirilen betik derlenmeden hiçbir dosya değişmez.
+  dokunulmaz. İndirilen betik derlenmeden hiçbir dosya değişmez. Yerine konan ya da silinen her
+  dosyanın eski hali önce kovan klasöründeki `hivemind-guncelle-yedek/` altına yedeklenir; pakette
+  kendi yaptığın bir düzeltme varsa oradan geri alırsın.
 - Kopyalanmış pakette kaynak yalnız resmi depodur (`github.com/avenoxai/avenoxbeyin`); başka bir
   adres verilemez. `--dal <ad>` o depodaki başka bir dalı seçer ve sonraki güncellemeler için
   hatırlanır.

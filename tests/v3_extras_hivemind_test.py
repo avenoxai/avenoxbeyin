@@ -819,6 +819,21 @@ class HivemindPackTest(unittest.TestCase):
         self.assertEqual(self.remote_files(), ["HIVEMIND.md", "konular/hat/0001-ayse.md"])
         self.assertEqual(self.drafts(self.a), [])
 
+    def test_only_an_explicit_refusal_counts_as_not_sent(self):
+        """The one-send guarantee rests on this: a push whose outcome is unknown is never called refused."""
+        module = load("hivemind_push", SCRIPT)
+        refused = "To x\n!\tHEAD:refs/heads/main\t[rejected] (fetch first)\nDone\n"
+        declined = "To x\n!\tHEAD:refs/heads/main\t[remote rejected] (pre-receive hook declined)\nDone\n"
+        for answer, expected in ((None, "belirsiz"),  # timed out: the remote may have accepted it
+                                 (subprocess.CompletedProcess([], 128, "", "fatal: the remote end hung up"), "belirsiz"),
+                                 (subprocess.CompletedProcess([], 1, "To x\n", "error: failed to push"), "belirsiz"),
+                                 (subprocess.CompletedProcess([], 1, refused, ""), "red"),
+                                 (subprocess.CompletedProcess([], 1, declined, ""), "red"),
+                                 (subprocess.CompletedProcess([], 0, "To x\n*\tHEAD:refs/heads/main\t[new branch]\nDone\n", ""),
+                                  "tamam")):
+            with mock.patch.object(module, "git", lambda *a, answer=answer, **k: answer):
+                self.assertEqual(module.yayinla(self.a, "0" * 40, "main"), expected, answer)
+
     def test_send_the_remote_refused_leaves_a_clean_draft(self):
         lock = self.remote / "refs/heads/main.lock"
         lock.write_bytes(b"")
@@ -1508,6 +1523,9 @@ class HivemindPackTest(unittest.TestCase):
                         "ssh://git:hunter2@example.invalid/x.git"):
             self.assertNotEqual(self.hive(fresh, "kur", "--ad", "cem", "--adres", address, ok=False).returncode, 0, address)
         self.assertNotEqual(self.hive(fresh, "kur", "--ad", "cem", ok=False).returncode, 0)  # first setup needs an address
+        # Given as '--adres=...', a leading dash gets past argparse and must be stopped by the check itself.
+        dashed = self.hive(fresh, "kur", "--ad", "cem", "--adres=-oProxyCommand@example.invalid:x.git", ok=False)
+        self.assertIn("kovan adresi geçersiz", dashed.stderr)
         self.assertFalse(fresh.exists())
         self.assertNotEqual(self.hive(self.base, "oku", ok=False).returncode, 0)  # not a hive
         self.assertNotEqual(self.hive(self.remote, "oku", ok=False).returncode, 0)  # a bare repo, but not set up
@@ -1586,9 +1604,18 @@ class HivemindPackTest(unittest.TestCase):
             (copy / name).write_bytes((PACK / name).read_bytes())
         (copy / "otonom.py").write_text("eski dinleyici", encoding="utf-8")
         (copy / "benim-notum.md").write_text("dokunulmaz", encoding="utf-8")
+        edited = (PACK / "SKILL.md").read_text(encoding="utf-8") + "- kendi düzeltmem\n"
+        (copy / "SKILL.md").write_text(edited, encoding="utf-8", newline="\n")
         code, out, err = self.update(copy / "hivemind.py", source)
         self.assertEqual(code, 0, err)
         self.assertIn("Güncellendi: sürüm 3 -> 99 (main dalı", out)
+        # What the update replaced or removed is kept outside the vault, in the hive folder.
+        self.assertEqual((copy / "SKILL.md").read_bytes(), (PACK / "SKILL.md").read_bytes())
+        backups = list((self.a / "hivemind-guncelle-yedek").iterdir())
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(sorted(p.name for p in backups[0].iterdir()), ["SKILL.md", "hivemind.py", "otonom.py"])
+        self.assertEqual((backups[0] / "SKILL.md").read_text(encoding="utf-8"), edited)
+        self.assertIn("eski hali yedeklendi: %s" % backups[0], out)
         self.assertIn('SURUM = "99"', (copy / "hivemind.py").read_text(encoding="utf-8"))
         self.assertFalse((copy / "otonom.py").exists())  # the removed listener goes with the update
         self.assertEqual(sorted(p.name for p in copy.iterdir()), ["README.md", "SKILL.md", "benim-notum.md", "hivemind.py"])

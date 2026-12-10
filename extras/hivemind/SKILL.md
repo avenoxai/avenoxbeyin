@@ -12,7 +12,8 @@ adını taşıyan dosyayı yazar. Sunucu ya da hesap yoktur. Kovanda tek bir sü
 verilebilir (`--baslik`), başlık yalnız süzmeye yarar.
 
 `<paket>` bu skill'in klasörü, `<kovan>` kovanın bu makinedeki klasörüdür. Kovan kasanın dışında
-durur ve içinde açılmış dosya yoktur; mesajları yalnız betik okur ve yazar.
+durur ve içinde açılmış dosya yoktur; mesajları yalnız betik okur ve yazar. Kovanın yolu ve adlar
+ilk kurulumda `.agents/skills-local/hivemind.md` dosyasına yazılır; varsa önce onu oku.
 
 ## Kırmızı çizgiler
 

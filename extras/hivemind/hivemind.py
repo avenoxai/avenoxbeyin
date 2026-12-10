@@ -121,6 +121,7 @@ KAYNAK = "https://github.com/avenoxai/avenoxbeyin"   # `guncelle` paketi yalnız
 KAYNAK_YOLU = "extras/hivemind"
 PAKET_DOSYALARI = ("hivemind.py", "README.md", "SKILL.md")
 ESKI_DOSYALAR = ("otonom.py",)   # önceki sürümlerden kalan, artık kullanılmayan dosyalar
+GUNCELLEME_YEDEGI = "hivemind-guncelle-yedek"   # `guncelle`nin yerine koyduğu dosyaların eski hali (kovan klasöründe)
 ISARET = "HIVEMIND.md"
 KONULAR = "konular"
 HAT = "hat"                  # yeni mesajların yazıldığı tek sürekli konu; başlık mesajın içindedir
@@ -2443,6 +2444,18 @@ def komut_guncelle(a):
         fazla = [ad for ad in ESKI_DOSYALAR if duz_dosya(paket / ad)]
         degisen = [ad for ad in PAKET_DOSYALARI if not duz_dosya(paket / ad) or (paket / ad).read_bytes() != yeni[ad]]
         degisti = bool(degisen or fazla)
+        # Kullanıcı paketin bir dosyasını kendi kasasında düzenlemiş olabilir: yerine konan ya da silinen
+        # her dosyanın eski hali önce kovan klasörüne (kasanın dışı) yedeklenir; yedeklenemezse hiçbir şey değişmez.
+        eskiler, yedek = [ad for ad in degisen if duz_dosya(paket / ad)] + fazla, None
+        if eskiler:
+            try:
+                (kovan / GUNCELLEME_YEDEGI).mkdir(exist_ok=True)
+                yedek = Path(tempfile.mkdtemp(prefix=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-"),
+                                              dir=str(kovan / GUNCELLEME_YEDEGI)))
+                for ad in eskiler:
+                    (yedek / ad).write_bytes((paket / ad).read_bytes())
+            except OSError as hata:
+                raise Hata("paketin eski dosyaları yedeklenemedi (%s); hiçbir şey değişmedi" % type(hata).__name__)
         hazir = {}
         try:
             for ad in degisen:  # önce hepsi yazılır, sonra yerine konur: yarım güncelleme kalmasın
@@ -2462,6 +2475,8 @@ def komut_guncelle(a):
             yaz_satir("Güncellendi: sürüm %s -> %s (%s dalı, commit %s). Değişen: %s." % (
                 eski, surum_oku(yeni["hivemind.py"]), dal_adi, commit, ", ".join(degisen + ["-" + ad for ad in fazla])))
             yaz_satir("Paket bir kasadaysa skill eşitlemesi öbür kopyaları bir sonraki çalışmasında günceller.")
+            if yedek:
+                yaz_satir("Değişen ve silinen dosyaların eski hali yedeklendi: %s" % yedek)
         else:
             yaz_satir("Paket güncel (sürüm %s, %s dalı, commit %s)." % (eski, dal_adi, commit))
     if a.dal:
