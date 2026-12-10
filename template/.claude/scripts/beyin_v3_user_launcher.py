@@ -71,6 +71,22 @@ def update_path(directory, data, config, remove=False):
     current = path.read_bytes() if path.exists() else b''
     if remove:
         if current.count(block) == 1:
+            # The block publishes the whole folder, which other installers (pipx, uv, native agent
+            # CLIs) share and may rely on instead of adding their own line. While the folder holds
+            # anything besides Beyin's command and temp files, the block (and a profile Beyin
+            # created) stays and becomes the user's. An unreadable folder counts as shared.
+            try:
+                shared = any(name != 'beyin' and name != '.DS_Store' and not name.startswith('.beyin-launcher-')
+                             for name in os.listdir(directory))
+            except FileNotFoundError:
+                shared = False
+            except OSError:
+                shared = True
+            if shared:
+                print('PATH kaydı korundu: ' + str(directory) + ' klasöründe başka komutlar da var. '
+                      'Gerekmiyorsa ' + str(path) + ' içindeki "# Beyin user launcher" bloğunu silebilirsiniz.',
+                      file=sys.stderr)
+                return 'shared'
             # The block's leading newline may end the user's last line; a line added after the
             # block then needs it back. Nothing after the block: the profile returns byte for byte.
             head, tail = current.split(block)
