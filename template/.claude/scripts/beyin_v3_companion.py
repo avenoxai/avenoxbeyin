@@ -1521,10 +1521,19 @@ CLIP_MARKER = '\n[truncated: read source]\n'
 # [Knowledge map: ...], Latest receipt (...). A note, a person fact, the map, a receipt
 # summary or a file name must not print a line of that shape, or its text reads as a second,
 # product-labelled section (a forged rules section). str.splitlines() honours all of these
-# breaks; an invisible or blank lead still reads as the start of a line.
+# breaks; an invisible or blank lead or trail still reads as a bare label line.
 _BREAKS = '\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'
 _BREAK_CLASS = r'\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029'
-_LEAD = rf'(?:[^\S{_BREAK_CLASS}]|[\u00ad\u200b-\u200f\u2060-\u2064\ufeff])*'
+# Characters a reader does not see, as a static class (no per-call Unicode scan): controls other
+# than the breaks, every format character (Cf, Unicode 16), the default-ignorable blocks
+# (variation selectors, tags) and the blank fillers.
+_INVISIBLE = ('\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f'
+              '\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160'
+              '\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164'
+              '\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb'
+              '\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3'
+              '\U0001d173-\U0001d17a\U000e0000-\U000e0fff')
+_LEAD = rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])*'
 _HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed context',
                  "This session's own handoff card", 'Project rules [', 'Referenced writes at submission:')
 # A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
