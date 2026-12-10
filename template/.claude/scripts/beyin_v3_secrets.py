@@ -64,8 +64,15 @@ _AFTER_VALUE = (r"""[.,;:!?)\]}'"*_~|\u2019\u201d\u00bb\u203a\u2026\u2014\u2013]
 # bounded, so it cannot take with it a long piece of a value that holds a quote
 # after a backtick, and the lookahead stays linear.
 _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + ")"
-# A quoted value ends at its closing quote, as in 3.17.0.
-_QUOTED_VALUE = r"""\\{0,8}["\']\S{8,}\\{0,8}["\']"""
+# A quoted value ends at its own closing quote, so compact JSON
+# ({"password":"...","user":"..."}) keeps the next field; 3.17.0 read on to
+# the last quote of the token and took the fields after it too. The other
+# quote may stand inside the value ("Xk9'mQ2!vL", 'Pa"ssword123'), and after a
+# plain opening quote a backslash escapes the next character ("Xy7\"kL9amN2").
+# An escaped opening quote (\" in the JSON form Jev scans) ends at the next
+# quote, so an empty field there cannot run on into the next one.
+_QUOTED_VALUE = (r"""(?:\\{1,8}(?:"[^"\s]{8,}\\{0,8}"|'[^'\s]{8,}\\{0,8}')"""
+                 r"""|"(?:[^"\\\s]|\\\S){8,}\\{0,8}"|'(?:[^'\\\s]|\\\S){8,}\\{0,8}')""")
 
 
 def _unquoted_value(start="", head_runs=False, suffix=True):
@@ -156,8 +163,11 @@ _EMPTY_END = (r"""(?:\\{0,8}["']|[.,;:!?)\]}*_~|\u2019\u201d\u00bb\u203a\u2026\u
 _EMPTY_ASSIGNMENT = (r"""(?!(?-i:\x60+[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+="""
                      r"""(?:\\{0,8}"\\{0,8}"|\\{0,8}'\\{0,8}')?\x60+)(?="""
                      + _EMPTY_END + r"|['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _EMPTY_END + ")))")
+# A value that opens with an escaped quote is a quoted value in the JSON form
+# and only the quoted rule reads it: a short one ("password":"kisa") stays text
+# there as it does in the note.
 _SECRET_VALUE = ("(?:" + _QUOTED_VALUE + "|" + _EMPTY_ASSIGNMENT + _backtick_span()
-                 + "|" + _unquoted_value() + ")")
+                 + r"""|(?!\\{1,8}["'])""" + _unquoted_value() + ")")
 
 # The setx value of 3.17.0 may start with a backtick and counts backticks among
 # its first eight characters. A setx value that the span and unquoted rules
@@ -177,9 +187,19 @@ _SETX_FALLBACK = (r"""(?=[^\s,;]*\d)[^"\'\s,;](?=[^\s,;]{7})\S*?(?="""
 # quote is required so a Markdown reference link [token]: url stays text.
 # Go short declarations (:=) and Ruby/PHP/Perl hash rockets (=>) follow the
 # same key and value rules as : and =.
+# The name, the separator and the value share a line. The value may move to
+# the next line only when that line is indented, as in YAML, and then it needs
+# a digit, as a space-separated setx value does: a heading or label that ends
+# its line ("## API key:", "Token:"), a setext underline and a definition list
+# ("Password\n: ...") keep the next line. Jev scans the JSON form, where a line
+# break is \n, so that form is read the same way and a value never starts with
+# an escaped line break.
+_LINE_BREAK = r"(?:\r?\n|(?:\\{1,8}r)?\\{1,8}n)"
+_VALUE_GAP = (r"[ \t]*(?:" + _LINE_BREAK + r"[ \t]+(?=(?:[^\s\\]|\\(?![nrt]))*\d))?"
+              r"(?!\\{1,8}[nr])")
 _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
-    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*(?::=|=>|[:=])\s*""" + _SECRET_VALUE)
+    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))[ \t]*(?::=|=>|[:=])""" + _VALUE_GAP + _SECRET_VALUE)
 
 # XML secret elements (<password>...</password>, <api_key>...</api_key>,
 # <passphrase>...</passphrase>, with optional namespace/prefix and attributes,
@@ -226,6 +246,9 @@ def _prefixed(prefix, rest):
     return re.compile(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest)
 
 
+_PRIVATE_KEY_LABEL = r"[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)"
+
+
 BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
@@ -254,7 +277,16 @@ BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
                + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
-    re.compile(r"(?<=://)[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+)"),
+    # URL userinfo. A pasted connection string often holds a raw #, ? or / in
+    # the password; that branch reads on to an @ that a host follows, and the
+    # host must end at a port, a path, a space or the end. A port before a
+    # path ("localhost:3000/@vite/client") and an IPv6 host stay text: the
+    # branch needs a character other than a digit before the first /, ? or #.
+    # A user part that holds @ is an scp-style git address there
+    # (git@host:org/repo.git@v1), so that branch takes no @ before the colon.
+    re.compile(r"(?<=://)(?!\[)(?:[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+)"
+               r"|[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])\S{1,256}?"
+               r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z)))"),
     re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
     # Hugging Face access token: hf_ plus exactly 34 letters or digits. A fixed length
@@ -266,16 +298,25 @@ BUILTIN_PATTERNS = (
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     # Complete blocks may appear as escaped strings or with internal whitespace.
     # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
-    re.compile(r"-----BEGIN (?P<keytype>[A-Z0-9 ]*PRIVATE KEY)-----"
+    # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
+    # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
+    re.compile(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
                r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
                r"-----END (?P=keytype)-----"),
     # Match PEM body lines locally, independent of whether the trailer is present.
     # A second header or a prose line cannot pull the scan into the next block.
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
-               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type:|DEK-Info:)[^\r\n]*){0,2}"
+    # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
+    re.compile(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
+               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
+               r"|MessageID):[^\r\n]*){0,8}"
                r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
                r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
-               r"(?:[ \t]*\r?\n[ \t]*-----END [A-Z0-9 ]*PRIVATE KEY-----)?"),
+               r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
+               r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
+    # A PuTTY .ppk file holds its private key as the base64 lines after
+    # Private-Lines: N; the public lines and the MAC line stay.
+    _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
+              r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
     # A copied API-key header ends at the line or its shell/Markdown quote.
     re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}"
                r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}"
