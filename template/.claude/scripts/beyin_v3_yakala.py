@@ -813,7 +813,10 @@ def _dump(meta, body, original=None):
     if lines is None:
         lines = [key + ': ' + json.dumps(value, ensure_ascii=False) + '\n'
                  for key, value in meta.items() if value is not None and value != '']
-    return '---\n' + ''.join(lines) + '---\n\n' + body.rstrip() + '\n'
+    header = ''.join(lines)
+    if header and not header.endswith('\n'):
+        header += '\n'  # a kept line can end in U+2028 or NEL; the closing --- must start its own line
+    return '---\n' + header + '---\n\n' + body.rstrip() + '\n'
 
 
 def _kept_header(meta, original):
@@ -823,13 +826,12 @@ def _kept_header(meta, original):
     if end < 0:
         return None
     before, _ = _parse_card_text(original)
-    raw = original[3:end].splitlines(keepends=True)
+    raw = original[3:end + 1].splitlines(keepends=True)  # with the newline before ---: every line ends
     if raw and not raw[0].strip():
         raw = raw[1:]  # the rest of the opening line
     groups = []  # [field or None, its lines]; an indented or list line belongs to the field above it
     for line in raw:
         content = line.splitlines()[0]
-        line += '\n' if line == content else ''  # the last line before the closing ---
         match = re.match(r'^([A-Za-z_][\w-]*):\s?(.*)$', content)
         if match:
             groups.append([match.group(1), [line]])

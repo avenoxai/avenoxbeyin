@@ -261,6 +261,44 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         again = yakala.find_card(self.vault, 'hata', self.state)['meta']
         self.assertEqual((again['durum'], again['yontem'], again['tur']), ('cikarildi', 'web', 'yakala'))
 
+    def test_kept_last_line_ending_in_another_line_separator_keeps_the_card_readable(self):
+        # str.splitlines() also ends a line at these; the closing --- must still start its own line.
+        separators = [' ', ' ', '\x85', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e']
+        body = '# Kart\n\nSayfadan alinan metin:\ndurum: bekliyor\n\n---\n\nalt bilgi\n'
+        for index, separator in enumerate(separators):
+            name = 'ayirici-%d' % index
+            (self.inbox / (name + '.md')).write_text(
+                '---\ntur: yakala\ndurum: bekliyor\nkaynak_turu: makale\nbaslik: Kart\n'
+                'islendi: "2026-01-01T00:00:00+03:00"\nnot: synced' + separator + '\n---\n\n' + body,
+                encoding='utf-8')
+        for index, separator in enumerate(separators):
+            name = 'ayirici-%d' % index
+            with contextlib.redirect_stdout(io.StringIO()):
+                yakala.main(['bitti', name, '--json'], vault=self.vault, state=self.state)
+            found = yakala.find_card(self.vault, name, self.state)
+            self.assertIsNotNone(found, repr(separator))
+            self.assertEqual((found['meta']['durum'], found['meta']['not'], found['meta']['baslik']),
+                             ('islendi', 'synced', 'Kart'), repr(separator))
+            self.assertTrue(found['body'].startswith(body), repr(separator))  # bitti appends its own section
+            meta, _ = sync.parse((self.inbox / (name + '.md')).read_text(encoding='utf-8'))
+            self.assertEqual(meta.get('durum'), 'islendi', repr(separator))
+        listed = {item['id']: item['meta']['durum'] for item in yakala.cards(self.vault, self.state)}
+        self.assertEqual({name: listed.get(name) for name in listed if name.startswith('ayirici-')},
+                         {'ayirici-%d' % index: 'islendi' for index in range(len(separators))})
+
+    def test_removed_last_field_after_a_line_separator_keeps_the_closing_delimiter(self):
+        path = self.inbox / 'son-alan.md'
+        path.write_text('---\ntur: yakala\ndurum: hata\nbaslik: Kart\nnot: synced hata: "eski"\n---\n\n'
+                        '# Kart\n\nmetin\n', encoding='utf-8')
+        found = yakala.find_card(self.vault, 'son-alan', self.state)
+        meta = dict(found['meta'])
+        meta.pop('hata')
+        yakala.write_card(path, meta, found['body'])
+        again = yakala.find_card(self.vault, 'son-alan', self.state)
+        self.assertIsNotNone(again)
+        self.assertEqual((again['meta'], again['body']),
+                         ({'tur': 'yakala', 'durum': 'hata', 'baslik': 'Kart', 'not': 'synced'}, '# Kart\n\nmetin\n'))
+
     def test_failed_card_write_leaves_no_staging_copy(self):
         with patch.object(yakala.os, 'replace', side_effect=OSError('disk dolu')):
             with self.assertRaises(OSError):
