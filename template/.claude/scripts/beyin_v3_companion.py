@@ -18,6 +18,8 @@ FLOORS = {'Kurallar.md': .4, 'Last-Session.md': .15, 'Threads.md': .12, 'Core.md
 MIN_USABLE_EXCERPT = 50
 # Doctor warns when the active identity file is clipped below this share (#916).
 IDENTITY_WARN_SHARE = 400
+# Pinned identity items (#1239) take at most this share of the opening budget.
+IDENTITY_PIN_SHARE = .10
 # Hygiene limits in characters for the two handoff files that are meant to be rewritten,
 # not appended to (#96). Rules, identity and the Journal accumulate by design and are only
 # measured. 0 turns a limit off; beyin.py preferences changes them.
@@ -1365,6 +1367,52 @@ def _is_pinned(item):
     return _pin_match(item) is not None
 
 
+def identity_pins(body, room):
+    """Pinned top-level items of the identity that opens (#1239), in source order, as many as
+    fit in room. Returns (pinned text, chosen item spans, every pinned item span). An item is its
+    first line and the indented or blank lines that continue it; a marker in code does not pin."""
+    lines = body.split('\n')
+    offsets, offset = [], 0
+    for line in lines:
+        offsets.append(offset)
+        offset += len(line) + 1
+    starts = set(rule_starts(body))
+    spans = []
+    for index, line in enumerate(lines):
+        if offsets[index] not in starts:
+            continue
+        end = index + 1
+        while end < len(lines) and (lines[end][:1] in (' ', '\t') or (
+                not lines[end].strip() and end + 1 < len(lines) and lines[end + 1][:1] in (' ', '\t'))):
+            end += 1
+        spans.append((offsets[index], offsets[index] + sum(len(l) + 1 for l in lines[index:end])))
+    pinned = [(a, min(b, len(body))) for a, b in spans if _is_pinned(body[a:b])]
+    chosen, used = [], 0
+    for a, b in pinned:
+        item = body[a:b] if body[a:b].endswith('\n') else body[a:b] + '\n'
+        if used + len(item) <= max(0, room):
+            chosen.append((a, b))
+            used += len(item)
+    text = ''.join(body[a:b] if body[a:b].endswith('\n') else body[a:b] + '\n' for a, b in chosen)
+    return text, chosen, pinned
+
+
+def pinned_view(body, pin, budget):
+    """The identity's pinned items, then as much of the rest from its head as budget allows,
+    then the marker (#1239). Pins never repeat in the head part."""
+    text, spans, _ = pin
+    if budget <= len(text) + len(CLIP_MARKER):
+        return clip(text, budget)
+    rest, last = [], 0
+    for a, b in spans:
+        rest.append(body[last:a])
+        last = b
+    rest.append(body[last:])
+    rest = ''.join(rest)
+    keep = budget - len(text) - len(CLIP_MARKER)
+    return text + rest[:keep] + CLIP_MARKER
+
+
 def _pinned(items, room, repeated=None):
     """Pinned items (#890) in source order, as many as fit in half the rule room.
 
@@ -2087,6 +2135,15 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         # The identity floor belongs to the identity that opens (#591): a V2 vault that keeps
         # only Soul.md gives it Core.md's floor. Beside Core.md it stays a style note (#316).
         floors['Soul.md'] = floors.pop('Core.md')
+    # Pinned identity items (#1239) join the protected core after the rules: only the
+    # identity that opens pins (#591, #316), within IDENTITY_PIN_SHARE of the budget.
+    pin_identity = 'Core.md' if 'Core.md' in opened else 'Soul.md' if 'Soul.md' in opened else None
+    pins = {}
+    for _, body, name in sections:
+        if name == pin_identity and name not in pins:
+            pin_text, pin_spans, pin_total = identity_pins(body, int(budget * IDENTITY_PIN_SHARE))
+            if pin_text:
+                pins[name] = (pin_text, pin_spans, pin_total)
 
     # Priority (#528): the complete rules (reasons dropped first), every open topic's
     # overview and the newest dated handoff card are the protected core. need() is the
@@ -2101,6 +2158,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if name == 'Last-Session.md' and (card := handoff_card(body)) is not None:
             # A head clip ends with CLIP_MARKER: the card arrives whole with room for it.
             return min(len(body), len(card) + len(CLIP_MARKER))
+        if name in pins:
+            return min(len(body), len(pins[name][0]) + len(CLIP_MARKER))
         return min(80, len(body))
 
     brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
@@ -2142,10 +2201,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 base = share(available, parts)
                 minimum = [len(body) if name == 'Kurallar.md' else
                            min(len(body), max(needs[i], lengths[i])) if name == 'Last-Session.md' else
-                           0 if name == 'Threads.md' else min(40, needs[i])
+                           0 if name == 'Threads.md' else
+                           min(40, len(body)) if name in pins else min(40, needs[i])
                            for i, (_, body, name) in enumerate(parts)]
                 topics = [i for i, item in enumerate(parts) if item[2] == 'Threads.md']
                 if available - sum(minimum) >= sum(min(base[i], needs[i]) for i in topics):
+                    # Pinned identity items come before the topic overview (#1239); the
+                    # decision above is the one an unpinned identity gets, so rules keep it.
+                    for i, (_, _, name) in enumerate(parts):
+                        if name in pins:
+                            minimum[i] += max(0, min(needs[i] - minimum[i], available - sum(minimum)))
                     for i in topics:
                         minimum[i] = min(needs[i], available - sum(minimum))
                 else:
@@ -2155,9 +2220,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     # them shows less than that split did where it mattered. The room left
                     # goes to the remaining rules, then the newest handoff card, then the
                     # topic overview.
+                    # A pinned identity starts from the head an unpinned one keeps here; its
+                    # pins come only from the room left after the rules (#1239).
                     minimum = [base[i] if name in ('Kurallar.md', 'Last-Session.md') else
-                               min(base[i], max(needs[i], lengths[i])) for i, (_, _, name) in enumerate(parts)]
-                    for wanted in ('Kurallar.md', 'Last-Session.md', 'Threads.md'):
+                               min(base[i], max(min(80, len(body)) if name in pins else needs[i], lengths[i]))
+                               for i, (_, body, name) in enumerate(parts)]
+                    for wanted in ('Kurallar.md', *pins, 'Last-Session.md', 'Threads.md'):
                         for i, (_, body, name) in enumerate(parts):
                             if name == wanted:
                                 goal = len(body) if name == 'Kurallar.md' else needs[i]
@@ -2249,6 +2317,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     rules_report = entry
             if omitted:
                 displayed = omitted_stubs[i]
+            elif name in pins and lengths[i] < len(body):
+                displayed = pinned_view(body, pins[name], lengths[i])
             else:
                 displayed = (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
                              clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
@@ -2267,6 +2337,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 if name in IDENTITY:
                     entry['source_chars'] = (0 if omitted else len(body) if len(body) <= lengths[i]
                                              else max(0, lengths[i] - len(CLIP_MARKER)))
+                if name in pins and not len(body) <= lengths[i]:
+                    # Pinned items that did not reach the opening, past the cap or cut (#1239).
+                    missing = sum(1 for a, b in pins[name][2]
+                                  if omitted or body[a:b].rstrip('\n') not in displayed)
+                    if missing:
+                        entry['pinned_omitted'] = missing
                 opening_files[name] = entry
             rendered += label + displayed
         return rendered, rules, project_rules, opening_files
