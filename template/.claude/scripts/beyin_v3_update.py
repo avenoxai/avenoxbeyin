@@ -896,9 +896,10 @@ def rollback(vault, state):
                     operations.append(dict(item, old=encode(actual)))  # a line-ending rewrite is no edit
                 else:
                     kept.append(item['name'])
-            aside = None
-            if kept:
-                aside = _set_aside(state, pending)
+            aside = _set_aside(state, pending) if kept else None
+            # A line-ending rewrite alone also changes the list: _apply refuses any target
+            # that differs from its recorded bytes, so the journal must name what is there now.
+            if operations != original['operations']:
                 original = dict(original, operations=operations)
                 atomic(pending, jbytes(original))
             _apply(vault, state, original)

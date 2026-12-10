@@ -315,6 +315,35 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertNotIn(b'Synthetic offline release change', core.read_bytes())
         self.assertFalse((self.state / 'update-journal.json').exists())
 
+    def test_rollback_finishes_a_pending_rollback_whose_target_only_got_crlf_line_endings(self):
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        core = self.vault / '.claude/scripts/beyin_v3.py'
+        def crash(phase, index=None):
+            if phase == 'after_replace' and index == 0:
+                raise OSError('Synthetic rollback interruption')
+        with patch.object(self.module, 'transaction_hook', side_effect=crash):
+            with self.assertRaises(OSError):
+                self.module.rollback(self.vault, self.state)
+        self.assertEqual(self.journal()['direction'], 'rollback')
+        target = self.scripts_ops()[-1]
+        restore = base64.b64decode(next(item['new'] for item in self.journal()['operations']
+                                        if item['name'] == target))
+        path = self.vault / target
+        # git core.autocrlf or an editor on a synced device: line endings only, which is no edit.
+        path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        result = run_python(self.vault / 'beyin.py', ['--json', 'rollback'], self.vault, self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = json.loads(result.stdout)
+        self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.0'))
+        self.assertNotIn('kept_conflicts', result)
+        self.assertNotIn('abandoned_journal', result)
+        self.assertEqual(path.read_bytes(), restore)
+        self.assertNotIn(b'Synthetic offline release change', core.read_bytes())
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertEqual(list(self.state.glob('update-journal.abandoned-*')), [])
+        self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'noop')
+
     def test_rollback_of_a_finished_update_still_refuses_a_changed_file(self):
         self.installed()
         self.module.update(self.vault, self.state, self.package)
