@@ -190,7 +190,10 @@ def _vault_findings(vault, name, shown):
     for root in SKILL_ROOTS:
         folder = vault / root / 'skills'
         try:
-            if not folder.resolve().is_relative_to(vault) or (os.path.lexists(folder) and not folder.is_dir()):
+            # import_skill makes the root with mkdir(parents=True, exist_ok=True): every entry already on the
+            # way must be a folder. Asked outright, since a path under a file is "missing" on Windows.
+            if not folder.resolve().is_relative_to(vault) or any(
+                    os.path.lexists(step) and not step.is_dir() for step in (folder.parent, folder)):
                 found.append({'code': 'skill_root', 'path': root + '/skills'})
                 continue
             (folder / name).lstat()  # import_skill's test: any entry, a broken link included

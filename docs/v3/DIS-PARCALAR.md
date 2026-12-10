@@ -74,7 +74,7 @@ Bulgu kodları:
 | `missing_skill_md` | Kökte `SKILL.md` yok; içe aktarma reddeder |
 | `invalid_name` | Ad içe aktarmanın kabul etmediği biçimde ya da tek ad için 255 baytı (Windows'ta 255 karakteri) aşıyor; içe aktarma reddeder |
 | `name_taken` | Skill köklerinden birinde aynı adlı bir öğe var (skill, dosya ya da kırık sembolik bağ); içe aktarma reddeder |
-| `skill_root` | Kasadaki bir skill kökü klasör değil, okunamıyor ya da kasa dışına çıkıyor; içe aktarma reddeder |
+| `skill_root` | Kasadaki bir skill kökü ya da onu taşıyan klasör (`.agents` gibi) klasör değil, okunamıyor ya da kasa dışına çıkıyor; içe aktarma reddeder |
 | `frontmatter` | `SKILL.md` başlığı yok ya da `name` ve `description` alanları eksik |
 | `frontmatter_capability` | `SKILL.md` başlığında `hooks` ya da `allowed-tools` anahtarı var; değeri gösterilmez |
 | `executable` | Çalıştırılabilir dosya, betik uzantılı dosya ya da `#!` ile başlayan dosya |

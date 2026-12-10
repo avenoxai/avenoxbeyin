@@ -6,6 +6,7 @@ agrees with what skill-import accepts today and survives hostile folders.
 import ast
 import builtins
 import contextlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -165,7 +166,10 @@ class AgreesWithImportTest(Base):
             cases += [('broken-link', ok, None, lambda v: write(v, {'.agents/skills/y': 'x'}) and
                        (v / '.agents/skills/ornek').symlink_to('yok'), False),
                       ('root-outside', ok, None, lambda v: write(v, {'.claude/x': 'x'}) and
-                       (v / '.claude/skills').symlink_to(outside, target_is_directory=True), False)]
+                       (v / '.claude/skills').symlink_to(outside, target_is_directory=True), False),
+                      ('agents-broken-link', ok, None, lambda v: (v / '.agents').symlink_to('yok'), False),
+                      ('root-broken-link', ok, None, lambda v: write(v, {'.kiro/x': 'x'}) and
+                       (v / '.kiro/skills').symlink_to('yok'), False)]
             cases += [('link', linked, None, None, False), ('loop', looped, None, None, False),
                       ('source-link', self.base / 'kaynak-bag', None, None, True), ('fifo', fifo, None, None, False)]
             if not ROOTED:
@@ -176,6 +180,28 @@ class AgreesWithImportTest(Base):
         for label, source, name, prepare, expected in cases:
             with self.subTest(label):
                 self.assert_agrees(label, source, name, prepare, expected)
+
+    def test_a_file_above_a_skill_root_is_refused_on_every_platform(self):
+        """Windows reports a path under a file as missing, POSIX as not a folder; the plan leans on neither."""
+        ok = write(self.base / 'ornek', {'SKILL.md': skill_md()})
+        real = Path.lstat
+
+        def reports_missing(path, *args, **kwargs):
+            try:
+                return real(path, *args, **kwargs)
+            except NotADirectoryError:
+                raise FileNotFoundError(errno.ENOENT, 'path not found') from None
+
+        for root in ('.agents', '.claude', '.kiro'):
+            with self.subTest(root):
+                vault = self.fresh('ust-' + root.strip('.'))[0]
+                write(vault, {root: 'x'})
+                with mock.patch.object(Path, 'lstat', reports_missing):
+                    plan = imports.review(ok, vault=vault)
+                self.assertIs(plan['importable'], False)
+                self.assertIn({'code': 'skill_root', 'path': root + '/skills'}, plan['findings'])
+                self.assertEqual((plan['writes'], plan['part']), ([], None))
+                self.assert_agrees('gercek-' + root.strip('.'), ok, None, lambda v, root=root: write(v, {root: 'x'}), False)
 
     def test_extras_packages(self):
         for package in sorted(p for p in (ROOT / 'extras').iterdir() if p.is_dir()):
@@ -271,12 +297,19 @@ class ReportTest(Base):
                 '--plan', '--name', 'ad' + (NAME_MARK if POSIX else '')]  # Windows argv: no control characters
         done = run_python(ROOT / 'scripts/beyin_v3.py', args, self.base, env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        output = done.stdout.decode('utf-8')
+        # A text-mode stdout ends lines with \r\n on Windows; only that pair is a line end, a lone \r is not.
+        output = done.stdout.decode('utf-8').replace('\r\n', '\n')
         result = json.loads(output)
         human = imports.format_human(result)
+
+        def hidden(text):
+            return any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in text)
+
+        for sample in ('\x1b[31m', 'a\u202eb', 'a\u200bb', 'a\rb', 'a\tb', 'a\x07b', NAME_MARK):
+            self.assertTrue(hidden(sample), ascii(sample))  # what the check below must catch
         for text in (*output.split('\n'), *human.split('\n'), *strings(result)):
             self.assertNotIn(TEXT_MARK, text)
-            self.assertFalse(any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in text), repr(text[:80]))
+            self.assertFalse(hidden(text), repr(text[:80]))
         self.assertNotIn(NAME_MARK, output + human)
         odd = [item['path'] for item in result['findings'] if item['code'] == 'odd_path']
         self.assertEqual('ad' + imports._escape(NAME_MARK)[0] in odd, POSIX)
