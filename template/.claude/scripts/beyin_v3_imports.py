@@ -458,13 +458,22 @@ def _digest_text(value):
     return value if isinstance(value, str) and len(value) == 64 and set(value) <= HEX else None
 
 
-def _current(vault, folder, recorded):
-    """One skill root's copy against the recorded digest, links not followed."""
+def _current(vault, folder, recorded, own):
+    """One skill root's copy against the recorded digest. A link is followed only as far as its target:
+    the same only when it names own, the vault's own copy (a real folder, checked itself); another folder
+    in the vault is link_other, a folder outside the vault or nothing at all is link_outside."""
     info = _lstat(folder)
     if info is None:
         return {'state': 'missing', 'tree_sha256': None}
     if stat.S_ISLNK(info.st_mode):
-        return {'state': 'link', 'tree_sha256': None}  # a mirror link; the folder it names is checked itself
+        try:
+            target = folder.resolve()
+            inside = target.is_relative_to(vault) and _is_dir(target)
+            own_info = _lstat(own)
+            mirror = bool(own_info) and stat.S_ISDIR(own_info.st_mode) and target == own.resolve()
+        except FAILED:
+            inside = mirror = False
+        return {'state': 'link' if mirror else 'link_other' if inside else 'link_outside', 'tree_sha256': None}
     try:
         inside = stat.S_ISDIR(info.st_mode) and folder.resolve().is_relative_to(vault)
     except FAILED:
@@ -484,11 +493,14 @@ def drift(vault, name):
         if not isinstance(entry, dict):
             return None
         recorded = _digest_text(entry.get('tree_sha256'))
-        roots = {root + '/skills': _current(vault, vault / root / 'skills' / name, recorded) for root in SKILL_ROOTS}
+        own = vault / SKILL_ROOTS[0] / 'skills' / name
+        roots = {root + '/skills': _current(vault, vault / root / 'skills' / name, recorded, own)
+                 for root in SKILL_ROOTS}
+        states = [item['state'] for item in roots.values()]
         files = entry.get('files') if isinstance(entry.get('files'), list) else []
         return {'name': _escape(name)[0], 'tree_sha256': recorded, 'imported_at': _again(entry.get('imported_at')),
                 'pinned': entry.get('pinned') if isinstance(entry.get('pinned'), bool) else None, 'roots': roots,
-                'changed': any(item['state'] not in ('same', 'link') for item in roots.values()),
+                'changed': 'same' not in states or any(state not in ('same', 'link') for state in states),
                 'files': [item for item in files if isinstance(item, dict) and isinstance(item.get('path'), str)]}
     except FAILED:
         return None
@@ -521,8 +533,9 @@ def format_human(result):
     lines += ['  ' + item['code'] + (': ' + item['path'] if item['path'] else '') for item in result['findings']]
     imported = result.get('imported')
     if imported:
-        states = {'same': 'kayıtla aynı', 'changed': 'kayıttan farklı', 'missing': 'yok', 'link': 'bağ',
-                  'unreadable': 'okunamadı'}
+        states = {'same': 'kayıtla aynı', 'changed': 'kayıttan farklı', 'missing': 'yok',
+                  'link': 'asıl kopyaya bağ', 'link_other': 'başka bir klasöre bağ',
+                  'link_outside': 'kasa dışına ya da boşa giden bağ', 'unreadable': 'okunamadı'}
         lines.append('Bu ad daha önce içe aktarılmış (' + (imported['imported_at'] or 'zaman bilinmiyor') +
                      '); kayıttaki özet: ' + (imported['tree_sha256'] or 'okunamadı') + '.')
         lines.append('Kasadaki hali: ' + ', '.join(root + ' ' + states[item['state']]

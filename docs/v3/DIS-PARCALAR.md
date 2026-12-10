@@ -66,7 +66,7 @@ tam raporu yazar; kasaya, durum klasörüne ve kaynak klasöre hiçbir şey yazm
 | `part` | İçe aktarılırsa oluşacak parça: kimliği (`external/<ad>`), türü (`external`) ve yolları ([PARTS.md](PARTS.md)); `writes` boşsa `null` |
 | `findings` | Bulgu kodları ve ilgili yollar |
 | `totals` | Okunan dosya sayısı, toplam bayt ve taramanın sınıra takılmadan bitip bitmediği |
-| `imported` | Bu ad köken kaydında varsa kayıttaki özet, içe aktarma zamanı, sabitlenip sabitlenmediği, üç kökteki bugünkü hal (`same`, `changed`, `missing`, `link`, `unreadable`), kasadaki halin kayıttan sapıp sapmadığı (`changed`) ve gelen klasörün kayda göre eklediği, çıkardığı ve değiştirdiği dosyalar; yoksa `null` |
+| `imported` | Bu ad köken kaydında varsa kayıttaki özet, içe aktarma zamanı, sabitlenip sabitlenmediği, üç kökteki bugünkü hal (`same`, `changed`, `missing`, `unreadable`; bağ ise `link` asıl kopyaya, `link_other` kasadaki başka bir klasöre, `link_outside` kasa dışına ya da hiçbir yere), kasadaki halin kayıttan sapıp sapmadığı (`changed`) ve gelen klasörün kayda göre eklediği, çıkardığı ve değiştirdiği dosyalar; yoksa `null` |
 | `importable` | Aynı bayraklarla içe aktarmanın bu klasörü kabul edip etmeyeceği (kapsamı aşağıda) |
 | `names_are_untrusted` | Her zaman `true`: çıktıdaki adlar paketin ya da çağıranın seçtiği metindir, veri olarak okunur |
 
@@ -195,7 +195,9 @@ ekler. Dosya kasayla birlikte eşitlenir; durum klasöründe değildir.
 **Sapma.** Kayıt sessizce güncellenmez: kasadaki skill sonradan düzenlenirse kayıt aynı kalır.
 Skill eşitlemenin durum klasöründe tuttuğu özet ayrıdır ve kayıt ona bağlı değildir. Adı kayıtlı bir
 içe aktarmaya denk gelen klasörün incelemesi `imported` alanında kayıttaki özeti, üç kökteki bugünkü
-hali (bağlar izlenmez) ve gelen klasörün kayda göre farkını gösterir. Bu karşılaştırma yalnız okur.
+hali ve gelen klasörün kayda göre farkını gösterir. Bağ olan kökün yalnız hedefine bakılır: hedef
+asıl kopya (`.agents/skills/<ad>`, bağ olmayan bir klasör) değilse ya da hiçbir kök kayıttaki
+özetle aynı değilse kasadaki hal kayıttan sapmış sayılır. Bu karşılaştırma yalnız okur.
 
 **Rollback.** `.beyin-imports.json` dosyasını tanımayan önceki bir sürüme dönülürse dosya yerinde
 kalır; o sürüm onu okumaz ve yazmaz. Yeniden güncelleyince kayıt kaldığı yerden kullanılır.

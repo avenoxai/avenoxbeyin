@@ -367,6 +367,45 @@ class DriftTest(Fixture):
         self.assertIsNone(imports.review(self.package('baska'), vault=vault)['imported'])
 
 
+    @unittest.skipUnless(POSIX, 'symlinks')
+    def test_a_link_root_is_followed_to_its_target(self):
+        """A root that is a link is the same only when it names the vault's own copy (.agents/skills/<name>)."""
+        cases = {}
+        # (a) The vault's own copy is replaced by a link to an edited folder elsewhere in the vault.
+        vault, state = self.fresh('bag-a')
+        skills.import_skill(vault, state, self.package('demo'), mode='symlink')
+        edited = vault / 'Notlar/demo-kopya'
+        shutil.copytree(vault / '.agents/skills/demo', edited)
+        (edited / 'SKILL.md').write_text(skill_md('demo') + 'Baska.\n', encoding='utf-8')
+        shutil.rmtree(vault / '.agents/skills/demo')
+        (vault / '.agents/skills/demo').symlink_to(edited, target_is_directory=True)
+        cases['a'] = (vault, '.agents/skills', 'link_other')
+        # (b) One harness root links to another folder; the vault's own copy is unchanged.
+        vault, state = self.fresh('bag-b')
+        skills.import_skill(vault, state, self.package('demo'), mode='symlink')
+        other = write(vault / 'Notlar/baska-skill', {'SKILL.md': skill_md('baska')})
+        (vault / '.claude/skills/demo').unlink()
+        (vault / '.claude/skills/demo').symlink_to(other, target_is_directory=True)
+        cases['b'] = (vault, '.claude/skills', 'link_other')
+        # (c) A root links outside the vault.
+        vault, state = self.fresh('bag-c')
+        skills.import_skill(vault, state, self.package('demo'), mode='symlink')
+        (vault / '.kiro/skills/demo').unlink()
+        (vault / '.kiro/skills/demo').symlink_to(write(self.base / 'disarisi', {'SKILL.md': 'x'}), target_is_directory=True)
+        cases['c'] = (vault, '.kiro/skills', 'link_outside')
+        for label, (vault, root, state_name) in cases.items():
+            with self.subTest(label):
+                found = imports.drift(vault, 'demo')
+                self.assertEqual(found['roots'][root]['state'], state_name)
+                self.assertIs(found['changed'], True)
+                human = imports.format_human(imports.review(self.package('demo'), vault=vault))
+                self.assertIn('Kasadaki hali:', human)
+        # The ordinary mirror links name the vault's own copy: unchanged.
+        vault, state = self.fresh('bag-ok')
+        skills.import_skill(vault, state, self.package('demo'), mode='symlink')
+        self.assertIs(imports.drift(vault, 'demo')['changed'], False)
+
+
 class NamesTest(Fixture):
     """E: names, --name and --origin reach the record escaped and bounded; file content never does."""
 
