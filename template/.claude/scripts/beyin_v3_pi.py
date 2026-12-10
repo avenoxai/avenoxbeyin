@@ -24,7 +24,7 @@ function canonical(path) {
 
 function runtimeState() {
   try {
-    const data = JSON.parse(readFileSync(join(VAULT, ".beyin-runtime.json"), "utf8"))
+    const data = JSON.parse(readFileSync(join(VAULT, ".beyin-runtime.json"), "utf8").replace(/^\uFEFF/, ""))
     return typeof data?.state === "string" && isAbsolute(data.state) ? data.state : null
   } catch { return null }
 }
