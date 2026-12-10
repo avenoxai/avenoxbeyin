@@ -119,6 +119,9 @@ sonra tekrar deneyin. Yalnız bağlama işaretlerini silmek yeterli değildir: k
 hassas değerler kalırsa eski okuyucu bunları sıradan not olarak okuyabilir. Komut
 kullanıcı notlarını silmez, gizlilik metadata'sını değiştirmez veya bağı kendiliğinden
 koparmaz. Okunamayan Markdown varsa güvenlik doğrulanamadığı için işlem durur.
+Durduğunda hata mesajı ilgili sayfaları vault içindeki yollarıyla sayar. Bağlı sayfa,
+frontmatter'ında `workspace_homepage: true` taşıyan ya da gövdesinde bağlama işareti olan
+nottur; bu kelimeleri yalnız alıntılayan bir yakala kartı veya not rollback'i durdurmaz.
 Bağlı kopyası olmayan vault'larda rollback normal çalışır. Bu koruma desteklenen
 `rollback`/`recover` akışı içindir; runtime dosyalarını elle eski sürümle değiştirmek
 veya eski bir kurucuyla yeniden kurmak güvenli geri dönüş sayılmaz.
