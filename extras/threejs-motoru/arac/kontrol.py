@@ -171,30 +171,45 @@ def tarayici_bak(rapor):
 
 
 def node_modules_klasorleri(proje):
-    """Node'un çözeceği sırayla: proje ve üst klasörleri, sonra NODE_PATH."""
-    klasorler = [kat / "node_modules" for kat in (proje, *proje.parents)]
+    """Node'un proje dışında da bakacağı yerler: üst klasörler, sonra NODE_PATH. bak.mjs bunları kullanmaz."""
+    klasorler = [kat / "node_modules" for kat in proje.parents]
     for parca in os.environ.get("NODE_PATH", "").split(os.pathsep):
         if parca.strip():
             klasorler.append(Path(parca.strip()))
     return klasorler
 
 
+def paket_surumu(tanim):
+    try:
+        veri = json.loads(tanim.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return str(veri.get("version", "?")) if isinstance(veri, dict) else "?"
+
+
 def paket_bul(proje, ad):
+    """Yalnız <proje>/node_modules/<ad>; bak.mjs ve tarayıcı da yalnız onu kullanır."""
+    tanim = proje / "node_modules" / ad / "package.json"
+    surum = paket_surumu(tanim)
+    return (tanim.parent, surum) if surum is not None else (None, "")
+
+
+def disaridaki_kopya(proje, ad):
+    """Proje dışında bulunan kopya (üst klasör ya da NODE_PATH); başka biri koymuş olabilir, kullanılmaz."""
     for klasor in node_modules_klasorleri(proje):
-        tanim = klasor / ad / "package.json"
-        try:
-            veri = json.loads(tanim.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        return tanim.parent, str(veri.get("version", "?"))
-    return None, ""
+        if paket_surumu(klasor / ad / "package.json") is not None:
+            return klasor / ad
+    return None
 
 
 def paket_bak(rapor, proje, ad):
     yer, surum = paket_bul(proje, ad)
     if not yer:
-        rapor.append({"ad": ad, "durum": "yok", "zorunlu": True,
-                      "ayrinti": f"{proje} altında node_modules/{ad} yok", "ipucu": PAKET_IPUCU})
+        ayrinti = f"{proje} altında node_modules/{ad} yok"
+        disarida = disaridaki_kopya(proje, ad)
+        if disarida:
+            ayrinti += f"; proje dışında bulunan kopya kullanılmaz: {disarida}"
+        rapor.append({"ad": ad, "durum": "yok", "zorunlu": True, "ayrinti": ayrinti, "ipucu": PAKET_IPUCU})
         return
     durum, ipucu = "tamam", ""
     if ad == "three" and not surum.startswith(THREE_HEDEF):

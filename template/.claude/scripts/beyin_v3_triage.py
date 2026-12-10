@@ -1039,8 +1039,15 @@ def triage(
     }
 
 
-def _strip_terminal_controls(text: str) -> str:
-    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text)
+# Bidi overrides reorder what a terminal shows (Trojan Source); C0/C1 carry ESC, BEL and 8-bit CSI.
+_BIDI_CONTROLS = '\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069'
+_LINE_BREAKS = re.compile(r'[\t\n\r\x0b\x0c\x85\u2028\u2029]')
+_TERMINAL_CONTROLS = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f' + _BIDI_CONTROLS + ']')
+
+
+def _strip_terminal_controls(text) -> str:
+    """One report field: line breaks become spaces, control and bidi characters are dropped."""
+    return _TERMINAL_CONTROLS.sub('', _LINE_BREAKS.sub(' ', str(text if text is not None else '')))
 
 
 def format_human(report: dict) -> str:
@@ -1094,7 +1101,8 @@ def format_human(report: dict) -> str:
         title = _strip_terminal_controls(t.get('title', ''))
         st = t.get('status', 'open')
         st_label = f" [{st}]" if st not in ('open', 'active') else ""
-        lines.append(f"  - {t.get('path')}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
+        path = _strip_terminal_controls(t.get('path'))
+        lines.append(f"  - {path}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
     if stale_count > 5:
         lines.append(f"  ... ve {stale_count - 5} gorev daha")
     if undated_count > 0:
@@ -1149,7 +1157,7 @@ def format_human(report: dict) -> str:
         lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count}")
     for k in digest.get('items', [])[:5]:
         title = _strip_terminal_controls(k.get('title', ''))
-        lines.append(f"  - {k.get('path')}: {title}")
+        lines.append(f"  - {_strip_terminal_controls(k.get('path'))}: {title}")
     if digest_count > 5:
         lines.append(f"  ... ve {digest_count - 5} not daha")
     lines.append('')
@@ -1181,4 +1189,6 @@ def format_human(report: dict) -> str:
         for i, r in enumerate(recs, 1):
             lines.append(f"  {i}. {r}")
 
-    return '\n'.join(lines)
+    # Every remaining field (session name, recommendation text) goes through the same filter;
+    # the report's own line breaks and tabs stay.
+    return _TERMINAL_CONTROLS.sub('', '\n'.join(lines))

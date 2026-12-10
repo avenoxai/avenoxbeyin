@@ -23,7 +23,8 @@ _PERSON_TEMPLATE_MAX_BYTES = 1024
 
 def validate(value):
     if not isinstance(value, dict) or set(value) - set(PROFILES['normal']):
-        raise ValueError('Unsupported preferences; use beyin.py preferences')
+        raise ValueError('Unsupported .beyin-preferences.json; fix the file or replace it with '
+                         'beyin.py preferences --profile normal (the old copy is kept)')
     result = dict(PROFILES['normal'], **value)
     if type(result['auto_sync']) is not bool:
         raise ValueError('auto_sync must be boolean')
@@ -264,6 +265,89 @@ def save_context_share(state, mode):
         if os.path.exists(temporary):
             os.unlink(temporary)
     return mode
+
+
+def _keep_beside(path):
+    """Keep the bytes of path under a new .invalid-<time> name while path itself stays in place.
+
+    A hard link where the folder allows one, otherwise an exclusive copy: never replaces a name.
+    """
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    for attempt in range(100):
+        kept = path.with_name(path.name + '.invalid-' + stamp + ('' if not attempt else '-' + str(attempt)))
+        try:
+            os.link(path, kept)
+            return kept
+        except FileExistsError:
+            continue
+        except OSError:
+            if os.path.lexists(kept):
+                continue
+        try:  # no hard links here (some synced or FAT folders)
+            fd = os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, 'wb') as out, open(path, 'rb') as source:
+                for block in iter(lambda: source.read(1 << 16), b''):
+                    out.write(block)
+                out.flush(); os.fsync(out.fileno())
+        except BaseException:
+            os.unlink(kept)  # only the partial copy made just above; the original is untouched
+            raise
+        return kept
+    raise ValueError('could not find a free name to keep the damaged .beyin-preferences.json')
+
+
+def replace_invalid(vault, changes, profile):
+    """Write a chosen profile over a damaged .beyin-preferences.json; the damaged bytes are kept beside it.
+
+    Returns (settings, kept_name), or (None, None) when the file is absent, valid or not a regular
+    file, so the caller saves as usual. Only an explicit profile choice calls this; a partial change
+    never merges into unknown values. The new values are validated and written to a temporary file
+    before the damaged one is touched, and the damaged file stays in place until one atomic replace:
+    a refused value or a failed write leaves it as it was, and a hook never sees the vault without
+    it (it keeps withholding context instead of falling back to the defaults). The old secret filter
+    choice survives when still readable; an unknown one is set to on, the side that never sends an
+    unscreened secret.
+    """
+    path = Path(vault) / '.beyin-preferences.json'
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None, None
+    if _is_redirected_or_nonregular(info):
+        return None, None  # read() names a link or a folder; it is not ours to replace
+    try:
+        read(vault)
+        return None, None
+    except ValueError:
+        pass
+    changes = dict(changes)
+    if 'secret_filter' not in changes:
+        changes['secret_filter'] = True
+        try:
+            raw = json.loads(path.read_bytes().decode('utf-8-sig'))
+            if isinstance(raw, dict) and type(raw.get('secret_filter')) is bool:
+                changes['secret_filter'] = raw['secret_filter']
+        except (ValueError, OSError, RecursionError):
+            pass
+    result = validate(dict(PROFILES[profile], **changes))  # a refused value changes nothing
+    fd, temporary = tempfile.mkstemp(prefix='.beyin-preferences-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            json.dump(result, out, ensure_ascii=False, indent=2)
+            out.write('\n'); out.flush(); os.fsync(out.fileno())
+        kept = _keep_beside(path)
+        try:
+            os.replace(temporary, path)
+        except BaseException:
+            os.unlink(kept)  # the damaged file is still in place; drop the extra name
+            raise
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return result, kept.name
 
 
 def save(vault, changes, profile=None):

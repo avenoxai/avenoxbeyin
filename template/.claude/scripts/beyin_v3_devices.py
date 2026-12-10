@@ -8,8 +8,9 @@ background daemon:
 - `phone`      one computer plus phones/tablets through a file sync service the user already
                has (iCloud Drive, Obsidian Sync, or another service).
 - `computers`  multiple computers sharing one Git remote; bounded `--sync-once` runs one
-               fetch/rebase + local index sync turn without silently committing dirty files or
-               overwriting rebase conflicts.
+               fetch/rebase + local index sync turn without silently committing dirty files,
+               overwriting rebase conflicts or landing links, launch files and local-only paths
+               from the remote.
 
 Rules this module keeps:
 
@@ -278,7 +279,7 @@ def find_git(vault=None):
     return find_executable('git', vault)
 
 
-def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False):
+def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False, stdin=None):
     exe = find_git(vault)
     if not exe:
         return subprocess.CompletedProcess(args, 127, '', 'git not found')
@@ -292,7 +293,7 @@ def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False):
     try:
         return subprocess.run([exe, '-C', str(vault), '-c', 'core.quotePath=false', *HARDENED_GIT_CONFIG, *args],
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
-                              timeout=timeout, env=env)
+                              timeout=timeout, env=env, input=stdin)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, '', 'timeout after ' + str(timeout) + 's')
 
@@ -676,6 +677,75 @@ def _sync_summary(sync_out):
     }
 
 
+# What the remote brings is checked before the rebase writes it into the work tree. A note edit
+# never produces these entries; each is something a later step on this machine follows or runs.
+_ENTRY_MODES = {'120000': 'link', '160000': 'submodule'}
+# At the vault root `beyin.py` puts the folder on Python's import path, and yt-dlp and npm read
+# their configuration from the folder they start in.
+_ROOT_LAUNCH_FILES = ('yt-dlp.conf', '.npmrc', 'package.json')
+_BYTECODE_SUFFIXES = ('.pyc', '.pyo')
+_ROOT_MODULE_SUFFIXES = ('.py', '.pyw', '.so', '.pyd') + _BYTECODE_SUFFIXES
+UNSAFE_LIST_LIMIT = 30
+
+
+def _incoming_reason(path, added):
+    """Why one incoming path may not land, or None. Names compare without letter case, as on a
+    case-insensitive disk they land in the same place."""
+    parts = path.casefold().split('/')
+    # Yakala keeps raw text (`.ham`) and captured files (`<inbox>/Yakala/dosyalar`) on this machine.
+    if '.ham' in parts or any(a == 'yakala' and b == 'dosyalar' for a, b in zip(parts, parts[1:])):
+        return 'yakala_local'
+    if added and ('node_modules' in parts or '__pycache__' in parts or parts[-1].endswith(_BYTECODE_SUFFIXES)
+                  or (len(parts) == 1 and (parts[0].endswith(_ROOT_MODULE_SUFFIXES) or parts[0] in _ROOT_LAUNCH_FILES))
+                  or (len(parts) == 2 and parts[1].startswith('__init__.'))):
+        # Python started in the vault imports a root module in any of its forms (source, bytecode,
+        # extension, package), and runs cached bytecode in place of a script next to it.
+        return 'launch_file'
+    return None
+
+
+def _incoming_unsafe(vault, target):
+    """Paths the upstream commit `target` brings since the merge base that sync-once will not land.
+
+    Reads only trees and this machine's ignore rules; nothing in the work tree changes."""
+    base = _git(vault, 'merge-base', 'HEAD', target, timeout=SYNC_TIMEOUT)
+    if base.returncode == 1 and not base.stdout.strip():
+        # Unrelated histories: everything the upstream holds is incoming.
+        base = _git(vault, 'hash-object', '-t', 'tree', '--stdin', stdin='', timeout=SYNC_TIMEOUT)
+    if base.returncode != 0 or not base.stdout.strip():
+        raise DevicesError('cannot inspect incoming changes: ' + _short_err(base))
+    diff = _git(vault, 'diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--no-textconv',
+                '--ignore-submodules=none', base.stdout.strip(), target, '--', timeout=SYNC_TIMEOUT)
+    if diff.returncode != 0:
+        raise DevicesError('cannot inspect incoming changes: ' + _short_err(diff))
+    fields = diff.stdout.split('\0')
+    unsafe, landing = {}, []
+    for header, path in zip(fields[0::2], fields[1::2]):
+        meta = header.lstrip(':').split()
+        if len(meta) < 5 or not path:
+            raise DevicesError('git returned an unexpected incoming change list')
+        mode, change = meta[1], meta[4][:1]
+        if change == 'D':
+            continue
+        reason = _ENTRY_MODES.get(mode) or _incoming_reason(path, change == 'A')
+        if reason:
+            unsafe[path] = reason
+        else:
+            landing.append(path)
+    if landing:
+        # A path this machine ignores and does not track (check-ignore skips tracked paths) would
+        # replace or remove a local-only file, for example this machine's installation or its local
+        # settings. That holds for a modified path too, when this machine stopped tracking it.
+        ignored = _git(vault, 'check-ignore', '-z', '--stdin', stdin='\0'.join(landing) + '\0',
+                       timeout=SYNC_TIMEOUT)
+        if ignored.returncode not in (0, 1):
+            raise DevicesError('cannot inspect incoming changes: ' + _short_err(ignored))
+        for path in ignored.stdout.split('\0'):
+            if path:
+                unsafe.setdefault(path, 'ignored_here')
+    return [{'path': path, 'reason': reason} for path, reason in sorted(unsafe.items())]
+
+
 def sync_once(vault, state, *, push=False, sync_callback=None):
     """Run one bounded Git fetch/rebase + local index sync turn for `computers` level."""
     vault, state = Path(vault), Path(state)
@@ -749,7 +819,33 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     ahead_before, behind_before = _rev_counts(vault)
     rebased = False
     if behind_before > 0:
-        rebased_proc = _git(vault, 'rebase', '@{u}', timeout=SYNC_TIMEOUT)
+        # One resolved commit for the check and the rebase, so a fetch in between cannot slip past it.
+        target_proc = _git(vault, 'rev-parse', '--verify', '@{u}^{commit}')
+        target = target_proc.stdout.strip()
+        if target_proc.returncode != 0 or not re.fullmatch(r'[0-9a-f]{40,64}', target):
+            raise DevicesError('cannot resolve the upstream commit: ' + _short_err(target_proc))
+        unsafe = _incoming_unsafe(vault, target)
+        if unsafe:
+            result = {
+                'status': 'unsafe_incoming',
+                'ahead_before': ahead_before,
+                'behind_before': behind_before,
+                'unsafe_paths': unsafe[:UNSAFE_LIST_LIMIT],
+                'unsafe_count': len(unsafe),
+                'pushed': False,
+                'rebased': False,
+                'message': ('The remote brings links, submodules, launch files or paths this machine keeps '
+                            'out of Git; nothing was changed.'),
+                'recovery_steps': [
+                    'Inspect the incoming commits: git log --stat HEAD..@{u}',
+                    'If the listed paths were not added on purpose, remove them on the device that pushed them.',
+                    ('Keep installation files, Python caches (__pycache__/, *.pyc) and Yakala .ham/ dosyalar/ '
+                     'folders out of Git (docs/v3/MULTI-MACHINE.md).'),
+                ],
+            }
+            _write_last_sync(state, result)
+            return result
+        rebased_proc = _git(vault, 'rebase', target, timeout=SYNC_TIMEOUT)
         if rebased_proc.returncode != 0:
             conflicts = _unmerged_files(vault)
             result = {

@@ -44,6 +44,13 @@ if _MODULE_DIR not in sys.path:
 RECENCY_ALIASES = ("updated", "modified", "last_modified", "date_modified")
 
 VALID_VISIBILITIES = ("public", "internal", "private")
+# Revisions are stored as SQLite INTEGER (signed 64-bit) and every edit adds one. The bound
+# leaves room for those increments and is also the largest integer JSON readers keep exact.
+MAX_REVISION = 2 ** 53 - 1
+# Readers decode and walk a stored record recursively, from stacks deeper than the one that
+# accepted it, and the JSON decoder's own limit moves with the Python version. A fixed bound,
+# far above any real frontmatter, keeps every stored record readable by every reader.
+MAX_RECORD_DEPTH = 64
 PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # A `private`/`gizli` flag is honored unless its value is an explicit no (fail closed):
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
@@ -332,10 +339,17 @@ def agent_sync_warnings(warnings):
     sync warnings (context, recap, history, note/task writes, receipts, doctor) reaches agents
     and carries the count instead, as it never names a `visibility: private` note. Without such
     a warning the list is returned as it was, so those outputs stay as released.
+
+    A privacy_refused warning names a note sync refused because its visibility or trust value
+    could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
+    meant to hide it. It stays in the list, counted and actionable, without its path.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
-    return kept, len(warnings) - len(kept)
+    withheld = len(warnings) - len(kept)
+    kept = [{key: value for key, value in w.items() if key != "source"}
+            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else w for w in kept]
+    return kept, withheld
 
 
 def _in_package_container(pinned: str) -> bool:
@@ -485,6 +499,22 @@ def _receipt_same_summary(indexed, summary):
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def load_json(text, **kwargs):
+    """json.loads for JSON read from a file in the vault (settings, sidecars, markers, note text).
+
+    Nesting past the decoder's limit raises RecursionError, a RuntimeError that the per-file
+    handlers written for malformed JSON never caught, so one small planted file stopped every
+    sync, context and hook. Here it is the json.JSONDecodeError (a ValueError) any other
+    malformed file gives, and each caller's own handler turns it into its usual warning.
+    Modules the installer loads by file path (exclusions, preferences, writelog) cannot import
+    this; a vault JSON reader there catches RecursionError in its own handler.
+    """
+    try:
+        return json.loads(text, **kwargs)
+    except RecursionError:
+        raise json.JSONDecodeError("JSON nested too deeply", "", 0) from None
 
 
 def _rejected_inference(record):
@@ -932,7 +962,7 @@ def read_project_scopes(vault_root):
         return None
     try:
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = load_json(path.read_text(encoding="utf-8-sig"))
     except (ValueError, OSError) as exc:
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
@@ -1407,7 +1437,7 @@ def _dictation_aliases(vault):
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError('query-aliases.json exceeds 64 KiB')
-    aliases = json.loads(raw)
+    aliases = load_json(raw)
     if not isinstance(aliases, dict) or not all(isinstance(word, str) and
             re.fullmatch(r'[a-z]{1,64}', _fold(word)) for pair in aliases.items() for word in pair):
         raise ValueError('query-aliases.json requires single-word dictation aliases')
@@ -1749,6 +1779,21 @@ class ReadBudgetExceeded(Exception):
     """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
 
 
+def _check_record_depth(record, label="record"):
+    """ValueError when objects and lists nest deeper than MAX_RECORD_DEPTH (the record is level 1).
+
+    Iterative, so the answer does not depend on the caller's stack, and a self-referencing
+    value ends at the bound instead of looping.
+    """
+    stack = [(record, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_RECORD_DEPTH:
+            raise ValueError("%s nested too deeply (at most %d levels)" % (label, MAX_RECORD_DEPTH))
+        children = value.values() if isinstance(value, dict) else value
+        stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -1881,6 +1926,7 @@ class MemoryStore:
     def _validate(self, record, *, _resolved_source=None):
         if not isinstance(record, dict):
             raise ValueError("record must be an object")
+        _check_record_depth(record)
         record = json.loads(_json(record))
         if not isinstance(record.get("id"), str) or not record["id"].strip():
             raise ValueError("record id required")
@@ -1941,8 +1987,8 @@ class MemoryStore:
         if not isinstance(record["facts"], dict):
             raise ValueError("facts must be an object")
         record.setdefault("revision", 1)
-        if type(record["revision"]) is not int or record["revision"] < 1:
-            raise ValueError("positive revision required")
+        if type(record["revision"]) is not int or not 1 <= record["revision"] <= MAX_REVISION:
+            raise ValueError("positive revision required (at most %d)" % MAX_REVISION)
         record, _, _ = normalize_privacy_metadata(record)
         record, _ = normalize_trust_metadata(record)
         record.setdefault("visibility", "internal")

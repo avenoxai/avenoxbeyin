@@ -43,7 +43,9 @@ olduğunu sırayla söyle ("reference 1 is ..., reference 2 is ...").
   `#` ile başlayan satır yorumdur.
 - `--prompts klasör/` ya da `--prompts a.txt b.txt`: her `.txt` bir iş, iş adı dosya adı.
 - `--jobs isler.jsonl`: satır başına `{"id", "prompt" ya da "prompt_file", "refs", "model", "size", "quality"}`.
-  Göreli yollar JSONL dosyasının klasörüne göredir. `model` yalnız API yolunda kullanılır.
+  Göreli yollar JSONL dosyasının klasörüne göredir. `prompt_file` o klasörün içinde olmalı; `refs`
+  başka yerde olabilir ama PNG, JPEG ya da WebP görseli olmalı (en çok 50 MB). `--kuru` her işin okuyacağı
+  dosyaları tam yoluyla gösterir. `model` yalnız API yolunda kullanılır.
 
 `--refs` her işe aynı referansları ekler. Örnek dosyalar [ornek](ornek/) klasöründe.
 
@@ -153,8 +155,14 @@ Kullanıcı seçmeden "bitti" deme. Teslimden sonra `denetle` teslim kopyaların
 - Gerçek kişilerin yüzü, tescilli logo ve karakter içeren isteklerde kullanıcıyı uyar.
 - Anahtarı yalnız ortam değişkeninden oku. Sohbete, dosyaya, loga, manifest'e yazma; kullanıcı
   sohbete yapıştırırsa iptal edip yenilemesini öner.
-- agy yolu agy'yi `--mode accept-edits` ile çalıştırır ve istekte kabuk komutu kullanmamasını söyler;
-  görseli betik agy'nin konuşma klasöründen kendisi alır. agy'ye tam erişim verme.
+- agy yolunda istek ajana komut olarak değil, işaret satırları arasında çizilecek resmin tarifi (veri) olarak
+  gider. agy başsız koşuda kullanıcının kayıtlı agy ayarlarını uygular; betik bu koşu için onları daraltır:
+  `--settings` ile `toolPermission: strict` (yalnız bu oturum, kaydedilmez; onay isteyen her araç reddedilir),
+  `--sandbox`, `--disable-slash-commands`, `--mode accept-edits`. Ajan her iş için boş bir geçici klasörde,
+  yalnız sistemin ve agy oturumunun ihtiyacı olan ortam değişkenleriyle çalışır (GH_TOKEN gibi anahtarlar
+  verilmez). agy bir işlemi reddettiyse (`denied_actions`) iş `hata` olur ve görsel alınmaz: istekte ajana
+  komut veren bir cümle olabilir, `istek/<id>.txt` dosyasına bak. Görseli betik agy'nin konuşma klasöründen
+  kendisi alır. Bu daraltmayı aşmak için agy'nin ayarlarını gevşetme.
 - Codex yolu varsayılan olarak `workspace-write` ile çalışır: ajanın kabuk komutları yalnız o işe ayrılmış
   geçici bir klasöre yazabilir, ağa çıkamaz; görseli çıktı klasörüne betik kopyalar (bağlantıyı kabul
   etmez). Sandbox'ın dışında çalışan yollar o koşu için

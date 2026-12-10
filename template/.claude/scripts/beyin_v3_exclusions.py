@@ -43,6 +43,8 @@ def read_exclusions(vault):
         data = json.loads(text.removeprefix('\ufeff'))
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
+    except RecursionError:  # past the decoder's nesting limit: malformed too (beyin_v3.load_json)
+        raise json.JSONDecodeError(path.name + ' is not valid JSON: nested too deeply', '', 0) from None
     except UnicodeDecodeError as exc:
         raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
                                  exc.reason + ' (' + path.name + ' is not UTF-8)') from None
