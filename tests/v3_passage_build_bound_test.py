@@ -27,6 +27,9 @@ SECONDS = 8.0
 # Per passage: metadata plus the tokens of one block. An unbounded title put about 1,200 here.
 PASSAGE_TOKENS = 700
 RECORD_PASSAGES = 4096
+# Serialized size of one record's cache entry. A bounded worst case is a few MB, so many hostile
+# notes still fit CACHE_MAX_BYTES together; an unbounded heading or metadata word took 40-180 MB.
+ENTRY_BYTES = passage.CACHE_MAX_BYTES // 8
 
 
 def _words(rng, count):
@@ -57,7 +60,9 @@ class PassageBuildBoundTest(unittest.TestCase):
         return context, time.monotonic() - started
 
     def cached_entry(self, record_id):
-        blob = json.loads((self.store.state_dir / passage.CACHE_NAME).read_text(encoding='utf-8'))
+        path = self.store.state_dir / passage.CACHE_NAME
+        self.assertTrue(path.is_file(), 'the passage cache was never written, so every turn rebuilds it')
+        blob = json.loads(path.read_text(encoding='utf-8'))
         record = next(r for r in self.store._records() if r['id'] == record_id)
         entry = blob['records'].get(passage._key(record))
         self.assertIsNotNone(entry, 'the planted record must be persisted, or every turn rebuilds it')
@@ -70,6 +75,7 @@ class PassageBuildBoundTest(unittest.TestCase):
         record, entry = self.cached_entry(record_id)
         self.assertLessEqual(len(entry), RECORD_PASSAGES)
         self.assertLessEqual(max(len(item[3].split()) for item in entry), PASSAGE_TOKENS)
+        self.assertLessEqual(len(json.dumps(entry, ensure_ascii=False)), ENTRY_BYTES)
         # The next turn reads the persisted entry instead of tokenising the note again.
         context, elapsed = self.turn()
         self.assertIn('notes/ok.md', [r['source'] for r in context['records']])
@@ -109,6 +115,73 @@ class PassageBuildBoundTest(unittest.TestCase):
         record, entry = self.assert_bounded('planted')
         self.assertLessEqual(entry[-1][2], passage.PASSAGE_TEXT_CHARS)
         self.assertGreater(entry[-1][2], passage.PASSAGE_TEXT_CHARS // 2)
+
+    def test_long_heading_path_over_many_tiny_paragraphs(self):
+        # No frontmatter at all: the heading path of every block is the amplifier.
+        rng = random.Random(11)
+        text = ('# ' + _words(rng, 2500) + '\n## ' + _words(rng, 2500) + '\n\n' +
+                '\n\n'.join('x' for _ in range(1000)) + '\n')
+        self.ingest('planted', text, 'notes/planted.md')
+        _record, entry = self.assert_bounded('planted')
+        self.assertLessEqual(max(len(item[0]) for item in entry), 2 * passage.HEAD_TITLE_CHARS + 3)
+
+    def test_long_metadata_words(self):
+        # A few very long words fit any token count cap; their length must be bounded too.
+        rng = random.Random(13)
+        long = lambda n: ''.join(rng.choice('abcdefghij') for _ in range(n))
+        title = 'kuantumsuz ' + ' '.join(long(4000) for _ in range(4))
+        aliases = [long(160) for _ in range(32)]
+        facts = {f'f{i}': long(4000) for i in range(4)}
+        body = '\n\n'.join('x' for _ in range(5000)) + '\n'
+        for copy in range(2):
+            self.ingest(f'planted{copy}', body + f'\ncopy {copy}\n', f'notes/planted{copy}.md',
+                        title=title, aliases=aliases, facts=facts)
+        self.assert_bounded('planted0')
+        # Both planted notes are persisted together: the cache is written, not rebuilt every turn.
+        _record, entry = self.cached_entry('planted1')
+        self.assertLessEqual(len(json.dumps(entry, ensure_ascii=False)), ENTRY_BYTES)
+        self.assertTrue(all('kuantumsuz' in item[3].split() for item in entry))
+
+    def test_small_note_does_not_amplify(self):
+        # A few kilobytes of one-character blocks under long headings, with a title at every
+        # metadata cap: the copies of heading and title tokens must not grow the entry to megabytes,
+        # or a handful of such notes would keep the whole cache from being written.
+        rng = random.Random(19)
+        word = lambda: ''.join(rng.choice('abcdefghijklmnoprstuvyz') for _ in range(15))
+        heading = lambda: ' '.join(word() for _ in range(10))
+        text = ('# ' + heading() + '\n## ' + heading() + '\n\n' + '\n\n'.join('x' for _ in range(1024)) + '\n')
+        self.ingest('planted', text, 'notes/planted.md', title=' '.join(word() for _ in range(400)))
+        _record, entry = self.assert_bounded('planted')
+        self.assertLessEqual(len(json.dumps(entry, ensure_ascii=False)), passage.CACHE_MAX_BYTES // 64)
+
+    def test_matched_paragraph_survives_merging(self):
+        # A chat export kept as one note: thousands of short messages, then a pasted document of
+        # long paragraphs. Merging must keep passages short, so the paragraph that matches is the
+        # one delivered within an ordinary context budget.
+        rng = random.Random(17)
+        messages = [f'**{rng.choice(["Ali", "Ayse", "Can"])}:** ' + _words(rng, rng.randint(2, 8))
+                    for _ in range(8000)]
+        document = [_words(rng, rng.randint(120, 140)) + '.' for _ in range(40)]
+        for position in (21, 29):
+            document[position] = (_words(rng, 60) + f' Zeplin{position} bakimi carsamba gunu hangar{position} '
+                                  'numarada yapilacak. ' + _words(rng, 60) + '.')
+        text = ('# Sohbet\n\n' + '\n\n'.join(messages) + '\n\n## Yapistirilan belge\n\n' +
+                '\n\n'.join(document) + '\n')
+        self.ingest('chat', text, 'notes/chat.md', title='Sohbet disa aktarimi')
+        for index in range(3):
+            self.ingest(f'other{index}', f'# Not {index}\nzeplin bakimi hakkinda genel bilgi {_words(rng, 30)}\n',
+                        f'notes/other{index}.md')
+        record = next(r for r in self.store._records() if r['id'] == 'chat')
+        entry = passage._passages(record)
+        self.assertLessEqual(len(entry), passage.MAX_PASSAGES)
+        self.assertLessEqual(max(item[2] - item[1] for item in entry),
+                             2 * (passage.BLOCK_TARGET + passage.BLOCK_OVERLAP))
+        for position in (21, 29):
+            context = self.store.context_for('claude', f'zeplin{position} bakimi hangar{position} ne zaman?',
+                                             strict=True, budget_chars=5000)
+            chat = [r for r in context['records'] if r['source'] == 'notes/chat.md']
+            self.assertTrue(chat, f'the chat note is not delivered for paragraph {position}')
+            self.assertIn(f'hangar{position} numarada', chat[0]['text'])
 
     def test_ordinary_note_is_indexed_as_before(self):
         rng = random.Random(9)

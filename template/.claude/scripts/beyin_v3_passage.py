@@ -53,14 +53,20 @@ MAX_EXCLUDES = 64
 # is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
 # The deadline is checked between records, so one record's work is bounded on its own: its
-# metadata tokens are copied into every passage, and a note with a huge title or facts, tens of
-# thousands of tiny paragraphs or megabytes of text must neither hold a turn past the hook
-# budget nor yield an entry too large for the cache (then every turn would rebuild it).
-# Ordinary notes stay far below every limit and are indexed exactly as before.
+# metadata and heading-path tokens are copied into every passage, and a note with a huge title,
+# facts or headings, tens of thousands of tiny paragraphs or megabytes of text must neither hold
+# a turn past the hook budget nor yield an entry too large for the cache (then every turn would
+# rebuild it). Ordinary notes stay far below every limit and are indexed exactly as before.
 META_CHARS = 16384  # title and facts text tokenised for a record's metadata
 META_TOKENS = 256  # metadata tokens per record; source and title come first
+META_TOKEN_CHARS = 2048  # total characters of those tokens; a longer token is left out
+HEAD_TITLE_CHARS = 160  # characters kept of each heading title in a block's heading path
 PASSAGE_TEXT_CHARS = 1_000_000  # leading text of a record that is split into passages
-MAX_PASSAGES = 1024  # passages per record; above it adjacent blocks are merged
+MAX_PASSAGES = 1024  # passages per record; above it adjacent short blocks are merged
+# Heading and metadata token characters copied into all passages of one record: at most this
+# or twice the indexed text, whichever is larger. Above it adjacent short blocks are merged too,
+# so a record's cache entry stays within a constant factor of its own text.
+HEADING_CHARS = 512 * 1024
 
 
 # A prompt that is only an acknowledgement or a continuation ("evet", "tamam, devam", "Yes, done") names no topic, yet
@@ -355,7 +361,7 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
             level = heading[0]
             while heads and heads[-1][0] >= level:
                 heads.pop()
-            heads.append(heading)
+            heads.append((level, heading[1][:HEAD_TITLE_CHARS].rstrip()))
             continue
         if not bare.strip():
             close()
@@ -382,25 +388,34 @@ def _meta(record):
     name = record["source"] + " " + str(record.get("title", ""))[:META_CHARS]
     facts_text = _json(facts)[:META_CHARS] if facts else ""
     tokens = _passage_tokens(name + " " + alias_text + (" " + facts_text if facts else ""))
-    if len(tokens) <= META_TOKENS:
+    if len(tokens) <= META_TOKENS and sum(map(len, tokens)) + len(tokens) <= META_TOKEN_CHARS:
         return tokens
-    kept = set()
+    # Over a cap: the source and title part first, then aliases, then facts. Within a part the
+    # order is alphabetical, not the order of the words in the text.
+    kept, size = set(), 0
     for part in (name, alias_text, facts_text):
         for token in sorted(_passage_tokens(part) & tokens):
             if len(kept) >= META_TOKENS:
                 return kept
-            kept.add(token)
+            if token not in kept and size + len(token) + 1 <= META_TOKEN_CHARS:
+                kept.add(token)
+                size += len(token) + 1
     return kept
 
 
-def _spans(text):
-    """split_blocks of the indexed text, merged into at most MAX_PASSAGES in note order."""
-    spans = split_blocks(text[:PASSAGE_TEXT_CHARS])
-    if len(spans) <= MAX_PASSAGES:
-        return spans
-    size = -(-len(spans) // MAX_PASSAGES)
-    return [(group[0][0], group[0][1], max(end for _head, _start, end in group))
-            for group in (spans[i:i + size] for i in range(0, len(spans), size))]
+def _merge(spans, limit):
+    """Adjacent spans joined, in note order, while a joined span stays within `limit` characters.
+
+    Merging is by length, not by count: short blocks are grouped and a long paragraph stays its
+    own passage, so the paragraph that matches is still the one delivered.
+    """
+    merged = []
+    for head, start, end in spans:
+        if merged and max(end, merged[-1][2]) - merged[-1][1] <= limit:
+            merged[-1] = (merged[-1][0], merged[-1][1], max(end, merged[-1][2]))
+        else:
+            merged.append((head, start, end))
+    return merged
 
 
 def _key(record):
@@ -418,11 +433,24 @@ def _passages(record):
     so search can tell a body match from a match every passage of the note shares.
     """
     meta = _meta(record)
-    text = record["text"]
-    out = []
-    for head, start, end in _spans(text):
+    text = record["text"][:PASSAGE_TEXT_CHARS]
+    spans = split_blocks(text)
+    # Too many passages, or too many copies of the heading and metadata tokens for the size of
+    # the text: merge short neighbours with a limit that starts at one block's size and doubles.
+    # The copies are estimated from lengths (a token set is at most about three times its text),
+    # so no heading is tokenised before merging has decided which ones remain.
+    copied = sum(map(len, meta)) + len(meta)
+    budget = max(HEADING_CHARS, 2 * len(text))
+    limit = BLOCK_TARGET + BLOCK_OVERLAP
+    while len(spans) > 1 and (len(spans) > MAX_PASSAGES or
+                              sum(7 * len(head) + 2 * copied for head, _s, _e in spans) > budget):
+        spans, limit = _merge(spans, limit), 2 * limit
+    out, heads = [], {}
+    for head, start, end in spans:
         body = _passage_tokens(text[start:end])
-        heading = _passage_tokens(head) | meta
+        heading = heads.get(head)
+        if heading is None:
+            heading = heads[head] = _passage_tokens(head) | meta
         out.append([head, start, end, " ".join(sorted(heading | body)),
                     " ".join(sorted(heading - body))])
     meta = " ".join(sorted(meta))
