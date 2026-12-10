@@ -12,7 +12,9 @@ siler ve önizleme özetle tam olarak aynı kapsamı (aynı proje, aynı başlan
 1. `--onizle`: ağa çıkmaz, anahtar istemez. Gidecek her isteğin metnini (kullanıcı mesajı en çok
    1500 karakter, kasanın çekirdek sır filtresinden ve ozet.py'nin ek maskesinden geçmiş; önceki
    asistan cevabının son 300 karakteri) `jev-onizleme.jsonl` dosyasına yazar ve yolunu yazdırır.
-   Kullanıcı bu dosyayı okur, istemediği satırı silebilir.
+   Karar kesilmemiş metne göre verilir: sır filtresine takılan mesaj gitmez, takılan cevap önceki
+   cevap olarak boş gider. Kullanıcı bu dosyayı okur, istemediği satırı silebilir. Paketin eski bir
+   sürümüyle alınmış anlık görüntü kabul edilmez.
 2. `--gonder`: yalnız önizleme dosyasındaki satırları gönderir; sonucu `jev-sonuc.jsonl` dosyasına
    yazar. Dökümü yeniden okumaz. Sır filtresine takılan satır (önizleme elle düzenlenmiş olabilir)
    gönderilmez, sayısı `gizli_atlanan` olarak yazdırılır. Sonuç dosyası varsa durur; ağ hatasından
@@ -106,13 +108,21 @@ def sor(key, adres, kayit, acici):
         return {**kayit, "noul": None, "hata": type(e).__name__}
 
 
+def eski_suzgec(isaret):
+    """Anlık görüntü bu süzgeç sürümünden önce alındıysa durur; satırlar sonradan güvenle taranamaz."""
+    if isaret.get("jev_suzgec") != ozet.JEV_SUZGEC:
+        sys.exit("Bu koşunun mesaj anlık görüntüsü eski bir sürümle alınmış; gönderim yapılmadı. "
+                 "Önizleme için yeni bir özet oluştur.")
+
+
 def onizle(a):
     """Gidecek istekleri koşu klasörüne yazar; ağa çıkmaz. Kullanıcı bu dosyayı okuyup onaylar."""
     klasor, isaret = ozet.kosu_klasoru(a.onizle)
     kayitlar = isaret.get("jev_kayitlari")
     if not isinstance(kayitlar, list):
         sys.exit("Bu eski koşuda mesaj anlık görüntüsü yok. Önizleme için yeni bir özet oluştur.")
-    # Anlık görüntü zaten süzülmüştür; eski bir koşunun satırları da aynı süzgeçten geçer.
+    eski_suzgec(isaret)
+    # Anlık görüntü zaten süzülmüştür; satırlar gönderimdeki süzgeçten bir kez daha geçer.
     satirlar = [ozet.jev_satiri(k["oturum"], k["ts"], k["metin"], k["onceki"]) for k in kayitlar]
     gizli_atlanan = isaret.get("jev_gizli_atlanan", 0) + satirlar.count(None)
     kayitlar = [k for k in satirlar if k]
@@ -132,7 +142,8 @@ def onizle(a):
 
 def gonder(a):
     """Yalnız önizleme dosyasındaki satırları gönderir; dökümü yeniden okumaz."""
-    klasor, _ = ozet.kosu_klasoru(a.gonder)
+    klasor, isaret = ozet.kosu_klasoru(a.gonder)
+    eski_suzgec(isaret)
     with open(klasor / ozet.JEV_ONIZLEME, encoding="utf-8") as akis:
         kayitlar = [json.loads(l) for l in akis if l.strip()]
     for k in kayitlar:

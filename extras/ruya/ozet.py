@@ -52,6 +52,10 @@ HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sess
 OZET, ISARET = "ruya-ozet.md", ".ruya-kosu"
 JEV_ONIZLEME, JEV_SONUC = "jev-onizleme.jsonl", "jev-sonuc.jsonl"
 KOSU_DOSYALARI = (OZET, JEV_ONIZLEME, JEV_SONUC, ISARET)  # ISARET en son silinir
+# Jev anlık görüntüsünün süzgeç sürümü. Daha eski bir koşunun satırları maskelenmeden kesilmiş
+# olabilir; kesim bir değerin adını düşürmüşse sonradan yapılan tarama onu tanımaz. Bu yüzden
+# önizleme ve gönderim yalnız bu sürümle alınmış görüntüyü kabul eder.
+JEV_SUZGEC = 2
 DURUM_KLASORU = "durum"  # her proje kendi dosyasında; ortak durum dosyası yok
 ILK_KAPSAM = timedelta(days=7)
 
@@ -79,12 +83,12 @@ def metin(icerik):
 def _motor_yeri():
     """(çekirdek betik klasörü, kasa) ya da (None, None).
 
-    İçe aktarılmış paket `<kasa>/.agents|.claude/skills/ruya` altında durur; motor kasanın
+    İçe aktarılmış paket `<kasa>/.agents|.claude|.kiro/skills/ruya` altında durur; motor kasanın
     `.claude/scripts` klasöründedir. Kaynak deposundan çalışırken `template/.claude/scripts` kullanılır.
     """
     burada = Path(__file__).absolute().parent
     for yol in dict.fromkeys((burada, burada.resolve())):
-        if yol.parent.name == "skills" and yol.parent.parent.name in (".agents", ".claude"):
+        if yol.parent.name == "skills" and yol.parent.parent.name in (".agents", ".claude", ".kiro"):
             kasa = yol.parents[2]
             if _duz_dosya(kasa / ".claude" / "scripts" / "beyin_v3_secrets.py"):
                 return kasa / ".claude" / "scripts", kasa
@@ -122,8 +126,16 @@ def motor():
         klasor, kasa = _motor_yeri()
         if klasor:
             sys.dont_write_bytecode = True  # kasanın betik klasörüne __pycache__ yazılmaz
+            # Klasör kasada durur, başka araçlar oraya yazabilir: standart kütüphaneden sonra gelir ve
+            # çekirdeğin giriş noktaları gibi yalnız Beyin modüllerini verir; oradaki json.py, difflib.py
+            # gibi bir dosya hiç çalışmaz.
             if str(klasor) not in sys.path:
-                sys.path.insert(0, str(klasor))
+                sys.path.append(str(klasor))
+            try:
+                import beyin_v3_import_guard
+                beyin_v3_import_guard.protect(str(klasor))
+            except ImportError:  # korumasız eski motor: klasör yine de standart kütüphaneden sonra
+                pass
             try:
                 import beyin_v3_secrets
                 deger = {"klasor": klasor, "gizli": beyin_v3_secrets, "kasa": kasa, "durum": None}
@@ -493,7 +505,9 @@ def ozet_yaz(a):
                 kesik = " [...]" if len(t) > a.mesaj_sinir else ""
                 gorunen = t[:a.mesaj_sinir]
                 out.append(f"[{ts[:16]}] KULLANICI: {gorunen}{kesik}")
-                satir = jev_satiri(f.stem[:8], ts[:16], gorunen[:1500], onceki)
+                # Karar kesilmemiş metne göre verilir: bir kesim maske işaretini düşürüp arkasında
+                # kalan değeri tutabilir (çekirdek Jev kuralı, beyin_v3_jev._holds_secret).
+                satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], ts[:16], gorunen[:1500], onceki)
                 if satir:
                     jev_kayitlari.append(satir)
                 else:
@@ -501,7 +515,7 @@ def ozet_yaz(a):
             elif a.cevap_sinir > 0:
                 gorunen = t[:a.cevap_sinir]
                 out.append(f"[{ts[:16]}] ASISTAN: {gorunen}")
-                onceki = gorunen[-300:]
+                onceki = "" if CEKIRDEK_ISARETI in t else gorunen[-300:]
         oturum_say += 1
         satirlar.append(f"\n## Oturum {f.stem[:8]}\n" + "\n".join(out))
     not_yolu = not_ac(ruya, a.proje) if oturum_say else None  # yeni oturum yoksa not açılmaz
@@ -511,7 +525,8 @@ def ozet_yaz(a):
               "klasor_kimlik": kimlik(klasor),
               "not": not_yolu.name if not_yolu else None,
               "aday": aday, "jev_kayitlari": jev_kayitlari,
-              "jev_gizli_atlanan": jev_atlanan, "atlanan_baglanti": sayac.get("atlanan", 0)}
+              "jev_gizli_atlanan": jev_atlanan, "jev_suzgec": JEV_SUZGEC,
+              "atlanan_baglanti": sayac.get("atlanan", 0)}
     fd = os.open(klasor / ISARET, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as yaz:
         json.dump(isaret, yaz, ensure_ascii=False)

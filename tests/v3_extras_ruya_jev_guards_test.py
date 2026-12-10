@@ -98,9 +98,9 @@ class RuyaJevGuardsTest(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(self.scripts / name), *args], capture_output=True,
                               text=True, encoding="utf-8", env=env or self.env(), timeout=120)
 
-    def summary(self):
+    def summary(self, *extra):
         result = self.run_script("ozet.py", "--proje=-home-u-kasa", "--ruya", str(self.ruya),
-                                 "--projects-dir", str(self.projects), "--since", SINCE)
+                                 "--projects-dir", str(self.projects), "--since", SINCE, *extra)
         self.assertEqual(result.returncode, 0, result.stderr)
         info = json.loads(result.stdout)
         folder = Path(info["yol"]).parent
@@ -166,6 +166,67 @@ class RuyaJevGuardsTest(unittest.TestCase):
         self.assertEqual(report["gizli_atlanan"], 2)
         self.assertEqual(len(stub.hits), len(rows) - 2)
 
+    def test_previous_reply_window_never_starts_inside_a_mask(self):
+        # The previous reply is cut to its tail after masking; the cut can drop the mask marker and keep
+        # the value the core redactor left after it. The decision is made on the whole reply.
+        value = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        head = "Kaydettim, aws_secret: aws_secret_access_key = " + value
+        tail = (" ve sonra devam ediyoruz, plan ayni kaliyor" * 10)[: 305 - len("[REDACTED] = " + value)]
+        folder = self.projects / "-home-u-kasa"
+        rows = [{"type": "user", "timestamp": "2026-02-02T10:00:00Z", "message": {"content": "anahtari kaydeder misin"}},
+                {"type": "assistant", "timestamp": "2026-02-02T10:01:00Z",
+                 "message": {"content": [{"type": "text", "text": head + tail.rstrip() + "x"}]}},
+                {"type": "user", "timestamp": "2026-02-02T10:02:00Z", "message": {"content": "Tamam, hep boyle yap."}}]
+        (folder / "eeeeeeee5555.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        info = self.summary("--cevap-sinir", "400")
+        preview = self.preview(info).read_text(encoding="utf-8")
+        self.assertNotIn("EXAMPLEKEY", preview)
+        self.assertIn("hep boyle yap", preview)  # the message itself still goes, with an empty previous reply
+        stub = Stub(self)
+        result = self.send(info, stub.url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        wire = "\n".join(hit["body"] for hit in stub.hits)
+        self.assertNotIn("EXAMPLEKEY", wire)
+        self.assertIn("hep boyle yap", wire)
+
+    def test_a_snapshot_from_an_older_filter_is_neither_previewed_nor_sent(self):
+        # An older run cut its windows before masking, so a later scan cannot tell a cut-off value.
+        info = self.summary()
+        preview = self.preview(info)
+        marker = Path(info["yol"]).parent / ".ruya-kosu"
+        old = json.loads(marker.read_text(encoding="utf-8"))
+        old.pop("jev_suzgec")
+        marker.write_text(json.dumps(old), encoding="utf-8")
+        stub = Stub(self)
+        result = self.send(info, stub.url)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("eski bir sürümle", result.stderr)
+        self.assertEqual(stub.hits, [])
+        preview.unlink()
+        result = self.run_script("jev_onele.py", "--onizle", info["yol"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(preview.exists())
+
+    # --- the vault engine folder serves only Beyin modules ---
+
+    def test_a_stdlib_named_file_in_the_vault_engine_folder_never_runs(self):
+        planted = ("difflib", "base64", "string", "struct", "socket", "ssl", "msvcrt", "fcntl", "_winapi")
+        self.install(*planted)
+        info = self.summary()
+        self.preview(info)
+        stub = Stub(self)
+        result = self.send(info, stub.url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(stub.hits)  # the engine was loaded and used
+        # Every mirror the skill sync writes finds the same engine under the same rule.
+        for mirror in (".claude", ".kiro"):
+            self.scripts = self.base / "kasa" / mirror / "skills/ruya"
+            info = self.summary()
+            self.preview(info)
+            result = self.send(info, stub.url)
+            self.assertEqual(result.returncode, 0, mirror + ": " + result.stderr)
+        self.assertEqual(sorted(p.name for p in self.base.glob("PWNED-*")), [])
+
     # --- kill switch ---
 
     def test_kill_switch_variable_stops_the_send(self):
@@ -178,16 +239,27 @@ class RuyaJevGuardsTest(unittest.TestCase):
         self.assertEqual(stub.hits, [])
         self.assertFalse((Path(info["yol"]).parent / "jev-sonuc.jsonl").exists())
 
-    def test_kill_switch_file_in_the_vault_state_stops_the_send(self):
+    def install(self, *planted):
+        """A vault with the engine and the imported pack; `planted` names land in the engine folder."""
         vault = self.base / "kasa"; (vault / ".claude").mkdir(parents=True)
         state = self.base / "state"; state.mkdir()
         shutil.copytree(ENGINE, vault / ".claude/scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        for name in planted:
+            marker = self.base / ("PWNED-" + name)
+            (vault / ".claude/scripts" / (name + ".py")).write_text(
+                "open(%r, 'w').write('ran')\n" % str(marker), encoding="utf-8")
         (vault / ".beyin-runtime.json").write_text(json.dumps({"state": str(state.resolve())}), encoding="utf-8")
         skills = importlib.util.spec_from_file_location("v3_skills_ruya_guard", ENGINE / "beyin_v3_skills.py")
         module = importlib.util.module_from_spec(skills); skills.loader.exec_module(module)
-        module.import_skill(vault, state, PACK, mode="copy")
+        pack = self.base / "paket" / "ruya"  # without a __pycache__ another test may leave in the source
+        shutil.copytree(PACK, pack, ignore=shutil.ignore_patterns("__pycache__"))
+        module.import_skill(vault, state, pack, mode="copy")
         self.scripts = vault / ".agents/skills/ruya"
         self.ruya = vault / "Ruya"
+        return vault, state
+
+    def test_kill_switch_file_in_the_vault_state_stops_the_send(self):
+        vault, state = self.install()
         (state / "secret-patterns.txt").write_text("OZEL-KASA-DEGERI-42\n", encoding="utf-8")
         write_session(self.projects / "-home-u-kasa", "cccccccc3333", "kendi degerim OZEL-KASA-DEGERI-42 burada")
         info = self.summary()

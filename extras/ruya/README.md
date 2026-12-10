@@ -74,7 +74,9 @@ Sonra ajanına **"rüyaya başla"** de. Bir projenin ilk koşusu son 7 güne bak
   `chat-trace` kayıtları düşünülebilir; henüz yazılmadı.
 - Jev ön elemesi `TYPESAFE_API_KEY` ister ve onayladığın önizlemedeki mesajları Jev'e gönderir (en
   çok 1500 karakter, çekirdek sır filtresinden geçmiş). Gönderimden hemen önce her satır yeniden
-  taranır; sır filtresine takılan satır gönderilmez. Çekirdek Jev istemcisinin kuralları burada da
+  taranır; sır filtresine takılan satır gönderilmez, filtreye takılan bir cevap da önceki cevap
+  olarak gitmez. Paketin eski bir sürümüyle alınmış özetin önizlemesi ve gönderimi yapılmaz; yeni
+  bir özet oluştur. Çekirdek Jev istemcisinin kuralları burada da
   geçerlidir: `BEYIN_JEV_DISABLE=1` ya da state klasöründeki `jev.disabled` gönderimi durdurur,
   `TYPESAFE_BASE_URL` yalnız https ya da bu makinedeki http olabilir, yönlendirme izlenmez. Kasanın
   çekirdek motoru bulunamazsa gönderim yapılmaz. Örüntü taraması garanti değildir; önizlemeyi oku.
