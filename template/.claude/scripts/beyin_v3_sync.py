@@ -32,8 +32,8 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, exte
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
                                   _receipt_view_contents, receipt_view_rows,
-                                  _record_excluded_dirs, _record_unreadable_sources,
-                                  LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW)
+                                  _record_excluded_dirs, _record_unreadable_sources, _stored_names,
+                                  LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
 from beyin_v3_note_metadata import NoteReplacementRefused, atomic_note, staged_note
@@ -517,6 +517,7 @@ class SyncEngine:
     # Sources that scan could not read or parse, so it indexed no record and no visibility for
     # them; None until a scan has run on this engine.
     unreadable_sources = None
+    unreadable_dirs = ()
     # None: the secret_filter preference decides at each write (base). A CLI write run outside
     # the vault sets 'mask' or 'refuse' from one preference snapshot for that invocation; 'refuse'
     # runs the same detector on the same text and raises instead of masking (PREFERENCES.md).
@@ -583,36 +584,29 @@ class SyncEngine:
             def _walk_facts(facts_dict):
                 nonlocal total_redacted
                 result = {}
+
+                def _redact_scalar(value, key):
+                    redacted, count = redact_secrets(value, self.state)
+                    if count > 0:
+                        return redacted, count
+                    _, fallback = redact_secrets(f'{key}: {json.dumps(value, ensure_ascii=False)}', self.state)
+                    if fallback > 0:
+                        return '[REDACTED]', fallback
+                    return value, 0
+
                 for k, v in facts_dict.items():
                     if isinstance(v, str):
-                        v_redacted, count = redact_secrets(v, self.state)
-                        if count > 0:
-                            result[k] = v_redacted
-                            total_redacted += count
-                        else:
-                            cand_redacted, c2 = redact_secrets(f'{k}: {json.dumps(v, ensure_ascii=False)}', self.state)
-                            if c2 > 0:
-                                result[k] = '[REDACTED]'
-                                total_redacted += c2
-                            else:
-                                result[k] = v
+                        result[k], count = _redact_scalar(v, k)
+                        total_redacted += count
                     elif isinstance(v, dict):
                         result[k] = _walk_facts(v)
                     elif isinstance(v, list):
                         new_list = []
                         for item in v:
                             if isinstance(item, str):
-                                item_redacted, count = redact_secrets(item, self.state)
-                                if count > 0:
-                                    new_list.append(item_redacted)
-                                    total_redacted += count
-                                else:
-                                    cand_redacted, c2 = redact_secrets(f'{k}: {json.dumps(item, ensure_ascii=False)}', self.state)
-                                    if c2 > 0:
-                                        new_list.append('[REDACTED]')
-                                        total_redacted += c2
-                                    else:
-                                        new_list.append(item)
+                                item_redacted, count = _redact_scalar(item, k)
+                                new_list.append(item_redacted)
+                                total_redacted += count
                             elif isinstance(item, dict):
                                 new_list.append(_walk_facts(item))
                             elif isinstance(item, list):
@@ -872,7 +866,17 @@ class SyncEngine:
         # project_receipts in this sync's transaction, so the receipt readers withhold exactly
         # what the list took out of the index.
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
-        for directory, dirs, files in os.walk(self.root, followlinks=False):
+        # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
+        unreadable_dirs = self.unreadable_dirs = []
+
+        def unlisted(error):
+            try:
+                relative = Path(error.filename).relative_to(self.root).as_posix()
+            except (TypeError, ValueError):
+                return
+            unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__))
+
+        for directory, dirs, files in os.walk(self.root, followlinks=False, onerror=unlisted):
             if Path(directory) != self.root and ('.git' in dirs or '.git' in files):
                 dirs.clear()
                 continue
@@ -1224,6 +1228,19 @@ class SyncEngine:
             old_payloads = dict(db.execute('SELECT id, payload FROM records'))
             cache = _SignatureCache(db, old_sources, old_payloads, full=full)
             records, warnings, conflicts = self._scan(cache, view_paths, alias_identities)
+            if self.unreadable_dirs:
+                # A directory that cannot be listed hides its notes from the walk, so their records
+                # are removed below as if the files were deleted (#1367). Say so, and keep them on
+                # the unreadable list (carried over while the directory stays closed): otherwise a
+                # private note there would stop withholding the receipts that describe it.
+                known = set(old_sources.values()) | _stored_names(db, UNREADABLE_SOURCES_ROW)
+                for directory, error in self.unreadable_dirs:
+                    lost = {source for source in known if source.startswith(directory + '/' if directory else '')}
+                    if lost:
+                        self.unreadable_sources.update(lost)
+                        warnings.append({'source': directory or '.', 'reason': (
+                            f'directory could not be read ({error}); its indexed notes are out of the '
+                            'index until it is readable again')})
             # A page's own signature cannot authorize copies from changed sources.
             # Recompute its effective policy even when its Markdown was a cache hit.
             if _MODULE_DIR not in sys.path:
@@ -1515,12 +1532,21 @@ class SyncEngine:
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
         previous = getattr(self, '_homepage_busy', False)
+        notice = ''
         def finish(result, checkpoint):
+            nonlocal notice
             self._homepage_busy = False
             try:
                 self._refresh_homepages(result, on_write=checkpoint)
-                if result['sha256'] != self.note_read(request['source'])['sha256']:
+                snapshot = self.note_read(request['source'])
+                if result['sha256'] != snapshot['sha256']:
                     raise NoteConflict('external edit detected during homepage refresh; reread source')
+                if result['status'] == 'written':
+                    try:
+                        from beyin_v3_companion import note_edit_limit_notice
+                        notice = note_edit_limit_notice(self.root, self.state, snapshot['source'], snapshot['content'])
+                    except Exception:
+                        pass  # An optional diagnostic cannot invalidate a verified write.
             finally:
                 self._homepage_busy = True
         self._homepage_busy = True
@@ -1528,6 +1554,9 @@ class SyncEngine:
             result = note_apply_edits(self, request, finalize=finish if not previous else None)
         finally:
             self._homepage_busy = previous
+        if notice:
+            # Keep advice tied to current limits, outside the idempotency journal.
+            result['hygiene_notice'] = notice
         return result
 
     def _check_note_create_path(self, source):

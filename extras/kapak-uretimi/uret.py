@@ -1,0 +1,1270 @@
+#!/usr/bin/env python3
+"""Kapak üretimi: kapak ve görsel seçeneklerini toplu ve denetimli üretir. Yalnız standart kütüphane.
+
+İki üretim yolu aynı iş tanımını okur ve aynı çıktı düzenini yazar:
+
+  api     OpenAI görsel API'sine doğrudan, paralel (varsayılan 8 iş). İstek kelimesi kelimesine gider,
+          boyut ve kalite sabittir. OPENAI_API_KEY ortam değişkeni ister, kullandıkça ücretlidir.
+  codex   Her iş için ayrı bir `codex exec` alt ajanı, Codex'in yerleşik görsel aracıyla. Ek anahtar
+          istemez, Codex üyeliğinin kotasından düşer. Aynı anda en çok 3 iş; Codex isteği yeniden yazar.
+
+Diğer alt komutlar:
+
+  kontrol           hangi yolun hazır olduğunu söyler (anahtarın değerini asla basmaz)
+  denetle KLASÖR    gerçek boyut, oran, saydamlık, kopya, dosya boyutu ve eksik iş denetimi
+  teslim KLASÖR ID  seçilenlerden yükleme kopyası (varsayılan 1280x720 JPG, 2 MB altı, opak)
+
+İş tanımı (biri seçilir):
+  --prompts DIR|a.txt b.txt     her .txt bir iş; iş adı dosya adı
+  --temel T.txt --acilar A.txt  T ortak sahne tarifi, A'nın her dolu satırı bir varyasyon (v01, v02, ...)
+  --jobs J.jsonl                satır başına {"id", "prompt" ya da "prompt_file", "refs"?, "model"?,
+                                "size"?, "quality"?}; göreli yollar JSONL dosyasının klasörüne göre
+  --ortak B.txt                 her isteğin başına eklenir (brif: görsel modeli dosya açmaz)
+  --refs a.png b.png            her işe giden referans görseller (sıra "reference 1, 2, ..." sırası)
+
+Çıktı (iki yolda aynı): <id>.png, istek/<id>.txt (gönderilen tam istek), manifest.json, index.html,
+dönüştürücü varsa onizleme/<id>.jpg. Codex yolu ayrıca kayit/<id>.log yazar.
+
+Örnek:
+  python3 uret.py kontrol
+  python3 uret.py api --temel ornek/temel.txt --acilar ornek/acilar.txt --out tur1 --kuru
+  python3 uret.py codex --jobs ornek/jobs.jsonl --out tur1-codex
+  python3 uret.py denetle tur1
+  python3 uret.py teslim tur1 v02 v05
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import concurrent.futures as cf
+import hashlib
+import html
+import json
+import math
+import mimetypes
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+# ---------------------------------------------------------------------------------------------
+# Tek yer: model adları, fiyatlar ve ölçümler eskir. Değiştirirken tarihini de güncelle.
+# ---------------------------------------------------------------------------------------------
+API_TABAN = 'https://api.openai.com/v1'
+API_MODELLER = {  # takma ad -> tam ad (3 Aralık 2026)
+    'sunburst': 'gpt-image-2.6-sunburst',  # sahne mantığı daha sağlam, varsayılan
+    'flare': 'gpt-image-2.6-flare',        # yaklaşık 3 kat hızlı taslak
+}
+API_VARSAYILAN_MODEL = 'sunburst'
+CODEX_VARSAYILAN_MODEL = 'gpt-6.2-astra'   # Codex ajan modeli; görseli yerleşik araç (gpt-image-2) çizer
+FIYAT = {  # $ / 1M token
+    'tarih': '2026-12-03', 'kaynak': 'developers.openai.com/api/docs/pricing',
+    'metin_girdi': 5.0, 'gorsel_girdi': 8.0, 'gorsel_cikti': 30.0,
+}
+OLCUM = {  # tek bir karşılaştırmalı ölçüm, aynı istek + 4 referans görsel
+    'tarih': '2026-12-03',
+    'api_sunburst_sn': 35, 'api_flare_sn': 13, 'codex_sn': 120,
+    'gorsel_basi_usd': 0.08,               # 2048x1152, high, 4 referans; referanslar bunun yarısına yakın
+    'codex_donen_boyut': '1672x941',
+}
+TAHMIN_USD = 0.085                         # --kuru için gorsel_basi_usd'nin yukarı yuvarlanmışı
+ORTAM_API_MODEL = 'KAPAK_API_MODEL'
+ORTAM_CODEX_MODEL = 'KAPAK_CODEX_MODEL'
+ORTAM_CODEX_BIN = 'KAPAK_CODEX_BIN'
+
+MAX_REFS = 16
+RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504}
+BACKOFF = (5, 15, 45)
+CODEX_EN_COK = 3
+YUKLEME_SINIRI = 2 * 1024 * 1024
+KUCUK_PNG = 100 * 1024
+ORAN_TOLERANS = 0.01
+DURUM_BITTI = ('tamam', 'atlandi')
+
+KIRP_DESEN = re.compile(r'(?<![A-Za-z0-9])s[k]-[A-Za-z0-9_*\-]{6,}')  # hata metnindeki maskeli anahtar parçaları
+
+# Ctrl-C ile durdurulunca kurulur: yeni API isteği ya da yeni codex süreci başlatılmaz.
+KESILDI = threading.Event()
+
+
+def die(message):
+    print('uret: ' + message, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def anahtar_sorunu(key):
+    """Anahtar HTTP başlığına güvenle konamıyorsa Türkçe neden (değeri içermez), yoksa ''."""
+    if any(not 33 <= ord(c) <= 126 for c in key):
+        return ('OPENAI_API_KEY içinde boşluk, satır sonu ya da ASCII dışı karakter var; anahtarı '
+                'hesabından yeniden kopyala (değeri gösterilmez)')
+    return ''
+
+
+class _YonlendirmeYok(urllib.request.HTTPRedirectHandler):
+    """Yönlendirmeyi izleme: urllib Authorization başlığını yeni adrese (http dahil) taşır."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_ACICI = urllib.request.build_opener(_YonlendirmeYok)
+
+
+def ac(req, timeout):
+    return _ACICI.open(req, timeout=timeout)
+
+
+def temizle(text, key=''):
+    """Hata metninden anahtarı ve anahtara benzeyen parçaları çıkar."""
+    text = str(text or '')
+    if key:
+        text = text.replace(key, '[gizli]')
+    return KIRP_DESEN.sub('[gizli]', text)
+
+
+# ---------------------------------------------------------------------------------------------
+# Görsel başlığı (PNG ve JPEG), stdlib ile
+# ---------------------------------------------------------------------------------------------
+PNG_IMZA = b'\x89PNG\r\n\x1a\n'
+JPEG_SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+
+
+def gorsel_bilgi(path):
+    """{'bicim','genislik','yukseklik','alfa','bayt','md5'}; geçerli PNG/JPEG değilse ValueError."""
+    data = Path(path).read_bytes()
+    info = {'bayt': len(data), 'md5': hashlib.md5(data).hexdigest()}
+    if data[:8] == PNG_IMZA:
+        if len(data) < 33 or data[12:16] != b'IHDR':
+            raise ValueError('PNG başlığı bozuk')
+        width, height = struct.unpack('>II', data[16:24])
+        if not width or not height:
+            raise ValueError(f'PNG boyutu geçersiz ({width}x{height})')
+        color = data[25]
+        alpha = color in (4, 6)
+        pos = 8
+        while pos + 8 <= len(data):
+            length = struct.unpack('>I', data[pos:pos + 4])[0]
+            kind = data[pos + 4:pos + 8]
+            if kind == b'tRNS':
+                alpha = True
+            if kind in (b'IDAT', b'IEND'):
+                break
+            pos += 12 + length
+        if b'IEND' not in data[-16:]:
+            raise ValueError('PNG yarım kalmış (IEND yok)')
+        info.update(bicim='png', genislik=width, yukseklik=height, alfa=alpha)
+        return info
+    if data[:2] == b'\xff\xd8':
+        pos = 2
+        while pos + 4 <= len(data):
+            if data[pos] != 0xFF:
+                raise ValueError('JPEG işaretçisi bozuk')
+            marker = data[pos + 1]
+            if marker == 0xFF:
+                pos += 1
+                continue
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                pos += 2
+                continue
+            length = struct.unpack('>H', data[pos + 2:pos + 4])[0]
+            if marker in JPEG_SOF:
+                if len(data) < pos + 9:
+                    raise ValueError('JPEG yarım kalmış (boyut alanı eksik)')
+                height, width = struct.unpack('>HH', data[pos + 5:pos + 9])
+                if not width or not height:
+                    raise ValueError(f'JPEG boyutu geçersiz ({width}x{height})')
+                info.update(bicim='jpeg', genislik=width, yukseklik=height, alfa=False)
+                return info
+            pos += 2 + length
+        raise ValueError('JPEG boyutu bulunamadı')
+    raise ValueError('PNG ya da JPEG değil')
+
+
+# ---------------------------------------------------------------------------------------------
+# JPG dönüştürücü: sırayla ffmpeg, (macOS) sips; ikisi de yoksa açıkça söyler
+# ---------------------------------------------------------------------------------------------
+def donusturucu():
+    ffmpeg = shutil.which('ffmpeg')
+    if ffmpeg:
+        return 'ffmpeg', ffmpeg
+    sips = shutil.which('sips') if platform.system() == 'Darwin' else None
+    if sips:
+        return 'sips', sips
+    return None, None
+
+
+def _kos(command, timeout=120):
+    try:
+        result = subprocess.run(command, capture_output=True, encoding='utf-8', errors='replace',
+                                timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, type(exc).__name__
+    return result.returncode == 0, (result.stderr or result.stdout or '').strip()[-300:]
+
+
+def jpg_yap(src, dst, width, height, alpha, kirp=False, zemin='0a0a0a', sinir=None):
+    """src -> dst (WxH opak JPG). (True, araç) ya da (False, Türkçe neden)."""
+    tool, binary = donusturucu()
+    if not tool:
+        return False, 'JPG dönüştürücü yok (ffmpeg ya da macOS sips); PNG olduğu gibi bırakıldı'
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if tool == 'ffmpeg':
+        fit = (f'scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}'
+               if kirp else f'scale={width}:{height}')
+        graph = (f'[0:v]{fit},format=rgba[f];color=c=0x{zemin}:s={width}x{height}:d=1[z];'
+                 f'[z][f]overlay=format=auto:shortest=1,format=yuvj420p[o]')
+        for quality in (2, 4, 7, 10):
+            ok, err = _kos([binary, '-loglevel', 'error', '-y', '-i', str(src), '-filter_complex', graph,
+                            '-map', '[o]', '-frames:v', '1', '-q:v', str(quality), str(dst)])
+            if not ok:
+                return False, 'ffmpeg hatası: ' + err
+            if not sinir or dst.stat().st_size <= sinir:
+                return True, 'ffmpeg'
+        return False, f'JPG {sinir // 1024} KB sınırının altına inmedi'
+    if alpha:
+        return False, ('görselde saydamlık (alfa) var; sips bunu düzleştiremez ve gri leke bırakabilir. '
+                       'ffmpeg kur, sonra yeniden dene')
+    for quality in (88, 75, 60, 45):
+        if kirp:
+            info = gorsel_bilgi(src)
+            scale = max(width / info['genislik'], height / info['yukseklik'])
+            sw, sh = math.ceil(info['genislik'] * scale), math.ceil(info['yukseklik'] * scale)
+            ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
+                            '-z', str(sh), str(sw), str(src), '--out', str(dst)])
+            if ok:
+                ok, err = _kos([binary, '-c', str(height), str(width), str(dst), '--out', str(dst)])
+        else:
+            ok, err = _kos([binary, '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality),
+                            '-z', str(height), str(width), str(src), '--out', str(dst)])
+        if not ok:
+            return False, 'sips hatası: ' + err
+        if not sinir or dst.stat().st_size <= sinir:
+            return True, 'sips'
+    return False, f'JPG {sinir // 1024} KB sınırının altına inmedi'
+
+
+# ---------------------------------------------------------------------------------------------
+# İş tanımı
+# ---------------------------------------------------------------------------------------------
+def read_text(path):
+    try:
+        return Path(path).expanduser().read_text(encoding='utf-8-sig').strip()  # Windows Not Defteri BOM'u
+    except (OSError, UnicodeDecodeError) as exc:
+        die(f'okunamadı: {path} ({type(exc).__name__})')
+
+
+def check_size(size):
+    if size == 'auto':
+        return
+    try:
+        w, h = (int(x) for x in size.lower().split('x'))
+    except ValueError:
+        die(f'boyut GENİŞLİKxYÜKSEKLİK ya da auto olmalı: {size}')
+    if w % 16 or h % 16 or max(w, h) > 3840 or max(w, h) / min(w, h) > 3 or not 655_360 <= w * h <= 8_294_400:
+        die(f'geçersiz boyut {size}: kenarlar 16 katı, en uzun 3840, oran en çok 3:1, 655.360-8.294.400 piksel')
+
+
+def api_model_adi(name):
+    return API_MODELLER.get(name, name)
+
+
+def build_jobs(args, yol):
+    """[{id, prompt, refs, model, size, quality, variation?}]; id'ler dosya adı olarak güvenli ve tekil."""
+    common = (read_text(args.ortak) + '\n\n') if args.ortak else ''
+    base_refs = [str(Path(r).expanduser().resolve()) for r in args.refs or []]
+    defaults = {'model': args.model, 'size': args.boyut, 'quality': args.kalite}
+    jobs = []
+    if sum(bool(x) for x in (args.prompts, args.temel or args.acilar, args.jobs)) > 1:
+        die('iş tanımı için yalnız birini ver: --prompts, --temel/--acilar ya da --jobs')
+    if args.jobs:
+        jsonl = Path(args.jobs).expanduser()
+        here = jsonl.resolve().parent
+
+        def yerel(p):
+            p = Path(p).expanduser()
+            return str(p if p.is_absolute() else (here / p).resolve())
+        for n, line in enumerate(read_text(jsonl).splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                die(f'{jsonl.name}:{n} JSON değil')
+            if not isinstance(row, dict):
+                die(f'{jsonl.name}:{n} bir JSON nesnesi olmalı')
+            for field in ('id', 'prompt', 'prompt_file', 'model', 'size', 'quality'):
+                value = row.get(field)
+                allowed = (str, int) if field == 'id' else (str,)
+                if value is not None and (isinstance(value, bool) or not isinstance(value, allowed)):
+                    die(f'{jsonl.name}:{n} "{field}" metin olmalı')
+            if 'refs' in row and not (isinstance(row['refs'], list) and all(isinstance(r, str) for r in row['refs'])):
+                die(f'{jsonl.name}:{n} "refs" metin listesi olmalı, örnek ["ref.png"]')
+            prompt = row.get('prompt') or (read_text(yerel(row['prompt_file'])) if row.get('prompt_file') else '')
+            refs = [yerel(r) for r in row['refs']] if 'refs' in row else base_refs
+            model = defaults['model']
+            if yol == 'api' and row.get('model'):
+                model = api_model_adi(row['model'])
+            jobs.append({'id': str(row.get('id') or f'j{n:02d}'), 'prompt': common + prompt, 'refs': refs,
+                         'model': model, 'size': row.get('size') or defaults['size'],
+                         'quality': row.get('quality') or defaults['quality']})
+    elif args.temel or args.acilar:
+        if not (args.temel and args.acilar):
+            die('--temel ve --acilar birlikte verilir')
+        base = read_text(args.temel)
+        lines = [l.strip() for l in read_text(args.acilar).splitlines() if l.strip() and not l.lstrip().startswith('#')]
+        for n, line in enumerate(lines, 1):
+            jobs.append({'id': f'v{n:02d}', 'refs': base_refs, **defaults, 'variation': line,
+                         'prompt': f'{common}{base}\n\nTHIS VARIANT (the one thing that differs from the other images '
+                                   f'in the batch; everything above still holds):\n{line}'})
+    elif args.prompts:
+        files = []
+        for item in args.prompts:
+            p = Path(item).expanduser()
+            if p.is_dir():
+                files += sorted(p.glob('*.txt'))
+            elif p.is_file():
+                files.append(p)
+            else:
+                die(f'bulunamadı: {item}')
+        for p in files:
+            jobs.append({'id': p.stem, 'prompt': common + read_text(p), 'refs': base_refs, **defaults})
+    else:
+        die('iş tanımı yok: --prompts, --temel/--acilar ya da --jobs ver')
+    if not jobs:
+        die('hiç iş çıkmadı (dosyalar boş mu?)')
+    seen = {}
+    for job in jobs:
+        name = unicodedata.normalize('NFC', job['id'])  # macOS dosya adları NFD olabilir: İ = I + birleşik nokta
+        safe = ''.join(c if c.isalnum() or c in '-_.' else '-' for c in name).strip('.-') or 'is'
+        # macOS ve Windows dosya sistemi büyük/küçük harfi (ve Unicode biçimini) ayırmaz: Kapak ile kapak aynı dosya
+        key = safe.casefold()
+        if key in seen:
+            die(f'aynı iş adı iki kez: {safe}' + (f' ve {seen[key]} (dosya sisteminde aynı ad)'
+                                                  if seen[key] != safe else ''))
+        seen[key] = safe
+        job['id'] = safe
+        if not job['prompt'].strip():
+            die(f'{safe}: istek boş')
+        if len(job['refs']) > MAX_REFS:
+            die(f'{safe}: en çok {MAX_REFS} referans')
+        for ref in job['refs']:
+            if not Path(ref).is_file():
+                die(f'{safe}: referans görsel yok: {ref}')
+        check_size(job['size'])
+    return jobs
+
+
+# ---------------------------------------------------------------------------------------------
+# Ortak çıktı: manifest, galeri, önizleme, atlama kuralı
+# ---------------------------------------------------------------------------------------------
+class Cikti:
+    def __init__(self, out, yol):
+        self.out = Path(out).expanduser()
+        self.yol = yol
+        self.lock = threading.Lock()
+        self.rows = {}
+        self.runs = []
+        path = self.out / 'manifest.json'
+        if path.exists():
+            try:
+                old = json.loads(path.read_text(encoding='utf-8'))
+                self.rows = {r['id']: r for r in old.get('isler', []) if isinstance(r, dict) and r.get('id')}
+                self.runs = list(old.get('kosular', []))
+            except (OSError, ValueError, TypeError, AttributeError):
+                print('uyarı: eski manifest.json okunamadı, yenisi yazılacak', file=sys.stderr)
+
+    def bitti_mi(self, job):
+        """Bu iş yeniden çalıştırmada atlanır mı? Yalnız dosya var VE kaydı başarılıysa."""
+        png = self.out / f"{job['id']}.png"
+        if not png.is_file():
+            return False
+        row = self.rows.get(job['id'])
+        try:
+            info = gorsel_bilgi(png)
+        except (OSError, ValueError):
+            return False
+        if row is None:
+            return True  # elle konmuş geçerli bir dosya: üstüne yazma
+        # Bitmiş bir işin dosyası sonradan değiştiyse (elle düzeltme) yine atlanır: üstüne yazmak hem
+        # düzeltmeyi siler hem yeniden ücret çıkarır. calistir() bunu uyarı olarak basar.
+        return row.get('durum') in DURUM_BITTI
+
+    def elle_degismis(self, job):
+        """Bitmiş işin dosyası manifest'teki md5'ten farklı mı (üretimden sonra elle değiştirilmiş)?"""
+        row = self.rows.get(job['id'])
+        if not row or row.get('durum') not in DURUM_BITTI or not row.get('md5'):
+            return False
+        try:
+            return gorsel_bilgi(self.out / f"{job['id']}.png")['md5'] != row['md5']
+        except (OSError, ValueError):
+            return False
+
+    def kaydet(self, row=None):
+        with self.lock:
+            if row is not None:
+                self.rows[row['id']] = row
+            self._yaz()
+
+    def _yaz(self):
+        rows = [self.rows[k] for k in sorted(self.rows)]
+        manifest = {
+            'surum': 1, 'guncellendi': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+            'usd_toplam': round(sum(r.get('usd') or 0 for r in rows), 4),
+            'fiyat_1m_token': FIYAT, 'olcum': OLCUM,
+            'kopyalar': sorted(r['id'] for r in rows if r.get('durum') == 'kopya'),
+            'kosular': self.runs, 'isler': rows,
+        }
+        tmp = self.out / 'manifest.json.tmp'
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        os.replace(tmp, self.out / 'manifest.json')
+
+    def kopyalari_isaretle(self):
+        """Aynı md5'i taşıyan bütün işler 'kopya' olur; yeniden çalıştırınca hepsi yeniden üretilir."""
+        with self.lock:
+            groups = {}
+            for row in self.rows.values():
+                if row.get('md5') and row.get('durum') in DURUM_BITTI + ('kopya',):
+                    groups.setdefault(row['md5'], []).append(row['id'])
+            dups = set()
+            for ids in groups.values():
+                if len(ids) > 1:
+                    dups.update(ids)
+            for rid, row in self.rows.items():
+                if rid in dups:
+                    row['durum'] = 'kopya'
+                    row['hata'] = 'aynı görsel birden çok işte (md5 aynı): ' + ', '.join(sorted(
+                        i for i in dups if self.rows[i].get('md5') == row['md5'] and i != rid))
+                elif row.get('durum') == 'kopya':
+                    row['durum'] = 'tamam'
+                    row.pop('hata', None)
+            self._yaz()
+            return sorted(dups)
+
+    def onizleme(self, row, png):
+        """1280 genişlikte opak önizleme JPG'si; dönüştürücü yoksa not düşer."""
+        try:
+            info = gorsel_bilgi(png)
+        except (OSError, ValueError):
+            return
+        height = max(2, int(round(info['yukseklik'] * 1280 / info['genislik'] / 2)) * 2)
+        ok, why = jpg_yap(png, self.out / 'onizleme' / f"{row['id']}.jpg", 1280, height, info['alfa'])
+        if ok:
+            row['onizleme'] = f"onizleme/{row['id']}.jpg"
+        else:
+            row.pop('onizleme', None)
+            row.setdefault('notlar', []).append('önizleme yok: ' + why)
+
+    def galeri(self):
+        cards = []
+        for rid in sorted(self.rows):
+            row = self.rows[rid]
+            label = html.escape(rid + (' · ' + row['varyasyon'] if row.get('varyasyon') else ''))
+            size = row.get('gercek_boyut')
+            meta = html.escape(' · '.join(x for x in (
+                row.get('yol', ''), row.get('durum', ''),
+                f'{size[0]}x{size[1]}' if size else '', row.get('hata', '')) if x))
+            png = self.out / row.get('dosya', f'{rid}.png')
+            if png.is_file() and row.get('durum') != 'hata':
+                src = html.escape(row.get('onizleme') or row.get('dosya', f'{rid}.png'))
+                href = html.escape(row.get('dosya', f'{rid}.png'))
+                body = f'<a href="{href}"><img loading="lazy" src="{src}" alt="{html.escape(rid)}"></a>'
+            else:
+                body = '<div class="yok">görsel yok</div>'
+            cards.append(f'<figure class="{html.escape(row.get("durum", ""))}">{body}'
+                         f'<figcaption><b>{label}</b><br><small>{meta}</small></figcaption></figure>')
+        title = html.escape(self.out.name)
+        (self.out / 'index.html').write_text(
+            '<!doctype html><meta charset="utf-8"><title>' + title + '</title>'
+            '<style>body{background:#111;color:#eee;font:14px system-ui,sans-serif;margin:24px}'
+            'main{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px}'
+            'figure{margin:0}img{width:100%;border-radius:6px;display:block}'
+            'figcaption{padding:6px 2px;opacity:.85}.hata img,.kopya img{outline:3px solid #c33}'
+            '.yok{aspect-ratio:16/9;display:grid;place-items:center;background:#222;border-radius:6px}</style>'
+            f'<h1>{title}</h1><main>' + ''.join(cards) + '</main>\n', encoding='utf-8')
+
+
+def satir(job, yol):
+    return {'id': job['id'], 'dosya': f"{job['id']}.png", 'yol': yol, 'model': job['model'],
+            'istenen_boyut': job['size'], 'kalite': job['quality'],
+            'referanslar': [Path(r).name for r in job['refs']],
+            'istek_dosyasi': f"istek/{job['id']}.txt",
+            'istek_sha256': hashlib.sha256(job['prompt'].encode('utf-8')).hexdigest(),
+            'varyasyon': job.get('variation')}
+
+
+def bitir_satir(cikti, row, png, started):
+    """Kaydedilmiş PNG'yi ölç, satıra yaz. Geçersizse hata döndürür."""
+    row['sure_sn'] = round(time.monotonic() - started, 1)
+    try:
+        info = gorsel_bilgi(png)
+    except (OSError, ValueError) as exc:
+        row.update(durum='hata', hata=f'geçerli görsel değil: {exc}')
+        return row
+    if info['bicim'] != 'png':
+        row.update(durum='hata', hata=f"dosya PNG değil ({info['bicim']})")
+        return row
+    row.update(durum='tamam', gercek_boyut=[info['genislik'], info['yukseklik']], alfa=info['alfa'],
+               bayt=info['bayt'], md5=info['md5'])
+    row.pop('hata', None)
+    notes = [n for n in row.get('notlar', []) if not n.startswith('önizleme yok')]
+    if info['alfa']:
+        notes.append('alfa kanalı var: saydam bölge olabilir, JPG kopyasına bak')
+    if row['istenen_boyut'] != 'auto' and f"{info['genislik']}x{info['yukseklik']}" != row['istenen_boyut']:
+        notes.append(f"istenen {row['istenen_boyut']}, gelen {info['genislik']}x{info['yukseklik']}")
+    if info['bayt'] < KUCUK_PNG:
+        notes.append(f"çok küçük dosya ({info['bayt'] // 1024} KB): görsel aracı yerine kodla çizilmiş olabilir, aç ve bak")
+    row['notlar'] = notes
+    cikti.onizleme(row, png)
+    return row
+
+
+def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
+    """Ortak koşu döngüsü: atlama, paralellik, anında kayıt, kopya denetimi, galeri."""
+    out = cikti.out
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'istek').mkdir(exist_ok=True)
+    todo, rows_done = [], 0
+    for job in jobs:
+        if not force and cikti.bitti_mi(job):
+            old = cikti.rows.get(job['id'])
+            if old and old.get('istek_sha256') and old['istek_sha256'] != satir(job, yol)['istek_sha256']:
+                print(f"  uyarı {job['id']}: istek değişmiş ama görsel var, atlandı (yeni tur için yeni --out "
+                      f"ya da --yeniden)", file=sys.stderr)
+            if cikti.elle_degismis(job):
+                print(f"  uyarı {job['id']}: dosya üretimden sonra değişmiş, üstüne yazılmadı (yeniden üretmek "
+                      f"için --yeniden)", file=sys.stderr)
+            if old is None:
+                row = satir(job, yol)
+                row['durum'] = 'atlandi'
+                bitir_satir(cikti, row, out / row['dosya'], time.monotonic())
+                if row['durum'] == 'tamam':
+                    row['durum'] = 'atlandi'
+                cikti.kaydet(row)
+            continue
+        todo.append(job)
+    started = time.monotonic()
+    run = {'yol': yol, 'baslangic': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'is_sayisi': len(jobs),
+           'uretilecek': len(todo), **run_info}
+    cikti.runs.append(run)
+    cikti.kaydet()
+    results = []
+    KESILDI.clear()
+
+    def guvenli(job):
+        """Beklenmeyen bir hata tek işi düşürür, bütün koşuyu değil."""
+        try:
+            return worker(job)
+        except Exception as exc:  # noqa: BLE001 (koşunun geri kalanı sürmeli)
+            row = satir(job, yol)
+            row.update(durum='hata', hata=f'beklenmeyen hata ({type(exc).__name__})')
+            return row
+
+    pool = cf.ThreadPoolExecutor(max_workers=max(1, paralel))
+    futures = {}
+    try:
+        futures = {pool.submit(guvenli, job): job for job in todo}
+        for future in cf.as_completed(futures):
+            row = future.result()
+            cikti.kaydet(row)
+            results.append(row)
+            rows_done += 1
+            tail = row.get('hata') or f"{row.get('sure_sn', 0)} sn" + (
+                f", {row['usd']} $" if row.get('usd') is not None else '')
+            print(f"  [{rows_done}/{len(todo)}] {row['id']}: {row['durum']} {temizle(tail)}", flush=True)
+    except KeyboardInterrupt:
+        durdur_hepsi()
+        print('durduruluyor: yeni istek gönderilmez, yolda olanlar bitince çıkılır. Biten işler kaydedilir, '
+              'aynı komutla kalanlar üretilir', file=sys.stderr)
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+        kayitli = {id(r) for r in results}
+        for future in futures:  # durdurma sırasında biten işler de manifest'e girsin
+            if future.done() and not future.cancelled():
+                row = future.result()
+                if id(row) not in kayitli:
+                    cikti.kaydet(row)
+                    results.append(row)
+        run['sure_sn'] = round(time.monotonic() - started, 1)
+        run['usd'] = round(sum(r.get('usd') or 0 for r in results), 4)
+        duplicates = cikti.kopyalari_isaretle()
+        cikti.galeri()
+    made = sum(r['durum'] == 'tamam' for r in results)
+    failed = sorted(r['id'] for r in results if r['durum'] == 'hata')
+    print(f"bitti: {made} üretildi, {len(jobs) - len(todo)} atlandı, {len(failed)} hata, {run['sure_sn']} sn"
+          + (f", bu koşu {run['usd']} $" if yol == 'api' else '') + f" | galeri: {out / 'index.html'}")
+    if not donusturucu()[0]:
+        print('not: JPG dönüştürücü yok (ffmpeg ya da macOS sips); önizleme yapılmadı, galeri PNG gösterir')
+    if failed:
+        print('hatalı işler (aynı komutu yeniden çalıştır, tamamlananlar atlanır): ' + ', '.join(failed))
+    if duplicates:
+        print('UYARI aynı görsel birden çok işte, kopya sayıldı: ' + ', '.join(duplicates)
+              + ' (yeniden çalıştır; tekrar olursa --paralel 1 ile)')
+    return 1 if failed or duplicates else 0
+
+
+# ---------------------------------------------------------------------------------------------
+# API yolu
+# ---------------------------------------------------------------------------------------------
+def api_url_dogrula(base):
+    parsed = urllib.parse.urlparse(base)
+    local = parsed.hostname in ('127.0.0.1', 'localhost', '::1')
+    if parsed.scheme == 'https' or (parsed.scheme == 'http' and local):
+        return base.rstrip('/')
+    die('API adresi https olmalı (http yalnız yerel test sunucusu için)')
+
+
+def multipart(fields, files):
+    boundary = uuid.uuid4().hex
+    parts = []
+    for name, value in fields:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+                     + str(value).encode('utf-8') + b'\r\n')
+    for name, path in files:
+        kind = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+        filename = Path(path).name.replace('"', '_')
+        head = (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+                f'Content-Type: {kind}\r\n\r\n')
+        parts.append(head.encode('utf-8') + Path(path).read_bytes() + b'\r\n')
+    parts.append(f'--{boundary}--\r\n'.encode())
+    return b''.join(parts), f'multipart/form-data; boundary={boundary}'
+
+
+HTTP_ACIKLAMA = {
+    400: 'istek reddedildi', 401: 'anahtar geçersiz ya da iptal edilmiş',
+    403: 'hesabın bu modele ya da işleme erişimi yok', 404: 'model ya da adres bulunamadı',
+    429: 'hız ya da kota sınırı', 500: 'sunucu hatası', 502: 'sunucu hatası', 503: 'servis meşgul',
+    **{code: 'yönlendirme izlenmedi (anahtar başka adrese gönderilmez)' for code in (301, 302, 303, 307, 308)},
+}
+
+
+def api_call(job, key, base, timeout, durdur):
+    """(yanıt, None) ya da (None, kısa Türkçe hata). Anahtar ve istek hata metnine girmez."""
+    fields = [('model', job['model']), ('prompt', job['prompt']), ('size', job['size']), ('quality', job['quality'])]
+    if job['refs']:
+        body, kind = multipart(fields, [('image[]', r) for r in job['refs']])
+        url = base + '/images/edits'
+    else:
+        body, kind, url = json.dumps(dict(fields)).encode('utf-8'), 'application/json', base + '/images/generations'
+    last = 'bilinmeyen hata'
+    for attempt in range(len(BACKOFF) + 1):
+        if KESILDI.is_set():
+            return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
+        if durdur.is_set():
+            return None, 'gönderilmedi: önceki bir iş kalıcı hata aldı (anahtar ya da kota)'
+        req = urllib.request.Request(url, data=body, method='POST',
+                                     headers={'Authorization': 'Bearer ' + key, 'Content-Type': kind})
+        try:
+            with ac(req, timeout) as resp:
+                return json.loads(resp.read()), None
+        except urllib.error.HTTPError as exc:
+            try:
+                err = json.loads(exc.read()).get('error') or {}
+            except (ValueError, AttributeError, OSError):
+                err = {}
+            finally:
+                exc.close()
+            if not isinstance(err, dict):
+                err = {}
+            code = str(err.get('code') or err.get('type') or '')
+            detail = temizle(str(err.get('message') or ''), key)[:200]  # önce temizle, sonra kısalt
+            last = (f"HTTP {exc.code} {HTTP_ACIKLAMA.get(exc.code, '')}{' (' + code + ')' if code else ''}".strip()
+                    + (': ' + detail if detail else ''))
+            if exc.code == 401 or code == 'insufficient_quota':
+                durdur.set()
+                if code == 'insufficient_quota':
+                    last = 'HTTP 429 hesapta kredi ya da kota kalmamış (insufficient_quota)'
+                return None, last
+            if exc.code not in RETRY_STATUS:
+                return None, last
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            last = f'bağlantı hatası ({type(exc).__name__})'
+        if attempt < len(BACKOFF) and KESILDI.wait(BACKOFF[attempt]):
+            return None, 'gönderilmedi: koşu durduruldu (Ctrl-C)'
+    return None, last
+
+
+def cost(usage):
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get('input_tokens_details')
+    details = details if isinstance(details, dict) else {}
+
+    def sayi(value):
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    return round((sayi(details.get('text_tokens')) * FIYAT['metin_girdi'] + sayi(details.get('image_tokens'))
+                  * FIYAT['gorsel_girdi'] + sayi(usage.get('output_tokens')) * FIYAT['gorsel_cikti']) / 1e6, 4)
+
+
+def api_key():
+    key = os.environ.get('OPENAI_API_KEY', '').strip()
+    if not key:
+        die('OPENAI_API_KEY ortam değişkeni yok. Anahtarı platform.openai.com hesabından al ve yalnız bu '
+            'terminal için ayarla (macOS/Linux: export OPENAI_API_KEY=..., Windows PowerShell: '
+            '$env:OPENAI_API_KEY="..."). Anahtarı dosyaya ya da sohbete yazma. Anahtarın yoksa: uret.py codex')
+    problem = anahtar_sorunu(key)
+    if problem:
+        die(problem)
+    return key
+
+
+def cmd_api(args):
+    args.model = api_model_adi(args.model or os.environ.get(ORTAM_API_MODEL) or API_VARSAYILAN_MODEL)
+    jobs = build_jobs(args, 'api')
+    cikti = Cikti(args.out, 'api')
+    todo = [j for j in jobs if args.yeniden or not cikti.bitti_mi(j)]
+    paralel = max(1, min(args.paralel, 32))
+    print(f"API yolu: {len(jobs)} iş, üretilecek {len(todo)}, model {jobs[0]['model']}, "
+          f"{jobs[0]['size']} {jobs[0]['quality']}, paralel {paralel} -> {cikti.out}")
+    if args.kuru:
+        print(f"Kaba tahmin: {len(todo)} x {TAHMIN_USD} $ = ~{len(todo) * TAHMIN_USD:.2f} $. Dayanak: tek ölçüm "
+              f"({OLCUM['tarih']}), 2048x1152, high, 4 referans görsel başı ~{OLCUM['gorsel_basi_usd']} $. "
+              'Boyut, kalite ve referans sayısı değişince tutar değişir; fiyatı kendi hesabından doğrula.')
+        for job in jobs:
+            print(f"  {job['id']}: {len(job['prompt'])} karakter, {len(job['refs'])} referans"
+                  + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+        print('Hiçbir şey üretilmedi (--kuru).')
+        return 0
+    key = api_key()
+    base = api_url_dogrula(args.api_url)
+    durdur = threading.Event()
+
+    def worker(job):
+        row = satir(job, 'api')
+        png = cikti.out / row['dosya']
+        (cikti.out / row['istek_dosyasi']).write_text(job['prompt'] + '\n', encoding='utf-8')
+        started = time.monotonic()
+        resp, error = api_call(job, key, base, args.zaman_asimi, durdur)
+        if error:
+            row.update(durum='hata', hata=temizle(error, key), sure_sn=round(time.monotonic() - started, 1))
+            return row
+        try:
+            png.write_bytes(base64.b64decode(resp['data'][0]['b64_json']))
+        except (KeyError, IndexError, TypeError, ValueError):
+            row.update(durum='hata', hata='yanıtta görsel yok')
+            return row
+        row.update(kullanim=resp.get('usage'), usd=cost(resp.get('usage')), donen_boyut=resp.get('size'))
+        return bitir_satir(cikti, row, png, started)
+
+    return calistir(jobs, cikti, 'api', paralel, args.yeniden, worker,
+                    {'model': jobs[0]['model'], 'paralel': paralel})
+
+
+# ---------------------------------------------------------------------------------------------
+# Codex yolu
+# ---------------------------------------------------------------------------------------------
+CANLI = set()
+CANLI_KILIT = threading.Lock()
+
+
+def surec_oldur(proc):
+    """Yalnız bu betiğin başlattığı süreci ve onun çocuklarını durdur."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)], capture_output=True, check=False)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def durdur_hepsi():
+    KESILDI.set()
+    with CANLI_KILIT:
+        for proc in list(CANLI):
+            surec_oldur(proc)
+
+
+def _ayri_grup():
+    """Alt süreci kendi grubunda başlat: zaman aşımında bütün ağacı durdurabilmek için."""
+    return ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
+            else {'start_new_session': True})
+
+
+def kos_agac(command, timeout):
+    """(çıkış kodu, metin). Zaman aşımında süreci ÇOCUKLARIYLA durdurur ve TimeoutExpired yükseltir.
+    subprocess.run yalnız doğrudan çocuğu öldürür: npm sarmalayıcısının başlattığı asıl codex
+    POSIX'te sahipsiz kalır, Windows'ta run() boruyu tutan torunu bekleyip takılır."""
+    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            **_ayri_grup())
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        surec_oldur(proc)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return proc.returncode, out.decode('utf-8', 'replace')
+
+
+def codex_bul(explicit=None):
+    """Açıkça verilen yol (bayrak ya da KAPAK_CODEX_BIN), yoksa PATH. Windows'ta .cmd de bulunur."""
+    candidate = explicit or os.environ.get(ORTAM_CODEX_BIN)
+    if candidate:
+        path = Path(candidate).expanduser()
+        return str(path.resolve()) if path.is_file() else shutil.which(candidate)
+    return shutil.which('codex')
+
+
+def codex_istegi(job, target):
+    refs = '; '.join(f'reference {n} = {Path(r).name}' for n, r in enumerate(job['refs'], 1))
+    return (
+        '$imagegen\n'
+        'TOOL DIRECTIVE: Use the built-in image generation tool (image_gen). Do not write Python, do not use '
+        'PIL, canvas or any drawing library, do not draw the image procedurally with code. You may use shell '
+        'commands (ls, find, cp, mv) only to copy the image you generated in THIS session from the '
+        'generated_images folder under your CODEX_HOME to the target path. Never take the newest file of the '
+        'whole cache: other sessions share it. If the image generation tool is unavailable, stop and say so.\n\n'
+        'TASK: Generate exactly one image and save it as a PNG file at this exact path.\n'
+        f'TARGET: {target}\n'
+        f"Size: {job['size']}. Quality: {job['quality']}. The image must be fully opaque "
+        '(no transparency, no alpha channel).\n'
+        + (f'Reference images are attached in this order: {refs}.\n' if refs else '')
+        + 'Do not create or change any other file. When done, reply with the saved path.\n\n'
+        'IMAGE PROMPT (follow it as written):\n' + job['prompt'] + '\n')
+
+
+def cmd_codex(args):
+    args.model = args.model or os.environ.get(ORTAM_CODEX_MODEL) or CODEX_VARSAYILAN_MODEL
+    jobs = build_jobs(args, 'codex')
+    cikti = Cikti(args.out, 'codex')
+    todo = [j for j in jobs if args.yeniden or not cikti.bitti_mi(j)]
+    paralel = max(1, min(args.paralel, CODEX_EN_COK))
+    if args.paralel > CODEX_EN_COK:
+        print(f'not: Codex yolunda aynı anda en çok {CODEX_EN_COK} iş çalışır (fazlası 429 hatası alıyordu)')
+    print(f"Codex yolu: {len(jobs)} iş, üretilecek {len(todo)}, ajan modeli {args.model}, "
+          f"istenen {jobs[0]['size']}, paralel {paralel} -> {cikti.out}")
+    if args.kuru:
+        dalga = math.ceil(len(todo) / paralel) if todo else 0
+        print(f"Para harcamaz, Codex üyeliğinin kotasından düşer. Süre kaba tahmini: {dalga} dalga x "
+              f"~{OLCUM['codex_sn'] // 60} dk (tek ölçüm, {OLCUM['tarih']}: iş başı ~2 dk). Codex isteği "
+              f"yeniden yazar ve boyutu kendisi seçebilir (ölçümde {OLCUM['codex_donen_boyut']} döndü).")
+        for job in jobs:
+            print(f"  {job['id']}: {len(job['prompt'])} karakter, {len(job['refs'])} referans"
+                  + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+        print('Hiçbir şey üretilmedi (--kuru).')
+        return 0
+    binary = codex_bul(args.codex_bin)
+    if not binary:
+        die('codex bulunamadı. Kurulum: https://developers.openai.com/codex (sonra: codex login). '
+            'Önce `uret.py kontrol` çalıştır.')
+    (cikti.out / 'kayit').mkdir(parents=True, exist_ok=True)
+
+    def worker(job):
+        row = satir(job, 'codex')
+        row['notlar'] = ['Codex isteği kendi görsel aracına iletirken yeniden yazar; istek dosyası Codex\'e '
+                         'verilen metindir, görsel modeline giden son metin değildir']
+        png = (cikti.out / row['dosya']).resolve()
+        prompt = codex_istegi(job, png)
+        (cikti.out / row['istek_dosyasi']).write_text(prompt, encoding='utf-8')
+        command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox, '-m', args.model,
+                   '-c', f'model_reasoning_effort={args.efor}', '-c', 'fast_default_opt_out=true',
+                   '--ignore-rules', '--color', 'never']
+        for ref in job['refs']:
+            command += ['-i', ref]
+        command += ['--', '-']  # istek stdin'den: Windows .cmd tırnaklama sorunu ve uzunluk sınırı yok
+        log_path = cikti.out / 'kayit' / f"{job['id']}.log"
+        started, wall = time.monotonic(), time.time()
+        if KESILDI.is_set():
+            row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
+            return row
+        try:
+            with log_path.open('wb') as log:
+                proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+                                        cwd=str(cikti.out), **_ayri_grup())
+                with CANLI_KILIT:
+                    CANLI.add(proc)
+                    if KESILDI.is_set():  # durdurma Popen ile bu satır arasına denk geldiyse
+                        surec_oldur(proc)
+                try:
+                    proc.communicate(prompt.encode('utf-8'), timeout=args.zaman_asimi)
+                except subprocess.TimeoutExpired:
+                    surec_oldur(proc)
+                    proc.wait()
+                    row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
+                               sure_sn=round(time.monotonic() - started, 1))
+                    return row
+                finally:
+                    with CANLI_KILIT:
+                        CANLI.discard(proc)
+        except OSError as exc:
+            row.update(durum='hata', hata=f'codex başlatılamadı ({type(exc).__name__})')
+            return row
+        if proc.returncode != 0:
+            tail = log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-3:]
+            row.update(durum='hata', hata=f'codex çıkış kodu {proc.returncode}: ' + temizle(' | '.join(tail))[:300],
+                       sure_sn=round(time.monotonic() - started, 1))
+            return row
+        if not png.is_file():
+            row.update(durum='hata', hata='Codex hedef dosyayı yazmadı (kayit/ içindeki loga bak)',
+                       sure_sn=round(time.monotonic() - started, 1))
+            return row
+        if png.stat().st_mtime < wall - 2:
+            row.update(durum='hata', hata='hedefte eski dosya duruyor, Codex yeni görseli yazmadı',
+                       sure_sn=round(time.monotonic() - started, 1))
+            return row
+        return bitir_satir(cikti, row, png, started)
+
+    return calistir(jobs, cikti, 'codex', paralel, args.yeniden, worker,
+                    {'model': args.model, 'paralel': paralel, 'codex': Path(binary).name})
+
+
+# ---------------------------------------------------------------------------------------------
+# kontrol
+# ---------------------------------------------------------------------------------------------
+def _ilk_satir(text):
+    for line in (text or '').splitlines():
+        if line.strip():
+            return line.strip()[:120]
+    return ''
+
+
+def kontrol_codex(explicit, timeout):
+    binary = codex_bul(explicit)
+    if not binary:
+        return {'name': 'codex', 'status': 'missing', 'detail': 'bulunamadı',
+                'fix': 'Codex CLI kur (https://developers.openai.com/codex), sonra `codex login`.'}
+    try:
+        returncode, text = kos_agac([binary, '--version'], timeout)
+    except subprocess.TimeoutExpired:
+        fix = 'codex yanıt vermiyor, Codex yolu şimdilik kullanılamaz. '
+        if platform.system() == 'Darwin':
+            fix += ('macOS yeni indirilen bir programı ilk açılışta denetler; bu denetim arka planda takılıp kalmış '
+                    'olabilir. `xattr -l "$(which codex)"` çıktısında com.apple.quarantine görüyorsan codex\'i bir '
+                    'kez Terminal\'den elle aç ve çıkan uyarıyı onayla. ')
+        fix += ('Başka bir Codex kurulumun varsa `--codex-bin <yol>` ile onu göster. Bu arada API yolu ya da '
+                'ajanın kendi görsel aracı kullanılabilir.')
+        return {'name': 'codex', 'status': 'hang', 'detail': f'{binary}: --version {timeout:g} sn içinde dönmedi',
+                'fix': fix}
+    except OSError as exc:
+        return {'name': 'codex', 'status': 'error', 'detail': f'{binary}: çalıştırılamadı ({type(exc).__name__})',
+                'fix': 'Codex kurulumunu onar.'}
+    version = _ilk_satir(text)
+    if returncode != 0:
+        return {'name': 'codex', 'status': 'error', 'detail': f'--version çıkış kodu {returncode}',
+                'fix': 'Codex kurulumunu onar.'}
+    try:
+        logged = kos_agac([binary, 'login', 'status'], timeout)[0] == 0
+    except (subprocess.TimeoutExpired, OSError):
+        logged = None
+    if logged is False:
+        return {'name': 'codex', 'status': 'error', 'detail': f'{version}, oturum açık değil',
+                'fix': 'Terminalde `codex login` çalıştır.'}
+    detail = version + (', oturum açık' if logged else ', oturum durumu okunamadı')
+    return {'name': 'codex', 'status': 'ok', 'detail': detail, 'fix': ''}
+
+
+def kontrol_api(dene, base, timeout):
+    key = os.environ.get('OPENAI_API_KEY', '').strip()
+    if not key:
+        return {'name': 'OPENAI_API_KEY', 'status': 'missing', 'detail': 'ortamda yok',
+                'fix': 'API yolu için anahtarı ortam değişkeni olarak ver; yoksa Codex yolunu kullan.'}
+    if not dene:
+        return {'name': 'OPENAI_API_KEY', 'status': 'ok',
+                'detail': 'ortamda var (değeri gösterilmez, geçerliliği denenmedi; --api-dene ücretsiz dener)',
+                'fix': ''}
+    problem = anahtar_sorunu(key)
+    if problem:
+        return {'name': 'OPENAI_API_KEY', 'status': 'error', 'detail': 'ortamda var ama biçimi bozuk', 'fix': problem}
+    req = urllib.request.Request(api_url_dogrula(base) + '/models', headers={'Authorization': 'Bearer ' + key})
+    try:
+        with ac(req, timeout):
+            pass
+    except urllib.error.HTTPError as exc:
+        return {'name': 'OPENAI_API_KEY', 'status': 'error',
+                'detail': f"ortamda var ama API reddetti: HTTP {exc.code} {HTTP_ACIKLAMA.get(exc.code, '')}".strip(),
+                'fix': 'Anahtarı hesabından kontrol et ya da yenile.'}
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        return {'name': 'OPENAI_API_KEY', 'status': 'error', 'detail': f'API\'ye ulaşılamadı ({type(exc).__name__})',
+                'fix': 'İnternet bağlantısını kontrol et.'}
+    return {'name': 'OPENAI_API_KEY', 'status': 'ok', 'detail': 'ortamda var, API kabul etti (değeri gösterilmez)',
+            'fix': ''}
+
+
+def cmd_kontrol(args):
+    checks = [kontrol_api(args.api_dene, args.api_url, args.zaman_asimi),
+              kontrol_codex(args.codex_bin, args.zaman_asimi)]
+    tool, _ = donusturucu()
+    checks.append({'name': 'jpg', 'status': 'ok' if tool else 'missing', 'detail': tool or 'ffmpeg ya da sips yok',
+                   'fix': '' if tool else 'ffmpeg kur (önizleme ve teslim için); yoksa PNG kalır, teslim yapılamaz.'})
+    ready = [name for name, check in (('api', checks[0]), ('codex', checks[1])) if check['status'] == 'ok']
+    summary = {'hazir_yollar': ready, 'platform': f'{platform.system()} {platform.release()}',
+               'python': sys.version.split()[0]}
+    if args.json:
+        print(json.dumps({'checks': checks, 'summary': summary}, ensure_ascii=False, indent=2))
+        return 0 if ready else 1
+    mark = {'ok': 'OK  ', 'missing': 'YOK ', 'error': 'HATA', 'hang': 'TAKI'}
+    print(f"Kapak üretimi ön kontrolü · {summary['platform']} · Python {summary['python']}")
+    print('-' * 68)
+    for item in checks:
+        print(f"{mark.get(item['status'], item['status']):5} {item['name']:<15} {item['detail']}")
+        if item['status'] != 'ok' and item['fix']:
+            print(f"      -> {item['fix']}")
+    print('-' * 68)
+    if ready:
+        print('Hazır yol: ' + ', '.join(ready) + '. Önce --kuru ile iş listesini ve maliyeti gör.')
+    else:
+        print('Hiçbir üretim yolu hazır değil. Yukarıdaki satırlardan birini düzelt.')
+    return 0 if ready else 1
+
+
+# ---------------------------------------------------------------------------------------------
+# denetle
+# ---------------------------------------------------------------------------------------------
+def oran_coz(text):
+    try:
+        a, b = (float(x) for x in re.split(r'[:x]', str(text)))
+        if a > 0 and b > 0 and math.isfinite(a / b):
+            return a / b
+    except (ValueError, ZeroDivisionError, OverflowError):
+        pass
+    die(f'oran 16:9 ya da 2048x1152 biçiminde, sıfırdan büyük olmalı: {text}')
+
+
+def cmd_denetle(args):
+    folder = Path(args.klasor).expanduser()
+    if not folder.is_dir():
+        die(f'klasör yok: {folder}')
+    manifest = {}
+    if (folder / 'manifest.json').is_file():
+        try:
+            manifest = {r['id']: r for r in json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))['isler']}
+        except (OSError, ValueError, KeyError, TypeError):
+            print('uyarı: manifest.json okunamadı, yalnız dosyalar denetlenir', file=sys.stderr)
+    findings = []  # (seviye, id, mesaj)
+    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in ('.png', '.jpg', '.jpeg'))
+    by_md5, rows = {}, []
+    for path in files:
+        rid = path.stem
+        try:
+            info = gorsel_bilgi(path)
+        except (OSError, ValueError) as exc:
+            findings.append(('hata', rid, f'geçerli görsel değil: {exc}'))
+            continue
+        by_md5.setdefault(info['md5'], []).append(rid)
+        rows.append({'id': rid, 'dosya': path.name, **info})
+        size = f"{info['genislik']}x{info['yukseklik']}"
+        wanted = manifest.get(rid, {}).get('istenen_boyut')
+        if args.oran:
+            target = oran_coz(args.oran)
+        elif wanted == 'auto':
+            target = None  # boyutu model seçti; oran denetimi için --oran ver
+        else:
+            target = oran_coz(wanted) if wanted else 16 / 9
+        actual = info['genislik'] / info['yukseklik']
+        if target and abs(actual / target - 1) > ORAN_TOLERANS:
+            findings.append(('hata', rid, f'oran tutmuyor: {size} ({actual:.3f}, beklenen {target:.3f})'))
+        if wanted and wanted != 'auto' and wanted != size:
+            findings.append(('uyari', rid, f'istenen {wanted}, gerçek {size} (istenen boyut kanıt değildir)'))
+        if info['alfa']:
+            findings.append(('uyari', rid, 'alfa kanalı var: saydam bölge olabilir; teslim kopyası opak zemine '
+                                           'düzleştirilir, JPG\'ye bakarak denetle'))
+        if info['bicim'] == 'png' and info['bayt'] < KUCUK_PNG:
+            findings.append(('uyari', rid, f"çok küçük ({info['bayt'] // 1024} KB): kodla çizilmiş olabilir, aç ve bak"))
+        if info['bayt'] > YUKLEME_SINIRI:
+            findings.append(('bilgi', rid, f"{info['bayt'] / 1048576:.1f} MB: yükleme sınırı 2 MB, `teslim` kopyasını kullan"))
+    for ids in by_md5.values():
+        if len(ids) > 1:
+            for rid in ids:
+                findings.append(('hata', rid, 'kopya: aynı görsel şunlarda da var: '
+                                 + ', '.join(i for i in ids if i != rid)))
+    names = {p.stem for p in files}
+    for rid, row in sorted(manifest.items()):
+        if row.get('durum') == 'hata':
+            findings.append(('hata', rid, 'üretilemedi: ' + str(row.get('hata', ''))))
+        elif row.get('durum') == 'kopya' and not any(f[1] == rid and f[2].startswith('kopya') for f in findings):
+            findings.append(('hata', rid, 'manifest bu işi kopya diye işaretlemiş; yeniden üret'))
+        elif rid not in names:
+            findings.append(('hata', rid, 'eksik: manifest\'te var, dosya yok'))
+    teslim = folder / 'teslim'
+    if teslim.is_dir():
+        for path in sorted(teslim.iterdir()):
+            if not path.is_file():
+                continue
+            rid = 'teslim/' + path.name
+            try:
+                info = gorsel_bilgi(path)
+            except (OSError, ValueError) as exc:
+                findings.append(('hata', rid, f'geçerli görsel değil: {exc}'))
+                continue
+            if info['bicim'] != 'jpeg':
+                findings.append(('hata', rid, 'teslim kopyası JPG değil'))
+            if info['bayt'] > YUKLEME_SINIRI:
+                findings.append(('hata', rid, f"{info['bayt'] / 1048576:.2f} MB: 2 MB sınırını aşıyor"))
+            if (info['genislik'], info['yukseklik']) != (1280, 720):
+                findings.append(('uyari', rid, f"{info['genislik']}x{info['yukseklik']} (varsayılan teslim 1280x720)"))
+    errors = [f for f in findings if f[0] == 'hata']
+    if args.json:
+        print(json.dumps({'klasor': str(folder), 'gorseller': rows,
+                          'bulgular': [{'seviye': s, 'id': i, 'mesaj': m} for s, i, m in findings],
+                          'hata_sayisi': len(errors)}, ensure_ascii=False, indent=2))
+        return 1 if errors else 0
+    print(f'Denetim: {folder} · {len(rows)} görsel')
+    for row in rows:
+        print(f"  {row['id']:<20} {row['genislik']}x{row['yukseklik']:<6} {row['bicim']:<4} "
+              f"{row['bayt'] / 1048576:5.2f} MB{'  alfa' if row['alfa'] else ''}")
+    order = {'hata': 0, 'uyari': 1, 'bilgi': 2}
+    ETIKET = {'hata': 'HATA', 'uyari': 'UYARI', 'bilgi': 'BİLGİ'}
+    for level, rid, message in sorted(findings, key=lambda f: (order[f[0]], f[1])):
+        print(f"  {ETIKET[level]:<5} {rid}: {message}")
+    print(f'{len(errors)} hata, {sum(f[0] == "uyari" for f in findings)} uyarı. '
+          'Bu denetim yazıyı ve içeriği görmez: her görseli aç ve bak.')
+    return 1 if errors else 0
+
+
+# ---------------------------------------------------------------------------------------------
+# teslim
+# ---------------------------------------------------------------------------------------------
+def cmd_teslim(args):
+    folder = Path(args.klasor).expanduser()
+    if not folder.is_dir():
+        die(f'klasör yok: {folder}')
+    try:
+        width, height = (int(x) for x in args.boyut.lower().split('x'))
+    except ValueError:
+        width = height = 0
+    if not (16 <= width <= 8192 and 16 <= height <= 8192):
+        die(f'boyut GENİŞLİKxYÜKSEKLİK olmalı, kenarlar 16-8192: {args.boyut}')
+    if not re.fullmatch(r'[0-9a-fA-F]{6}', args.zemin):
+        die('zemin altı haneli onaltılık renk olmalı, örnek 0a0a0a')
+    if not donusturucu()[0]:
+        die('JPG dönüştürücü yok: ffmpeg kur (macOS\'ta sips de olur, ama saydam görseli düzleştiremez)')
+    failed = 0
+    for raw in args.idler:
+        rid = Path(raw).stem if raw.lower().endswith('.png') else raw
+        if not rid or rid in ('.', '..') or any(c in rid for c in '/\\:'):
+            print(f'  {raw}: HATA geçersiz ad: klasördeki dosyanın adını ver (örnek v01), yol değil')
+            failed += 1
+            continue
+        src = folder / f'{rid}.png'
+        if not src.is_file():
+            print(f'  {rid}: HATA dosya yok ({src.name})')
+            failed += 1
+            continue
+        try:
+            info = gorsel_bilgi(src)
+        except (OSError, ValueError) as exc:
+            print(f'  {rid}: HATA geçerli görsel değil ({exc})')
+            failed += 1
+            continue
+        ratio, target = info['genislik'] / info['yukseklik'], width / height
+        if abs(ratio / target - 1) > ORAN_TOLERANS and not args.kirp:
+            print(f"  {rid}: HATA oran {info['genislik']}x{info['yukseklik']}, hedef {width}x{height}. "
+                  'Esnetmem; ortadan kırpmak istiyorsan --kirp ekle')
+            failed += 1
+            continue
+        dst = folder / 'teslim' / f'{rid}.jpg'
+        ok, why = jpg_yap(src, dst, width, height, info['alfa'], kirp=args.kirp, zemin=args.zemin,
+                          sinir=YUKLEME_SINIRI)
+        if not ok:
+            print(f'  {rid}: HATA {why}')
+            failed += 1
+            continue
+        out = gorsel_bilgi(dst)
+        if (out['genislik'], out['yukseklik']) != (width, height) or out['bayt'] > YUKLEME_SINIRI:
+            print(f"  {rid}: HATA çıktı {out['genislik']}x{out['yukseklik']}, {out['bayt']} bayt")
+            failed += 1
+            continue
+        note = ', alfa düzleştirildi' if info['alfa'] else ''
+        print(f"  {rid}: tamam -> teslim/{rid}.jpg ({width}x{height}, {out['bayt'] // 1024} KB, {why}{note})")
+    print('Asıl PNG dosyalarına dokunulmadı.' + (f' {failed} hata.' if failed else ''))
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------------------------
+def is_argumanlari(sub, varsayilan_paralel):
+    sub.add_argument('--prompts', nargs='+', help='istek klasörü ya da .txt dosyaları (her biri bir iş)')
+    sub.add_argument('--temel', help='ortak sahne tarifi (.txt)')
+    sub.add_argument('--acilar', help='her dolu satırı bir varyasyon (.txt)')
+    sub.add_argument('--jobs', help='JSONL iş listesi')
+    sub.add_argument('--ortak', help='her isteğin başına eklenen brif (.txt)')
+    sub.add_argument('--refs', nargs='*', help='her işe giden referans görseller')
+    sub.add_argument('--out', required=True, help='çıktı klasörü; her tur için YENİ bir klasör')
+    sub.add_argument('--model', help='model adı ya da takma adı')
+    sub.add_argument('--boyut', default='2048x1152', help='GENİŞLİKxYÜKSEKLİK ya da auto (varsayılan 2048x1152)')
+    sub.add_argument('--kalite', default='high', choices=('low', 'medium', 'high', 'auto'))
+    sub.add_argument('--paralel', type=int, default=varsayilan_paralel)
+    sub.add_argument('--yeniden', action='store_true', help='bitmiş işlerin de üstüne yaz')
+    sub.add_argument('--kuru', action='store_true', help='hiçbir şey üretme; iş listesini ve tahmini bas')
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, 'isatty') and not sys.stdout.isatty():
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding='utf-8')
+            except (AttributeError, ValueError):
+                pass
+    parser = argparse.ArgumentParser(prog='uret.py', description=__doc__.split('\n')[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    subs = parser.add_subparsers(dest='komut', required=True)
+
+    p = subs.add_parser('kontrol', help='hangi yol hazır')
+    p.add_argument('--json', action='store_true')
+    p.add_argument('--api-dene', action='store_true', help='anahtarı ücretsiz bir istekle dene (ağ ister)')
+    p.add_argument('--api-url', default=API_TABAN, help=argparse.SUPPRESS)
+    p.add_argument('--codex-bin', help='codex yolu (varsayılan PATH ya da KAPAK_CODEX_BIN)')
+    p.add_argument('--zaman-asimi', type=float, default=15, help='codex yanıt bekleme süresi, sn')
+    p.set_defaults(func=cmd_kontrol)
+
+    p = subs.add_parser('api', help='OpenAI görsel API ile paralel üretim (ücretli)')
+    is_argumanlari(p, 8)
+    p.add_argument('--zaman-asimi', type=float, default=600, help='istek başı, sn')
+    p.add_argument('--api-url', default=API_TABAN, help='uyumlu bir ağ geçidi ya da test sunucusu')
+    p.set_defaults(func=cmd_api)
+
+    p = subs.add_parser('codex', help='codex exec alt ajanlarıyla üretim (en çok 3 aynı anda)')
+    is_argumanlari(p, CODEX_EN_COK)
+    p.add_argument('--zaman-asimi', type=float, default=600, help='iş başı, sn')
+    p.add_argument('--codex-bin', help='codex yolu (varsayılan PATH ya da KAPAK_CODEX_BIN)')
+    p.add_argument('--efor', default='high', choices=('low', 'medium', 'high', 'xhigh'))
+    p.add_argument('--sandbox', default='danger-full-access',
+                   choices=('danger-full-access', 'workspace-write'),
+                   help='varsayılan çalışan tarif; workspace-write denenmedi')
+    p.set_defaults(func=cmd_codex)
+
+    p = subs.add_parser('denetle', help='üretilmiş seti denetle')
+    p.add_argument('klasor')
+    p.add_argument('--oran', help='beklenen oran, örnek 16:9 (varsayılan manifest ya da 16:9)')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_denetle)
+
+    p = subs.add_parser('teslim', help='seçilenlerden yükleme kopyası (JPG, 2 MB altı, opak)')
+    p.add_argument('klasor')
+    p.add_argument('idler', nargs='+', metavar='id')
+    p.add_argument('--boyut', default='1280x720')
+    p.add_argument('--zemin', default='0a0a0a', help='saydam bölgelerin düzleştirileceği renk')
+    p.add_argument('--kirp', action='store_true', help='oran tutmuyorsa ortadan kırp')
+    p.set_defaults(func=cmd_teslim)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

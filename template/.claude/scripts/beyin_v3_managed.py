@@ -8,7 +8,7 @@ import re
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 # By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
-AGENTS_IMPORT = re.compile(r"(?m)^@(?:\./)?AGENTS\.md\s*$")
+AGENTS_IMPORT = re.compile(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
 SKILL_ROOTS = (".agents", ".claude", ".kiro")
 
@@ -57,20 +57,35 @@ def line_endings_only(baseline, current):
     return baseline.replace(b"\r\n", b"\n") == current.replace(b"\r\n", b"\n")
 
 
+def _leading_bom_import(text):
+    return text.startswith("\ufeff") and AGENTS_IMPORT.match(text.replace("\r", "\n")) is not None
+
+
 def owned_text_unchanged(name, baseline, current, user_excluded):
     """Compare normalized router text or the machine-local state pin."""
     try:
         if name in ("AGENTS.md", "CLAUDE.md"):
             pattern = re.escape(START) + r".*?" + re.escape(END)
-            blocks = re.findall(pattern, current.decode(), re.S)
+            current_text = current.decode("utf-8")
+            blocks = re.findall(pattern, current_text, re.S)
             if "agents_block" in user_excluded and not blocks:
                 return True
-            imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current.decode()))
-            # An importing CLAUDE.md already receives the block through AGENTS.md; the import-only
-            # file the installer created owns its import line the way other routers own the block.
+            imports = name == "CLAUDE.md" and (
+                AGENTS_IMPORT.search(current_text) is not None or _leading_bom_import(current_text)
+            )
+            # An importing CLAUDE.md already receives the block through AGENTS.md.
             if imports and not blocks: return True
-            if name == "CLAUDE.md" and baseline == CLAUDE_IMPORT and not imports: return False
-            return re.findall(pattern, baseline.decode(), re.S) == blocks
+            baseline_text = baseline.decode("utf-8")
+            baseline_blocks = re.findall(pattern, baseline_text, re.S)
+            # Protect the stock import and the import recognized directly after a leading BOM.
+            if name == "CLAUDE.md" and not baseline_blocks and not imports:
+                if baseline == CLAUDE_IMPORT:
+                    return False
+                if _leading_bom_import(baseline_text):
+                    # The planner reads with universal newlines. The retained import may omit the BOM.
+                    return (not blocks and "\r" in current_text
+                            and AGENTS_IMPORT.search(current_text.replace("\r", "\n")) is not None)
+            return baseline_blocks == blocks
         if name == ".beyin-runtime.json":
             # The installer pins a resolved absolute path. A pin that is not absolute here was
             # written by another OS through a synced vault (#249); it cannot name this machine's

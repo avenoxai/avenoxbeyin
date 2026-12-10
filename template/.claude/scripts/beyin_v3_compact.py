@@ -5,12 +5,14 @@ no interpretation of the text. When Last-Session.md or Threads.md is over its li
 Previous/Closed history section and then the oldest dated entries move verbatim into a
 private monthly archive beside the companion files, until the file fits. The newest entry
 of every container (the handoff, each thread) always stays. Every line either stays or
-moves; nothing is rewritten, summarized or dropped.
+moves; nothing is rewritten, summarized or dropped, except that a plain relative `../` link in
+moved text gets one more `../` so it still reaches the same file from Arşiv/ (#1289).
 
 Decision lines (`**Karar:**`, `**Karar (Ad):**`, `**Decision:**`) in the moved text are also
 copied, verbatim and once each, to Kararlar.md beside the companion files with the heading of
 the card they came from, so a decision stays in plain sight after its card is archived.
 """
+import bisect
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 import difflib
@@ -18,10 +20,12 @@ import errno
 import os
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import time
 import unicodedata
+from urllib.parse import unquote
 
 from beyin_v3_companion import LIMITS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, read_limits
 from beyin_v3_notes import NoteConflict, vault_locked
@@ -366,6 +370,101 @@ def _open_fence(line):
 
 def _close_fence(line, fence):
     return re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', line)
+
+
+# #1289: the archive sits one folder deeper (Arşiv/), so a moved link that starts with '../'
+# gets one more '../' and still reaches the same file. Only the plainest form is rewritten: a
+# one-line inline link or image `[text](../path)` / `![alt](<../a b.md> "title")` on a plain
+# line of a paragraph the whole source parses the same way in any context. Everything else keeps
+# its bytes: code, comments, HTML, math, block quotes, indented or list-nested blocks, reference
+# definitions, footnotes, tables, wikilinks, autolinks, other relative forms ('x.md', './x.md')
+# and targets that leave the vault. One unsure construct leaves the line, its paragraph or the
+# whole file as main wrote it.
+_LINK_HEAD = r'(?<![\\\[\]])(!?\[[^\[\]\\`<>\r\n]*\]\([ \t]*(?![ \t]))'  # no backtracking into the spaces
+_LINK_TAIL = r'((?:[ \t]+"[^"\\`$|\r\n]*")?[ \t]*\))'
+_RELINK = re.compile(_LINK_HEAD + r'(<\.\./[^<>\\&`$|\[\]\r\n]*>|\.\./[^\s()<>\\&"`$|\[\]\x00-\x1f\x7f]*)' + _LINK_TAIL)
+_ANY_LINK = re.compile(_LINK_HEAD + r'(<[^<>\\`$|\[\]\r\n]*>|[^\s()<>\\`$|\[\]\x00-\x1f\x7f]*)' + _LINK_TAIL)
+# One pass per kind, so a false opening of one kind (say in code) cannot swallow a real one of
+# another. `%%` and `$$` toggle, so their pairing is unsure: from the first one to the end.
+_RELINK_OPAQUE = [re.compile(p, re.S | re.I) for p in (
+    r'<!--.*?(?:-->|\Z)', r'<\?.*?(?:\?>|\Z)', r'<!\[CDATA\[.*?(?:\]\]>|\Z)', r'<![A-Za-z].*?(?:>|\Z)',
+    r'<(?:script|pre|style|textarea)\b.*?(?:</(?:script|pre|style|textarea)>|\Z)', r'(?:%%|\$\$).*')]
+_RELINK_CONTAINER = r'(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*'
+_RELINK_FENCE = re.compile('(' + _RELINK_CONTAINER + ')(?:`{3}|~{3})')
+_RELINK_HTML = re.compile(_RELINK_CONTAINER + '<')
+_RELINK_PLAIN = re.compile(r' {0,3}(?:(?:[-*+]|\d{1,9}[.)]) {1,4}(?=[^ \t]))*(?!(?:[-*+]|\d{1,9}[.)])[ \t])[^ \t>]')
+# Left after one-line inline links are blanked out, any of these makes its whole paragraph unsure.
+_RELINK_RISKY = re.compile(r'[`<|$]|\[\[|\]\]|\[\^|\^\[|\]:|\]\(|://|www\.', re.I)
+
+
+def _relink_line(line, depth):
+    def target(match):
+        bare = match[2].strip('<>')
+        path = re.split('[#?]', bare, maxsplit=1)[0]
+        for form in (path, unquote(path)):
+            if '\\' in form or posixpath.normpath('/'.join(['d'] * depth + [form])).startswith('..'):
+                return match[0]  # leaves the vault or is not a plain path: as written
+        pointy = match[2][:1] == '<'
+        return match[1] + '<' * pointy + '../' + match[2][pointy:] + match[3]
+    return _RELINK.sub(target, line)
+
+
+def _relink_safe(source):
+    """Line texts that sit, at every occurrence in `source`, on a plain paragraph line."""
+    lines = LINE.findall(source)
+    if re.search(r'\r(?!\n)', source):
+        return set()  # A bare CR is a line ending this scan does not see.
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    front, opaque = _frontmatter_end(lines), set()
+    for span in (span for kind in _RELINK_OPAQUE for span in kind.finditer(source)):
+        opaque.update(range(bisect.bisect_right(starts, span.start()) - 1,
+                            bisect.bisect_right(starts, max(span.end() - 1, span.start()))))
+    unsafe, fence, html, run = set(range(front)) | opaque, None, False, []
+    for index in range(len(lines) + 1):
+        bare = lines[index].rstrip('\r\n') if index < len(lines) else ''
+        if not bare.strip(' \t'):
+            html = False
+            text = ''.join(lines[i] for i in run)
+            if run and _RELINK_RISKY.search(_ANY_LINK.sub('x', text) if '](' in text else text):
+                unsafe.update(run)
+            run = []
+            continue
+        run.append(index)
+        if index < front:
+            continue
+        fenced = _RELINK_FENCE.match(bare)
+        if fenced and (fenced[1] or html or index in opaque):
+            return set()  # A fence in a container, an indent or HTML: no sure code boundary.
+        if fence:
+            unsafe.add(index)
+            fence = None if _close_fence(bare, fence) else fence
+        elif fenced and (fence := _open_fence(bare)):
+            unsafe.add(index)
+        else:
+            html = html or bool(_RELINK_HTML.match(bare))
+            if not _RELINK_PLAIN.match(bare):
+                unsafe.add(index)
+    found = {}
+    for index, line in enumerate(lines):
+        key = line.rstrip('\r\n')
+        found[key] = found.get(key, True) and index not in unsafe
+    return {key for key, safe in found.items() if safe}
+
+
+def relink_for_archive(text, source, folder):
+    """`text` (lines moved out of `source` in vault folder `folder`) with plain '../' links for Arşiv/."""
+    safe = _relink_safe(source) if '](' in text else ()
+    depth = len(PurePosixPath(folder).parts)
+    return ''.join(_relink_line(line, depth) if '](' in line and line.rstrip('\r\n') in safe else line
+                   for line in LINE.findall(text))
+
+
+def _relink_variant(committed, raw, folder):
+    """A committed move payload is `raw` as written by this or an earlier version (#1289 retries)."""
+    depth, old, new = len(PurePosixPath(folder).parts), LINE.findall(committed), LINE.findall(raw)
+    return len(old) == len(new) and all(a == b or a == _relink_line(b, depth) for a, b in zip(old, new))
 
 
 def _checkpoint_ranges(lines, start):
@@ -836,9 +935,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             continue
         archive_name = f'{Path(name).stem}-{month}.md'
         archive_relative = f'{relative}/{ARCHIVE_DIRECTORY}/{archive_name}'
-        result = (plan(text, name, limit, POINTER.format(archive_relative), active_keys, protected_owners)
-                  if protected_owners else
-                  plan(text, name, limit, POINTER.format(archive_relative), active_keys))
+        result = plan(text, name, limit, POINTER.format(archive_relative), active_keys, protected_owners)
         report.update(archive=archive_relative)
         if result is None:
             backup = text
@@ -897,10 +994,9 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             # turn a retry into a new archive operation; changed payloads still differ.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
-            replanned = ((plan(text, name, limit, POINTER.format(committed[1]), active_keys, protected_owners)
-                          if protected_owners else
-                          plan(text, name, limit, POINTER.format(committed[1]), active_keys))
-                         if committed is not None and committed[0] == result['archive'] else None)
+            replanned = (plan(text, name, limit, POINTER.format(committed[1]), active_keys, protected_owners)
+                         if committed is not None and _relink_variant(committed[0], result['archive'], relative)
+                         else None)
             if replanned is not None and replanned['archive'] == result['archive']:
                 # A retry in another month must point at the actual committed
                 # archive, including a ledger not yet written before the crash.
@@ -911,7 +1007,8 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 backup = None if report['within_limit_after'] else result['live']
             else:
                 added.append(newline + heading + str(result['moved_chars']) + ' karakter taşındı' + newline + newline
-                             + _record('move', source, identity, result['archive'], newline))
+                             + _record('move', source, identity, relink_for_archive(result['archive'], text, relative),
+                                       newline))
         if backup is not None:
             previous_backup = _previous_backup(target, vault, name, now, backup, locations)
             if previous_backup is not None:
@@ -944,7 +1041,8 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                     '---', '{"kind": "note", "visibility": "private", "title": "' + name + ' arşivi ' + month + '"}', '---',
                     '# ' + name + ' arşivi: ' + month, '',
                     '`beyin.py companion-compact` bu dosyaya yalnız ekleme yapar. Taşınan metin kelimesi kelimesine '
-                    'korunur, hiçbir şey silinmez. `visibility: private` olduğu için otomatik bağlama girmez; '
+                    'korunur (yalnız `../` ile başlayan bağlantılara arşiv klasörü için bir `../` eklenir), '
+                    'hiçbir şey silinmez. `visibility: private` olduğu için otomatik bağlama girmez; '
                     'gerektiğinde bu dosyayı doğrudan aç.', ''])
             elif not existing.endswith('\n'):
                 existing += newline

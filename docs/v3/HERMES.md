@@ -347,6 +347,12 @@ Finalize, kuyruk olayı üretmediğinde de paylaşılan sayaç dosyasını kilit
 
 #### Güncellemeden sonra yerel oturumlar ve kanallar
 
+Beyin 3.21.0 dahil, Beyin güncellemesi diskteki eklentiyi yeniler; çalışan Hermes arka ucu
+önceki sürümü kullanmaya devam edebilir. Beyin eklentisini etkinleştirdiğin profilde çalışan
+işler bitince gateway servisini yeniden başlat veya elle başlattığın `hermes serve` / Desktop
+arka ucunu kapatıp yeniden aç. Birden çok profil varsa yalnız ilgili profilleri yeniden başlat.
+Bu adım yerel CLI/TUI uyarlamasından ayrıdır; Beyin güncelleyicisi servisleri yeniden başlatmaz.
+
 - **Normal CLI ve TUI.** Yukarıdaki uyarlamayı kullandığın Hermes kaynak kopyasına uygula.
   Profili kullanan gateway ve istemcileri yeniden başlat. Kasada veya altında açtığın
   terminal otomatik bağlam alır. Aynı konuşmaya dışarıdan yeniden bağlanırsan o terminalin

@@ -9,43 +9,16 @@ import re
 import stat
 import time
 
-try:
-    from beyin_v3_hygiene import (
-        fold,
-        sensitive_excluded,
-        companion_names,
-        INBOX_WORDS,
-        _inbox_folder,
-        CODE_DIRS,
-        inbox_report,
-        read_inbox_settings,
-    )
-except ImportError:
-    _TR_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
-
-    def fold(text):
-        import unicodedata
-        t = unicodedata.normalize('NFC', str(text or '')).replace('İ', 'i').replace('I', 'i').lower()
-        return unicodedata.normalize('NFC', t.replace('\u0307', '')).translate(_TR_FOLD)
-
-    def sensitive_excluded(name):
-        return False
-
-    def companion_names(vault, state=None):
-        return {'🔮 850-Companion', 'Companion', '850-Companion'}
-
-    INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
-    CODE_DIRS = {'node_modules', 'venv', '.venv', '__pycache__'}
-
-    def _inbox_folder(name, configured=None):
-        f = fold(name)
-        return 'inbox' in f or 'gelen' in f or 'kaynak' in f or 'source' in f or 'yakala' in f
-
-    def read_inbox_settings(state):
-        return {'enabled': False, 'max_items': 10, 'max_days': 7, 'folders': []}, False
-
-    def inbox_report(vault, state=None, max_items=10, max_days=7, now=None, folders=None, *, include_note=None):
-        return {'folders': [], 'attention': False, 'max_items': max_items, 'max_days': max_days}
+from beyin_v3_hygiene import (
+    fold,
+    sensitive_excluded,
+    companion_names,
+    INBOX_WORDS,
+    _inbox_folder,
+    CODE_DIRS,
+    inbox_report,
+    read_inbox_settings,
+)
 
 DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?')
 
@@ -102,7 +75,13 @@ def _parse_timestamp(val: str) -> float | None:
     if not val or not isinstance(val, str):
         return None
     val_str = val.strip()
-    if re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?', val_str):
+    iso_match = re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?'
+                             r'(?:Z|([+-]\d{2}:?\d{2}))?', val_str)
+    if iso_match:
+        offset = iso_match[1]
+        # Reject invalid offsets before legacy date searches can match a timestamp fragment.
+        if offset is not None and not re.fullmatch(r'[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9]', offset):
+            return None
         try:
             dt = datetime.fromisoformat(val_str.replace('Z', '+00:00'))
             return dt.replace(tzinfo=timezone.utc).timestamp() if dt.tzinfo is None else dt.timestamp()
@@ -115,14 +94,14 @@ def _parse_timestamp(val: str) -> float | None:
             d, m, y = int(m_tr[1]), int(m_tr[2]), int(m_tr[3])
             try:
                 return datetime(y, m, d).timestamp()
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, OSError):
                 return None
         m_slash = re.search(r'(\d{4})/(\d{2})/(\d{2})', val_str)
         if m_slash:
             y, m, d = int(m_slash[1]), int(m_slash[2]), int(m_slash[3])
             try:
                 return datetime(y, m, d).timestamp()
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, OSError):
                 return None
         return None
 
@@ -139,7 +118,7 @@ def _parse_timestamp(val: str) -> float | None:
             # Naive datetime evaluates to start of local calendar day (#229 compatibility)
             dt = datetime(year, month, day)
             return dt.timestamp()
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -161,23 +140,6 @@ def _note_frontmatter_timestamp(path: Path, front_keys: tuple[str, ...], onerror
     except Exception:
         pass
     return None
-
-
-def _note_age_days(path: Path, now: float, front_keys: tuple[str, ...]) -> float:
-    """Age of a note in days, prioritized by frontmatter date keys for sync immunity,
-
-    falling back to file mtime if no valid frontmatter date is present (used for knowledge notes/outcomes).
-    """
-    ts = _note_frontmatter_timestamp(path, front_keys)
-    if ts is not None:
-        return max(0.0, (now - ts) / 86400.0)
-
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        return 0.0
-
-    return max(0.0, (now - mtime) / 86400.0)
 
 
 def _note_age_and_source(path: Path, now: float) -> tuple[float, str]:
@@ -368,15 +330,17 @@ def _scan_front_values(path, keys):
     return None
 
 
-def _scan_allowed(path, vault, excluded, onerror=None):
+def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=()):
     from beyin_v3_index import dir_key
     try:
         parts = path.relative_to(vault).parts[:-1]
-        if any(sensitive_excluded(part) or dir_key(part) in excluded for part in parts):
+        # The index walk casefolds built-in names, while configured exclusions also fold Turkish i.
+        if any(sensitive_excluded(part) or (dir_key(part) in excluded and part.casefold() not in index_walk_skips)
+               for part in parts):
             return False
         if not _is_safe_file(path, onerror=onerror):
             return False
-        values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'kind'))
+        values = _scan_front_values(path, ('visibility', 'trust', 'trusted', 'status', 'durum', 'kind'))
         if values is None:
             return False
         # Missing visibility keeps the internal default. Anything else must be public or internal:
@@ -495,12 +459,14 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 status = _status_word(record) or 'open'
                 closed = _is_closed_task(record)
 
-                live_lines = list(_unfenced_thread_lines(text.splitlines()))
+                # Four spaces or a tab start a code indent, not task metadata.
+                live_lines = [line.strip() for line in _unfenced_thread_lines(body.splitlines())
+                              if not re.match(r'^(?: {4}| {0,3}\t)', line)]
                 # Older notes use 'open' as a placeholder and put the actual status in the body.
                 # A V3 status such as 'active' or 'waiting' remains authoritative.
                 if status == 'open':
-                    for line in _unfenced_thread_lines(body.splitlines()):
-                        m = re.match(r'(?i)^status:\s*(.+)', line.strip())
+                    for line in live_lines:
+                        m = re.match(r'(?i)^status:\s*(.+)', line)
                         if m and _is_closed_task({'kind': 'task', 'status': m.group(1)}):
                             closed = True
                             break
@@ -513,9 +479,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 title = raw_title_val.get('title') or raw_title_val.get('baslik') or ''
                 if not title:
                     for line in live_lines:
-                        sline = line.strip()
-                        if sline.startswith('#'):
-                            title = sline.lstrip('#').strip()
+                        if line.startswith('#'):
+                            title = line.lstrip('#').strip()
                             break
                 if not title:
                     title = f.replace('.md', '')

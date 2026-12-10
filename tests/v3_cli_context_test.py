@@ -59,6 +59,48 @@ class ContextRefreshTest(unittest.TestCase):
             self.assertEqual(output['unmatched_terms'], ['melamin'])
             self.assertEqual([r['id'] for r in output['records']], ['calibration'])
 
+    def write_task(self, slug, **fields):
+        folder = self.vault / 'tasks'
+        folder.mkdir(exist_ok=True)
+        metadata = {'id': slug, 'title': 'Passport renewal', 'status': 'waiting',
+                    'due_at': '2020-11-01', 'visibility': 'internal', **fields}
+        (folder / f'{slug}.md').write_text(
+            '---\n' + json.dumps(metadata) + '\n---\nWaiting on the consulate.\n',
+            encoding='utf-8')
+
+    def test_context_retrieves_task_fields_without_overdue_boosting_a_metadata_only_match(self):
+        self.write('Espresso descaling instructions: descale the machine with a descaling solution.')
+        self.write_task('renew-passport', next_action='Print the descaling form.',
+                        completion_criterion='Confirm the hologram is legible.')
+        for query, expected in (
+                ('hologram', ['renew-passport']),
+                ('espresso descaling', ['calibration', 'renew-passport']),
+                ('passport renewal', ['renew-passport'])):
+            with self.subTest(query=query):
+                result = self.run_cli('context', query)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = json.loads(result.stdout)
+                self.assertEqual([record['id'] for record in output['records']], expected)
+                self.assertEqual(output['unmatched_terms'], [])
+        output = json.loads(self.run_cli('context', 'hologram', '--no-sync', '--list').stdout)
+        self.assertEqual([record['id'] for record in output['records']], ['renew-passport'])
+
+    def test_context_task_field_search_respects_visibility_and_secret_screening(self):
+        prefs = self.run_cli('preferences', '--secret-filter', 'on')
+        self.assertEqual(prefs.returncode, 0, prefs.stderr)
+        token_suffix = 'syntheticonly' * 3
+        self.write_task('private-task', visibility='private', next_action='xylophone')
+        self.write_task('public-task', completion_criterion='Proof includes sk-' + token_suffix)
+        self.assertEqual(self.run_cli('sync').returncode, 0)
+        for query in ('xylophone', token_suffix):
+            with self.subTest(query=query):
+                output = json.loads(self.run_cli('context', query, '--no-sync').stdout)
+                self.assertEqual(output['records'], [])
+                self.assertEqual(output['unmatched_terms'], [query])
+        output = json.loads(self.run_cli('context', 'proof', '--no-sync').stdout)
+        self.assertEqual([record['id'] for record in output['records']], ['public-task'])
+        self.assertNotIn(token_suffix, json.dumps(output))
+
     def test_explicit_typo_diagnostics_report_the_expansion_used_by_search(self):
         self.write('Zorblat pump manual. Operating pressure is 4 bar.')
         self.assertEqual(self.run_cli('sync').returncode, 0)

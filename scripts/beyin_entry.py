@@ -382,7 +382,7 @@ def companion_opening_lines(opening):
                          'ya da açılış bütçesini (--companion-context-chars) gözden geçirin.')
         else:
             lines.append(f'{ident} açılışta çok kırpılıyor (uyarı): {ientry.get("chars", "?")} karakterin '
-                         f'yalnız {ientry.get("share", 0)} karakteri görünüyor '
+                         f'yalnız {ientry.get("source_chars", ientry.get("share", 0))} karakteri görünüyor '
                          f'(bütçe {opening.get("budget")} karakter). Açılış payını önce Kurallar.md, '
                          'Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı kısaltın veya açılış '
                          'bütçesini gözden geçirin.')
@@ -509,6 +509,8 @@ def doctor_attention_count(result):
         count += 1
     devices = result.get('devices') if isinstance(result.get('devices'), dict) else {}
     if devices.get('valid') is False:
+        count += 1
+    if isinstance(devices.get('stash_count'), int) and not isinstance(devices.get('stash_count'), bool) and devices['stash_count'] > 0:
         count += 1
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
@@ -1543,6 +1545,10 @@ def human_result(result, command, installed_version=None):
         elif devices.get('enabled'):
             lines.append('Çoklu cihaz: ' + plain_text(devices.get('level')) +
                          (' / ' + plain_text(devices['phone_sync']) if devices.get('phone_sync') else ''))
+            stash_count = devices.get('stash_count')
+            if isinstance(stash_count, int) and not isinstance(stash_count, bool) and stash_count > 0:
+                lines.append('Çoklu cihaz uyarısı: Git stash içinde bekleyen ' + str(stash_count) +
+                             ' kayıt var; senkron veya sıkıştırma öncesi `git stash list` ile kontrol edin.')
         index_scope = result.get('index_exclusions') or {}
         lines += index_exclusion_lines(index_scope)
         hint = index_scope.get('vendored_hint') or {}
@@ -1907,11 +1913,30 @@ def _extract_command(argv):
     return command if command is not None else 'doctor'
 
 
+def _print_version(as_json):
+    """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
+    import re
+    try:
+        version = (Path(__file__).resolve().parent / '.beyin-version').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeError):
+        version = ''
+    # Only the stamp the installer and updater write and accept. A damaged one (BOM, extra
+    # lines, control characters) is unknown, not echoed to a terminal or a legacy code page.
+    if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+        print(json.dumps({'error': 'VersionUnknown', 'message': 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.'})
+              if as_json else 'Beyin surumu bilinmiyor: .beyin-version okunamadi veya gecersiz.', file=sys.stderr)
+        return 1
+    print(json.dumps({'version': version}) if as_json else 'Beyin ' + version)
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     force_json = '--json' in argv or '--print-config' in argv
     human = ('--human' in argv or sys.stdout.isatty()) and not force_json
     argv = [arg for arg in argv if arg not in ('--human', '--json')]
+    if argv == ['--version']:
+        return _print_version(force_json)
     found_command, default_doctor = _scan_leading_argv(argv)
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Paired query experiments keep the corpus and every target label fixed."""
 import copy
+from codecs import BOM_UTF8
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'tests'))
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, isolated_env
 import compare_v3_queries as paired
 
 FIXTURE = ROOT / 'tests/fixtures/v3/turkish_query_pairs.json'
@@ -102,6 +103,21 @@ class QueryPairsTest(unittest.TestCase):
         for limit in (1, 10):
             with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, 'must be 5'):
                 paired.evaluate(FIXTURE, VARIANTS, limit=limit)
+
+    def test_cli_accepts_bom_variants_and_keeps_raw_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            variants = Path(tmp) / 'variants.json'
+            data = BOM_UTF8 + VARIANTS.read_bytes()
+            variants.write_bytes(data)
+            output = subprocess.run([sys.executable, str(ROOT / 'scripts/compare_v3_queries.py'),
+                                     '--fixture', str(FIXTURE), '--variants', str(variants),
+                                     '--modes', 'non_strict'], cwd=tmp,
+                                    env=isolated_env(Path(tmp) / 'home'), encoding='utf-8',
+                                    capture_output=True, timeout=60)
+            self.assertEqual(output.returncode, 0, output.stderr)
+            report = json.loads(output.stdout)
+            self.assertEqual(report['cases'], len(self.variants['variants']))
+            self.assertEqual(report['variants_digest'], hashlib.sha256(data).hexdigest())
 
 
 if __name__ == '__main__':

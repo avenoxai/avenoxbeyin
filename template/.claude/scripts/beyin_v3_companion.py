@@ -660,8 +660,9 @@ def companion_chars(name, text):
     """Count visible content and leave checkpoint retry metadata outside the Threads limit."""
     if name != 'Threads.md':
         return len(text)
-    return sum(len(line) for line in re.findall(r'[^\n]*\n|[^\n]+$', text)
-               if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
+    # Match the untranslated universal newlines used by size(), including bare CR.
+    lines = (match[0] for match in re.finditer(r'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z', text))
+    return sum(len(line) for line in lines if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
 
 
 def size(path):
@@ -925,6 +926,26 @@ def hook_limit_notice(vault, state, payload, harness=None):
     return hygiene_notice(hygiene(vault, state, names, target), parallel=parallel_enabled(state))
 
 
+def note_edit_limit_notice(vault, state, source, text):
+    """Describe the verified note-edit result without reading the note again."""
+    path = Path(source)
+    name = path.name
+    if name not in LIMITS:
+        return ''
+    limit = read_limits(state)[0][name]
+    if not limit or len(text) <= limit:
+        return ''
+    target = directory(vault)
+    if target is None or target.is_symlink() or target.resolve() != (Path(vault) / path.parent).resolve():
+        return ''
+    chars = companion_chars(name, text)
+    if chars <= limit:
+        return ''
+    from beyin_v3_parallel import enabled as parallel_enabled
+    report = {'over_limit': [name], 'files': {name: {'chars': chars, 'limit': limit}}}
+    return hygiene_notice(report, parallel=parallel_enabled(state)).strip()
+
+
 def hygiene_notice(report, rules=None, *, parallel=False):
     """Lines at the top of the session context for handoff files over limit or clipped rules."""
     if rules is None and isinstance(report, dict) and 'rules' in report:
@@ -1009,8 +1030,13 @@ def stamp(header):
 
 # Recognize named active/open sections, including custom suffixes (#758).
 # Keep a word boundary: Açıklama/Opening are not active headings (#153).
-_ACTIVE_THREADS = re.compile(r'(?im)^## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
-_CLOSED_THREADS = re.compile(r'(?im)^## (?:Closed|Kapan|Kapalı)')
+# Matched at offsets from headings(): a line start after LF, or just after a leading BOM
+# (#1412). `^` alone misses the BOM case; dropping it would also accept headings() offsets
+# after other splitlines() separators (lone CR, U+2028, form feed), which main never did.
+_LINE_START = r'(?:^|(?<=\A\ufeff))'
+_ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
+                             r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
+_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
 
 
 def thread_section(text):
@@ -1532,9 +1558,14 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
 
 
 def headings(text, level):
-    """Real Markdown headings, excluding examples inside fenced code blocks."""
+    """Real Markdown headings, excluding examples inside fenced code blocks.
+
+    A BOM at the start of the file is not part of the first line: its heading offset
+    points just after the BOM (#1412)."""
     found, fence, offset = [], None, 0
     for line in text.splitlines(keepends=True):
+        if not offset and line.startswith('\ufeff'):
+            line, offset = line[1:], 1
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
@@ -2037,13 +2068,18 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     person_count += 1
         except (ValueError, OSError):
             pass
+    def omitted_opening_files():
+        files = {}
+        for _, body, name in sections[:len(records)]:
+            files[name] = {'chars': len(body), 'share': 0, 'clipped': True, 'omitted': True, 'rendered_chars': 0}
+            if name in IDENTITY:
+                files[name]['source_chars'] = 0
+        return files
+
     fixed = len(header) + len(notice) + sum(len(label) for label, _, _ in sections)
     if fixed > budget:
         if report is not None:
-            report['files'] = {
-                name: {'chars': len(body), 'share': 0, 'clipped': True, 'omitted': True}
-                for _, body, name in sections[:len(records)]
-            }
+            report['files'] = omitted_opening_files()
         return clip(header + notice + 'Read companion files: ' + ', '.join(r['source'] for r in records), budget)
     floors = dict(FLOORS)
     opened = {name for _, _, name in sections}
@@ -2211,22 +2247,28 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     entry['source'] = label.strip().strip('[]').strip()
                     project_rules.append(entry)
                     rules_report = entry
+            if omitted:
+                displayed = omitted_stubs[i]
+            else:
+                displayed = (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
+                             clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
+                                  repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
+                                  tail=name == 'Kurallar.md' or (name == 'Journal.md' and not re.search(r'(?m)^## ', body))))
             if i < len(records):
-                # clipped means the source does not arrive whole: share < chars. A topic file
-                # reduced to its overview or rules without their reasons count as clipped too.
-                opening_files[name] = {
+                # share is the allocation; the rendered section can be shorter or include
+                # a synthetic marker. Only identity uses a plain prefix + marker here.
+                entry = {
                     'chars': len(sections[i][1]),
                     'share': 0 if omitted else lengths[i],
                     'clipped': omitted or lengths[i] < len(sections[i][1]),
                     'omitted': omitted,
+                    'rendered_chars': len(displayed),
                 }
-            if omitted:
-                rendered += label + omitted_stubs[i]
-            else:
-                rendered += label + (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
-                                     clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
-                                          repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
-                                          tail=name == 'Kurallar.md' or (name == 'Journal.md' and not re.search(r'(?m)^## ', body))))
+                if name in IDENTITY:
+                    entry['source_chars'] = (0 if omitted else len(body) if len(body) <= lengths[i]
+                                             else max(0, lengths[i] - len(CLIP_MARKER)))
+                opening_files[name] = entry
+            rendered += label + displayed
         return rendered, rules, project_rules, opening_files
 
     needed = sum(len(body) for _, body, _ in sections)
@@ -2332,10 +2374,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             final_rules.pop('pinned_omitted', None)
             if report is not None:
                 report['Kurallar.md'] = final_rules
-                report['files'] = {
-                    name: {'chars': len(body), 'share': 0, 'clipped': True, 'omitted': True}
-                    for _, body, name in sections[:len(records)]
-                }
+                report['files'] = omitted_opening_files()
                 if project_rules:
                     report['project_rules'] = [
                         {k: v for k, v in dict(item, share=0).items() if k not in ('omitted_rules', 'pinned_omitted')}
@@ -2368,7 +2407,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
 def opening_report(store, budget, receipt=''):
     """Read-only (#374, #916): Kurallar.md and per-file opening shares from a single render."""
     report = {}
-    context(store, budget, '0' * 24, 'claude', receipt=receipt, report=report)
+    rendered = context(store, budget, '0' * 24, 'claude', receipt=receipt, report=report)
     rules = report.get('Kurallar.md')
     if rules is None:
         target = directory(store.vault_root)
@@ -2387,7 +2426,7 @@ def opening_report(store, budget, receipt=''):
         # readable source): not an "ok".
         status = 'no_sources'
     elif identity_entry and identity_entry.get('clipped') and (
-            identity_entry.get('omitted') or identity_entry.get('share', 0) < IDENTITY_WARN_SHARE):
+            identity_entry.get('omitted') or identity_entry.get('source_chars', 0) < IDENTITY_WARN_SHARE):
         status = 'warn'
     elif any(item.get('clipped') for item in files.values()):
         status = 'clipped'
@@ -2398,6 +2437,9 @@ def opening_report(store, budget, receipt=''):
         'budget': budget,
         'harness': 'claude',
         'measurement': 'reference_opening',
+        'rendered_chars': len(rendered),
+        'client_units': client_size('claude', rendered),
+        'client_unit': CLIENT_TEXT_LIMITS['claude'][1],
         'identity': identity,
         'identity_warn_share': IDENTITY_WARN_SHARE,
         'files': files,

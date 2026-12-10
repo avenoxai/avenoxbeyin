@@ -30,7 +30,9 @@ aralıkları saklanır; continuity yalnız gerçekten teslim edilen görünümü
 hatırlar. Bu yerel açılış rezervi
 Jev kartına eklenmez; kartlar sorguyla ilgili seçimi göstermeye devam eder.
 Kartın toplam excerpt sınırı 600 karakterdir; başlık ve aralık işaretleri bu
-sınıra dahildir. Tam metne ihtiyaç duyan bir semantik kararı bu görünüm garanti
+sınıra dahildir. Başlık pencereye sığdığında köşeli ayraçlar ve üç nokta
+korunur. Başlığın kendi `[…]` metni, atlanan aralığın işaretinden ayrı tutulur.
+Tam metne ihtiyaç duyan bir semantik kararı bu görünüm garanti
 etmez. Sağlayıcı eşikleri değiştirilmemiştir; yeni görünüm canlı ölçülmelidir.
 
 `render_context` kanıt referanslarını yalnız teslim ettiği kaynaklarla birlikte
@@ -43,6 +45,7 @@ denetlenir. Başlık yolu güncel ve hash'i doğrulanmış kaynaktan yeniden ür
 Yalnız gösterilen metin korunur; daha büyük devam bütçesi görünmemiş metni açmaz.
 Belirsiz devamın konu sözlüğü kaydın başlığından ve doğrulanıp geri kurulan
 teslim aralıklarından çıkarılır; notun gösterilmemiş gövdesi bu sözlüğe katılmaz.
+Boş veya `null` başlık terim eklemez. Sayısal başlıklar (`0` dahil) metin olarak eşleştirilir.
 `ACTIONS`, `DEICTIC` ve `GENERIC` kümelerindeki genel eylem ve devam sözcükleri
 de tanıdık kabul edilir. İstekte bu birleşik sözlük dışında yeni bir konu terimi
 varsa o turun yerel arama sonucu korunur. Kontrol, yalnız başlıkta, gösterilmiş

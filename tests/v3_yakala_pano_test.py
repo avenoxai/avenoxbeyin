@@ -561,8 +561,11 @@ class Root(Widget):
                 self.bound[sequence](types.SimpleNamespace(**fields))
             elif action == 'type':
                 self.entry.type(value)
+            elif action == 'edit':
+                value(self.entry)
             else:
-                self.seen.append((self.entry.text, self.canvas.texts()))
+                hint = self.entry.hint
+                self.seen.append((self.entry.get(), self.canvas.texts(), hint.text if hint.visible else None))
         for _ in range(400):
             if not (self.alive and self.timers):
                 break
@@ -570,27 +573,62 @@ class Root(Widget):
             handler(*args)
 
 
+class StringVar:
+    def __init__(self, master):
+        self.value = ''
+        self.callback = None
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+        if self.callback:
+            self.callback()
+
+    def trace_add(self, _mode, callback):
+        self.callback = callback
+
+
+class Label(Widget):
+    def __init__(self, entry, *, text, **_options):
+        self.text, self.visible, self.handlers = text, False, {}
+        entry.hint = self
+
+    def configure(self, *, text):
+        self.text = text
+
+    def place(self, **_options):
+        self.visible = True
+
+    def place_forget(self):
+        self.visible = False
+
+    def bind(self, sequence, handler):
+        self.handlers[sequence] = handler
+
+
 class Entry(Widget):
-    def __init__(self, root, **_options):
-        self.text, self.handlers = '', {}
+    def __init__(self, root, **options):
+        self.variable = options.get('textvariable') or StringVar(root)
+        self.handlers = {}
         root.entry = self
 
     def bind(self, sequence, handler, add=None):
         self.handlers[sequence] = handler
 
     def delete(self, _first, _last=None):
-        self.text = ''
+        self.variable.set('')
 
     def insert(self, _index, text):
-        self.text += text
+        self.variable.set(self.get() + text)
 
     def get(self):
-        return self.text
+        return self.variable.get()
 
     def type(self, text):
         self.handlers['<KeyPress>'](types.SimpleNamespace(char=text[0], keysym=text[0]))
         self.insert('end', text)
-        self.handlers['<KeyRelease>'](None)
 
 
 class Canvas(Widget):
@@ -667,6 +705,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         fake = types.ModuleType('tkinter')
         fake.Tk = lambda: roots.append(Root(script)) or roots[-1]
         fake.Canvas, fake.Entry, fake.PhotoImage, fake.TclError = Canvas, Entry, Photo, RuntimeError
+        fake.Label, fake.StringVar = Label, StringVar
         fake.font = types.ModuleType('tkinter.font')
         fake.font.Font = lambda **_options: types.SimpleNamespace(measure=lambda text: len(text) * 6)
         environment = {key: value for key, value in os.environ.items() if key != 'BEYIN_YAKALA_SNAPSHOT'}
@@ -727,7 +766,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertIn('[[' + INBOX + '/dosyalar/' + files[0].name + ']]', card['body'])
         self.assertEqual(decode_png(files[0].read_bytes())[3], self.pixels)
         # The picture was on screen before anything was saved, and the temp copy is gone afterwards.
-        placeholder, texts = root.seen[0]
+        _, texts, placeholder = root.seen[0]
         self.assertEqual(placeholder, 'Neden kaydediyorsun?')
         self.assertIn('GÖRSEL', texts)
         self.assertIn('Panodaki görüntü', texts)
@@ -744,7 +783,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertNotIn('ScreenClip', body)
         self.assertNotIn('## Dosyalar', body)
         self.assertEqual(self.saved_files(), [])
-        placeholder, texts = root.seen[0]
+        _, texts, placeholder = root.seen[0]
         self.assertEqual(placeholder, 'Aklındakini yaz…')
         self.assertIn('Panodaki görüntü eklenmeyecek', texts)
         self.assertIn('8×5 · az önce · Tab ile ekle', texts)
@@ -760,7 +799,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
             self.assertIn('> süt al', body)
             self.assertNotIn('ScreenClip', body)
             self.assertEqual(self.saved_files(), [])
-            placeholder, texts = root.seen[0]
+            _, texts, placeholder = root.seen[0]
             self.assertEqual(placeholder, 'Aklındakini yaz…')
             self.assertIn('Panodaki görüntü eklenmeyecek', texts)
         result, root, _ = self.popup(REPORTED, self.bitmap, [('key', '<Tab>'), ('look', None), ('type', 'eski hata'), ('key', '<Return>')])
@@ -774,7 +813,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertEqual(result['kaynak_turu'], 'metin')
         self.assertIn('> aklıma gelen', self.card(result)['body'])
         self.assertEqual(self.saved_files(), [])
-        placeholder, texts = root.seen[0]
+        _, texts, placeholder = root.seen[0]
         self.assertEqual(placeholder, 'Aklındakini yaz…')
         self.assertIn('GÖRSEL', texts)
         self.assertIn('Panodaki görüntü eklenmeyecek', texts)
@@ -784,7 +823,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertEqual(result['kaynak_turu'], 'dosya')
         self.assertEqual(len(self.saved_files()), 1)
         self.assertIn('_(not yok)_', self.card(result)['body'])
-        placeholder, texts = root.seen[0]
+        _, texts, placeholder = root.seen[0]
         self.assertEqual(placeholder, 'Neden kaydediyorsun?')
         self.assertIn('Panodaki görüntü', texts)
         self.assertIn('8×5 · Tab ile çıkar', texts)
@@ -795,7 +834,27 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertEqual(result['kaynak_turu'], 'dosya')
         self.assertEqual(len(self.saved_files()), 1)
         self.assertIn('_(not yok)_', self.card(result)['body'])
-        self.assertEqual(root.seen[0][0], 'Neden kaydediyorsun?')
+        self.assertEqual(root.seen[0][2], 'Neden kaydediyorsun?')
+
+    def test_placeholder_is_outside_the_entry_and_reappears_after_edits(self):
+        def click(entry):
+            entry.focus_set = Mock()
+            self.assertEqual(entry.hint.handlers['<Button-1>'](None), 'break')
+            entry.focus_set.assert_called_once()
+
+        def paste(entry):
+            entry.event_generate = Mock(side_effect=lambda _event: entry.insert('end', 'yapıştırılan taslak'))
+            entry.hint.handlers['<<PasteSelection>>'](None)
+            entry.event_generate.assert_called_once_with('<<PasteSelection>>')
+
+        script = [('edit', click), ('look', None), ('edit', paste), ('look', None),
+                  ('edit', lambda entry: entry.delete(0, 'end')), ('look', None),
+                  ('key', '<Return>')]
+        result, root, _ = self.popup('', None, script, {'url': 'https://example.com/page'}, windows=True)
+        self.assertEqual([(value, hint) for value, _, hint in root.seen],
+                         [('', 'Neden kaydediyorsun?'), ('yapıştırılan taslak', None),
+                          ('', 'Neden kaydediyorsun?')])
+        self.assertIn('_(not yok)_', self.card(result)['body'])
 
     def test_picture_switched_off_and_nothing_typed_saves_nothing(self):
         # Off from the start (unknown age), or taken off by hand (fresh screenshot): Enter has nothing to save.
@@ -830,7 +889,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
             result, root, _ = self.popup('', payload, [('look', None), ('type', 'aklıma gelen'), ('key', '<Return>')])
             self.assertEqual(result['kaynak_turu'], 'metin')
             self.assertIn('> aklıma gelen', self.card(result)['body'])
-            self.assertEqual(root.seen[0][0], 'Aklındakini yaz…')
+            self.assertEqual(root.seen[0][2], 'Aklındakini yaz…')
             self.assertNotIn('GÖRSEL', root.seen[0][1])
         # The reader found no picture: the path text is retained exactly as originally.
         result, _, _ = self.popup(REPORTED, {'image': False, 'png': None, 'dib': None}, [('key', '<Return>')])
@@ -948,7 +1007,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         result, root, _ = self.popup('', None,
             [('key', '<Alt-s>'), ('alt', dict(keysym='Iabovedot', keycode=73, char='İ', state=0x20002)),
              ('look', None), ('key', '<Return>')], context, windows=True)
-        self.assertEqual(root.seen[0][0], 'Neden kaydediyorsun?')
+        self.assertEqual(root.seen[0][2], 'Neden kaydediyorsun?')
         self.assertEqual(self.card(result)['meta']['url'], context['url'])
         self.assertNotIn('ek_urller', self.card(result)['meta'])
 

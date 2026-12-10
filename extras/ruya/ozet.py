@@ -381,7 +381,6 @@ def ozet_yaz(a):
     proje_klasoru(a.proje, kok)  # önce proje doğrulanır; geçersizse hiçbir şey yazılmaz
     ruya = ruya_klasoru(a.ruya)
     since, kaynak = baslangic(ruya, a.proje, a.since)
-    kok = Path(a.projects_dir) if a.projects_dir else varsayilan_kok()
     sayac, satirlar, oturum_say, aday = {}, [], 0, None
     jev_kayitlari = []
     for f, parca in mesajlar(since, a.proje, kok, sayac):
