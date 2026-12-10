@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -186,6 +187,70 @@ class PassageBuildBoundTest(unittest.TestCase):
         index = passage.build(state, notes, write=True, deadline=time.monotonic() - 1)
         self.assertLess(time.monotonic() - started, SECONDS)
         self.assertEqual(index.sources, len(notes))
+
+    def test_heading_copies_are_measured_as_stored(self):
+        # The cache stores each heading path JSON-escaped and UTF-8 encoded, and its size cap is in
+        # bytes. A heading of control characters (no tokens, six bytes each once escaped) or of
+        # emoji (four bytes each) is small as text but large as stored; its copies must be bounded
+        # by what is stored, not by its length in characters.
+        control = [c for c in range(1, 32) if c not in (8, 9, 10, 11, 12, 13, 28, 29, 30, 31)]
+        titles = {'control': ''.join(chr(control[i % len(control)]) for i in range(160)),
+                  'emoji': '\U0001F600' * 160}
+        for name, title in titles.items():
+            text = ('# ' + title + '\n## ' + title + '\n\n' +
+                    '\n\n'.join(f'w{i:05d} ' + 'a' * 43 for i in range(1024)) + '\n')
+            self.ingest(name, text, f'notes/{name}.md')
+            record, entry = self.assert_bounded(name)
+            self.assertEqual(record['text'], text)
+            stored = len(json.dumps(entry, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+            self.assertLessEqual(stored, 8 * len(text.encode('utf-8')), f'{name}: the entry amplifies its note')
+
+    def test_many_notes_with_escaped_headings_still_fit_the_cache(self):
+        # Forty notes of that shape next to an ordinary one: the cache is written, within its byte
+        # cap, and read back on the next build, so strict retrieval does not stay pending.
+        control = [c for c in range(1, 32) if c not in (8, 9, 10, 11, 12, 13, 28, 29, 30, 31)]
+        title = ''.join(chr(control[i % len(control)]) for i in range(160))
+        notes = []
+        for number in range(40):
+            head = title if number % 4 else '\U0001F600' * 160
+            text = ('# ' + head + '\n## ' + head + '\n\n' +
+                    '\n\n'.join(f'n{number:02d}w{i:05d} ' + 'a' * 40 for i in range(1024)) + '\n')
+            notes.append({'id': f'planted{number}', 'source': f'notes/planted{number:02d}.md',
+                          'title': f'p{number}', 'text': text, 'aliases': [], 'facts': {}})
+        notes.append({'id': 'ok', 'source': 'notes/ok.md', 'title': 'Kuantum toplantisi', 'text': OK_TEXT,
+                      'aliases': [], 'facts': {}})
+        state = self.store.state_dir
+        passage.build(state, notes, write=True)
+        path = state / passage.CACHE_NAME
+        self.assertTrue(path.is_file(), 'the passage cache was never written, so every turn rebuilds it')
+        self.assertLessEqual(path.stat().st_size, passage.CACHE_MAX_BYTES)
+        blob = passage._read_cache(path)
+        self.assertIsNotNone(blob, 'the cache that was written is rejected when it is read')
+        self.assertIn('pool', blob, 'the complete index must be persisted')
+        self.assertEqual(len(blob['records']), len(notes))
+        index = passage.build(state, notes, write=True, deadline=time.monotonic() - 1)
+        self.assertEqual(index.sources, len(notes))
+
+    def test_written_cache_is_always_readable(self):
+        # The write side compares the cache with the same byte cap as the read side: a cache under
+        # the cap in characters but over it in bytes must not be written only to be rejected on
+        # every read (each turn would then start cold).
+        text = '# ' + '\U0001F600' * 160 + '\n\n' + '\n\n'.join(f'satir {i}' for i in range(200)) + '\n'
+        notes = [{'id': 'emoji', 'source': 'notes/emoji.md', 'title': 'Emoji', 'text': text,
+                  'aliases': [], 'facts': {}}]
+        state = self.store.state_dir
+        path = state / passage.CACHE_NAME
+        passage.build(state, notes, write=True)
+        data = path.read_text(encoding='utf-8')
+        chars, size = len(data), len(data.encode('utf-8'))
+        self.assertLess(chars, size)
+        path.unlink()
+        cap = (chars + size) // 2
+        with mock.patch.object(passage, 'CACHE_MAX_BYTES', cap):
+            passage.build(state, notes, write=True)
+            if path.exists():
+                self.assertLessEqual(path.stat().st_size, cap)
+                self.assertIsNotNone(passage._read_cache(path), 'a written cache must also be readable')
 
     def test_ordinary_long_notes_are_not_merged(self):
         # Meeting logs and FAQs: hundreds of dated or question headings, one to three short

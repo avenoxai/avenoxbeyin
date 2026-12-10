@@ -63,12 +63,14 @@ META_TOKEN_CHARS = 2048  # total characters of those tokens; a longer token is l
 HEAD_TITLE_CHARS = 160  # characters kept of each heading title in a block's heading path
 PASSAGE_TEXT_CHARS = 1_000_000  # leading text of a record that is split into passages
 MAX_PASSAGES = 1024  # passages per record; above it adjacent short blocks are merged
-# Characters that the heading path, the heading and metadata tokens and the list itself add to
-# every passage of one record, summed over its passages: at most COPY_CHARS plus COPY_FACTOR times
-# the indexed text. Above it adjacent short blocks are merged too. The allowance grows with the
-# note rather than being a flat amount per note, so many small notes cannot fill the cache with
-# copies of their titles and headings.
-COPY_CHARS = 2048
+# Bytes that the heading path, the heading and metadata tokens and the list itself add to every
+# passage of one record in the cache, summed over its passages: at most COPY_BYTES plus COPY_FACTOR
+# times the UTF-8 size of the indexed text. Above it adjacent short blocks are merged too. The
+# allowance grows with the note rather than being a flat amount per note, so many small notes
+# cannot fill the cache with copies of their titles and headings. Copies are measured as stored
+# (JSON-escaped, UTF-8), the unit of CACHE_MAX_BYTES: a control character in a heading is six
+# bytes there and an emoji four.
+COPY_BYTES = 2048
 COPY_FACTOR = 8
 PASSAGE_OVERHEAD = 32  # list brackets, quotes and offsets of one passage in the cache
 
@@ -430,6 +432,11 @@ def _key(record):
     return digest.hexdigest()
 
 
+def _stored(value):
+    """Bytes of a string as the cache stores it: JSON-escaped, then UTF-8."""
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+
+
 def _passages(record):
     """[head, start, end, tokens, head-only tokens] per passage.
 
@@ -453,9 +460,9 @@ def _passages(record):
     for head, _start, _end in spans:
         if head not in heads:
             heads[head] = _passage_tokens(head) | meta
-    copy = {head: PASSAGE_OVERHEAD + len(head) + 2 * (sum(map(len, tokens)) + len(tokens))
+    copy = {head: PASSAGE_OVERHEAD + _stored(head) + 2 * _stored(" ".join(tokens))
             for head, tokens in heads.items()}
-    budget = COPY_CHARS + COPY_FACTOR * len(text)
+    budget = COPY_BYTES + COPY_FACTOR * len(text.encode("utf-8", "surrogatepass"))
     limit = 64
     while len(spans) > 1 and sum(copy[head] for head, _s, _e in spans) > budget:
         spans, limit = _merge(spans, limit), 2 * limit
@@ -502,17 +509,18 @@ def _read_cache(path):
 def _write_cache(path, blob):
     temporary = None
     try:
-        data = json.dumps(blob, ensure_ascii=False, separators=(",", ":"))
+        # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
+        data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > CACHE_MAX_BYTES or path.is_symlink():
             return
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=".passages-",
+        with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
                                          suffix=".tmp", delete=False) as handle:
             temporary = handle.name
             os.chmod(temporary, 0o600)
             handle.write(data)
         os.replace(temporary, path)
         temporary = None
-    except OSError:
+    except (OSError, ValueError):
         pass  # a cache that cannot be written (or is locked on Windows) is a slow path
     finally:
         if temporary:
