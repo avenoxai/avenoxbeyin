@@ -725,12 +725,15 @@ def blank(text):
     return not text.replace("\ufeff", "").strip()
 
 
-def unpaired_block_refusal(name, text):
-    """Refuse a router whose block marker lines do not pair up, before anything is written."""
-    line = unpaired_marker_line(text)
+def unpaired_block_refusal(name, text, appending=False):
+    """Refuse, before anything is written, a router where the block would take lines that are not
+    Beyin's (see managed.unpaired_marker_line); the message names the line to change."""
+    line = unpaired_marker_line(text, appending)
     if line is not None:
-        raise ValueError(name + " line " + str(line) + ": Beyin block marker without its partner; remove that "
-                         "line or restore the whole block, then run the install or update again. Nothing was changed.")
+        raise ValueError(name + " line " + str(line) + ": this line begins with the Beyin block start marker, but "
+                         "Beyin cannot tell which lines belong to that block. If the line is your own text, reword it so it "
+                         "does not begin with the marker; otherwise restore the whole block. Then run the command "
+                         "again. Nothing was changed.")
 
 
 def without_block(text, name="AGENTS.md"):
@@ -1191,6 +1194,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                     outside_only = name in USER_REGION_FILES and semantic_unchanged(
                         name, baseline, current, previous, user_owned, manifest.get("excluded_components", []), vault, False)
                     if not line_endings_only(baseline, current) and not outside_only:
+                        if name in ("AGENTS.md", "CLAUDE.md") and current is not None:
+                            unpaired_block_refusal(name, current.decode("utf-8", errors="replace"))
                         raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
                                          " (" + conflict_case(current) + ")")
                 # Decided for every file before the first write, so a conflict still changes nothing.
@@ -1515,8 +1520,12 @@ On an empty local context search, use a configured note-language hint to retry w
                 if AGENTS_IMPORT.search(outside):
                     if item is not None or has_block: add(name, outside.encode())
                     continue
+            if not has_block:
+                # A start marker left open above would pair with the end of the block added below.
+                unpaired_block_refusal(name, text, appending=True)
             text = AGENTS_BLOCK.sub(lambda _: block, text) if has_block else text.rstrip() + "\n\n" + block + "\n"
-            if block not in text:
+            # The next run must find exactly this block, not a longer span that starts above it.
+            if block not in AGENTS_BLOCK.findall(text):
                 raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
             add(name, text.encode())
     conflicts = []

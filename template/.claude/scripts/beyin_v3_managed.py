@@ -9,28 +9,45 @@ import re
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 # The installer writes each marker on a line of its own, so only a start marker that begins a line
 # and an end marker that ends one delimit the block: prose that names a marker inside a sentence
-# stays the user's text. (A block re-wrapped by an editor can carry text after the start marker or
-# before the end marker on the same line; it is still found.) The installer, uninstall and the
-# drift check share these, and trust them only when the markers pair up (unpaired_marker_line).
-_START_MARKER = r"(?:^|(?<=\A﻿))" + re.escape(START)
+# stays the user's text, and so does a line that both begins with the start marker and ends with
+# the end marker (Beyin never writes a one-line block). (A block re-wrapped by an editor can carry
+# text after the start marker or before the end marker on the same line; it is still found.)
+# A block runs from such a start marker to the first such end marker after it, so an end marker
+# that closes no open block is never part of one. The installer, uninstall and the drift check
+# share these, and trust them only when the start markers pair up (unpaired_marker_line).
+_START_MARKER = (r"(?:^|(?<=\A\ufeff))" + re.escape(START)
+                 + r"(?![^\n]*" + re.escape(END) + r"[ \t]*\r?$)")
 _END_MARKER = re.escape(END) + r"[ \t]*(?=\r?$)"
 AGENTS_BLOCK = re.compile(_START_MARKER + r".*?" + _END_MARKER, re.S | re.M)
 _MARKER_LINE = re.compile("(" + _START_MARKER + ")|" + _END_MARKER, re.M)
 
 
-def unpaired_marker_line(text):
-    """Line number (1-based) of the first block marker that does not open or close a block in
-    start, end, start, end order; None when every marker pairs up. A file cut inside the block,
-    a half-pasted block or an end before its start leaves such a marker, and then which lines
-    are Beyin's is unclear: callers refuse instead of guessing."""
-    expect_start = True
-    last = None
+def _line_number(text, match):
+    return text.count("\n", 0, match.start()) + 1
+
+
+def unpaired_marker_line(text, appending=False):
+    """Line number (1-based) of a start marker that would make AGENTS_BLOCK take lines that are not
+    Beyin's; None when the block it finds can be trusted.
+
+    A second start marker before the end marker means one of the two is someone's prose, and the
+    block would run from the first one over every line between them. The line returned is that
+    first one: whichever of the two is Beyin's, rewording or removing it can only leave lines
+    outside a block, never put the lines above the second marker into one. With appending, the
+    caller is about to put a new block after the text, so a start marker that no end marker
+    follows would pair with the new block's end; without it, nothing can pair with that marker and
+    it stays the user's text. An end marker that closes no open block is the user's text in every
+    case (the matcher never starts a block there)."""
+    opened = None
     for match in _MARKER_LINE.finditer(text):
-        if (match.group(1) is not None) != expect_start:
-            return text.count("\n", 0, match.start()) + 1
-        expect_start, last = not expect_start, match
-    if not expect_start:
-        return text.count("\n", 0, last.start()) + 1
+        if match.group(1) is None:
+            opened = None
+        elif opened is None:
+            opened = match
+        else:
+            return _line_number(text, opened)
+    if opened is not None and appending:
+        return _line_number(text, opened)
     return None
 
 

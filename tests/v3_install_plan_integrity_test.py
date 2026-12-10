@@ -1,7 +1,8 @@
 """The installer writes only what it planned, in a form the target reads.
 
 - The managed AGENTS.md block is delimited by whole marker lines that pair up: a marker named in
-  the user's prose is the user's text, and a marker without its partner is refused, not skipped.
+  the user's prose is the user's text, and a start marker the block would run from wrongly is
+  refused with its own line named, not skipped; a marker that cannot pair stays the user's text.
 - A legal .codex/config.toml stays legal TOML with every value kept, or the install is refused.
 - A plan made before the updater lock is not applied over files another updater changed meanwhile.
 - Another spelling of the vault folder (letter case, Unicode form) is still the vault for --state.
@@ -102,12 +103,96 @@ class AgentsBlockMarkersTest(InstallerCase):
         self.assertIn(RULE, after)
         self.assertIn('## Yarım kalmış blok', after)
 
-    def test_end_before_start_is_refused(self):
-        vault, state = self.fresh()
+    def test_stray_start_line_above_the_block_is_the_line_named(self):
+        # A synced AGENTS.md: a prose line that begins with the start marker, the user's rules,
+        # then a real block. The refusal must name the prose line, and doing what it says
+        # (removing or rewording that line) must keep the rules.
         block = self.real_block()
-        (vault / 'AGENTS.md').write_text(END + '\nkullanıcı satırı\n' + block + '\n', encoding='utf-8')
+        prose = START + ' satırından aşağısı Beyin bölgesi; kurallarımız üstte kalsın.'
+        agents = '# Ekip\n\n' + prose + '\n\n' + USER_RULES + '\n' + block + '\n'
+        for fix in ('remove', 'reword'):
+            with self.subTest(fix=fix):
+                vault, state = self.fresh()
+                path = vault / 'AGENTS.md'
+                path.write_text(agents, encoding='utf-8')
+                before = tree(vault)
+                message = self.refused(vault, state)
+                self.assertIn('AGENTS.md line 3:', message)
+                self.assertEqual(tree(vault), before)
+                lines = agents.split('\n')
+                if fix == 'remove':
+                    del lines[2]
+                else:
+                    lines[2] = 'Not: ' + lines[2]
+                path.write_text('\n'.join(lines), encoding='utf-8')
+                self.installed(vault, state)
+                after = path.read_text(encoding='utf-8')
+                self.assertIn(USER_RULES, after)
+                self.assertEqual(after.count(HEADING), 1)
+                self.assertEqual(after.count('kurallarımız üstte kalsın'), 0 if fix == 'remove' else 1)
+        # The named line is always the first of the two start markers, even when it is Beyin's:
+        # removing that one can never pull the lines above the second marker into a block.
+        vault, state = self.fresh()
+        path = vault / 'AGENTS.md'
+        above = START + '\n' + USER_RULES + '\n'
+        path.write_text('# Ekip\n\n' + above + block.replace(START, START + ' eski blok', 1) + '\n', encoding='utf-8')
+        self.assertIn('AGENTS.md line 3:', self.refused(vault, state))
+        path.write_text(path.read_text(encoding='utf-8').replace(above, USER_RULES + '\n', 1), encoding='utf-8')
+        self.installed(vault, state)
+        after = path.read_text(encoding='utf-8')
+        self.assertIn(USER_RULES, after)
+        self.assertEqual(after.count(HEADING), 1)
+
+    def test_marker_lines_that_cannot_take_user_text_are_user_text(self):
+        # An end marker that closes no block, or a line both opened and closed by the markers,
+        # can never pair with anything: install, reinstall and uninstall treat it as prose.
+        lines = {
+            'end-at-line-end': 'Beyin bloğu şuyla biter: ' + END,
+            'phrase-ending-the-line': 'Blok ' + START + ' ile ' + END,
+            'one-line-pair': START + ' ile ' + END + ' arası Beyin bölgesidir.' + END,
+            'end-alone': END,
+        }
+        for label, line in lines.items():
+            with self.subTest(label=label, when='first install'):
+                vault, state = self.fresh()
+                path = vault / 'AGENTS.md'
+                path.write_text('# Kurallar\n\n' + line + '\n\n' + USER_RULES, encoding='utf-8')
+                self.installed(vault, state)
+                after = path.read_text(encoding='utf-8')
+                self.assertIn('\n' + line + '\n', after)
+                self.assertIn(USER_RULES, after)
+                self.assertEqual(after.count(HEADING), 1)
+                self.installed(vault, state)
+                self.assertEqual(path.read_text(encoding='utf-8'), after)
+                self.installed(vault, state, '--uninstall')
+                self.assertEqual(path.read_text(encoding='utf-8'), '# Kurallar\n\n' + line + '\n\n' + USER_RULES)
+        lines['start-at-line-start'] = START + ' satırı Beyin bloğunu başlatır.'
+        for label, line in lines.items():
+            with self.subTest(label=label, when='added after install'):
+                vault, state = self.fresh()
+                self.installed(vault, state)
+                path = vault / 'AGENTS.md'
+                path.write_text(path.read_text(encoding='utf-8') + '\n' + USER_RULES + line + '\n', encoding='utf-8')
+                self.installed(vault, state)
+                after = path.read_text(encoding='utf-8')
+                self.assertTrue(after.endswith(USER_RULES + line + '\n'), after[-300:])
+                self.assertEqual(after.count(HEADING), 1)
+                self.installed(vault, state, '--uninstall')
+                after = path.read_text(encoding='utf-8')
+                self.assertIn(USER_RULES + line, after)
+                self.assertNotIn(RULE, after)
+
+    def test_uninstall_names_the_line_it_cannot_place(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        path = vault / 'AGENTS.md'
+        text = path.read_text(encoding='utf-8')
+        path.write_text(text.replace(START, START + ' notlarım burada başlıyor\n\n' + USER_RULES + '\n' + START, 1),
+                        encoding='utf-8')
         before = tree(vault)
-        self.assertIn('AGENTS.md line 1', self.refused(vault, state))
+        line = 'AGENTS.md line %d:' % (text[:text.index(START)].count('\n') + 1)
+        self.assertIn(line, self.refused(vault, state))
+        self.assertIn(line, self.refused(vault, state, '--uninstall'))
         self.assertEqual(tree(vault), before)
 
     def test_inline_marker_mention_keeps_user_rules_on_first_install(self):
