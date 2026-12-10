@@ -13,6 +13,14 @@ import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
                       _status_word, _untrusted, effective_visibility, inside_nested_checkout)
+try:
+    from beyin_v3 import load_json
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def load_json(text, **kwargs):
+        try:
+            return json.loads(text, **kwargs)
+        except RecursionError:
+            raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -943,7 +951,7 @@ def archived_receipt_view_aliases(engine, warnings):
                 if sidecar.is_symlink() or sidecar.stat().st_size > 65536:
                     raise ValueError('unsafe receipt view provenance')
                 engine._path(relative, existing=True)
-                data = json.loads(sidecar.read_text(encoding='utf-8'))
+                data = load_json(sidecar.read_text(encoding='utf-8'))
                 archive = sidecar.with_name(sidecar.name[:-len('.provenance.json')])
                 if (not isinstance(data, dict) or data.get('schema') != 1 or
                         data.get('archive') != archive.name or
@@ -1181,7 +1189,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
             if name in names or path.exists():
                 with path.open('rb') as handle:
                     raw = handle.read(4097)
-                data = json.loads(raw) if len(raw) <= 4096 else None
+                data = load_json(raw) if len(raw) <= 4096 else None
                 if data != expected or type(data.get('schema')) is not int:
                     raise ValueError('invalid receipt quarantine marker')
             elif persist:
