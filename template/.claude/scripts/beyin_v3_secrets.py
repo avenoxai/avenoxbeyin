@@ -268,6 +268,13 @@ _PHRASE_SIZES = (12, 13, 15, 18, 21, 24)  # BIP39 lengths, and 13 for an older E
 # (a sentence often goes on after a phrase; a label line before one usually ends in `:`).
 _PHRASE_SLACK = 2
 _PHRASE_TAIL = 4
+# Inside a run a phrase may also start or end exactly at a seam: where a sentence ends or a
+# line of another length begins (see _seams), right after a label word that is itself on the
+# list (`private key phrase <words>`), or at the edge of a structured value's list or map
+# that holds twelve words or more. A seam adds one exact place, not a margin of extra tries.
+_PHRASE_LEAD = frozenset(('seed', 'phrase', 'key', 'word', 'secret', 'private'))
+_PHRASE_HOLDERS = 64
+_PHRASE_SENTENCE = re.compile(r"""[)\]"'`*]*\.[)\]"'`*]*\s""")
 
 
 class _PhraseMatch:
@@ -316,32 +323,49 @@ def _is_seed(codes, words):
     return False
 
 
-def _seed_spans(words):
+def _seed_spans(words, seams=(), holders=None):
     """Index ranges, within one run of list words, that hold checked phrases.
 
-    The run must be checked phrases back to back, with at most _PHRASE_SLACK other list
-    words before or between them and _PHRASE_TAIL after them (a sentence going on after
-    a phrase: `... Keep it safe`). A long run of everyday words therefore needs several
-    checks to pass at once, instead of offering one more chance per word. Returns the
-    phrases' ranges, merged."""
+    A chain of checked phrases back to back, with at most _PHRASE_SLACK other list words
+    between them, must start at most _PHRASE_SLACK words after the start of the run or
+    exactly at a seam, and end at most _PHRASE_TAIL words before the end of the run (a
+    sentence going on after a phrase: `... Keep it safe`) or exactly at a seam. A long run
+    of everyday words therefore needs several checks to pass at once, instead of offering
+    one more chance per word. holders, from a structured value, gives per word the lists
+    and maps of twelve words or more that hold it: a phrase never cuts one of them in two
+    (it holds the whole list, or lies inside it). Returns the phrases' ranges, merged."""
     index = _bip39_index()
     codes = [index[word] for word in words]
     total, checked = len(codes), {}
-    reached = {0: []}  # end of a chain of phrases -> (start, previous end) of its last phrase
+
+    def whole(start, stop):
+        if holders is None:
+            return True
+        first, last = holders[start], holders[stop - 1]
+        return not ((start and (first - last) & holders[start - 1])
+                    or (stop < total and (last - first) & holders[stop]))
+    seams = {seam for seam in seams if 0 < seam < total}
+    # End of a chain of phrases -> (start, previous end) of its last phrase; a seam is the
+    # empty start of a chain.
+    reached = {0: [], **{seam: [] for seam in seams}}
     for end in range(total + 1):
         if end not in reached:
             continue
-        for start in range(end, min(end + _PHRASE_SLACK, total) + 1):
+        slack = _PHRASE_SLACK if end == 0 or reached[end] else 0
+        for start in range(end, min(end + slack, total) + 1):
             for size in _PHRASE_SIZES:
                 stop = start + size
                 if stop > total:
                     break
                 if (start, stop) not in checked:
-                    checked[start, stop] = _is_seed(codes[start:stop], words[start:stop])
+                    checked[start, stop] = (_is_seed(codes[start:stop], words[start:stop])
+                                            and whole(start, stop))
                 if checked[start, stop]:
                     reached.setdefault(stop, []).append((start, end))
     # Keep only the phrases on a chain that reaches the end of the run.
-    keep, todo, seen = [], [end for end in reached if end and end >= total - _PHRASE_TAIL], set()
+    keep, seen = [], set()
+    todo = [end for end, last in reached.items()
+            if last and (end >= total - _PHRASE_TAIL or end in seams)]
     while todo:
         end = todo.pop()
         if end in seen:
@@ -385,13 +409,50 @@ def _phrase_ranges(words):
         start = stop + 1
 
 
+def _seams(text, tokens, words, holders=None):
+    """Places inside a run of list words (token indexes) where a phrase may start or end.
+
+    A run is cut into pieces at line breaks and sentence ends, and pieces of the same
+    length in a row form a block (a phrase in one line, or in lines of four). Where two
+    blocks meet and one of them holds twelve words or more, the cut is a seam
+    (`music video travel` on the line before a twelve-word line, a sentence after the
+    phrase). A list written one word per line, in lines of the same length, or in short
+    lines and sentences of mixed length has no seam, so it keeps the run rule. The place
+    right after a label word on the list is a seam, and so is the edge of a structured
+    value's list or map of twelve words or more (holders, see _seed_spans)."""
+    pieces, cuts, seams = [1], [], set()
+    for index in range(1, len(tokens)):
+        if words[index - 1] in _PHRASE_LEAD:
+            seams.add(index)
+        if holders is not None and holders[index - 1] != holders[index]:
+            seams.add(index)
+        start, end = tokens[index - 1].end(), tokens[index].start()
+        gap = text[start:end]
+        if '\n' in gap or '\r' in gap or _PHRASE_SENTENCE.match(gap):
+            cuts.append(index)
+            pieces.append(1)
+        else:
+            pieces[-1] += 1
+    blocks = []  # [length of its pieces, words, the cut it starts at]
+    for n, size in enumerate(pieces):
+        if blocks and blocks[-1][0] == size:
+            blocks[-1][1] += size
+        else:
+            blocks.append([size, size, cuts[n - 1] if n else 0])
+    seams.update(after[2] for before, after in zip(blocks, blocks[1:])
+                 if max(before[1], after[1]) >= _PHRASE_MIN_WORDS)
+    return seams
+
+
 class _RecoveryPhrase:
     """Shaped like a compiled pattern (finditer, subn), so the redaction loops scan it in
     raw and Cf-normalized text like every other rule."""
 
-    def finditer(self, text, labelled=None):
+    def finditer(self, text, labelled=None, holding=None):
         """A run of list words is a phrase when a window of it passes a wallet check, or
-        whole when a label is close before it (or labelled(start, end) says so)."""
+        whole when a label is close before it (or labelled(start, end) says so).
+        holding(start, end) gives, for a word of a structured value, the set of its lists
+        and maps of twelve words or more."""
         for run in _PHRASE_RUN.finditer(text):
             words = [word.lower() for word in _PHRASE_TOKEN.findall(text, run.start(), run.end())]
             ranges = list(_phrase_ranges(words))
@@ -403,7 +464,10 @@ class _RecoveryPhrase:
                             or (labelled is not None and labelled(first, last))):
                         yield _PhraseMatch(first, last)
                         continue
-                    for low, high in _seed_spans(words[start:stop]):
+                    holders = None if holding is None else [
+                        holding(token.start(), token.end()) for token in tokens[start:stop]]
+                    seams = _seams(text, tokens[start:stop], words[start:stop], holders)
+                    for low, high in _seed_spans(words[start:stop], seams, holders):
                         yield _PhraseMatch(tokens[start + low].start(), tokens[start + high - 1].end())
 
     def subn(self, repl, text):
@@ -978,26 +1042,39 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     single string. Here every string value (object keys left out; an empty one, or one
     that is only a number, is a list number and is skipped) is read in order, one per
     line, and the phrase detector runs once over that text, whatever the nesting depth.
-    An object key on the path of the values counts as a label (`seed: [...]`).
+    An object key on the path of the values counts as a label (`seed: [...]`), and the
+    edges of a list or map that holds twelve words or more are seams: a phrase sent as its
+    own list is found next to sibling tags or enum values.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
-    leaves, stack = [], [((), value, False)]
+    leaves, sizes, stack, holders = [], [0], [((), value, False)], []
     while stack:
         path, item, named = stack.pop()
-        if isinstance(item, str):
+        if path is None:  # the end of a container: item is the index of its first leaf
+            holders.append((item, len(leaves)))
+        elif isinstance(item, str):
             bare = item.strip()
             if bare and not bare.isdecimal():
                 leaves.append((path, item, named))
+                sizes.append(sizes[-1] + len(_PHRASE_TOKEN.findall(item)))
         elif isinstance(item, dict):
+            stack.append((None, len(leaves), False))
             stack.extend(((*path, name), child,
                           named or (isinstance(name, str) and bool(_PHRASE_LABEL.search(name))))
                          for name, child in reversed(item.items()))
         elif isinstance(item, sequences):
+            stack.append((None, len(leaves), False))
             stack.extend(((*path, index), child, named)
                          for index, child in reversed(list(enumerate(item))))
     if len(leaves) < 2:
         return []
+    # The lists and maps of twelve words or more, as leaf ranges (a few at most in real
+    # facts; past _PHRASE_HOLDERS a value is read as one run, as before).
+    holders = sorted({(first, end) for first, end in holders
+                      if sizes[end] - sizes[first] >= _PHRASE_MIN_WORDS})
+    if len(holders) > _PHRASE_HOLDERS:
+        holders = []
     starts, offset = [], 0
     for _, text, _ in leaves:
         starts.append(offset)
@@ -1018,8 +1095,13 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     def labelled(start, end):
         return any(leaves[index][2] for index, _, _ in touched(start, end))
 
+    def holding(start, end):
+        """The lists and maps (indexes into holders) that hold the word start:end of the probe."""
+        leaf = bisect.bisect_right(starts, positions[start] if positions else start) - 1
+        return frozenset(n for n, (first, stop) in enumerate(holders) if first <= leaf < stop)
+
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
-            for match in _RECOVERY_PHRASE.finditer(probe, labelled)]
+            for match in _RECOVERY_PHRASE.finditer(probe, labelled, holding if holders else None)]
 
 
 # The BIP39 English wordlist (2048 words, bitcoin/bips bip-0039/english.txt). Its
