@@ -60,7 +60,7 @@ Bu sayılar o tarihte o modellerde gözlendi, kesin hüküm değil.
 ## Gizlilik
 
 Paket hiçbir şeyi dışarı göndermez; tarayıcı yereldeki dosyaları açar, araçlar yalnız 127.0.0.1'de
-dinler. Referans görseli bir görsel modeline ürettirmek senin aracın ve kararındır. Topluluk skill'i ya
+dinler ve yalnız proje klasöründeki dosyaları verir (kasa ya da ev klasörü sunulmaz). Referans görseli bir görsel modeline ürettirmek senin aracın ve kararındır. Topluluk skill'i ya
 da npm paketi kurmak dışarıdan kod indirmektir; ajan kurmadan önce sorar.
 
 ## Sınırlar
