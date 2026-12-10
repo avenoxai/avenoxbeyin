@@ -425,6 +425,18 @@ def doctor_sync_status(result):
     return sync_info.get('status') if isinstance(sync_info, dict) else None
 
 
+def damaged_file_lines(result):
+    """One doctor line per damaged settings or state file: which file, why, and the way out."""
+    lines = []
+    for item in result.get('damaged_files') or []:
+        if isinstance(item, dict) and isinstance(item.get('file'), str):
+            where = 'state klasorundeki ' if item.get('location') == 'state' else ''
+            lines.append('Bozuk dosya: ' + where + plain_text(item['file']) + ' okunamadi (' +
+                         plain_text(str(item.get('reason') or 'bilinmeyen hata')) + '). ' +
+                         plain_text(str(item.get('repair') or '')))
+    return lines
+
+
 def doctor_attention_count(result):
     """Count distinct actionable items needing user attention in a doctor report.
 
@@ -472,6 +484,7 @@ def doctor_attention_count(result):
         count += 1
     if result.get('exclusions_error'):
         count += 1
+    count += len(damaged_file_lines(result))
     hygiene = result.get('companion_hygiene') if isinstance(result.get('companion_hygiene'), dict) else {}
     over_limit = _companion_hygiene_entries(hygiene)  # one printed line each
     if over_limit:
@@ -1083,6 +1096,7 @@ def human_result(result, command, installed_version=None):
             lines.append('Haric tutulan bilesenler: ' + ', '.join(result['excluded_components']))
         if result.get('exclusion_notice'):
             lines.append(result['exclusion_notice'])
+        lines += [plain_text(notice) for notice in result.get('settings_notices') or []]
         lines += index_exclusion_lines(result.get('index_exclusions'))
         if result.get('index_exclusions_notice') and not (result.get('index_exclusions') or {}).get('error'):
             lines.append(result['index_exclusions_notice'])
@@ -1232,6 +1246,7 @@ def human_result(result, command, installed_version=None):
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
+        lines += damaged_file_lines(result)
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):
@@ -2022,7 +2037,10 @@ def main(argv=None):
     stamp = vault / '.beyin-version'
     installed_version = None
     try:
-        installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
+        try:  # shown only; a stamp that does not decode is unknown, as in --version
+            installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
+        except (OSError, UnicodeError):
+            installed_version = None
         config_path = vault / '.beyin-runtime.json'
         if not config_path.is_file():
             raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')

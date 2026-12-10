@@ -1046,6 +1046,27 @@ def _event_refs(event):
     return [ref for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else []
 
 
+def historical_receipts(state):
+    """Receipt sources the V2 migration kept out of the V3 daily views (state/v2-migration.json).
+
+    The marker is written once and only this list is read again. A damaged one raises a
+    ValueError that names the file; sync checks it first and leaves the views as they are.
+    """
+    migration = Path(state) / 'v2-migration.json'
+    if not os.path.lexists(migration):
+        return set()
+    try:
+        previous = json.loads(migration.read_bytes().decode('utf-8-sig'))
+        historical = previous.get('historical_receipts', []) if isinstance(previous, dict) else None
+        if not isinstance(historical, list) or not all(isinstance(item, str) for item in historical):
+            raise ValueError('historical_receipts is not a list of paths')
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError('damaged v2-migration.json in the runtime state (' + type(exc).__name__ + ': ' +
+                         str(exc)[:160] + '); receipt views left unchanged. Restore it from a backup of the '
+                         'state folder; beyin.py doctor names it.') from None
+    return set(historical)
+
+
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
                            released_format=False):
     """Render receipts without side effects; include_human_daily is for comparison only.
@@ -1060,9 +1081,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
         return {}
     # Comparison can still reproduce a prior view; it never grants write authority.
     tracked = {row[0] for row in receipt_view_rows(db)}
-    migration = engine.state/'v2-migration.json'
-    previous = json.loads(migration.read_text(encoding='utf-8')) if migration.exists() else {}
-    historical = set(previous.get('historical_receipts', []))
+    historical = historical_receipts(engine.state)
     zone = _local_zone()
     grouped = defaultdict(list)
     rows = db.execute('SELECT id, payload FROM receipts ORDER BY id')

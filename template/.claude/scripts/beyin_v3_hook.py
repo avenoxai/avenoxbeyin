@@ -252,12 +252,29 @@ def record_error(state, exc):
     full disk) must not turn the fail-open handler itself into a traceback (#417)."""
     try:
         diagnostic = {"at": time.time(), "error": type(exc).__name__}
+        if isinstance(getattr(exc, "beyin_settings_file", None), str):
+            diagnostic["file"] = exc.beyin_settings_file
         code = getattr(exc, "errno", None) if isinstance(exc, OSError) else None
         if type(code) is int:
             diagnostic["errno"] = code
         atomic(Path(state) / "hook-error.json", diagnostic)
     except OSError:
         pass
+
+
+def failure_notice(exc):
+    """The fail-open notice names a damaged settings file or index instead of blaming sync."""
+    name = getattr(exc, "beyin_settings_file", None)
+    if isinstance(name, str):
+        return (f"V3 settings file {name} in the vault is invalid, so automatic vault context is paused. "
+                "Fix the file, or replace it with `beyin.py preferences --profile normal` (the old copy is kept). "
+                "`beyin.py doctor` names the problem; verify current Markdown sources.")
+    if type(exc).__module__ == "sqlite3" and type(exc).__name__ == "DatabaseError":
+        # Malformed or not a database at all; a lock or busy error is an OperationalError.
+        return ("V3 local state database is damaged (usually the index memory.sqlite3 in the state folder). "
+                "Run the local CLI doctor: it names the file and how to rebuild it from Markdown. "
+                "Verify current Markdown sources.")
+    return "V3 source sync failed or conflicted. Run the local CLI doctor and verify current Markdown sources."
 
 
 # A single ASCII replacement preserves byte, character and UTF-16 budgets. Markdown,
@@ -1208,7 +1225,7 @@ def antigravity_latest_checkpoint(transcript_path):
             continue
         try:
             row = json.loads(raw)
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             continue
         if (not isinstance(row, dict) or row.get('type') != 'CHECKPOINT'
                 or row.get('source') not in (None, 'SYSTEM')):
@@ -1599,7 +1616,9 @@ def main(*, grant_origin=None):
                 try:
                     early_payload = json.loads(raw_stdin.lstrip("\ufeff").strip() or "{}")
                     has_early_payload = True
-                except ValueError:
+                except (ValueError, RecursionError):
+                    # Deep nesting stops the decoder with RecursionError, not ValueError. Either
+                    # way the guarded parse below fails again, records it and answers quietly.
                     pass
                 if isinstance(early_payload, dict):
                     early_event = early_payload.get("hook_event_name", args.event)
@@ -1737,7 +1756,12 @@ def main(*, grant_origin=None):
         if event == 'SessionStart' and not args.metadata_only:
             from beyin_v3_releases import session_start
             notice += session_start(vault, state)
-        settings = read(vault)
+        try:
+            settings = read(vault)
+        except (ValueError, OSError) as exc:
+            # Still no vault context (the user's choices are unknown), but the notice names the file.
+            exc.beyin_settings_file = '.beyin-preferences.json'
+            raise
         if args.harness == 'pi' and event == 'SessionStart' and payload.get('goal_replay_only') is True:
             text = (goal_context(vault, state, 'pi', event, payload) if not args.metadata_only
                     and settings['auto_sync'] and settings['context_mode'] != 'off' else '')
@@ -2317,7 +2341,7 @@ def main(*, grant_origin=None):
             return
         record_error(state, exc)
         if not args.metadata_only and locals().get("event") in ("SessionStart", "UserPromptSubmit"):
-            print(json.dumps(output_context(args.harness, event, notice + "V3 source sync failed or conflicted. Run the local CLI doctor and verify current Markdown sources.")))
+            print(json.dumps(output_context(args.harness, event, notice + failure_notice(exc))))
         else:
             print(quiet(args.harness, locals().get("event") or args.event))
 
