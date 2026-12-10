@@ -637,6 +637,13 @@ STATE_WRITE_REFUSED_HINT = (
     "calistir. State konumu: beyin.py doctor -> state_location.")
 # The hook's permission_refused: "this client may not write here", not a full disk or an I/O error.
 STATE_PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
+# An update or rollback replaces the runtime one file at a time. Until recover finishes an interrupted
+# one, a module of one release can import a name the other release's module lacks; the ImportError
+# then names the recovery step, in the shape doctor's update check reports it (recovery_status).
+RECOVERY_REQUIRED = {"status": "recovery_required", "command": "beyin.py recover"}
+RECOVERY_REQUIRED_HINT = (
+    "Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. "
+    "Kurtarmak icin: beyin.py recover")
 
 
 def _at_or_around(path, root):
@@ -3826,6 +3833,10 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = ERROR_HINTS[str(exc)]
         elif args.command in ("sync", "receipt") and state is not None and state_write_refused(exc, state):
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)
+        elif isinstance(exc, ImportError) and state is not None and os.path.lexists(state / "update-journal.json"):
+            for key, value in RECOVERY_REQUIRED.items():
+                error.setdefault(key, value)  # a note command keeps its status: error contract
+            error["hint"] = RECOVERY_REQUIRED_HINT
         if return_result:
             return error, code
         print_error(error, sys.stdout if args.command in NOTE_JSON_COMMANDS else sys.stderr)
