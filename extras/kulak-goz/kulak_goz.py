@@ -223,7 +223,37 @@ def saat_kareleri(en, boy, baslangic, adet, uzun):
 # ---------------------------------------------------------------- dış araçlar
 
 def arac(ad):
-    return shutil.which(ad)
+    """`ad` programının PATH'teki mutlak yolu ya da None.
+
+    shutil.which Windows'ta önce bulunduğun klasöre bakar (çoğu zaman not kasası) ve göreli PATH
+    girdilerini her yerde izler; oraya bırakılmış bir ffmpeg.exe ya da agy.cmd çalışırdı. Burada
+    yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
+    yol_listesi = os.environ.get("PATH")
+    if yol_listesi is None:
+        yol_listesi = os.defpath
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    adlar = [ad]
+    if os.name == "nt":
+        uzantilar = [u for u in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
+        if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
+            adlar = [ad + u for u in uzantilar]
+    for girdi in yol_listesi.split(os.pathsep):
+        girdi = girdi.strip().strip('"')
+        if not girdi or not os.path.isabs(girdi) or (os.name == "nt" and not os.path.splitdrive(girdi)[0]):
+            continue
+        try:
+            if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
+                continue
+        except (OSError, ValueError):
+            continue
+        for aday in adlar:
+            tam = os.path.join(girdi, aday)
+            if os.path.isfile(tam) and os.access(tam, os.X_OK):
+                return tam
+    return None
 
 
 def calistir(komut, zaman_asimi=60):

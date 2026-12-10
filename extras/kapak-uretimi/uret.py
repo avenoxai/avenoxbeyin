@@ -206,11 +206,46 @@ def gorsel_bilgi(path):
 # ---------------------------------------------------------------------------------------------
 # JPG dönüştürücü: sırayla ffmpeg, (macOS) sips; ikisi de yoksa açıkça söyler
 # ---------------------------------------------------------------------------------------------
+def yoldan_bul(ad):
+    """`ad` programının PATH'teki mutlak yolu ya da None.
+
+    shutil.which Windows'ta önce bulunduğun klasöre bakar (çoğu zaman not kasası ya da bu skill'in
+    klasörü) ve göreli PATH girdilerini her yerde izler; oraya bırakılmış bir ffmpeg.exe ya da
+    codex.cmd çalışırdı. Burada yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren
+    girdi de atlanır."""
+    yol_listesi = os.environ.get('PATH')
+    if yol_listesi is None:
+        yol_listesi = os.defpath
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    adlar = [ad]
+    if os.name == 'nt':
+        uzantilar = [u for u in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if u.strip()]
+        if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
+            adlar = [ad + u for u in uzantilar]
+    for girdi in yol_listesi.split(os.pathsep):
+        girdi = girdi.strip().strip('"')
+        if not girdi or not os.path.isabs(girdi) or (os.name == 'nt' and not os.path.splitdrive(girdi)[0]):
+            continue
+        try:
+            if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
+                continue
+        except (OSError, ValueError):
+            continue
+        for aday in adlar:
+            tam = os.path.join(girdi, aday)
+            if os.path.isfile(tam) and os.access(tam, os.X_OK):
+                return tam
+    return None
+
+
 def donusturucu():
-    ffmpeg = shutil.which('ffmpeg')
+    ffmpeg = yoldan_bul('ffmpeg')
     if ffmpeg:
         return 'ffmpeg', ffmpeg
-    sips = shutil.which('sips') if platform.system() == 'Darwin' else None
+    sips = yoldan_bul('sips') if platform.system() == 'Darwin' else None
     if sips:
         return 'sips', sips
     return None, None
@@ -829,12 +864,15 @@ def kos_agac(command, timeout):
 
 
 def arac_bul(ad, explicit, ortam):
-    """Açıkça verilen yol (bayrak ya da ortam değişkeni), yoksa PATH. Windows'ta .cmd de bulunur."""
+    """Açıkça verilen yol (bayrak ya da ortam değişkeni), yoksa PATH. Windows'ta .cmd de bulunur.
+    Klasörsüz bir ad (`--codex-bin codex`) yol değil program adıdır: bulunduğun klasöre bakılmaz."""
     candidate = explicit or os.environ.get(ortam)
     if candidate:
         path = Path(candidate).expanduser()
+        if not os.path.dirname(str(path)):
+            return yoldan_bul(str(path))
         return str(path.resolve()) if path.is_file() else shutil.which(candidate)
-    return shutil.which(ad)
+    return yoldan_bul(ad)
 
 
 def codex_bul(explicit=None):

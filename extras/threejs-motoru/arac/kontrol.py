@@ -48,8 +48,42 @@ def ilk_satir(metin):
     return ""
 
 
+def yoldan_bul(ad):
+    """`ad` programının PATH'teki mutlak yolu ya da None.
+
+    shutil.which Windows'ta önce bulunduğun klasöre bakar (proje ya da not kasası) ve göreli PATH
+    girdilerini her yerde izler; oraya bırakılmış bir npm.cmd ya da node.exe bu kontrolde çalışırdı.
+    Burada yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
+    yol_listesi = os.environ.get("PATH")
+    if yol_listesi is None:
+        yol_listesi = os.defpath
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    adlar = [ad]
+    if os.name == "nt":
+        uzantilar = [u for u in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
+        if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
+            adlar = [ad + u for u in uzantilar]
+    for girdi in yol_listesi.split(os.pathsep):
+        girdi = girdi.strip().strip('"')
+        if not girdi or not os.path.isabs(girdi) or (os.name == "nt" and not os.path.splitdrive(girdi)[0]):
+            continue
+        try:
+            if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
+                continue
+        except (OSError, ValueError):
+            continue
+        for aday in adlar:
+            tam = os.path.join(girdi, aday)
+            if os.path.isfile(tam) and os.access(tam, os.X_OK):
+                return tam
+    return None
+
+
 def node_bak(rapor):
-    ikili = shutil.which("node")
+    ikili = yoldan_bul("node")
     if not ikili:
         rapor.append({"ad": "node", "durum": "yok", "zorunlu": True, "ayrinti": f"Node.js {MIN_NODE}+ bulunamadı",
                       "ipucu": NODE_IPUCU.get(platform.system(), "Node.js kur")})
@@ -65,7 +99,7 @@ def node_bak(rapor):
 
 
 def npm_bak(rapor):
-    ikili = shutil.which("npm")
+    ikili = yoldan_bul("npm")
     if not ikili:
         rapor.append({"ad": "npm", "durum": "yok", "zorunlu": True, "ayrinti": "bulunamadı",
                       "ipucu": "npm Node.js ile gelir; Node.js kurulumunu tamamla."})
@@ -99,7 +133,7 @@ def tarayici_adaylari():
                              ("microsoft-edge", "Edge", "msedge"), ("microsoft-edge-stable", "Edge", "msedge"),
                              ("chromium", "Chromium", None), ("chromium-browser", "Chromium", None),
                              ("chrome", "Chrome", "chrome"), ("msedge", "Edge", "msedge")):
-        yol = shutil.which(komut)
+        yol = yoldan_bul(komut)
         if yol:
             adaylar.append((ad, Path(yol), kanal))
     return adaylar
