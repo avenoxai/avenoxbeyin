@@ -294,7 +294,15 @@ class SecretValuePatternsTest(unittest.TestCase):
                 ('$Password = "Pa`"ss`$w0rdL9amN2pQ"', '$[REDACTED]'),
                 ('$env:DB_PASSWORD = "Xy7kL9am`"N2pQ4567"', '$env:[REDACTED]'),
                 ('mysql --password "Xy7k`"L9amN2pQ" -h db', 'mysql [REDACTED] -h db'),
-                ('{"password":"Xy7k`"L9amN2pQ","user":"ahmet"}', '{[REDACTED],"user":"ahmet"}')):
+                ('{"password":"Xy7k`"L9amN2pQ","user":"ahmet"}', '{[REDACTED],"user":"ahmet"}'),
+                # The escape may also be the first character of the value.
+                ('$env:DB_PASSWORD = "`"Xy7kL9amN2pQ"', '$env:[REDACTED]'),
+                ('[Environment]::SetEnvironmentVariable("API_KEY","`"Xy7kL9amN2pQ","User")',
+                 '[Environment]::[REDACTED],"User")'),
+                ('setx API_KEY "`"Xy7kL9amN2pQ"', '[REDACTED]'),
+                ('mysql --password "`"Xy7kL9amN2pQ" -h db', 'mysql [REDACTED] -h db'),
+                ('$Password = "`"Pa`$sL9amN2pQ"', '$[REDACTED]'),
+                ('password: "`"Xy7kL9amN2pQ"', '[REDACTED]')):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (expected, 1))
                 self.assert_secret(text, ('L9amN2pQ', 'N2pQ4567'))

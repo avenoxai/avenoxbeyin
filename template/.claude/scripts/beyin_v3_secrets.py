@@ -74,11 +74,11 @@ _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + 
 # A plain value may open and close with up to three quotes (Python and TOML
 # """...""", cmd.exe ""...""), and the escapes that keep a quote inside a
 # value of the same quote are part of it: a doubled quote (PowerShell, YAML,
-# CSV), PowerShell's backtick (`") and the shell forms '"'"' and '\''. JSON
-# never glues two strings, so an empty field ("password":"","user":...) still
-# ends at once.
+# CSV), PowerShell's backtick (`", also as the first character) and the
+# shell forms '"'"' and '\''. JSON never glues two strings, so an empty field
+# ("password":"","user":...) still ends at once.
 _QUOTED_VALUE = (r"""(?:\\{1,8}(?:"[^"\s]{8,}\\{0,8}"|'[^'\s]{8,}\\{0,8}')"""
-                 r"""|"{1,3}(?:[^"\\\s]|\\\S)(?:\x60"|[^"\\\s]|\\\S|""){7,}\\{0,8}"{1,3}"""
+                 r"""|"{1,3}(?:\x60"|[^"\\\s]|\\\S)(?:\x60"|[^"\\\s]|\\\S|""){7,}\\{0,8}"{1,3}"""
                  r"""|'{1,3}(?:[^'\\\s]|\\\S)(?:[^'\\\s]|\\\S|''|'"'"'|'\\''){7,}\\{0,8}'{1,3})""")
 
 
