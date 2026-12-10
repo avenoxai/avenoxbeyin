@@ -177,6 +177,12 @@ if args[:1] == ["--version"]:
 if args[:2] == ["login", "status"]:
     print("Logged in")
     sys.exit(0)
+if args[-2:] == ["features", "list"]:  # the narrow mode reads what it has to switch off
+    print("image_generation                         stable             true")
+    sys.exit(0)
+if args[-3:] == ["mcp", "list", "--json"]:
+    print("[]")
+    sys.exit(0)
 assert args[0] == "exec", args
 assert args[-2:] == ["--", "-"], args            # prompt comes from stdin, never argv
 assert "-m" in args and "--skip-git-repo-check" in args
@@ -603,7 +609,10 @@ class CodexPathTest(Base):
             self.assertLessEqual(common, set(row))
         self.assertEqual({r["yol"] for r in codex_manifest["isler"]}, {"codex"})
         sent = (self.tmp / "codex/istek/v02.txt").read_text(encoding="utf-8")
-        self.assertIn("TARGET: " + str((self.tmp / "codex/v02.png").resolve()), sent)
+        # The agent saves into a private folder of its own, never into the output folder the script writes.
+        target = Path(next(l for l in sent.splitlines() if l.startswith("TARGET: "))[len("TARGET: "):])
+        self.assertEqual(target.name, "v02.png")
+        self.assertNotIn((self.tmp / "codex").resolve(), target.parents)
         self.assertIn("top-down", sent)
         self.assertTrue(any("yeniden yazar" in n for n in codex_manifest["isler"][0]["notlar"]))
 

@@ -155,8 +155,15 @@ Kullanıcı seçmeden "bitti" deme. Teslimden sonra `denetle` teslim kopyaların
   sohbete yapıştırırsa iptal edip yenilemesini öner.
 - agy yolu agy'yi `--mode accept-edits` ile çalıştırır ve istekte kabuk komutu kullanmamasını söyler;
   görseli betik agy'nin konuşma klasöründen kendisi alır. agy'ye tam erişim verme.
-- Codex yolu varsayılan olarak `danger-full-access` ile çalışır (görseli hedef yola kopyalayabilmesi
-  için). Bu, iş süresince Codex'e diskte tam erişim verir. Kullanıcıya söyle.
+- Codex yolu varsayılan olarak `workspace-write` ile çalışır: ajanın kabuk komutları yalnız o işe ayrılmış
+  geçici bir klasöre yazabilir, ağa çıkamaz; görseli çıktı klasörüne betik kopyalar (bağlantıyı kabul
+  etmez). Sandbox'ın dışında çalışan yollar o koşu için
+  kapatılır: yükseltme isteği (`approval_policy=never`), kullanıcının Codex ayarlarındaki MCP sunucuları,
+  eklentiler, uygulama bağlayıcıları ve tarayıcı; kapatılamazsa ajan başlamaz ve betik
+  nedenini yazar. Kullanıcının Codex izin kuralları bu kipte uygulanmaz (`--ignore-rules`), çünkü bir
+  izin kuralı komutu sandbox dışında çalıştırır. Brif, not ya da
+  başkasının görseli dışarıdan gelebilir; `--sandbox danger-full-access` diskte tam erişim verir,
+  yalnız kullanıcı açıkça isterse ve istek ile referanslar ona aitse kullan, kullanıcıya söyle.
 
 ## Model adları ve ölçümler
 
