@@ -252,12 +252,16 @@ def _select(engine, page, cells):
 
 
 def _held_pages(engine):
-    """Cells of the homepages this state's index holds, read from the indexed text, not the files."""
+    """Cells of the homepages this state's index holds, read from the indexed text, not the files.
+    Only a Markdown page's own record counts, and only cells bound to another indexed note
+    under that note's indexed id, with names that can be stored as UTF-8."""
     with engine.store._connect() as db:
-        indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
-        payloads = [row[0] for row in db.execute('SELECT payload FROM records')]
+        indexed = {}
+        for record_id, source in db.execute('SELECT id, source FROM markdown_sources'):
+            indexed.setdefault(source, set()).add(record_id)
+        rows = list(db.execute('SELECT id, payload FROM records'))
     pages = {}
-    for payload in payloads:
+    for record_id, payload in rows:
         try:
             record = json.loads(payload)
         except (ValueError, RecursionError):
@@ -265,8 +269,8 @@ def _held_pages(engine):
         if not isinstance(record, dict):
             continue
         page, text = record.get('source'), record.get('text')
-        if (record.get('workspace_homepage') is not True or page not in indexed or not isinstance(text, str) or
-                _page_gone(engine, page)):
+        if (record.get('workspace_homepage') is not True or record_id not in indexed.get(page, ()) or
+                not isinstance(text, str) or _page_gone(engine, page)):
             continue
         selected = {}
         for match in CELL.finditer(text):
@@ -274,9 +278,17 @@ def _held_pages(engine):
                 binding = _binding(match[1])
             except ValueError:
                 continue
-            if (isinstance(binding, dict) and type(binding.get('editable')) is bool and
+            if not (isinstance(binding, dict) and type(binding.get('editable')) is bool and
                     all(isinstance(binding.get(key), str) for key in ('source', 'record_id', 'field'))):
-                selected[(binding['source'], binding['record_id'], binding['field'])] = binding['editable']
+                continue
+            source, field = binding['source'], binding['field']
+            if source == page or binding['record_id'] not in indexed.get(source, ()):
+                continue
+            try:
+                field.encode('utf-8')
+            except UnicodeError:
+                continue
+            selected[(source, binding['record_id'], field)] = binding['editable']
         if selected:
             pages[page] = selected
     return pages
@@ -298,10 +310,14 @@ def adopt_existing(engine):
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
         # Fail closed: the existing pages become read-only until homepage-create is replayed.
         pages, warning = {}, 'existing homepages not adopted: ' + str(exc)
-    text = _selections_text(pages)
+    try:
+        text = _selections_text(pages).encode('utf-8')
+    except (ValueError, TypeError, RecursionError) as exc:
+        # A value the index held cannot be stored; never let it stop the scan. Fail closed.
+        text, warning = _selections_text({}).encode('utf-8'), 'existing homepages not adopted: ' + str(exc)
     fd, temporary = tempfile.mkstemp(prefix='.beyin-', dir=path.parent)
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
+        with os.fdopen(fd, 'wb') as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -311,7 +327,7 @@ def adopt_existing(engine):
             return None  # Another process adopted first, from the same pre-scan index.
         except OSError:
             # No hard links on this volume: exclusive create, then write.
-            with open(path, 'x', encoding='utf-8', newline='') as handle:
+            with open(path, 'xb') as handle:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())

@@ -1334,7 +1334,7 @@ class SyncEngine:
             return None  # An interrupted update left the older module, which keeps no selections.
         try:
             return adopt_existing(self)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # Nothing in the old index may block the scan.
             return 'existing homepages not adopted: ' + str(exc)
 
     def _refresh_homepages(self, result, *, on_write=None):

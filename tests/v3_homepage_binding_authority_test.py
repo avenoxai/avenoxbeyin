@@ -339,6 +339,57 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
         self.assertEqual(self.bank.read_bytes(), before)
         self.assertEqual(self.warned_pages(result), ['notes/Yeni.md'], result)
 
+    def test_adoption_skips_cells_it_cannot_store_and_never_blocks_the_scan(self):
+        # Notes the user did not write, indexed before the update. "\ud800" is ASCII in the file
+        # and decodes to a lone surrogate, which UTF-8 cannot store.
+        hostile = {
+            'notes/Kaynak.md': dict(source='notes/\\ud800.md', record_id='r', field='facts.x'),
+            'notes/Alan.md': dict(source='notes/Banka.md', record_id=record_id('notes/Banka.md'), field='facts.\\udc80'),
+        }
+        for page, binding in hostile.items():
+            text = ('{"base": "1", "editable": true, "field": "%(field)s", "record_id": "%(record_id)s", '
+                    '"source": "%(source)s"}' % binding)
+            (self.vault / page).write_text(
+                '---\n{"title": "X", "visibility": "internal", "workspace_homepage": true}\n---\n# X\n\n'
+                '- X: <!-- beyin-field:' + text + ' -->1<!-- /beyin-field -->\n', encoding='utf-8')
+        pages = self.three_homepages()
+        # The hook drain and the CLI both enter here; neither may raise, now or on the next run.
+        run = subprocess.run([sys.executable, '-c', (
+            'import sys; sys.path.insert(0, sys.argv[1]); from beyin_v3_sync import SyncEngine; '
+            'print(SyncEngine(sys.argv[2], sys.argv[3]).sync()["status"])'),
+            str(ROOT / 'template/.claude/scripts'), str(self.vault), str(self.state)],
+            capture_output=True, text=True, env=inherited_env(), timeout=600)
+        self.assertEqual(run.returncode, 0, run.stderr[-800:])
+        self.assertEqual(self.selected_pages(), sorted(pages))
+        result = self.cli('sync')
+        self.assertEqual(sorted(self.warned_pages(result)), sorted(hostile), result)
+        # The scan still runs: a cleaned note is reindexed and stops warning.
+        for page in hostile:
+            (self.vault / page).write_text(render(dict(title='X', visibility='internal'), '# X\n'), encoding='utf-8')
+        result = self.cli('sync')
+        self.assertEqual(self.warned_pages(result), [], result)
+        self.assertEqual(self.selected_pages(), sorted(pages))
+
+    def test_adoption_takes_cells_only_from_a_markdown_page_record(self):
+        # Before the update, a non-Markdown record claims an existing note as its homepage source.
+        (self.vault / 'notes/Ozet.md').write_text(render(dict(title='Ozet', visibility='internal'), '# Ozet\n'),
+                                                  encoding='utf-8')
+        self.cli('sync')
+        self.cli('ingest', '--file', '-', stdin=json.dumps(dict(
+            id='kayit-1', source='notes/Ozet.md', title='Ozet', workspace_homepage=True,
+            text='- Hesap: ' + self.planted_cell('Ayse Yilmaz'))))
+        (self.state / 'homepage-selections.json').unlink()
+        self.cli('sync')
+        self.assertEqual(self.selected_pages(), [])
+        # The note itself later gains the cell: it is still unselected.
+        before = self.bank.read_bytes()
+        (self.vault / 'notes/Ozet.md').write_text(
+            '---\n{"title": "Ozet", "visibility": "internal", "workspace_homepage": true}\n---\n# Ozet\n\n'
+            '- Hesap: ' + self.planted_cell('Saldirgan Hesap') + '\n', encoding='utf-8')
+        result = self.cli('sync')
+        self.assertEqual(self.bank.read_bytes(), before)
+        self.assertIn('notes/Ozet.md', self.warned_pages(result), result)
+
     def aliases(self, stored, requested):
         """True when this volume opens `stored` under the `requested` spelling (case or Unicode form)."""
         probe = self.tmp / 'alias-probe'

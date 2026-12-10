@@ -130,7 +130,9 @@ Bu kaydı tutan sürüme güncellenen bir kurulum, çalışma durumunu ilk kez
 eşitlediğinde bu cihazın indeksinde zaten bulunan ana sayfaları bir kez
 benimser: onların seçimi indeksteki haliyle kaydedilir, sayfalar uyarısız
 çalışmaya devam eder ve bekleyen düzenleme işlenir. Bu bir kez olur; kayıt
-dosyası oluştuktan sonra tekrarlanmaz. Güncellemeden önce kasada bulunan bir
+dosyası oluştuktan sonra tekrarlanmaz. Yalnız indeksteki başka bir notun kayıt
+kimliğine bağlı hücreler benimsenir; okunamayan ya da kaydedilemeyen bir hücre
+atlanır ve eşitlemeyi durdurmaz. Güncellemeden önce kasada bulunan bir
 sayfa, eski sürümde olduğu gibi benimsenir. İlk eşitlemeden sonra ortaya çıkan
 sayfa, örneğin aynı kasayı kullanan başka bir cihazda oluşturulmuş bir sayfa,
 düzenlemeye açılmak için aynı `homepage-create` isteğinin bu cihazda bir kez
