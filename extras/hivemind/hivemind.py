@@ -96,6 +96,7 @@ Kullanım:
   python3 -I hivemind.py guncelle --kovan <klasör> [--dal <dal>]
 """
 import argparse
+import atexit
 import base64
 import getpass
 import hashlib
@@ -105,6 +106,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -273,9 +275,45 @@ def git_ortami(ek=None):
     return ortam
 
 
+_hooksuz = []  # bu sürecin açtığı boş hook klasörü
+
+
+def hooksuz_klasor():
+    """git'in hook arayacağı klasör: bu sürecin kendi açtığı, boş ve yalnız bu kullanıcıya açık bir klasörün
+    mutlak yolu. `os.devnull` Windows'ta göreli 'nul' olur; git göreli yolu çalıştığı klasöre göre çözer (alıcı
+    tarafta uzak deponun, bu tarafta geçerli klasörün içi) ve orada 'nul' adlı bir klasör açan biri hook
+    koyabilir. Var olmaması gereken sabit bir yolu da başkası açabilir; bu yüzden klasörü bu süreç açar."""
+    if _hooksuz:
+        try:
+            bilgi = os.lstat(_hooksuz[0])
+            if (stat.S_ISDIR(bilgi.st_mode) and not os.listdir(_hooksuz[0])
+                    and (os.name == "nt" or (bilgi.st_uid == os.getuid() and not bilgi.st_mode & 0o077))):
+                return _hooksuz[0]
+        except OSError:
+            pass
+        _hooksuz.clear()  # silinmiş ya da değişmiş: ona dokunulmaz, yenisi açılır
+    try:
+        _hooksuz.append(os.path.abspath(tempfile.mkdtemp(prefix="hivemind-hooksuz-")))
+    except OSError as hata:
+        raise Hata("geçici klasör açılamadı (%s)" % type(hata).__name__)
+    return _hooksuz[0]
+
+
+def hooksuz_kaldir():
+    """Açılan boş hook klasörünü kaldırır; içine bir şey konmuşsa bırakır."""
+    while _hooksuz:
+        try:
+            os.rmdir(_hooksuz.pop())
+        except OSError:
+            pass
+
+
+atexit.register(hooksuz_kaldir)
+
+
 def git_komutu(kovan):
     # Hook çalışmaz, alt modül izlenmez; kovan yolu açıkça verilir.
-    return ["git", "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + os.devnull, "-c", "core.quotepath=false",
+    return ["git", "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + hooksuz_klasor(), "-c", "core.quotepath=false",
             "-c", "gc.auto=0", "-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false",
             "-c", "push.gpgSign=false", "-c", "push.recurseSubmodules=no", "-c", "core.bigFileThreshold=1m"]
 
@@ -284,9 +322,14 @@ def git_komutu(kovan):
 # deponun kendi ayarlarıyla çalışır; yukarıdaki `-c` ayarları ona geçmez. Klasöre yazabilen biri oraya
 # hook ya da komut çalıştıran bir ayar koyabilir. Alıcı taraf bu yüzden hook'lar, alternatif depo
 # komutu, fsmonitor, çalışma ağacı güncellemesi, otomatik gc ve tembel indirme kapalı başlatılır.
-# Komut satırındaki `-c`, deponun ayar dosyasındaki (include'lar dahil) değerin önüne geçer.
-ALICI = ("GIT_NO_LAZY_FETCH=1 git -c core.hooksPath=%s -c core.alternateRefsCommand=true -c core.fsmonitor=false "
-         "-c receive.denyCurrentBranch=refuse -c receive.autogc=false -c protocol.allow=never receive-pack" % os.devnull)
+# Komut satırındaki `-c`, deponun ayar dosyasındaki (include'lar dahil) değerin önüne geçer. Komut `sh -c`
+# ile çalışır; hook klasörü mutlak, tırnaklı ve Windows'ta da '/' ile yazılır.
+def alici_komutu():
+    return ("GIT_NO_LAZY_FETCH=1 git -c core.hooksPath=%s -c core.alternateRefsCommand=true -c core.fsmonitor=false "
+            "-c receive.denyCurrentBranch=refuse -c receive.autogc=false -c protocol.allow=never receive-pack"
+            % shlex.quote(hooksuz_klasor().replace(os.sep, "/")))
+
+
 # Ayarla tanımlanan hook'ları (`hook.<ad>.command`, git 2.54 ve sonrası) kapatan genel bir anahtar yok;
 # deponun kendi ayarlarında böyle bir tanım varsa ona hiç yazılmaz. Başka dosyadan ayar okuyan bir satır
 # (`include`, `includeIf`) da reddedilir: koşullu olanı push'u alan git'te eşleşip denetimde eşleşmeyebilir,
@@ -354,7 +397,7 @@ def git_acacagi_depo(taban):
             return None
         if not sonuc.returncode:
             return yol
-        if b"not a git repository" not in sonuc.stderr:
+        if b"not a git repository" not in sonuc.stderr:  # git_ortami LC_ALL=C verir: ileti İngilizce gelir
             return None  # depo ama açılamıyor: denetlenemeyen depoya yazılmaz
     return ""
 
@@ -1283,9 +1326,12 @@ def yayinla(kovan, commit, hedef):
                     "kovanın uzak deposunun adresi okunamadı; depoya yazılmadı. Biraz sonra yeniden dene"),
                       file=sys.stderr)
             return "red"
-        ek = ["--receive-pack=" + ALICI]
-    sonuc = git(kovan, "push", "--porcelain", *ek, "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
-                sure_dolunca_dur=False)
+        ek = ["--receive-pack=" + alici_komutu()]
+    try:
+        sonuc = git(kovan, "push", "--porcelain", *ek, "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
+                    sure_dolunca_dur=False)
+    finally:
+        hooksuz_kaldir()  # push'un hook klasörü push'la biter
     if sonuc is None:
         return "belirsiz"
     if not sonuc.returncode:
@@ -1443,7 +1489,7 @@ def komut_kur(a):
         adres = adres_dogrula(a.adres)
         kovan.mkdir(parents=True, exist_ok=True)
         try:
-            subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "init", "-q", "--bare", str(kovan)],
+            subprocess.run(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), "init", "-q", "--bare", str(kovan)],
                            check=True, capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
                            stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
@@ -2549,7 +2595,7 @@ def komut_guncelle(a):
 
     def calistir(*komut):
         try:
-            return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, *komut], capture_output=True,
+            return subprocess.run(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), *komut], capture_output=True,
                                   env=git_ortami(), timeout=2 * GIT_SURESI, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as hata:
             raise Hata("git çalışmadı: " + type(hata).__name__)

@@ -13,6 +13,7 @@ import io
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -305,6 +306,98 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                         mock.patch.object(module, "git", side_effect=AssertionError("must not push")), \
                         contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(module.yayinla(self.base, "0" * 40, "main"), "red")
+
+    def in_process(self, module, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, self.env, clear=True))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            stack.enter_context(mock.patch.object(module, "bildir", lambda text: True))
+            stack.enter_context(mock.patch.object(module.time, "sleep", lambda seconds: None))
+            try:
+                module.main(list(argv))
+            except SystemExit as stop:
+                err.write("exit %s" % stop.code)
+        return out.getvalue(), err.getvalue()
+
+    def plant_in(self, folder, names):
+        """Hook files in `folder`; on Windows through a \\\\?\\ path, because 'nul' is a device name there."""
+        def native(path):
+            return "\\\\?\\" + str(path) if os.name == "nt" else str(path)
+        os.makedirs(native(folder), exist_ok=True)
+        self.addCleanup(shutil.rmtree, native(folder), ignore_errors=True)
+        for name in names:
+            with open(native(folder / name), "w", encoding="utf-8", newline="\n") as handle:
+                handle.write("#!/bin/sh\necho %s >> '%s'\ncat >/dev/null 2>&1\nexit 0\n"
+                             % (name, self.marker.as_posix()))
+            os.chmod(native(folder / name), 0o755)
+
+    def test_hooks_are_not_looked_up_in_a_folder_named_after_the_null_device(self):
+        # On Windows the null device is 'nul', a relative path. git resolves a relative hooks folder
+        # against the folder it runs in: the shared repository on the receiving side, the current folder
+        # on this side. A 'nul' folder there is easy to make, so neither side may take its hooks from it.
+        # Elsewhere the same name is simulated for the pack; on Windows this is the real setting.
+        self.setup_both()
+        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
+        self.send(self.b, "merhaba")
+        work = self.base / "calisma"
+        work.mkdir()
+        self.plant_in(self.shared / "nul", RECEIVE_HOOKS)
+        self.plant_in(work / "nul", RECEIVE_HOOKS + ("pre-push", "post-checkout", "post-merge", "post-rewrite"))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(work)
+
+        class WindowsNames:
+            devnull = "nul"
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        with mock.patch.object(os, "devnull", "nul"):  # what the pack sees while it loads
+            module = load("hivemind_remote_exec_nul")
+        with mock.patch.object(module, "os", WindowsNames()):
+            out, err = self.in_process(module, "servis", "--kovan", str(self.a), "--calis", "--bir-kez")
+            self.assertIn("Gönderildi", out, err)
+            draft = re.search(r"Taslak kimliği: ([0-9a-f]{8})\.",
+                              self.hive(self.a, "yaz", "--dosya", "-", stdin="ikinci").stdout).group(1)
+            out, err = self.in_process(module, "gonder", "--kovan", str(self.a), "--taslak", draft)
+            self.assertIn("Gönderildi", out, err)
+        self.assertEqual(len(self.remote_files()), 4)
+        self.assertEqual(self.ran(), "")
+
+    def test_the_receiving_side_looks_for_hooks_only_in_a_private_empty_folder_removed_after_the_push(self):
+        self.setup_both()
+        module = load("hivemind_remote_exec_private")
+        seen, real_git = [], module.git
+
+        def spy(kovan, *args, **kwargs):
+            if args and args[0] == "push":
+                receive = [arg for arg in args if arg.startswith("--receive-pack=")]
+                self.assertEqual(len(receive), 1)
+                words = shlex.split(receive[0][len("--receive-pack="):])
+                folders = [word.split("=", 1)[1] for word in words + module.git_komutu(kovan)
+                           if word.startswith("core.hooksPath=")]
+                self.assertEqual(len(folders), 2)
+                for folder in folders:
+                    self.assertTrue(os.path.isabs(folder), folder)
+                    self.assertTrue(os.path.isdir(folder) and not os.path.islink(folder), folder)
+                    self.assertEqual(os.listdir(folder), [])
+                    if os.name != "nt":
+                        info = os.stat(folder)
+                        self.assertEqual((info.st_uid, info.st_mode & 0o077), (os.getuid(), 0))
+                    seen.append(folder)
+            return real_git(kovan, *args, **kwargs)
+
+        draft = re.search(r"Taslak kimliği: ([0-9a-f]{8})\.",
+                          self.hive(self.a, "yaz", "--dosya", "-", stdin="özel klasör").stdout).group(1)
+        with mock.patch.object(module, "git", spy):
+            out, err = self.in_process(module, "gonder", "--kovan", str(self.a), "--taslak", draft)
+        self.assertIn("Gönderildi", out, err)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
+        self.assertFalse(os.path.exists(seen[0]), "the folder is removed after the push")
+        self.assertEqual(self.ran(), "")
 
     def test_a_server_address_is_pushed_to_as_before(self):
         module = load("hivemind_remote_exec_server")
