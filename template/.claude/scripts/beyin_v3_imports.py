@@ -216,7 +216,7 @@ def review(source, name=None, vault=None):
 def _report(shown_name, taken, layout, digest, files, components, findings, total, complete, importable, odd_name):
     writes = [] if importable is False or odd_name else [root + '/skills/' + shown_name + '/' for root in SKILL_ROOTS]
     return {'id': {'name': shown_name, 'taken': taken}, 'layout': layout, 'tree_sha256': digest, 'files': files,
-            'components': components, 'writes': writes + ['.agents/.skill-backups/'] if writes else [],
+            'components': components, 'writes': writes + [root + '/.skill-backups/' for root in SKILL_ROOTS] if writes else [],
             'state_writes': [] if importable is False else ['skills.sqlite3'],
             'part': {'id': 'external/' + shown_name, 'kind': 'external', 'paths': writes} if writes else None,
             'findings': findings, 'totals': {'files': len(files), 'bytes': total, 'complete': complete},
