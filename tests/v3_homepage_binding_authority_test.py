@@ -38,11 +38,11 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
                                     '# Banka\nKira odemesi bu hesaba yapilir.\n'), encoding='utf-8')
         self.cli('sync')
 
-    def cli(self, *args, stdin=None):
+    def cli(self, *args, stdin=None, refused=False):
         run = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                               '--state', str(self.state), '--json', *args], input=stdin, capture_output=True,
                              text=True, encoding='utf-8', env=inherited_env(), timeout=600)
-        self.assertEqual(run.returncode, 0, run.stdout[-800:] + run.stderr[-800:])
+        self.assertEqual(run.returncode, 2 if refused else 0, run.stdout[-800:] + run.stderr[-800:])
         return json.loads(run.stdout)
 
     def facts(self, path=None):
@@ -53,8 +53,13 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
                        editable=editable)
         return _cell(binding, base).replace('-->' + base + '<!--', '-->' + value + '<!--')
 
-    def homepage_create(self, request):
-        return self.cli('homepage-create', '--file', '-', stdin=json.dumps(request))
+    def homepage_create(self, request, *, refused=False):
+        return self.cli('homepage-create', '--file', '-', stdin=json.dumps(request), refused=refused)
+
+    def forget_selections(self):
+        """This state keeps no selection, as for a page made after it adopted its homepages
+        (on another device that shares the vault, or under a rolled-back runtime)."""
+        (self.state / 'homepage-selections.json').write_text('{"pages": {}, "version": 1}\n', encoding='utf-8')
 
     def warned_pages(self, result):
         return [w.get('homepage') for w in result.get('workspace_homepages', {}).get('warnings', [])]
@@ -123,17 +128,25 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
                        selections=[dict(source='notes/Banka.md', fields=[
                            dict(field='facts.odeme_gunu', label='Odeme gunu', editable=True)])])
         self.assertEqual(self.homepage_create(request)['status'], 'written')
-        # A page made before selections were recorded, or on another device sharing this vault.
-        (self.state / 'homepage-selections.json').unlink(missing_ok=True)
+        self.forget_selections()
         home = self.vault / 'notes/Ana.md'
         home.write_text(home.read_text(encoding='utf-8').replace('-->15<!--', '-->20<!--'), encoding='utf-8')
         result = self.cli('sync')
         self.assertEqual(self.facts()['odeme_gunu'], '15')
         self.assertIn('notes/Ana.md', self.warned_pages(result), result)
-        # The user's own replay of the same request records the selection without rewriting the page.
+        # A replay does not take over a value nobody confirmed: the page still shows an unwritten edit.
+        refused = self.homepage_create(request, refused=True)
+        self.assertIn('not written to their source', refused['message'])
+        self.assertEqual(self.selected_pages(), [])
+        self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '15')
+        # Set back, the user's own replay records the selection without rewriting the page.
+        home.write_text(home.read_text(encoding='utf-8').replace('-->20<!--', '-->15<!--'), encoding='utf-8')
         page_before = home.read_bytes()
         self.assertEqual(self.homepage_create(request)['status'], 'unchanged')
         self.assertEqual(home.read_bytes(), page_before)
+        self.assertEqual(self.selected_pages(), ['notes/Ana.md'])
+        home.write_text(home.read_text(encoding='utf-8').replace('-->15<!--', '-->20<!--'), encoding='utf-8')
         self.cli('sync')
         self.assertEqual(self.facts()['odeme_gunu'], '20')
         self.assertIn('-->20<!--', home.read_text(encoding='utf-8'))
@@ -175,9 +188,13 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
         reasons = {w.get('homepage'): w['reason'] for w in result['workspace_homepages']['warnings']}
         self.assertIn('move it back', reasons['notes/Ozet.md'])
         # Following it: the planted note goes, the page moves back, the same request is replayed.
+        # The edit made while the page was read-only is set back first and made again after.
         old.unlink()
         new.rename(old)
+        self.homepage_create(request, refused=True)
+        old.write_text(old.read_text(encoding='utf-8').replace('-->20<!--', '-->15<!--'), encoding='utf-8')
         self.assertEqual(self.homepage_create(request)['status'], 'unchanged')
+        old.write_text(old.read_text(encoding='utf-8').replace('-->15<!--', '-->20<!--'), encoding='utf-8')
         self.cli('sync')
         self.assertEqual(self.facts()['odeme_gunu'], '20')
 
@@ -198,6 +215,129 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
         self.assertEqual(self.bank.read_bytes(), before)
         self.assertIn('notes/Ana.md', self.warned_pages(result), result)
         self.assertEqual(self.selected_pages(), [])
+
+    def test_replaying_the_request_does_not_adopt_a_note_planted_at_a_deleted_page_path(self):
+        request = dict(source='notes/Ana.md', expected_sha256=None, title='Ana', project=None,
+                       selections=[dict(source='notes/Banka.md', fields=[
+                           dict(field='facts.odeme_gunu', label='Odeme gunu', editable=True)])])
+        self.assertEqual(self.homepage_create(request)['status'], 'written')
+        home = self.vault / 'notes/Ana.md'
+        text = home.read_text(encoding='utf-8')
+        home.unlink()
+        self.cli('sync')
+        before = self.bank.read_bytes()
+        # The plant copies the page's markers; the warning then names the old path.
+        self.plant_at('notes/Ana.md', text)
+        self.assertIn('notes/Ana.md', self.warned_pages(self.cli('sync')))
+        # The user follows the warning and replays the same request: refused, nothing selected.
+        self.homepage_create(request, refused=True)
+        self.assertEqual(self.selected_pages(), [])
+        self.cli('sync')
+        self.assertEqual(self.facts()['odeme_gunu'], '15')
+        self.assertEqual(self.bank.read_bytes(), before)
+
+    def test_replaying_the_request_does_not_adopt_a_note_planted_at_a_moved_page_path(self):
+        request = dict(source='notes/Ana.md', expected_sha256=None, title='Ana', project=None,
+                       selections=[dict(source='notes/Banka.md', fields=[
+                           dict(field='facts.odeme_gunu', label='Odeme gunu', editable=True)])])
+        self.assertEqual(self.homepage_create(request)['status'], 'written')
+        old, new = self.vault / 'notes/Ana.md', self.vault / 'notes/Ozet.md'
+        old.rename(new)
+        self.cli('sync')
+        before = self.bank.read_bytes()
+        self.plant_at('notes/Ana.md', new.read_text(encoding='utf-8'))
+        new.write_text(new.read_text(encoding='utf-8').replace('-->15<!--', '-->20<!--'), encoding='utf-8')
+        self.cli('sync')
+        # The old path is taken, so the user replays without moving the page back.
+        self.homepage_create(request, refused=True)
+        self.assertEqual(self.selected_pages(), [])
+        self.cli('sync')
+        self.assertEqual(self.bank.read_bytes(), before)
+
+    def three_homepages(self):
+        """Three pages made by homepage-create, then the state an older runtime leaves: no selections."""
+        for name in ('Diger', 'Ucuncu'):
+            (self.vault / ('notes/' + name + '.md')).write_text(render(dict(
+                title=name, visibility='internal', facts=dict(adres='Eski adres')), name + ' notu.\n'), encoding='utf-8')
+        self.cli('sync')
+        pages = {}
+        for page, source, field, value in (('notes/Ana.md', 'notes/Banka.md', 'facts.odeme_gunu', '15'),
+                                           ('notes/Ev.md', 'notes/Diger.md', 'facts.adres', 'Eski adres'),
+                                           ('notes/Is.md', 'notes/Ucuncu.md', 'facts.adres', 'Eski adres')):
+            request = dict(source=page, expected_sha256=None, title=page[6:-3], project=None, selections=[dict(
+                source=source, fields=[dict(field=field, label='Bilgi', editable=True)])])
+            self.assertEqual(self.homepage_create(request)['status'], 'written')
+            pages[page] = (source, value)
+        (self.state / 'homepage-selections.json').unlink()
+        return pages
+
+    def test_an_updated_vault_keeps_its_existing_homepages_once(self):
+        pages = self.three_homepages()
+        # The first sync of this runtime adopts the pages the index already holds: clean, no warning.
+        result = self.cli('sync')
+        self.assertEqual(result['status'], 'succeeded', result)
+        self.assertNotIn('workspace_homepages', result)
+        self.assertEqual(self.selected_pages(), sorted(pages))
+        # Each one still writes an edit back.
+        for page, (source, value) in pages.items():
+            path = self.vault / page
+            path.write_text(path.read_text(encoding='utf-8').replace('-->' + value + '<!--', '-->Yeni<!--'),
+                            encoding='utf-8')
+            result = self.cli('sync')
+            self.assertEqual(result['status'], 'succeeded', result)
+            self.assertIn('Yeni', parse((self.vault / source).read_text(encoding='utf-8'))[0]['facts'].values())
+        # A page that appears after that point gets no authority, now or after later syncs.
+        before = self.bank.read_bytes()
+        (self.vault / 'notes/Sonra.md').write_text(
+            '---\n{"title": "Sonra", "visibility": "internal", "workspace_homepage": true}\n---\n# Sonra\n\n'
+            '- Hesap: ' + self.planted_cell('Saldirgan Hesap') + '\n', encoding='utf-8')
+        for _ in range(2):
+            result = self.cli('sync')
+            self.assertEqual(self.bank.read_bytes(), before)
+            self.assertIn('notes/Sonra.md', self.warned_pages(result), result)
+        # Nothing selected is left once the adopted pages are gone; adoption does not run again.
+        for page in pages:
+            (self.vault / page).unlink()
+        self.cli('sync')
+        self.assertEqual(self.selected_pages(), [])
+        result = self.cli('sync')
+        self.assertEqual(self.selected_pages(), [])
+        self.assertEqual(self.bank.read_bytes(), before)
+        self.assertIn('notes/Sonra.md', self.warned_pages(result), result)
+
+    def test_adoption_takes_only_pages_the_index_held_before_the_update(self):
+        pages = self.three_homepages()
+        # Written after the update and before its first sync: the index never held this page.
+        before = self.bank.read_bytes()
+        (self.vault / 'notes/Yeni.md').write_text(
+            '---\n{"title": "Yeni", "visibility": "internal", "workspace_homepage": true}\n---\n# Yeni\n\n'
+            '- Hesap: ' + self.planted_cell('Saldirgan Hesap') + '\n', encoding='utf-8')
+        # A cell added to an adopted page in the same window is not adopted either.
+        ana = self.vault / 'notes/Ana.md'
+        ana.write_text(ana.read_text(encoding='utf-8') + '\n- Hesap: ' + self.planted_cell('Saldirgan Hesap') + '\n',
+                       encoding='utf-8')
+        result = self.cli('sync')
+        self.assertEqual(self.bank.read_bytes(), before)
+        self.assertEqual(self.selected_pages(), sorted(pages))
+        self.assertEqual(sorted(self.warned_pages(result)), ['notes/Ana.md', 'notes/Yeni.md'], result)
+
+    def test_adoption_precedes_an_index_only_first_scan(self):
+        self.three_homepages()
+        # An index-only scan is the first thing this runtime runs; adoption still precedes it.
+        (self.vault / 'notes/Yeni.md').write_text(
+            '---\n{"title": "Yeni", "visibility": "internal", "workspace_homepage": true}\n---\n# Yeni\n\n'
+            '- Hesap: ' + self.planted_cell('Saldirgan Hesap') + '\n', encoding='utf-8')
+        run = subprocess.run([sys.executable, '-c', (
+            'import sys; sys.path.insert(0, sys.argv[1]); from beyin_v3_sync import SyncEngine; '
+            'SyncEngine(sys.argv[2], sys.argv[3]).sync(index_only=True)'),
+            str(ROOT / 'template/.claude/scripts'), str(self.vault), str(self.state)],
+            capture_output=True, text=True, env=inherited_env(), timeout=600)
+        self.assertEqual(run.returncode, 0, run.stderr[-800:])
+        self.assertEqual(self.selected_pages(), ['notes/Ana.md', 'notes/Ev.md', 'notes/Is.md'])
+        before = self.bank.read_bytes()
+        result = self.cli('sync')
+        self.assertEqual(self.bank.read_bytes(), before)
+        self.assertEqual(self.warned_pages(result), ['notes/Yeni.md'], result)
 
     def aliases(self, stored, requested):
         """True when this volume opens `stored` under the `requested` spelling (case or Unicode form)."""
@@ -229,11 +369,11 @@ class HomepageBindingAuthorityTest(unittest.TestCase):
         self.assertEqual(self.facts()['odeme_gunu'], '20', result)
         self.assertNotIn('notes/' + stored, self.warned_pages(result), result)
         # The replay branch records the page under the same stored spelling.
-        (self.state / 'homepage-selections.json').unlink()
-        home.write_text(home.read_text(encoding='utf-8').replace('-->20<!--', '-->25<!--'), encoding='utf-8')
-        self.assertEqual(self.facts()['odeme_gunu'], '20')
+        self.forget_selections()
         replayed = self.homepage_create(request)
         self.assertEqual((replayed['status'], replayed['source']), ('unchanged', 'notes/' + stored), replayed)
+        home.write_text(home.read_text(encoding='utf-8').replace('-->20<!--', '-->25<!--'), encoding='utf-8')
+        self.assertEqual(self.facts()['odeme_gunu'], '20')
         result = self.cli('sync')
         self.assertEqual(self.facts()['odeme_gunu'], '25', result)
         self.assertNotIn('notes/' + stored, self.warned_pages(result), result)
