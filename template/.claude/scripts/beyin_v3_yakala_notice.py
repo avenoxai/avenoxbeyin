@@ -235,10 +235,31 @@ def default_state(vault):
         base = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state')))
     return base / 'beyin-v3' / hashlib.sha256(str(vault).encode()).hexdigest()[:16]
 
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+def _runtime_pin(vault):
+    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    Raises OSError or ValueError.
+    """
+    import stat
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+    return json.loads(data.decode('utf-8-sig'))
+
 def resolve_state(vault):
-    config = Path(vault) / '.beyin-runtime.json'
     try:
-        raw_state = json.loads(config.read_text(encoding='utf-8'))['state']
+        raw_state = _runtime_pin(vault)['state']
         if not isinstance(raw_state, str) or '\0' in raw_state:
             pinned = None
         else:
