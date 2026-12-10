@@ -36,7 +36,22 @@ from beyin_v3_secret_health import OutsideSecretRefused, health, record, refusal
 # şifresi, şifremiz, şifreniz and the same for parola, also written without the
 # Turkish letters. A plural (şifreler:) introduces a list, not one value, and the
 # act or the policy (şifreleme, parolasız) stays text.
-_TURKISH_NAME = r"(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
+# A Turkish key label names what the key is for: API anahtarı, erişim anahtarı,
+# gizli anahtar, özel anahtar, with the possessive of the consonant-final stem
+# (anahtarım, anahtarınız), and a token label takes the same possessive
+# (token'ım, tokenim, erişim tokeni). A bare anahtar stays text: "Anahtar
+# kelime" is a keyword, and genel or açık anahtar is a public key.
+_TURKISH_POSSESSIVE = r"[ıi](?:m[ıi]z|n[ıi]z|m|n)?"
+_TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
+                 r"|(?:api|erişim|erisim|gizli|özel|ozel)[ _-]?anahtar(?:" + _TURKISH_POSSESSIVE + ")?"
+                 r"|token['\u2019]?" + _TURKISH_POSSESSIVE + ")")
+# Common spellings of a password outside the name list: the passphrase, an
+# Azure API Management subscription key, the fixed PostgreSQL and MySQL client
+# variables (PGPASSWORD, MYSQL_PWD), a *_PASS name after a prefix (SMTP_PASS,
+# DB_PASS) and the ODBC Pwd= of a connection string. A bare pass and a bare
+# pwd stay text: "pass" is a word, and PWD=/path is the working directory.
+_CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysql_pwd"
+                        r"|(?<=_)pass|(?<=;)pwd|(?<=;[ \t])pwd")
 # A camelCase prefix needs no underscore: an upper-case letter marks the seam
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
 # tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
@@ -47,7 +62,7 @@ _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
                 r"|mnemonic(?:[_ -]?phrase)?|(?:seed|recovery)[_ -]?phrase"
-                r"|secret|password|passwd|" + _TURKISH_NAME + ")")
+                r"|secret|password|passwd|" + _CREDENTIAL_SPELLING + "|" + _TURKISH_NAME + ")")
 # The name boundary is ASCII like the prefix. Unicode IGNORECASE lets [a-z] match
 # the Turkish İ and ı, which hid the whole value of KİŞİSEL_API_KEY=... while
 # MÜŞTERI_API_KEY=... was masked.
@@ -297,7 +312,8 @@ _XML_SECRET_NAME = (
     r"(?:api[_-]?key|access[_-]?token|token|secret(?:[_-]?access)?[_-]?key"
     r"|private[_-]?key|(?:client|encryption|signing|master)[_-]?(?:key|secret)"
     r"|(?:account|shared[_-]?access)[_-]?key"
-    r"|secret|password|passwd|passphrase|" + _TURKISH_NAME + ")"
+    r"|secret|password|passwd|pass[_-]?phrase|subscription[_-]?key|pgpassword|mysql_pwd"
+    r"|(?<=[_.-])pass|" + _TURKISH_NAME + ")"
 )
 _XML_SECRET = re.compile(
     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"

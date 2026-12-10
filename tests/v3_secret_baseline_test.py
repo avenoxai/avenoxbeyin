@@ -178,6 +178,10 @@ CHANGED_CASES = {
         ('{"user":"deploy",[REDACTED],"scope":"read"}', 1),
     '[{"name":"api","password":"Pa55w0rdDemo#1"},{"name":"web","password":"Other99Demo"}]':
         ('[{"name":"api",[REDACTED]},{"name":"web",[REDACTED]}]', 2),
+    # A token label takes the Turkish possessive (token'ı, tokenim, erişim tokeni)
+    # and names the value after it, as Token: does; 3.17.0 left that value in clear.
+    "İstanbul ofisindeki sunucunun token'ı: Zq9Wm2Lp7Rt4Kx8V":
+        ('İstanbul ofisindeki sunucunun [REDACTED]', 1),
 }
 CURRENT_CASES = [(text, *CHANGED_CASES.get(text, (output, count)))
                  for text, output, count in BASELINE]
