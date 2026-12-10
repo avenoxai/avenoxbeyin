@@ -54,6 +54,8 @@ INVISIBLE = frozenset((0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, *
 FAILED = (OSError, RuntimeError, ValueError)  # RuntimeError: a symlink loop on Python 3.11
 SHOWN_ESCAPE = r'\\u[0-9a-f]{4}|\\U[0-9a-f]{8}'  # what _name emits for a character it hides
 HEX = frozenset('0123456789abcdef')
+# Domain of tree_sha256. The first review's digest (name, NUL, content in a row, unframed) is not a pin.
+TREE_DOMAIN = b'beyin-tree-v2\0'
 
 
 class _Cut(Exception):
@@ -249,21 +251,34 @@ def _report(shown_name, taken, layout, digest, files, components, findings, tota
             'imported': imported, 'importable': importable, 'names_are_untrusted': True}
 
 
+def _frame(kind, label, size=None, own=b''):
+    """One entry of the tree digest: a kind byte and length-prefixed fields, so no file's bytes can read
+    as the next entry's name or boundary."""
+    framed = kind + len(label).to_bytes(8, 'big') + label
+    return framed if size is None else framed + size.to_bytes(8, 'big') + own
+
+
 def scan(folder, bounded=True):
     """Walk and hash folder as the review reports it; the digest is the one import_skill pins and records.
+
+    The digest (TREE_DOMAIN) covers every folder and file by relative POSIX path, in byte order: folders by
+    path, files by path, size and their own sha256. Mode bits and times are not part of it: the execute
+    bit differs by platform and is a finding of the review, not of the pin. It is not beyin_v3_skills._tree,
+    the skill mirror's own digest.
 
     Returns digest (None when the tree holds what the import cannot record: a symlink, an unreadable or
     unencodable entry, or a bounded scan that was cut), files (shown paths), components, findings, total,
     complete (False when a bounded scan was cut) and large (past MAX_ENTRIES, MAX_TOTAL_BYTES or MAX_DEPTH).
     A bounded scan stops at the first bound; an unbounded one reads everything and only reports it."""
     findings, files, components = [], [], []
-    complete, over, blocked, total, digest = True, False, False, 0, hashlib.sha256()
+    complete, over, blocked, total, digest = True, False, False, 0, hashlib.sha256(TREE_DOMAIN)
     is_dir = _is_dir(folder)
     unreadable, entries = [], []
     if is_dir:
         try:
             found, over = _walk(folder, unreadable, bounded)
-            entries = sorted(found)  # Path order, exactly as beyin_v3_skills._tree
+            entries = sorted(found, key=lambda path: path.relative_to(folder).as_posix().encode(
+                'utf-8', 'surrogateescape'))
         except _Cut:
             complete = False
     for path in sorted(unreadable):
@@ -277,22 +292,23 @@ def scan(folder, bounded=True):
         if info and stat.S_ISLNK(info.st_mode):
             findings.append({'code': 'symlink', 'path': shown})
             continue
-        if info and stat.S_ISDIR(info.st_mode):
-            if rel.name in VCS_DIRECTORIES:
-                findings.append({'code': 'vcs_directory', 'path': shown})
-            continue
-        own = hashlib.sha256()
         try:
             label = rel.as_posix().encode()  # import_skill refuses a name it cannot encode
         except UnicodeEncodeError:
             label, blocked = b'', True
+        if info and stat.S_ISDIR(info.st_mode):
+            if rel.name in VCS_DIRECTORIES:
+                findings.append({'code': 'vcs_directory', 'path': shown})
+            digest.update(_frame(b'D', label))  # an empty folder is part of what is pinned
+            continue
+        own = hashlib.sha256()
         try:
             if not info or not stat.S_ISREG(info.st_mode):
                 raise OSError('not a regular file')  # copytree fails on these, so the import does too
             if bounded and total + info.st_size > MAX_TOTAL_BYTES:
                 raise _Cut()
-            digest.update(label + b'\0')
-            size, head = _read(path, (digest, own), MAX_TOTAL_BYTES - total if bounded else float('inf'), info)
+            size, head = _read(path, (own,), MAX_TOTAL_BYTES - total if bounded else float('inf'), info)
+            digest.update(_frame(b'F', label, size, own.digest()))
         except _Cut:
             complete = False
             break

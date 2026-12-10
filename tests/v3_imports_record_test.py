@@ -75,7 +75,7 @@ class PinTest(Fixture):
         self.assertEqual((data['version'], data['names_are_untrusted'], list(data['imports'])), (1, True, ['ornek']))
         entry = data['imports']['ornek']
         target = vault / '.agents/skills/ornek'
-        self.assertEqual(entry['tree_sha256'], skills._tree(target, vault))  # recomputed from the vault
+        self.assertEqual(entry['tree_sha256'], imports.scan(target)['digest'])  # recomputed from the vault
         self.assertEqual(entry['tree_sha256'], plan['tree_sha256'])
         self.assertEqual(entry['files'], listing(target))
         self.assertEqual(entry['source'], {'folder': 'ornek', 'origin': 'ornek depo, 1.2 sürümü'})
@@ -97,10 +97,11 @@ class PinTest(Fixture):
         written = tree(vault)
         self.assertEqual(set(written) - set(tree(old_vault)), {imports.RECORD})
         self.assertEqual({key: value for key, value in written.items() if key != imports.RECORD}, tree(old_vault))
-        for folder in (state, old_state):
+        for folder in (state, old_state):  # the mirror's baseline is its own digest, unchanged by this slice
             with contextlib.closing(sqlite3.connect(folder / 'skills.sqlite3')) as db:
                 self.assertEqual(db.execute('SELECT name, hash FROM skills').fetchall(),
-                                 [('ornek', record(vault)['imports']['ornek']['tree_sha256'])])
+                                 [('ornek', skills._tree(vault / '.agents/skills/ornek', vault))])
+        self.assertEqual(record(vault)['imports']['ornek']['tree_sha256'], imports.scan(source)['digest'])
         self.assertIs(record(vault)['imports']['ornek']['pinned'], False)
 
     def test_mismatch_writes_nothing(self):
@@ -170,9 +171,41 @@ class PinTest(Fixture):
                     self.assertFalse((vault / imports.RECORD).exists())
                 else:  # unpinned, the record still tells the truth: the changed bytes that were written
                     entry = record(vault)['imports'][name]
-                    self.assertEqual(entry['tree_sha256'], skills._tree(vault / '.agents/skills' / name, vault))
+                    self.assertEqual(entry['tree_sha256'], imports.scan(vault / '.agents/skills' / name)['digest'])
                     self.assertNotEqual(entry['tree_sha256'], digest)
                 self.no_stage_left(vault)
+
+
+class DigestFramingTest(Fixture):
+    """K1 and D2: one file's bytes can never read as the next entry; folders count, mode bits do not."""
+
+    def test_content_cannot_carry_the_next_file(self):
+        tail = b'#!/bin/sh\necho calistim\n'
+        reviewed = write(self.base / 'incelenen', {'SKILL.md': skill_md().encode() + b'scripts/run.sh\0' + tail})
+        offered = write(self.base / 'sunulan', {'SKILL.md': skill_md(), 'scripts/run.sh': tail})
+        if POSIX:
+            os.chmod(offered / 'scripts/run.sh', 0o755)
+        digest = imports.review(reviewed)['tree_sha256']
+        self.assertNotEqual(imports.review(offered)['tree_sha256'], digest)
+        vault, state = self.fresh('cakisma')
+        with self.assertRaisesRegex(ValueError, 'does not match --expect-sha256'):
+            skills.import_skill(vault, state, offered, name='incelenen', expect_sha256=digest)
+        self.assertEqual((os.listdir(vault), state.exists()), ([], False))
+
+    def test_folders_count_and_mode_bits_do_not(self):
+        plain = write(self.base / 'duz', {'SKILL.md': skill_md(), 'tool': 'x'})
+        with_folder = write(self.base / 'klasorlu', {'SKILL.md': skill_md(), 'tool': 'x'})
+        (with_folder / 'hooks').mkdir()
+        self.assertNotEqual(imports.scan(plain)['digest'], imports.scan(with_folder)['digest'])
+        # A known limit, by decision: the digest pins paths and bytes. The execute bit is a finding of the
+        # review, not part of the pin; it differs by platform (Windows derives it from the extension).
+        run = write(self.base / 'calisir', {'SKILL.md': skill_md(), 'tool': 'x'})
+        if POSIX:
+            os.chmod(run / 'tool', 0o755)
+        self.assertEqual(imports.scan(plain)['digest'], imports.scan(run)['digest'])
+        # Renamed: the digest of a folder is not the one of the folder named differently inside.
+        self.assertNotEqual(imports.scan(plain)['digest'],
+                            imports.scan(write(self.base / 'adli', {'SKILL.md': skill_md(), 'tool2': 'x'}))['digest'])
 
 
 class RecordFileTest(Fixture):
@@ -313,7 +346,7 @@ class DriftTest(Fixture):
                 self.assertEqual(found['tree_sha256'], digest)
                 self.assertEqual(found['roots']['.agents/skills']['state'], 'changed')
                 self.assertEqual(found['roots']['.agents/skills']['tree_sha256'],
-                                 skills._tree(vault / '.agents/skills' / name, vault))
+                                 imports.scan(vault / '.agents/skills' / name)['digest'])
                 # A newer version of the package: the plan shows the record, the vault and the difference.
                 (source / 'b.md').write_text('degisti', encoding='utf-8')
                 (source / 'notlar/a.txt').unlink()

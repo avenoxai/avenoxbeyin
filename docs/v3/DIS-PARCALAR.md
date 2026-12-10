@@ -58,7 +58,7 @@ tam raporu yazar; kasaya, durum klasörüne ve kaynak klasöre hiçbir şey yazm
 | --- | --- |
 | `id` | İçe aktarılırsa alacağı ad (gösterim biçiminde, aşağıya bakın) ve bu adın kasada dolu olup olmadığı |
 | `layout` | Tanınan düzen: tek skill klasörü (`single_skill`) ya da tanınmayan (`unknown`) |
-| `tree_sha256` | Klasörün tamamının özeti: `--expect-sha256` ile sabitlenen ve köken kaydına yazılan değer. Tarama kesildiyse ya da klasör içe aktarmanın özetleyemeyeceği bir öğe taşıyorsa (sembolik bağ, okunamayan dosya) `null` |
+| `tree_sha256` | Klasörün tamamının özeti (tanımı aşağıda, "Özet neyi sabitler"): `--expect-sha256` ile sabitlenen ve köken kaydına yazılan değer. Tarama kesildiyse ya da klasör içe aktarmanın özetleyemeyeceği bir öğe taşıyorsa (sembolik bağ, okunamayan dosya) `null` |
 | `files` | Her dosyanın göreli yolu, boyutu, özeti ve çalıştırılabilir olup olmadığı |
 | `components` | Paketin taşıdıkları: skill, betik, kanca tanımı, MCP tanımı, ajan tanımı. `executes_code` betik, kanca ve MCP için `true`; skill ve ajan tanımı için `null` (bilinmiyor): bunlar metindir ama onu okuyan ajanı komut çalıştırmaya yönlendirebilir |
 | `writes` | Yalnız bu skill için kasada yazılacak yollar: üç skill kökündeki klasör, geçici kopya alanı ve köken kaydı (`.beyin-imports.json`). Ad kaçışlandıysa ya da kısaltıldıysa gösterilen yol gerçek yol olmadığı için boş |
@@ -137,6 +137,16 @@ Kaynak iki adım arasında değiştiyse içe aktarma burada durur, geçici kopya
 köklerine bir şey girmez (bu durumda yalnız her içe aktarmanın önce açtığı kökler, yedek klasörü ve
 `skills.sqlite3` kalabilir). `--expect-sha256` verilmezse içe aktarma bugünkü gibi çalışır; kayıt
 yine kopyalanan baytların özetini tutar.
+
+**Özet neyi sabitler.** Özet klasördeki her alt klasörü ve dosyayı göreli yoluyla, bayt sırasına
+göre kapsar: klasör için yolu, dosya için yolu, boyutu ve kendi sha256 özetini. Her alan uzunluk
+önekiyle çerçevelenir; bir dosyanın baytları sonraki dosyanın adı ya da sınırı gibi okunamaz, boş
+bir klasör de özeti değiştirir. Kip bitleri (çalıştırma biti dahil) ve zaman damgaları özete girmez:
+platforma göre değişirler (Windows'ta çalıştırma biti uzantıdan türetilir) ve bir makinede alınan
+özet başka makinede tutmazdı. Çalıştırma biti incelemenin bulgusudur (`executable`), sabitlemenin
+kapsamında değildir. Bu tanım ilk dilimdeki `tree_sha256` tanımından farklıdır (orada dosya adı ve
+içeriği art arda, çerçevesiz özetleniyordu; o değerle sabitleme yapılamaz) ve skill eşitlemenin
+durum klasöründe tuttuğu özetle aynı değildir.
 
 **Boyut sınırları.** Öğe sayısı, toplam boyut ya da derinlik sınırını aşan klasör `--allow-large`
 olmadan, hiçbir şey yazılmadan reddedilir. `--allow-large` ile hem inceleme hem içe aktarma
