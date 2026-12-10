@@ -91,6 +91,50 @@ class OpenItemCarryTest(unittest.TestCase):
                 '(kart: 2026-09-23 10:00 · iş b0000002 · b0000002; arşiv: `a.md`)')
         self.assertIsNone(compact_module.stamp(line))
 
+    def test_open_items_below_a_standalone_label_remain_searchable(self):
+        from beyin_v3_sync import SyncEngine
+
+        recent = card(24, 18, 'a0000001')
+        listed = card(23, 10, 'b0000002', '**Açık:**',
+                      '- Calibrate the quartz coil.',
+                      '- Replace the amber valve.',
+                      '',
+                      '**Sonuç:** previous checks passed.',
+                      '- Closed checklist entry.',
+                      '```', '**Açık:**', '- Fenced sample entry.', '```')
+        self.write(self.last, '# Son oturum\n\n' + recent + listed)
+        self.write(self.threads, THREADS)
+        sync = SyncEngine(self.vault, self.state)
+        query = 'calibrate quartz coil'
+        sync.sync()
+        self.assertEqual([r['source'] for r in sync.store.retrieve(query)['records']],
+                         [f'{COMPANION}/Last-Session.md'])
+
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertNotIn(listed, self.last.read_text(encoding='utf-8'))
+        self.assertIn(listed, self.archive.read_text(encoding='utf-8'))
+        sync.sync()
+        self.assertEqual([r['source'] for r in sync.store.retrieve(query)['records']],
+                         [f'{COMPANION}/Threads.md'])
+        self.assertEqual(report['open_items_carried'], 2)
+        threads = self.threads.read_text(encoding='utf-8')
+        self.assertIn('- Açık: Replace the amber valve.', threads)
+        self.assertNotIn('Closed checklist entry.', threads)
+        self.assertNotIn('Fenced sample entry.', threads)
+
+    def test_empty_open_label_in_a_list_does_not_carry_its_sibling(self):
+        recent = card(24, 18, 'a0000001')
+        sibling = '- **Sonuç:** this is a sibling list item.'
+        listed = card(23, 10, 'b0000002', '- **Açık:**', sibling, FILLER * 2)
+        self.write(self.last, '# Son oturum\n\n' + recent + listed)
+        self.write(self.threads, THREADS)
+
+        report = self.compact()['files']['Last-Session.md']
+        self.assertEqual(report['status'], 'compacted')
+        self.assertIn(listed, self.archive.read_text(encoding='utf-8'))
+        self.assertEqual(self.threads.read_bytes(), THREADS.encode('utf-8'))
+
     def test_items_already_in_threads_and_retries_add_nothing(self):
         self.write(self.last, self.cards())
         self.write(self.threads, THREADS.replace('**Durum:** sürüyor.',

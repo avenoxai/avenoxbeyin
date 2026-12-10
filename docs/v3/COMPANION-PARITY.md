@@ -298,8 +298,10 @@ Düzeltme dört parçadır:
   `**Open:**`; liste maddesi olabilir, kod bloğu içindekiler ve `**Açıklama:**` sayılmaz) kart canlı
   dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
   başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
-  yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Yalnız çalıştırma anından en çok
-  14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi kelimesine kalır. Aynı metin
+  yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Etiket liste işareti olmadan
+  tek başına duruyorsa hemen altındaki aynı girintideki tek satırlık maddeler de aktarılır.
+  Yalnız çalıştırma anından en çok 14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi
+  kelimesine kalır. Aynı metin
   `Threads.md`'de zaten varsa eklenmez. Aktarım yazılamazsa kart canlıda kalır, durum
   `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
   veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan bir Last-Session yalnız uzak

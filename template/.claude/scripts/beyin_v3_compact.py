@@ -78,7 +78,7 @@ DECISION_KEY = re.compile(r'<!-- beyin-decision: ([0-9a-f]{64}) -->')
 # A card's open-work line: `**Açık:**`, `**Açık iş:**`, `**Open:**` (colon inside or after the bold).
 # The label ends at a word boundary, so `**Açıklama:**` and `**Opening:**` are not open work.
 OPEN_ITEM = re.compile(r'[ \t]*(?:[-*+][ \t]+)?\*\*(?:A[çÇc][ıiI]k|Open)(?![^\W\d_])(?:[ \t][^*:\n]{1,40})?'
-                       r'(?::\*\*|\*\*:)[ \t]*(\S[^\n]*?)[ \t]*$', re.I)
+                       r'(?::\*\*|\*\*:)[ \t]*(?:(\S[^\n]*?)[ \t]*)?$', re.I)
 OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
 HTML_COMMENT = re.compile(r'[ \t]*<!--.*?-->')
 # Only cards dated within this many days of the run carry their open work: a first compaction of
@@ -586,19 +586,14 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             'moved_entries': len(moved_blocks), 'moved_history': bool(history_moved)}
 
 
-def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
-    """(card heading, decision line) pairs among the moved lines, in file order.
-
-    pattern selects other card lines the same way (open_items).
+def _moved_card_lines(lines, moved, checkpoint_cards):
+    """Yield line index, card heading and text for moved lines outside fences.
 
     A dated card keeps its heading through deeper subsections; otherwise use the nearest
-    level-2+ heading. Fenced code is skipped like
-    everywhere else in the companion files. With checkpoint_cards, a checkpoint card also keeps
+    level-2+ heading. With checkpoint_cards, a checkpoint card also keeps
     its heading through a level-2 heading in its body, as blocks() moves it whole.
     """
-    found, heading, fence, card_level = [], None, None, None
-    moved = set(moved_lines)
-    lines = LINE.findall(text)
+    heading, fence, card_level = None, None, None
     body = set()
     if checkpoint_cards:
         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
@@ -621,9 +616,36 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
             if not card_level or depth <= card_level:
                 heading = line.strip()
                 card_level = depth if stamp(heading, heading=True) else None
-        elif index in moved and pattern.match(line):
-            found.append((heading, bare))
-    return found
+        elif index in moved:
+            yield index, heading, bare
+
+
+def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
+    """(card heading, decision line) pairs among the moved lines, in file order."""
+    lines = LINE.findall(text)
+    rows = _moved_card_lines(lines, set(moved_lines), checkpoint_cards)
+    return [(heading, line) for index, heading, line in rows if pattern.match(lines[index])]
+
+
+def _following_open_list(lines, start, moved):
+    """Read single-line sibling list items immediately below an empty open-work label."""
+    indent = None
+    for index in range(start, len(lines)):
+        if index not in moved:
+            break
+        line = lines[index].rstrip('\r\n')
+        if not line.strip():
+            continue
+        body = line.lstrip(' ')
+        column = len(line) - len(body)
+        bullet = ITEM.match(body)
+        if not bullet or column > 3 or (indent is not None and indent != column):
+            break
+        item = body[bullet.end():].strip()
+        if not item or _open_fence(item) or OPEN_ITEM.match(body):
+            break
+        indent = column
+        yield item
 
 
 def open_items(text, moved_lines, now):
@@ -631,11 +653,20 @@ def open_items(text, moved_lines, now):
 
     An undated card cannot be placed in that window and carries nothing."""
     first = (now.date() - timedelta(days=OPEN_CARRY_DAYS)).isoformat()
+    lines = LINE.findall(text)
+    moved = set(moved_lines)
     found = []
-    for heading, line in decisions(text, moved_lines, OPEN_ITEM, checkpoint_cards=True):
+    for index, heading, line in _moved_card_lines(lines, moved, checkpoint_cards=True):
+        match = OPEN_ITEM.match(line)
+        if not match:
+            continue
         moment = stamp(heading, heading=True) if heading else None
         if moment and moment[0] >= first:
-            found.append((heading, OPEN_ITEM.match(line)[1]))
+            item = match[1]
+            if item is not None:
+                found.append((heading, item))
+            elif re.match(r' {0,3}\*\*', line):
+                found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     return found
 
 
