@@ -205,7 +205,7 @@ state kullandıysan `--state` ile onu ver), sonra dosyayı `.gitignore`'a ekle.
 
 Aynı veya farklı işletim sisteminden (Windows, Linux, macOS) ya da başka bir kullanıcı hesabından
 gelen varsayılan state yolları (`AppData/Local/beyin-v3/<vault-hash>`, `.local/state/beyin-v3/<vault-hash>`
-veya `Library/Application Support/beyin-v3/<vault-hash>`) yabancı pin sayılır; CLI ve lifecycle hook bu
+veya `Library/Application Support/beyin-v3/<vault-hash>`) yabancı pin sayılır; CLI, lifecycle hook ve Yakala'nın kısayol penceresi ile dinleyicisi bu
 makinenin ve kullanıcının yerel varsayılan state dizinine geri döner. Özel `--state` dizinleri bu
 sezgisel eşlemeden etkilenmez; taşınan vault'ta `doctor` ile pin ve etkin state'i ayrıca doğrula.
 

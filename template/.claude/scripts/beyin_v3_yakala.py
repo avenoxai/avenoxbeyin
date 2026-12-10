@@ -14809,8 +14809,23 @@ def resolve_state(vault):
             pinned = Path(raw_state).expanduser()
     except (OSError, ValueError, KeyError, TypeError):
         pinned = None
+    local = default_state(Path(vault).resolve())
     # A pin from another OS through a synced vault is not absolute here (#249).
-    return pinned if pinned and pinned.is_absolute() else default_state(Path(vault).resolve())
+    if not pinned or not pinned.is_absolute():
+        return local
+    # Another account's or OS's conventional default state, synced with the vault, is resolved to
+    # this machine's default, the rule beyin_v3.resolve_state applies for `beyin.py` (#318): the
+    # popup, the listener and the notice must use the state `beyin.py yakala` writes. An MSIX
+    # package container pin never has this layout and is kept, as there.
+    portable = str(Path(raw_state)).replace('\\', '/')
+    conventional = re.fullmatch(
+        r'(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|'
+        r'/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}',
+        portable, re.IGNORECASE)
+    if conventional and portable.rsplit('/', 1)[0].casefold() != \
+            str(local.resolve().parent).replace('\\', '/').casefold():
+        return local
+    return pinned
 
 
 def human(result, command):
