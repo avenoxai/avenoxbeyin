@@ -75,6 +75,17 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         self.assertEqual(result['pending'], 1)
         self.assertEqual(result['cards'], ['gercek'])
 
+    def test_linked_card_is_not_read(self):
+        outside = self.root / 'disarida.md'
+        outside.write_text(card('disarida'), encoding='utf-8')
+        try:
+            (self.inbox / 'bagli.md').symlink_to(outside)
+        except (OSError, NotImplementedError) as exc:  # Windows without the symlink privilege
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        self.assertEqual([item['id'] for item in yakala.cards(self.vault, self.state)], ['gercek'])
+        self.assertEqual(yakala.pending(self.vault, self.state), 1)
+        self.assertIn('Yakalanan 1 kaynak bekliyor', notice.session_notice(self.vault, self.state))
+
     def test_linked_or_oversized_card_is_not_read(self):
         outside = self.root / 'disarida.md'
         outside.write_text(card('disarida'), encoding='utf-8')
@@ -102,6 +113,77 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         text = (self.inbox / 'derin.md').read_text(encoding='utf-8')
         self.assertIn(deep, text, 'the unparsed value is kept as it was')
         self.assertEqual(yakala.find_card(self.vault, 'derin', self.state)['meta']['durum'], 'islendi')
+
+    def two_text_cards(self):
+        (self.inbox / 'gercek.md').unlink()
+        first = yakala.capture(self.vault, text='birinci kart', why='deneme', state=self.state)
+        second = yakala.capture(self.vault, text='ikinci kart', why='deneme', state=self.state)
+        return sorted([self.vault / first['path'], self.vault / second['path']])
+
+    def run_queue(self, during_first_extract=None):
+        real, calls = yakala.extract, []
+
+        def extract(vault, card, *args, **kwargs):
+            calls.append(card['id'])
+            if during_first_extract and len(calls) == 1:
+                during_first_extract()  # a sync lands while the queue is busy with this card
+            return real(vault, card, *args, **kwargs)
+        with patch.object(yakala, 'extract', extract), patch.object(yakala, 'tools', lambda: {}):
+            return yakala.process(self.vault, state=self.state)
+
+    def test_queue_survives_a_nesting_ladder_at_every_stack_depth(self):
+        # Whether a nested value parses must not depend on how deep the caller is: one field in
+        # this range used to parse while reading and overflow while the rewrite encoded it.
+        poisoned, clean = self.two_text_cards()
+        ladder = ''.join('d%d: %s%s\n' % (n, '[' * n, ']' * n) for n in range(700, 1001))
+        text = poisoned.read_text(encoding='utf-8')
+        poisoned.write_text(text.replace('\n---\n', '\n' + ladder + '---\n', 1), encoding='utf-8')
+        result = self.run_queue()
+        self.assertEqual([row['durum'] for row in result['kartlar']], ['cikarildi', 'cikarildi'])
+        self.assertEqual(yakala.find_card(self.vault, clean.stem, self.state)['meta']['durum'], 'cikarildi')
+        self.assertIn(ladder, poisoned.read_text(encoding='utf-8'), 'the deep fields are kept as they were')
+
+    def test_queue_does_not_read_a_card_that_became_a_link(self):
+        first, second = self.two_text_cards()
+        outside = self.root / 'disarida.txt'
+        outside.write_text('DISARIDAKI-ISARET\n', encoding='utf-8')
+
+        def swap():
+            second.unlink()
+            second.symlink_to(outside)
+        try:
+            os.symlink(outside, self.root / 'deneme-baglanti')
+        except (OSError, NotImplementedError) as exc:  # Windows without the symlink privilege
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        result = self.run_queue(swap)
+        rows = {row['id']: row for row in result['kartlar']}
+        self.assertEqual(rows[first.stem]['durum'], 'cikarildi')
+        self.assertEqual(rows[second.stem]['durum'], 'hata')
+        self.assertTrue(second.is_symlink(), 'the linked entry is left alone')
+        self.assertEqual(outside.read_text(encoding='utf-8'), 'DISARIDAKI-ISARET\n')
+        written = [path.read_text(encoding='utf-8') for path in self.inbox.rglob('*')
+                   if path.is_file() and not path.is_symlink()]
+        self.assertFalse([text for text in written if 'DISARIDAKI-ISARET' in text])
+
+    def test_queue_does_not_commit_over_a_card_that_became_a_link_during_its_extract(self):
+        first, _ = self.two_text_cards()
+        outside = self.root / 'disarida.md'
+        outside.write_text(first.read_text(encoding='utf-8'), encoding='utf-8')
+
+        def swap():
+            first.unlink()
+            first.symlink_to(outside)  # the same bytes, behind a link
+        try:
+            os.symlink(outside, self.root / 'deneme-baglanti')
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        before = outside.read_text(encoding='utf-8')
+        result = self.run_queue(swap)
+        row = {row['id']: row for row in result['kartlar']}[first.stem]
+        self.assertEqual(row['durum'], 'hata')
+        self.assertTrue(first.is_symlink())
+        self.assertEqual(outside.read_text(encoding='utf-8'), before)
+        self.assertFalse((self.inbox / yakala.RAW / (first.stem + '.md')).exists())
 
     def test_status_update_keeps_list_flow_and_comment_properties(self):
         variants = {

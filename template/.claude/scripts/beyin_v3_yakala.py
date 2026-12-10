@@ -718,6 +718,14 @@ def canonical(url):
 def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
+        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
+        # reader and the card rewrite always agree on a field's type.
+        depth = deepest = 0
+        for token in re.findall(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', raw):
+            depth += (token in ('[', '{')) - (token in (']', '}'))
+            deepest = max(deepest, depth)
+        if deepest > 64:
+            return raw.strip('"')
         try:
             return json.loads(raw)
         except (ValueError, RecursionError):  # frontmatter JSON nested too deep stays text
@@ -756,11 +764,16 @@ def _card_head(path):
     return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
 
 
-def _card_text(path):
+def _card_snapshot(path):
+    """A card's full bytes, with the same regular-file and size checks as the card list."""
     raw = _card_bytes(path, CARD_BYTES)
     if len(raw) > CARD_BYTES:
         raise OSError('Kart okuma sinirini asiyor: ' + str(path))
-    return raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+    return raw
+
+
+def _card_text(path):
+    return _card_snapshot(path).decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
 
 
 def read_card(path):
@@ -2259,8 +2272,13 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
         [c for c in cards(vault, state) if c['meta'].get('durum') == 'bekliyor' or (retry and c['meta'].get('durum') == 'hata')]
     results = []
     for card in targets:
-        expected = card['path'].read_bytes()
-        meta, body = _parse_card_text(expected.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n'))
+        try:  # a sync can replace a listed card while earlier cards are extracted
+            expected = _card_snapshot(card['path'])
+            meta, body = _parse_card_text(expected.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n'))
+        except (OSError, ValueError):
+            results.append({'id': card['id'], 'durum': 'hata',
+                            'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
+            continue
         card = dict(card, meta=meta, body=body)
         raw_write = None
         if meta.get('durum') in AGENT_CARD_BUSY:
@@ -2348,7 +2366,11 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             if note:
                 entry['not'] = note
             with _WindowsCommitLock(vault):
-                if card['path'].read_bytes() != expected:
+                try:
+                    current = _card_snapshot(card['path'])
+                except OSError:
+                    current = None  # a link, pipe or oversized entry is not the card that was read
+                if current != expected:
                     entry.update(durum='hata', not_='Kart islenirken degisti; uzerine yazilmadi.')
                     entry['not'] = entry.pop('not_')
                 else:

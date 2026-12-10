@@ -106,6 +106,14 @@ def find_inbox(vault, state=None):
 def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
+        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
+        # reader and the card rewrite always agree on a field's type.
+        depth = deepest = 0
+        for token in re.findall(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', raw):
+            depth += (token in ('[', '{')) - (token in (']', '}'))
+            deepest = max(deepest, depth)
+        if deepest > 64:
+            return raw.strip('"')
         try:
             return json.loads(raw)
         except (ValueError, RecursionError):  # frontmatter JSON nested too deep stays text
