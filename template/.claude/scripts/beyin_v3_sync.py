@@ -371,6 +371,16 @@ EVIDENCE_SCAN_BYTES = 1024 * 1024
 EVIDENCE_FUTURE_SLACK_SECONDS = 48 * 3600
 
 
+def _refuse_configuration_source(source):
+    """A new note or task never takes a name the scan skips as configuration: an agent instruction
+    file, a setup file, or a path under a built-in excluded directory. Refused before anything is
+    written, so the caller never gets a file on disk that the index cannot see."""
+    folded = [part.casefold() for part in source.split('/')]
+    if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
+            any(part in EXCLUDED_DIRS for part in folded[:-1])):
+        raise ValueError('configuration or excluded source rejected')
+
+
 def _check_task_dates(fields):
     """Write-path check for due_at/updated_at/created_at given to task-create or task-update.
 
@@ -1739,9 +1749,7 @@ class SyncEngine:
                 'new semantic notes belong under notes/, knowledge/, or a project folder; '
                 'managed paths under tasks/, receipts/, daily/v3/, and knowledge/v3/ require their dedicated V3 command'
             )
-        if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
-                any(part in EXCLUDED_DIRS for part in folded[:-1])):
-            raise ValueError('configuration or excluded source rejected')
+        _refuse_configuration_source(source)
         if len(parts) >= 2 and folded[0] not in NOTE_CREATE_RESERVED_ROOTS:
             if parts[0] in ('notes', 'knowledge'):
                 return
@@ -1885,6 +1893,7 @@ class SyncEngine:
             raise ValueError('task body and metadata required')
         if text.lstrip().startswith('---'):
             raise ValueError('text must be body only; put frontmatter fields in metadata')
+        _refuse_configuration_source(source)
         self._refuse_excluded(source)
         allowed = {'id', 'title', 'kind', 'revision', 'status', 'owner', 'project', 'project_id', 'visibility', 'facts', 'next_action', 'priority', 'due_at', 'updated_at', 'created_at', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if set(metadata) - allowed:

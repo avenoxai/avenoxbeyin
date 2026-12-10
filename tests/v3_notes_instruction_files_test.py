@@ -85,6 +85,27 @@ class InstructionFileWriteTest(unittest.TestCase):
         done = self.run_cli('note-create', '--file', '-', payload={'source': 'notes/sub/override.md', 'text': TEXT})
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_task_create_refuses_client_instruction_files(self):
+        # task-create writes under tasks/ with a caller-chosen name; sync never indexes these names,
+        # so the refusal must come before anything is written, not as a failed read-back.
+        names = [name for name in companion_names() + list(CLIENT_FILES) if name.endswith('.md')]
+        sources = (['tasks/' + name for name in names] + ['tasks/sub/' + name for name in names] +
+                   ['tasks/setup-notes.md', 'tasks/node_modules/plan.md'])
+        for index, source in enumerate(dict.fromkeys(sources)):
+            with self.subTest(source=source):
+                done = self.run_cli('task-create', '--file', '-', payload={
+                    'source': source, 'text': TEXT,
+                    'metadata': {'id': 'guard%d' % index, 'status': 'active', 'owner': 'tester'}})
+                self.refused(done, source)
+                self.assertFalse(os.path.lexists(self.vault / 'tasks' / 'sub'), source)
+        # An ordinary task, also in a subfolder, is still created and indexed.
+        for index, source in enumerate(('tasks/override.md', 'tasks/sub/local.md')):
+            done = self.run_cli('task-create', '--file', '-', payload={
+                'source': source, 'text': TEXT,
+                'metadata': {'id': 'plain%d' % index, 'status': 'active', 'owner': 'tester'}})
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertTrue((self.vault / source).is_file(), source)
+
     def test_moc_refuses_client_instruction_file_names(self):
         (self.vault / 'knowledge').mkdir()
         (self.vault / 'knowledge/a.md').write_text('# A\n', encoding='utf-8')
