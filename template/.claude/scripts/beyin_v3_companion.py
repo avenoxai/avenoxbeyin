@@ -1595,6 +1595,65 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 
 CLIP_MARKER = '\n[truncated: read source]\n'
 
+# The opening frames each section with a bare line: [source], [Related source: ...],
+# [Knowledge map: ...], Latest receipt (...). A note, a person fact, the map, a receipt
+# summary or a file name must not print a line of that shape, or its text reads as a second,
+# product-labelled section (a forged rules section). str.splitlines() honours all of these
+# breaks; an invisible or blank lead or trail still reads as a bare label line.
+_BREAKS = '\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'
+_BREAK_CLASS = r'\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029'
+# Characters a reader does not see, as a static class (no per-call Unicode scan): controls other
+# than the breaks, every format character (Cf, Unicode 16), the default-ignorable blocks
+# (variation selectors, tags) and the blank fillers.
+_INVISIBLE = ('\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f'
+              '\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160'
+              '\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164'
+              '\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb'
+              '\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3'
+              '\U0001d173-\U0001d17a\U000e0000-\U000e0fff')
+_LEAD = rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])*'
+_HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed context',
+                 "This session's own handoff card", 'Project rules [', 'Referenced writes at submission:')
+
+
+def _phrase_pattern(phrase):
+    # The phrase as a reader sees it: an invisible character may follow any of its characters,
+    # and a space may be any run of blank or invisible characters (a no-break space reads the same).
+    # No two neighbouring runs accept the same character: the blank and invisible classes are
+    # disjoint, and a letter before a space gets no invisible run of its own (the space run takes
+    # them). A long invisible run then has one way to match, so the cost stays linear; overlapping
+    # runs would be retried in every split. No possessive forms: the hook still imports on 3.10.
+    parts = []
+    for at, ch in enumerate(phrase):
+        if ch == ' ':
+            parts.append(rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])+')
+        else:
+            parts.append(re.escape(ch) + ('' if phrase[at + 1:at + 2] == ' ' else rf'[{_INVISIBLE}]*'))
+    return ''.join(parts)
+
+
+# A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
+# opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
+_LABEL_LINE = re.compile(
+    rf'(?:^|(?<=[{_BREAK_CLASS}]))({_LEAD})'
+    rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{_LEAD}(?:[{_BREAK_CLASS}]|\Z)|'
+    + '|'.join(_phrase_pattern(phrase) for phrase in _HEADER_LINES) + ')'
+    r'.')
+_ONE_LINE = str.maketrans(dict.fromkeys(_BREAKS, ' '))
+
+
+def inert_labels(text):
+    """Body text whose label-shaped lines no longer match any section label.
+
+    One ASCII character replaces the line's first visible one, so character, UTF-8 byte and
+    UTF-16 budgets stay exact, as for client tags. Ordinary lines are left untouched."""
+    return _LABEL_LINE.sub(lambda match: match[1] + '(', text) if isinstance(text, str) else text
+
+
+def one_line(text):
+    """A value printed inside a one-line label (a source path, a person fact), never a new line."""
+    return text.translate(_ONE_LINE)
+
 
 def _omitted_section(total_chars, budget):
     """Single-line omission pointer when a section's share cannot hold a usable excerpt (#916)."""
@@ -2120,11 +2179,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         notice += 'Missing/unavailable companion sources: ' + ', '.join(missing) + '.\n'
     if snapshot['stale_excluded']:
         notice += 'Changed companion sources excluded; read current files.\n'
-    sections = [(f'\n[{r["source"]}]\n', r['text'], Path(r['source']).name)
+    sections = [(f'\n[{one_line(r["source"])}]\n', r['text'], Path(r['source']).name)
                 for r in records]
     project_record = project_rule_record(store, rules_project)
     if project_record:
-        sections.append((f"\n[{project_record['source']}]\n", project_record['text'], 'Kurallar.md'))
+        sections.append((f"\n[{one_line(project_record['source'])}]\n", project_record['text'], 'Kurallar.md'))
     all_persons = person_sources(store.vault_root, target=target)
     person_count = 0
     for p_file in all_persons:
@@ -2136,19 +2195,20 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 [p_file.name], source_directory=p_rel, budget_chars=2000,
                 text_transform=lambda name, text: excerpt_person(text))
             for record in p_snapshot['records']:
-                body = record['text'].strip()
+                # A person note is not a companion source: its lines never read as a label.
+                body = inert_labels(record['text']).strip()
                 if body:
                     try:
                         from beyin_v3_sync import parse
                         meta, _ = parse(p_file.read_text(encoding='utf-8', errors='replace'))
                         facts = meta.get('facts')
                         if isinstance(facts, dict) and facts:
-                            fact_items = [f'{k}: {v}' for k, v in facts.items() if v and isinstance(v, (str, int))]
+                            fact_items = [one_line(f'{k}: {v}') for k, v in facts.items() if v and isinstance(v, (str, int))]
                             if fact_items:
                                 body = f'{body}\n[Bilgiler: {" · ".join(fact_items)}]'
                     except Exception:
                         pass
-                    sections.append((f"\n[{record['source']}]\n", clip(body, 400), 'Kisi.md'))
+                    sections.append((f"\n[{one_line(record['source'])}]\n", clip(body, 400), 'Kisi.md'))
                     person_count += 1
         except (ValueError, OSError):
             pass
@@ -2403,7 +2463,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     index = knowledge_map(store)
     shown_map = set()  # map sources retrieval must not repeat below
     if index:
-        label = f'\n[Knowledge map: {index["source"]}]\n'
+        label = f'\n[Knowledge map: {one_line(index["source"])}]\n'
         room = budget - len(text)
         allowance = min(600, room // 3)
         if not companion_clipped:
@@ -2411,7 +2471,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             # there each extra character would come out of what #140/#143 give back to them.
             allowance = min(1500, max(allowance, room // 4))
         if allowance > len(label) + 40:
-            extra += label + clip(index['text'], allowance - len(label))
+            extra += label + clip(inert_labels(index['text']), allowance - len(label))
             related_records.append(index)
             if not query and Path(index['source']).name in ROUTING_CARDS:
                 # The card stands in for the article list (#595): the unqueried snapshot repeats
@@ -2456,10 +2516,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     for record in ranked.get('records', []):
         if record['source'] in used:
             continue
-        label = f'\n[Related source: {record["source"]}]\n'
+        label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
-            addition = label + clip(record['text'], room)
+            addition = label + clip(inert_labels(record['text']), room)
             extra += addition
             related_records.append(record)
             retrieval_used += len(addition)

@@ -364,15 +364,17 @@ def receipt_context(vault, state):
     if found is None:
         return ""
     source, indexed = found
+    from beyin_v3_companion import inert_labels, one_line
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
     # latest_receipts checked the indexed refs and summary, not today's file. Show the file only
     # where it reads as the indexed event would be written; else the indexed summary alone.
+    # An agent writes the summary: none of its lines may read as an opening section label.
     try:
         with path.open(encoding="utf-8") as reader:
             content = reader.read(budget + 1)
     except UnicodeDecodeError:
-        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + indexed["summary"]
+        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
@@ -382,7 +384,9 @@ def receipt_context(vault, state):
         except (KeyError, TypeError, ValueError):
             expected = None
         if content != expected:
-            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + indexed["summary"]
+            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
+        else:
+            content = inert_labels(content)
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
         from beyin_v3_writelog import snapshot_status
@@ -399,7 +403,7 @@ def receipt_context(vault, state):
         content = content[:budget - len(marker)] + marker
     # Name the source in the header: callers clip this block from the end, which would
     # replace a path carried in the tail marker with a generic one (#147).
-    return f"\nLatest receipt ({source}; historical agent claim, not independently verified):\n" + content
+    return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
 def _get_session_receipt(database, harness, session, since):
