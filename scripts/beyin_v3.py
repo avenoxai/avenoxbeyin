@@ -1738,6 +1738,75 @@ def recap_bounds_inverted(since, until):
     return first > last
 
 
+INGEST_TOKEN_FILE_MAX_BYTES = 4096
+
+
+def ingest_token_on_argv(value: str):
+    """argparse type of ingest-server --token: refused. Every local account can read a running
+    process's argument list, so a token given there is not a secret. The value is never echoed."""
+    raise argparse.ArgumentTypeError(
+        "token komut satirinda verilemez, ayni bilgisayardaki diger hesaplar surec listesinde gorur; "
+        "--token-file <dosya> veya BEYIN_INGEST_TOKEN ortam degiskenini kullanin")
+
+
+def ingest_token_file(value: str) -> str:
+    """argparse type of ingest-server --token-file: the Bearer token from a private file, or one
+    line of stdin for '-'. A missing file is created with a fresh random token, readable only by
+    its owner, so the user gets a strong token without typing it on the command line."""
+    import secrets
+    import stat
+    if value == "-":
+        token = sys.stdin.readline().strip()
+    else:
+        path = Path(value).expanduser()
+        binary = getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, 0o600)
+        except FileExistsError:
+            fd = None
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi olusturulamadi: {path} ({exc.strerror or exc})") from None
+        if fd is not None:
+            token = secrets.token_urlsafe(32)
+            with os.fdopen(fd, "w", encoding="ascii", newline="\n") as output:
+                output.write(token + "\n")
+            sys.stderr.write(f"Yeni ingest token'i olusturuldu: {path}\n"
+                             "Telefondaki Authorization basligina 'Bearer ' ve bu dosyadaki degeri yazin.\n")
+            return token
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | binary)
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+        # Inspect the descriptor before wrapping it: a directory opens fine on POSIX but cannot be
+        # wrapped or read, and every refusal must close the descriptor.
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise argparse.ArgumentTypeError(f"token dosyasi duz bir dosya olmali: {path}")
+            if os.name != "nt" and info.st_uid != os.geteuid():
+                raise argparse.ArgumentTypeError(f"token dosyasi baska bir hesaba ait: {path}")
+            if os.name != "nt" and info.st_mode & 0o077:
+                raise argparse.ArgumentTypeError(
+                    f"token dosyasini baska hesaplar da okuyabiliyor; once su komutu calistirin: chmod 600 {path}")
+            with os.fdopen(fd, "rb") as handle:
+                fd = None
+                raw = handle.read(INGEST_TOKEN_FILE_MAX_BYTES + 1)
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if len(raw) > INGEST_TOKEN_FILE_MAX_BYTES:
+            raise argparse.ArgumentTypeError(f"token dosyasi cok buyuk: {path}")
+        try:
+            token = raw.decode("utf-8-sig").strip()
+        except UnicodeDecodeError:
+            raise argparse.ArgumentTypeError(f"token dosyasi UTF-8 metin degil: {path}") from None
+    if not token or "\n" in token or "\r" in token:
+        raise argparse.ArgumentTypeError("token dosyasi tek satirlik bir token icermeli")
+    return token
+
+
 class ArgumentParsingError(Exception):
     pass
 
@@ -2087,7 +2156,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     ingest_server = sub.add_parser("ingest-server", help="Local-first HTTP ingest server for mobile captures")
     ingest_server.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default 127.0.0.1)")
     ingest_server.add_argument("--port", type=int, default=8484, help="Port to listen on (default 8484)")
-    ingest_server.add_argument("--token", help="Optional Bearer token for authentication")
+    ingest_server.add_argument("--token-file", dest="token", type=ingest_token_file, metavar="PATH",
+                               help="Read the Bearer token from a private file (created with a random token "
+                                    "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works")
+    ingest_server.add_argument("--token", dest="token", type=ingest_token_on_argv, metavar="TOKEN",
+                               help="Refused: other local accounts can read the command line; use --token-file")
     bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
     bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
     bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")
