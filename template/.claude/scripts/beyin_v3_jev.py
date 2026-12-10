@@ -4,13 +4,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import tempfile
+import threading
 import time
 
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
-from beyin_v3 import PackedContext, effective_visibility, pack_context, pack_widened
+from beyin_v3 import PackedContext, _status_allowed, effective_visibility, pack_context, pack_widened
 
 
 AUTO_CONTEXT_AUDIT_FILE = 'jev-auto-context-audit.json'
@@ -74,16 +76,27 @@ def _write_audit_log(state_dir, entry):
         pass
 
 
-def _strings(value):
+_EMBEDDED_JSON_DEPTH = 4
+
+
+def _strings(value, depth=0):
     if isinstance(value, str):
         yield value
+        # Card statements and source_context() are JSON text inside a string field. Their
+        # escaped form hides a line-leading key, so the plain strings inside are scanned too.
+        if depth < _EMBEDDED_JSON_DEPTH and value[:1] in ('{', '['):
+            try:
+                inner = json.loads(value)
+            except (ValueError, RecursionError):
+                return
+            yield from _strings(inner, depth + 1)
     elif isinstance(value, dict):
         for key, item in value.items():
             yield str(key)
-            yield from _strings(item)
+            yield from _strings(item, depth)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from _strings(item)
+            yield from _strings(item, depth)
 
 
 def _safe(store, value):
@@ -93,6 +106,20 @@ def _safe(store, value):
     _, count = redact(text, store.state_dir)
     if count:
         raise ValueError('advisor_sensitive_input')
+
+
+def _holds_secret(store, record):
+    """Sendability is decided on the whole indexed record, before any excerpt is cut.
+
+    A card is a window of the note; a window edge can drop the part a pattern needs (a key's
+    BEGIN line, the name before `=`), so the cut card alone can look clean. Any failure counts
+    as a match: the record then stays local.
+    """
+    parts = [record.get('text')] + [record.get(k) for k in ('title', 'project', 'status', 'kind', 'updated_at')]
+    try:
+        return bool(redact('\n'.join(str(p) for p in parts if p is not None), store.state_dir)[1])
+    except (ValueError, OSError, TypeError):
+        return True
 
 
 def _fresh(store, records):
@@ -214,11 +241,20 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         return result
     records = store.candidates(query, **params, limit=MANUAL_POOL)
     before = _signature(records)
-    remote = [r for r in records if remote_allowed(r)]
+    strict_pool = store.candidates(query, **params, strict=True, limit=MANUAL_POOL)
+    held = {}
+
+    def withheld(record):
+        # A note holding a secret anywhere is local-only data, whichever excerpt would be cut.
+        if not remote_allowed(record):
+            return True
+        if record['id'] not in held:
+            held[record['id']] = _holds_secret(store, record)
+        return held[record['id']]
+    remote = [r for r in records if not withheld(r)]
     # A local-only note needs meaningful local evidence; common-word matches don't
     # gain unconditional admission merely because the provider cannot inspect them.
-    local_only = [r for r in store.candidates(query, **params, strict=True, limit=MANUAL_POOL)
-                  if not remote_allowed(r)]
+    local_only = [r for r in strict_pool if withheld(r)]
     try:
         cards = [dict(id=r['id'], title=str(r.get('title') or '')[:160], statement=json.dumps(dict(text=card_excerpt(r, query, project, MANUAL_EXCERPT, fill=True),
                       excerpt_truncated=len(r['text']) > MANUAL_EXCERPT, project=r.get('project'), status=r.get('status'), updated_at=r.get('updated_at')), ensure_ascii=False),
@@ -259,6 +295,11 @@ AUTO_EXCERPT = 600
 AUTO_POOL = 8
 AUTO_SCAN = 64  # loose candidates looked at per order before AUTO_POOL cards are chosen (#533)
 AUTO_LIMIT = 5
+# timeout_cap is the whole budget the hook can give: local work before the call, the provider's
+# wait and the re-checks after it. AUTO_RESERVE is held back for the work after the answer; a
+# call that could wait less than AUTO_MIN_WAIT is not made.
+AUTO_RESERVE = 0.25
+AUTO_MIN_WAIT = 0.15
 # Live synthetic calibration: greetings scored <= 0.16 on the gate and real topics >= 0.39;
 # past the gate, off-topic notes stayed <= 0.31 and on-topic ones >= 0.76. A strict local match
 # already has lexical evidence, so it is kept unless clearly off topic. A loose match enters
@@ -366,6 +407,31 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
     return text[:limit]
 
 
+def _within(seconds, function, *args, **kwargs):
+    """function's result, or None when it does not finish within seconds.
+
+    It runs on a daemon thread, as the client bounds a provider call: a late result is
+    dropped, nothing waits for it, and it ends with the hook process.
+    """
+    if seconds <= 0:
+        return None
+    output = queue.Queue(maxsize=1)
+
+    def call():
+        try:
+            output.put((True, function(*args, **kwargs)))
+        except Exception as exc:
+            output.put((False, exc))
+    threading.Thread(target=call, daemon=True).start()
+    try:
+        success, value = output.get(timeout=seconds)
+    except queue.Empty:
+        return None
+    if not success:
+        raise value
+    return value
+
+
 def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None):
     """Per-turn hook path: strict local matches plus a loose lexical pool, judged in one call.
 
@@ -374,7 +440,15 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     loose pool passes the same visibility, trust, freshness and supersession gates; only the
     word-overlap bar is lower, and a loose record enters only above AUTO_RESCUE. Any failure
     or doubt returns the strict result untouched.
+
+    timeout_cap bounds the whole call, local work included: the hook passes what is left of
+    its own budget, so out of time means the strict result, never a later hook.
     """
+    deadline = time.monotonic() + timeout_cap
+
+    def left():
+        return deadline - time.monotonic()
+
     mode = client.inspect_config(store.state_dir)
     if (not mode['valid'] or mode['mode'] == 'off' or 'auto_context' not in mode['features']
             or not isinstance(query, str) or len(query.strip()) < AUTO_MIN_CHARS):
@@ -386,9 +460,14 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     strict = _unclipped(context)
     if any(r.get('visibility') == 'private' for r in strict):
         return context
-    eligible = _eligible(store, project)
+    # The gates read only the records involved, not the whole index (one decode, no file reads
+    # beyond these sources); a full pass per turn grew with the vault past the hook's limit.
+    indexed = store._records()
+    eligible = _eligible(store, project, ids={r['id'] for r in strict}, records=indexed)
     valid_strict = [eligible[r['id']] for r in strict if r['id'] in eligible]
     if _signature(strict) != _signature(valid_strict):
+        if left() < AUTO_RESERVE + AUTO_MIN_WAIT:
+            return context
         context = store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
         strict = _unclipped(context)
     known = {r['id'] for r in strict}
@@ -414,21 +493,46 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     # Filter before the cutoff (#533): session logs, strict matches and local-only notes used to
     # take places in the first 2 * AUTO_POOL hits and were dropped only afterwards, leaving the
     # remote slots empty. The store ranks every match anyway; a longer slice costs nothing.
-    by_words = [r for r in store.candidates(query, project=project, limit=AUTO_SCAN) if loose_admissible(r)]
+    # The loose scan ranks the whole index, as the hook's strict pass did; on a large vault it
+    # alone can outlast the budget, so it gets only what is left and is abandoned past that.
+    found = _within(left() - AUTO_RESERVE - AUTO_MIN_WAIT, store.candidates, query, project=project, limit=AUTO_SCAN)
+    if found is None or left() < AUTO_RESERVE + AUTO_MIN_WAIT:
+        return context
+    by_words = [r for r in found if loose_admissible(r)]
     # A second, passage-level order puts a long note whose one section answers the prompt next
     # to the short notes whole-note BM25 prefers. The orders alternate, so the first word match
     # keeps its slot; the same gates apply to both, and the cards sent stay AUTO_POOL.
-    by_passage = [eligible[i] for i in loose_ranking(store, query, project, AUTO_SCAN)
-                  if i in eligible and loose_admissible(eligible[i])]
+    ranked_ids = loose_ranking(store, query, project, AUTO_SCAN)
+    passage_pool = _eligible(store, project, ids=set(ranked_ids), records=indexed) if ranked_ids else {}
+    by_passage = [passage_pool[i] for i in ranked_ids
+                  if i in passage_pool and loose_admissible(passage_pool[i])]
     loose_remote = _interleave([by_words, by_passage])
+
+    # The secret gate reads each record whole, before a card window can hide part of a secret.
+    # A strict record may be a passage of its note, so the indexed note is read as well.
+    # Only records about to take a slot are scanned; a withheld one stays local.
+    whole = {r.get('id'): r for r in indexed}
+    withheld = []
+
+    def clean(records, slots):
+        chosen = []
+        for record in records:
+            if len(chosen) >= slots:
+                break
+            note = whole.get(record['id'], record)
+            if _holds_secret(store, record) or (note is not record and _holds_secret(store, note)):
+                withheld.append(record['id'])
+            else:
+                chosen.append(record)
+        return chosen
 
     # Strict records have verified lexical matches and take precedence in the advisor pool.
     strict_remote = [r for r in strict if sendable(r)]
 
     # Fill up to AUTO_POOL with remote-allowed candidates: strict first, then loose.
-    evaluated_strict = strict_remote[:AUTO_POOL]
+    evaluated_strict = clean(strict_remote, AUTO_POOL)
     remaining_slots = max(0, AUTO_POOL - len(evaluated_strict))
-    evaluated_loose = loose_remote[:remaining_slots]
+    evaluated_loose = clean(loose_remote, remaining_slots)
 
     from beyin_v3_evidence import loose_passages, loose_delivery, card_excerpt as passage_card
     wider = dict(getattr(context, 'wider', {}))
@@ -451,6 +555,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
 
     keys = {'k' + str(i): r for i, r in enumerate(remote_pool) if str(r.get('text', '')).strip()}
     if not keys:
+        if withheld:
+            client.log_event(store.state_dir, dict(event='auto_context', mode=mode['mode'], strict=0, loose=0,
+                                                   outcome='skipped_sensitive'))
         return context
     before = _signature(records)
 
@@ -475,14 +582,22 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         client.log_event(store.state_dir, dict(outcome, outcome='skipped_sensitive'))
         return context
     if not _fresh(store, records):
+        if left() < AUTO_RESERVE:
+            return context
         return store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
+    # The provider waits only for what local work left, less the reserve for the checks below.
+    wait = min(timeout_cap, left() - AUTO_RESERVE)
+    if wait < AUTO_MIN_WAIT:
+        return context
     advice = client.evaluate(store.state_dir, query[:AUTO_PROMPT], cards, scope='project:' + project if project else 'auto', purpose='auto_context',
                              source_versions={k: _signature([r])[r['id']] for k, r in keys.items()},
-                             transport=transport, timeout_cap=timeout_cap, source_guard=_source_guard(store, records, project))
+                             transport=transport, timeout_cap=wait, source_guard=_source_guard(store, records, project))
     # Reapply index-only permissions/scope/supersession too, even on transport failure.
-    current = _eligible(store, project)
+    current = _eligible(store, project, ids={r['id'] for r in records})
     surviving = [current[r['id']] for r in records if r['id'] in current]
     if before != _signature(surviving) or not _fresh(store, records):
+        if left() <= 0:
+            return context
         return store.context_for(harness, query, project=project, strict=True, budget_chars=budget_chars)
     if client.inspect_config(store.state_dir) != mode:
         return context
@@ -575,7 +690,22 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     return result
 
 
-def _eligible(store, project):
+def _eligible(store, project, ids=None, records=None):
+    """Records that pass the runtime gates: scope, visibility, trust, freshness, supersession, status.
+
+    With `ids`, only those records are checked: one index decode and a read of their sources,
+    instead of every source in the vault. Supersession is still resolved over the whole index,
+    and a homepage-dependent subset falls back to the full pass. `records` reuses an index
+    already decoded in the same step.
+    """
+    if ids is not None:
+        everything = store._records() if records is None else records
+        wanted = [r for r in everything if r.get('id') in ids]
+        if not store._homepage_dependent(wanted):
+            passed, _stale = store._eligible('internal', project, records=wanted)
+            superseded = store._superseded_ids(everything)
+            return {r['id']: r for r in passed if r['id'] not in superseded
+                    and _status_allowed(r, None) and not r.get('text_truncated')}
     # Existing runtime gates enforce scope, visibility, trust, freshness and supersession.
     eligible = store._retrieve('', project=project, audience='internal',
                                limit=100000, budget_chars=10000000, snapshot=True)['records']
@@ -588,7 +718,7 @@ def _source_guard(store, records, project):
     versions = _signature(records)
 
     def ready():
-        current = _eligible(store, project)
+        current = _eligible(store, project, ids={r['id'] for r in records})
         return (all(r['id'] in current for r in records) and
                 versions == _signature([current[r['id']] for r in records]) and
                 _fresh(store, records))
