@@ -1,8 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import sqlite3
 import stat
 import sys
@@ -23,7 +26,23 @@ import beyin_v3_record_meta as rmeta
 import beyin_v3_sync as sync_mod
 
 
+def signature_checks():
+    """Count the settled signatures verify_records_freshness compares instead of hashing.
+
+    stat_signature is only reached once a source has a settled signature row, the same id and
+    the same record_meta hash, so a non-zero count means the fast freshness path answered.
+    Where signatures cannot prove the bytes (Windows) the count must stay zero.
+    """
+    return mock.patch.object(rmeta, "stat_signature", wraps=rmeta.stat_signature)
+
+
 class FastSyncAndRecordMetaTest(unittest.TestCase):
+    def assertFreshnessPath(self, checks, unchanged):
+        if rmeta.SIGNATURE_PROVES_CONTENT:
+            self.assertGreaterEqual(checks.call_count, unchanged, "the fast freshness path did not answer")
+        else:
+            self.assertEqual(checks.call_count, 0, "signatures must not stand in for SHA-256 here")
+
     def test_triggers_and_record_meta_preserve_begin_immediate_transaction(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -234,7 +253,9 @@ class FastSyncAndRecordMetaTest(unittest.TestCase):
             # Add .git inside proj/ WITHOUT running sync; file stat itself is unchanged.
             (vault / "proj" / ".git").mkdir()
             ro = v3.MemoryStore(state, vault, read_only=True)
-            eligible, stale_count = ro._eligible("internal", None)
+            with signature_checks() as checks:
+                eligible, stale_count = ro._eligible("internal", None)
+            self.assertFreshnessPath(checks, 24)
             sources = {r["source"] for r in eligible}
             self.assertNotIn("proj/secret.md", sources)
             self.assertEqual(stale_count, 1)
@@ -273,7 +294,9 @@ class FastSyncAndRecordMetaTest(unittest.TestCase):
             eng.sync()
 
             # Passing the stale record snapshot to _eligible must detect the SHA mismatch and drop flip.md.
-            eligible, stale_count = ro._eligible("internal", None, records=old_records)
+            with signature_checks() as checks:
+                eligible, stale_count = ro._eligible("internal", None, records=old_records)
+            self.assertFreshnessPath(checks, 24)
             sources = {r["source"] for r in eligible}
             self.assertNotIn("flip.md", sources)
             self.assertEqual(stale_count, 1)
@@ -371,6 +394,186 @@ class FastSyncAndRecordMetaTest(unittest.TestCase):
                     row = db.execute("SELECT value FROM metadata WHERE key='index_unreadable_sources'").fetchone()
                 self.assertEqual(json.loads(row[0]) if row else [], ["notlar/gizli.md"])
                 self.assertEqual(eng.sync()["status"], "succeeded")
+
+
+class SeededRandomParityTest(unittest.TestCase):
+    """Fixed-seed random edits: the fast paths must give the answer of the exact paths.
+
+    Each round applies random edits (same-size in-place edits, growing edits, atomic replace,
+    rename, delete, add, internal <-> private flips of the same size, touch, a same-size rewrite
+    with its mtime set back) and then compares, with the fast paths shown to be in use:
+    - before sync, _eligible on the fast freshness path against the SHA-256 path and against
+      the bytes on disk;
+    - after sync, the index against a fresh index built from scratch, including context_for;
+    - on an unchanged vault, that _fast_unchanged_scan answered and changed nothing.
+    The settle window is shortened so the test stays quick; the logic it guards is the same.
+    """
+
+    SEED = 20261210
+    ROUNDS = 10
+    NOTES = 40
+    WINDOW_NS = 300_000_000
+    QUERIES = ("kestrel", "orchard granite", "ledger", "violet harbor")
+    WORDS = ("kestrel orchard granite ledger violet harbor amber copper meadow quartz falcon "
+             "lantern summit willow cobalt saffron").split()
+
+    def _body(self, rng, visibility, title):
+        words = " ".join(rng.choice(self.WORDS) for _ in range(rng.randint(4, 12)))
+        return f"---\ntitle: {title}\nvisibility: {visibility}\n---\n{words}\n"
+
+    @staticmethod
+    def _same_size(text, rng):
+        head, _, body = text.rpartition("---\n")
+        chars = list(body)
+        positions = [i for i, c in enumerate(chars) if c.isalpha()]
+        for i in rng.sample(positions, min(3, len(positions))):
+            chars[i] = rng.choice("abcdefghijklmnopqrstuvwxyz")
+        return head + "---\n" + "".join(chars)
+
+    def _mutate(self, rng, vault, live, counter):
+        op = rng.choice(("same_size", "grow", "replace", "rename", "delete", "add",
+                         "flip", "touch", "restore_mtime"))
+        if op == "restore_mtime" and not rmeta.SIGNATURE_PROVES_CONTENT:
+            # Sync's signature cache (unchanged from main) cannot see this edit on Windows
+            # either; SameSizeRewriteTest covers what readers deliver there.
+            op = "same_size"
+        if op == "add" or not live:
+            counter[0] += 1
+            name = f"yeni/n{counter[0]:03d}.md" if rng.random() < 0.5 else f"n{counter[0]:03d}.md"
+            path = vault / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(self._body(rng, rng.choice(("internal", "public", "private")), name).encode())
+            live.add(name)
+            return op
+        name = rng.choice(sorted(live))
+        path = vault / name
+        text = path.read_text(encoding="utf-8")
+        if op in ("same_size", "restore_mtime"):
+            before = os.stat(path)
+            new = self._same_size(text, rng)
+            with open(path, "r+", encoding="utf-8", newline="") as handle:
+                handle.write(new)
+            if op == "restore_mtime":
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        elif op == "grow":
+            path.write_bytes((text + rng.choice(self.WORDS) + "\n").encode())
+        elif op == "replace":
+            temp = path.with_name(path.name + ".tmp")
+            temp.write_bytes((text + "replaced\n").encode())
+            os.replace(temp, path)
+        elif op == "rename":
+            target = name[:-3] + "r.md"
+            path.rename(vault / target)
+            live.discard(name)
+            live.add(target)
+        elif op == "delete":
+            path.unlink()
+            live.discard(name)
+        elif op == "flip":
+            if "visibility: internal\n" in text:
+                new = text.replace("visibility: internal\n", "visibility: private \n", 1)
+            elif "visibility: private \n" in text:
+                new = text.replace("visibility: private \n", "visibility: internal\n", 1)
+            else:
+                new = text
+            with open(path, "r+", encoding="utf-8", newline="") as handle:
+                handle.write(new)
+        elif op == "touch":
+            os.utime(path)
+        return op
+
+    @staticmethod
+    def _view(store):
+        return {r["source"]: (r["source_sha256"], v3.effective_visibility(r), r.get("title"))
+                for r in store._records()}
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _scan_spy(eng):
+        """Collect what each _fast_unchanged_scan call returned (None means the full scan ran)."""
+        answers, real = [], eng._fast_unchanged_scan
+
+        def spy(*args, **kwargs):
+            answers.append(real(*args, **kwargs))
+            return answers[-1]
+
+        with mock.patch.object(eng, "_fast_unchanged_scan", spy):
+            yield answers
+
+    def _eligible_both(self, store):
+        with signature_checks() as checks:
+            fast, fast_stale = store._eligible("internal", None)
+        with mock.patch.object(v3.MemoryStore, "FAST_FRESHNESS_MIN_RECORDS", 10 ** 9):
+            exact, exact_stale = store._eligible("internal", None)
+        return ({r["id"] for r in fast}, fast_stale), ({r["id"] for r in exact}, exact_stale), checks.call_count
+
+    def test_seeded_random_edits_fast_and_exact_paths_agree(self):
+        rng = random.Random(self.SEED)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(sync_mod, "RACY_WINDOW_NS", self.WINDOW_NS):
+            root = Path(td)
+            vault, state = root / "vault", root / "state"
+            vault.mkdir()
+            state.mkdir()
+            live, counter = set(), [0]
+            for i in range(self.NOTES):
+                name = f"n{i:03d}.md"
+                vis = "private" if i % 7 == 0 else "public" if i % 5 == 0 else "internal"
+                (vault / name).write_bytes(self._body(rng, vis, name).encode())
+                live.add(name)
+            counter[0] = self.NOTES
+            eng = sync_mod.SyncEngine(vault, state)
+            pause = self.WINDOW_NS / 1e9 + 0.1
+            ops_seen, fast_checks = set(), 0
+            eng.sync()
+            time.sleep(pause)
+            eng.sync()
+            for round_no in range(self.ROUNDS):
+                ops = [self._mutate(rng, vault, live, counter) for _ in range(rng.randint(1, 4))]
+                ops_seen.update(ops)
+                where = f"round {round_no}: {ops}"
+
+                ro = v3.MemoryStore(state, vault, read_only=True)
+                fast, exact, checks = self._eligible_both(ro)
+                self.assertEqual(fast, exact, where)
+                fast_checks += checks
+                # Only records whose bytes on disk still hash to the indexed value are delivered.
+                for record in ro._records():
+                    path = vault / record["source"]
+                    try:
+                        same = hashlib.sha256(path.read_bytes()).hexdigest() == record["source_sha256"]
+                    except OSError:
+                        same = False
+                    if record["id"] in fast[0]:
+                        self.assertTrue(same, (where, record["source"]))
+
+                # Something changed on disk: the unchanged-vault shortcut must not answer.
+                with self._scan_spy(eng) as answers:
+                    self.assertEqual(eng.sync()["status"], "succeeded", where)
+                self.assertTrue(answers and all(a is None for a in answers), (where, answers))
+                time.sleep(pause)
+                settled = eng.sync()
+                # Nothing changed since: the shortcut must answer and keep every record.
+                with self._scan_spy(eng) as answers:
+                    unchanged = eng.sync()
+                self.assertEqual(answers, [settled["indexed"]], where)
+                self.assertEqual((unchanged["indexed"], unchanged["deleted"]), (settled["indexed"], 0), where)
+
+                fresh_state = root / f"fresh-{round_no}"
+                fresh_state.mkdir()
+                fresh = sync_mod.SyncEngine(vault, fresh_state)
+                fresh.sync()
+                self.assertEqual(self._view(eng.store), self._view(fresh.store), where)
+                fresh_ro = v3.MemoryStore(fresh_state, vault, read_only=True)
+                for query in self.QUERIES:
+                    mine = ro.context_for("claude", query, explicit=True)
+                    theirs = fresh_ro.context_for("claude", query, explicit=True)
+                    self.assertEqual([r["source"] for r in mine["records"]],
+                                     [r["source"] for r in theirs["records"]], (where, query))
+            self.assertGreaterEqual(len(ops_seen), 7, ops_seen)
+            if rmeta.SIGNATURE_PROVES_CONTENT:
+                self.assertGreater(fast_checks, 0, "the fast freshness path never answered")
+            else:
+                self.assertEqual(fast_checks, 0)
 
 
 class SignatureSchemaSharedTest(unittest.TestCase):
