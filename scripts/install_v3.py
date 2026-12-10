@@ -667,6 +667,77 @@ def conflict_case(current):
     return "deleted" if current is None else "content differs"
 
 
+def import_bypasses(vault, names):
+    """Files that Python would run in place of the installed engine modules among `names`.
+
+    Bytecode in __pycache__ is loaded without reading the source when it is an unchecked-hash
+    .pyc, or when its recorded mtime and size match. For an import by name, a package folder or
+    a native extension of the same name wins over the .py. Beyin writes none of these into a
+    vault (every entry point turns bytecode writing off), so in a vault they came from somewhere
+    else, and the verified bytes would not be what runs. `names` are the planned paths with links
+    resolved, so a linked folder is checked where its files really are. Every folder but the vault
+    root is checked: the vault-root beyin.py runs as a script, and Python never reads a cache for that.
+
+    Returns (caches, shadows): cache files to delete, and vault-relative shadow names, which stop
+    the install like any other unmanaged file instead of being deleted. A folder that cannot be
+    checked is a shadow too: Python opens a cache file by its path, which needs no listing, so a
+    folder the installer cannot list, or a cache folder it cannot delete from, fails closed."""
+    caches, shadows, folders = [], [], {}
+    for name in names:
+        folder, _, filename = name.rpartition("/")
+        if folder and filename.endswith(".py"):
+            folders.setdefault(folder, set()).add(filename[:-3])
+    for folder, stems in sorted(folders.items()):
+        directory = vault / folder
+        try:
+            entries = {entry.name: entry for entry in os.scandir(directory)}
+        except FileNotFoundError:
+            continue  # a first install creates the folder: nothing in it yet
+        except OSError:
+            shadows.append(folder)
+            continue
+        # Only Beyin's own modules are imported by name, from the scripts folder (the import guard).
+        by_name = [stem for stem in stems if stem == "beyin_v3" or stem.startswith("beyin_v3_")]
+        for entry_name, entry in sorted(entries.items()):
+            if any((entry_name == stem and _folder_or_unknown(entry)) or
+                   (entry_name.startswith(stem + ".") and entry_name.endswith((".so", ".pyd")))
+                   for stem in by_name):
+                shadows.append(folder + "/" + entry_name)
+        # Python opens <folder>/__pycache__/<stem>.<tag>.pyc by path. A file system that ignores
+        # letter case (the macOS and Windows default) resolves that path to any spelling of either
+        # name, so both are compared caseless; on one that does not, a wider match only drops
+        # bytecode Python rebuilds anyway.
+        prefixes = tuple(stem.casefold() + "." for stem in stems)
+        for cache_name, cache in sorted(entries.items()):
+            if cache_name.casefold() != "__pycache__" or not _folder_or_unknown(cache):
+                continue
+            try:
+                # A linked cache folder (symlink or junction) is never entered: it may lead out of the vault.
+                expected = os.path.normcase(os.path.join(os.path.realpath(directory), cache_name))
+                if cache.is_symlink() or os.path.normcase(os.path.realpath(cache.path)) != expected:
+                    raise OSError("linked cache folder")
+                found = [Path(entry.path) for entry in os.scandir(cache.path)
+                         if entry.name.casefold().endswith(".pyc") and entry.name.casefold().startswith(prefixes)
+                         and not entry.is_dir(follow_symlinks=False)]
+                # The files are deleted after the plan has passed; a folder that keeps them would
+                # stop the install halfway, so it stops the plan instead.
+                if found and not os.access(cache.path, os.W_OK | os.X_OK):
+                    raise OSError("cache folder cannot be changed")
+            except OSError:
+                shadows.append(folder + "/" + cache_name)
+                continue
+            caches.extend(found)
+    return caches, shadows
+
+
+def _folder_or_unknown(entry):
+    """Whether a scanned entry is a folder (following a link); one that cannot be checked counts."""
+    try:
+        return entry.is_dir()
+    except OSError:
+        return True
+
+
 def foreign_skill(vault, manifest, name, content):
     """True when a same-named skill no install recorded is already in the vault (#589).
 
@@ -1449,6 +1520,8 @@ On an empty local context search, use a configured note-language hint to retry w
                       stock_legacy_runner(name, digest(current), legacy_hashes.get(name)))
             if not semantic and not legacy:
                 conflicts.append("Unmanaged file conflict " + name)
+    stale_bytecode, shadows = import_bypasses(vault, set(planned) | set(manifest.get("files", {})))
+    conflicts.extend("Unmanaged file conflict " + name for name in shadows)
     if conflicts:
         message = "; ".join(conflicts)
         if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):
@@ -1525,6 +1598,15 @@ On an empty local context search, use a configured note-language hint to retry w
             rebound["unusable"] = unusable
     elif rebind_state:
         repaired = repair_bound_logs(state, vault)
+    # Bytecode is a disposable cache that Python rebuilds from the verified source, so it needs
+    # no journal: removing it first means the next run cannot load anything but those bytes.
+    for path in stale_bytecode:
+        path.unlink(missing_ok=True)
+    for folder in sorted({path.parent for path in stale_bytecode}):
+        try:
+            folder.rmdir()
+        except OSError:
+            pass  # still holds other files: left as it is
     spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     operations = []
@@ -1566,6 +1648,8 @@ On an empty local context search, use a configured note-language hint to retry w
     if kept_user_skills:
         # The user's own skill under a shipped name: left as it is, never mirrored over.
         result['skills']['kept_user_skills'] = kept_user_skills
+    if stale_bytecode:
+        result['removed_bytecode'] = sorted(path.relative_to(vault).as_posix() for path in stale_bytecode)
     if rebound:
         result['rebound'] = rebound
     if repaired:
