@@ -248,8 +248,11 @@ Düzeltme dört parçadır:
   kurallar ve yalnız özetiyle gelen konular dahil). Etkin kimlik dosyası yalnız bu işaretle geliyorsa ya da 400 karakterin altına
   kırpılıyorsa `companion_opening.status` `warn` olur ve `--human` çıktısında tek satır görünür.
   Bu durumda kimliğin kendi boyutu belirleyici değildir: açılış payını önce `Kurallar.md`, en
-  yeni devir kartı ve konu özeti alır (#528). Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu
-  değiştirmez ve hiçbir dosya yazmaz.
+  yeni devir kartı ve konu özeti alır (#528). Onlardan kalan yer, bilgi haritası, receipt, eski
+  kartlar ve kırpılan açılışta gelen vadesi gelmiş görev özeti gibi isteğe bağlı parçalardan önce
+  etkin kimliğe gider; kimliğin bu korunan payı bütçenin en çok dörtte biridir (`IDENTITY_SHARE`,
+  #1239). Kurallar, en yeni kart ve konuların sonraki adımları bu paydan etkilenmez. Bu ölçüm de
+  bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`
@@ -302,6 +305,30 @@ Düzeltme dört parçadır:
   büyür. `Kararlar.md` `visibility: internal` bir nottur, arşivin aksine aramaya ve bağlama
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
   kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
+- **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
+  `**Open:**`; etiketi yalnız `iş`, `işler`, `is`, `isler`, `kalan`, `item(s)`, `work`, `task(s)`, `görevler`,
+  `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi
+  olabilir, kod bloğu içindekiler, `**Açıklama:**` ve `**Açık kaynak:**` sayılmaz) kart canlı
+  dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
+  başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
+  yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Etiket liste işareti olmadan
+  tek başına duruyorsa altındaki aynı girintideki maddeler de aktarılır (etiketle liste arasında boş
+  satır olabilir), metni `**Alan:**` gibi bir
+  kart alanıyla başlayan madde ve `* * *`, `---` gibi yatay ayraç listeyi bitirir. Alt satıra sarılan
+  madde metni bütün olarak alınır, iç içe alt madde üst maddesiyle arşivde kalır ve sonraki
+  kardeş madde yine aktarılır. Değeri yalnız bir yer tutucu olan satır ya da madde (`yok`, `none`,
+  `n/a`, `-`, `hiç`, `kalmadı`, `nothing`; büyük/küçük harf ve sondaki nokta fark etmez) aktarılmaz.
+  Yalnız çalıştırma anından en çok 14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi
+  kelimesine kalır. Aynı metin
+  `Threads.md`'nin aktif bölümünde zaten varsa eklenmez; kapalı bölümdeki aynı metin yeni açık işi
+  engellemez. Aktarım yazılamazsa kart canlıda kalır, durum
+  `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
+  veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan bir Last-Session yalnız uzak
+  modele kapalı bir `Threads.md`'ye aktarılır. Sync'in reddettiği (birleştirme işaretli ya da ön
+  bilgisi bozuk) `Threads.md` varken kart canlıda kalır. Aynı madde sayılması için metnin Threads'te
+  satır, madde, etiket ya da cümle başından satır sonuna kadar bütün olarak durması gerekir; başka bir
+  cümlenin içindeki sözcük sayılmaz. Rapor `open_items_carried` (`--dry-run`'da
+  `open_items_planned`) sayısını verir.
 
 `tests/v3_companion_hygiene_test.py` sentetik verilerle #96'daki iki biçimi (en üste eklenen
 tarihli paragraflar ve budanmamış `## Previous Sessions`; konu başına onlarca tarihli
