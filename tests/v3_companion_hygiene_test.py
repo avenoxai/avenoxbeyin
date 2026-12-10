@@ -1431,14 +1431,14 @@ class CompactionRaceTest(unittest.TestCase):
                 main_line, project_line = notice.splitlines()
                 self.assertIn('Last-Session.md', main_line)
                 self.assertIn('fresh cards' if parallel else 'companion-compact', main_line)
-                self.assertIn('projects/demo/Threads.md is 8100 chars', project_line)
+                self.assertIn('"projects/demo/Threads.md" is 8100 chars', project_line)
                 self.assertIn('separate archive note', project_line)
                 self.assertNotIn('companion-compact', project_line)
 
         self.live.unlink()
         report = companion_module.hygiene(self.vault, self.state, include_projects=True)
         notice = companion_module.hygiene_notice(report)
-        self.assertIn('projects/demo/Threads.md is 8100 chars', notice)
+        self.assertIn('"projects/demo/Threads.md" is 8100 chars', notice)
         self.assertNotIn('companion-compact', notice)
 
     def test_project_handoff_notice_defers_archiving_during_parallel_sessions(self):
@@ -1452,7 +1452,7 @@ class CompactionRaceTest(unittest.TestCase):
         main_line, project_line = companion_module.hygiene_notice(report, parallel=True).splitlines()
         self.assertIn('Threads.md is 8100 chars', main_line)
         self.assertIn('companion-compact', main_line)
-        self.assertIn('projects/demo/Last-Session.md is 3100 chars', project_line)
+        self.assertIn('"projects/demo/Last-Session.md" is 3100 chars', project_line)
         self.assertIn('After other sessions finish', project_line)
         self.assertNotIn('companion-compact', project_line)
 
