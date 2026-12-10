@@ -68,6 +68,17 @@ URL_SECRETS = (
     # An e-mail address as the user name, as in SMTP and IMAP URLs.
     'smtp://user@example.com:Xy7k#' + PW + '@smtp.example.com:587',
     'smtps://ali@firma.com.tr:Sifre?' + PW + '@mail.firma.com.tr:465/',
+    # An inner @ in the password whose label looks like a host and is followed by a quote or a
+    # separator is not the host either; the last @ before the path is.
+    'postgres://u:P@ss.w0rd"' + PW + '@db.example.com/app',
+    "postgres://u:Ali@ev.tr'nin2024" + PW + '@db.example.com/app',
+    "mysql://root:Adm1n@corp.io'24" + PW + '@localhost:3306/app',
+    'mysql://root:x7@Ws:9)Tq' + PW + '@localhost:3306/app',
+    'DATABASE_URL=postgresql://app:Pa@ss:5432,' + PW + '@db.internal:5432/app',
+    'mysql://root:x7@Ws:9]Tq' + PW + '@10.0.0.5:3306/app',
+    'postgres://u:P@ss:12;' + PW + '@db.example.com/app',
+    'postgres://u:P@ss:12>' + PW + '@db.example.com/app',
+    'postgres://u:P@ss:12\\' + PW + '@db.example.com/app',
 )
 URL_TEXT = (
     'https://example.com/path?x=a:b@c',
@@ -272,6 +283,29 @@ class SecretValuePatternsTest(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertNotIn('kL9a', result)
 
+    def test_powershell_backtick_escaped_quote_stays_in_the_value(self):
+        # PowerShell escapes a quote inside a double-quoted string with a backtick: the value
+        # goes on to its real closing quote, whatever the length of the part before the escape.
+        for text, expected in (
+                ('$env:DB_PASSWORD = "Xy7k`"L9amN2pQ"', '$env:[REDACTED]'),
+                ('[Environment]::SetEnvironmentVariable("API_KEY","Xy7k`"L9amN2pQ","User")',
+                 '[Environment]::[REDACTED],"User")'),
+                ('setx API_KEY "Xy7k`"L9amN2pQ"', '[REDACTED]'),
+                ('$Password = "Pa`"ss`$w0rdL9amN2pQ"', '$[REDACTED]'),
+                ('$env:DB_PASSWORD = "Xy7kL9am`"N2pQ4567"', '$env:[REDACTED]'),
+                ('mysql --password "Xy7k`"L9amN2pQ" -h db', 'mysql [REDACTED] -h db'),
+                ('{"password":"Xy7k`"L9amN2pQ","user":"ahmet"}', '{[REDACTED],"user":"ahmet"}')):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+                self.assert_secret(text, ('L9amN2pQ', 'N2pQ4567'))
+        # A value that really ends with a backtick before its closing quote is still hidden.
+        result, count = redact('{"password":"Synth3tic`","user":"x"}', self.state)
+        self.assertEqual(count, 1)
+        self.assertNotIn(PW, result)
+        # Inline code around a value stays outside it, as before.
+        self.assertEqual(redact('`password="Xy7kL9amN2pQ"` ayarla', self.state),
+                         ('`[REDACTED]` ayarla', 1))
+
     def test_any_space_but_a_line_break_may_surround_the_separator(self):
         for space in (' ', ' ', ' ', '　', '\x0b', '\x0c', '\x85', ' '):
             for text in ('password:' + space + 'Xy7kL9amN2pQ',
@@ -335,7 +369,9 @@ class SecretValuePatternsTest(unittest.TestCase):
                      'password:' + '\\n\\t' * 30000, 'password:\n\n\n' * 10000,
                      'password: "a' + '"' * 30000, "password: 'a" + "'\\''" * 10000,
                      'x://a@b:' + '#' * 50000 + '@', 'x://a@b:#' + ',x=' * 30000,
-                     'x://u:p@db/' + ';x=' * 30000 + '@a.b'):
+                     'x://u:p@db/' + ';x=' * 30000 + '@a.b',
+                     'password: "a' + '`"' * 30000, 'x://u:p' + '@a.b"' * 30000,
+                     'x://u:p@a.b' + '"' * 50000 + '@'):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 redact(text, self.state)

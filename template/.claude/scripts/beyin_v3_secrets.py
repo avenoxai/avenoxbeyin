@@ -74,10 +74,11 @@ _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + 
 # A plain value may open and close with up to three quotes (Python and TOML
 # """...""", cmd.exe ""...""), and the escapes that keep a quote inside a
 # value of the same quote are part of it: a doubled quote (PowerShell, YAML,
-# CSV) and the shell forms '"'"' and '\''. JSON never glues two strings, so
-# an empty field ("password":"","user":...) still ends at once.
+# CSV), PowerShell's backtick (`") and the shell forms '"'"' and '\''. JSON
+# never glues two strings, so an empty field ("password":"","user":...) still
+# ends at once.
 _QUOTED_VALUE = (r"""(?:\\{1,8}(?:"[^"\s]{8,}\\{0,8}"|'[^'\s]{8,}\\{0,8}')"""
-                 r"""|"{1,3}(?:[^"\\\s]|\\\S)(?:[^"\\\s]|\\\S|""){7,}\\{0,8}"{1,3}"""
+                 r"""|"{1,3}(?:[^"\\\s]|\\\S)(?:\x60"|[^"\\\s]|\\\S|""){7,}\\{0,8}"{1,3}"""
                  r"""|'{1,3}(?:[^'\\\s]|\\\S)(?:[^'\\\s]|\\\S|''|'"'"'|'\\''){7,}\\{0,8}'{1,3})""")
 
 
@@ -311,9 +312,13 @@ BUILTIN_PATTERNS = (
     # stays inside its own string: it crosses no quote and no ,NAME= or ;NAME=
     # field, so a bare service host (@db/app) in compact JSON or an env line
     # never pulls the mask into the next field. An e-mail user name (SMTP,
-    # IMAP) takes a #, ? password that holds no / or @.
+    # IMAP) takes a #, ? password that holds no / or @. The first branch does
+    # not stop at an @ that another @ follows before the path: a piece of the
+    # password (P@ss.w0rd"x@host, Pa@ss:5432,x@host) is not the host, and the
+    # later branches read on to the last @.
     re.compile(r"(?<=://)(?!\[)(?:"
                r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
+               r"(?!@[^\s/?#@]*@)"
                r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
                r"(?=@[^\s@/?#:\x22\x27]{1,255}(?::[0-9]{1,5}(?=[/?#,;\x22\x27)>\]\\]|\s|\Z)"
                r"|(?=[/?#\x22\x27]|\s|\Z)))"
