@@ -117,6 +117,16 @@ retired. A kept path must exist and must not already be retired. The same path
 cannot be both kept and accepted in one run, and keeping one path does not keep
 any other.
 
+Only Beyin's own handlers are retired from those files: a V2 runner of this
+vault (the `$CLAUDE_PROJECT_DIR` form, a path relative to the vault or an
+absolute path into it), a V2 Codex runner whose absolute path no longer exists
+(a vault moved from another place), and the V3 hook
+`.claude/scripts/beyin_v3_hook.py` wherever it lives. A handler that only shares
+a file name, such as your own `~/.claude/hooks/session-start.sh` or a script
+whose name merely contains `beyin_v3_hook.py`, stays wired. A Beyin handler that
+named another location is listed as `retired_foreign_hooks` in the installer
+result.
+
 The choice is recorded as `kept_legacy` in the install manifest, so a later
 `update`, which takes no flags, or a reinstall without the flag does not ask for
 the same review again and finalization does not demand a retirement marker for
