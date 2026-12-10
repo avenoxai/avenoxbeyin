@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The vault's own CLI and engine, run inside a long-lived Beyin process.
 
-The local web view (`beyin_v3_web.Core`) was the first process to do this; the chat server
+The local web view (its `Core` class) was the first process to do this; the chat server
 (`beyin_v3_sohbet`) is the second. Both need the same four things, kept here so they cannot
 drift: load the CLI this runtime ships, run one CLI command in-process with the agent session
 variables out of view, notice when an update or rollback replaced the code under a running
