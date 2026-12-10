@@ -8244,6 +8244,13 @@ def _windows_link_hotkey(spec):
     return flags << 8 | key
 
 
+def _windows_powershell():
+    """Windows PowerShell by its absolute System32 path. A bare `powershell.exe` is looked up in the
+    current folder (usually the vault) before System32, so a file planted there would run instead."""
+    return os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'WindowsPowerShell',
+                        'v1.0', 'powershell.exe')
+
+
 def _windows_shortcut(path, target, arguments, hotkey=None):
     """Write a .lnk through the shell's own link object, which keeps every character.
 
@@ -8273,7 +8280,7 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
     lines.append('$l.Save()')
     encoded = base64.b64encode('\n'.join(lines).encode('utf-16le')).decode('ascii')
     try:
-        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+        subprocess.run([_windows_powershell(), '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
                        check=True, capture_output=True, timeout=60, creationflags=NO_WINDOW)
         if not path.is_file() or not path.stat().st_size:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
