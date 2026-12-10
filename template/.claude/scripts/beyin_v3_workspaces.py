@@ -19,7 +19,14 @@ import re
 import tempfile
 import uuid
 
-from beyin_v3 import load_json
+try:
+    from beyin_v3 import load_json
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def load_json(text, **kwargs):
+        try:
+            return json.loads(text, **kwargs)
+        except RecursionError:
+            raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 from beyin_v3_projects import (
     PROJECT_SCOPES_FILE,
     _save_project_scopes,

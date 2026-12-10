@@ -12,7 +12,15 @@ import tempfile
 import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
-                      _status_word, _untrusted, effective_visibility, inside_nested_checkout, load_json)
+                      _status_word, _untrusted, effective_visibility, inside_nested_checkout)
+try:
+    from beyin_v3 import load_json
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def load_json(text, **kwargs):
+        try:
+            return json.loads(text, **kwargs)
+        except RecursionError:
+            raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.

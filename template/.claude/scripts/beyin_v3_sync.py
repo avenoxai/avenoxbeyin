@@ -41,7 +41,19 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
-from beyin_v3 import MAX_REVISION, _check_record_depth  # the bounds MemoryStore._validate applies
+try:
+    from beyin_v3 import MAX_REVISION, _check_record_depth  # the bounds MemoryStore._validate applies
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback): same bounds
+    MAX_REVISION = 2 ** 53 - 1
+
+    def _check_record_depth(record, label='record', limit=64):
+        stack = [(record, 1)]
+        while stack:
+            value, depth = stack.pop()
+            if depth > limit:
+                raise ValueError('%s nested too deeply (at most %d levels)' % (label, limit))
+            children = value.values() if isinstance(value, dict) else value
+            stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
 
 
 def redact_secrets(text, state, *, preserve_status=False):

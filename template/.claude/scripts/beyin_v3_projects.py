@@ -186,7 +186,10 @@ def check_project_scopes(vault_root):
         return {"status": "error", "error": "project scopes must be a regular vault-local file",
                 "folders": {}, "shared_unscoped": False, "missing_folders": [],
                 "duplicate_folders": [], "invalid_entries": [], "warnings": ["symlink_not_allowed"]}
-    from beyin_v3 import load_json  # nested too deeply reads as the same JSONDecodeError
+    try:
+        from beyin_v3 import load_json  # nested too deeply reads as the same JSONDecodeError
+    except ImportError:  # a 3.25.0 beyin_v3.py beside this file: the handler below takes any error
+        load_json = json.loads
     try:
         data = load_json(path.read_text(encoding="utf-8-sig"))
     except Exception as exc:
