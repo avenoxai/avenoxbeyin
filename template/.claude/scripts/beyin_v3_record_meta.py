@@ -243,10 +243,7 @@ def record_meta_ready(db):
     )
 
 
-def ensure_record_meta(db):
-    """Ensure record_meta is created and synchronized with records (caller owns write tx; no executescript)."""
-    if record_meta_ready(db):
-        return False
+def _rebuild_record_meta(db):
     db.execute("DROP TABLE IF EXISTS record_meta")
     for stmt in _RECORD_META_STATEMENTS:
         db.execute(stmt)
@@ -272,6 +269,34 @@ def ensure_record_meta(db):
     igen = get_index_gen(db)
     db.execute("INSERT OR REPLACE INTO metadata VALUES ('record_meta_schema', ?)", (RECORD_META_SCHEMA,))
     db.execute("INSERT OR REPLACE INTO metadata VALUES ('record_meta_gen', ?)", (igen,))
+
+
+def ensure_record_meta(db):
+    """Ensure record_meta is created and synchronized with records (no executescript).
+
+    Python's sqlite3 runs DROP/CREATE TABLE in autocommit mode when no transaction is open,
+    so a rebuild outside a transaction would publish an empty table while the generation
+    row from an earlier rebuild still marks it ready, and _hidden_ref_sources() would then
+    stop withholding private paths. Without a caller transaction the rebuild therefore runs
+    in its own BEGIN IMMEDIATE transaction and re-checks readiness once it holds the write
+    lock: a concurrent builder that finished first is kept, not dropped and rebuilt.
+    Inside a caller's write transaction (SyncEngine._sync) the caller owns commit/rollback.
+    """
+    if record_meta_ready(db):
+        return False
+    if db.in_transaction:
+        _rebuild_record_meta(db)
+        return True
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if record_meta_ready(db):
+            db.rollback()
+            return False
+        _rebuild_record_meta(db)
+    except BaseException:
+        db.rollback()
+        raise
+    db.commit()
     return True
 
 
