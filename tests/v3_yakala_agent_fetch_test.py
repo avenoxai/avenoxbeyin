@@ -13,6 +13,7 @@ No request leaves the machine: names come from a stub resolver and the only list
 python -m unittest discover -s tests -p v3_yakala_agent_fetch_test.py -v
 """
 from pathlib import Path
+import base64
 import socket
 import sys
 import threading
@@ -106,14 +107,19 @@ class EmbeddedIPv4GateTest(unittest.TestCase):
 
         guard = yakala._EgressGuard({})
         self.addCleanup(guard.close)
-        port = int(guard.url.rsplit(':', 1)[1])
+        proxy = urlparse(guard.url)
+        port = proxy.port
+        # The guard serves only its own helper: without the run's login it answers 407 before it
+        # looks at the target, so the gate under test is reached only by an authenticated request.
+        login = base64.b64encode(('%s:%s' % (proxy.username, proxy.password)).encode()).decode()
+        auth = ('Proxy-Authorization: Basic %s\r\n' % login).encode()
         table = {'imds.example': embedded('169.254.169.254')[0], 'intranet.example': embedded('10.0.0.1')[0]}
         with patch('socket.getaddrinfo', side_effect=dns(table)), patch('socket.create_connection', side_effect=dial):
             for target in (b'imds.example:443', b'intranet.example:80', b'[64:ff9b::a00:1]:443'):
                 client = real_dial(('127.0.0.1', port), 10)
                 try:
                     client.settimeout(10)
-                    client.sendall(b'CONNECT ' + target + b' HTTP/1.1\r\nHost: ' + target + b'\r\n\r\n')
+                    client.sendall(b'CONNECT ' + target + b' HTTP/1.1\r\nHost: ' + target + b'\r\n' + auth + b'\r\n')
                     reply = client.recv(200)
                 finally:
                     client.close()
