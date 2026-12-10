@@ -2647,8 +2647,12 @@ class MemoryStore:
                                   for term in query_terms}
                     extra, _ = self._unscoped_rules(extra, query_terms, stands_for, vocabularies, eligible,
                                                     name_scores, min_shared, 1.0)
+                # A synonym hit only in task fields earns no overdue boost, as for direct words (#1382).
+                extra_field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                                    if not expanded.intersection(baseline)}
                 extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
-                                            allowed_statuses=allowed_statuses)
+                                            allowed_statuses=allowed_statuses,
+                                            task_field_matches_only=extra_field_only)
                 # Strictly below the last direct score, so no later tie-break can move one ahead of it.
                 ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
                 ranked += [(min(weight, ceiling), record) for weight, record in extra]

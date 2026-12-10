@@ -235,6 +235,16 @@ class TermDictionaryTest(unittest.TestCase):
         # One-word queries keep their single shared word, as without the dictionary.
         self.assertIn('note', self.ids('login', limit=32))
 
+    def test_overdue_task_matched_by_a_synonym_only_in_its_fields_gets_no_due_bonus(self):
+        # #1382: a hit only in next_action/completion_criterion earns no overdue boost; a synonym
+        # hit there must not lift the task ahead of the notes that hold the synonym either.
+        self.ingest('task', 'Waiting on the consulate.', 'tasks/renew-passport.md', kind='task',
+                    status='waiting', due_at='2020-11-01', next_action='Kimlik belgesini yazdir.')
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        ids = self.ids('login', limit=32)
+        self.assertIn('task', ids)
+        self.assertLess(ids.index('note'), ids.index('task'))
+
     def test_automatic_paths_never_parse_the_dictionary(self):
         # Not only the same results: without the opt-in the dictionary text is not parsed at all,
         # so its size cannot add work to a hook, Jev, candidates() or a plain retrieve().
