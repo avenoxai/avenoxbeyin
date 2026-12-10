@@ -325,7 +325,9 @@ class SecretValuePatternsTest(unittest.TestCase):
             'export DB_PASSWORD="Xy7k\\"L9amN2pQ"; npm start',
             "export DB_PASSWORD='Xy7k'\\''L9amN2pQ'; npm start",
             "export DB_PASSWORD='Xy7k'\"'\"'L9amN2pQ'; npm start",
-            'mysql --password "Xy7k`"L9amN2pQ" -h db')
+            'mysql --password "Xy7k`"L9amN2pQ" -h db',
+            'password = """Xy7kL9amN2pQ"""',
+            '--password ""Xy7kL9amN2pQ"" -h db')
         save(self.vault, {'secret_filter': True})
         engine = SyncEngine(self.vault, self.state)
         for index, command in enumerate(commands):
@@ -416,7 +418,8 @@ class SecretValuePatternsTest(unittest.TestCase):
                      'x://u:p@a.b' + '"' * 50000 + '@',
                      'password: \\"a' + '\\"\\"' * 30000, 'password: \\"a' + '\\\\\\"' * 30000,
                      'password: \\"' + '`\\"' * 30000, "password: 'a" + "'\\\\''" * 20000,
-                     ('password: \\"aaaa\\"\\"bbbbbbbb\\" ') * 20000):
+                     ('password: \\"aaaa\\"\\"bbbbbbbb\\" ') * 20000,
+                     'password: \\"\\"\\"' + 'a\\"\\"\\"' * 20000):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 redact(text, self.state)
