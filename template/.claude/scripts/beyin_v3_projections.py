@@ -76,7 +76,7 @@ def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
 
 
-def _hidden_ref_sources(db, refs, vault=None):
+def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=()):
     """Sources that default internal context never shows: indexed records behind the _eligible
     visibility/trust gate, every path under a directory the last sync kept out of the index, and
     every source the last sync could not read or parse.
@@ -85,6 +85,12 @@ def _hidden_ref_sources(db, refs, vault=None):
     Excluding a directory must not turn a withheld ref into a shown one, so such a path is
     withheld like a private one, whatever the file says. An unreadable source is the same:
     breaking a private note's metadata must not open the receipts that describe it.
+
+    With a vault, a ref that is neither a regular file inside it nor an indexed source is
+    withheld too: renaming, moving or deleting a private note leaves its receipts pointing at
+    a path with no record, and that must not open them either. Refs in may_be_missing are exempt
+    from this rule only (an external-work receipt's self-reference); a set passed as unresolved
+    receives the refs withheld for this reason alone.
     """
     refs = sorted(set(refs))
     from beyin_v3_hygiene import sensitive_source
@@ -119,13 +125,14 @@ def _hidden_ref_sources(db, refs, vault=None):
     if excluded:
         hidden.update(ref for ref in refs
                       if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
+    indexed = set()
     for start in range(0, len(refs), 500):
         chunk = refs[start:start + 500]
         try:
             rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
                               ','.join('?' * len(chunk)) + ')', chunk).fetchall()
         except sqlite3.OperationalError:  # a bare receipts-only database has no source index
-            return hidden
+            break
         # Old receipts may spell the same file differently. Keep exact matches on the
         # existing SQL path; only unresolved refs need the Unicode casefold lookup.
         aliases = defaultdict(set)
@@ -142,9 +149,17 @@ def _hidden_ref_sources(db, refs, vault=None):
                                     'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
                 rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
         for source, payload in rows:
+            indexed.add(source)
             record = json.loads(payload)
             if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
                 hidden.add(source)
+    if vault is not None:
+        # Only refs the checks above let through; those already resolved inside the vault.
+        gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing
+                and not _vault_file(vault, ref)}
+        hidden.update(gone)
+        if unresolved is not None:
+            unresolved.update(gone)
     return hidden
 
 def _vault_file(vault, relative):
@@ -397,14 +412,19 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
     shown = [(stamp, source, event, day, [ref for ref in event.get('refs') or [] if isinstance(ref, str)]
               if isinstance(event.get('refs'), list) else []) for stamp, _, source, event, day in matches[:limit]]
-    hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault) if vault is not None else set()
+    unresolved = set()
+    hidden = (_hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault, unresolved=unresolved)
+              if vault is not None else set())
     items = []
     for stamp, source, event, day, refs in shown:
         if external_work_reason(event):
             refs = []  # The compatibility self-reference is never evidence of a changed note.
-        kept, private, missing = [], 0, 0
+        kept, private, missing, gone = [], 0, 0, 0
         for ref in refs:
-            if ref in hidden:
+            if ref in unresolved:
+                missing += 1
+                gone += 1  # Withheld like a private ref: the note may have been renamed or deleted.
+            elif ref in hidden:
                 private += 1
             elif vault is not None and not _vault_file(vault, ref):
                 missing += 1
@@ -412,7 +432,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
                 private += 1
             else:
                 kept.append(ref)
-        withhold = private or (source_allowed is not None and missing)
+        withhold = private or gone or (source_allowed is not None and missing)
         item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if withhold else event['summary'],
                 'source': source, 'refs': kept}
         if evidence_status is not None and not withhold:
@@ -1008,7 +1028,10 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
     # An ownership proof selects a few linked receipts; skip parsing the rest.
     events = [json.loads(payload) for event_id, payload in rows
               if receipt_sources is None or 'receipts/' + _hash(event_id) + '.md' in receipt_sources]
-    hidden = set() if released_format else _hidden_ref_sources(db, [ref for event in events for ref in _event_refs(event)], engine.root)
+    # An external-work receipt refers only to itself; its own file going away is no privacy signal.
+    hidden = set() if released_format else _hidden_ref_sources(
+        db, [ref for event in events for ref in _event_refs(event)], engine.root,
+        may_be_missing={'receipts/' + _hash(event['event_id']) + '.md' for event in events if external_work_reason(event)})
     for event in events:
         source = 'receipts/' + _hash(event['event_id']) + '.md'
         if source in historical or not event.get('created_at'):
