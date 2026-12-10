@@ -587,7 +587,14 @@ class SyncEngine:
         return self.store.snapshot_context(**kwargs)
 
     def _screens(self):
-        return read_preferences(self.root)['secret_filter'] if self.secret_policy is None else True
+        if self.secret_policy is not None:
+            return True
+        try:
+            return read_preferences(self.root)['secret_filter']
+        except (ValueError, OSError):
+            # A damaged settings file must not stop receipts and note writes (doctor names it);
+            # an unknown choice is read as on, the side that never stores an unscreened secret.
+            return True
 
     def _refuse_or(self, original, protected, count):
         if self.secret_policy != 'refuse':
@@ -1264,6 +1271,15 @@ class SyncEngine:
             except (ValueError, OSError) as exc:
                 layout_issue = {'source': '.beyin-daily-layout.json',
                                 'reason': 'invalid daily layout; receipt views left unchanged: ' + str(exc)}
+            if layout_issue is None:
+                # The same for the migration marker in the runtime state: only receipt views need it.
+                try:
+                    from beyin_v3_projections import historical_receipts
+                    historical_receipts(self.state)
+                except ImportError:
+                    pass  # a mixed install reads it the old way, in the views
+                except ValueError as exc:
+                    layout_issue = {'source': 'v2-migration.json', 'reason': str(exc)}
             desired_views = {} if layout_issue else _receipt_view_contents(self, db, receipt_warnings)
             view_paths = set(desired_views)
             # First sync has no tracking table. Keep edited stale views excluded

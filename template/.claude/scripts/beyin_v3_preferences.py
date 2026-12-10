@@ -23,7 +23,8 @@ _PERSON_TEMPLATE_MAX_BYTES = 1024
 
 def validate(value):
     if not isinstance(value, dict) or set(value) - set(PROFILES['normal']):
-        raise ValueError('Unsupported preferences; use beyin.py preferences')
+        raise ValueError('Unsupported .beyin-preferences.json; fix the file or replace it with '
+                         'beyin.py preferences --profile normal (the old copy is kept)')
     result = dict(PROFILES['normal'], **value)
     if type(result['auto_sync']) is not bool:
         raise ValueError('auto_sync must be boolean')
@@ -264,6 +265,52 @@ def save_context_share(state, mode):
         if os.path.exists(temporary):
             os.unlink(temporary)
     return mode
+
+
+def set_aside_invalid(vault):
+    """Move a damaged .beyin-preferences.json next to itself so a chosen profile can replace it.
+
+    Returns (kept_name, secret_filter): the name the old bytes now have and the secret filter choice
+    still readable from them (None when unknown), or (None, None) when the file is absent or valid.
+    Only an explicit profile choice calls this; a partial change never merges into unknown values.
+    Nothing is deleted or overwritten: the new name is unused and the rename is atomic.
+    """
+    path = Path(vault) / '.beyin-preferences.json'
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None, None
+    if _is_redirected_or_nonregular(info):
+        return None, None  # read() names a link or a folder; it is not ours to move
+    try:
+        read(vault)
+        return None, None
+    except ValueError:
+        pass
+    secret_filter = None
+    try:
+        raw = json.loads(path.read_bytes().decode('utf-8-sig'))
+        if isinstance(raw, dict) and type(raw.get('secret_filter')) is bool:
+            secret_filter = raw['secret_filter']
+    except (ValueError, OSError, RecursionError):
+        pass
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    for attempt in range(100):
+        kept = path.with_name(path.name + '.invalid-' + stamp + ('' if not attempt else '-' + str(attempt)))
+        if os.path.lexists(kept):
+            continue
+        try:
+            os.link(path, kept)  # never replaces an existing name
+        except FileExistsError:
+            continue
+        except OSError:
+            if os.path.lexists(kept):
+                continue
+            os.replace(path, kept)  # no hard links here (some synced or FAT folders)
+            return kept.name, secret_filter
+        os.unlink(path)
+        return kept.name, secret_filter
+    raise ValueError('could not find a free name to keep the damaged .beyin-preferences.json')
 
 
 def save(vault, changes, profile=None):
