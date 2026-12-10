@@ -56,8 +56,10 @@ PARTS = (
       for name in SKILLS),
     _part('seed/person-template', 'seed', (PERSON_TEMPLATE,), 'person_template'),
     _part('seed/companion', 'seed', (COMPANION_DIRECTORY + '/' + name for name in COMPANION_STARTERS), 'none'),
-    # The worker mirrors every skill folder, the user's own included, across the three roots.
-    _part('jobs/skill-mirror', 'job', (*(root + '/skills/' for root in SKILL_ROOTS), '.agents/.skill-backups/'), 'none'),
+    # The worker mirrors every skill folder, the user's own included, across the three roots. A copy
+    # (always on Windows, elsewhere when a link cannot be made) parks backups beside the root it writes.
+    _part('jobs/skill-mirror', 'job', (*(root + '/skills/' for root in SKILL_ROOTS),
+                                       *(root + '/.skill-backups/' for root in SKILL_ROOTS)), 'none'),
     _part('legacy/v2-runners', 'files', LEGACY_RUNNERS, 'none'),
 )
 
