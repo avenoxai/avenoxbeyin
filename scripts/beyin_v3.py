@@ -626,6 +626,13 @@ def jev_status(state: Path):
     return jev_client().status(state)
 
 
+def jev_remote_policy(vault):
+    """.beyin-remote.json for jev status and doctor: absent, its paths, or error (no remote request)."""
+    _ensure_scripts_path()
+    from beyin_v3_jev import remote_policy_status
+    return remote_policy_status(vault)
+
+
 def jev_context_mode(vault):
     """The vault's context_mode for the Jev notice only. Jev status and its off switch never depend on a
     valid preferences file: a malformed or newer file (a key this version does not know) gives no notice."""
@@ -2517,6 +2524,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 if args.check:
                     result["server"] = jev_client().probe(state)
                 result["context_mode"] = jev_context_mode(vault)
+                policy = jev_remote_policy(vault)
+                if policy["status"] != "absent":  # without the file the JSON stays as before
+                    result["remote_policy"] = policy
                 result = jev_advice(result)
             else:
                 if args.check:
@@ -2703,6 +2713,10 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # information only; never hides the rest of doctor
                 result['instruction_references'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['jev'] = jev_status(state)
+            if result['jev'].get('configured'):  # without jev.json the advisor stays unimported
+                policy = jev_remote_policy(vault)
+                if policy['status'] != 'absent':  # without the file the JSON stays as before
+                    result['jev']['remote_policy'] = policy
             if result['jev'].get('automatic_model_calls') and result['preferences'].get('context_mode') != 'turn':
                 result['jev']['context_mode'] = result['preferences'].get('context_mode')
                 result['jev'] = jev_advice(result['jev'])

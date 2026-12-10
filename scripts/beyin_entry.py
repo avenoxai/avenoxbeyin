@@ -88,6 +88,12 @@ def openrouter_calibration_lines(result):
             'degistirmez. Olculen model: ' + measured + '.']
 
 
+def missing_policy_paths(policy):
+    """A mistyped .beyin-remote.json entry matches nothing; say so in the human line too."""
+    missing = len(policy.get('missing_folders') or []) + len(policy.get('missing_files') or [])
+    return '; bulunamayan: ' + str(missing) if missing else ''
+
+
 def jev_lines(result):
     """Shared by the jev command and the doctor summary; reads only reported fields."""
     lines = []
@@ -112,6 +118,14 @@ def jev_lines(result):
         lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
         lines += openrouter_calibration_lines(result)
+    policy = result.get('remote_policy') or {}
+    if policy.get('status') == 'error':
+        lines.append('Uzak paylasim kurali (.beyin-remote.json) gecersiz: ' + ascii_text(policy.get('error')) +
+                     '. Duzeltilene kadar Jev istegi yapilmaz.')
+    elif policy.get('status') == 'ok':
+        lines.append('Yalniz yerelde kalan (.beyin-remote.json): ' + str(len(policy.get('local_only_folders', []))) +
+                     ' klasor, ' + str(len(policy.get('local_only_files', []))) + ' dosya' +
+                     missing_policy_paths(policy) + '.')
     server = result.get('server')
     if isinstance(server, dict) and server.get('checked'):
         if server.get('reachable') and server.get('pinned_model_loaded'):
@@ -1271,6 +1285,8 @@ def human_result(result, command, installed_version=None):
                              cm + "' modunda. Etkinleştirmek için: " + py_cmd + ' beyin.py preferences --context-mode turn')
         if jev.get('config_valid') is False:
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
+        if (jev.get('remote_policy') or {}).get('status') == 'error':
+            lines.append('Uzak paylaşım kuralı (.beyin-remote.json) bozuk; düzeltilene kadar Jev isteği yapılmaz.')
         # Context-fill reminder (issue #685)
         ctx_fill = result.get('context_fill') or {}
         if ctx_fill.get('enabled'):
