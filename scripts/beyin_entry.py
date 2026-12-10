@@ -1751,10 +1751,13 @@ def human_result(result, command, installed_version=None):
         message = 'Beyin guncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
         message = 'Bu surumun oturum bildirimi susturuldu: ' + result['version']
-    elif status == 'uninstalled':
-        message = 'Kurulum geri alindi. Kullanici notlari korundu.'
-    elif status == 'rolled_back':
-        message = 'Onceki surume donuldu: ' + str(result.get('version', '?'))
+    elif status in ('uninstalled', 'rolled_back'):
+        message = ('Kurulum geri alindi. Kullanici notlari korundu.' if status == 'uninstalled'
+                   else 'Onceki surume donuldu: ' + str(result.get('version', '?')))
+        if result.get('kept_conflicts'):
+            message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
+                        ', '.join(plain_text(name) for name in result['kept_conflicts']) +
+                        '. Islem kaydi state klasorunde saklandi: ' + plain_text(str(result.get('abandoned_journal', ''))))
     elif status == 'recovered':
         message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
     elif command == 'context':
