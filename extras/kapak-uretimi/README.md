@@ -62,15 +62,17 @@ bir örnek iş: [ornek](ornek/).
   görselleri referans verirken bunu bil.
 - Anahtar yalnız `OPENAI_API_KEY` ortam değişkeninden okunur. Hiçbir dosyaya, loga ya da manifest'e
   yazılmaz; API'nin hata mesajındaki anahtar parçaları da silinir. Anahtarı sohbete yapıştırma.
-- Codex yolu ajanı `workspace-write` ile çalıştırır: ajanın kabuk komutları yalnız çıktı klasörüne ve
-  geçici klasöre yazabilir, ağa çıkamaz. Bu sandbox yalnız kabuk komutlarını kapsar; dışında çalışan yollar
-  bu koşu için kapatılır: yükseltme isteği (`approval_policy=never`, ayarındaki otomatik gözden geçirici de
-  onaylayamaz), Codex ayarlarındaki MCP sunucuları, eklentiler, uygulama bağlayıcıları, tarayıcı ve alt
-  ajanlar. Kapandıkları doğrulanamazsa ajan hiç başlamaz. Ayar dosyana dokunulmaz. Codex'te "bir daha
+- Codex yolu ajanı `workspace-write` ile çalıştırır: ajanın kabuk komutları yalnız o işe ayrılmış geçici
+  bir klasöre yazabilir (geçici klasörün geri kalanı ve `/tmp` dahil değil), ağa çıkamaz. Görseli çıktı
+  klasörüne betik kopyalar; ajanın klasörüne koyduğu bağlantı ya da düz olmayan dosya kabul edilmez. Betiğin
+  yazdığı hiçbir dosya ajanın yazabildiği yerde durmaz. Bu sandbox yalnız kabuk komutlarını kapsar; dışında
+  çalışan yollar bu koşu için kapatılır: yükseltme isteği (`approval_policy=never`, ayarındaki otomatik
+  gözden geçirici de onaylayamaz), Codex ayarlarındaki MCP sunucuları, eklentiler, uygulama bağlayıcıları ve
+  tarayıcı. Kapandıkları doğrulanamazsa ajan hiç başlamaz. Ayar dosyana dokunulmaz. Codex'te "bir daha
   sorma" ile eklediğin izin kuralları bu kipte uygulanmaz (`--ignore-rules`): böyle bir kurala uyan komut
   sandbox dışında çalışırdı. İstek metni
-  ajana komut olarak değil, çizilecek resmin tarifi olarak verilir; referans görseller üretilmiş
-  adlarla geçici bir kopyadan gider.
+  ajana komut olarak değil, çizilecek resmin tarifi olarak verilir; referans görseller, ajanlar
+  başlamadan alınmış, üretilmiş adlı bir kopyadan gider.
   `--sandbox danger-full-access` iş süresince diskte tam erişim verir; yalnız istek ve referanslara
   güveniyorsan ve dar kip görseli kaydedemediyse kullan.
 

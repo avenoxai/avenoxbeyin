@@ -48,6 +48,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -439,9 +440,8 @@ class Cikti:
             'kopyalar': sorted(r['id'] for r in rows if r.get('durum') == 'kopya'),
             'kosular': self.runs, 'isler': rows,
         }
-        tmp = self.out / 'manifest.json.tmp'
-        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        os.replace(tmp, self.out / 'manifest.json')
+        yerine_yaz(self.out / 'manifest.json',
+                   (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def kopyalari_isaretle(self):
         """Aynı md5'i taşıyan bütün işler 'kopya' olur; yeniden çalıştırınca hepsi yeniden üretilir."""
@@ -803,8 +803,9 @@ def cmd_api(args):
 # Codex yolu
 # ---------------------------------------------------------------------------------------------
 CANLI = set()
-CANLI_KILIT = threading.Lock()
-GECICI_KLASORLER = []  # koşunun geçici referans kopyaları; ikinci durdurmada da silinir
+# Yeniden girilebilir: ön denetimde ana iş parçacığı kilidi tutarken gelen sinyalin işleyicisi de alabilsin.
+CANLI_KILIT = threading.RLock()
+GECICI_KLASORLER = []  # koşunun geçici klasörleri (referans kopyaları, ajan klasörleri); ikinci durdurmada da silinir
 
 
 def surec_oldur(proc):
@@ -900,6 +901,8 @@ def kos_agac(command, timeout, cwd=None, yalniz_stdout=False):
                             stderr=subprocess.DEVNULL if yalniz_stdout else subprocess.STDOUT, cwd=cwd,
                             **_ayri_grup())
     try:
+        with CANLI_KILIT:  # durdurma isteği (SIGTERM, Ctrl-C) bu süreci de durdursun
+            CANLI.add(proc)
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         surec_oldur(proc)
@@ -908,6 +911,12 @@ def kos_agac(command, timeout, cwd=None, yalniz_stdout=False):
         except subprocess.TimeoutExpired:
             pass
         raise
+    except BaseException:  # durdurma ana iş parçacığında bekleyişi kesti: çocuk kendi oturumunda sahipsiz kalmasın
+        surec_oldur(proc)
+        raise
+    finally:
+        with CANLI_KILIT:
+            CANLI.discard(proc)
     return proc.returncode, out.decode('utf-8', 'replace')
 
 
@@ -938,7 +947,8 @@ def cmd_sorunu(command):
 
 
 # Dar kipte kapatılan Codex özellikleri: uygulama bağlayıcıları, eklentiler (paketli olanlar tarayıcı ve
-# bilgisayar kullanımı getirir), tarayıcı, alt ajanlar, hedefler. Kapak bunları kullanmaz; görsel aracı
+# bilgisayar kullanımı getirir), tarayıcı, alt ajanlar (0.174'te araçlar yine sunuluyor; aynı sandbox ve onay
+# kuralı geçerli), hedefler. Kapak bunları kullanmaz; görsel aracı
 # (image_generation) ve kopyalama için kabuk açık kalır. Bu Codex'te olmayan ad verilmez: bilinmeyen ad hata.
 KAPALI_OZELLIKLER = ('apps', 'plugins', 'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external',
                      'in_app_browser', 'multi_agent', 'multi_agent_v2', 'goals')
@@ -1041,6 +1051,59 @@ def codex_istegi(job, target):
         + f'\n<<<IMAGE DESCRIPTION {nonce} END>>>\n')
 
 
+AJAN_CIKTI_SINIRI = 256 * 1024 * 1024  # tek görsel için fazlasıyla yeter; belleği dolduramasın
+
+
+def ajan_ciktisi(path):
+    """Ajanın kendi klasörüne yazdığı dosyayı bağlantı izlemeden oku: (bayt, '') ya da (None, neden).
+    Ajan o klasöre her şeyi koyabilir; bağlantı, klasör ya da FIFO kabul edilmez, yoksa betik ajanın seçtiği
+    bir yolu kendi yetkisiyle okurdu. Neden 'yok' ise ajan hiçbir şey yazmamıştır."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, 'yok'
+    except OSError as exc:
+        return None, f'okunamadı ({type(exc).__name__})'
+    yeniden_ayristirma = getattr(st, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    if not stat.S_ISREG(st.st_mode) or yeniden_ayristirma:
+        return None, 'düz bir dosya değil (bağlantı, klasör ya da özel dosya)'
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        return None, f'okunamadı ({type(exc).__name__})'
+    with os.fdopen(fd, 'rb') as handle:
+        acik = os.fstat(handle.fileno())
+        # Ajanın arkada bıraktığı bir süreç dosyayı lstat ile açış arasında değiştirdiyse (kimliği olmayan
+        # dosya sistemlerinde 0 gelir, orada yalnız tür denetlenir)
+        degisti = acik.st_ino and st.st_ino and acik.st_ino != st.st_ino
+        if not stat.S_ISREG(acik.st_mode) or degisti:
+            return None, 'düz bir dosya değil (bağlantı, klasör ya da özel dosya)'
+        data = handle.read(AJAN_CIKTI_SINIRI + 1)
+    if len(data) > AJAN_CIKTI_SINIRI:
+        return None, f'çok büyük (en çok {AJAN_CIKTI_SINIRI // (1024 * 1024)} MB)'
+    return data, ''
+
+
+def yerine_yaz(path, data):
+    """Aynı klasörde yeni, tahmin edilemeyen adlı bir dosyaya yaz, sonra yerine taşı: hedefte duran bir
+    bağlantı izlenmez (bağlantının kendisi değişir), yarım dosya kalmaz."""
+    path = Path(path)
+    tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex[:12]}.tmp')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    fd = os.open(tmp, flags, 0o666)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def cmd_codex(args):
     args.model = args.model or os.environ.get(ORTAM_CODEX_MODEL) or CODEX_VARSAYILAN_MODEL
     jobs = build_jobs(args, 'codex')
@@ -1070,112 +1133,140 @@ def cmd_codex(args):
               'çıkabilir. İstek ya da referans görseller dışarıdan geldiyse (paket, paylaşılan not, başkasının '
               'görseli) kullanma.', file=sys.stderr)
     (cikti.out / 'kayit').mkdir(parents=True, exist_ok=True)
-    kisitlar = []
-    if args.sandbox == 'workspace-write':
-        try:
-            kisitlar = codex_kisitlari(binary, str(cikti.out))
-        except ValueError as exc:
-            die(f'Codex\'in sandbox dışında çalışan araçları bu koşu için kapatılamadı: {exc}. Ajan '
-                'başlatılmadı. `codex mcp list` ve `codex features list` çıktısına bak; Codex\'i güncellemek '
-                'çoğu zaman çözer. İsteğe ve referanslara güveniyorsan --sandbox danger-full-access')
-    ref_kopyalari, ref_kilit, ref_klasoru = {}, threading.Lock(), []
-
-    def guvenli_ref(ref):
-        """Referansın üretilmiş adlı kopyası: paketin seçtiği dosya adı komut satırına hiç çıkmaz
-        (Windows'ta codex.cmd'nin satırını cmd.exe ayrıştırır)."""
-        with ref_kilit:
-            if ref not in ref_kopyalari:
-                if not ref_klasoru:
-                    ref_klasoru.append(Path(tempfile.mkdtemp(prefix='kapak-ref-')))
-                    GECICI_KLASORLER.append(ref_klasoru[0])
-                ext = Path(ref).suffix.lower()
-                ext = ext if re.fullmatch(r'\.[a-z0-9]{1,5}', ext) else ''
-                hedef = ref_klasoru[0] / f'ref-{len(ref_kopyalari) + 1:02d}{ext}'
-                shutil.copyfile(ref, hedef)
-                ref_kopyalari[ref] = str(hedef)
-            return ref_kopyalari[ref]
-
-    def worker(job):
-        row = satir(job, 'codex')
-        row['notlar'] = ['Codex isteği kendi görsel aracına iletirken yeniden yazar; istek dosyası Codex\'e '
-                         'verilen metindir, görsel modeline giden son metin değildir']
-        png = (cikti.out / row['dosya']).resolve()
-        prompt = codex_istegi(job, png)
-        (cikti.out / row['istek_dosyasi']).write_text(prompt, encoding='utf-8')
-        log_path = cikti.out / 'kayit' / f"{job['id']}.log"
-        started, wall = time.monotonic(), time.time()
-        if KESILDI.is_set():
-            row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
-            return row
-        # Varsayılan workspace-write: ajanın kabuk komutları çıktı klasörüne (cwd) ve geçici klasöre yazar,
-        # ağa çıkamaz. İstek ve referanslar dışarıdan gelebilir. --ignore-rules: kullanıcının Codex "allow"
-        # kuralına uyan bir komut sandbox dışında, sorusuz çalışır; dar kipte kullanıcının kuralları
-        # uygulanmaz. kisitlar: sandbox dışında çalışan yükseltme, MCP sunucuları ve eklentiler kapalı.
-        # danger-full-access'te aşılacak bir sandbox yok: orada kullanıcının yasak kuralları geçerli kalır.
-        command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox]
-        if args.sandbox == 'workspace-write':
-            command += ['--ignore-rules', '-c', 'sandbox_workspace_write.network_access=false', *kisitlar]
-        command += ['-m', args.model, '-c', f'model_reasoning_effort={args.efor}', '-c', 'fast_default_opt_out=true',
-                    '--color', 'never']
-        try:
-            for ref in job['refs']:
-                command += ['-i', guvenli_ref(ref)]
-        except OSError as exc:
-            row.update(durum='hata', hata=f'referans görsel kopyalanamadı ({type(exc).__name__})')
-            return row
-        command += ['--', '-']  # istek stdin'den: Windows .cmd tırnaklama sorunu ve uzunluk sınırı yok
-        sorun = cmd_sorunu(command)
-        if sorun:
-            row.update(durum='hata', hata=sorun)
-            return row
-        try:
-            with log_path.open('wb') as log:
-                proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
-                                        cwd=str(cikti.out), **_ayri_grup())
-                with CANLI_KILIT:
-                    CANLI.add(proc)
-                    if KESILDI.is_set():  # durdurma Popen ile bu satır arasına denk geldiyse
-                        surec_oldur(proc)
-                try:
-                    proc.communicate(prompt.encode('utf-8'), timeout=args.zaman_asimi)
-                except subprocess.TimeoutExpired:
-                    surec_oldur(proc)
-                    proc.wait()
-                    row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
-                               sure_sn=round(time.monotonic() - started, 1))
-                    return row
-                finally:
-                    with CANLI_KILIT:
-                        CANLI.discard(proc)
-        except OSError as exc:
-            row.update(durum='hata', hata=f'codex başlatılamadı ({type(exc).__name__})')
-            return row
-        if proc.returncode != 0:
-            tail = log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-3:]
-            row.update(durum='hata', hata=f'codex çıkış kodu {proc.returncode}: ' + temizle(' | '.join(tail))[:300],
-                       sure_sn=round(time.monotonic() - started, 1))
-            return row
-        if not png.is_file():
-            ipucu = (' ya da sandbox engellediyse, isteğe ve referanslara güveniyorsan --sandbox danger-full-access'
-                     if args.sandbox == 'workspace-write' else '')
-            row.update(durum='hata', hata=f'Codex hedef dosyayı yazmadı (kayit/ içindeki loga bak{ipucu})',
-                       sure_sn=round(time.monotonic() - started, 1))
-            return row
-        if png.stat().st_mtime < wall - 2:
-            row.update(durum='hata', hata='hedefte eski dosya duruyor, Codex yeni görseli yazmadı',
-                       sure_sn=round(time.monotonic() - started, 1))
-            return row
-        return bitir_satir(cikti, row, png, started)
-
+    # Koşunun geçici kökü: referans kopyaları (ref/) ve her işin ajan klasörü (is-*). Ajanın kabuk komutları
+    # yalnız kendi iş klasörüne yazabilir: geçici klasör ve /tmp yazılabilir kökler arasından çıkarılır. Betiğin
+    # sonradan yazdığı hiçbir dosya (manifest, istek, kayıt, önizleme, galeri, görsel, referans kopyası) bir
+    # ajanın yazabildiği yerde durmaz; ajanın oraya koyduğu bir bağlantı betiği dışarı yazdıramaz.
+    kosu, kisitlar, ref_kopyalari, ref_hatalari = [], [], {}, {}
+    KESILDI.clear()
+    DURDURMA['basladi'] = False
+    # Ön denetim de alt süreç başlatır: ona gelen durdurma da çocukları durdursun, geçici kopyaları silsin.
+    eski_isleyiciler = _sonlandirmayi_yakala()
     try:
+        if todo:
+            kosu.append(Path(tempfile.mkdtemp(prefix='kapak-kosu-')).resolve())
+            GECICI_KLASORLER.append(kosu[0])
+            if args.sandbox == 'workspace-write':
+                try:
+                    kisitlar = codex_kisitlari(binary, str(kosu[0]))
+                except ValueError as exc:
+                    die(f'Codex\'in sandbox dışında çalışan araçları bu koşu için kapatılamadı: {exc}. Ajan '
+                        'başlatılmadı. `codex mcp list` ve `codex features list` çıktısına bak; Codex\'i güncellemek '
+                        'çoğu zaman çözer. İsteğe ve referanslara güveniyorsan --sandbox danger-full-access')
+            # Referanslar hiçbir ajan başlamadan kopyalanır, üretilmiş adlarla: paketin seçtiği dosya adı komut
+            # satırına çıkmaz (Windows'ta codex.cmd'nin satırını cmd.exe ayrıştırır) ve ajanlar başladıktan
+            # sonra bu klasöre hiç yazılmaz.
+            ref_klasoru = kosu[0] / 'ref'
+            ref_klasoru.mkdir()
+            for job in todo:
+                for ref in job['refs']:
+                    if ref in ref_kopyalari or ref in ref_hatalari:
+                        continue
+                    ext = Path(ref).suffix.lower()
+                    ext = ext if re.fullmatch(r'\.[a-z0-9]{1,5}', ext) else ''
+                    hedef = ref_klasoru / f'ref-{len(ref_kopyalari) + 1:02d}{ext}'
+                    try:
+                        shutil.copyfile(ref, hedef)
+                        ref_kopyalari[ref] = str(hedef)
+                    except OSError as exc:
+                        ref_hatalari[ref] = type(exc).__name__
+
+        def worker(job):
+            row = satir(job, 'codex')
+            row['notlar'] = ['Codex isteği kendi görsel aracına iletirken yeniden yazar; istek dosyası Codex\'e '
+                             'verilen metindir, görsel modeline giden son metin değildir']
+            png = cikti.out / row['dosya']
+            klasor = Path(tempfile.mkdtemp(prefix='is-', dir=kosu[0]))  # bu işin ajanının tek yazabildiği yer
+            try:
+                return is_calistir(job, row, png, klasor)
+            finally:
+                shutil.rmtree(klasor, ignore_errors=True)
+
+        def is_calistir(job, row, png, klasor):
+            hedef = klasor / row['dosya']
+            prompt = codex_istegi(job, hedef)
+            (cikti.out / row['istek_dosyasi']).write_text(prompt, encoding='utf-8')
+            log_path = cikti.out / 'kayit' / f"{job['id']}.log"
+            started = time.monotonic()
+            if KESILDI.is_set():
+                row.update(durum='hata', hata='başlatılmadı: koşu durduruldu (Ctrl-C)')
+                return row
+            # Varsayılan workspace-write: ajanın kabuk komutları yalnız kendi iş klasörüne (cwd) yazar, ağa
+            # çıkamaz. İstek ve referanslar dışarıdan gelebilir. --ignore-rules: kullanıcının Codex "allow"
+            # kuralına uyan bir komut sandbox dışında, sorusuz çalışır; dar kipte kullanıcının kuralları
+            # uygulanmaz. kisitlar: sandbox dışında çalışan yükseltme, MCP sunucuları ve eklentiler kapalı.
+            # danger-full-access'te aşılacak bir sandbox yok: orada kullanıcının yasak kuralları geçerli kalır.
+            command = [binary, 'exec', '--skip-git-repo-check', '--ephemeral', '-s', args.sandbox]
+            if args.sandbox == 'workspace-write':
+                command += ['--ignore-rules', '-c', 'sandbox_workspace_write.network_access=false',
+                            '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+                            '-c', 'sandbox_workspace_write.exclude_slash_tmp=true', *kisitlar]
+            command += ['-m', args.model, '-c', f'model_reasoning_effort={args.efor}', '-c',
+                        'fast_default_opt_out=true', '--color', 'never']
+            for ref in job['refs']:
+                if ref not in ref_kopyalari:
+                    row.update(durum='hata', hata=f"referans görsel kopyalanamadı ({ref_hatalari.get(ref, 'yok')})")
+                    return row
+                command += ['-i', ref_kopyalari[ref]]
+            command += ['--', '-']  # istek stdin'den: Windows .cmd tırnaklama sorunu ve uzunluk sınırı yok
+            sorun = cmd_sorunu(command)
+            if sorun:
+                row.update(durum='hata', hata=sorun)
+                return row
+            try:
+                with log_path.open('wb') as log:
+                    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+                                            cwd=str(klasor), **_ayri_grup())
+                    with CANLI_KILIT:
+                        CANLI.add(proc)
+                        if KESILDI.is_set():  # durdurma Popen ile bu satır arasına denk geldiyse
+                            surec_oldur(proc)
+                    try:
+                        proc.communicate(prompt.encode('utf-8'), timeout=args.zaman_asimi)
+                    except subprocess.TimeoutExpired:
+                        surec_oldur(proc)
+                        proc.wait()
+                        row.update(durum='hata', hata=f'zaman aşımı ({args.zaman_asimi:g} sn), süreç durduruldu',
+                                   sure_sn=round(time.monotonic() - started, 1))
+                        return row
+                    finally:
+                        with CANLI_KILIT:
+                            CANLI.discard(proc)
+            except OSError as exc:
+                row.update(durum='hata', hata=f'codex başlatılamadı ({type(exc).__name__})')
+                return row
+            if proc.returncode != 0:
+                tail = log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-3:]
+                row.update(durum='hata', hata=f'codex çıkış kodu {proc.returncode}: ' + temizle(' | '.join(tail))[:300],
+                           sure_sn=round(time.monotonic() - started, 1))
+                return row
+            data, neden = ajan_ciktisi(hedef)
+            if data is None:
+                if neden == 'yok':
+                    ipucu = (' ya da sandbox engellediyse, isteğe ve referanslara güveniyorsan --sandbox '
+                             'danger-full-access' if args.sandbox == 'workspace-write' else '')
+                    hata = f'Codex hedef dosyayı yazmadı (kayit/ içindeki loga bak{ipucu})'
+                else:
+                    hata = f'Codex\'in hedefe koyduğu alınmadı: {neden}'
+                row.update(durum='hata', hata=hata, sure_sn=round(time.monotonic() - started, 1))
+                return row
+            try:
+                yerine_yaz(png, data)
+            except OSError as exc:
+                row.update(durum='hata', hata=f'görsel çıktı klasörüne yazılamadı ({type(exc).__name__})',
+                           sure_sn=round(time.monotonic() - started, 1))
+                return row
+            return bitir_satir(cikti, row, png, started)
+
         return calistir(jobs, cikti, 'codex', paralel, args.yeniden, worker,
                         {'model': args.model, 'paralel': paralel, 'codex': Path(binary).name,
                          'sandbox': args.sandbox})
     finally:
-        for folder in ref_klasoru:
+        for folder in kosu:
             shutil.rmtree(folder, ignore_errors=True)
             if folder in GECICI_KLASORLER:
                 GECICI_KLASORLER.remove(folder)
+        _isleyicileri_geri_koy(eski_isleyiciler)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1491,7 +1582,7 @@ def main(argv=None):
     p.add_argument('--efor', default='high', choices=('low', 'medium', 'high', 'xhigh'))
     p.add_argument('--sandbox', default='workspace-write',
                    choices=('workspace-write', 'danger-full-access'),
-                   help='workspace-write (varsayılan): ajanın komutları çıktı ve geçici klasör dışına yazamaz, '
+                   help='workspace-write (varsayılan): ajanın komutları yalnız o işin geçici klasörüne yazabilir, '
                         'ağa çıkamaz; Codex ayarlarındaki MCP sunucuları ve eklentiler bu koşuda kapalı; '
                         'danger-full-access diskin tamamına erişim verir, yalnız istek ve referanslara güveniyorsan')
     p.set_defaults(func=cmd_codex)

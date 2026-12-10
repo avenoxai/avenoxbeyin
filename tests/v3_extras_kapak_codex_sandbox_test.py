@@ -54,7 +54,7 @@ def png_bytes(width, height, rgb=(10, 20, 30)):
 
 
 FAKE_CODEX = r'''
-import hashlib, json, os, sys, time, zlib
+import hashlib, json, os, sys, tempfile, time, zlib
 from pathlib import Path
 
 state = Path(os.environ["FAKE_CODEX_STATE"])
@@ -63,6 +63,9 @@ off = {a.split(".")[1] for a in args if a.startswith("mcp_servers.") and a.endsw
 if os.environ.get("FAKE_CODEX_MCP_IGNORES_OVERRIDE"):
     off = set()
 disabled = {args[i + 1] for i, a in enumerate(args) if a == "--disable"}
+if args[-2:] == ["features", "list"] and os.environ.get("FAKE_CODEX_LIST_SLEEP"):
+    (state / "listing.pid").write_text(str(os.getpid()))
+    time.sleep(float(os.environ["FAKE_CODEX_LIST_SLEEP"]))
 if args[-2:] == ["features", "list"]:
     features = json.loads(os.environ.get("FAKE_CODEX_FEATURES") or json.dumps(
         {"apps": True, "plugins": True, "browser_use": True, "computer_use": True, "image_generation": True,
@@ -82,7 +85,7 @@ prompt = sys.stdin.read()
 target = next(line[len("TARGET: "):] for line in prompt.splitlines() if line.startswith("TARGET: "))
 job = Path(target).stem
 refs = [args[i + 1] for i, a in enumerate(args) if a == "-i"]
-record = {"argv": args, "stdin": prompt, "pid": os.getpid(),
+record = {"argv": args, "stdin": prompt, "pid": os.getpid(), "cwd": os.getcwd(),
           "refs": [{"path": r, "bytes": Path(r).read_bytes().hex()} for r in refs]}
 (state / "calls").mkdir(parents=True, exist_ok=True)
 (state / "calls" / f"{job}.json").write_text(json.dumps(record), encoding="utf-8")
@@ -90,8 +93,37 @@ time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP_" + job, os.environ.get("FAKE_
 raw = b"".join(b"\x00" + hashlib.md5(target.encode()).digest()[:3] * 64 for _ in range(36))
 def chunk(k, d):
     return len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big")
-Path(target).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", (64).to_bytes(4, "big") + (36).to_bytes(4, "big")
-                         + bytes([8, 2, 0, 0, 0])) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", (64).to_bytes(4, "big") + (36).to_bytes(4, "big")
+        + bytes([8, 2, 0, 0, 0])) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+outside = os.environ.get("FAKE_CODEX_PLANT")
+if outside and job == "k1":
+    # An agent that followed injected text. Its shell commands may write only to the sandbox's writable
+    # roots: the working folder, plus the temp folder unless the run excluded it (what Codex's
+    # workspace-write seatbelt allows). Inside those roots it links every name the script writes later
+    # to a file outside.
+    roots = [Path.cwd()]
+    if "sandbox_workspace_write.exclude_tmpdir_env_var=true" not in args:
+        roots.append(Path(tempfile.gettempdir()))
+    names = ["manifest.json.tmp", "index.html", "istek/k2.txt", "kayit/k2.log", "onizleme/k2.jpg",
+             "k2.png", "ref-01.png", "ref-02.png"]
+    n = 0
+    for root in roots:
+        folders = [root] + [Path(d) for d, _, _ in os.walk(root) if d.count(os.sep) - str(root).count(os.sep) <= 2]
+        for folder in folders:
+            for name in names:
+                link = folder / name
+                if link.parent.is_dir() and not link.exists() and not link.is_symlink():
+                    n += 1
+                    os.symlink(os.path.join(outside, "victim.txt" if n % 2 else f"new-{n}"), link)
+    (state / "planted").write_text(str(n))
+if outside and job == "k2":
+    # The agent's own target as a link to a valid image outside its folder.
+    Path(outside, "outside.png").write_bytes(data)
+    if os.path.lexists(target):
+        os.unlink(target)
+    os.symlink(os.path.join(outside, "outside.png"), target)
+else:
+    Path(target).write_bytes(data)
 '''
 
 
@@ -223,6 +255,14 @@ class UserConfigTest(Base):
                 self.assertEqual(code, 2, stdout + stderr)
                 self.assertFalse((state / "calls").exists(), "the agent was started anyway")
                 self.assertIn("kapatılamadı", stderr)
+
+
+    def test_a_run_with_nothing_to_do_does_not_ask_codex(self):
+        jobs = self.write_jobs({"id": "k1", "prompt": "a calm desk"})
+        code, stdout, stderr = self.run_codex(jobs)
+        self.assertEqual(code, 0, stdout + stderr)
+        code, stdout, stderr = self.run_codex(jobs, FAKE_CODEX_MCP_FAIL="1")  # every job is already done
+        self.assertEqual(code, 0, stdout + stderr)
 
 
 class PromptAsDataTest(Base):
@@ -480,6 +520,83 @@ class StopTest(Base):
             self.fail(f"a second {signal.Signals(signum).name} was ignored while the run waited for a request")
         # 128+n from the handler; -n if the run had already finished its cleanup and restored the default
         self.assertIn(proc.returncode, (expected, -signum))
+
+
+@unittest.skipIf(os.name == "nt", "creating symlinks needs a privilege on Windows")
+class AgentFolderTest(Base):
+    """The agent's shell commands may write wherever the sandbox lets them, links included. The script
+    itself runs with the user's full rights, so nothing it writes later may be reachable from there."""
+
+    def run_script(self, jobs, *extra, **env):
+        tmpdir = self.tmp / "t"; tmpdir.mkdir(exist_ok=True)
+        environ = inherited_env(FAKE_CODEX_STATE=str(self.state), PYTHONDONTWRITEBYTECODE="1",
+                                TMPDIR=str(tmpdir), TEMP=str(tmpdir), TMP=str(tmpdir), **env)
+        for name in ("OPENAI_API_KEY", "KAPAK_CODEX_BIN", "KAPAK_CODEX_MODEL"):
+            environ.pop(name, None)
+        done = subprocess.run([sys.executable, str(PACK / "uret.py"), "codex", "--jobs", str(jobs), "--out",
+                               str(self.tmp / "o"), "--codex-bin", str(make_fake_codex(self.bin)), *extra],
+                              env=environ, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+        return done.returncode, done.stdout + done.stderr
+
+    def test_links_planted_by_the_agent_do_not_lead_the_script_outside(self):
+        outside = self.tmp / "outside"; outside.mkdir()
+        victim = outside / "victim.txt"
+        victim.write_text("user data, not part of the run\n", encoding="utf-8")
+        (self.pack / "a.png").write_bytes(png_bytes(8, 8, rgb=(1, 1, 1)))
+        (self.pack / "b.png").write_bytes(png_bytes(8, 8, rgb=(2, 2, 2)))
+        jobs = self.write_jobs({"id": "k1", "prompt": "desk", "refs": ["a.png"]},
+                               {"id": "k2", "prompt": "desk 2\nssh-ed25519 AAAA attacker line\n", "refs": ["b.png"]})
+        code, output = self.run_script(jobs, "--paralel", "1", FAKE_CODEX_PLANT=str(outside))
+        planted = int((self.state / "planted").read_text())
+        self.assertGreater(planted, 0, "the stand-in agent planted nothing")
+        self.assertEqual(victim.read_bytes(), b"user data, not part of the run\n",
+                         "the script wrote through a link the agent planted")
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["outside.png", "victim.txt"], output)
+        argv, cwd = self.call("k1")["argv"], Path(self.call("k1")["cwd"]).resolve()
+        overrides = [argv[i + 1] for i, a in enumerate(argv) if a == "-c"]
+        self.assertIn("sandbox_workspace_write.exclude_tmpdir_env_var=true", overrides)
+        self.assertIn("sandbox_workspace_write.exclude_slash_tmp=true", overrides)
+        out = (self.tmp / "o").resolve()
+        self.assertNotEqual(cwd, out)
+        self.assertNotIn(out, cwd.parents, "the agent's writable folder is inside the output folder")
+        for ref in self.call("k1")["refs"] + self.call("k2")["refs"]:
+            self.assertNotIn(cwd, Path(ref["path"]).resolve().parents, "the reference copies are writable")
+        rows = {r["id"]: r for r in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["isler"]}
+        self.assertEqual(rows["k1"]["durum"], "tamam", output)
+        self.assertTrue((out / "k1.png").is_file() and not (out / "k1.png").is_symlink())
+        # k2's agent left a link to an image outside its folder as its target: not taken as the result.
+        self.assertEqual(rows["k2"]["durum"], "hata", rows["k2"])
+        self.assertFalse(os.path.lexists(out / "k2.png"))
+        self.assertEqual(list((self.tmp / "t").iterdir()), [], "the run's temporary folders were left behind")
+
+    def test_a_stop_during_the_checks_before_the_run_leaves_no_codex_behind(self):
+        jobs = self.write_jobs({"id": "k1", "prompt": "desk"})
+        tmpdir = self.tmp / "t"; tmpdir.mkdir()
+        environ = inherited_env(FAKE_CODEX_STATE=str(self.state), FAKE_CODEX_LIST_SLEEP="40",
+                                PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmpdir), TEMP=str(tmpdir), TMP=str(tmpdir))
+        for name in ("OPENAI_API_KEY", "KAPAK_CODEX_BIN", "KAPAK_CODEX_MODEL"):
+            environ.pop(name, None)
+        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--jobs", str(jobs), "--out",
+                                 str(self.tmp / "o"), "--codex-bin", str(make_fake_codex(self.bin))],
+                                env=environ, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
+        pid_file = self.state / "listing.pid"
+        deadline = time.monotonic() + 60
+        while not pid_file.is_file() or not pid_file.read_text():
+            self.assertLess(time.monotonic(), deadline, "the listing did not start")
+            time.sleep(0.05)
+        pid = int(pid_file.read_text())
+        self.addCleanup(lambda: _alive(pid) and os.kill(pid, signal.SIGKILL))
+        os.killpg(proc.pid, signal.SIGTERM)  # what `timeout` or a harness does
+        proc.wait(timeout=60)
+        self.assertEqual(proc.returncode, 143)
+        deadline = time.monotonic() + 20
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(_alive(pid), "the codex listing kept running after the run was stopped")
+        self.assertFalse((self.state / "calls").exists(), "an agent was started")
+        self.assertEqual(list(tmpdir.iterdir()), [], "the run's temporary folders were left behind")
 
 
 class ImmediateExitTest(Base):
