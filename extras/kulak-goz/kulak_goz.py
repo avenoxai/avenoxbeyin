@@ -57,6 +57,15 @@ VARSAYILAN_ZAMAN_ASIMI = 900
 VARSAYILAN_ISTEK = {"dinle": "dinle-icerik", "izle": "izle-taslak"}
 AYAR_SES = {"dilim": 600, "ortusme": 15, "en": 480, "boy": 270}
 AYAR_VIDEO = {"dilim": 240, "ortusme": 15, "yukseklik": 360, "fps": 4, "crf": 28, "saat": False}
+# ffmpeg'in başka dosya ya da adres açan okuyucuları (çalma listesi, betik, dosya dizisi). Böyle bir
+# "medya" kullanıcının seçmediği bir kaydı dilime çekebilir; kaynak olarak kabul edilmez.
+LISTE_BICIMLERI = {"concat", "hls", "applehttp", "dash", "imf", "ffmetadata", "image2", "image2pipe", "sdp",
+                   "rtsp", "rtp", "tee", "lavfi", "avisynth", "vapoursynth"}
+# Kaynağı okuyan her ffmpeg ve ffprobe çağrısı yalnız yerel dosya açabilir.
+DOSYA_PROTOKOLU = ["-protocol_whitelist", "file"]
+# Kapsayıcının bildirdiği süre dosyanın kendi beyanıdır; bir gün ve bin dilim üstü işlenmez.
+EN_UZUN_SURE = 24 * 3600
+EN_COK_DILIM = 1000
 
 FFMPEG_IPUCU = {
     "Windows": "winget install Gyan.FFmpeg",
@@ -254,23 +263,43 @@ def agy_gerekli():
 
 def kaynak_bilgisi(yol):
     _, ffprobe = ffmpeg_gerekli()
-    kod, cikti = calistir([ffprobe, "-v", "error", "-show_entries",
-                           "format=duration:stream=codec_type:stream_disposition=attached_pic",
+    kod, cikti = calistir([ffprobe, "-v", "error", *DOSYA_PROTOKOLU, "-show_entries",
+                           "format=format_name,duration,start_time:stream=codec_type:stream_disposition=attached_pic",
                            "-of", "json", str(yol)])
     if kod != 0:
         raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
     try:
         veri = json.loads(cikti[cikti.find("{"):])
         sure = float(veri["format"]["duration"])
-    except (ValueError, KeyError, TypeError):
+        bicimler = [b.strip() for b in str(veri["format"].get("format_name") or "").split(",") if b.strip()]
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise Hata(f"Dosyanın süresi okunamadı: {yol}") from None
+    if LISTE_BICIMLERI.intersection(bicimler):
+        raise Hata(f"Bu dosya ses ya da video değil, başka dosyaları açan bir liste ya da betik "
+                   f"({bicimler[0]}); güvenlik için işlenmez: {yol}")
+    if not bicimler:
+        raise Hata(f"Dosyanın biçimi okunamadı: {yol}")
+    if not math.isfinite(sure) or sure <= 0:
+        raise Hata(f"Dosyanın süresi okunamadı: {yol}")
     video = ses = False
     for akis in veri.get("streams", []):
         if akis.get("codec_type") == "audio":
             ses = True
         if akis.get("codec_type") == "video" and not (akis.get("disposition") or {}).get("attached_pic"):
             video = True
-    return {"sure": sure, "video": video, "ses": ses}
+    try:
+        baslangic = float(veri["format"].get("start_time") or 0)
+    except (TypeError, ValueError):
+        baslangic = 0.0
+    if not math.isfinite(baslangic):
+        baslangic = 0.0
+    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic}
+
+
+def kaynak_girdisi(kaynak, bicim):
+    """Kaynağı açan `-i` ve önündeki seçenekler: yalnız dosya protokolü ve ffprobe'un bulduğu biçim.
+    Böylece ffmpeg dosyayı sonradan başka bir okuyucuyla (liste, betik) açamaz."""
+    return [*DOSYA_PROTOKOLU, *(["-f", bicim] if bicim else []), "-i", str(kaynak)]
 
 
 def ffmpeg_boru(komut, kareler, gunluk, zaman_asimi=600):
@@ -321,12 +350,18 @@ def dilim_plani(sure, dilim, ortusme):
         raise Hata("Dilim süresi en az 30 saniye olmalı.")
     if ortusme < 0 or ortusme * 2 >= dilim:
         raise Hata("Örtüşme sıfır ya da pozitif ve dilim süresinin yarısından kısa olmalı.")
+    sure = float(sure)
+    if not math.isfinite(sure) or sure <= 0:
+        raise Hata("Kaynağın süresi geçersiz; dilimlenemez.")
     # Kısa bir kuyruk için ayrı çağrı yapılmaz: son dilim en çok `ek` saniye uzar (ör. 240,6 sn'lik
     # kaynak tek dilimdir, neredeyse tamamı örtüşme olan ikinci bir dilim üretilmez).
     ek = max(ortusme, min(30, dilim // 8))
     if sure <= dilim + ek:
         return [(0.0, float(sure))]
     adim = dilim - ortusme
+    if (sure - ek) / adim > EN_COK_DILIM:
+        raise Hata(f"Bu süre {EN_COK_DILIM} dilimden fazlasına bölünür; her dilim bir agy çağrısıdır. "
+                   "Dosyayı parçalara böl ya da `--dilim` süresini uzat.")
     plan, bas = [], 0
     while True:
         bitis = bas + dilim
@@ -350,8 +385,9 @@ def _saat_komutu(ffmpeg, en, boy, cikti, crf):
             "-crf", str(crf), "-pix_fmt", "yuv420p", "-an", str(cikti)]
 
 
-def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None):
-    komut = [ffmpeg, "-v", "error", "-y", "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}", "-i", str(kaynak)]
+def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None, bicim=None):
+    komut = [ffmpeg, "-v", "error", "-y", "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}",
+             *kaynak_girdisi(kaynak, bicim)]
     olcek = f"fps={ayar['fps']},scale=-2:{ayar['yukseklik']}"
     if saat:
         komut += ["-i", str(saat), "-filter_complex",
@@ -365,11 +401,11 @@ def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None):
     return komut
 
 
-def _ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti):
+def _ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bicim=None):
     # İki dosya girdisi, boru yok. ffmpeg 9.1'in AAC kodlayıcısı 24 kHz monoda 96k ile bazı içerikte
     # sonsuz döngüye girdi (2026-12-08); ses bu yüzden 48 kHz'e çevrilir.
     return [ffmpeg, "-v", "error", "-y", "-i", str(saat),
-            "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}", "-i", str(kaynak),
+            "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}", *kaynak_girdisi(kaynak, bicim),
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "1",
             "-t", f"{uzunluk:.3f}", "-map_metadata", "-1", "-movflags", "+faststart", str(cikti)]
 
@@ -396,12 +432,80 @@ def _ffmpeg(komut, gunluk, zaman_asimi):
     return kod
 
 
+def _dilim_bos(ffprobe, dosya, tur):
+    """Kaynak bildirdiği süreden önce bittiyse dilimde ondan gelen ses ya da görüntü olmaz."""
+    kod, cikti = calistir([ffprobe, "-v", "error", "-show_entries", "stream=codec_type,nb_frames",
+                           "-of", "json", str(dosya)])
+    if kod != 0:
+        return False
+    try:
+        akislar = json.loads(cikti[cikti.find("{"):]).get("streams") or []
+    except (ValueError, AttributeError):
+        return False
+    aranan = {"audio"} if tur == "ses" else {"audio", "video"}  # sesin saat görüntüsü kaynaktan gelmez
+    for akis in akislar:
+        if isinstance(akis, dict) and akis.get("codec_type") in aranan:
+            kare = str(akis.get("nb_frames", ""))
+            if not kare.isdigit() or int(kare) > 0:
+                return False
+    return True
+
+
+def _kaynakta_paket_var(ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
+    """Kaynağın `akis` izinde `esik` (mutlak saniye) ya da sonrasında paket var mı? Okuma ilk böyle
+    paketi görünce kesilir. True/False; okunamaz ya da zaman aşımına uğrarsa None."""
+    komut = [ffprobe, "-v", "error", "-select_streams", akis, "-read_intervals", f"{esik:.3f}%",
+             "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", *kaynak_girdisi(kaynak, bicim)]
+    try:
+        surec = subprocess.Popen(komut, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    zamanlayici = threading.Timer(zaman_asimi, surec.kill)
+    zamanlayici.daemon = True
+    zamanlayici.start()
+    bulundu = False
+    try:
+        for satir in surec.stdout:
+            for alan in satir.strip().split(","):
+                try:
+                    t = float(alan)
+                except ValueError:
+                    continue
+                if math.isfinite(t) and t >= esik:
+                    bulundu = True
+                    break
+            if bulundu:
+                break
+    finally:
+        zamanlayici.cancel()
+        if bulundu:
+            surec.kill()
+        surec.stdout.close()
+        kod = surec.wait()
+    if bulundu:
+        return True
+    return False if kod == 0 else None
+
+
+def _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas):
+    """Dilimin başından sonra kaynakta dilime giren izlerde hiç paket yoksa kaynak gerçekten bitmiştir
+    (True). Arada boşluk olan kayıt (boşta duran ekran, hareketle tetiklenen kamera) bitmiş sayılmaz
+    (False). Kaynağın kuyruğu okunamazsa None."""
+    esik = bilgi.get("baslangic", 0.0) + bas
+    sonuclar = [_kaynakta_paket_var(ffprobe, kaynak, bilgi["bicim"], iz, esik)
+                for iz in (("a:0",) if tur == "ses" else ("v:0", "a:0"))]
+    if True in sonuclar:
+        return False
+    return None if None in sonuclar else True
+
+
 def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     """Modelin okuyabileceği dilim kopyalarını üretir, plan sözlüğünü döndürür."""
     kaynak = Path(kaynak).expanduser().resolve()
     if not kaynak.is_file():
         raise Hata(f"Dosya bulunamadı: {kaynak}")
-    ffmpeg, _ = ffmpeg_gerekli()
+    ffmpeg, ffprobe = ffmpeg_gerekli()
     bilgi = kaynak_bilgisi(kaynak)
     if tur is None:
         tur = "video" if bilgi["video"] else "ses"
@@ -409,6 +513,9 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
         raise Hata("Bu dosyada ses izi yok; dinlenecek bir şey bulunamadı.")
     if tur == "video" and not bilgi["video"]:
         raise Hata("Bu dosyada görüntü yok. Yalnız ses için `dinle` kullan.")
+    if bilgi["sure"] > EN_UZUN_SURE:
+        raise Hata(f"Dosya {sure_metni(bilgi['sure'])} uzunluğunda görünüyor; en çok {EN_UZUN_SURE // 3600} "
+                   "saatlik dosya dilimlenir. Uzun kaydı önce parçalara böl.")
     ayar = {**(AYAR_SES if tur == "ses" else AYAR_VIDEO), **(ayar or {})}
     is_klasoru = Path(is_klasoru).expanduser().resolve() if is_klasoru else varsayilan_is_klasoru(kaynak)
     klasor = is_klasoru / tur
@@ -432,7 +539,9 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     plan_yolu.unlink(missing_ok=True)
     uzun = bilgi["sure"] >= 3600
     dilimler = []
-    araliklar = dilim_plani(bilgi["sure"], ayar["dilim"], ayar["ortusme"])
+    sure = bilgi["sure"]
+    araliklar = dilim_plani(sure, ayar["dilim"], ayar["ortusme"])
+    erken_bitti, bos_dilim, kuyruk_okunmuyor = False, 0, False
     for no, (bas, bitis) in enumerate(araliklar, 1):
         dosya = f"dilim-{no:02d}.mp4"
         cikti = klasor / dosya
@@ -449,9 +558,9 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
             kod = ffmpeg_boru(_saat_komutu(ffmpeg, en, boy, saat, 30 if tur == "ses" else 18),
                               saat_kareleri(en, boy, int(bas), adet, uzun), gunluk, zaman_asimi)
         if kod == 0:
-            komut = (_ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti) if tur == "ses" else
-                     _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti,
-                                         saat if ayar.get("saat") else None))
+            komut = (_ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bilgi["bicim"]) if tur == "ses"
+                     else _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti,
+                                              saat if ayar.get("saat") else None, bilgi["bicim"]))
             kod = _ffmpeg(komut, gunluk, zaman_asimi)
         saat.unlink(missing_ok=True)
         if kod is None:
@@ -459,6 +568,19 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
                        f"{gunluk_kuyrugu(gunluk)}")
         if kod != 0 or not cikti.is_file():
             raise Hata(f"ffmpeg dilim {no} için hata verdi:\n{gunluk_kuyrugu(gunluk)}")
+        if no > 1 and _dilim_bos(ffprobe, cikti, tur):
+            # Boş dilim modele gitmez (boşa bir agy çağrısı olurdu). Kaynak bildirdiği süreden önce
+            # gerçekten bittiyse dilimleme durur; kayıtta yalnız bir boşluk varsa sonraki dilimlere geçilir.
+            cikti.unlink(missing_ok=True)
+            gunluk.unlink(missing_ok=True)
+            # Kuyruk bir kez okunamadıysa yeniden denenmez: her boş dilimde zaman aşımı beklenmesin.
+            bitti = None if kuyruk_okunmuyor else _kaynak_bitti_mi(ffprobe, kaynak, bilgi, tur, bas)
+            if bitti:
+                erken_bitti = True
+                break
+            kuyruk_okunmuyor = kuyruk_okunmuyor or bitti is None
+            bos_dilim += 1
+            continue
         boyut_bayt = cikti.stat().st_size
         if boyut_bayt > BOYUT_SINIRI:
             raise Hata(f"Dilim {no} {boyut_bayt / 1e6:.0f} MB oldu; model 100 MB üstünü okumuyor. "
@@ -468,7 +590,16 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
                          "ortusme_once": float(min(ayar["ortusme"], bas)) if no > 1 else 0.0,
                          "ortusme_sonra": float(ayar["ortusme"]) if no < len(araliklar) else 0.0,
                          "boyut": boyut_bayt})
-    plan = {"surum": 1, "tur": tur, "kaynak": str(kaynak), "sure": round(bilgi["sure"], 3),
+    if dilimler[-1]["no"] != len(araliklar):
+        # Son planlanan dilim boş çıktı: içerik son tutulan dilimde biter.
+        dilimler[-1]["ortusme_sonra"] = 0.0
+        sure = dilimler[-1]["bitis"]
+    if not sessiz and erken_bitti:
+        print(f"Not: dosya bildirdiği süreden ({sure_metni(bilgi['sure'])}) önce bitiyor; "
+              f"{len(dilimler)} dilimde durdu.")
+    if not sessiz and bos_dilim:
+        print(f"Not: {bos_dilim} dilimde ses ya da görüntü yok (kayıtta boşluk); bu dilimler atlandı.")
+    plan = {"surum": 1, "tur": tur, "kaynak": str(kaynak), "sure": round(sure, 3),
             "saatli": tur == "ses" or bool(ayar.get("saat")), "ayar": ayar, "imza": imza,
             "dilimler": dilimler, "olusturma": datetime.now().isoformat(timespec="seconds")}
     plan_yolu.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -562,9 +693,11 @@ def agy_cagir(komut, cwd, log, err, zaman_asimi):
 
 
 def agy_komutu(agy, model, istem, zaman_asimi):
+    """Model dosyayı yalnız okur: plan kipinde düzenleme araçları kapalı, komutlar agy'nin kum havuzunda.
+    Kullanıcının kayıtlı kipi (ör. accept-edits) bu çağrıya geçmez. İstem -p'nin değeridir, en sonda kalır."""
     if Path(agy).suffix.lower() in (".cmd", ".bat"):
         istem = cmd_guvenli(istem)
-    return [agy, "--model", model, "--output-format", "stream-json",
+    return [agy, "--model", model, "--mode", "plan", "--sandbox", "--output-format", "stream-json",
             "--print-timeout", f"{int(zaman_asimi)}s", "-p", istem]
 
 
@@ -655,6 +788,10 @@ def tek_cagri(agy, model, istem, cwd, dosya, cikti_kok, ad, zaman_asimi):
             hata_metni = "agy yanıt vermedi"
         kayit["hata"] = kota or (agy_hatasi[:400] or str(sonuc.get("response") or "").strip()[:400]
                                  or hata_metni[-400:] or f"agy çıkış kodu {kod}")
+        if not kota and re.search(r"(unknown|flag|option).*--(mode|sandbox)|--(mode|sandbox).*(unknown|flag|option)",
+                                  f"{agy_hatasi}\n{hata_metni}", re.I):
+            kayit["hata"] = ("agy `--mode plan` ya da `--sandbox` bayrağını tanımadı; agy'yi güncelle. "
+                             "kulak-goz modeli yalnız okuma kipinde çalıştırır. agy: " + kayit["hata"][:200])
     return kayit
 
 
@@ -964,10 +1101,8 @@ def komut_sor(args):
     gecici = Path(tempfile.mkdtemp(prefix="kulak-goz-sor-"))
     try:
         dosya = "girdi" + kaynak.suffix.lower()
-        try:
-            os.link(kaynak, gecici / dosya)
-        except OSError:
-            shutil.copy2(kaynak, gecici / dosya)
+        # Bağlantı değil kopya: agy'nin çalışma klasöründeki dosyaya yazılan hiçbir şey asıl dosyaya ulaşmaz.
+        shutil.copyfile(kaynak, gecici / dosya)
         dil = ("Answer in Turkish." if args.dil == "tr" else "Answer in English.")
         istem = "\n\n".join([ON_SOZ.format(dosya=dosya), "Question: " + args.soru.strip(),
                              "Give times as m:ss from the start of the file. If you are not sure, say so. " + dil])
@@ -975,6 +1110,10 @@ def komut_sor(args):
         kayit = tek_cagri(agy, model, istem, gecici, dosya, gecici, "cevap", args.zaman_asimi)
     finally:
         shutil.rmtree(gecici, ignore_errors=True)
+    if kayit["ihlal"] and kayit["durum"] == "tamam":
+        # Okumadan başka araç çağrısı yapan modelin cevabı temiz değildir; uyarı değil hata sayılır.
+        kayit["durum"] = "ihlal"
+        kayit["hata"] = "model verilen dosyayı okumak dışında araç kullandı; cevap gösterilmedi."
     if args.json:
         print(json.dumps({k: v for k, v in kayit.items() if k != "araclar"}, ensure_ascii=False, indent=1))
     elif kayit["durum"] == "tamam":
@@ -1006,8 +1145,9 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
             t = min(max(0.0, t), max(0.0, bilgi["sure"] - 0.05))
             dakika, sn = divmod(t, 60)
             yol = hedef / f"kare-{int(dakika):02d}m{sn:04.1f}s.png"
-            kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(video),
-                                   "-frames:v", "1", str(yol)], zaman_asimi=120)
+            kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{t:.3f}",
+                                   *kaynak_girdisi(video, bilgi.get("bicim")), "-frames:v", "1", str(yol)],
+                                  zaman_asimi=120)
             if kod != 0 or not yol.is_file():
                 raise Hata(f"{sure_metni(t)} anındaki kare çıkarılamadı: {cikti.strip()[-300:]}")
             cikanlar.append({"an_sn": round(t, 2), "an": sure_metni(t), "dosya": str(yol)})

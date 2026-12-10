@@ -170,7 +170,9 @@ class EntryStdlibShadowingTest(unittest.TestCase):
             '    except ImportError:\n'
             '        pass\n'
             'spec = importlib.util.find_spec("beyin_v3_sync")\n'
-            'print(spec.origin if spec else "")\n')
+            'sys.stdout.buffer.write((spec.origin if spec else "").encode("utf-8"))\n')
+        # -I also ignores PYTHONIOENCODING, so print() would write the vault path ("Ölçüm") to the
+        # pipe in the Windows ANSI code page; the child writes UTF-8 bytes itself, as run_entry reads.
         alias = str(self.scripts) + os.sep + '.'
         result = self.run_entry(['-I', '-c', code, self.scripts, alias, *PLANTED, *ABSENT])
         self.assertEqual(result.returncode, 0, result.stderr)

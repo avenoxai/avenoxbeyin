@@ -164,10 +164,20 @@ BASELINE = (
 )
 
 
-# #1025 added Azure AccountKey redaction.
+# #1025 added Azure AccountKey redaction. In compact JSON a quoted value now
+# ends at its own closing quote: 3.17.0 read it on to the last quote of the
+# token and replaced the fields after it as well. Every secret stays masked.
 CHANGED_CASES = {
     'AccountName=demo;AccountKey=QUJDREVGR0hJSktMTU5PUA==;EndpointSuffix=core.windows.net':
         ('AccountName=demo;[REDACTED];EndpointSuffix=core.windows.net', 1),
+    '{"password":"abcdefghij","host":"db.example.com","port":5432}':
+        ('{[REDACTED],"host":"db.example.com","port":5432}', 1),
+    '{"api_key":"Xy7kL9amN2pQ4zR8","region":"eu-west-1"}':
+        ('{[REDACTED],"region":"eu-west-1"}', 1),
+    '{"user":"deploy","token":"tk_demo_1234abcd5678","scope":"read"}':
+        ('{"user":"deploy",[REDACTED],"scope":"read"}', 1),
+    '[{"name":"api","password":"Pa55w0rdDemo#1"},{"name":"web","password":"Other99Demo"}]':
+        ('[{"name":"api",[REDACTED]},{"name":"web",[REDACTED]}]', 2),
 }
 CURRENT_CASES = [(text, *CHANGED_CASES.get(text, (output, count)))
                  for text, output, count in BASELINE]
