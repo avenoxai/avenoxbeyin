@@ -260,7 +260,7 @@ def _parse_frontmatter(text):
         if nested is not None:
             raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
         normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=top_pairs)
-        normalized, trust_warnings = normalize_trust_metadata(normalized, body, pairs=top_pairs)
+        normalized, trust_warnings = normalize_trust_metadata(normalized, pairs=top_pairs)
         return normalized, body, warnings + trust_warnings, conflict
     metadata = {}
     header_lines = header.splitlines()
@@ -329,7 +329,7 @@ def _parse_frontmatter(text):
                 parsed = items
         metadata[key] = parsed
     normalized, warnings, conflict = normalize_privacy_metadata(metadata)
-    normalized, trust_warnings = normalize_trust_metadata(normalized, body)
+    normalized, trust_warnings = normalize_trust_metadata(normalized)
     return normalized, body, warnings + trust_warnings, conflict
 
 

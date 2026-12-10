@@ -215,14 +215,6 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
 # An empty property says nothing, as for the privacy aliases.
 TRUST_DENIED_VALUES = tuple(value for value in PRIVACY_FALSY_VALUES if value)
 
-# A Web Clipper card (`tur: yakala`, `arac: web-clipper`) holds the clipped page under `## Icerik`
-# until `yakala isle` moves it into a private `.ham/` record and leaves one pointer line there.
-CLIPPER_DONE_STATUSES = ("cikarildi", "islendi")
-_CLIPPER_HEADING = re.compile(r"^## (?:Icerik|İçerik)[^\S\n]*$", re.M)
-_CLIPPER_MOVED = re.compile(
-    r"\s*Tam metin ham dosyaya tasindi: `[^`\n]+`[^\S\n]*(?:\n[^\S\n]*)*"
-    r"(?:\Z|## (?:Islendi|Yeniden yakalandi \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\))[^\S\n]*(?:\n|\Z))")
-
 
 def _trust_items(value):
     return value if isinstance(value, (list, tuple)) else (value,)
@@ -258,36 +250,30 @@ def _trust_variant(entries):
     return None
 
 
-def _clipper_page_pending(record, body):
-    """True for a Web Clipper card whose `## Icerik` may still hold the clipped page.
+def _web_clipper_card(record):
+    """True for a Web Clipper card (`tur: yakala`, `arac: web-clipper`).
 
-    The page is third-party text; it stays out of automatic context until `isle` has moved it
-    to `.ham/` (status cikarildi/islendi and only the pointer left in the section). Without a
-    body (a metadata-only reader) only the status decides.
+    The card is third-party text for its whole life: the page title, the selection and the
+    clipped page, before and after `isle` (page text and the sections yakala writes later
+    cannot be told apart). Cards from the current template say `trust: untrusted`; this rule
+    gives cards from an older template, and rows indexed before it, the same gate.
     """
-    if _marker(record.get("tur")) != "yakala" or _marker(record.get("arac")) != "web-clipper":
-        return False
-    if _status_word({"status": record.get("durum")}) not in CLIPPER_DONE_STATUSES:
-        return True
-    if not isinstance(body, str):
-        return False
-    heading = _CLIPPER_HEADING.search(body)
-    return heading is not None and not _CLIPPER_MOVED.match(body, heading.end())
+    return _marker(record.get("tur")) == "yakala" and _marker(record.get("arac")) == "web-clipper"
 
 
-def normalize_trust_metadata(metadata, body=None, *, pairs=None):
+def normalize_trust_metadata(metadata, *, pairs=None):
     """Fail-closed trust marker: any untrusted spelling becomes a canonical `trust: untrusted`.
 
     Returns (metadata, warnings). Metadata the released gate already reads as untrusted, or
     with no untrusted signal, comes back as the same object. A non-standard spelling is named
-    in a warning, so sync never changes the meaning of a note silently; an unprocessed Web
-    Clipper card is an expected state and gets no warning.
+    in a warning, so sync never changes the meaning of a note silently; a Web Clipper card is
+    an expected state and gets no warning.
     """
     if not isinstance(metadata, dict) or _untrusted_canonical(metadata):
         return metadata, []
     entries = list(pairs) if pairs is not None else list(metadata.items())
     key = _trust_variant(entries)
-    if key is None and not _clipper_page_pending(metadata, body):
+    if key is None and not _web_clipper_card(metadata):
         return metadata, []
     warnings = []
     if key is not None:
@@ -567,7 +553,7 @@ def _untrusted(record):
         return True
     if _trust_variant(record.items()) is not None:
         return True
-    return _clipper_page_pending(record, record.get("text"))
+    return _web_clipper_card(record)
 
 
 def _allowed_statuses(statuses):
@@ -1875,7 +1861,7 @@ class MemoryStore:
         if type(record["revision"]) is not int or record["revision"] < 1:
             raise ValueError("positive revision required")
         record, _, _ = normalize_privacy_metadata(record)
-        record, _ = normalize_trust_metadata(record, record.get("text"))
+        record, _ = normalize_trust_metadata(record)
         record.setdefault("visibility", "internal")
         if record["visibility"] not in VALID_VISIBILITIES:
             raise ValueError("invalid visibility (expected public, internal, or private)")
