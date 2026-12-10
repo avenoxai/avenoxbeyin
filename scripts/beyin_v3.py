@@ -5,17 +5,30 @@
 import sys
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
     # Python put this script's folder first on sys.path. Installed, it sits in the vault, where a
-    # stray json.py or msvcrt.py must not replace the standard library: the folder goes last and
-    # serves only Beyin's own modules. The source tree has no guard module beside this file.
-    sys.path.append(sys.path.pop(0))
-    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    # stray json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a copy
+    # elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard (the source tree has
+    # none beside this file) it goes last.
+    def _guarded(folder):
+        guard = type(sys)("beyin_v3_import_guard")
+        guard.__file__ = __import__("os").path.join(folder, "beyin_v3_import_guard.py")
+        with open(guard.__file__, "rb") as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules["beyin_v3_import_guard"] = guard
+        return True
+    _folder = sys.path.pop(0)
     try:
-        import beyin_v3_import_guard
-        beyin_v3_import_guard.protect(sys.path[-1])
-    except ImportError:  # run alone, outside the installed folder
-        pass
-    sys.dont_write_bytecode = _bytecode
-    del _bytecode
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 
 import argparse
 import base64
@@ -547,25 +560,45 @@ def load_engine():
     return module
 
 
+def _guard_scripts_folder(directory):
+    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
+
+    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
+    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
+    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
+    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
+    after the standard library instead."""
+    folder = str(directory)
+    path = Path(directory) / "beyin_v3_import_guard.py"
+    try:
+        guard = sys.modules.get("beyin_v3_import_guard")
+        known = getattr(guard, "__file__", None)
+        if not known or Path(known).resolve() != path.resolve():
+            guard = type(sys)("beyin_v3_import_guard")
+            guard.__file__ = str(path)  # read by path, never written back as a bytecode cache
+            exec(compile(path.read_bytes(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
+        protected = guard.protect(folder) is True
+    except Exception:  # an older runtime folder without the guard
+        protected = False
+    if protected:
+        sys.modules["beyin_v3_import_guard"] = guard
+        if sys.path[:1] != [folder]:
+            sys.path.insert(0, folder)
+    elif folder not in sys.path:
+        sys.path.append(folder)
+
+
 def _ensure_scripts_path():
     """Put the runtime scripts directory on sys.path without importing the sync engine.
     Helpers that only need sibling modules (skills, preferences, the advisor client, compaction)
     call this instead of load_sync(). In the source tree the directory must stay first so
     `beyin_v3` resolves to the runtime, never to this CLI file. Installed, this file is
-    beyin_v3_cli.py beside the runtime and the folder is in the vault: it goes after the standard
-    library and serves only Beyin's own modules, so a stray json.py or msvcrt.py there never runs."""
+    beyin_v3_cli.py beside the runtime and the folder is in the vault: it serves only Beyin's own
+    modules, so a stray json.py or msvcrt.py there never runs, and stays first so this vault's
+    runtime wins over a Beyin copy elsewhere on the path."""
     adjacent = Path(__file__).resolve().parent
     if (adjacent / "beyin_v3_sync.py").exists():
-        if str(adjacent) not in sys.path:
-            sys.path.append(str(adjacent))
-        bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
-        try:
-            import beyin_v3_import_guard
-            beyin_v3_import_guard.protect(str(adjacent))
-        except ImportError:  # an older runtime folder without the guard
-            pass
-        finally:
-            sys.dont_write_bytecode = bytecode
+        _guard_scripts_folder(adjacent)
         return
     directory = str(Path(__file__).resolve().parents[1] / "template/.claude/scripts")
     if sys.path[:1] != [directory]:
@@ -1738,6 +1771,75 @@ def recap_bounds_inverted(since, until):
     return first > last
 
 
+INGEST_TOKEN_FILE_MAX_BYTES = 4096
+
+
+def ingest_token_on_argv(value: str):
+    """argparse type of ingest-server --token: refused. Every local account can read a running
+    process's argument list, so a token given there is not a secret. The value is never echoed."""
+    raise argparse.ArgumentTypeError(
+        "token komut satirinda verilemez, ayni bilgisayardaki diger hesaplar surec listesinde gorur; "
+        "--token-file <dosya> veya BEYIN_INGEST_TOKEN ortam degiskenini kullanin")
+
+
+def ingest_token_file(value: str) -> str:
+    """argparse type of ingest-server --token-file: the Bearer token from a private file, or one
+    line of stdin for '-'. A missing file is created with a fresh random token, readable only by
+    its owner, so the user gets a strong token without typing it on the command line."""
+    import secrets
+    import stat
+    if value == "-":
+        token = sys.stdin.readline().strip()
+    else:
+        path = Path(value).expanduser()
+        binary = getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, 0o600)
+        except FileExistsError:
+            fd = None
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi olusturulamadi: {path} ({exc.strerror or exc})") from None
+        if fd is not None:
+            token = secrets.token_urlsafe(32)
+            with os.fdopen(fd, "w", encoding="ascii", newline="\n") as output:
+                output.write(token + "\n")
+            sys.stderr.write(f"Yeni ingest token'i olusturuldu: {path}\n"
+                             "Telefondaki Authorization basligina 'Bearer ' ve bu dosyadaki degeri yazin.\n")
+            return token
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | binary)
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+        # Inspect the descriptor before wrapping it: a directory opens fine on POSIX but cannot be
+        # wrapped or read, and every refusal must close the descriptor.
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise argparse.ArgumentTypeError(f"token dosyasi duz bir dosya olmali: {path}")
+            if os.name != "nt" and info.st_uid != os.geteuid():
+                raise argparse.ArgumentTypeError(f"token dosyasi baska bir hesaba ait: {path}")
+            if os.name != "nt" and info.st_mode & 0o077:
+                raise argparse.ArgumentTypeError(
+                    f"token dosyasini baska hesaplar da okuyabiliyor; once su komutu calistirin: chmod 600 {path}")
+            with os.fdopen(fd, "rb") as handle:
+                fd = None
+                raw = handle.read(INGEST_TOKEN_FILE_MAX_BYTES + 1)
+        except OSError as exc:
+            raise argparse.ArgumentTypeError(f"token dosyasi okunamadi: {path} ({exc.strerror or exc})") from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if len(raw) > INGEST_TOKEN_FILE_MAX_BYTES:
+            raise argparse.ArgumentTypeError(f"token dosyasi cok buyuk: {path}")
+        try:
+            token = raw.decode("utf-8-sig").strip()
+        except UnicodeDecodeError:
+            raise argparse.ArgumentTypeError(f"token dosyasi UTF-8 metin degil: {path}") from None
+    if not token or "\n" in token or "\r" in token:
+        raise argparse.ArgumentTypeError("token dosyasi tek satirlik bir token icermeli")
+    return token
+
+
 class ArgumentParsingError(Exception):
     pass
 
@@ -2087,7 +2189,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     ingest_server = sub.add_parser("ingest-server", help="Local-first HTTP ingest server for mobile captures")
     ingest_server.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default 127.0.0.1)")
     ingest_server.add_argument("--port", type=int, default=8484, help="Port to listen on (default 8484)")
-    ingest_server.add_argument("--token", help="Optional Bearer token for authentication")
+    ingest_server.add_argument("--token-file", dest="token", type=ingest_token_file, metavar="PATH",
+                               help="Read the Bearer token from a private file (created with a random token "
+                                    "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works")
+    ingest_server.add_argument("--token", dest="token", type=ingest_token_on_argv, metavar="TOKEN",
+                               help="Refused: other local accounts can read the command line; use --token-file")
     bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
     bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
     bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")
@@ -3219,9 +3325,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['apply_actions'] = [{'source': row['source'], 'action': row['action']} for row in selected['entries']]
                 if selected['entries']:
                     result['plan_id'] = write_log.restore_token(selected)
-                pending = write_log.pending_restores(vault, {row['source'] for row in selected['entries']})
+                pending, foreign = write_log.restore_journals(vault, {row['source'] for row in selected['entries']},
+                                                              store=reader)
                 if pending:
-                    result['pending_transactions'] = pending
+                    result['pending_transactions'] = [name for name, _ in pending]
+                if foreign:
+                    # Another device or an earlier state directory: never rerun here, so it does not block.
+                    result['foreign_pending_transactions'] = [name for name, _ in foreign]
         elif args.command == "session-writes":
             _ensure_scripts_path()
             import beyin_v3_writelog as write_log
@@ -3771,7 +3881,8 @@ def main(argv=None, return_result=False, outside_check=True):
             mark_session_edit(state, vault, result.get("source"))
         exit_code = 0
         if (args.command == "devices" and args.sync_once and isinstance(result, dict)
-                and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "sync_degraded")):
+                and result.get("status") in ("conflict", "dirty_worktree", "busy", "push_rejected", "sync_degraded",
+                                         "unsafe_incoming")):
             exit_code = 2
         if return_result:
             return result, exit_code

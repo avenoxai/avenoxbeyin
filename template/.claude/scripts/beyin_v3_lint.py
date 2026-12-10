@@ -18,6 +18,7 @@ import unicodedata
 import urllib.parse
 
 from beyin_v3_index import dir_key
+from beyin_v3_source_paths import EXCLUDED_FILES as EXCLUDED_FILE_NAMES
 
 # ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
 # Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
@@ -26,11 +27,6 @@ WIKILINK_PATTERN = re.compile(r"!?\[\[([^\[\]\r\n]{1,500})\]\]")
 EXCLUDED_DIR_NAMES = {
     ".git", ".claude", ".agents", ".gemini", ".codex", ".kiro", ".omp", ".opencode",
     ".obsidian", ".trash", "node_modules", "__pycache__", "receipts",
-}
-
-EXCLUDED_FILE_NAMES = {
-    "agents.md", "claude.md", "gemini.md", "skill.md", "hooks.md", "config.md",
-    "settings.md", "instructions.md", "codex.md", "setup.md", "install.md",
 }
 
 MOC_START_MARKER = "<!-- beyin-moc:start -->"
@@ -57,6 +53,8 @@ LINT_REPORT_LIMIT = 100
 MAX_RAW_LINK_CHARS = 200
 _UNPARSEABLE_FRONTMATTER = object()
 _WITHHELD_SENTINEL = object()
+# A larger note is indexed as present but never read into lint or the MOC.
+NOTE_READ_MAX_BYTES = 32 * 1024 * 1024
 
 
 def _norm_key(text):
@@ -290,6 +288,40 @@ def _withheld_metadata(metadata):
             or _status_word(metadata) in RETIRED_STATUSES)
 
 
+class _NoteTooLarge(ValueError):
+    pass
+
+
+def _read_note_text(path):
+    """Text of a regular, non-link note (as read_text would decode it); None for any other file.
+
+    Only a regular file is a note, as for sync: a named pipe, device or socket with a .md name
+    is skipped. The open never blocks and the open descriptor is checked again, so an entry
+    swapped after the first check is not read either. Raises _NoteTooLarge past the cap.
+    """
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    if info.st_size > NOTE_READ_MAX_BYTES:
+        raise _NoteTooLarge()
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags)
+    try:
+        handle = os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            return None
+        data = handle.read(NOTE_READ_MAX_BYTES + 1)  # a file growing after the check stays bounded
+    if len(data) > NOTE_READ_MAX_BYTES:
+        raise _NoteTooLarge()
+    # The same text Path.read_text(encoding='utf-8-sig') returns: universal newlines.
+    return data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+
+
 def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
     """Read note metadata or flag a withheld path or unparseable frontmatter for the index.
 
@@ -302,7 +334,13 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
             return None
         if _withheld_path(relative):
             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
-        text = path.read_text(encoding='utf-8-sig')
+        try:
+            text = _read_note_text(path)
+        except _NoteTooLarge:
+            # Present, so a link to it is not broken, but its body is never checked.
+            return _WITHHELD_SENTINEL if include_withheld else None
+        if text is None:
+            return None
         try:
             metadata, body = parse(text)
         except (ValueError, RecursionError):

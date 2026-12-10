@@ -9,17 +9,29 @@ SessionStart notice (state/yakala.json, outside the preferences schema so rollba
 import sys
 if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
     # Python put this script's folder first on sys.path. It sits in the vault, where a stray
-    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
-    # serves only Beyin's own modules.
-    sys.path.append(sys.path.pop(0))
-    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    # json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a
+    # copy elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard it goes last.
+    def _guarded(folder):
+        guard = type(sys)('beyin_v3_import_guard')
+        guard.__file__ = __import__('os').path.join(folder, 'beyin_v3_import_guard.py')
+        with open(guard.__file__, 'rb') as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules['beyin_v3_import_guard'] = guard
+        return True
+    _folder = sys.path.pop(0)
     try:
-        import beyin_v3_import_guard
-        beyin_v3_import_guard.protect(sys.path[-1])
-    except ImportError:  # run alone, outside the installed folder
-        pass
-    sys.dont_write_bytecode = _bytecode
-    del _bytecode
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 import argparse
 import ipaddress
 import socket
@@ -1990,54 +2002,71 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
 
 CHECK_TIMEOUT = 15  # seconds per connect/read of the optional completeness check
 CHECK_BUDGET = 30  # seconds for its whole request: redirects and body reads stop after this
+FETCH_TIMEOUT = 30  # seconds per connect/read of the plain-HTTP fallback
+FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5 MB page
 
 
 def _fetch_html(url, complete=False, budget=None):
     """One bounded, guarded HTML request, shared by the check and the fallback.
 
-    With `budget` (the optional completeness check) the request also has a total deadline, so a
-    server that drips bytes just under the per-read timeout cannot hold `isle`; the answer is then
-    None (unknown), never partial evidence.
+    Every request has a total deadline (`budget`, FETCH_BUDGET unless the caller names one): name
+    lookup, the connection, every redirect, the headers and the body all count against it, so a
+    server that drips bytes just under the per-read timeout cannot hold `isle`. A request that runs
+    out of time answers None (unknown), never partial text or partial evidence.
     """
     from urllib.request import HTTPRedirectHandler, Request
 
-    deadline = None if budget is None else time.monotonic() + budget
+    budget = FETCH_BUDGET if budget is None else budget
+    deadline = time.monotonic() + budget
 
     def late():
-        return deadline is not None and time.monotonic() > deadline
+        return time.monotonic() > deadline
 
     class PublicRedirects(HTTPRedirectHandler):
         def redirect_request(self, request, fp, code, msg, headers, new_url):
-            _safe_network_url(new_url)
             if late():
-                raise TimeoutError('kaynak kontrolu suresi doldu')
+                raise TimeoutError('kaynak suresi doldu')
+            _safe_network_url(new_url)
             return super().redirect_request(request, fp, code, msg, headers, new_url)
 
-    _safe_network_url(url)
-    try:
+    def fetch():
         request = Request(url, headers={'User-Agent': 'Mozilla/5.0 (beyin-yakala)'})
-        timeout = 30 if budget is None else min(CHECK_TIMEOUT, budget)
+        timeout = min(CHECK_TIMEOUT if complete else FETCH_TIMEOUT, budget)  # complete: the check
         with _public_opener(PublicRedirects()).open(request, timeout=timeout) as response:
             if 'html' not in response.headers.get('Content-Type', 'text/html'):
                 return None
-            if deadline is None:
-                raw = response.read(5_000_000 + int(complete))
-            else:
-                parts, size = [], 0
-                while size <= 5_000_000:
-                    if late():
-                        return None
-                    part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
-                    if not part:
-                        break
-                    parts.append(part)
-                    size += len(part)
-                raw = b''.join(parts)
+            parts, size = [], 0
+            while size <= 5_000_000:
+                if late():
+                    return None
+                part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
+                if not part:
+                    break
+                parts.append(part)
+                size += len(part)
+            raw = b''.join(parts)
             if len(raw) > 5_000_000:
-                return None  # never compare headings from a truncated response
+                if complete:
+                    return None  # never compare headings from a truncated response
+                raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
             return raw.decode(response.headers.get_content_charset() or 'utf-8', 'replace')
-    except Exception:
-        return None
+
+    def run():
+        try:
+            answer.append(fetch())
+        except Exception:
+            pass
+
+    # urllib reads the status line and headers before any check above can run, and a byte every few
+    # seconds keeps each socket read alive, so only a wait outside the request bounds that phase. A
+    # request still running at the deadline is abandoned (a daemon thread): it stops at its next
+    # redirect or body read, or when the server stops sending.
+    _safe_network_url(url)
+    answer = []
+    worker = threading.Thread(target=run, name='beyin-yakala-fetch', daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    return answer[0] if answer else None
 
 
 def _completeness_check(html, markdown):
@@ -2224,7 +2253,7 @@ def via_stdlib(url):
             elif not self.depth:
                 self.parts.append(data)
 
-    html = _fetch_html(url)
+    html = _fetch_html(url, budget=FETCH_BUDGET)
     if html is None:
         return None
     parser = Text()
@@ -5613,11 +5642,18 @@ def linux_browser_context(timeout=LINUX_BROWSER_TIMEOUT, cancel=None):
 LINUX_FILE_LIST_TYPES = ('text/uri-list', 'x-special/gnome-copied-files')
 
 
-def _linux_clipboard_files():
-    """Paths copied in a file manager; None when the clipboard holds no file list.
+# "Do not capture" markers a password manager puts next to a copied secret (nspasteboard.org; KDE's
+# hint, which KeePassXC also sets on X11; Microsoft's clipboard monitor opt-out, which Hatirla writes
+# too). Yakala reads the clipboard like any monitor: a marked clipboard is never offered.
+MAC_CONCEALED_TYPES = frozenset({'org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'})
+LINUX_CONCEALED_TYPES = frozenset({'x-kde-passwordManagerHint'})
+WIN_CONCEALED_FORMATS = ('ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore')
 
-    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
-    for a target). The offered targets are listed first, so plain text costs one extra call.
+
+def _linux_clipboard_targets():
+    """(read command without its target, offered targets) of wl-paste on Wayland, else xclip; None without either.
+
+    xsel cannot list targets, so neither copied files nor a password manager's marker can be seen through it.
     """
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
     if tool:
@@ -5628,7 +5664,67 @@ def _linux_clipboard_files():
             return None
         read = [tool, '-o', '-selection', 'clipboard', '-t']
         listing = read + ['TARGETS']
-    offered = set(_tool_text(listing).split())
+    return read, set(_tool_text(listing).split())
+
+
+def _mac_pasteboard_types(board=None):
+    """Type names on the general (or the given) pasteboard; an empty set when AppKit cannot be asked."""
+    import ctypes
+    pool = None
+    try:
+        objc, send = _objc()
+        pool = send(send(objc.objc_getClass(b'NSAutoreleasePool'), b'alloc'), b'init')
+        board = board or send(objc.objc_getClass(b'NSPasteboard'), b'generalPasteboard')
+        listed = send(board, b'types') if board else None
+        found = set()
+        for index in range(min(send(listed, b'count', ctypes.c_ulong), 256) if listed else 0):
+            raw = send(send(listed, b'objectAtIndex:', ctypes.c_void_p, ctypes.c_ulong(index)), b'UTF8String', ctypes.c_char_p)
+            if raw:
+                found.add(raw.decode('utf-8', 'replace'))
+        return found
+    except Exception:
+        return set()
+    finally:
+        if pool:
+            send(pool, b'drain', None)
+
+
+def _tk_clipboard_targets(root):
+    """Targets Tk itself lists for the clipboard (X11 or XWayland); an empty set when it cannot."""
+    try:
+        listed = root.clipboard_get(type='TARGETS') if root is not None else ''
+    except Exception:
+        return set()
+    if isinstance(listed, (tuple, list)):
+        return {str(name) for name in listed}
+    return set(str(listed or '').split())
+
+
+def _clipboard_concealed(root=None):
+    """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker.
+
+    On Linux the targets come from wl-paste or xclip; without either (X11 needs neither, since the
+    window reads the text through Tk), Tk lists them. A listing that fails counts as unmarked.
+    """
+    if sys.platform == 'darwin':
+        return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
+    if sys.platform.startswith('linux'):
+        targets = _linux_clipboard_targets()
+        offered = (targets[1] if targets else set()) or _tk_clipboard_targets(root)
+        return bool(LINUX_CONCEALED_TYPES & offered)
+    return False
+
+
+def _linux_clipboard_files(targets=None):
+    """Paths copied in a file manager; None when the clipboard holds no file list.
+
+    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
+    for a target). The offered targets are listed first, so plain text costs one extra call.
+    """
+    targets = targets or _linux_clipboard_targets()
+    if not targets:
+        return None
+    read, offered = targets
     kind = next((kind for kind in LINUX_FILE_LIST_TYPES if kind in offered), None)
     if not kind:
         return None
@@ -5643,8 +5739,11 @@ def _linux_clipboard_files():
 
 
 def _linux_clipboard_context():
-    """Portable fallback: copied files, one copied link or plain text."""
-    files = _linux_clipboard_files()
+    """Portable fallback: copied files, one copied link or plain text; nothing from a concealed clipboard."""
+    targets = _linux_clipboard_targets()
+    if targets and LINUX_CONCEALED_TYPES & targets[1]:
+        return {}
+    files = _linux_clipboard_files(targets)
     if files is not None:
         return {'dosyalar': files[:20]} if files else {}  # a folder is not a file to copy into the vault
     text = _linux_clipboard().strip()
@@ -5778,20 +5877,22 @@ def _win_dwm(hwnd):
         pass
 
 
-def _win_resize_png(data, dst, width, height):
-    """Scale PNG bytes to a PNG file of width x height with GDI+ high-quality bicubic; False on any failure.
+def _win_resize_png(data, width, height):
+    """PNG bytes scaled to width x height with GDI+ high-quality bicubic, as PNG bytes; None on any failure.
 
     Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. GDI+ ships
-    with every Windows, so this adds no dependency. GDI+ reads `data` from memory, never from a path, so
-    it decodes exactly the bytes the caller checked.
+    with every Windows, so this adds no dependency. Both ends stay in memory: GDI+ reads `data` from one
+    stream and encodes into another, so no file is written and no path is read back. The caller still
+    checks the result before Tk decodes it.
     """
     import ctypes as C
     import uuid
     try:
         g = C.WinDLL('gdiplus')
         shlwapi = C.WinDLL('shlwapi')
+        ole32 = C.WinDLL('ole32')
     except (AttributeError, OSError):
-        return False
+        return None
 
     class StartupInput(C.Structure):
         _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
@@ -5814,25 +5915,35 @@ def _win_resize_png(data, dst, width, height):
     g.GdipGetImageWidth.argtypes = [vp, C.POINTER(C.c_uint)]
     g.GdipGetImageHeight.argtypes = [vp, C.POINTER(C.c_uint)]
     g.GdipDrawImageRectRectI.argtypes = [vp, vp] + [C.c_int] * 9 + [vp, vp, vp]
-    g.GdipSaveImageToFile.argtypes = [vp, C.c_wchar_p, C.POINTER(GUID), vp]
+    g.GdipSaveImageToStream.argtypes = [vp, vp, C.POINTER(GUID), vp]
+    ole32.CreateStreamOnHGlobal.argtypes = [vp, C.c_int, C.POINTER(vp)]
     for name in ('GdipDeleteGraphics', 'GdipDisposeImage', 'GdipDisposeImageAttributes'):
         getattr(g, name).argtypes = [vp]
+
+    def method(pointer, slot, *argtypes):  # IStream vtable: 3 Read, 5 Seek
+        vtable = C.cast(pointer, C.POINTER(C.POINTER(C.c_void_p))).contents
+        return C.WINFUNCTYPE(C.c_long, C.c_void_p, *argtypes)(vtable[slot])
     stream = shlwapi.SHCreateMemStream(bytes(data), len(data))  # a copy: the caller's bytes stay untouched
     if not stream:
-        return False
+        return None
+    out = vp()
+    if ole32.CreateStreamOnHGlobal(None, 1, C.byref(out)) or not out:  # grows in memory, freed on release
+        _com_release(stream)
+        return None
     token = C.c_size_t()
     if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
         _com_release(stream)
-        return False
+        _com_release(out)
+        return None
     image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
     try:
         if g.GdipLoadImageFromStream(stream, C.byref(image)):
-            return False
+            return None
         sw, sh = C.c_uint(), C.c_uint()
         g.GdipGetImageWidth(image, C.byref(sw))
         g.GdipGetImageHeight(image, C.byref(sh))
         if g.GdipCreateBitmapFromScan0(int(width), int(height), 0, 0x26200A, None, C.byref(bitmap)):  # 32bppARGB
-            return False
+            return None
         g.GdipGetImageGraphicsContext(bitmap, C.byref(graphics))
         g.GdipSetInterpolationMode(graphics, 7)   # HighQualityBicubic
         g.GdipSetPixelOffsetMode(graphics, 4)     # Half: no half-pixel shift at the edges
@@ -5841,12 +5952,22 @@ def _win_resize_png(data, dst, width, height):
         g.GdipSetImageAttributesWrapMode(attrs, 3, 0, 0)  # TileFlipXY: edge pixels stay opaque
         if g.GdipDrawImageRectRectI(graphics, image, 0, 0, int(width), int(height), 0, 0, sw.value, sh.value,
                                     2, attrs, None, None):  # 2 = UnitPixel
-            return False
+            return None
         png = GUID()
         C.memmove(png.raw, uuid.UUID('557cf406-1a04-11d3-9a73-0000f81ef32e').bytes_le, 16)
-        return g.GdipSaveImageToFile(bitmap, str(dst), C.byref(png), None) == 0
+        if g.GdipSaveImageToStream(bitmap, out, C.byref(png), None):
+            return None
+        seek = method(out, 5, C.c_int64, C.c_uint32, C.POINTER(C.c_uint64))
+        size = C.c_uint64()
+        if seek(out, 0, 2, C.byref(size)) or not 0 < size.value <= IMAGE_LIMIT:  # 2 = STREAM_SEEK_END
+            return None
+        if seek(out, 0, 0, None):  # 0 = STREAM_SEEK_SET
+            return None
+        buffer, got = C.create_string_buffer(size.value), C.c_uint32()
+        method(out, 3, C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32))(out, buffer, size.value, C.byref(got))
+        return buffer.raw[:size.value] if got.value == size.value else None
     except (AttributeError, OSError, ValueError):
-        return False
+        return None
     finally:
         if attrs:
             g.GdipDisposeImageAttributes(attrs)
@@ -5858,6 +5979,7 @@ def _win_resize_png(data, dst, width, height):
             g.GdipDisposeImage(image)
         g.GdiplusShutdown(token)
         _com_release(stream)  # GDI+ reads the stream while the image lives: released only after it
+        _com_release(out)
 
 
 def _com_release(pointer):
@@ -5895,11 +6017,11 @@ def _preview_fit(width, height, room_w, room_h):
 def _preview_photo(root, picture, scale):
     """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
 
-    Both decoders get the bytes `_checked_png` read and bounded, never the file: shrinking uses GDI+ on
-    Windows. Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
+    Both decoders get bytes in memory, never a file: GDI+ gets the bytes `_checked_png` read and bounded, and
+    Tk gets GDI+'s PNG only when png_info finds exactly the size asked for. Shrinking uses GDI+ on Windows.
+    Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
     """
     import base64
-    import tempfile
     import tkinter as tk
     cached = picture.get('preview')
     if cached and cached[0] == scale:
@@ -5910,18 +6032,13 @@ def _preview_photo(root, picture, scale):
     image = None
     if scale < 1 and os.name == 'nt':
         width, height = max(1, int(picture['width'] * scale)), max(1, int(picture['height'] * scale))
-        fd, dst = tempfile.mkstemp(prefix='beyin-onizleme-', suffix='.png')
-        os.close(fd)
-        try:
-            if _win_resize_png(data, dst, width, height):
-                image = tk.PhotoImage(master=root, file=dst)  # GDI+ wrote it from the checked bytes
-        except tk.TclError:
-            image = None
-        finally:
+        small = _win_resize_png(data, width, height)
+        info = png_info(small)
+        if info and info[:2] == (width, height):
             try:
-                os.unlink(dst)
-            except OSError:
-                pass
+                image = tk.PhotoImage(master=root, data=base64.b64encode(small[:info[2]]).decode('ascii'), format='png')
+            except tk.TclError:
+                image = None
     if image is None:
         try:
             full = tk.PhotoImage(master=root, data=base64.b64encode(data).decode('ascii'), format='png')
@@ -6254,7 +6371,32 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
             return ctypes.string_at(pointer, size)
         finally:
             kernel32.GlobalUnlock(handle)
+
+    def concealed():
+        """A password manager's (or Hatirla's) opt-out from clipboard monitors and history."""
+        for name in WIN_CONCEALED_FORMATS:
+            code = user32.RegisterClipboardFormatW(name)
+            if code and user32.IsClipboardFormatAvailable(code):
+                return True
+        code = user32.RegisterClipboardFormatW('CanIncludeInClipboardHistory')
+        if not code or not user32.IsClipboardFormatAvailable(code):
+            return False
+        handle = user32.GetClipboardData(code)
+        size = kernel32.GlobalSize(handle) if handle else 0
+        pointer = kernel32.GlobalLock(handle) if 4 <= size <= 64 else None
+        if not pointer:
+            return True  # the marker is there but unreadable: treated as the opt-out it usually is
+        try:
+            return ctypes.string_at(pointer, 4) == bytes(4)  # DWORD 0: keep out
+        finally:
+            kernel32.GlobalUnlock(handle)
     try:
+        if concealed():
+            # The marker covers every format on the clipboard: none of it is read or handed on.
+            found['gizli'] = True
+            if snapshot:
+                found.update(text='', sequence=_clipboard_sequence())
+            return found
         if snapshot:
             before = _clipboard_sequence()
             raw = take(13)
@@ -6531,6 +6673,8 @@ def _wl_paste():
 
 
 def _clipboard(root):
+    if _clipboard_concealed(root):
+        return ''  # a password manager's copy is neither shown, preselected nor saved
     value = _wl_paste()
     if value:
         return repair_mojibake(value)
@@ -7050,10 +7194,30 @@ def _linux_window():
         return _which('kdialog', 'zenity')
 
 
+def _linux_described(url=None, files=(), text=''):
+    """What the Linux dialog says will be saved: a kind and a size, never the value itself.
+
+    kdialog and zenity take their label only as an argument, and every local account can read another
+    process's argv while the dialog waits for up to five minutes. So the label names the page's host,
+    the number of files or the length of the text: never a copied password, a token in a URL's query
+    or a file name.
+    """
+    if url:
+        try:
+            host = urlparse(url).hostname or ''
+        except ValueError:
+            host = ''
+        return 'Sayfa: ' + host if host else 'Sayfa'
+    if files:
+        return str(len(files)) + ' dosya'
+    return 'Panodaki metin (' + str(len(text)) + ' karakter)' if text else ''
+
+
 def _linux_ask(shown=''):
     """Reason typed in kdialog or zenity; None when cancelled. Neither tool: an error, nothing is saved unseen.
 
-    `shown` comes from the clipboard. It is never an argument of its own and never the start of one:
+    `shown` is the fixed description from _linux_described, never captured data (argv is public).
+    It is still never an argument of its own and never the start of one:
     it follows the fixed question inside the value of --inputbox / --text. That fixed first line also
     keeps Qt from reading the label as rich text. Both tools expand backslash escapes, and zenity
     drops a single underscore as a mnemonic (--entry has no Pango markup), hence the doubling.
@@ -7170,7 +7334,7 @@ def _popup_fallback(vault, context, state=None):
         if why is None:  # Cancel, timeout or a dialog error is never an empty confirmation.
             return {'status': 'vazgecildi'}
     elif sys.platform.startswith('linux'):
-        why = _linux_ask(url or ', '.join(Path(f).name for f in files) or text)
+        why = _linux_ask(_linux_described(url, files, text))
         if why is None:
             return {'status': 'vazgecildi'}
     if not (url or files or text or why):
@@ -8578,6 +8742,8 @@ def _collect_windows(context, vault, state, cancel=None):
     success = False
     try:
         payload = _windows_clipboard(cancel)
+        if payload.get('gizli'):  # a password manager's copy: no text, picture or file from it is offered
+            payload = {'sequence': payload.get('sequence'), 'image': False}
         sequence = payload.get('sequence')
         fresh = clipboard_fresh(vault, sequence, state, context.get('clipboard_baseline'),
                                 context.get('clipboard_generation'))
@@ -9203,8 +9369,38 @@ def _linux_hotkey_install(kde, qt, gnome, command):
     return None
 
 
+def _hotkey_registered(vault):
+    """This vault's listener or launcher entry is in place (the owner checks `durum` and `kaldir` use)."""
+    vault = str(Path(vault).resolve())
+    if sys.platform == 'darwin':
+        return _agent_vault() == vault
+    if sys.platform.startswith('linux'):
+        return _desktop_owner(_desktop_file()) == vault
+    if os.name == 'nt':
+        return _windows_listener_link(vault).exists()
+    return False
+
+
+def _saved_hotkey_choice(vault, state):
+    """Whether `kur` without a key flag sets up the hotkey: a fresh install does, and an earlier
+    --kisayol-yok stays off. A saved null key with this vault's listener still in place (a Linux
+    desktop that could not be bound, an older opt-out that left it running) keeps it refreshed."""
+    try:
+        saved = json.loads(_state_path(state).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(saved, dict) or 'kisayol' not in saved or saved['kisayol']:
+        return True
+    return _hotkey_registered(vault)
+
+
 def install(vault, state, hotkey=True, spec=None, folder_spec=None):
+    """hotkey=None: no choice in this call (plain `kur`), the saved one stands; a named key turns it on."""
     vault, state = Path(vault).resolve(), Path(state).resolve()
+    kept_off = False
+    if hotkey is None:
+        hotkey = bool(spec) or _saved_hotkey_choice(vault, state)
+        kept_off = not hotkey
     spec = spec or saved_hotkey(state)
     # Validate before anything is written, so a bad key or folder changes nothing.
     if hotkey and sys.platform == 'darwin':
@@ -9231,6 +9427,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
             'kisayol': None, 'gonder_menusu': False, 'skill': []}
     if left:
         done.update(onceki_klasor=previous, onceki_klasorde_kalan=len(left))
+    if kept_off:
+        done['ipucu'] = ('Onceki --kisayol-yok secimi korundu; kisayol kurulmadi. Acmak icin: '
+                         'beyin.py yakala kur --tus ' + DEFAULT_HOTKEY)
     # A vault without the beyin.py entry (standalone use) gets the direct module command.
     if (vault / 'beyin.py').is_file():
         prefix = 'python3 beyin.py yakala'
@@ -10615,6 +10814,18 @@ def _agent_claude_tools(config):
     return ['--tools', '', '--allowedTools', 'mcp__yakala__*']
 
 
+def _agent_toml_value(value):
+    """A TOML value for Codex `-c` (strings, string arrays, booleans, integers).
+
+    ASCII JSON writes a non-BMP character (an emoji vault name) as a UTF-16
+    surrogate pair, which TOML rejects; Codex then reads the whole value as a plain
+    string and refuses the config. Keep such characters raw. JSON still escapes
+    quote, backslash and C0 controls in TOML-compatible form; DEL may only appear
+    inside a string here and TOML requires it escaped.
+    """
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', '\\u007f')
+
+
 def _agent_command(vault, state, job, config):
     prefix = _agent_executable(job['client'], config.get('executable'))
     folder = _agent_job_dir(vault, state, job['id'])
@@ -10654,8 +10865,7 @@ def _agent_command(vault, state, job, config):
     command = [*prefix, '--strict-config', *_agent_codex_flags(job.get('codex_mcp_off') or ()),
                *_agent_codex_permissions()]
     for key, value in settings:
-        # JSON strings/arrays/booleans form a valid TOML value for these scalar-only settings.
-        command += ['-c', key + '=' + json.dumps(value, ensure_ascii=True)]
+        command += ['-c', key + '=' + _agent_toml_value(value)]
     if _agent_windowed(config):
         return _agent_windows_argv([*command, '-C', str(vault),
                                     *config['extra_args'], '--', _agent_prompt(vault, job)])
@@ -14160,8 +14370,9 @@ def _agent_batch_jobs(vault, state):
 def _agent_batch_cards(vault, state):
     """Read bounded local card snapshots without following a captured/synced link.
 
-    An oversized or non-UTF-8 note is never selected, but it is reported instead of
-    blocking every other card in the inbox. A link is still refused outright.
+    An oversized or non-UTF-8 note, or a card whose file name an agent job cannot use, is
+    never selected, but it is reported instead of blocking every other card in the inbox.
+    A link is still refused outright.
     """
     import hashlib
     folder = _agent_no_links(inbox(vault, state))
@@ -14185,7 +14396,18 @@ def _agent_batch_cards(vault, state):
         meta, body = _parse_card_text(text.replace('\r\n', '\n').replace('\r', '\n'))
         if meta.get('tur') == 'yakala':
             relative = path.relative_to(vault).as_posix()
-            _agent_parts(relative)
+            try:
+                _agent_parts(relative)
+            except ValueError:
+                try:
+                    _agent_parts(path.name)
+                except ValueError:
+                    # A synced or tool-made name (':' or a device name) is this card's own
+                    # problem; it must not make every other card unpreviewable.
+                    unreadable.append({'id': path.stem, 'neden': 'Kart dosya adi ajan icin desteklenmiyor; '
+                                       'yeniden adlandir. Toplu ise alinmadi.'})
+                    continue
+                raise  # the inbox folder itself is unusable: refuse as before
             found.append({'id': path.stem, 'path': path, 'meta': meta, 'body': body,
                           'snapshot': hashlib.sha256(raw).hexdigest()})
     return found, unreadable
@@ -14864,7 +15086,9 @@ def main(argv=None, vault=None, state=None):
         if args.ajan:
             client, selection = _agent_select_client(args.ajan, as_json)
             _agent_validate_settings(dict(agent_settings(vault, state), client=client), vault)
-        result = install(vault, state, hotkey=not args.kisayol_yok, spec=args.tus, folder_spec=args.klasor)
+        # No flag keeps the saved choice: the after-update refresh must not undo --kisayol-yok.
+        hotkey = False if args.kisayol_yok else True if args.tus else None
+        result = install(vault, state, hotkey=hotkey, spec=args.tus, folder_spec=args.klasor)
         if args.ajan:
             view = args.ajan_gorunum or _agent_ask_view(client, as_json)
             result['ajan'] = configure_agent(vault, state, client, view=view)

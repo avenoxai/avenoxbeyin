@@ -101,7 +101,8 @@ V2_STOCK_RUNNER_HASHES = {
         "913e35e6aaf3886b8b86314381496cc78a8ea0043c3d5bc3fb35ddafc735c77e",  # 2026-08-23
         "1ac1ad227c62e808eaf8a0f8f6d6f425298db928c105128e3bfa286c2e2cfb58",  # 2026-08-28
         "6104779524c66a2a021bdcd281fadfc76bf24cb7a2c3a8597a1a5180023dc0e1",  # 2026-08-28
-        "e52b47dd5412a2d63703b7e03d9d44c0c98c69191984a8d5657e9195932e7656"),  # 2026-08-29
+        "e52b47dd5412a2d63703b7e03d9d44c0c98c69191984a8d5657e9195932e7656",  # 2026-08-29
+        "f36f8eb4da19222c7a70ea2659b140595834ce7a52483a6549bcab869e2fb404"),  # 2026-09-03 (v3.0.0 to v3.25.0)
     ".claude/scripts/compile.py": (
         "a18c6e347ea4da3be490afee08df745a18faacccdc18982cc1084f0dad374339",  # 2026-08-22
         "bd1a0d817b9171720c4af86542a4dca7812c320d061cc47e8aecc5fa6e18e2b5",  # 2026-08-23
@@ -1638,6 +1639,52 @@ def skill_mirror_links(vault, files):
     return found
 
 
+def _finish_resumed_install(vault, state, directory, exclusions, exclude_components, include_components,
+                            accept_customized, keep_customized, rebind_state):
+    """The steps an install takes after its journal, for a journal that recover() finished instead.
+
+    The exclusions the journal applied are recorded only in this machine's v3-install.json, while
+    every later install and update plans from .beyin-exclusions.json. Without this an interrupted
+    install that excluded a component reports success and the next update installs the component.
+    Nothing is dropped from the vault file except what the rerun includes again by flag.
+    """
+    vault, state = Path(vault).resolve(), Path(state).resolve()
+    found = {}
+    manifest_path = state / 'v3-install.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
+    applied = manifest.get('excluded_components') if isinstance(manifest, dict) else None
+    applied = applied if isinstance(applied, list) else []
+    norm_exclude = [name.replace('\\', '/') for name in exclude_components]
+    norm_include = [name.replace('\\', '/') for name in include_components]
+    try:
+        stored = exclusions.read_exclusions(vault)
+        wanted = exclusions.validate_exclusions(sorted((set(stored) | set(applied) | set(norm_exclude)) - set(norm_include)))
+        if wanted != stored:
+            exclusions.save_exclusions(vault, wanted)
+        found['excluded_components'] = wanted
+        pending = sorted(set(wanted) ^ set(applied))
+        if pending:
+            found['pending_exclusions'] = pending
+    except (OSError, ValueError) as exc:
+        # The journal is already finished: reported, not raised over a recovery that succeeded.
+        found['exclusions_error'] = str(exc)
+    sys.path.insert(0, str(directory))
+    try:
+        from beyin_v3_companion import initialize
+        found['companion'] = initialize(vault, state)
+    finally:
+        sys.path.remove(str(directory))
+    skipped = [flag for flag, given in (('--accept-customized-legacy', accept_customized),
+                                        ('--keep-customized-legacy', keep_customized),
+                                        ('--rebind-state', rebind_state)) if given]
+    if skipped:
+        found['options_not_applied'] = skipped
+    if skipped or found.get('pending_exclusions') or found.get('exclusions_error'):
+        found['notice'] = ('Yarida kalan kurulum tamamlandi, istenen her secenek henuz uygulanmadi. '
+                           'Ayni komutu bir kez daha calistir.')
+    return found
+
+
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
             exclude_components=(), include_components=(), rebind_state=False):
@@ -1666,9 +1713,20 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
         pending = json.loads((Path(state).resolve() / 'update-journal.json').read_text(encoding='utf-8'))
+        exclusions = None
+        if pending.get('direction') == 'update':
+            spec = importlib.util.spec_from_file_location('beyin_install_exclusions', directory / 'beyin_v3_exclusions.py')
+            exclusions = importlib.util.module_from_spec(spec); spec.loader.exec_module(exclusions)
+            # A misspelt component stops the rerun before the journal is touched, as it stops an install.
+            exclusions.validate_exclusions([name.replace('\\', '/') for name in (*exclude_components, *include_components)])
         result = updater.recover(vault, state)
         if pending.get('direction') != 'uninstall':
-            return dict(result, install_resumed=True)
+            result = dict(result, install_resumed=True)
+            if exclusions is not None:
+                result.update(_finish_resumed_install(vault, state, directory, exclusions, exclude_components,
+                                                      include_components, accept_customized, keep_customized,
+                                                      rebind_state))
+            return result
         # A stopped uninstall is finished first; the install that was asked for runs below.
     sys.path.insert(0, str(directory))
     try:

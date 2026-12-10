@@ -40,6 +40,14 @@ def _markdown_text(value):
     return html.escape(value, quote=False).translate(escapes)
 
 
+def _binding(text):
+    """Decode JSON taken from a note body; nesting too deep is malformed, not a crash."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError('homepage binding nested too deeply') from None
+
+
 def _source_title(source, metadata, body):
     title = metadata.get('title')
     if isinstance(title, str) and title.strip() and not any(c in title for c in '\r\n'):
@@ -149,7 +157,7 @@ def project_records(store, records, available=None):
             scopes = read_project_scopes(store.vault_root)
             dependencies = {}
             for match in matches:
-                binding = json.loads(match[1])
+                binding = _binding(match[1])
                 source = store._source(binding['source'])
                 dependency = sources.get(source)
                 if (dependency is None or source == page or
@@ -167,7 +175,7 @@ def project_records(store, records, available=None):
                 dependencies.update({d['source']: d for d in dependency.get('homepage_dependencies', [])})
             result['homepage_dependencies'] = [dependencies[key] for key in sorted(dependencies)]
             result['homepage_scope_sha256'] = scope_stamp(store.vault_root)
-        except (ValueError, KeyError, TypeError, OSError, UnicodeError):
+        except (ValueError, KeyError, TypeError, OSError, UnicodeError, RecursionError):
             # Keep the original file and its audit history; gate its derived copy.
             result.update(trusted=False, remote_allowed=False)
         finally:
@@ -269,7 +277,7 @@ def _create_locked(engine, request):
         actual_cells = []
         bindings = {}
         for match in CELL.finditer(target['content']):
-            binding = json.loads(match[1])
+            binding = _binding(match[1])
             key = (binding.get('source'), binding.get('field'), binding.get('editable'))
             actual_cells.append(key)
             bindings[key] = binding
@@ -390,11 +398,11 @@ def reconcile(engine, *, on_write=None):
                 raise ValueError('ambiguous or malformed homepage field markers')
             # Ambiguous duplicate bindings fail before any write on this page.
             matches = list(CELL.finditer(text))
-            keys = [_json({k: json.loads(m[1]).get(k) for k in ('source', 'record_id', 'field')}) for m in matches]
+            keys = [_json({k: _binding(m[1]).get(k) for k in ('source', 'record_id', 'field')}) for m in matches]
             if len(keys) != len(set(keys)):
                 raise ValueError('duplicate homepage field binding')
             for original in matches:
-                binding = json.loads(original[1])
+                binding = _binding(original[1])
                 field = binding['field']
                 source = binding['source']
                 if source not in indexed or source == page:
@@ -408,7 +416,7 @@ def reconcile(engine, *, on_write=None):
                 base = binding['base']
                 _display(base)
                 displayed = html.unescape(original[2])
-                proposed = displayed if isinstance(base, str) else json.loads(displayed)
+                proposed = displayed if isinstance(base, str) else _binding(displayed)
                 _display(proposed)
                 if type(proposed) is not type(base):
                     raise ValueError('keep the selected fact scalar type')

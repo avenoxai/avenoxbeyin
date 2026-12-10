@@ -27,6 +27,8 @@ Kısayol ek paket istemez; Python'un kendisiyle çalışır. Mac'te bir oturum a
 Mac'te LaunchAgent hata çıktısı `~/Library/Logs/beyin-yakala.log` dosyasına yazılır; launchd bu dosyayı
 süreçten önce açtığı için kasa harici bir diskteyse bile yolu kasadan bağımsız kalır.
 Yalnız şablon ve skill istiyorsan: `python3 beyin.py yakala kur --kisayol-yok`.
+Bu seçim kaydedilir: sonraki düz `kur` (güncelleme sonrası yenileme dahil) kısayolu kurmaz.
+Kısayolu sonradan açmak için tuşu adıyla ver: `python3 beyin.py yakala kur --tus ctrl+alt+b`.
 
 **Mevcut kurulum:** [#299 güvenlik güncellemesini](YAKALA-GUVENLIK-299.md) aldıktan sonra
 vault klasöründe `python3 beyin.py yakala kur` komutunu bir kez yeniden çalıştır
@@ -99,7 +101,19 @@ Kopyalanan dosyaların yakalanması gerçek masaüstünde denenmedi, yalnız bir
 Tam pencere `tkinter` ister. Arch tabanlı dağıtımlarda Python'un `tk` paketi ayrıdır
 (`sudo pacman -S tk`), Debian ve Ubuntu'da `sudo apt install python3-tk`. `tkinter` yoksa pencere
 yerine `kdialog`, o da yoksa `zenity` ile yalnız "neden" sorulur; iptal edersen kart yazılmaz.
+Bu iki araç metni yalnız komut satırından alır ve komut satırını makinedeki başka hesaplar da
+görebilir; bu yüzden pencere kaydedilecek şeyin kendisini değil, yalnız türünü gösterir
+("Panodaki metin (N karakter)", "Sayfa: alan adı", "N dosya"). Kaydedilen metin yine panonun tamamıdır.
 Üçü de yoksa hiçbir şey kaydedilmez ve `kur` bunu uyarı olarak söyler.
+
+Parola yöneticileri kopyaladıkları sırrı "kaydetme" işaretiyle panoya koyar: Windows'ta
+`ExcludeClipboardContentFromMonitorProcessing` (ya da `CanIncludeInClipboardHistory` = 0), macOS'ta
+`org.nspasteboard.ConcealedType`/`TransientType`, Linux'ta `x-kde-passwordManagerHint` (tam pencere
+bu işareti `wl-paste`, `xclip` ya da Tk ile görür; `tkinter` olmayan yolda yalnız `xsel` varsa
+göremez). Hatırla'nın Windows'taki özel pasaj kopyası da bu işareti taşır.
+Pano böyle işaretliyse yakalama penceresi o panodan metin, görsel ya da dosya önermez; sır seçili
+gelmez, kart adına ve başlığına girmez. Böyle bir metni gerçekten kaydetmek istersen
+`yakala ekle --metin` kullan.
 Bazı paketli Python/Tk sürümleri yalnız `fixed` yazı tipini görür; Türkçe karakterler ve oklar
 pencerede Unicode kaçışları gibi görünebilir. Linux kısayolunun durum-kopyası, kendi Python'unun
 Tk fontlarını kontrol eder; uygunsuzsa ve `/usr/bin/python3` kullanılabilir Tk fontlarına sahipse
@@ -1322,7 +1336,8 @@ ve acik isteklerini yazar; her uyenin isi mevcut `jobs/<is-UUID>/job.json`
 duzeninde kalir. Son asamada tek worker uyandirma cagrisi yapilir. Manifest,
 kartlar ve isler yerel dosyalardir; istekler vault disindaki mevcut makine
 durumunda saklanir. Manifest okuma siniri 4 MiB, tek kart okuma siniri 200 KiB'dir.
-Bu siniri asan veya UTF-8 olmayan bir not secilmez; onizlemenin `atlanan` listesinde
+Bu siniri asan, UTF-8 olmayan veya dosya adi ajan isine uygun olmayan (`:` iceren ya da
+`nul`, `con` gibi bir Windows aygit adi tasiyan) bir not secilmez; onizlemenin `atlanan` listesinde
 gorunur ve diger kartlarin gonderimini engellemez. Kimligiyle acikca secilirse hata verir.
 Sembolik baglar ve Windows junction/reparse yollarina izin verilmez. Okunamayan
 bir is kaydi varsa kapasite bilinmiyor sayilir ve yeni toplu gonderim reddedilir;
@@ -1644,7 +1659,9 @@ okuma için zaman aşımı 15 saniyedir; yönlendirmeler dahil isteğin tamamı 
 süre dolarsa kontrol yapılmamış sayılır. Karşılaştırma için HTML en fazla 5 MB olabilir. Kontrolde
 oluşan herhangi bir hata (ağ, ayrıştırma) metni düşürmez; kart yine `cikarildi` olur. Kaynak HTML tekrar
 deneme döngüsünde indirilmez ve `.ham/` dosyasına eklenmez. Defuddle başarısızsa düz HTTP
-yedeği yine tek kaynak alımı kullanır. Video, dosya, seçili metin ve Web Clipper yollarında bu ek
+yedeği yine tek kaynak alımı kullanır. Düz HTTP yedeğinde bağlantı ve her okuma için zaman aşımı
+30 saniyedir; başlıklar ve yönlendirmeler dahil isteğin tamamı en fazla 60 saniye sürer. Süre
+dolarsa kısmi metin yazılmaz, kart `hata` olur ve kuyruktaki sonraki kartlar işlenir. Video, dosya, seçili metin ve Web Clipper yollarında bu ek
 kaynak alımı yoktur; Web Clipper metni ayrıca doğrulanmış sayılmaz.
 
 Kontrol bir sezgiseldir ve tek bir `article` veya `main` alanına bakar. Gezinme, yan panel ve

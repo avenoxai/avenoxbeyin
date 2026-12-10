@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import socketserver
 import sys
 import tempfile
@@ -43,14 +44,16 @@ PORTS = tuple(range(7474, 7495))
 IDLE_SECONDS = 30 * 60
 MAX_BODY = 64 * 1024
 MAX_SESSIONS = 16
+MAX_CONNECTIONS = 32
+SOCKET_TIMEOUT = 10
 INGEST_EVERY = 60
 RUNNING = 'running.json'
 LAUNCH_FILES = 'ac-*.html'
 LINUX = sys.platform.startswith('linux')
 PROOF_LABEL = b'kullanim-paneli-kimlik\0'
 LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
-              '<meta http-equiv="refresh" content="0;url=/"><title>Kullanım Paneli</title></head>'
-              '<body><p><a href="/">Kullanım paneline geç</a></p></body></html>\n')
+              '<meta http-equiv="refresh" content="0;url={app}"><title>Kullanım Paneli</title></head>'
+              '<body><p><a href="{app}">Kullanım paneline geç</a></p></body></html>\n')
 STATIC_DIR = HERE / 'static'
 
 SECURITY_HEADERS = (
@@ -258,16 +261,39 @@ class PanelCore:
 class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
 
     def __init__(self, port, core):
         self.core = core
         self.token = secrets.token_urlsafe(32)
         self.launch_token = secrets.token_urlsafe(24)
         self.sessions = {}
+        # Çerezler porta göre ayrılmaz: tarayıcı Path=/ bir çerezi 127.0.0.1 üzerindeki her porta
+        # gönderir. Oturum çerezi yalnız bu tahmin edilemez uygulama yolunda geçerlidir, böylece
+        # başka bir yerel porttaki sayfa onu hiçbir istekte almaz.
+        self.app_path = '/s/' + secrets.token_urlsafe(18) + '/'
         self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.last_activity = time.monotonic()
         super().__init__((HOST, port), PanelHandler)
         self.port = self.server_address[1]
+
+    def process_request(self, request, client_address):
+        # Bağlantı başına bir iş parçacığı açılır; sınır dolunca fazlası beklemeden kapatılır.
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def server_bind(self):
         # Match core web: a numeric loopback listener needs no reverse DNS to start.
@@ -302,6 +328,13 @@ class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
 
 class PanelHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    timeout = SOCKET_TIMEOUT  # boşta ya da yarım gönderilmiş bağlantı bir iş parçacığını sonsuza dek tutmaz
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionError, TimeoutError, socket.timeout):
+            pass
 
     def log_message(self, format, *args):  # noqa: A002
         return
@@ -352,6 +385,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         return True
 
     def _session(self):
+        # Tarayıcı çerezi yalnız uygulama yolunda gönderir; başka bir yolda gelen çerez kopyalanmıştır.
+        if not urllib.parse.urlsplit(self.path).path.startswith(self.server.app_path):
+            return None
         name = f'kullanim_paneli_{self.server.port}'
         for header in self.headers.get_all('Cookie') or []:
             for part in header.split(';'):
@@ -398,17 +434,24 @@ class PanelHandler(BaseHTTPRequestHandler):
         if url.path == '/':
             self._page(urllib.parse.parse_qs(url.query).get('token', [''])[0])
             return
-        if not url.path.startswith('/api/'):
+        if re.fullmatch(r'/s/[^/]+/', url.path):  # uygulama sayfası; eski bir sunucunun yolu kilit ekranına düşer
+            self._page('')
+            return
+        session = self._session()
+        if url.path.startswith('/s/') and not session:
+            self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
+            return
+        path = '/' + url.path[len(self.server.app_path):] if session else url.path
+        if not path.startswith('/api/'):
             self._fail(404, 'Bulunamadı')
             return
-        if url.path == '/api/kimlik':  # herhangi bir kimlik bilgisinden önce: sunucu kendini kanıtlar
+        if path == '/api/kimlik':  # herhangi bir kimlik bilgisinden önce: sunucu kendini kanıtlar
             nonce = urllib.parse.parse_qs(url.query).get('n', [''])[0]
             if not 16 <= len(nonce) <= 128:
                 self._fail(400, 'Geçersiz kimlik sorusu')
                 return
             self._json(200, {'kanit': server_proof(self.server.token, nonce)})
             return
-        session = self._session()
         if not (session or self._bearer()):
             self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
             return
@@ -423,7 +466,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             '/api/jev': lambda: core.jev_summary(query),
             '/api/oturum': lambda: core.session_detail(query.get('id', [''])[0]),
         }
-        self._route(routes.get(url.path))
+        self._route(routes.get(path))
 
     def _page(self, token):
         if token:
@@ -435,13 +478,14 @@ class PanelHandler(BaseHTTPRequestHandler):
             clear_launch_files(self.server.core.state)  # içlerindeki her belirteç artık geçersiz
             cookie = self.server.new_session()
             self.server.touch()
-            set_cookie = ('Set-Cookie', f'kullanim_paneli_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/')
+            app = self.server.app_path
+            set_cookie = ('Set-Cookie', f'kullanim_paneli_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path={app}')
             if self._cross_site():
                 # Yönlendirme site dışı başlangıcı korur ve Strict çerez gitmez; sonraki yükleme bu
                 # sayfadan başladığı için aynı kökenlidir.
-                self._send(200, LAUNCH_HOP.encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
+                self._send(200, LAUNCH_HOP.format(app=app).encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
                 return
-            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', '/')))
+            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', app)))
             return
         session = self._session()
         if not session:
@@ -478,6 +522,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not session:
             self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
             return
+        path = '/' + path[len(self.server.app_path):]
         if self.headers.get('Origin') is None:
             self._fail(403, 'İstek kaynak (Origin) başlığı taşımalı')
             return

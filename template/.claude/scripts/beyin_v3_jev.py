@@ -304,15 +304,66 @@ def remote_gate(store):
 
 
 def remote_policy_status(vault_root):
-    """For `jev status` and doctor: the configured paths only, never a note."""
+    """For `jev status` and doctor: the configured paths only, never a note.
+
+    An entry that names nothing keeps nothing local, so it is listed: missing_folders, and
+    missing_files for file entries with no file under the send-time folding (a renamed note,
+    a path through a link, or a folder written as a file; the latter also in
+    files_naming_folders). A warning only.
+    """
     try:
         policy = read_remote_policy(vault_root)
     except ValueError as exc:
         return dict(status='error', error=str(exc), remote_requests='blocked')
     if policy is None:
         return dict(status='absent')
-    return dict(status='ok', **policy, missing_folders=[folder for folder in policy['local_only_folders']
-                                                         if not _scope_folder_exists(vault_root, folder, _policy_key)])
+    listings = {}
+
+    def listing(folder):
+        # (key, is folder, is file) per child, once per folder. A link or other reparse point is
+        # neither: sync never indexes a note under such a spelling and the gate matches entries
+        # against indexed sources without resolving them, so such an entry keeps nothing local.
+        if folder not in listings:
+            children = []
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        plain = not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+                        children.append((_policy_key(entry.name), plain and stat.S_ISDIR(info.st_mode),
+                                         plain and stat.S_ISREG(info.st_mode), entry.path))
+            except OSError:
+                pass
+            listings[folder] = children
+        return listings[folder]
+
+    def kinds(name):
+        # Every same-key spelling is followed (Notlar and NOTLAR on a case-sensitive disk).
+        parts = name.split('/')
+        level, found = [os.fspath(vault_root)], set()
+        for index, part in enumerate(parts):
+            key, last, below = _policy_key(part), index == len(parts) - 1, []
+            for folder in level:
+                for child_key, is_dir, is_file, path in listing(folder):
+                    if child_key != key:
+                        continue
+                    if is_dir and not last:
+                        below.append(path)
+                    elif last and (is_dir or is_file):
+                        found.add('folder' if is_dir else 'file')
+            level = below
+            if not level:
+                break
+        return found
+    named = {name: kinds(name) for name in policy['local_only_files']}
+    return dict(status='ok', **policy,
+                missing_folders=[folder for folder in policy['local_only_folders']
+                                 if not _scope_folder_exists(vault_root, folder, _policy_key)],
+                missing_files=[name for name in policy['local_only_files'] if 'file' not in named[name]],
+                files_naming_folders=[name for name in policy['local_only_files'] if named[name] == {'folder'}])
 
 
 def _signature(records):
