@@ -252,7 +252,8 @@ listelenmez ve `imports_error` alanı nedenini söyler; diğer parçalar etkilen
 ve durum klasörüne dokunmaz (durum klasörü yoksa oluşturmaz), ağ kullanmaz, kod çalıştırmaz.
 Yalnız köken kaydında girdisi olan ad kabul edilir. Geçersiz ad (`..`, `/` içeren, nokta ile
 başlayan), kullanıcının kendi skill'i, Beyin'in kurduğu skill'ler ve okunamayan kayıt hiçbir şey
-yazmadan reddedilir.
+yazmadan reddedilir. Beyin'in skill adlarıyla karşılaştırma büyük-küçük harf ve Unicode biçimi
+gözetmeden yapılır (`Beyin-Doktor` da reddedilir).
 
 | Alan | İçerik |
 | --- | --- |
@@ -290,7 +291,9 @@ Klasörler kayıtta yoktur; içi boşalan klasörler silinir.
 `link_other` (kasadaki başka bir klasöre bağ), `link_outside` (kasa dışına ya da boşa giden bağ; asıl
 kopyanın kendisi bağsa da bu ikisinden biri), `unreadable`, `not_folder`, `root_not_plain` (skill kökü
 ya da onu taşıyan klasör bağ ya da kasa dışında), `backup_folder` (kökün yanındaki yedek klasörü düz
-bir klasör değil). Sembolik bağ üzerinden hiçbir şey yazılmaz ve silinmez.
+bir klasör değil), `name_differs` (kökte bu ad tam olarak yok; büyük-küçük harfe ya da Unicode
+biçimine duyarsız bir dosya sistemi başka yazılışlı bir klasörü buluyor: kayıttaki `ad` anahtarı
+kullanıcının `Ad` skill'ine ulaşamaz). Sembolik bağ üzerinden hiçbir şey yazılmaz ve silinmez.
 
 **Korunanların yeri.** Korunan dosya skill kökünde bırakılmaz: yarım bir skill eşitlemede kalıcı
 çakışma olur ve istemciler onu yükleyebilir. Uygulama her kökteki klasörü önce yanındaki yedek
@@ -310,11 +313,31 @@ Sonra skill kilidini (durum klasöründeki `skills.sqlite3`) alır ve:
 4. Eşitlemenin taban çizgisindeki satırı siler ve işlemi kaydeder.
 
 2 ile 4 arasında bir hata olursa her adım ters sırayla geri alınır: klasörler geri taşınır, bağlar
-yeniden kurulur, kayıt eski baytlarına döner, taban çizgisindeki satır yerinde kalır; aynı plan
-yeniden uygulanabilir. Geri alma da başarısız olursa hata bunu açıkça söyler. Dosyalar ancak bundan
-sonra, taşınmış klasörün içinde silinir: her dosya silinmeden hemen önce bağ izlenmeden açılır ve
-özeti yeniden doğrulanır. Bu adımda bir hata olursa dosya yedek klasöründe kalır ve sonuç onu
+yeniden kurulur, kayıt eski baytlarına döner, taban çizgisindeki satır yerinde kalır, bu işlemin
+açtığı yedek klasörü ya da `.gitignore` kaldırılır; aynı plan yeniden uygulanabilir. Her geri alma
+adımı, adımın kendisinden önce kaydedilir ve yalnız yapılmış olanı geri alır: yarıda kesilen bir adım
+(Ctrl-C dahil) da geri alınır. Geri alma da başarısız olursa hata bunu açıkça söyler. Hata iletisi
+yerel yol taşımaz; yalnız hatanın türünü ve kodunu söyler (`PermissionError`, `EACCES` gibi).
+
+Dosyalar ancak bundan sonra, taşınmış klasörün içinde silinir: her dosya silinmeden hemen önce bağ
+izlenmeden açılır ve özeti yeniden doğrulanır. POSIX'te (macOS, Linux) silme dosyaya tanıtıcılarla
+iner: kasadan başlayarak her klasör bağ izlenmeden açılır, dosya o klasörün içinde açılıp okunur ve
+silmeden hemen önce girdinin hala okunan dosya olduğu doğrulanarak aynı klasörden silinir; bir ara
+klasör o anda bağla değiştirilse de kasa dışına ulaşılmaz. Silinemeyen ya da artık yerinde olmayan bir
+dosya `deleted` listesine girmez. Bu adımda bir hata olursa dosya yedek klasöründe kalır ve sonuç onu
 gösterir; yarım kalma veri kaybı yönünde değil, koruma yönündedir.
+
+**Süreç yarıda ölürse.** Geri alma ancak süreç yaşıyorsa çalışır; elektrik kesilmesi ya da süreci
+öldürmek geri almayı da durdurur. Hangi adımda ölündüğüne göre:
+
+- Bağlar kaldırıldıktan ya da bir klasör taşındıktan sonra, kayıt yazılmadan önce: kayıt girdisi
+  durur, bazı kökler boştur, taşınan klasör yedek klasöründe tam kopya olarak durur. Eşitleme bu adı
+  çakışma sayar. `skill-remove --name <ad>` yeniden koşulur: plan kalan kökleri gösterir, uygulama
+  kaldırmayı tamamlar. Yedek klasöründeki tam kopya kendiliğinden silinmez.
+- Kayıt yazıldıktan sonra: kayıtta girdi yoktur, kökler boştur; yedek klasöründe değişmemiş dosyalar
+  dahil tam bir kopya kalır. Hiçbir komut onu temizlemez; içindekini istersen elle silersin ya da geri
+  taşırsın. Eşitleme temizdir, aynı ad yeniden içe aktarılabilir.
+- Silme sırasında: silinmemiş dosyalar yedek klasöründe kalır; kasada başka bir yarım iş yoktur.
 
 Kaldırmadan sonra aynı ad yeniden içe aktarılabilir. Eşitleme kaldırılan adı geri getirmez, taze bir
 durum klasörüyle de: köklerde ondan bir şey kalmaz.
@@ -324,8 +347,12 @@ durum klasörüyle de: köklerde ondan bir şey kalmaz.
 - Kilit makineye özeldir. Eşitlenen bir kasada başka bir makinede aynı anda çalışan içe aktarma ya
   da eşitleme bu kilidi görmez. Diğer makinenin durum klasöründeki taban çizgisi satırı, oradaki
   eşitleme adı hiçbir kökte bulamayınca kendiliğinden düşer.
-- Her dosya silinmeden hemen önce yeniden doğrulanır; doğrulama ile silme arasındaki kısa an ve üst
-  klasörlerin yer değiştirmesi gibi yarışlar kapsanmaz ("Eşzamanlı değişiklik" ile aynı sınır).
+- Windows'ta tanıtıcıyla silme (`dir_fd`) yoktur: silme yol üzerinden yapılır, yoldaki her klasör
+  önce düz klasör olarak denetlenir. Denetim ile silme arasında bir ara klasörün bağla ya da junction
+  ile değiştirildiği bir yarış orada kapsanmaz.
+- Doğrulama ile silme arasında AYNI dosyaya (aynı girdiye, yerinde) yazılan bir değişiklik kapsanmaz:
+  o değişiklik dosyayla birlikte silinir. Dosyayı açık tutup yazan bir program varsa kaldırmayı
+  çalıştırma.
 - Yedek klasöründe kalan `.v3-removed-*` klasörleri kendiliğinden silinmez.
 - Adı görünmez karakter taşıyan ya da gösterim sınırını aşan dosyalar kayıtta kaçışlı ya da kesik
   yazılır; değişmemiş olsalar da silinmez, yedek klasöründe kalır.

@@ -42,9 +42,11 @@ onu kullanıcının sayar (bilinen sınır).
 | `region` | Kullanıcının dosyası içinde Beyin'e ait bir bölge. | `agents_block`, `hooks/claude` |
 | `seed` | Kullanıcıya bırakılan başlangıç içeriği. Beyin onu yalnız yoksa yazar (companion notlarını yalnız ilk kurulumda); var olan dosyayı değiştirmez. | `seed/companion` |
 | `job` | Kanca ya da arka plan işçisinin koştuğu, kasaya yazan iş. | `jobs/skill-mirror` |
+| `external` | Dışarıdan içe aktarılan skill; köken kaydından (`.beyin-imports.json`) okunur, `skill-remove` ile kaldırılır. | `external/<ad>` |
 
-Sonraki dilimlerde iki tür daha eklenir: kasaya yazmayan kanca işleri (bağlam, hatırlatma,
-bildirim) ve dışarıdan içe aktarılan parçalar (bkz. [Dış parçalar](#dış-parçalar)).
+Dışarıdan içe aktarılan parçalar bugün `external` türüyle `beyin.py parts` çıktısında görünür (bkz.
+[Dış parçalar](#dış-parçalar)). Kasaya yazmayan kanca işleri (bağlam, hatırlatma, bildirim) için bir
+tür sonraki dilimlerde eklenir.
 
 **Durum.**
 
