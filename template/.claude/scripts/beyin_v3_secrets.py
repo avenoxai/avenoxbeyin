@@ -391,10 +391,13 @@ _PHRASE_MIN_WORDS = 12
 _BIP39_WORDS = None
 # A recovery-phrase label (English or Turkish) shortly before a run, or an object key on the
 # way to its values, marks the whole run as a phrase without a check: a partial phrase or one
-# from a wallet with another check is still masked when it is named.
+# from a wallet with another check is still masked when it is named. A passphrase is a
+# secret name too (GPG_PASSPHRASE, passphrase:), and Algorand calls its 25-word recovery
+# phrase one. A Turkish key label (gizli or özel anahtar) is not a phrase label: "özel
+# anahtar kelimeler" are special keywords, and a private key is not a word list.
 _PHRASE_LABEL = re.compile(
     r"(?i)(?<![^\W\d_])(?:mnemonic|seed|recovery|kurtarma|c[üu]zdan|wallet|metamask|trezor"
-    r"|(?:secret|backup)[\s_-]*(?:phrase|words))")
+    r"|(?:secret|backup)[\s_-]*(?:phrase|words)|pass[\s_-]*phrase)")
 _PHRASE_LABEL_REACH = 80
 # Every window of a phrase length inside a run is checked, wherever it starts: BIP39 has 12,
 # 15, 18, 21 or 24 words, an Electrum seed (same word list, its own check) 12, or 13 when an
@@ -1254,7 +1257,12 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
         path, item, named, numbered, in_list, entry = stack.pop()
         marks += numbered
         if isinstance(item, str):
+            # Read as the probe reads it: an invisible character, a Markdown escape or a
+            # character reference turns neither a list number (`&#49;`, `1​`) nor an
+            # empty value into a word. Both are short; a long value is read in the probe.
             bare = item.strip()
+            if len(bare) <= 64:
+                bare = _without_format(bare).strip()
             if bare and not bare.isdecimal():
                 leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1),
                                marks))
@@ -1264,7 +1272,8 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             marks += 1
         elif isinstance(item, dict):
             stack.extend(((*path, name), child,
-                          named or (isinstance(name, str) and bool(_PHRASE_LABEL.search(name))),
+                          named or (isinstance(name, str)
+                                    and bool(_PHRASE_LABEL.search(_without_format(name)))),
                           _numbered_key(name), False, True)
                          for name, child in reversed(item.items()))
         elif isinstance(item, sequences):
@@ -1281,6 +1290,9 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     joined = '\n'.join(leaf[1] for leaf in leaves)
     positions = []
     probe = _without_format(joined, positions)
+    # Where each leaf starts in the probe (the map back to the original only grows).
+    probe_starts = [bisect.bisect_left(positions, start) for start in starts] if positions else list(starts)
+    probe_starts.append(len(probe) + 1)
 
     def touched(start, end):
         """(leaf index, start, end in the leaf) for a span of the probe."""
@@ -1293,12 +1305,14 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
 
     def whole(start, end):
         entries, first, last = 0, None, None
-        for index, low, high in touched(start, end):
-            _, text, named, entry, _ = leaves[index]
+        for index, _, _ in touched(start, end):
+            _, _, named, entry, _ = leaves[index]
             if named:
                 return True
             if entry:
-                entries += len(_PHRASE_TOKEN.findall(text, low, high))
+                # Count the words as the probe shows them (`sh&#105;ft` is one word).
+                entries += len(_PHRASE_TOKEN.findall(
+                    probe, max(start, probe_starts[index]), min(end, probe_starts[index + 1] - 1)))
             first = index if first is None else first
             last = index
         # A number between the first and the last string of the run.
