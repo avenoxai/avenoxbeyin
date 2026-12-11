@@ -38,7 +38,7 @@ def _record_excluded_dirs(engine, db):
     is committed together with the record deletions (or re-indexing) the list caused, so it
     always describes the records the same reader sees. A release without the row ignores it.
     """
-    _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
+    return _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
 
 
 def _record_unreadable_sources(engine, db):
@@ -48,19 +48,23 @@ def _record_unreadable_sources(engine, db):
     whose frontmatter breaks loses its record on the next sync. The receipt readers withhold
     these paths like private ones until a sync indexes them again.
     """
-    _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
+    return _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
 
 
 def _record_names(db, key, names):
     if names is None:
-        return  # no scan ran on this engine; the stored row still describes the index
+        return False  # no scan ran on this engine; the stored row still describes the index
     stored = db.execute('SELECT value FROM metadata WHERE key=?', (key,)).fetchone()
     value = json.dumps(sorted(names), ensure_ascii=False) if names else None
     if value is None:
         if stored:
             db.execute('DELETE FROM metadata WHERE key=?', (key,))
-    elif not stored or stored[0] != value:
+            return True
+        return False
+    if not stored or stored[0] != value:
         db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (key, value))
+        return True
+    return False
 
 
 def _stored_names(db, key):
@@ -128,33 +132,78 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
         hidden.update(ref for ref in refs
                       if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
     indexed = set()
-    for start in range(0, len(refs), 500):
-        chunk = refs[start:start + 500]
-        try:
-            rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
-                              ','.join('?' * len(chunk)) + ')', chunk).fetchall()
-        except sqlite3.OperationalError:  # a bare receipts-only database has no source index
-            break
-        # Old receipts may spell the same file differently. Keep exact matches on the
-        # existing SQL path; only unresolved refs need the Unicode casefold lookup.
-        aliases = defaultdict(set)
-        for ref in set(chunk) - {source for source, _ in rows} - hidden:
-            aliases[ref_key(ref)].add(ref)
-        if aliases:
-            # Folded in Python, not with a registered SQL function: SQLite refuses to create
-            # one while a caller still has a statement open on this connection.
-            matched = [source for (source,) in db.execute('SELECT source FROM markdown_sources')
-                       if ref_key(source) in aliases]
-            for begin in range(0, len(matched), 500):
-                part = matched[begin:begin + 500]
-                folded = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
-                                    'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
-                rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
-        for source, payload in rows:
-            indexed.add(source)
-            record = json.loads(payload)
-            if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
-                hidden.add(source)
+    use_meta = False
+    try:
+        import sys as _sys
+        _mdir = str(Path(__file__).resolve().parent)
+        if _mdir not in _sys.path:
+            _sys.path.insert(0, _mdir)
+        from beyin_v3_record_meta import record_meta_ready
+        use_meta = record_meta_ready(db)
+    except (ImportError, sqlite3.Error):
+        use_meta = False
+
+    if use_meta:
+        for start in range(0, len(refs), 500):
+            chunk = refs[start:start + 500]
+            try:
+                rows = db.execute(
+                    'SELECT rm.source, rm.visibility, rm.untrusted FROM record_meta rm '
+                    'JOIN markdown_sources m ON m.id = rm.id AND m.source = rm.source '
+                    'WHERE rm.source IN (' + ','.join('?' * len(chunk)) + ')', chunk
+                ).fetchall()
+            except sqlite3.OperationalError:  # a bare receipts-only database has no source index
+                break
+            exact_found = set()
+            for source, vis, untrusted in rows:
+                exact_found.add(source)
+                indexed.add(source)
+                if vis not in ('public', 'internal') or untrusted:
+                    hidden.add(source)
+            aliases = defaultdict(set)
+            for ref in set(chunk) - exact_found - hidden:
+                aliases[ref_key(ref)].add(ref)
+            if aliases:
+                folded_keys = list(aliases.keys())
+                for begin in range(0, len(folded_keys), 500):
+                    part = folded_keys[begin:begin + 500]
+                    folded = db.execute(
+                        'SELECT rm.source_folded, rm.visibility, rm.untrusted FROM record_meta rm '
+                        'JOIN markdown_sources m ON m.id = rm.id AND m.source = rm.source '
+                        'WHERE rm.source_folded IN (' + ','.join('?' * len(part)) + ')', part
+                    ).fetchall()
+                    for sf, vis, untrusted in folded:
+                        indexed.update(aliases[sf])
+                        if vis not in ('public', 'internal') or untrusted:
+                            hidden.update(aliases[sf])
+    else:
+        for start in range(0, len(refs), 500):
+            chunk = refs[start:start + 500]
+            try:
+                rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
+                                  ','.join('?' * len(chunk)) + ')', chunk).fetchall()
+            except sqlite3.OperationalError:  # a bare receipts-only database has no source index
+                break
+            # Old receipts may spell the same file differently. Keep exact matches on the
+            # existing SQL path; only unresolved refs need the Unicode casefold lookup.
+            aliases = defaultdict(set)
+            for ref in set(chunk) - {source for source, _ in rows} - hidden:
+                aliases[ref_key(ref)].add(ref)
+            if aliases:
+                # Folded in Python, not with a registered SQL function: SQLite refuses to create
+                # one while a caller still has a statement open on this connection.
+                matched = [source for (source,) in db.execute('SELECT source FROM markdown_sources')
+                           if ref_key(source) in aliases]
+                for begin in range(0, len(matched), 500):
+                    part = matched[begin:begin + 500]
+                    folded = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id '
+                                        'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
+                    rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
+            for source, payload in rows:
+                indexed.add(source)
+                record = json.loads(payload)
+                if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
+                    hidden.add(source)
     if vault is not None:
         # Only refs the checks above let through; those already resolved inside the vault.
         gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing
@@ -756,14 +805,21 @@ def refresh_gaps(engine, db):
                 gap_item.update(project=row[4], project_id=row[5])
             gaps.append(gap_item)
     coverage = receipt_coverage(db, now=time.time(), state=engine.state)
-    atomic(engine.state/'receipt-gaps.json', json.dumps({
+    payload_text = json.dumps({
         'potential_missing_receipts': len(gaps),
         'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
         'receipt_coverage': coverage,
         'checkpoints': gaps,
         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
         'meaning': 'Checkpoint without a matching structured receipt; may be trivial or deliberately omitted. No summary inferred.'
-    }))
+    })
+    gaps_path = engine.state/'receipt-gaps.json'
+    try:
+        if not gaps_path.is_symlink() and gaps_path.is_file() and gaps_path.read_text(encoding='utf-8') == payload_text:
+            return
+    except OSError:
+        pass
+    atomic(gaps_path, payload_text)
 
 
 def _local_zone():
