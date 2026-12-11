@@ -482,8 +482,11 @@ def run_hook(vault, state, payload, python=None, timeout=None):
     # the adapter decodes back to the same text; any other text is sent unchanged.
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8")
     try:
-        completed = subprocess.run(hook_command(vault, state, python), input=body,
-                                   capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env)
+        # Bytes, decoded here: on Windows subprocess decodes text output in a reader thread,
+        # where a codec error is printed as a stray traceback and the output becomes None.
+        completed = subprocess.run(hook_command(vault, state, python), input=body.encode("utf-8"),
+                                   capture_output=True, timeout=timeout, env=env)
+        stdout = completed.stdout.decode("utf-8")
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         # ValueError covers codec failures (undecodable adapter output) as a transport failure.
         LOGGER.warning("Beyin V3 adapter transport failed (%s)", type(exc).__name__)
@@ -492,7 +495,7 @@ def run_hook(vault, state, payload, python=None, timeout=None):
         LOGGER.warning("Beyin V3 adapter exited with status %s", completed.returncode)
         return ""
     try:
-        output = json.loads(completed.stdout or "{}")
+        output = json.loads(stdout or "{}")
     except ValueError:
         LOGGER.warning("Beyin V3 adapter returned invalid JSON")
         return ""

@@ -135,7 +135,8 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         prefs = self.vault / '.beyin-preferences.json'
         damaged = prefs.read_text(encoding='utf-8').rstrip().rstrip('}').rstrip() + ',\n}\n'
-        prefs.write_text(damaged, encoding='utf-8')
+        # Exactly these bytes: the swap driver compares the raw file, and Windows text mode would write CRLF.
+        prefs.write_text(damaged, encoding='utf-8', newline='\n')
         self.assertNotIn(MARKER, self.prompt_hook())
         return prefs, damaged
 
