@@ -221,8 +221,10 @@ class PlanTest(Fixture):
         own = vault / '.agents/skills/kesik'
         os.rename(own / trimmed, own / ('v' * 76 + '...'))
         plan = skills.removal_plan(vault, 'kesik')
-        self.assertIn(('.agents/skills', 'v' * 76 + '...'), {(item['root'], item['path']) for item in plan['keep']})
         self.assertNotIn('v' * 76 + '...', {item['path'] for item in plan['delete']})
+        self.assertEqual([item['path'] for item in plan['delete'] if item['path'].startswith('v')], [])
+        if 'v' * 76 + '...' in os.listdir(own):  # Windows drops a name's trailing dots: no such file there
+            self.assertIn(('.agents/skills', 'v' * 76 + '...'), {(item['root'], item['path']) for item in plan['keep']})
 
     def test_a_record_entry_without_any_root_is_record_only(self):
         vault, state, _ = self.imported('elle')
