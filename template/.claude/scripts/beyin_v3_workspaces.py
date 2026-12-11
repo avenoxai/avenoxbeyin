@@ -31,6 +31,7 @@ from beyin_v3_projects import (
     PROJECT_SCOPES_FILE,
     _save_project_scopes,
     read_project_scopes,
+    _scope_entry_label,
     _scope_folder_exists,
     _scope_key,
     _scope_path,
@@ -182,6 +183,33 @@ def _folders(scopes):
     return dict((scopes or {}).get("folders", {}))
 
 
+def _binding_problem(folder, project):
+    """Why the scope reader skips this raw entry (#419), or None when it uses it."""
+    try:
+        _scope_path(folder)
+    except ValueError as exc:
+        return str(exc)
+    if not isinstance(project, str) or not project.strip():
+        return "project scope names must be non-empty strings"
+    return None
+
+
+def _bindings(folders):
+    """Only the entries the scope reader uses; it already warned about each skipped one."""
+    return {folder: project for folder, project in folders.items() if _binding_problem(folder, project) is None}
+
+
+def _writable_folders(scopes):
+    """The raw folders map for a write; refuses, naming the entry, while one is skipped (#419)."""
+    folders = _folders(scopes)
+    for folder, project in folders.items():
+        problem = _binding_problem(folder, project)
+        if problem is not None:
+            raise ValueError(f"{problem}: {_scope_entry_label(folder)} in {PROJECT_SCOPES_FILE}; "
+                             "fix it or run project-scope prune")
+    return folders
+
+
 def _owner(folders, folder):
     """(stored spelling, project) of the binding for this folder, or (None, None)."""
     key = _source_key(folder)
@@ -193,7 +221,7 @@ def _bind(vault_root, workspace_id, sources):
     """Bind folders in .beyin-projects.json; returns the folders this call added."""
     scopes = _read_scopes(vault_root)
     data = dict(scopes) if scopes is not None else {"folders": {}, "shared_unscoped": False}
-    folders = _folders(data)
+    folders = _writable_folders(data)
     added = []
     for folder in sources:
         _, owner = _owner(folders, folder)
@@ -216,7 +244,7 @@ def _unbind(vault_root, workspace_id, sources):
     if scopes is None:
         return []
     data = dict(scopes)
-    folders = _folders(data)
+    folders = _writable_folders(data)
     removed = []
     for folder in sources:
         name, owner = _owner(folders, folder)
@@ -267,7 +295,8 @@ def _view(workspace_id, entry, folders, registered):
     view.setdefault("kind", "general")
     view.setdefault("lifecycle", "active")
     view.setdefault("note_roots", [])
-    view["sources"] = [_scope_path(folder) for folder, project in folders.items() if project == workspace_id]
+    view["sources"] = [_scope_path(folder) for folder, project in _bindings(folders).items()
+                       if project == workspace_id]
     view["registered"] = registered
     if isinstance(view.get("provision"), dict):
         view["provision"] = {key: value for key, value in view["provision"].items() if key not in ("token", "plan")}
@@ -277,7 +306,7 @@ def _view(workspace_id, entry, folders, registered):
 def read_workspaces(vault_root):
     """Registered workspaces plus every project the scope file names without a registry entry."""
     registry, _ = _read_registry(vault_root)
-    folders = _folders(_read_scopes(vault_root))
+    folders = _bindings(_folders(_read_scopes(vault_root)))
     result = {workspace_id: _view(workspace_id, entry, folders, True)
               for workspace_id, entry in registry["workspaces"].items()}
     parent = None
@@ -374,7 +403,7 @@ def create_workspace(vault_root, workspace_id, name=None, kind="general", source
     workspace_id = _validate_id(workspace_id)
     _validate_kind(kind)
     registry = _writable_registry(vault_root)
-    folders = _folders(_read_scopes(vault_root))
+    folders = _writable_folders(_read_scopes(vault_root))
     if workspace_id in registry["workspaces"] or workspace_id in folders.values():
         raise ValueError(f"workspace already exists: {workspace_id}")
     validated = _validated_sources(vault_root, folders, workspace_id, sources)
@@ -437,7 +466,7 @@ def disconnect_source(vault_root, workspace_id, folder):
 def _set_lifecycle(vault_root, workspace_id, lifecycle):
     workspace_id = _required_id(workspace_id)
     registry = _writable_registry(vault_root)
-    folders = _folders(_read_scopes(vault_root))
+    folders = _bindings(_folders(_read_scopes(vault_root)))
     entry = registry["workspaces"].get(workspace_id)
     now = _now()
     if entry is None:
@@ -767,7 +796,7 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
     for relative in plan['directories'] + [item['path'] for item in plan['files']]:
         checked_path(relative)
     bind_sources = plan["bindings"]
-    folders = _folders(_read_scopes(root))
+    folders = _writable_folders(_read_scopes(root))
     for folder in bind_sources:
         _, owner = _owner(folders, folder)
         if owner is not None and owner != workspace_id:
