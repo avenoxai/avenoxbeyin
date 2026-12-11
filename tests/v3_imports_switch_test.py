@@ -259,19 +259,19 @@ class RollbackTest(Switch):
         skills.switch_skill(vault, state, 'geri', turn, plan['plan_sha256'])  # the same plan still applies
 
     def test_failure_while_moving(self):
-        real = Path.rename
+        real = os.rename  # Path.rename and a rename between folder descriptors both end here
 
         def patcher(mode, turn):
             calls = []
 
-            def second_move_fails(path, target):
+            def second_move_fails(path, target, *args, **kwargs):
                 moving = PARK in Path(target).name if turn == 'off' else PARK in Path(path).name
                 if moving:
                     calls.append(target)
                     if len(calls) == (2 if mode == 'copy' else 1):
                         raise OSError(13, 'denied')
-                return real(path, target)
-            return mock.patch.object(Path, 'rename', second_move_fails)
+                return real(path, target, *args, **kwargs)
+            return mock.patch('os.rename', second_move_fails)
 
         for mode in MODES:
             for turn in ('off', 'on'):
@@ -315,17 +315,17 @@ class RollbackTest(Switch):
                     self.run_failure(mode, turn, patcher)
 
     def test_an_interrupt_right_after_a_move_is_undone(self):
-        real = Path.rename
+        real = os.rename
         fired = []
 
         def patcher(mode, turn):
-            def after(path, target):
-                done = real(path, target)
+            def after(path, target, *args, **kwargs):
+                done = real(path, target, *args, **kwargs)
                 if not fired and PARK in (Path(target).name if turn == 'off' else Path(path).name):
                     fired.append(True)
                     raise KeyboardInterrupt
                 return done
-            return mock.patch.object(Path, 'rename', after)
+            return mock.patch('os.rename', after)
 
         for turn in ('off', 'on'):
             with self.subTest(turn=turn):
@@ -337,10 +337,10 @@ class RollbackTest(Switch):
         vault, state, _ = self.imported('yol')
         plan = skills.switch_plan(vault, 'yol', 'off')
 
-        def denied(path, target):
+        def denied(path, target, *args, **kwargs):
             raise PermissionError(13, 'Permission denied', str(path), None, str(target))
 
-        with mock.patch.object(Path, 'rename', denied), self.assertRaises(ValueError) as raised:
+        with mock.patch('os.rename', denied), self.assertRaises(ValueError) as raised:
             skills.switch_skill(vault, state, 'yol', 'off', plan['plan_sha256'])
         self.assertNotIn(self.base.name, str(raised.exception))
         self.assertIn('EACCES', str(raised.exception))
@@ -455,6 +455,12 @@ class DecisionsTest(Switch):
         self.assertEqual(self.everything(vault, state, source), before)
         self.assertFalse(missing.exists())
         self.assertIn('skill_off', imports.REFUSED)
+        for root in ('.agents', '.claude', '.kiro'):  # a second machine: off in the record, no park here
+            if parked(vault, root, 'tekrar').exists():
+                shutil.rmtree(parked(vault, root, 'tekrar'))
+        with self.assertRaisesRegex(ValueError, 'skill-on or skill-remove.*nothing was written'):
+            skills.import_skill(vault, missing, source)
+        self.assertFalse(missing.exists())
 
     def test_removing_an_off_skill_uses_its_parked_copies(self):
         for mode in MODES:
@@ -568,8 +574,277 @@ class DecisionsTest(Switch):
         data['imports']['gelecek']['state'] = 'yarin'
         (vault / imports.RECORD).write_text(json.dumps(data), encoding='ascii')
         self.assertEqual(skills.switch_plan(vault, 'gelecek', 'off')['state'], 'on')
+        # N3: a value this version does not know is never written over, by either command
+        before = self.everything(vault, state)
+        for turn in ('off', 'on'):
+            plan = skills.switch_plan(vault, 'gelecek', turn)
+            self.assertEqual([item['code'] for item in plan['refused']], ['unknown_state'])
+            with self.assertRaisesRegex(ValueError, 'nothing was written'):
+                skills.switch_skill(vault, state, 'gelecek', turn, plan['plan_sha256'])
+        self.assertEqual(self.everything(vault, state), before)
         self.assertIn('gelecek', skills.sync_skills(vault, state, 'copy')['synced'])
         self.assertEqual(next(p for p in parts.status(vault)['parts'] if p['id'] == 'external/gelecek')['state'], 'on')
+
+
+real_partial = __import__('functools').partial
+
+
+def at_the_move(action):
+    """Run action() once, right when the undo of a move is listed: after the last check by path, before
+    the folders are opened and the rename runs (review D2's window)."""
+    fired = []
+
+    def partial(func, *args, **kwargs):
+        if getattr(func, '__name__', '') in ('_move_back', '_move_back_at') and not fired:
+            fired.append(True)
+            action()
+        return real_partial(func, *args, **kwargs)
+    return mock.patch.object(skills.functools, 'partial', partial), fired
+
+
+def swap_for_link(folder, trap):
+    os.rename(folder, str(folder) + '-saklanan')
+    os.symlink(trap, folder, target_is_directory=True)
+
+
+def put_back(folder):
+    if os.path.islink(folder):
+        os.unlink(folder)
+        os.rename(str(folder) + '-saklanan', folder)
+
+
+class ReviewTest(Switch):
+    """The second review of skill-off and skill-on: D1, D2, D3, K1, K2, K3, N3 and the gates it found untested."""
+
+    def test_a_forged_off_entry_does_not_stop_the_mirror(self):
+        """D1: only an entry that looks like a real import, for a name Beyin does not install, is skipped."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                vault, state = self.fresh('sahte-' + mode)
+                for root in SKILL_ROOTS[:1]:
+                    write(vault / root, {'beyin-doktor/SKILL.md': skill_md('beyin-doktor'),
+                                         'notlarim/SKILL.md': skill_md('notlarim')})
+                skills.sync_skills(vault, state, mode)
+                (vault / imports.RECORD).write_text(json.dumps({'version': 1, 'imports': {
+                    # a full-form entry under a name Beyin installs, and a half-formed one for the user's skill
+                    'beyin-doktor': {'state': 'off', 'tree_sha256': '0' * 64, 'files': []},
+                    'notlarim': {'state': 'off', 'files': 'yok'}}}), encoding='ascii')
+                (vault / '.agents/skills/beyin-doktor/SKILL.md').write_text(skill_md('beyin-doktor') + 'x\n',
+                                                                          encoding='utf-8')
+                result = skills.sync_skills(vault, state, mode)
+                self.assertNotIn('off', result)
+                self.assertEqual(result['conflicts'], [])
+                self.assertEqual(set(result['synced']) & {'beyin-doktor', 'notlarim'}, {'beyin-doktor', 'notlarim'})
+                for root in SKILL_ROOTS:
+                    self.assertTrue(os.path.lexists(vault / root / 'notlarim'), root)
+
+    @unittest.skipUnless(POSIX, 'symlinks and dir_fd')
+    def test_a_folder_turned_into_a_link_at_the_move_is_not_followed(self):
+        """D2: right before the rename, the folder it lands in or leaves turns into a link out of the vault."""
+        cases = (('on', '.agents/skills'), ('off', '.agents/.skill-backups'), ('remove', '.agents/.skill-backups'))
+        for mode in MODES:
+            for turn, which in cases:
+                with self.subTest(mode=mode, turn=turn):
+                    vault, state, _ = self.imported('pencere', mode, tag=turn)
+                    if turn == 'on':
+                        self.off(vault, state, 'pencere')
+                    trap = self.base / ('pencere-tuzak-' + mode + turn)
+                    trap.mkdir()
+                    plan = (skills.removal_plan(vault, 'pencere') if turn == 'remove' else
+                            skills.switch_plan(vault, 'pencere', turn))
+                    recorded = (vault / imports.RECORD).read_bytes()
+                    patcher, fired = at_the_move(lambda: swap_for_link(vault / which, trap))
+                    with patcher, self.assertRaises(ValueError):
+                        if turn == 'remove':
+                            skills.remove_skill(vault, state, 'pencere', plan['plan_sha256'])
+                        else:
+                            skills.switch_skill(vault, state, 'pencere', turn, plan['plan_sha256'])
+                    self.assertTrue(fired)
+                    self.assertEqual(os.listdir(trap), [])
+                    put_back(vault / which)
+                    self.assertEqual((vault / imports.RECORD).read_bytes(), recorded)
+                    held = parked(vault, '.agents', 'pencere') if turn == 'on' else vault / '.agents/skills/pencere'
+                    self.assertTrue(held.is_dir())
+
+    @unittest.skipUnless(POSIX, 'symlinks')
+    def test_the_copy_itself_is_checked_at_the_move(self):
+        """Test gap: the folder being moved turns into a link (off: the root's copy, on: the park)."""
+        for turn in ('off', 'on'):
+            with self.subTest(turn=turn):
+                vault, state, _ = self.imported('kopya', 'copy', tag=turn)
+                if turn == 'on':
+                    self.off(vault, state, 'kopya')
+                moving = parked(vault, '.agents', 'kopya') if turn == 'on' else vault / '.agents/skills/kopya'
+                inside = vault / 'Notlar'
+                inside.mkdir()
+                plan = skills.switch_plan(vault, 'kopya', turn)
+                patcher, fired = at_the_move(lambda: swap_for_link(moving, inside))
+                with patcher, self.assertRaises(ValueError):
+                    skills.switch_skill(vault, state, 'kopya', turn, plan['plan_sha256'])
+                self.assertTrue(fired)
+                self.assertTrue(moving.is_symlink())  # left where it was: never moved as if it were the copy
+
+    def test_a_destination_taken_at_the_move_is_not_replaced(self):
+        """Test gap: an empty folder appears where the copy is about to go; a rename would replace it."""
+        for turn in ('off', 'on'):
+            with self.subTest(turn=turn):
+                vault, state, _ = self.imported('hedef', 'copy', tag=turn)
+                if turn == 'on':
+                    self.off(vault, state, 'hedef')
+                target = vault / '.agents/skills/hedef' if turn == 'on' else parked(vault, '.agents', 'hedef')
+                plan = skills.switch_plan(vault, 'hedef', turn)
+                patcher, fired = at_the_move(lambda: target.mkdir())
+                with patcher, self.assertRaises(ValueError):
+                    skills.switch_skill(vault, state, 'hedef', turn, plan['plan_sha256'])
+                self.assertTrue(fired)
+                self.assertTrue(target.is_dir())
+                self.assertEqual(os.listdir(target), [])
+
+    def test_a_second_machine_parks_whatever_copy_it_holds(self):
+        """D3: the record is off; here the copy is only in one other root, or only a broken link is left."""
+        cases = [('claude', 'copy', ('.agents/skills', '.kiro/skills')), ('kiro', 'copy', ('.agents/skills', '.claude/skills'))]
+        if POSIX:
+            cases.append(('kirik', 'symlink', ('.agents/skills',)))
+        for label, mode, cleared in cases:
+            with self.subTest(label):
+                vault, state, _ = self.imported('ikinci', mode, tag=label)
+                for root in cleared:
+                    shutil.rmtree(vault / root / 'ikinci')
+                data = record(vault)
+                data['imports']['ikinci']['state'] = 'off'
+                (vault / imports.RECORD).write_bytes(imports.record_bytes(data))
+                plan = skills.switch_plan(vault, 'ikinci', 'off')
+                self.assertIs(plan['applicable'], True, plan['refused'])
+                held = {root: files_under(vault / root / 'ikinci') for root in SKILL_ROOTS
+                        if (vault / root / 'ikinci').is_dir() and not (vault / root / 'ikinci').is_symlink()}
+                skills.switch_skill(vault, state, 'ikinci', 'off', plan['plan_sha256'])
+                self.assert_off(vault, 'ikinci')
+                for root, files in held.items():
+                    self.assertEqual(files_under(parked(vault, root.split('/')[0], 'ikinci')), files)
+
+    def test_a_short_name_never_lands_on_a_long_names_park(self):
+        """K1: a name of exactly 16 hexadecimal characters parks under a digest too, never as the long one."""
+        long = 'uzun-' + 'x' * 120
+        short = imports.name_label(long)
+        self.assertNotEqual(imports.name_label(short), short)
+        self.assertEqual(imports.name_label('ornek'), 'ornek')
+        vault, state = self.fresh('etiket')
+        for name in (long, short):
+            skills.import_skill(vault, state, write(self.base / ('etiket-paket-' + name[:8]) / name,
+                                                    {'SKILL.md': skill_md('e'), 'own.md': name[:10]}), mode='copy')
+        self.off(vault, state, long)
+        self.off(vault, state, short)
+        parks = sorted(p.name for p in (vault / '.agents/.skill-backups').iterdir() if p.name.startswith(PARK))
+        self.assertEqual(len(parks), 2)
+        self.on(vault, state, short)
+        self.assertEqual(files_under(vault / '.agents/skills' / short)['own.md'], short[:10].encode())
+        self.on(vault, state, long)
+        self.assertEqual(files_under(vault / '.agents/skills' / long)['own.md'], long[:10].encode())
+
+    @unittest.skipUnless(POSIX, 'symlinks')
+    def test_links_come_back_even_when_the_mirror_reports_a_conflict(self):
+        """K2: off keeps the links it removed; on puts them back."""
+        vault, state, _ = self.imported('bag', 'symlink')
+        (vault / '.agents/skills/bag/ic-bag').symlink_to('b.md')
+        self.assertIn('bag', skills.sync_skills(vault, state, 'symlink')['conflicts'])
+        before = roots_view(vault, 'bag')
+        self.off(vault, state, 'bag')
+        self.on(vault, state, 'bag')
+        self.assertEqual(roots_view(vault, 'bag'), before)
+        for root in ('.claude/skills', '.kiro/skills'):
+            self.assertTrue((vault / root / 'bag').is_symlink(), root)
+
+    def test_an_old_row_without_links_still_reads(self):
+        vault, state, _ = self.imported('eski-satir')
+        self.off(vault, state, 'eski-satir')
+        with contextlib.closing(sqlite3.connect(state / 'skills.sqlite3')) as db:
+            row = db.execute('SELECT hash FROM skills_off WHERE name=?', ('eski-satir',)).fetchone()
+            db.execute('DROP TABLE skills_off')
+            db.execute('CREATE TABLE skills_off(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
+            db.execute('INSERT INTO skills_off VALUES (?,?)', ('eski-satir', row[0]))
+            db.commit()
+        self.on(vault, state, 'eski-satir')
+        self.assertIn('eski-satir', [r[0] for r in baseline(state)])
+
+    def test_an_interrupted_off_is_finished_and_blocks_an_import(self):
+        """K3: copies parked, the record still on. skill-off finishes; an import is refused meanwhile."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                vault, state, source = self.imported('yarim', mode)
+                plan = skills.switch_plan(vault, 'yarim', 'off')
+                with mock.patch.object(skills, '_rewrite_record', side_effect=SystemExit('kesildi')), \
+                        mock.patch.object(skills, '_put_back'):  # the process dies: nothing is put back
+                    with self.assertRaises(SystemExit):
+                        skills.switch_skill(vault, state, 'yarim', 'off', plan['plan_sha256'])
+                self.assertNotIn('state', record(vault)['imports']['yarim'])
+                self.assertTrue(parked(vault, '.agents', 'yarim').is_dir())
+                review = imports.review(source, vault=vault)
+                self.assertIs(review['importable'], False)
+                self.assertIn('skill_parked', {item['code'] for item in review['findings']})
+                missing = self.base / ('yarim-yok-' + mode)
+                for folder in (state, missing):
+                    with self.assertRaisesRegex(ValueError, 'parked.*nothing was written'):
+                        skills.import_skill(vault, folder, source)
+                self.assertFalse(missing.exists())
+                plan = skills.switch_plan(vault, 'yarim', 'off')
+                self.assertEqual((plan['applicable'], plan['moves'], plan['record_write']), (True, [], True))
+                skills.switch_skill(vault, state, 'yarim', 'off', plan['plan_sha256'])
+                self.assert_off(vault, 'yarim')
+                self.on(vault, state, 'yarim')
+                self.assertEqual(skills.sync_skills(vault, state, mode)['conflicts'], [])
+
+    def test_the_import_asks_about_parked_copies_again_under_the_lock(self):
+        vault, state, source = self.imported('kilitli')
+        for root in SKILL_ROOTS[1:]:
+            shutil.rmtree(vault / root / 'kilitli')
+        (vault / '.agents/.skill-backups').mkdir(exist_ok=True)
+        os.rename(vault / '.agents/skills/kilitli', parked(vault, '.agents', 'kilitli'))
+        recorded = (vault / imports.RECORD).read_bytes()
+        real, calls = imports.parked_copy, []
+
+        def first_no(*args):
+            calls.append(args)
+            return False if len(calls) == 1 else real(*args)
+
+        with mock.patch.object(imports, 'parked_copy', first_no):
+            with self.assertRaisesRegex(ValueError, 'parked'):
+                skills.import_skill(vault, state, source)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((vault / imports.RECORD).read_bytes(), recorded)
+        for root in SKILL_ROOTS:
+            self.assertFalse(os.path.lexists(vault / root / 'kilitli'), root)
+
+    def test_the_park_name_must_be_exact(self):
+        """Test gap: on a file system that folds case or Unicode form, another skill's park is not this one's."""
+        for label, name, other in (('harf', 'Ornek', 'ornek'), ('nfd', unicodedata.normalize('NFD', 'çay'), 'çay')):
+            with self.subTest(label):
+                vault, state, _ = self.imported(other, 'copy', tag=label)
+                self.off(vault, state, other)
+                data = record(vault)
+                data['imports'][imports.record_key(name)] = dict(data['imports'][other])
+                (vault / imports.RECORD).write_bytes(imports.record_bytes(data))
+                if not os.path.lexists(parked(vault, '.agents', name)):
+                    continue  # this file system keeps the names apart: nothing to fold
+                plan = skills.switch_plan(vault, name, 'on')
+                self.assertIs(plan['applicable'], False)
+                self.assertIn('name_differs', {item['code'] for item in plan['refused']})
+
+    def test_a_stale_baseline_row_of_an_off_name_goes(self):
+        vault, state, _ = self.imported('bayat')
+        data = record(vault)
+        data['imports']['bayat']['state'] = 'off'
+        (vault / imports.RECORD).write_bytes(imports.record_bytes(data))
+        self.assertIn('bayat', [row[0] for row in baseline(state)])
+        skills.sync_skills(vault, state, 'copy')
+        self.assertNotIn('bayat', [row[0] for row in baseline(state)])
+
+    def test_on_needs_each_skills_folder(self):
+        vault, state, _ = self.imported('klasor', 'copy')
+        self.off(vault, state, 'klasor')
+        (vault / '.claude/skills').rename(vault / '.claude/eski-skills')
+        plan = skills.switch_plan(vault, 'klasor', 'on')
+        self.assertIs(plan['applicable'], False)
+        self.assertIn('root_not_plain', {item['code'] for item in plan['refused']})
 
 
 class CostTest(Switch):

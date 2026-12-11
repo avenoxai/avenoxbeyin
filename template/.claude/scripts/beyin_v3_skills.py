@@ -5,6 +5,7 @@ import contextlib
 import errno
 import functools
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -295,8 +296,11 @@ def _off_keys(vault):
         data = imports.read_record(vault)
     except (OSError, RuntimeError, ValueError):
         return frozenset()
+    # The record is synced vault content: only an entry that looks like a real import (a digest and a file
+    # list) for a name Beyin does not install can take a name out of the mirror.
     return frozenset(key for key, entry in ((data or {}).get('imports') or {}).items()
-                     if isinstance(entry, dict) and entry.get('state') == 'off')
+                     if isinstance(entry, dict) and entry.get('state') == 'off' and not _beyin_skill(key)
+                     and imports._digest_text(entry.get('tree_sha256')) and isinstance(entry.get('files'), list))
 
 
 def _write_atomic(path, data):
@@ -319,6 +323,8 @@ def _record(vault, imports, key, entry, fits):
     data, previous = imports.load_record(vault)  # again, under the skill lock: a damaged record stops here
     if imports.switched_off(data, fits[0]):
         raise ValueError(OFF_REFUSED)
+    if imports.parked_copy(vault, fits[0]):
+        raise ValueError(PARKED_REFUSED)
     if not imports.record_fits(data, *fits):
         raise ValueError('the import record ' + imports.RECORD + ' would grow past ' + imports._size_text() +
                          ' with this import; nothing was imported')
@@ -338,6 +344,10 @@ def _record(vault, imports, key, entry, fits):
 
 OFF_REFUSED = ('this skill is switched off (skill-off); run skill-on or skill-remove before importing it again; '
                'nothing was written')
+
+
+PARKED_REFUSED = ('a copy of this skill is parked by skill-off in a .skill-backups folder; finish with skill-off, '
+                  'or run skill-on or skill-remove, before importing it again; nothing was written')
 
 
 def _imports():
@@ -373,6 +383,8 @@ def import_skill(vault, state, source, name=None, mode=None, *, expect_sha256=No
     record_now = imports.read_record(vault)  # a damaged or newer record is never overwritten
     if imports.switched_off(record_now, name):
         raise ValueError(OFF_REFUSED)
+    if imports.parked_copy(vault, name):
+        raise ValueError(PARKED_REFUSED)
     bounded = not allow_large
     scanned = imports.scan(source, bounded)
     if scanned['large'] and bounded:
@@ -451,17 +463,22 @@ def _root_state(vault, root, name, own_is_folder):
     return 'folder'
 
 
+def _beyin_skill(name):
+    """Whether name is one of the skills Beyin installs, by case and Unicode form too."""
+    from beyin_v3_parts import SKILLS
+    folded = unicodedata.normalize('NFC', name).casefold()
+    return any(folded == unicodedata.normalize('NFC', skill).casefold() for skill in SKILLS)
+
+
 def _entry_for(vault, name, does):
     """The name gates of skill-remove, skill-off and skill-on: (imports, vault, key, entry, shown name).
     ValueError, writing nothing, for an invalid name, a skill Beyin installs (by case and Unicode form too),
     a name the record does not hold (a user's own skill) and a record this version cannot read."""
     imports = _imports()
-    from beyin_v3_parts import SKILLS
     if not isinstance(name, str) or not imports._valid_name(name) or (
             len(name) if os.name == 'nt' else len(name.encode('utf-8', 'surrogateescape'))) > imports.MAX_NAME_BYTES:
         raise ValueError('invalid skill name; nothing was written')
-    folded = unicodedata.normalize('NFC', name).casefold()
-    if any(folded == unicodedata.normalize('NFC', skill).casefold() for skill in SKILLS):
+    if _beyin_skill(name):
         raise ValueError('Beyin installs this skill; ' + does + ' only imported skills; nothing was written')
     vault = Path(vault).resolve()
     key = imports.record_key(name)
@@ -618,15 +635,24 @@ def _changed(command):
 
 
 def _unlink_links(vault, name, plan, undo, command):
-    """Links to the vault's own copy go, each checked again first; each undo listed before its unlink."""
+    """Links to the vault's own copy go, and links that lead nowhere (link_broken, skill-off only), each
+    checked again first; each undo listed before its unlink. Returns [(root, link text)] of what went."""
     own = vault / '.agents/skills' / name
+    gone = []
     for label, item in plan['roots'].items():
-        if item['state'] == 'link':
+        if item['state'] in ('link', 'link_broken'):
             link = vault / label / name
-            if not link.is_symlink() or _real(link) != own or not _plain_dir(own):
+            if item['state'] == 'link_broken':
+                still = link.is_symlink() and not os.path.exists(link)
+            else:
+                still = link.is_symlink() and _real(link) == own and _plain_dir(own)
+            if not still:
                 raise _changed(command)
-            undo.append(functools.partial(_relink, link, os.readlink(link)))
+            text = os.readlink(link)
+            undo.append(functools.partial(_relink, link, text))
             link.unlink()
+            gone.append((label, text))
+    return gone
 
 
 def _move_aside(vault, folder, new_name, undo, command):
@@ -641,9 +667,57 @@ def _move_aside(vault, folder, new_name, undo, command):
     destination = backup_root / new_name
     if os.path.lexists(destination):
         raise _changed(command)
-    undo.append(functools.partial(_move_back, destination, folder))
-    folder.rename(destination)
+    _rename(vault, folder, destination, undo, command)
     return destination
+
+
+def _rename(vault, source, destination, undo, command):
+    """One folder renamed inside the vault; its undo listed first. On POSIX both parent folders are opened
+    from the vault without following a link, and on those very descriptors the source is checked to be a
+    folder and the destination to be free before the rename: a folder on the way that turns into a link is
+    never followed. Where there is no dir_fd (Windows) the rename goes by path (DIS-PARCALAR.md)."""
+    undo.append(functools.partial(_move_back_at, vault, destination, source))
+    if not _DIR_FD:
+        source.rename(destination)
+        return
+    src = _open_folder(vault, source.parent.relative_to(vault).parts)
+    try:
+        dst = _open_folder(vault, destination.parent.relative_to(vault).parts)
+        try:
+            if not stat.S_ISDIR(os.stat(source.name, dir_fd=src, follow_symlinks=False).st_mode):
+                raise _changed(command)
+            try:
+                os.stat(destination.name, dir_fd=dst, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise _changed(command)
+            os.rename(source.name, destination.name, src_dir_fd=src, dst_dir_fd=dst)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+
+
+def _move_back_at(vault, destination, source):
+    """Undo of _rename: only if the source is gone and the destination is there, by the same descriptors."""
+    if not _DIR_FD:
+        _move_back(destination, source)
+        return
+    src = _open_folder(vault, source.parent.relative_to(vault).parts)
+    try:
+        try:
+            os.stat(source.name, dir_fd=src, follow_symlinks=False)
+            return  # still in its place: nothing was moved
+        except FileNotFoundError:
+            pass
+        dst = _open_folder(vault, destination.parent.relative_to(vault).parts)
+        try:
+            os.rename(destination.name, source.name, src_dir_fd=dst, dst_dir_fd=src)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
 
 
 def _set_aside(vault, name, plan, undo):
@@ -950,8 +1024,10 @@ def switch_plan(vault, name, turn):
             plain = False
         if not plain and state != 'root_not_plain':
             refused.append({'code': 'root_not_plain', 'path': label})
+        if turn == 'off' and state == 'link_outside' and not os.path.exists(vault / label / name):
+            state = roots[label]['state'] = 'link_broken'  # leads nowhere: it goes, nothing is followed
         if turn == 'off':
-            if state not in imports.REMOVABLE_STATES:
+            if state not in imports.REMOVABLE_STATES and state != 'link_broken':
                 refused.append({'code': state, 'path': path})
             elif state == 'folder':
                 if not _backups_plain(vault, root):
@@ -970,41 +1046,103 @@ def switch_plan(vault, name, turn):
                 hashed += imports._classify(_park_path(vault, root, name), {}, park)[1]
             elif park_state != 'missing':
                 refused.append({'code': park_state, 'path': park})
+    primary = roots[imports.SKILL_ROOTS[0] + '/skills']
     if turn == 'off':
         if off_now and all(item['state'] == 'missing' for item in roots.values()):
             refused = [{'code': 'already_off', 'path': None}]
-        elif own_state in ('missing', 'link'):
-            refused.append({'code': 'primary_missing', 'path': roots[imports.SKILL_ROOTS[0] + '/skills']['path']})
+        elif not off_now and own_state in ('missing', 'link') and primary['park_state'] != 'folder':
+            # Record off already (a second machine): whatever copy is here is parked, the shared one or not.
+            # Record on with the shared copy parked: an interrupted skill-off, finished by this plan.
+            refused.append({'code': 'primary_missing', 'path': primary['path']})
     elif not off_now:
         refused = [{'code': 'not_off', 'path': None}]
     elif roots[imports.SKILL_ROOTS[0] + '/skills']['park_state'] == 'missing':
         refused.append({'code': 'park_missing', 'path': roots[imports.SKILL_ROOTS[0] + '/skills']['park']})
+    if 'state' in entry and entry['state'] != 'off':  # a value this version does not know: never written over
+        refused = [{'code': 'unknown_state', 'path': None}]
     digest = imports.plan_digest(turn + '\0' + key, entry, {label: {'state': item['state'] + '\0' + item['park_state']}
                                                              for label, item in roots.items()}, [], hashed)
     return {'id': 'external/' + key, 'name': shown, 'turn': turn, 'state': 'off' if off_now else 'on', 'roots': roots,
             'moves': [{'from': item['from'], 'to': item['to']} for item in moves],
-            'links': [item['path'] for item in roots.values() if item['state'] == 'link'] if turn == 'off' else [],
+            'links': [item['path'] for item in roots.values() if item['state'] in ('link', 'link_broken')]
+            if turn == 'off' else [],
             'files': len(hashed), 'record_write': turn == 'on' or not off_now, 'applicable': not refused,
             'refused': refused, 'record': imports.RECORD, 'state_writes': ['skills.sqlite3'],
             'plan_sha256': digest, 'names_are_untrusted': True}
 
 
-def _switch_baseline(db, name, turn, restore):
-    """The mirror's baseline row: off moves it into skills_off, on moves it back when the copies it was
-    taken from are back (restore), so the mirror's next verdict is the one it had before off."""
+def _off_table(db):
+    """skills_off, made or brought up to date: (name, hash, links). A row from before the links column reads
+    with no links; hash is '' when the mirror had no baseline for the name."""
+    db.execute('CREATE TABLE IF NOT EXISTS skills_off(name TEXT PRIMARY KEY, hash TEXT NOT NULL, links TEXT)')
+    if 'links' not in [row[1] for row in db.execute('PRAGMA table_info(skills_off)')]:
+        db.execute('ALTER TABLE skills_off ADD COLUMN links TEXT')
+
+
+def _off_row(db, name):
+    """(baseline hash or None, [(root, link text)]) that skill-off kept for name; read only."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills_off'").fetchone():
+        return None, []
+    columns = [row[1] for row in db.execute('PRAGMA table_info(skills_off)')]
+    row = db.execute('SELECT hash' + (', links' if 'links' in columns else '') + ' FROM skills_off WHERE name=?',
+                     (name,)).fetchone()
+    if not row:
+        return None, []
+    try:
+        links = [(str(label), str(text)) for label, text in json.loads(row[1])] if len(row) > 1 and row[1] else []
+    except (ValueError, TypeError):
+        links = []
+    return row[0] or None, links
+
+
+def _switch_baseline(db, name, turn, restore, links=()):
+    """The mirror's baseline row: off moves it, with the links it removed, into skills_off; on moves it back
+    when the copies it was taken from are back (restore), so the mirror's next verdict is the one it had."""
     if turn == 'off':
-        db.execute('CREATE TABLE IF NOT EXISTS skills_off(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
+        _off_table(db)
         row = db.execute('SELECT hash FROM skills WHERE name=?', (name,)).fetchone()
         db.execute('DELETE FROM skills_off WHERE name=?', (name,))
-        if row:
-            db.execute('INSERT INTO skills_off VALUES (?,?)', (name, row[0]))
+        if row or links:
+            db.execute('INSERT INTO skills_off(name, hash, links) VALUES (?,?,?)',
+                       (name, row[0] if row else '', json.dumps([list(item) for item in links])))
         db.execute('DELETE FROM skills WHERE name=?', (name,))
     elif db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills_off'").fetchone():
-        row = db.execute('SELECT hash FROM skills_off WHERE name=?', (name,)).fetchone()
+        saved, _ = _off_row(db, name)
         db.execute('DELETE FROM skills_off WHERE name=?', (name,))
-        if row and restore:
-            db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)', (name, row[0]))
+        if saved and restore:
+            db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)', (name, saved))
     db.commit()
+
+
+def _drop_link(vault, label, name):
+    """Undo of a link skill-on made: it goes only if it is still a link to the vault's own copy."""
+    link = vault / label / name
+    if link.is_symlink() and _real(link) == vault / '.agents/skills' / name:
+        link.unlink()
+
+
+def _link_back(vault, label, name, text, undo):
+    """skill-on puts back a link skill-off removed, only to the vault's own copy and only into a free name of
+    a plain skills folder; on POSIX made from that folder's descriptor. True when it was made."""
+    own = vault / '.agents/skills' / name
+    folder = vault / label
+    link = folder / name
+    try:
+        if (os.path.isabs(text) or Path(os.path.normpath(os.path.join(folder, text))) != own or not _plain_dir(own)
+                or not (_plain_dir(folder) and _inside(folder, vault)) or os.path.lexists(link)):
+            return False
+    except OSError:
+        return False
+    undo.append(functools.partial(_drop_link, vault, label, name))
+    if not _DIR_FD:
+        os.symlink(text, link, target_is_directory=True)
+        return True
+    fd = _open_folder(vault, folder.relative_to(vault).parts)
+    try:
+        os.symlink(text, name, target_is_directory=True, dir_fd=fd)
+    finally:
+        os.close(fd)
+    return True
 
 
 def _move_in(vault, label, name, undo, command):
@@ -1014,8 +1152,7 @@ def _move_in(vault, label, name, undo, command):
     if (not all(_plain_dir(step) and _inside(step, vault) for step in (park.parent, park, skills_root))
             or os.path.lexists(destination)):
         raise _changed(command)
-    undo.append(functools.partial(_move_back, destination, park))
-    park.rename(destination)
+    _rename(vault, park, destination, undo, command)
 
 
 def switch_skill(vault, state, name, turn, plan_sha256):
@@ -1029,12 +1166,14 @@ def switch_skill(vault, state, name, turn, plan_sha256):
         raise ValueError('turn must be off or on; nothing was written')
     command = 'skill-' + turn
 
+    relinked = []
+
     def steps(db, plan, undo):
         imports = _imports()
         key = imports.record_key(name)
         moved = []
         if turn == 'off':
-            _unlink_links(vault, name, plan, undo, command)
+            gone = _unlink_links(vault, name, plan, undo, command)
             for label, item in plan['roots'].items():
                 if item['state'] == 'folder':
                     _move_aside(vault, vault / label / name, imports.PARK + imports.name_label(name), undo, command)
@@ -1042,16 +1181,24 @@ def switch_skill(vault, state, name, turn, plan_sha256):
             if plan['record_write']:
                 _rewrite_record(vault, imports, key, lambda entries: entries[key].__setitem__('state', 'off'),
                                 undo, command)
-            _switch_baseline(db, name, 'off', False)
+            _switch_baseline(db, name, 'off', False, gone)
         else:
+            _, links = _off_row(db, name)
+            back = set()
             for label, item in plan['roots'].items():
                 if item['park_state'] == 'folder':
                     _move_in(vault, label, name, undo, command)
                     moved.append({'from': item['park'], 'to': item['path']})
+                    back.add(label)
+            if imports.SKILL_ROOTS[0] + '/skills' in back:  # the links skill-off removed, to the copy now back
+                for label, text in links:
+                    if label in plan['roots'] and label not in back and _link_back(vault, label, name, text, undo):
+                        relinked.append(plan['roots'][label]['path'])
+                        back.add(label)
             _rewrite_record(vault, imports, key, lambda entries: entries[key].pop('state', None), undo, command)
             # The baseline comes back only where the mirror can take it: with the shared copy and the Claude
-            # copy both back (copy mode). Missing mirror copies (links) are made again by the mirror.
-            restore = all(plan['roots'][root + '/skills']['park_state'] == 'folder' for root in imports.SKILL_ROOTS[:2])
+            # copy both back, as copies or as links. A copy still missing is made again by the mirror.
+            restore = all(root + '/skills' in back for root in imports.SKILL_ROOTS[:2])
             _switch_baseline(db, name, 'on', restore)
         return moved
 
@@ -1060,4 +1207,4 @@ def switch_skill(vault, state, name, turn, plan_sha256):
                           steps, command)
     return {'turned': turn, 'id': plan['id'], 'name': plan['name'], 'state': turn, 'moved': moved,
             'unlinked': plan['links'], 'record': plan['record'], 'plan_sha256': plan['plan_sha256'],
-            'names_are_untrusted': True}
+            'names_are_untrusted': True, **({'relinked': relinked} if turn == 'on' else {})}

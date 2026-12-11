@@ -40,11 +40,13 @@ RECORD_VERSION = 1
 # 250 KiB; a usual skill about 1 KiB: thousands of imports fit, and a plan still reads it in well under a second.
 MAX_RECORD_BYTES = 8 * 1024 * 1024
 ORIGIN_RESERVE = 4096  # room kept for --origin (at most 203 shown characters), which the plan cannot know
-FINDINGS = ('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_off', 'skill_root', 'import_record',
+FINDINGS = ('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_off', 'skill_parked', 'skill_root',
+            'import_record',
             'import_record_full', 'frontmatter', 'frontmatter_capability', 'executable', 'hook_definition', 'mcp_definition',
             'agent_definition', 'vcs_directory', 'env_file', 'large_file', 'large_tree', 'odd_path', 'unreadable')
 # large_tree refuses unless the caller passes allow_large (--allow-large).
-REFUSED = frozenset(('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_off', 'skill_root', 'import_record',
+REFUSED = frozenset(('symlink', 'missing_skill_md', 'invalid_name', 'name_taken', 'skill_off', 'skill_parked', 'skill_root',
+                     'import_record',
                      'import_record_full', 'large_tree', 'unreadable'))
 SCRIPT_SUFFIXES = frozenset(('.sh', '.bash', '.zsh', '.fish', '.command', '.py', '.pyw', '.js', '.mjs', '.cjs',
                              '.ts', '.rb', '.pl', '.php', '.lua', '.ps1', '.psm1', '.bat', '.cmd', '.vbs', '.exe',
@@ -390,6 +392,8 @@ def _review(source, name, vault, allow_large):
         findings.append({'code': 'import_record_full', 'path': RECORD})
     if vault is not None and valid and switched_off(record, name):  # skill-off: skill-on or skill-remove first
         findings.append({'code': 'skill_off', 'path': shown_name})
+    if vault is not None and valid and parked_copy(vault, name):  # an interrupted skill-off, or one on its way
+        findings.append({'code': 'skill_parked', 'path': shown_name})
     codes = {finding['code'] for finding in findings} - ({'large_tree'} if allow_large else set())
     importable = not (codes & REFUSED or scanned['blocked'])
     components = scanned['components']
@@ -495,9 +499,18 @@ PARK = '.v3-off-'
 
 
 def name_label(name):
-    """A skill's name as part of a backup folder's name: the name itself, or a digest of it past 100 bytes."""
+    """A skill's name as part of a backup folder's name: the name itself, or the first 16 hexadecimal
+    characters of its digest when it is past 100 bytes or is itself 16 such characters, so a short name can
+    never be the label of a long one."""
     raw = name.encode('utf-8', 'surrogateescape')
-    return name if len(raw) <= 100 else hashlib.sha256(raw).hexdigest()[:16]
+    if len(raw) <= 100 and not re.fullmatch(r'[0-9a-f]{16}', name, re.ASCII):
+        return name
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def parked_copy(vault, name):
+    """Whether a copy of name waits in any root's backup folder under skill-off's park name (lstat only)."""
+    return any(os.path.lexists(Path(vault) / root / '.skill-backups' / (PARK + name_label(name))) for root in SKILL_ROOTS)
 
 
 def switched_off(record, name):
@@ -643,10 +656,12 @@ ROOT_TEXT = {'missing': 'yok', 'folder': 'klasör', 'link': 'asıl kopyaya bağ'
              'link_outside': 'kasa dışına ya da boşa giden bağ', 'unreadable': 'okunamadı', 'not_folder': 'klasör değil',
              'root_not_plain': 'skill kökü ya da onu taşıyan klasör düz bir klasör değil',
              'name_differs': 'bu ad kökte tam olarak yok; dosya sistemi başka yazılışlı bir adı buluyor',
-             'park_not_plain': 'park klasörü düz bir klasör değil', 'backup_folder': 'yedek klasörü düz bir klasör değil'}
+             'park_not_plain': 'park klasörü düz bir klasör değil', 'backup_folder': 'yedek klasörü düz bir klasör değil',
+             'link_broken': 'boşa giden bağ'}
 SWITCH_TEXT = {'not_off': 'skill kapalı değil', 'already_off': 'skill zaten kapalı ve köklerde kopyası yok',
                'park_taken': 'park yeri dolu', 'park_missing': 'park klasörü bu makinede yok',
-               'root_taken': 'kökte bu adla bir girdi var', 'primary_missing': 'asıl kopya (.agents/skills) yok'}
+               'root_taken': 'kökte bu adla bir girdi var', 'primary_missing': 'asıl kopya (.agents/skills) yok',
+               'unknown_state': 'kayıttaki state değerini bu sürüm tanımıyor; üzerine yazılmaz'}
 REASON_TEXT = {'changed': 'kayıttakinden farklı', 'added': 'kayıtta yok', 'unmatched_name':
                'kayıttaki yolu kaçışlı ya da kesik, eşleştirilemez', 'link': 'sembolik bağ', 'not_file':
                'normal dosya değil', 'unreadable': 'okunamadı', 'changed_after_plan': 'plandan sonra değişti',

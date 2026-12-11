@@ -402,20 +402,20 @@ class RollbackTest(Fixture):
         return result
 
     def test_failure_while_moving_copies_aside(self):
-        real = Path.rename
+        real = os.rename  # Path.rename and a rename between folder descriptors both end here
 
         def patcher(vault, mode):
             calls = []
 
-            def second_move_fails(path, target):
+            def second_move_fails(path, target, *args, **kwargs):
                 # copy: the second of three copies fails after one moved; symlink: the one copy fails
                 # after both links were removed.
-                if Path(target).parent.name == '.skill-backups' and Path(target).name.startswith('.v3-removed-'):
+                if Path(target).name.startswith('.v3-removed-'):
                     calls.append(target)
                     if len(calls) == (2 if mode == 'copy' else 1):
                         raise OSError(13, 'denied')
-                return real(path, target)
-            return mock.patch.object(Path, 'rename', second_move_fails)
+                return real(path, target, *args, **kwargs)
+            return mock.patch('os.rename', second_move_fails)
 
         for mode in MODES:
             with self.subTest(mode=mode):
@@ -768,7 +768,7 @@ class LockAndUndoTest(Fixture):
 
     def test_an_interrupt_right_after_a_step_is_undone(self):
         """K4: each undo is listed before its step runs, so a step cut short is still put back."""
-        real_rename, real_unlink, real_replace = Path.rename, Path.unlink, os.replace
+        real_rename, real_unlink, real_replace = os.rename, Path.unlink, os.replace
         fired = []
 
         def interrupt_once(hit):
@@ -776,8 +776,8 @@ class LockAndUndoTest(Fixture):
                 fired.append(True)
                 raise KeyboardInterrupt
 
-        def after_rename(path, target):
-            done = real_rename(path, target)
+        def after_rename(path, target, *args, **kwargs):
+            done = real_rename(path, target, *args, **kwargs)
             interrupt_once(Path(target).name.startswith('.v3-removed-'))
             return done
 
@@ -791,7 +791,7 @@ class LockAndUndoTest(Fixture):
             interrupt_once(Path(target).name == imports.RECORD)
             return done
 
-        cases = [('rename', 'copy', mock.patch.object(Path, 'rename', after_rename)),
+        cases = [('rename', 'copy', mock.patch('os.rename', after_rename)),
                  ('record', 'copy', mock.patch('os.replace', after_replace))]
         if POSIX:
             cases.append(('link', 'symlink', mock.patch.object(Path, 'unlink', after_unlink)))
@@ -814,10 +814,10 @@ class LockAndUndoTest(Fixture):
         plan = skills.removal_plan(vault, 'yol')
         before = self.everything(vault, state)
 
-        def denied(path, target):
+        def denied(path, target, *args, **kwargs):
             raise PermissionError(13, 'Permission denied', str(path), None, str(target))
 
-        with mock.patch.object(Path, 'rename', denied), self.assertRaises(ValueError) as raised:
+        with mock.patch('os.rename', denied), self.assertRaises(ValueError) as raised:
             skills.remove_skill(vault, state, 'yol', plan['plan_sha256'])
         message = str(raised.exception)
         self.assertNotIn(str(self.base), message)
