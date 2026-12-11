@@ -325,6 +325,46 @@ class RuyaJevGuardsTest(unittest.TestCase):
             self.assertIn("TYPESAFE_BASE_URL", result.stderr, base)
         self.assertEqual(stub.hits, [])
 
+    def test_localhost_endpoint_reaches_the_bridge_on_ipv4_loopback(self):
+        # http://localhost is dialed as 127.0.0.1 without a lookup, so another listener on [::1]
+        # with the same port number never gets the key.
+        import socket
+        info = self.summary()
+        self.preview(info)
+        stub = Stub(self)
+        port = stub.server.server_address[1]
+        squatter = []
+        if socket.has_ipv6:
+            class V6(http.server.ThreadingHTTPServer):
+                address_family = socket.AF_INET6
+
+                def server_bind(self):
+                    self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    super().server_bind()
+
+            class Squat(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    squatter.append(self.headers.get("Authorization"))
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+                def log_message(self, *args):
+                    pass
+            try:
+                server = V6(("::1", port), Squat)
+            except OSError:
+                pass
+            else:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+        result = self.send(info, "http://localhost:%d" % port)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(stub.hits)
+        self.assertTrue(all(KEY in hit["auth"] for hit in stub.hits))
+        self.assertEqual(squatter, [])
+
     def test_redirect_is_refused_and_the_key_stays_put(self):
         info = self.summary()
         self.preview(info)

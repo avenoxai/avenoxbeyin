@@ -44,6 +44,7 @@ import base64
 import concurrent.futures as cf
 import hashlib
 import html
+import http.client
 import json
 import math
 import mimetypes
@@ -53,6 +54,7 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import stat
 import struct
 import subprocess
@@ -145,11 +147,47 @@ class _YonlendirmeYok(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_ACICI = urllib.request.build_opener(_YonlendirmeYok)
+YEREL_ADRESLER = ('127.0.0.1', '::1')
+
+
+def localhost_mu(host):
+    """URL'de yazıldığı haliyle localhost adı: büyük/küçük harf fark etmez, sonda en çok bir nokta."""
+    return isinstance(host, str) and host.isascii() and host.lower() in ('localhost', 'localhost.')
+
+
+def yerel_baglan(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    """Düz http için socket.create_connection: yalnız bu makine. localhost adı hiç çözülmez (hosts
+    dosyası ya da DNS onu başka yere gösterebilir); önce 127.0.0.1, orada dinleyen yoksa [::1].
+    Host başlığı kullanıcının yazdığı ad olarak kalır."""
+    host, port = address
+    if host in YEREL_ADRESLER:
+        return socket.create_connection((host, port), timeout, source_address)
+    if not localhost_mu(host):
+        raise OSError('http yalnız bu makineye')
+    try:
+        return socket.create_connection(('127.0.0.1', port), timeout, source_address)
+    except ConnectionRefusedError:
+        return socket.create_connection(('::1', port), timeout, source_address)
+
+
+class _YerelBaglanti(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = yerel_baglan
+
+
+class _YerelHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_YerelBaglanti, req)
+
+
+_ACICI = urllib.request.build_opener(_YonlendirmeYok, _YerelHTTP)
+# Düz http (api_url_dogrula: yalnız bu makine) tanımlı proxy'ye de verilmez; anahtar proxy'ye açık gitmesin.
+_YEREL_ACICI = urllib.request.build_opener(urllib.request.ProxyHandler({}), _YonlendirmeYok, _YerelHTTP)
 
 
 def ac(req, timeout):
-    return _ACICI.open(req, timeout=timeout)
+    return (_YEREL_ACICI if req.type == 'http' else _ACICI).open(req, timeout=timeout)
 
 
 def temizle(text, key=''):
@@ -768,12 +806,13 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
 # ---------------------------------------------------------------------------------------------
 def api_url_dogrula(base):
     parsed = urllib.parse.urlparse(base)
-    # Plain http only to a literal loopback address: the name localhost may resolve to an address
-    # the test server does not listen on, and the key would go to whoever holds that port.
-    local = parsed.hostname in ('127.0.0.1', '::1')
+    # Plain http only to this machine: a literal loopback address, or the name localhost, which
+    # yerel_baglan dials as 127.0.0.1 / [::1] without resolving it (it may resolve elsewhere, and
+    # the key would go to whoever holds that address).
+    local = parsed.hostname in YEREL_ADRESLER or localhost_mu(parsed.hostname)
     if parsed.scheme == 'https' or (parsed.scheme == 'http' and local):
         return base.rstrip('/')
-    die('API adresi https olmalı (http yalnız 127.0.0.1 ya da [::1] adresindeki yerel test sunucusu için)')
+    die('API adresi https olmalı (http yalnız bu makinedeki yerel test sunucusu için: localhost, 127.0.0.1 ya da [::1])')
 
 
 def multipart(fields, files):
