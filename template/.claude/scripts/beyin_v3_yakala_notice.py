@@ -82,24 +82,38 @@ def find_inbox(vault, state=None):
     folder '📥 000-Inbox' included) already holds 'Yakala/', that one; else the starter folder
     when the vault has it; else the only top-level folder named like an inbox. Anything less
     certain is not guessed: the starter path is used, as before. An inbox is told by word; dot
-    folders, links, archives and kasa-class names are never picked.
+    folders, links (symlinks, junctions, also below the top level), archives and kasa-class names
+    are never picked. The fallback starter path may still be a link; writers refuse it then.
     """
     vault = Path(vault)
+
+    def real_folder(relative):  # every part a folder, none a link that may lead out of the vault
+        path = vault
+        for part in relative.split('/'):
+            path = path / part
+            try:
+                if path.is_symlink() or getattr(os.lstat(path), 'st_reparse_tag', 0) & 0x20000000 or \
+                        not path.is_dir():
+                    return False
+            except OSError:
+                return False
+        return True
+
     saved = _saved_inbox(vault, state)
     if saved:
         return saved
-    if (vault / DEFAULT_INBOX).is_dir():
+    if real_folder(DEFAULT_INBOX):
         return DEFAULT_INBOX  # in use: alone it is the one, beside another used inbox the starter wins
     try:
         with os.scandir(vault) as entries:
             names = sorted(entry.name for entry in entries if not entry.name.startswith('.') and
-                           not entry.is_symlink() and entry.is_dir() and _inbox_name(entry.name))
+                           entry.is_dir() and _inbox_name(entry.name) and real_folder(entry.name))
     except OSError:
         names = []
-    used = [name for name in names if (vault / name / CARDS).is_dir()]
+    used = [name for name in names if real_folder(name + '/' + CARDS)]
     if len(used) == 1:
         return used[0] + '/' + CARDS
-    if (vault / STARTER).is_dir():
+    if real_folder(STARTER):
         return DEFAULT_INBOX
     return names[0] + '/' + CARDS if len(names) == 1 else DEFAULT_INBOX
 

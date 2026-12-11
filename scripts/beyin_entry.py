@@ -2,6 +2,11 @@
 """Vault-local entry point; configuration contains no credentials."""
 import sys
 
+if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
+    # Python put this script's folder, the vault root, first on sys.path. Nothing is imported from
+    # the notes folder, and a stray json.py there must not replace the standard library.
+    del sys.path[0]
+
 if __name__ == "__main__" and sys.version_info < (3, 11):
     import os
     import shlex
@@ -1115,6 +1120,9 @@ def human_result(result, command, installed_version=None):
     if command == 'parts':
         from beyin_v3_parts import format_human
         return format_human(result)
+    if command == 'skill-import' and 'findings' in result:
+        from beyin_v3_imports import format_human
+        return format_human(result)
     if command == 'companion-compact':
         lines = []
         for name, entry in result.get('files', {}).items():
@@ -1995,7 +2003,15 @@ def main(argv=None):
         except ValueError as exc:  # JSONDecodeError or UnicodeDecodeError: name the file (#587)
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
-        sys.path.insert(0, str(directory))
+        # After the standard library, serving only Beyin's own modules: a stray json.py or
+        # msvcrt.py in the scripts folder must not replace the standard library.
+        if str(directory) not in sys.path:
+            sys.path.append(str(directory))
+        try:
+            import beyin_v3_import_guard
+            beyin_v3_import_guard.protect(str(directory))
+        except ImportError:  # an older runtime folder without the guard
+            pass
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
         if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():

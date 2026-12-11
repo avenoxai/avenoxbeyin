@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """Local-first CLI for the shared V3 memory foundation."""
-from __future__ import annotations
+# No `from __future__` import: it would load before the path guard below. Annotations here use
+# only names that exist when the function is defined.
+import sys
+if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
+    # Python put this script's folder first on sys.path. Installed, it sits in the vault, where a
+    # stray json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules. The source tree has no guard module beside this file.
+    sys.path.append(sys.path.pop(0))
+    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
+    sys.dont_write_bytecode = _bytecode
+    del _bytecode
 
 import argparse
 import base64
@@ -425,18 +440,47 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     return report
 
 
+# Git variables that only say which of the user's own config files to read or how far up to look.
+# The receipt probe keeps them: core.autocrlf usually lives in the global or system config.
+_DOCTOR_GIT_USER_ENV = frozenset({'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM',
+                                  'GIT_CEILING_DIRECTORIES'})
+
+
+def doctor_git(vault, *args, timeout=2, user_config=False):
+    """Run one read-only doctor Git probe in `vault` and return the CompletedProcess (bytes).
+
+    Git comes from the absolute PATH entries only, never from the vault or the current folder
+    (on Windows a bare name is searched in the current folder first). The command line turns off
+    core.fsmonitor and core.untrackedCache, so an index read runs no program the repository's own
+    config names; inherited GIT_* variables cannot redirect the repository, index or config.
+    With user_config the user's global and system config stay readable. Raises
+    FileNotFoundError when no usable git exists, like a missing program would."""
+    _ensure_scripts_path()
+    from beyin_v3_devices import find_git
+    exe = find_git(vault)
+    if not exe:
+        raise FileNotFoundError(errno.ENOENT, 'git not found')
+    keep = _DOCTOR_GIT_USER_ENV if user_config else frozenset()
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith('GIT_') or key.upper() in keep}
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1',
+               GIT_ALLOW_PROTOCOL='', LC_ALL='C')
+    if not user_config:
+        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    if os.name == 'nt':
+        env['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return subprocess.run([exe, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                           '-C', str(vault), *args], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+
+
 def backup_advisory(vault: Path) -> dict:
     """Local configuration hint only; never contacts remotes or asserts a backup exists."""
     report = {'status': 'unknown', 'backup_verified': False, 'remote_configured': False,
               'guide': 'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/BACKUP.md'}
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
-    env.update(GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', LC_ALL='C')
-    command = ['git', '-c', 'core.fsmonitor=false', '-C', str(vault)]
 
     def run(*args):
-        return subprocess.run(command + list(args), env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+        return doctor_git(vault, *args)
 
     try:
         inside = run('rev-parse', '--is-inside-work-tree')
@@ -468,8 +512,8 @@ def receipt_line_endings(vault: Path) -> dict:
     Read-only, information only; a vault that is not a git work tree reports not_applicable.
     """
     def git(*args):
-        done = subprocess.run(("git", "-C", str(vault)) + args, capture_output=True, text=True, timeout=10)
-        return done.returncode, done.stdout.strip()
+        done = doctor_git(vault, *args, timeout=10, user_config=True)
+        return done.returncode, done.stdout.decode("utf-8", "replace").strip()
     try:
         code, inside = git("rev-parse", "--is-inside-work-tree")
         if code != 0 or inside != "true":
@@ -504,12 +548,26 @@ def load_engine():
 
 
 def _ensure_scripts_path():
-    """Put the runtime scripts directory first on sys.path without importing the sync engine.
+    """Put the runtime scripts directory on sys.path without importing the sync engine.
     Helpers that only need sibling modules (skills, preferences, the advisor client, compaction)
-    call this instead of load_sync(); the directory must stay first so `beyin_v3` resolves to the
-    runtime, never to this CLI file."""
+    call this instead of load_sync(). In the source tree the directory must stay first so
+    `beyin_v3` resolves to the runtime, never to this CLI file. Installed, this file is
+    beyin_v3_cli.py beside the runtime and the folder is in the vault: it goes after the standard
+    library and serves only Beyin's own modules, so a stray json.py or msvcrt.py there never runs."""
     adjacent = Path(__file__).resolve().parent
-    directory = str(adjacent if (adjacent / "beyin_v3_sync.py").exists() else Path(__file__).resolve().parents[1] / "template/.claude/scripts")
+    if (adjacent / "beyin_v3_sync.py").exists():
+        if str(adjacent) not in sys.path:
+            sys.path.append(str(adjacent))
+        bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+        try:
+            import beyin_v3_import_guard
+            beyin_v3_import_guard.protect(str(adjacent))
+        except ImportError:  # an older runtime folder without the guard
+            pass
+        finally:
+            sys.dont_write_bytecode = bytecode
+        return
+    directory = str(Path(__file__).resolve().parents[1] / "template/.claude/scripts")
     if sys.path[:1] != [directory]:
         sys.path.insert(0, directory)
 
@@ -719,14 +777,9 @@ def tracked_machine_files(vault: Path) -> dict:
     Each command has a two-second timeout; no raw Git stderr reaches the report.
     """
     report = {'status': 'ok', 'tracked': [], 'coverage': 'fixed_machine_local_installation_paths'}
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
-    env.update(GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', LC_ALL='C')
-    command = ['git', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', str(vault)]
 
     def run(*args):
-        return subprocess.run(command + list(args), env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)
+        return doctor_git(vault, *args)
 
     try:
         inside = run('rev-parse', '--is-inside-work-tree')
@@ -1005,15 +1058,24 @@ def _local_hook_file(root, path):
 
 def _backup_hook_file(path, raw):
     # Existing backups are user data too. Exclusive creation preserves all prior copies.
+    # The copy can hold the env block of settings.local.json: owner-only whatever the umask,
+    # and numbered copies keep the .bak suffix so the vault's ignore rules still cover them.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     index = 0
     while True:
-        backup = path.with_name(path.name + '.bak' + ('.' + str(index) if index else ''))
+        backup = path.with_name(path.name + ('.' + str(index) if index else '') + '.bak')
         try:
-            with backup.open('xb') as out:
-                out.write(raw); out.flush(); os.fsync(out.fileno())
-            return backup
+            fd = os.open(backup, flags, 0o600)
         except FileExistsError:
             index += 1
+            continue
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                out.write(raw); out.flush(); os.fsync(out.fileno())
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return backup
 
 
 def _write_hook_json(path, data):
@@ -1858,6 +1920,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     skill = sub.add_parser("skill-import", help="Import one explicitly chosen skill directory")
     skill.add_argument("--source", type=Path, required=True)
     skill.add_argument("--name")
+    skill.add_argument("--plan", action="store_true",
+                       help="Read-only review of the source folder (docs/v3/DIS-PARCALAR.md); imports and writes nothing")
     ingest = sub.add_parser("ingest", help="Ingest one JSON record or a JSON list")
     ingest.add_argument("--file", default="-", help="JSON input path, or - for stdin")
     note = sub.add_parser("note-create", help="Create a semantic Markdown source without overwriting")
@@ -2195,7 +2259,8 @@ def main(argv=None, return_result=False, outside_check=True):
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
-        if context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
+        skill_plan = args.command == "skill-import" and args.plan
+        if skill_plan or context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -2239,7 +2304,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") else None
+            engine = load_engine() if not context_selftest and not skill_plan and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -3011,6 +3076,10 @@ def main(argv=None, return_result=False, outside_check=True):
                           'note': 'jobs/skill-mirror ' + PARTS_FILE + ' ile kapalı; skill kökleri eşitlenmedi.'}
             else:
                 result = load_skills().sync_skills(vault, state)
+        elif skill_plan:
+            _ensure_scripts_path()
+            import beyin_v3_imports as imports
+            result = imports.review(args.source, name=args.name, vault=vault)
         elif args.command == "skill-import":
             result = load_skills().import_skill(vault, state, args.source, name=args.name)
         elif args.command == "project-scope":

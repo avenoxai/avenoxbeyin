@@ -211,6 +211,90 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
     return result, warnings, conflict
 
 
+# A `trust`/`trusted` value that says no: `trusted: no`, `trust: false`, `Trusted: hayır`.
+# An empty property says nothing, as for the privacy aliases.
+TRUST_DENIED_VALUES = tuple(value for value in PRIVACY_FALSY_VALUES if value)
+
+
+def _trust_items(value):
+    return value if isinstance(value, (list, tuple)) else (value,)
+
+
+def _trust_denied(value):
+    """True for a trust flag that says no; a list says no when any item does."""
+    for item in _trust_items(value):
+        if item is False or (type(item) in (int, float) and item == 0):
+            return True
+        if isinstance(item, str) and _fold_privacy_token(item) in TRUST_DENIED_VALUES:
+            return True
+    return False
+
+
+def _trust_variant(entries):
+    """The first key that marks a note untrusted in any spelling, or None.
+
+    Keys fold like the visibility keys (#963): `Trust: untrusted`, `trust: [untrusted]`,
+    `trusted: no`, `untrusted: true` (the ingest server label), `Status: untrusted`.
+    """
+    for key, value in entries:
+        folded = _fold_privacy_token(key)
+        if folded in ("trust", "status", "durum", "kind"):
+            if any(_marker(item) == "untrusted" for item in _trust_items(value)):
+                return key
+            if folded == "trust" and _trust_denied(value):
+                return key
+        elif folded == "trusted" and _trust_denied(value):
+            return key
+        elif folded == "untrusted" and _is_privacy_truthy(value):
+            return key
+    return None
+
+
+def _web_clipper_card(record):
+    """True for a Web Clipper card (`tur: yakala`, `arac: web-clipper`).
+
+    The card is third-party text for its whole life: the page title, the selection and the
+    clipped page, before and after `isle` (page text and the sections yakala writes later
+    cannot be told apart). Cards from the current template say `trust: untrusted`; this rule
+    gives cards from an older template, and rows indexed before it, the same gate.
+    """
+    return _marker(record.get("tur")) == "yakala" and _marker(record.get("arac")) == "web-clipper"
+
+
+def normalize_trust_metadata(metadata, *, pairs=None):
+    """Fail-closed trust marker: any untrusted spelling becomes a canonical `trust: untrusted`.
+
+    Returns (metadata, warnings). Metadata the released gate already reads as untrusted, or
+    with no untrusted signal, comes back as the same object. A non-standard spelling is named
+    in a warning, so sync never changes the meaning of a note silently; a Web Clipper card is
+    an expected state and gets no warning.
+    """
+    if not isinstance(metadata, dict) or _untrusted_canonical(metadata):
+        return metadata, []
+    entries = list(pairs) if pairs is not None else list(metadata.items())
+    key = _trust_variant(entries)
+    if key is None and not _web_clipper_card(metadata):
+        return metadata, []
+    warnings = []
+    if key is not None:
+        value = next((v for k, v in entries if k == key), None)
+        shown = f"{key}: {value}" if isinstance(value, (str, bool, int, float)) else key
+        warnings.append(f"non-standard trust marker '{shown}'; treating note as untrusted "
+                        "- write 'trust: untrusted'")
+    # One lowercase `trust` takes the place of the first trust key, as `visibility` does.
+    result, placed = {}, False
+    for k, v in metadata.items():
+        if _fold_privacy_token(k) == "trust":
+            if not placed:
+                result["trust"] = "untrusted"
+                placed = True
+            continue
+        result[k] = v
+    if not placed:
+        result["trust"] = "untrusted"
+    return result, warnings
+
+
 def effective_visibility(record):
     """Visibility gate value for an indexed record; narrows stale pre-fix rows fail-closed.
 
@@ -457,10 +541,19 @@ def _status_allowed(record, allowed):
     return word not in RETIRED_STATUSES if allowed is None else word in allowed
 
 
-def _untrusted(record):
-    """Untrusted marker in trust, status (or durum) or kind, folded like the retirement gate."""
+def _untrusted_canonical(record):
+    """The released gate: untrusted marker in trust, status (or durum) or kind, or trusted: false."""
     return record.get("trusted") is False or "untrusted" in (
         _marker(record.get("trust")), _marker(_status_value(record)), _marker(record.get("kind")))
+
+
+def _untrusted(record):
+    """Untrusted in any spelling; also fails closed on rows indexed before the trust normalizer."""
+    if _untrusted_canonical(record):
+        return True
+    if _trust_variant(record.items()) is not None:
+        return True
+    return _web_clipper_card(record)
 
 
 def _allowed_statuses(statuses):
@@ -1849,6 +1942,7 @@ class MemoryStore:
         if type(record["revision"]) is not int or record["revision"] < 1:
             raise ValueError("positive revision required")
         record, _, _ = normalize_privacy_metadata(record)
+        record, _ = normalize_trust_metadata(record)
         record.setdefault("visibility", "internal")
         if record["visibility"] not in VALID_VISIBILITIES:
             raise ValueError("invalid visibility (expected public, internal, or private)")

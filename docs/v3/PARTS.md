@@ -282,7 +282,7 @@ Köprü ve Kapı'nın tek modelde birleşmesi tartışmasıyla birlikte ele alı
 
 Dışarıdan gelen bir skill ya da paket de bir parçadır: kimliği, dokunduğu yollar, kökeni ve
 durumu kaydedilir; kapatılabilir ve kaldırılabilir. Dış içerik güvenilmezdir; içe aktarma kod
-çalıştırmaz ve ağ kullanmaz. Ayrıntı ayrı belgede ele alınır.
+çalıştırmaz ve ağ kullanmaz. Ayrıntı: [DIS-PARCALAR.md](DIS-PARCALAR.md).
 
 ## Yol haritası
 
