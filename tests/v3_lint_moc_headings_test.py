@@ -133,24 +133,28 @@ class LintHeadingCacheTest(unittest.TestCase):
         knowledge = self.vault / "knowledge"
         (knowledge / "big.md").write_text("# Giris\n", encoding="utf-8")
         (knowledge / "a.md").write_text("[[big]]\n", encoding="utf-8")
-        reads = {"big": 0, "allowed": None}
+        reads = {"source": 0, "heading": 0}
         real_read = Path.read_text
 
         def read_text(path, *args, **kwargs):
             if path.name == "big.md":
-                reads["big"] += 1
-                # Index and source reads succeed; every read made for a heading lookup fails.
-                if reads["allowed"] is not None and reads["big"] > reads["allowed"]:
+                # The source read succeeds; every read made for a heading lookup fails. The two are told
+                # apart by their caller, not by their order: which note the scan reaches first follows the
+                # directory listing, and that differs between file systems (sorted on NTFS, hashed on ext4).
+                if sys._getframe(1).f_code.co_name == "has_heading":
+                    reads["heading"] += 1
                     raise OSError("gone")
+                reads["source"] += 1
             return real_read(path, *args, **kwargs)
 
         with patch.object(Path, "read_text", read_text):
             self.assertEqual(linter.manage(self.vault, "lint")["broken_links_count"], 0)
-            reads["allowed"], reads["big"] = reads["big"], 0
+            self.assertEqual(reads, {"source": 1, "heading": 0})
+            reads["source"] = 0
             (knowledge / "a.md").write_text("[[big#Giris]] " * 20 + "\n", encoding="utf-8")
             result = linter.manage(self.vault, "lint")
         self.assertEqual(result["broken_links_count"], 20)
-        self.assertEqual(reads["big"], reads["allowed"] + 1)
+        self.assertEqual(reads, {"source": 1, "heading": 1})  # twenty links, one failed lookup
 
 
 if __name__ == "__main__":

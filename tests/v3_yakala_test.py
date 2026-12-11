@@ -306,9 +306,12 @@ class YakalaUnitTest(unittest.TestCase):
     def test_clipboard_runs_wl_paste_only_on_wayland(self):
         with patch.dict('os.environ'), patch.object(yakala.subprocess, 'run') as run:
             os.environ.pop('WAYLAND_DISPLAY', None)
-            with patch.object(yakala, '_which', return_value='/usr/bin/wl-paste') as which:
+            installed = {'wl-paste': '/usr/bin/wl-paste'}  # present, but this is not a Wayland session
+            with patch.object(yakala, '_which', side_effect=installed.get) as which:
                 self.assertEqual(yakala._clipboard(self._Tk()), 'tk panosu: Şifre')
-            which.assert_not_called()  # macOS, Windows and X11 never look for the tool
+            # macOS, Windows and X11 never look for wl-paste. Linux X11 may look for xclip, to see a
+            # password manager's marker; without it Tk lists the targets and no tool is run.
+            self.assertLessEqual({found.args[0] for found in which.call_args_list}, {'xclip'})
             os.environ['WAYLAND_DISPLAY'] = 'wayland-1'
             with patch.object(yakala, '_which', return_value=None):  # wl-clipboard is not installed
                 self.assertIsNone(yakala._wl_paste())
@@ -334,11 +337,15 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(capped, 'ş' * (yakala.CLIP_LIMIT // 2) + yakala.CLIP_CUT)
             out['bytes'] = b'a' * yakala.CLIP_LIMIT  # exactly at the cap: untouched
             self.assertEqual(yakala._wl_paste(), 'a' * yakala.CLIP_LIMIT)
-        command, kwargs = seen[0]
-        self.assertEqual(command, ['/usr/bin/wl-paste', '--no-newline', '--type', 'text'])
-        self.assertEqual(kwargs.get('timeout'), yakala.CLIP_TIMEOUT)
-        self.assertFalse(kwargs.get('shell'))
-        self.assertFalse(kwargs.get('text') or kwargs.get('encoding') or kwargs.get('universal_newlines'))
+        # Linux first asks which types are offered, to see a password manager's marker; the text is
+        # always read with the same command, and every call is bounded and takes bytes.
+        listing = ['/usr/bin/wl-paste', '--list-types']
+        self.assertEqual([command for command, _ in seen if command != listing],
+                         [['/usr/bin/wl-paste', '--no-newline', '--type', 'text']] * 4)
+        for command, kwargs in seen:
+            self.assertEqual(kwargs.get('timeout'), yakala.CLIP_TIMEOUT)
+            self.assertFalse(kwargs.get('shell'))
+            self.assertFalse(kwargs.get('text') or kwargs.get('encoding') or kwargs.get('universal_newlines'))
 
     @unittest.skipUnless(os.name == 'posix', 'the stand-in wl-paste is a shell script')
     def test_clipboard_with_a_real_wl_paste_process(self):
