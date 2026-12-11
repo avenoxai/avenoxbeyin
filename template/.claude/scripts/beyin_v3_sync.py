@@ -450,6 +450,15 @@ def _printable_name(name):
         return name.encode('utf-8', 'backslashreplace').decode('utf-8')
 
 
+def _printable_source(relative_directory, name):
+    """Vault-relative POSIX source for a warning about a name. Joined as text after escaping: a
+    Path would read the escape's backslash as a separator on Windows ('caf\\xe9.md' became
+    'caf/xe9.md', and a name starting with one dropped its folder)."""
+    folder = relative_directory.as_posix()
+    shown = _printable_name(name)
+    return shown if folder == '.' else folder + '/' + shown
+
+
 def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
     """True when path is an existing regular vault-local file (no symlink/junction) within size bound."""
     try:
@@ -1050,7 +1059,7 @@ class SyncEngine:
             # under a printable name, and nothing below it is read.
             for name in [d for d in dirs if not _utf8_name(d)]:
                 dirs.remove(name)
-                warnings.append({'source': (Path(directory).relative_to(self.root) / _printable_name(name)).as_posix(),
+                warnings.append({'source': _printable_source(Path(directory).relative_to(self.root), name),
                                  'reason': NAME_NOT_UTF8})
             if excluded:
                 # Pruned here, so an excluded tree is never listed, read or hashed.
@@ -1064,12 +1073,12 @@ class SyncEngine:
                     relative_directory = Path(directory).relative_to(self.root)
                 if stamped_copy(name):
                     # Never read; a name that is not UTF-8 is shown printable, as below.
-                    warnings.append({'source': (relative_directory / _printable_name(name)).as_posix(),
+                    warnings.append({'source': _printable_source(relative_directory, name),
                                      'reason': 'file sync conflict copy; compare it with the original, '
                                                'keep the right side and delete the other'})
                     continue
                 if not _utf8_name(name):
-                    warnings.append({'source': (relative_directory / _printable_name(name)).as_posix(),
+                    warnings.append({'source': _printable_source(relative_directory, name),
                                      'reason': NAME_NOT_UTF8})
                     continue
                 relative = (relative_directory / name).as_posix()
