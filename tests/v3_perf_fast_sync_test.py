@@ -584,5 +584,111 @@ class SignatureSchemaSharedTest(unittest.TestCase):
         self.assertTrue(rmeta._signature_epoch_no_import().startswith(sync_mod.SIGNATURE_SCHEMA + "|"))
 
 
+class RecordMetaCodeEpochTest(unittest.TestCase):
+    """Cached record_meta and supersedes judgments must invalidate when judging code changes."""
+
+    def test_code_change_invalidates_record_meta_and_supersedes_before_sync(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault, state = root / "vault", root / "state"
+            vault.mkdir()
+            state.mkdir()
+            (vault / "kart.md").write_text(
+                "---\ntitle: Kart\ntur: yakala\narac: web-clipper\n"
+                "visibility: internal\nsupersedes: eski\n---\nUcuncu taraf metni\n",
+                encoding="utf-8",
+            )
+            (vault / "eski.md").write_text(
+                "---\ntitle: Eski\nvisibility: internal\n---\nEski not\n",
+                encoding="utf-8",
+            )
+            for i in range(10):
+                (vault / f"n{i:02d}.md").write_text(
+                    f"---\ntitle: N{i}\nvisibility: internal\n---\nNot {i}\n",
+                    encoding="utf-8",
+                )
+
+            real_stat = os.stat
+
+            def old_code_stat(path, *args, **kwargs):
+                st = real_stat(path, *args, **kwargs)
+                if isinstance(path, (str, os.PathLike)) and os.fspath(path).endswith("beyin_v3.py"):
+                    return SimpleNamespace(
+                        st_mode=st.st_mode,
+                        st_ino=st.st_ino,
+                        st_dev=st.st_dev,
+                        st_nlink=st.st_nlink,
+                        st_uid=st.st_uid,
+                        st_gid=st.st_gid,
+                        st_size=st.st_size + 1,
+                        st_atime=st.st_atime,
+                        st_mtime=st.st_mtime - 1.0,
+                        st_ctime=st.st_ctime,
+                        st_atime_ns=st.st_atime_ns,
+                        st_mtime_ns=st.st_mtime_ns - 1_000_000_000,
+                        st_ctime_ns=st.st_ctime_ns,
+                    )
+                return st
+
+            # Sync under simulated older code that did not classify Web Clipper cards as untrusted.
+            with mock.patch.object(v3, "_web_clipper_card", return_value=False), \
+                    mock.patch.object(os, "stat", side_effect=old_code_stat):
+                eng = sync_mod.SyncEngine(vault, state)
+                self.assertEqual(eng.sync()["status"], "succeeded")
+
+            # New code reads the existing state before any sync runs.
+            ro = v3.MemoryStore(state, vault, read_only=True)
+            eski_id = next(r["id"] for r in ro._records() if r["source"] == "eski.md")
+            with ro._connect() as db:
+                payload = json.loads(
+                    db.execute("SELECT payload FROM records WHERE payload LIKE '%kart.md%'").fetchone()[0]
+                )
+                self.assertNotIn("trust", payload)
+                self.assertTrue(v3._untrusted(payload))
+                self.assertEqual(
+                    db.execute("SELECT untrusted FROM record_meta WHERE source='kart.md'").fetchone()[0],
+                    0,
+                )
+                hidden = projections._hidden_ref_sources(db, ["kart.md", "eski.md"], vault)
+                self.assertIn("kart.md", hidden)
+                self.assertNotIn("eski.md", hidden)
+                self.assertFalse(rmeta.record_meta_ready(db))
+            self.assertNotIn(eski_id, ro._superseded_ids())
+
+            # First sync under the new code rebuilds record_meta and refreshes the supersedes cache.
+            self.assertEqual(sync_mod.SyncEngine(vault, state).sync()["status"], "succeeded")
+            with ro._connect() as db:
+                self.assertTrue(rmeta.record_meta_ready(db))
+                self.assertEqual(
+                    db.execute("SELECT untrusted FROM record_meta WHERE source='kart.md'").fetchone()[0],
+                    1,
+                )
+                hidden = projections._hidden_ref_sources(db, ["kart.md", "eski.md"], vault)
+                self.assertIn("kart.md", hidden)
+                self.assertNotIn("eski.md", hidden)
+            self.assertNotIn(eski_id, ro._superseded_ids())
+
+    def test_legacy_unstamped_schema_is_not_trusted(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vault, state = root / "vault", root / "state"
+            vault.mkdir()
+            state.mkdir()
+            (vault / "a.md").write_text("---\ntitle: A\nvisibility: internal\n---\nBody\n", encoding="utf-8")
+            eng = sync_mod.SyncEngine(vault, state)
+            self.assertEqual(eng.sync()["status"], "succeeded")
+            with eng.store._connect() as db:
+                db.execute("INSERT OR REPLACE INTO metadata VALUES ('record_meta_schema', 'record-meta/1')")
+                db.execute("DELETE FROM metadata WHERE key='supersedes_cache_schema'")
+                db.execute(
+                    "INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_json', ?)",
+                    (json.dumps({"retired": ["stale-id"], "dead": []}),),
+                )
+                db.commit()
+                self.assertFalse(rmeta.record_meta_ready(db))
+                retired, _ = rmeta.resolve_supersedes_cached(db, write=False)
+                self.assertNotIn("stale-id", retired)
+
+
 if __name__ == "__main__":
     unittest.main()

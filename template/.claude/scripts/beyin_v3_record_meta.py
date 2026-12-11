@@ -230,8 +230,22 @@ _RECORD_META_COLS = (
 )
 
 
+def _record_meta_epoch():
+    """Identify the code that computes record_meta columns and supersedes resolution."""
+    base = Path(__file__).resolve().parent
+    parts = [RECORD_META_SCHEMA]
+    for fname in ("beyin_v3.py", "beyin_v3_index.py", "beyin_v3_record_meta.py"):
+        st = os.stat(base / fname)
+        parts.append(f"{st.st_size}:{st.st_mtime_ns}:{st.st_ino}")
+    return "|".join(parts)
+
+
 def record_meta_ready(db):
-    """True when record_meta exists and matches the current (index_id, records_gen)."""
+    """True when record_meta exists and matches the current code epoch and (index_id, records_gen)."""
+    try:
+        expected_schema = _record_meta_epoch()
+    except OSError:
+        return False
     try:
         rows = dict(
             db.execute(
@@ -241,7 +255,7 @@ def record_meta_ready(db):
         )
     except sqlite3.OperationalError:
         return False
-    if rows.get("record_meta_schema") != RECORD_META_SCHEMA:
+    if rows.get("record_meta_schema") != expected_schema:
         return False
     expected = f"{rows.get('index_id', '')}:{rows.get('records_gen', '0')}"
     if rows.get("record_meta_gen") != expected:
@@ -276,7 +290,14 @@ def _rebuild_record_meta(db):
             batch,
         )
     igen = get_index_gen(db)
-    db.execute("INSERT OR REPLACE INTO metadata VALUES ('record_meta_schema', ?)", (RECORD_META_SCHEMA,))
+    try:
+        schema = _record_meta_epoch()
+    except OSError:
+        schema = None
+    if schema is not None:
+        db.execute("INSERT OR REPLACE INTO metadata VALUES ('record_meta_schema', ?)", (schema,))
+    else:
+        db.execute("DELETE FROM metadata WHERE key='record_meta_schema'")
     db.execute("INSERT OR REPLACE INTO metadata VALUES ('record_meta_gen', ?)", (igen,))
 
 
@@ -327,19 +348,29 @@ def update_record_meta_incremental(db, deleted_ids, upserted_records, *, assume_
 
 
 def resolve_supersedes_cached(db, *, write=False):
-    """Return (retired_set, dead_list) using cached metadata when index_gen matches.
+    """Return (retired_set, dead_list) using cached metadata when code epoch and index_gen match.
 
     Read paths pass write=False so readers never acquire a write lock on memory.sqlite3.
     """
     from beyin_v3 import resolve_supersedes
 
+    try:
+        expected_schema = _record_meta_epoch()
+    except OSError:
+        expected_schema = None
     igen = get_index_gen(db)
     meta = dict(
         db.execute(
-            "SELECT key, value FROM metadata WHERE key IN ('supersedes_cache_gen', 'supersedes_cache_json')"
+            "SELECT key, value FROM metadata WHERE key IN "
+            "('supersedes_cache_gen', 'supersedes_cache_schema', 'supersedes_cache_json')"
         ).fetchall()
     )
-    if meta.get("supersedes_cache_gen") == igen and meta.get("supersedes_cache_json"):
+    if (
+        expected_schema is not None
+        and meta.get("supersedes_cache_schema") == expected_schema
+        and meta.get("supersedes_cache_gen") == igen
+        and meta.get("supersedes_cache_json")
+    ):
         try:
             cached = json.loads(meta["supersedes_cache_json"])
             return set(cached["retired"]), cached["dead"]
@@ -362,9 +393,16 @@ def resolve_supersedes_cached(db, *, write=False):
 
     if write:
         try:
-            payload = json.dumps({"retired": sorted(retired), "dead": dead}, ensure_ascii=False, separators=(",", ":"))
-            db.execute("INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_gen', ?)", (igen,))
-            db.execute("INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_json', ?)", (payload,))
+            if expected_schema is None:
+                db.execute(
+                    "DELETE FROM metadata WHERE key IN "
+                    "('supersedes_cache_gen', 'supersedes_cache_schema', 'supersedes_cache_json')"
+                )
+            else:
+                payload = json.dumps({"retired": sorted(retired), "dead": dead}, ensure_ascii=False, separators=(",", ":"))
+                db.execute("INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_gen', ?)", (igen,))
+                db.execute("INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_schema', ?)", (expected_schema,))
+                db.execute("INSERT OR REPLACE INTO metadata VALUES ('supersedes_cache_json', ?)", (payload,))
         except sqlite3.Error:
             pass
     return retired, dead
