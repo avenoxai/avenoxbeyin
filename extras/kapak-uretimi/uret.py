@@ -2032,7 +2032,7 @@ def main(argv=None):
     if hasattr(sys.stdout, 'isatty') and not sys.stdout.isatty():
         for stream in (sys.stdout, sys.stderr):
             try:
-                stream.reconfigure(encoding='utf-8')
+                stream.reconfigure(encoding='utf-8', errors='backslashreplace')
             except (AttributeError, ValueError):
                 pass
     parser = argparse.ArgumentParser(prog='uret.py', description=__doc__.split('\n')[0],

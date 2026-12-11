@@ -39,8 +39,8 @@ FFMPEG_HINT = {
 def run(command, timeout=20):
     """Komutu çalıştır, (kod, stdout+stderr) döndür. Araç yoksa (None, '')."""
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                                check=False, shell=False)
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=timeout, check=False, shell=False)
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         return None, ""
     return result.returncode, (result.stdout or "") + (result.stderr or "")
