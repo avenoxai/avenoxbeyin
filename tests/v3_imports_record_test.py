@@ -36,7 +36,9 @@ def hidden(text):
 def listing(folder):
     """The record's file list, computed again from what is in the vault."""
     found = []
-    for path in sorted(Path(folder).rglob('*')):
+    # Ordered by the bytes of the relative POSIX path, as the record is: sorted() on Windows paths
+    # folds case, which would put SKILL.md after b.md.
+    for path in sorted(Path(folder).rglob('*'), key=lambda path: path.relative_to(folder).as_posix().encode()):
         if path.is_file():
             data = path.read_bytes()
             found.append({'path': imports._escape(path.relative_to(folder).as_posix())[0], 'size': len(data),
