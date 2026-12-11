@@ -83,6 +83,7 @@ Bulgu kodları:
 | `invalid_name` | Ad içe aktarmanın kabul etmediği biçimde ya da tek ad için 255 baytı (Windows'ta 255 karakteri) aşıyor; içe aktarma reddeder |
 | `name_taken` | Skill köklerinden birinde aynı adlı bir öğe var (skill, dosya ya da kırık sembolik bağ); içe aktarma reddeder |
 | `skill_off` | Bu ad köken kaydında kapalı (`skill-off`); içe aktarma reddeder: önce `skill-on` ya da `skill-remove` |
+| `skill_parked` | Bu ad için bir skill kökünün yedek klasöründe park edilmiş bir kopya var (yarıda kalmış ya da başka yerde kaydı kapalı bir `skill-off`); içe aktarma reddeder: önce `skill-off` ile tamamla ya da `skill-on`, `skill-remove` |
 | `skill_root` | Kasadaki bir skill kökü ya da onu taşıyan klasör (`.agents` gibi) klasör değil, okunamıyor ya da kasa dışına çıkıyor; içe aktarma reddeder |
 | `import_record` | Kasadaki `.beyin-imports.json` okunamıyor, bozuk, bağ, 8 MiB'tan büyük ya da bu sürümün tanımadığı biçimde; içe aktarma onu ezmemek için reddeder |
 | `import_record_full` | Bu içe aktarmayla köken kaydı boyut sınırını (8 MiB, `--origin` için 4 KiB pay ayrılarak) aşar; içe aktarma reddeder |
@@ -354,9 +355,10 @@ durum klasörüyle de: köklerde ondan bir şey kalmaz.
 - Kilit makineye özeldir. Eşitlenen bir kasada başka bir makinede aynı anda çalışan içe aktarma ya
   da eşitleme bu kilidi görmez. Diğer makinenin durum klasöründeki taban çizgisi satırı, oradaki
   eşitleme adı hiçbir kökte bulamayınca kendiliğinden düşer.
-- Windows'ta tanıtıcıyla silme (`dir_fd`) yoktur: silme yol üzerinden yapılır, yoldaki her klasör
-  önce düz klasör olarak denetlenir. Denetim ile silme arasında bir ara klasörün bağla ya da junction
-  ile değiştirildiği bir yarış orada kapsanmaz.
+- Windows'ta tanıtıcıyla silme ve taşıma (`dir_fd`) yoktur: ikisi de yol üzerinden yapılır, yoldaki
+  her klasör önce düz klasör olarak denetlenir. Denetim ile silme ya da taşıma arasında bir ara
+  klasörün bağla ya da junction ile değiştirildiği bir yarış orada kapsanmaz. POSIX'te klasörün yedek
+  klasörüne taşınması da tanıtıcılarla yapılır.
 - Doğrulama ile silme arasında AYNI dosyaya (aynı girdiye, yerinde) yazılan bir değişiklik kapsanmaz:
   o değişiklik dosyayla birlikte silinir. Dosyayı açık tutup yazan bir program varsa kaldırmayı
   çalıştırma.
@@ -400,26 +402,37 @@ büyük-küçük harf ve Unicode biçimi gözetmeden reddedilir, kökteki ad tam
 | `names_are_untrusted` | Her zaman `true` |
 
 Plan ve sonuç dosya içeriği taşımaz; adlar kaçışlanır. Reddetme kodları: `not_off` (açarken skill
-zaten açık), `already_off` (kapatırken skill kapalı ve köklerde kopyası yok), `primary_missing` (asıl
-kopya `.agents/skills/<ad>` yok), `park_taken` (park yeri dolu), `park_missing` (açarken asıl kopyanın
-park klasörü bu makinede yok), `root_taken` (açarken bir kökte bu adla bir girdi var: önce onu çöz),
-`park_not_plain`, `root_not_plain`, `backup_folder` ve `skill-remove`'un kök durumları.
+zaten açık), `already_off` (kapatırken skill kapalı ve köklerde kopyası yok), `primary_missing` (kayıt
+açıkken asıl kopya `.agents/skills/<ad>` da, onun park klasörü de yok), `park_taken` (park yeri dolu),
+`park_missing` (açarken asıl kopyanın park klasörü bu makinede yok), `root_taken` (açarken bir kökte bu
+adla bir girdi var: önce onu çöz), `unknown_state` (girdideki `state` değerini bu sürüm tanımıyor: iki
+komut da onun üzerine yazmaz; `parts` ve eşitleme böyle bir girdiyi açık sayar), `park_not_plain`,
+`root_not_plain`, `backup_folder` ve `skill-remove`'un kök durumları. Hiçbir yere gitmeyen bir bağ
+(`link_broken`) kapatmada reddedilmez, kaldırılır.
 
 **Park yeri.** Kapatma, kilit altında, asıl kopyayı tek bir yeniden adlandırmayla
-`.agents/.skill-backups/.v3-off-<ad>` adına taşır (ad 100 baytı aşarsa adın yerine özetinin ilk 16
-karakteri). Diğer köklerde asıl kopyaya giden bağ kaldırılır, düz klasör kopyası kendi kökünün yedek
-klasörüne aynı adla taşınır. Ad rastgele değildir: açma kopyayı bu addan bulur; o ad doluysa plan
-uygulanamaz der. Sonra kayıt girdisi `"state": "off"` ile atomik yazılır ve eşitlemenin taban
-çizgisindeki satır silinir. Satırın değeri durum klasöründe ayrı bir tabloda (`skills_off`) saklanır.
+`.agents/.skill-backups/.v3-off-<ad>` adına taşır. Ad 100 baytı aşıyorsa ya da tam 16 küçük harfli
+onaltılık karakterden oluşuyorsa `<ad>` yerine adın sha256 özetinin ilk 16 karakteri kullanılır;
+böylece kısa bir ad uzun bir adın park adına düşemez (aynı kural `.v3-removed-` adında da geçerli).
+Diğer köklerde asıl kopyaya giden bağ kaldırılır, düz klasör kopyası kendi kökünün yedek klasörüne aynı
+adla taşınır. Ad rastgele değildir: açma kopyayı bu addan bulur; o ad doluysa plan uygulanamaz der.
+Sonra kayıt girdisi `"state": "off"` ile atomik yazılır ve eşitlemenin taban çizgisindeki satır
+silinir. Satırın değeri ve kaldırılan bağların metni durum klasöründe ayrı bir tabloda (`skills_off`)
+saklanır. POSIX'te her taşıma, iki üst klasör de kasadan başlayarak bağ izlenmeden açılan
+tanıtıcılarla yapılır: kaynağın klasör, hedefin boş olduğu aynı tanıtıcılarda denetlenir, yoldaki bir
+klasör o anda bağa çevrilse de kasa dışına bir şey taşınmaz (`skill-remove`'un taşıması da aynı
+koddan geçer).
 
 **Açma.** Kilit altında: kayıt kapalı demeli, hiçbir kökte o adla bir girdi olmamalı ve asıl kopyanın
 park klasörü düz bir klasör olarak yerinde olmalı. Park edilmiş her kopya kendi köküne geri taşınır,
-girdiden `state` alanı çıkarılır (girdinin diğer baytları değişmez). Bağları ve eksik kopyaları
-eşitleme kurar: açmadan sonra `beyin.py skill-sync` kökleri kapatmadan önceki haline getirir.
-Asıl kopya ve Claude kopyası birlikte geri geldiyse (kopya kipi) saklanan taban çizgisi satırı da geri
-konur; böylece kopyalardan biri farklıyken eşitlemenin kararı (yayma ya da çakışma) kapatmadan önceki
-kararıyla aynı olur. Bağ kipinde satır geri konmaz: eşitleme bağları yeniden kurar ve satırı kendisi
-yazar.
+girdiden `state` alanı çıkarılır (girdinin diğer baytları değişmez). Asıl kopya geri geldiyse
+kapatmanın kaldırdığı bağlar da (yalnız asıl kopyaya giden ve kökte o ad boşsa) yeniden kurulur;
+böylece eşitlemenin çakışma dediği bir skill'de de bağlar kaybolmaz. Eksik kalanları eşitleme kurar:
+açmadan sonra `beyin.py skill-sync` kökleri kapatmadan önceki haline getirir. Asıl kopya ve Claude
+kökü (kopya ya da bağ olarak) birlikte geri geldiyse saklanan taban çizgisi satırı da geri konur;
+böylece kopyalardan biri farklıyken eşitlemenin kararı (yayma ya da çakışma) kapatmadan önceki kararıyla
+aynı olur. Bağlar saklanmadıysa (önceki biçimde bir satır, başka bir makine) satır geri konmaz:
+eşitleme bağları kurar ve satırı kendisi yazar.
 
 Her adımda bir hata, `skill-remove`'daki gibi her şeyi ters sırayla geri alır: her geri alma adımı,
 adımın kendisinden önce kaydedilir ve yalnız yapılmış olanı geri alır. Hata iletisi yerel yol taşımaz.
@@ -427,13 +440,17 @@ adımın kendisinden önce kaydedilir ve yalnız yapılmış olanı geri alır. 
 **Eşitleme kapalı adı atlar.** Eşitleme köken kaydında kapalı olan adları kök taramasından çıkarır:
 kapalı bir ad bir kökte yeniden belirse bile (yarım eşitlenmiş ikinci bir makine, taze bir durum
 klasörü, elle kopyalama) diğer köklere yayılmaz, taban çizgisine yazılmaz, çakışma sayılmaz; sonuçta
-`off` alanında görünür. Kayıt okunamıyorsa hiçbir ad atlanmaz ve eşitleme önceki gibi çalışır. Kayıt
-dosyası yoksa okunmaz (yalnız bir `lstat`). Ölçülen ek süre: kayıt yokken ve tek girdiyle fark yok,
-200 girdi ve girdi başına 50 dosya (1,6 MB kayıt) ile eşitleme başına yaklaşık 4 ms.
+`off` alanında görünür. Yalnız gerçek bir içe aktarmaya benzeyen (geçerli `tree_sha256` ve bir
+`files` listesi taşıyan), Beyin'in kurduğu skill'lerden birinin adı olmayan (büyük-küçük harf ve
+Unicode biçimi gözetmeden) kapalı girdiler atlanır. Kayıt okunamıyorsa hiçbir ad atlanmaz ve eşitleme
+önceki gibi çalışır. Kayıt dosyası yoksa okunmaz (yalnız bir `lstat`); tipik bir kayıtla ek süre
+milisaniyelerdir, 8 MiB sınırına yakın bir kayıtla kanca işçisi turu başına yaklaşık 0,3 saniye.
 
 **Yeniden içe aktarma ve kaldırma.** Kapalı bir adın `skill-import` ile yeniden içe aktarılması
 hiçbir şey yazmadan reddedilir (`skill_off` bulgusu, `importable: false`): önce `skill-on` ya da
-`skill-remove`. `skill-remove` kapalı bir girdide park klasörlerini kaynak sayar: plan dosyaları
+`skill-remove`. Kayıt açık olsa da adı için bir kökün yedek klasöründe park edilmiş bir kopya
+duruyorsa (yarıda kalmış bir kapatma) içe aktarma yine yazmadan reddedilir (`skill_parked`): önce
+`skill-off` ile tamamla ya da `skill-on`, `skill-remove`. `skill-remove` kapalı bir girdide park klasörlerini kaynak sayar: plan dosyaları
 oradan sınıflar (`parked` alanı), uygulama park klasörünü `.v3-removed-<ad>-<kimlik>` adına taşıyıp
 yalnız kayıttakiyle aynı dosyaları siler. Park klasörü bu makinede yoksa kaldırma yalnız kayıt
 girdisini siler ve bunu söyler.
@@ -445,8 +462,9 @@ kapalı olmayan kasada çıktı önceki sürümle aynıdır.
 
 **İki makine.** Yedek klasörü `.gitignore` ile git'in dışında tutulur: kapatma hangi makinede
 yapıldıysa park edilmiş kopya orada kalır. Başka bir makinede kayıt kapalı der; o makinenin
-köklerinde kopya duruyorsa eşitleme onu yaymaz ve `skill-off` orada da çalıştırılabilir (kayıt
-zaten kapalıyken köklerdeki kopyaları park eden plan; kayıt yeniden yazılmaz). Park klasörü olmayan
+köklerinde kopya duruyorsa eşitleme onu yaymaz ve `skill-off` orada da çalıştırılabilir: kayıt zaten
+kapalıyken plan asıl kopyayı şart koşmaz, hangi kökte düz kopya varsa onu kendi kökünün park yerine
+taşır, hiçbir yere gitmeyen bağı kaldırır; kayıt yeniden yazılmaz. Park klasörü olmayan
 bir makinede `skill-on` hiçbir şey yazmadan reddeder (`park_missing`): kopyanın olduğu makinede aç ya
 da `skill-remove` ile kaydı silip skill'i yeniden içe aktar. Yedek klasörünü de eşitleyen bir
 eşitleme servisi (git dışı) park klasörünü diğer makineye de taşır; o zaman açma orada da çalışır.
@@ -456,14 +474,23 @@ eşitleme servisi (git dışı) park klasörünü diğer makineye de taşır; o 
 - `state` alanını tanımayan önceki bir sürüm girdiyi açık sayar: onun eşitlemesi adı atlamaz, kökleri
   boş bir adın onunla yeniden içe aktarılması girdiyi (ve `state` alanını) ezer. Park klasörü yine de
   yerinde kalır; elle geri taşınabilir.
-- Süreç kapatma ya da açma sırasında ölürse geri alma da durur. Bir klasör taşındıktan sonra, kayıt
-  yazılmadan ölürse kayıt açık der ama kopyaların bir kısmı park yerindedir: eşitleme eksik kökü
-  çakışma sayar, `skill-off` planı da `primary_missing` ya da `park_taken` der. Park klasörlerini
-  (`.skill-backups/.v3-off-<ad>`) elle köklerine geri taşı, sonra `skill-off`'u yeniden çalıştır.
-  Kayıt yazıldıktan sonra ölürse durum tutarlıdır; yalnız taban çizgisi satırı saklanmamış olabilir
-  (açtıktan sonra eşitleme farklı kopyaları ilk kez görüyormuş gibi davranır). Açma sırasında ölürse
-  aynı şekilde: kayıt kapalı derken bir kopya kökteyse eşitleme onu yaymaz; kalan park klasörlerini
-  elle köklerine taşı ya da kökteki kopyayı park yerine geri taşıyıp `skill-on`'u yeniden çalıştır.
+- Süreç kapatma ya da açma sırasında ölürse geri alma da durur. Kapatmada kopyalar taşındıktan sonra,
+  kayıt yazılmadan ölürse kayıt açık der, kopyalar park yerindedir. Bütün kopyalar taşınmışsa
+  eşitleme çakışma demez: kökleri boş bulur ve taban çizgisi satırını sessizce düşürür; bir kopya
+  kökte kalmışsa eksik asıl kopya yüzünden çakışma der. İki durumda da `skill-off` bunu tanır: asıl
+  kopyanın park klasörü yerindeyse plan uygulanabilir olur, kalan kopyaları park eder ve kaydı yazar.
+  Bu arada aynı adın içe aktarılması (`skill_parked`) reddedilir. Kaybolan taban çizgisi satırı
+  yüzünden açtıktan sonra eşitleme farklı kopyaları ilk kez görüyormuş gibi davranabilir. Kayıt
+  yazıldıktan sonra ölürse durum tutarlıdır. Açmada ölürse kayıt kapalı der ve bir kısım kopya
+  köklerdedir: eşitleme onları yaymaz; `skill-off` onları yeniden park eder (kayıt zaten kapalı),
+  sonra `skill-on` yeniden çalıştırılır.
+- Kayıt eşitlenen kasa içeriğidir ve tek kaynaktır: onu yazabilen biri, gerçek bir içe aktarma
+  biçiminde sahte bir kapalı girdiyle kullanıcının kendi skill'inin eşitlenmesini durdurabilir
+  (`parts` onu kapalı gösterir). Kurtarma kaydı düzeltmektir. Beyin'in kurduğu skill'ler ve eksik
+  biçimli girdiler bu yolla durdurulamaz.
+- Windows'ta tanıtıcıyla taşıma (`dir_fd`) yoktur: taşıma yol üzerinden yapılır, yoldaki klasörler
+  önce düz klasör olarak denetlenir; denetim ile taşıma arasında bir ara klasörün bağla ya da junction
+  ile değiştirildiği bir yarış orada kapsanmaz (silmedeki sınırla aynı).
 - Kilit makineye özeldir; iki makineden aynı anda kapatma ve açma `skill-remove`'daki sınırla aynıdır.
 
 ## Hangi öğe nasıl girer
