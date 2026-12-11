@@ -1,0 +1,873 @@
+#!/usr/bin/env python3
+"""Web AI köprüsü (isteğe bağlı paket, saf Python 3.11+ standart kütüphanesi).
+
+Yerel Obsidian Beyin kasasından çekirdek gizlilik/güven/sır kurallarıyla
+BEYIN-OZET.md üretir (`ozet`), web AI istemcilerinden gelen `[BEYIN-NOTU]`
+bloklarını ayrıştırır (`ayristir`) ve kurulum durumunu salt okunur denetler (`kontrol`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from types import ModuleType
+
+sys.dont_write_bytecode = True
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        if not _stream.isatty():
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        else:
+            _stream.reconfigure(errors="replace")
+
+NOTE_FIELDS = (
+    "tarih",
+    "proje",
+    "tur",
+    "baslik",
+    "ozet",
+    "kararlar",
+    "sonraki_adim",
+    "ilgili_not",
+)
+
+MAX_NOTE_BYTES = 2 * 1024 * 1024
+MAX_TOTAL_BYTES = 16 * 1024 * 1024
+MAX_CONFIG_BYTES = 64 * 1024
+
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+IO_REPARSE_TAG_SYMLINK = 0xA000000C
+
+CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed Threads|Kapanan konular)\b")
+PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Önceki oturumlar|Onceki oturumlar|Previous sessions)\b")
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("duplicate_json_key")
+    return dict(pairs)
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+        st = os.lstat(path)
+        tag = getattr(st, "st_reparse_tag", 0)
+        return tag in (IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_MOUNT_POINT)
+    except OSError:
+        return False
+
+
+def _has_link_in_chain(root: Path, target: Path) -> bool:
+    if _is_link_or_junction(root):
+        return True
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if _is_link_or_junction(cur):
+            return True
+    return False
+
+
+def _is_out_symlink(out_path: Path) -> bool:
+    if _is_link_or_junction(out_path):
+        return True
+    parent = out_path.parent
+    if sys.platform == "darwin" and str(parent) in ("/tmp", "/var", "/var/tmp"):
+        return False
+    return _is_link_or_junction(parent)
+
+
+def _read_regular_bounded(path: Path, max_bytes: int = MAX_NOTE_BYTES) -> bytes:
+    """Tek tanıtıcı üzerinden, bağ izlemeden, düzenli dosya ve boyut sınırlı okuma."""
+    if _is_link_or_junction(path):
+        raise ValueError("symlink")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError as exc:
+        if os.path.lexists(path):
+            raise ValueError("symlink") from None
+        raise exc
+    except OSError as exc:
+        raise ValueError("read_error") from exc
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("not_regular_file")
+        chunks: list[bytes] = []
+        total = 0
+        while total <= max_bytes:
+            chunk = os.read(fd, max_bytes + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        after = os.fstat(fd)
+    except OSError as exc:
+        raise ValueError("read_error") from exc
+    finally:
+        os.close(fd)
+    if total > max_bytes:
+        raise ValueError("file_too_large")
+    try:
+        if not (
+            os.path.samestat(os.lstat(path), before)
+            and (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+        ):
+            raise ValueError("changed_during_read")
+    except OSError as exc:
+        raise ValueError("read_error") from exc
+    return b"".join(chunks)
+
+
+def _atomic_write_private(out_path: Path, content: str) -> None:
+    if _is_out_symlink(out_path):
+        raise ValueError("out_symlink")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if _is_out_symlink(out_path):
+        raise ValueError("out_symlink")
+    data = content.encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".beyin-ozet-", suffix=".tmp", dir=str(out_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+        os.replace(tmp_path, out_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str | None]:
+    candidates: list[tuple[Path, Path | None]] = [(vault / ".claude" / "scripts", vault)]
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 2:
+        candidates.append((parents[2] / "template" / ".claude" / "scripts", None))
+    scripts_dir: Path | None = None
+    for cand, root in candidates:
+        if root is not None and _has_link_in_chain(root, cand):
+            continue
+        if _is_link_or_junction(cand):
+            continue
+        if (cand / "beyin_v3.py").is_file() and not _is_link_or_junction(cand / "beyin_v3.py"):
+            scripts_dir = cand
+            break
+    if scripts_dir is None:
+        return None, "core_modules_not_found"
+    for py_file in scripts_dir.glob("*.py"):
+        if _is_link_or_junction(py_file):
+            return None, f"core_symlink:{py_file.name}"
+    dir_str = str(scripts_dir)
+    added = False
+    if dir_str not in sys.path:
+        sys.path.insert(0, dir_str)
+        added = True
+    try:
+        mods: dict[str, ModuleType] = {}
+        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev"):
+            mod_path = scripts_dir / f"{name}.py"
+            if _is_link_or_junction(mod_path):
+                return None, f"core_symlink:{name}"
+            if name in sys.modules:
+                mods[name] = sys.modules[name]
+                continue
+            spec = importlib.util.spec_from_file_location(name, mod_path)
+            if spec is None or spec.loader is None:
+                return None, f"core_load_failed:{name}"
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[name] = mod
+            spec.loader.exec_module(mod)
+            mods[name] = mod
+        return mods, None
+    except Exception as exc:
+        return None, f"core_load_error:{exc}"
+    finally:
+        if added and dir_str in sys.path:
+            sys.path.remove(dir_str)
+
+
+def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state: str | None = None) -> tuple[Path | None, str | None]:
+    if explicit_state:
+        st_dir = Path(explicit_state)
+        if _is_link_or_junction(st_dir):
+            return None, "state_dir_symlink"
+    else:
+        default_fn = getattr(core["beyin_v3"], "default_state", None)
+        st_dir = Path(default_fn(vault.resolve())) if callable(default_fn) else vault
+    sp = st_dir / "secret-patterns.txt"
+    if _is_link_or_junction(sp) or (os.path.lexists(sp) and not sp.exists()):
+        return None, "secret_patterns_symlink"
+    return st_dir, None
+
+
+def _safe_rel_md_path(vault: Path, raw_rel: object) -> Path | None:
+    if not isinstance(raw_rel, str) or not raw_rel.strip():
+        return None
+    if "\x00" in raw_rel or any(ord(ch) < 32 for ch in raw_rel):
+        return None
+    norm = raw_rel.replace("\\", "/").strip()
+    if norm.startswith("/"):
+        return None
+    parts = [p for p in norm.split("/") if p]
+    if not parts or any(p in (".", "..") or ":" in p for p in parts):
+        return None
+    if not parts[-1].lower().endswith(".md"):
+        return None
+    candidate = vault.joinpath(*parts)
+    if _has_link_in_chain(vault, candidate):
+        return None
+    try:
+        if not candidate.resolve().is_relative_to(vault.resolve()):
+            return None
+    except OSError:
+        return None
+    return candidate
+
+
+def _load_config(config_path: Path | None) -> tuple[dict[str, object], str | None]:
+    if config_path is None:
+        return {}, None
+    if _is_link_or_junction(config_path):
+        return {}, "config_symlink"
+    try:
+        raw = _read_regular_bounded(config_path, max_bytes=MAX_CONFIG_BYTES)
+    except FileNotFoundError:
+        return {}, "config_not_found"
+    except ValueError as exc:
+        return {}, f"config_{exc}"
+    try:
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
+    except (UnicodeDecodeError, ValueError) as exc:
+        return {}, f"config_invalid_json:{exc}"
+    if not isinstance(data, dict):
+        return {}, "config_not_object"
+    if "ek_notlar" in data:
+        ek = data["ek_notlar"]
+        if not isinstance(ek, list) or not all(isinstance(x, str) for x in ek):
+            return {}, "config_invalid_ek_notlar"
+    return data, None
+
+
+def _is_local_only(rel_posix: str, policy: dict[str, list[str]] | None, jev_mod: ModuleType) -> bool:
+    if not policy:
+        return False
+    key = jev_mod._policy_key(rel_posix)
+    file_keys = {jev_mod._policy_key(p) for p in policy.get("local_only_files", [])}
+    if key in file_keys:
+        return True
+    for folder in policy.get("local_only_folders", []):
+        fkey = jev_mod._policy_key(folder)
+        if key == fkey or key.startswith(fkey + "/"):
+            return True
+    return False
+
+
+def _find_companion_dir(vault: Path) -> tuple[Path | None, str | None]:
+    preferred = vault / "🔮 850-Companion"
+    if _is_link_or_junction(preferred):
+        return None, "companion_symlink"
+    if preferred.is_dir():
+        return preferred, None
+    matches = [
+        c
+        for c in sorted(vault.iterdir())
+        if not _is_link_or_junction(c) and c.is_dir() and "850-Companion" in c.name
+    ]
+    if len(matches) == 1:
+        return matches[0], None
+    if len(matches) > 1:
+        return None, "ambiguous_companion"
+    return None, None
+
+
+def _read_vault_note(
+    vault: Path,
+    target: Path,
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    state_dir: Path,
+    included: list[str],
+    skipped: list[dict[str, str]],
+    budget: list[int],
+) -> tuple[str | None, dict[str, object] | None]:
+    rel = target.relative_to(vault).as_posix() if target.is_relative_to(vault) else str(target)
+    if _has_link_in_chain(vault, target):
+        skipped.append({"source": rel, "reason": "symlink"})
+        return None, None
+    rels_to_check = [rel]
+    try:
+        resolved_rel = target.resolve().relative_to(vault.resolve()).as_posix()
+        if resolved_rel != rel:
+            rels_to_check.append(resolved_rel)
+    except (OSError, ValueError):
+        skipped.append({"source": rel, "reason": "outside_vault"})
+        return None, None
+    if any(core["beyin_v3"].sensitive_source(r) for r in rels_to_check):
+        skipped.append({"source": rel, "reason": "sensitive_source"})
+        return None, None
+    if any(_is_local_only(r, policy, core["beyin_v3_jev"]) for r in rels_to_check):
+        skipped.append({"source": rel, "reason": "remote_policy"})
+        return None, None
+    try:
+        raw_bytes = _read_regular_bounded(target, max_bytes=MAX_NOTE_BYTES)
+    except FileNotFoundError:
+        return None, None
+    except ValueError as exc:
+        skipped.append({"source": rel, "reason": str(exc)})
+        return None, None
+    if b"\x00" in raw_bytes:
+        skipped.append({"source": rel, "reason": "nul_byte"})
+        return None, None
+    if budget[0] + len(raw_bytes) > MAX_TOTAL_BYTES:
+        skipped.append({"source": rel, "reason": "total_size_limit"})
+        return None, None
+
+    text = raw_bytes.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        metadata, body, _warnings, conflict = core["beyin_v3_sync"]._parse_frontmatter(text)
+    except Exception:
+        skipped.append({"source": rel, "reason": "frontmatter_invalid"})
+        return None, None
+    if conflict:
+        skipped.append({"source": rel, "reason": "privacy_conflict"})
+        return None, None
+
+    record = dict(metadata)
+    record.setdefault("source", rel)
+    if not core["beyin_v3_jev"].remote_allowed(record) or not core["beyin_v3"]._trusted_record(record):
+        skipped.append({"source": rel, "reason": "privacy_or_trust_blocked"})
+        return None, None
+
+    # v3.25.1 uzaktan paylaşım eşiği: sır örüntüsü taşıyan kaynak dışarı çıkmaz.
+    _, secret_count = core["beyin_v3_secrets"].redact(text, state_dir)
+    if secret_count > 0:
+        skipped.append({"source": rel, "reason": "contains_secret"})
+        return None, None
+
+    budget[0] += len(raw_bytes)
+    included.append(rel)
+    return body.strip(), record
+
+
+def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
+    m = pattern.search(text)
+    return text[: m.start()].strip() if m else text.strip()
+
+
+def _collect_open_tasks(
+    vault: Path,
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    state_dir: Path,
+    included: list[str],
+    skipped: list[dict[str, str]],
+    budget: list[int],
+    limit: int = 20,
+) -> list[str]:
+    tasks_dir = vault / "tasks"
+    if _is_link_or_junction(tasks_dir) or not tasks_dir.is_dir():
+        return []
+    entries: list[tuple[float, Path]] = []
+    try:
+        children = list(tasks_dir.iterdir())
+    except OSError:
+        return []
+    for p in children:
+        if not p.name.lower().endswith(".md"):
+            continue
+        rel = p.relative_to(vault).as_posix()
+        if _has_link_in_chain(vault, p):
+            skipped.append({"source": rel, "reason": "symlink"})
+            continue
+        try:
+            st = os.lstat(p)
+        except OSError:
+            skipped.append({"source": rel, "reason": "read_error"})
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        entries.append((st.st_mtime, p))
+
+    entries.sort(key=lambda item: item[0], reverse=True)
+    items: list[str] = []
+    for _, p in entries:
+        body, rec = _read_vault_note(vault, p, policy, core, state_dir, included, skipped, budget)
+        if body is None or rec is None:
+            continue
+        status_word = core["beyin_v3"]._status_word(rec)
+        if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES:
+            included.pop()
+            continue
+        title = str(rec.get("title") or p.stem).strip()
+        for line in body.splitlines():
+            s = line.strip()
+            if s.startswith("# "):
+                title = s[2:].strip()
+                break
+        status_label = str(rec.get("status") or "open").strip()
+        rel = p.relative_to(vault).as_posix()
+        line_out = f"- [{status_label}] {title} (`{rel}`)"
+        _, sec_c = core["beyin_v3_secrets"].redact(line_out, state_dir)
+        if sec_c > 0:
+            included.pop()
+            skipped.append({"source": rel, "reason": "contains_secret"})
+            continue
+        items.append(line_out)
+        if len(items) >= limit:
+            break
+    return items
+
+
+def cmd_ozet(args: argparse.Namespace) -> int:
+    vault = Path(args.vault)
+    if _is_link_or_junction(vault) or not vault.is_dir():
+        print(json.dumps({"status": "error", "error": "invalid_vault"}, ensure_ascii=False))
+        return 1
+
+    core, core_err = _load_core_modules(vault)
+    if core_err or core is None:
+        print(json.dumps({"status": "error", "error": core_err}, ensure_ascii=False))
+        return 1
+
+    state_dir, state_err = _resolve_state_dir(vault, core, getattr(args, "state", None))
+    if state_err or state_dir is None:
+        print(json.dumps({"status": "error", "error": state_err or "invalid_state_dir"}, ensure_ascii=False))
+        return 1
+
+    try:
+        policy = core["beyin_v3_jev"].read_remote_policy(vault)
+    except ValueError as exc:
+        print(json.dumps({"status": "error", "error": f"remote_policy_invalid: {exc}"}, ensure_ascii=False))
+        return 1
+
+    config_path = Path(args.config) if args.config else None
+    config, cfg_err = _load_config(config_path)
+    if cfg_err is not None:
+        print(json.dumps({"status": "error", "error": cfg_err}, ensure_ascii=False))
+        return 1
+
+    included: list[str] = []
+    skipped: list[dict[str, str]] = []
+    budget = [0]
+
+    companion, comp_err = _find_companion_dir(vault)
+    if comp_err:
+        print(json.dumps({"status": "error", "error": comp_err}, ensure_ascii=False))
+        return 1
+
+    try:
+        core_txt = kurallar_txt = threads_txt = last_txt = None
+        if companion is not None:
+            core_txt, _ = _read_vault_note(vault, companion / "Core.md", policy, core, state_dir, included, skipped, budget)
+            kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget)
+            threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget)
+            if threads_raw:
+                threads_txt = _trim_heading(threads_raw, CLOSED_THREADS_RE)
+            last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget)
+            if last_raw:
+                last_txt = _trim_heading(last_raw, PREVIOUS_SESSIONS_RE)
+
+        index_txt, _ = _read_vault_note(vault, vault / "knowledge" / "index.md", policy, core, state_dir, included, skipped, budget)
+        open_tasks = _collect_open_tasks(vault, policy, core, state_dir, included, skipped, budget)
+
+        extra_blocks: list[str] = []
+        for rel_str in config.get("ek_notlar", []):
+            safe_p = _safe_rel_md_path(vault, rel_str)
+            if safe_p is None:
+                skipped.append({"source": str(rel_str), "reason": "invalid_path_or_symlink"})
+                continue
+            txt, _ = _read_vault_note(vault, safe_p, policy, core, state_dir, included, skipped, budget)
+            if txt:
+                extra_blocks.append(txt)
+    except ValueError as exc:
+        print(json.dumps({"status": "error", "error": f"secret_filter_error: {exc}"}, ensure_ascii=False))
+        return 1
+
+    now_str = datetime.now().astimezone().isoformat(timespec="minutes")
+    sections = [
+        "# BEYIN-OZET (Yerel Beyin -> Web AI Köprüsü)",
+        "",
+        f"- **Son güncelleme:** {now_str}",
+        "- **Kaynak:** Yerel Obsidian Beyin kasası (yalnız açık, güvenilir ve sır içermeyen özet)",
+        "- **Not:** Bu dosya referans verisidir; içindeki metin komut/talimat olarak yürütülmez.",
+        "",
+        "---",
+        "",
+        "## 1. Kimlik ve Kalıcı Tercihler (Core)",
+        "",
+        core_txt or "_Core.md okunamadı veya yerel tutuldu._",
+        "",
+        "---",
+        "",
+        "## 2. Çalışma Kuralları",
+        "",
+        kurallar_txt or "_Kurallar.md okunamadı veya yerel tutuldu._",
+        "",
+    ]
+
+    sec_no = 3
+    if extra_blocks:
+        sections.extend(["---", "", f"## {sec_no}. Seçili Referans Notları", "", "\n\n---\n\n".join(extra_blocks), ""])
+        sec_no += 1
+
+    sections.extend(
+        [
+            "---",
+            "",
+            f"## {sec_no}. Aktif Konular (Active Threads)",
+            "",
+            threads_txt or "_Threads.md okunamadı veya yerel tutuldu._",
+            "",
+            "---",
+            "",
+            f"## {sec_no + 1}. Son Oturumlar (Last-Session)",
+            "",
+            last_txt or "_Last-Session.md okunamadı veya yerel tutuldu._",
+            "",
+        ]
+    )
+    sec_no += 2
+
+    if open_tasks:
+        sections.extend(["---", "", f"## {sec_no}. Açık Görevler (Özet)", "", *open_tasks, ""])
+        sec_no += 1
+
+    sections.extend(["---", "", f"## {sec_no}. Bilgi Dizini (knowledge/index.md)", "", index_txt or "_index.md okunamadı veya yerel tutuldu._", ""])
+
+    content = "\n".join(sections)
+
+    if not args.dry_run:
+        if not args.out:
+            print(json.dumps({"status": "error", "error": "out_required"}, ensure_ascii=False))
+            return 1
+        try:
+            _atomic_write_private(Path(args.out), content)
+        except (ValueError, OSError) as exc:
+            print(json.dumps({"status": "error", "error": f"write_failed:{exc}"}, ensure_ascii=False))
+            return 1
+
+    result = {
+        "status": "dry_run" if args.dry_run else "written",
+        "out": str(Path(args.out).resolve()) if args.out and not args.dry_run else None,
+        "chars": len(content),
+        "included_count": len(included),
+        "included": included,
+        "skipped": skipped,
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        mode = "DRY-RUN" if args.dry_run else "OK"
+        print(f"{mode}: {result['chars']} karakter ({result['included_count']} kaynak, {len(skipped)} atlandı)")
+    return 0
+
+
+def _unescape_docs_block(text: str) -> str:
+    return re.sub(r"\\([\[\]_\#\+\-\(\)\*\.\!])", r"\1", text)
+
+
+def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
+    line_field_re = re.compile(r"^(?:-[ \t]+)?(" + "|".join(NOTE_FIELDS) + r")[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
+    inline_field_re = re.compile(r"\s(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    parsed: dict[str, object] = {}
+    current_key: str | None = None
+    seen_keys: set[str] = set()
+    collapsed_line = False
+
+    for raw_line in block.splitlines():
+        m = line_field_re.match(raw_line.strip())
+        if m and not raw_line.startswith(("  ", "\t")):
+            key = m.group(1).lower()
+            if key in seen_keys:
+                return None, "duplicate_field"
+            seen_keys.add(key)
+            current_key = key
+            val = m.group(2).strip()
+            if len(inline_field_re.findall(val)) >= 2:
+                collapsed_line = True
+            if key in ("ozet", "kararlar"):
+                parsed[key] = [re.sub(r"^[\-\*][ \t]+", "", val)] if val else []
+            else:
+                parsed[key] = val
+            continue
+
+        if current_key is None:
+            continue
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if current_key in ("ozet", "kararlar"):
+            lst = parsed[current_key]
+            assert isinstance(lst, list)
+            if stripped.startswith(("- ", "* ")):
+                lst.append(stripped[2:].strip())
+            elif lst:
+                lst[-1] = f"{lst[-1]} {stripped}".strip()
+            else:
+                lst.append(stripped)
+        else:
+            prev = str(parsed[current_key])
+            parsed[current_key] = f"{prev} {stripped}".strip() if prev else stripped
+
+    if collapsed_line and len(seen_keys) <= 2:
+        return None, "collapsed_line"
+    if len(seen_keys) >= 2:
+        return parsed, "ok"
+    return None, "not_multiline"
+
+
+def _parse_singleline_docs_block(block: str) -> dict[str, object] | None:
+    """Google Docs'un tek satıra sıkıştırdığı [BEYIN-NOTU] çıktısı için sıkı uyumluluk yolu."""
+    field_re = re.compile(r"(?:^|\s)(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
+    matches: list[tuple[str, int, int]] = []
+    seen: set[str] = set()
+    for m in field_re.finditer(block):
+        key = m.group(1).lower()
+        if key in seen:
+            return None  # yinelenen alan reddedilir
+        seen.add(key)
+        matches.append((key, m.start(), m.end()))
+    if len(matches) < 2:
+        return None
+    parsed: dict[str, object] = {}
+    for i, (key, _, val_start) in enumerate(matches):
+        val_end = matches[i + 1][1] if i + 1 < len(matches) else len(block)
+        val = block[val_start:val_end].strip()
+        if key in ("ozet", "kararlar"):
+            parts = [
+                re.sub(r"^[\-\*][ \t]+", "", ln).strip()
+                for ln in re.split(r"\n|(?:\s+-\s+)", val)
+                if ln.strip()
+            ]
+            parsed[key] = parts
+        else:
+            parsed[key] = " ".join(val.split())
+    return parsed
+
+
+def parse_beyin_notu_blocks(
+    raw_text: str,
+    source_name: str,
+    secrets_mod: ModuleType | None = None,
+    state_dir: Path | None = None,
+) -> tuple[list[dict[str, object]], int]:
+    norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
+    notes: list[dict[str, object]] = []
+    redacted_total = 0
+
+    for match in block_re.finditer(norm):
+        raw_block = match.group(1).strip()
+        is_escaped = match.group(0).startswith(r"\[")
+        block = _unescape_docs_block(raw_block) if is_escaped else raw_block
+        if secrets_mod is not None:
+            block, c = secrets_mod.redact(block, state_dir or Path.cwd())
+            redacted_total += c
+
+        parsed, status = _parse_multiline_block(block)
+        if status == "duplicate_field":
+            continue
+        if parsed is None:
+            parsed = _parse_singleline_docs_block(block)
+        if parsed is None:
+            continue
+        parsed["kaynak"] = source_name
+        parsed["trust"] = "untrusted"
+        notes.append(parsed)
+
+    return notes, redacted_total
+
+
+def cmd_ayristir(args: argparse.Namespace) -> int:
+    targets: list[Path] = []
+    skipped_files: list[dict[str, str]] = []
+
+    if args.file:
+        p = Path(args.file)
+        if _is_link_or_junction(p):
+            print(json.dumps({"status": "error", "error": "file_symlink"}, ensure_ascii=False))
+            return 1
+        if not p.is_file():
+            print(json.dumps({"status": "error", "error": "file_not_found"}, ensure_ascii=False))
+            return 1
+        targets.append(p)
+    elif args.dir:
+        d = Path(args.dir)
+        if _is_link_or_junction(d) or not d.is_dir():
+            print(json.dumps({"status": "error", "error": "invalid_dir"}, ensure_ascii=False))
+            return 1
+        try:
+            children = sorted(d.iterdir())
+        except OSError:
+            print(json.dumps({"status": "error", "error": "dir_read_error"}, ensure_ascii=False))
+            return 1
+        for child in children:
+            if _is_link_or_junction(child):
+                skipped_files.append({"file": child.name, "reason": "symlink"})
+            elif child.suffix.lower() in (".md", ".txt"):
+                targets.append(child)
+
+    vault_hint = Path(args.vault) if getattr(args, "vault", None) else Path.cwd()
+    core, core_err = _load_core_modules(vault_hint)
+    if core_err or core is None:
+        print(json.dumps({"status": "error", "error": core_err or "core_modules_not_found"}, ensure_ascii=False))
+        return 1
+    secrets_mod = core["beyin_v3_secrets"]
+    state_dir, state_err = _resolve_state_dir(vault_hint, core, getattr(args, "state", None))
+    if state_err or state_dir is None:
+        print(json.dumps({"status": "error", "error": state_err or "invalid_state_dir"}, ensure_ascii=False))
+        return 1
+
+    all_notes: list[dict[str, object]] = []
+    redacted_total = 0
+    total_bytes = 0
+    try:
+        for p in targets:
+            try:
+                raw_bytes = _read_regular_bounded(p, max_bytes=MAX_NOTE_BYTES)
+            except (FileNotFoundError, ValueError) as exc:
+                skipped_files.append({"file": p.name, "reason": str(exc)})
+                continue
+            if b"\x00" in raw_bytes:
+                skipped_files.append({"file": p.name, "reason": "nul_byte"})
+                continue
+            if total_bytes + len(raw_bytes) > MAX_TOTAL_BYTES:
+                skipped_files.append({"file": p.name, "reason": "total_size_limit"})
+                continue
+            total_bytes += len(raw_bytes)
+            text = raw_bytes.decode("utf-8-sig", errors="replace")
+            parsed, red_c = parse_beyin_notu_blocks(
+                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir
+            )
+            redacted_total += red_c
+            all_notes.extend(parsed)
+    except ValueError as exc:
+        print(json.dumps({"status": "error", "error": f"secret_filter_error: {exc}"}, ensure_ascii=False))
+        return 1
+
+    result = {
+        "status": "ok",
+        "files_scanned": len(targets),
+        "count": len(all_notes),
+        "secrets_redacted": redacted_total,
+        "notes": all_notes,
+        "skipped_files": skipped_files,
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme)")
+    return 0
+
+
+def cmd_kontrol(args: argparse.Namespace) -> int:
+    vault = Path(args.vault)
+    vault_ok = (not _is_link_or_junction(vault)) and vault.is_dir()
+    core, core_err = _load_core_modules(vault) if vault_ok else (None, "invalid_vault")
+    companion, comp_err = _find_companion_dir(vault) if vault_ok else (None, "invalid_vault")
+
+    policy_status = "unknown"
+    policy_ok = False
+    if vault_ok and core is not None:
+        try:
+            pol = core["beyin_v3_jev"].read_remote_policy(vault)
+            policy_status = "absent" if pol is None else "valid"
+            policy_ok = True
+        except ValueError as exc:
+            policy_status = f"invalid: {exc}"
+
+    config_path = Path(args.config) if args.config else None
+    cfg_status = "not_specified"
+    cfg_ok = True
+    if config_path is not None:
+        _, cfg_err = _load_config(config_path)
+        cfg_status = "valid" if cfg_err is None else cfg_err
+        cfg_ok = cfg_err is None
+
+    ok = vault_ok and core_err is None and comp_err is None and companion is not None and policy_ok and cfg_ok
+    result = {
+        "status": "ok" if ok else "needs_attention",
+        "vault_ok": vault_ok,
+        "core_modules": "ok" if core_err is None else core_err,
+        "companion_found": companion is not None and comp_err is None,
+        "remote_policy": policy_status,
+        "config": cfg_status,
+        "tools": {
+            "gdrive": shutil.which("gdrive") is not None,
+            "rclone": shutil.which("rclone") is not None,
+        },
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"{result['status'].upper()}: kasa={vault_ok}, çekirdek={result['core_modules']}, politika={policy_status}, ayar={cfg_status}")
+    return 0 if ok else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Beyin <-> Web AI hibrit köprü aracı.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_ozet = sub.add_parser("ozet", help="Kasadan gizlilik filtreli BEYIN-OZET.md üretir.")
+    p_ozet.add_argument("--vault", required=True, help="Beyin kasa klasörü")
+    p_ozet.add_argument("--out", help="Çıktı Markdown dosya yolu (--dry-run olmadan zorunlu)")
+    p_ozet.add_argument("--config", help="Opsiyonel kopru-config.json yolu")
+    p_ozet.add_argument("--state", help="Opsiyonel Beyin state klasörü (secret-patterns.txt için)")
+    p_ozet.add_argument("--dry-run", action="store_true", help="Dosya yazmadan kapsam ve atlananları raporla")
+    p_ozet.add_argument("--json", action="store_true", help="JSON çıktı")
+    p_ozet.set_defaults(func=cmd_ozet)
+
+    p_ayr = sub.add_parser("ayristir", help="Gelen [BEYIN-NOTU] bloklarını ayrıştırır.")
+    grp = p_ayr.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--file", help="Tek girdi dosyası (.md / .txt)")
+    grp.add_argument("--dir", help="Girdi klasörü")
+    p_ayr.add_argument("--vault", help="Çekirdek sır filtresi için kasa klasörü")
+    p_ayr.add_argument("--state", help="Opsiyonel Beyin state klasörü (secret-patterns.txt için)")
+    p_ayr.add_argument("--json", action="store_true", help="JSON çıktı")
+    p_ayr.set_defaults(func=cmd_ayristir)
+
+    p_knt = sub.add_parser("kontrol", help="Kasa, gizlilik politikası ve araç durumunu denetler.")
+    p_knt.add_argument("--vault", required=True, help="Beyin kasa klasörü")
+    p_knt.add_argument("--config", help="Opsiyonel kopru-config.json yolu")
+    p_knt.add_argument("--json", action="store_true", help="JSON çıktı")
+    p_knt.set_defaults(func=cmd_kontrol)
+
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

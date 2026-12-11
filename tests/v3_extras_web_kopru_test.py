@@ -1,0 +1,372 @@
+"""extras/web-kopru is an optional, standalone pack that delegates privacy, trust,
+remote-policy, and secret-scanning decisions directly to beyin_v3 core modules.
+
+Tests verify:
+- Skill import and isolated (-I -B) execution of the imported copy
+- Core frontmatter privacy/trust gates (YAML comments, lists, JSON case/dups, unterminated, BOM/CRLF)
+- .beyin-remote.json fail-closed policy (NFC + Turkish İ/ı, duplicate keys, dangling symlink, existing output preserved)
+- v3.25.1 secret threshold (secret-bearing notes skipped; normal prose preserved)
+- Closed JSON-frontmatter tasks excluded; Kapanan konular & Önceki oturumlar trimmed
+- Path safety (NUL, ADS ':', non-.md, symlink in ek_notlar / --out parent / --file)
+- [BEYIN-NOTU] parser (colons in values, multiline continuations, Google Docs escapes, trust: untrusted)
+- kontrol exit codes on valid vs missing/invalid --config
+"""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import unittest
+
+from tests.v3_package_helpers import inherited_env
+
+ROOT = Path(__file__).resolve().parents[1]
+PACK = ROOT / "extras/web-kopru"
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def links_supported():
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink(Path(tmp) / "a", Path(tmp) / "b")
+            return True
+        except (OSError, NotImplementedError):
+            return False
+
+
+LINKS = links_supported()
+
+
+def make_vault(base: Path) -> Path:
+    vault = base / "vault"
+    comp = vault / "🔮 850-Companion"
+    comp.mkdir(parents=True, exist_ok=True)
+    (vault / "knowledge" / "concepts").mkdir(parents=True, exist_ok=True)
+    (vault / "tasks").mkdir(parents=True, exist_ok=True)
+
+    (comp / "Core.md").write_bytes(b"\xef\xbb\xbf# Core\r\nKullanici: Demo Test\r\nNormal metin: Bearer token ornegi.\r\n")
+    (comp / "Kurallar.md").write_text("# Kurallar\n- Kural bir\n", encoding="utf-8")
+    (comp / "Threads.md").write_text(
+        "# Threads\n\n## Active Threads\n**Aktif Konu.** Devam ediyor.\n\n## Kapanan konular\n**Kapali Konu.** Gorunmemeli.\n",
+        encoding="utf-8",
+    )
+    (comp / "Last-Session.md").write_text(
+        "# Son oturum\n\n## 2026-12-10 · Demo\nYeni karar.\n\n## Önceki oturumlar\nArsiv linki gorunmemeli.\n",
+        encoding="utf-8",
+    )
+    (vault / "knowledge" / "index.md").write_text(
+        "# Bilgi dizini\n- [[ornek-urun|Ornek Urun]]\n", encoding="utf-8"
+    )
+    (vault / "knowledge" / "concepts" / "ornek-urun.md").write_text(
+        "---\nkind: fact\nvisibility: internal\n---\n# Ornek Urun\nAcik urun ozeti.\n",
+        encoding="utf-8",
+    )
+    (vault / "tasks" / "t-open.md").write_text(
+        "---\nstatus: open\n---\n# Acik Gorev\n", encoding="utf-8"
+    )
+    (vault / "tasks" / "t-done-json.md").write_text(
+        '---\n{"status": "done", "kind": "task"}\n---\n# JSON Biten Gorev\n', encoding="utf-8"
+    )
+    return vault
+
+
+class WebKopruPackTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.vault = make_vault(self.base)
+
+    def run_cli(self, *args, script: Path | None = None, ok=True):
+        target = script or (PACK / "web_kopru.py")
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(target), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=inherited_env(),
+            timeout=30,
+        )
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return result
+
+    def test_pack_structure_import_and_imported_execution(self):
+        for fname in ("SKILL.md", "README.md", "web_kopru.py", "WEB-AI-TALIMATI.md", "kopru-config.example.json"):
+            self.assertTrue((PACK / fname).is_file(), f"missing {fname}")
+        skills = load("v3_skills_web_kopru", ROOT / "template/.claude/scripts/beyin_v3_skills.py")
+        state = self.base / "state"
+        state.mkdir()
+        result = skills.import_skill(self.vault, state, PACK, mode="copy")
+        self.assertEqual(result["conflicts"], [])
+        for side in (".agents", ".claude"):
+            self.assertTrue((self.vault / side / "skills/web-kopru/SKILL.md").is_file(), side)
+        # Copy core scripts into vault to verify imported script works standalone in an installed vault
+        core_dst = self.vault / ".claude" / "scripts"
+        core_dst.mkdir(parents=True, exist_ok=True)
+        for src_mod in (ROOT / "template/.claude/scripts").glob("beyin_v3*.py"):
+            (core_dst / src_mod.name).write_bytes(src_mod.read_bytes())
+        imported_script = self.vault / ".agents/skills/web-kopru/web_kopru.py"
+        res = self.run_cli("kontrol", "--vault", str(self.vault), "--json", script=imported_script)
+        self.assertEqual(json.loads(res.stdout)["status"], "ok")
+
+    def test_ozet_basic_bom_crlf_trimming_json_tasks_and_extras(self):
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/ornek-urun.md"]}), encoding="utf-8")
+        out = self.base / "out" / "BEYIN-OZET.md"
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["status"], "written")
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("Kullanici: Demo Test", text)
+        self.assertIn("Bearer token ornegi.", text)  # normal prose preserved
+        self.assertIn("Aktif Konu.", text)
+        self.assertNotIn("Kapali Konu.", text)  # ## Kapanan konular trimmed
+        self.assertIn("Yeni karar.", text)
+        self.assertNotIn("Arsiv linki gorunmemeli.", text)
+        self.assertIn("Acik Gorev", text)
+        self.assertNotIn("JSON Biten Gorev", text)
+        self.assertIn("Acik urun ozeti.", text)
+        self.assertFalse((PACK / "__pycache__").exists())
+
+    def test_ozet_core_privacy_trust_and_secret_rejection(self):
+        concepts = self.vault / "knowledge" / "concepts"
+        (concepts / "yaml-comment.md").write_text("---\nvisibility: private # ozel\n---\nYAML_GIZLI\n", encoding="utf-8")
+        (concepts / "json-case.md").write_text('---\n{"Visibility": "private"}\n---\nJSON_GIZLI\n', encoding="utf-8")
+        (concepts / "untrusted-list.md").write_text("---\ntrust: no\n---\nGUVENSIZ\n", encoding="utf-8")
+        (concepts / "unterminated.md").write_text("---\nvisibility: private\nKAPANMAMIS_FM\n", encoding="utf-8")
+        (concepts / "remote-off.md").write_bytes(b"\xef\xbb\xbf---\r\nremote_allowed: false\r\n---\r\nYEREL_BOM\r\n")
+        (concepts / "nul.md").write_bytes(b"NUL\x00BYTE")
+        (concepts / "pem-secret.md").write_text(
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----\n",
+            encoding="utf-8",
+        )
+        (concepts / "token-secret.md").write_text(
+            "Token ghp_1234567890abcdefghij1234567890123456\n",
+            encoding="utf-8",
+        )
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "ek_notlar": [
+                        "knowledge/concepts/yaml-comment.md",
+                        "knowledge/concepts/json-case.md",
+                        "knowledge/concepts/untrusted-list.md",
+                        "knowledge/concepts/unterminated.md",
+                        "knowledge/concepts/remote-off.md",
+                        "knowledge/concepts/nul.md",
+                        "knowledge/concepts/pem-secret.md",
+                        "knowledge/concepts/token-secret.md",
+                        "knowledge/concepts/ads.md:stream",
+                        "../outside.md",
+                        "knowledge/concepts/not-md.txt",
+                        "knowledge/concepts/nul\x00path.md",
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        out = self.base / "BEYIN-OZET.md"
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
+        info = json.loads(res.stdout)
+        text = out.read_text(encoding="utf-8")
+        for forbidden in ("YAML_GIZLI", "JSON_GIZLI", "GUVENSIZ", "KAPANMAMIS_FM", "YEREL_BOM", "MIIEpAIBAAKCAQEAtest", "ghp_123456"):
+            self.assertNotIn(forbidden, text)
+        reasons = {s["source"]: s["reason"] for s in info["skipped"]}
+        self.assertEqual(reasons["knowledge/concepts/pem-secret.md"], "contains_secret")
+        self.assertEqual(reasons["knowledge/concepts/token-secret.md"], "contains_secret")
+        self.assertEqual(reasons["knowledge/concepts/unterminated.md"], "frontmatter_invalid")
+        self.assertEqual(reasons["knowledge/concepts/nul.md"], "nul_byte")
+        self.assertEqual(reasons["knowledge/concepts/ads.md:stream"], "invalid_path_or_symlink")
+        self.assertEqual(reasons["../outside.md"], "invalid_path_or_symlink")
+        self.assertEqual(reasons["knowledge/concepts/not-md.txt"], "invalid_path_or_symlink")
+
+    def test_ozet_remote_policy_turkish_nfc_dup_keys_and_preserves_existing_out(self):
+        ozel_dir = self.vault / "Özel"
+        ozel_dir.mkdir()
+        nfd_file = unicodedata.normalize("NFD", "kaldık.md")
+        (ozel_dir / nfd_file).write_text("# Gizli\nTURKCE_GIZLI\n", encoding="utf-8")
+        (self.vault / ".beyin-remote.json").write_text(
+            json.dumps({"local_only_folders": ["özel"], "local_only_files": ["tasks/t-open.md"]}),
+            encoding="utf-8",
+        )
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(json.dumps({"ek_notlar": [f"Özel/{nfd_file}"]}), encoding="utf-8")
+        out = self.base / "BEYIN-OZET.md"
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
+        text = out.read_text(encoding="utf-8")
+        self.assertNotIn("TURKCE_GIZLI", text)
+        self.assertNotIn("Acik Gorev", text)
+
+        # Duplicate key in .beyin-remote.json -> fail closed & preserve existing out
+        out.write_text("MEVCUT_ICERIK", encoding="utf-8")
+        (self.vault / ".beyin-remote.json").write_text(
+            '{"local_only_folders": ["Özel"], "local_only_folders": []}', encoding="utf-8"
+        )
+        bad = self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json", ok=False)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(out.read_text(encoding="utf-8"), "MEVCUT_ICERIK")
+
+    def test_ozet_dry_run_writes_nothing(self):
+        out = self.base / "should-not-exist.md"
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--dry-run", "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["status"], "dry_run")
+        self.assertFalse(out.exists())
+
+    @unittest.skipUnless(LINKS, "symlinks unavailable")
+    def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
+        outside = self.base / "outside.md"
+        outside.write_text("DISARI_SIR", encoding="utf-8")
+        link = self.vault / "knowledge" / "concepts" / "link.md"
+        os.symlink(outside, link)
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/link.md"]}), encoding="utf-8")
+        out = self.base / "BEYIN-OZET.md"
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
+        self.assertNotIn("DISARI_SIR", out.read_text(encoding="utf-8"))
+        self.assertTrue(any(s["source"] == "knowledge/concepts/link.md" for s in json.loads(res.stdout)["skipped"]))
+
+        # --out under a symlinked parent dir must fail
+        real_dir = self.base / "real_dir"
+        real_dir.mkdir()
+        link_dir = self.base / "link_dir"
+        os.symlink(real_dir, link_dir, target_is_directory=True)
+        bad_out = self.run_cli("ozet", "--vault", str(self.vault), "--out", str(link_dir / "x.md"), "--json", ok=False)
+        self.assertEqual(bad_out.returncode, 1)
+
+        # --file symlink must fail with exit 1
+        bad_file = self.run_cli("ayristir", "--file", str(link), "--json", ok=False)
+        self.assertEqual(bad_file.returncode, 1)
+
+        # Dangling .beyin-remote.json symlink must fail closed
+        os.symlink(self.base / "does-not-exist.json", self.vault / ".beyin-remote.json")
+        bad_pol = self.run_cli("ozet", "--vault", str(self.vault), "--dry-run", "--json", ok=False)
+        self.assertEqual(bad_pol.returncode, 1)
+
+    def test_ayristir_multiline_colons_continuation_and_google_docs_escaped(self):
+        gelen = self.base / "gelen"
+        gelen.mkdir()
+        (gelen / "a-clean.md").write_text(
+            "[BEYIN-NOTU]\n"
+            "tarih: 2026-12-11\n"
+            "proje: Demo\n"
+            "tur: karar\n"
+            "baslik: Yeni proje: Beyin v4\n"
+            "ozet:\n"
+            "- Ilk madde\n"
+            "  devam satiri\n"
+            "- Ikinci madde\n"
+            "kararlar:\n"
+            "- Karar A\n"
+            "sonraki_adim: Adim 1\n"
+            "ilgili_not: ornek-urun\n"
+            "[/BEYIN-NOTU]\n",
+            encoding="utf-8",
+        )
+        (gelen / "b-gdocs.md").write_text(
+            r"\[BEYIN-NOTU\] tarih: 2026-12-11 proje: OSS tur: durum baslik: PR \#42 ozet:"
+            + "\n- FastAPI \\+ PostgreSQL (ghp_1234567890abcdefghij1234567890123456)\n"
+            + r"kararlar: - yok sonraki\_adim: Takip et ilgili\_not: yok \[/BEYIN-NOTU\]",
+            encoding="utf-8",
+        )
+        res = self.run_cli("ayristir", "--dir", str(gelen), "--vault", str(self.vault), "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["status"], "ok")
+        self.assertEqual(info["count"], 2)
+        self.assertEqual(info["secrets_redacted"], 1)
+        first, second = info["notes"]
+        self.assertEqual(first["proje"], "Demo")
+        self.assertEqual(first["baslik"], "Yeni proje: Beyin v4")
+        self.assertEqual(first["ozet"], ["Ilk madde devam satiri", "Ikinci madde"])
+        self.assertEqual(first["trust"], "untrusted")
+        self.assertEqual(second["baslik"], "PR #42")
+        self.assertEqual(second["sonraki_adim"], "Takip et")
+        self.assertEqual(second["trust"], "untrusted")
+        self.assertNotIn("ghp_123456", json.dumps(second))
+
+        # Single --file mode + human output without --json
+        human = self.run_cli("ayristir", "--file", str(gelen / "a-clean.md"), "--vault", str(self.vault))
+        self.assertIn("OK: 1 not", human.stdout)
+
+        # Duplicate field in multiline block must be rejected (never silently accepted by single-line fallback)
+        (gelen / "c-dup.md").write_text(
+            "[BEYIN-NOTU]\ntarih: 2026-12-11\nproje: Ilk\nproje: Ikinci\nbaslik: Test\n[/BEYIN-NOTU]\n",
+            encoding="utf-8",
+        )
+        dup_res = self.run_cli("ayristir", "--file", str(gelen / "c-dup.md"), "--vault", str(self.vault), "--json")
+        self.assertEqual(json.loads(dup_res.stdout)["count"], 0)
+
+        # Multiline escaped Google Docs block must preserve colons in values and continuations
+        (gelen / "d-gdocs-multiline.md").write_text(
+            r"\[BEYIN-NOTU\]" + "\n"
+            + "tarih: 2026-12-11\n"
+            + "proje: Multi\n"
+            + "baslik: Yeni kararlar: taslak\n"
+            + "ozet:\n"
+            + "- Satir bir\n"
+            + "  devam\n"
+            + r"\[/BEYIN-NOTU\]",
+            encoding="utf-8",
+        )
+        ml_res = self.run_cli("ayristir", "--file", str(gelen / "d-gdocs-multiline.md"), "--vault", str(self.vault), "--json")
+        ml_notes = json.loads(ml_res.stdout)["notes"]
+        self.assertEqual(len(ml_notes), 1)
+        self.assertEqual(ml_notes[0]["baslik"], "Yeni kararlar: taslak")
+        self.assertEqual(ml_notes[0]["ozet"], ["Satir bir devam"])
+
+    def test_custom_secret_patterns_in_state_dir(self):
+        state = self.base / "custom-state"
+        state.mkdir()
+        (state / "secret-patterns.txt").write_text("CORP-TOP-SECRET-9999\n", encoding="utf-8")
+        (self.vault / "knowledge" / "concepts" / "corp.md").write_text(
+            "# Corp\nKod: CORP-TOP-SECRET-9999\n", encoding="utf-8"
+        )
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/corp.md"]}), encoding="utf-8")
+        out = self.base / "BEYIN-OZET.md"
+        res = self.run_cli(
+            "ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg), "--out", str(out), "--json"
+        )
+        info = json.loads(res.stdout)
+        self.assertNotIn("CORP-TOP-SECRET-9999", out.read_text(encoding="utf-8"))
+        reasons = {s["source"]: s["reason"] for s in info["skipped"]}
+        self.assertEqual(reasons["knowledge/concepts/corp.md"], "contains_secret")
+
+        # Single-line duplicate field must also be rejected
+        dup_sl = self.base / "dup-single.md"
+        dup_sl.write_text("[BEYIN-NOTU] tarih: 2026-12-11 proje: A proje: B baslik: X [/BEYIN-NOTU]", encoding="utf-8")
+        res_sl = self.run_cli("ayristir", "--file", str(dup_sl), "--vault", str(self.vault), "--json")
+        self.assertEqual(json.loads(res_sl.stdout)["count"], 0)
+
+    def test_kontrol_valid_and_invalid_config(self):
+        res = self.run_cli("kontrol", "--vault", str(self.vault), "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["status"], "ok")
+        self.assertEqual(info["core_modules"], "ok")
+        self.assertEqual(info["remote_policy"], "absent")
+
+        missing_cfg = self.run_cli("kontrol", "--vault", str(self.vault), "--config", str(self.base / "yok.json"), "--json", ok=False)
+        self.assertEqual(missing_cfg.returncode, 1)
+        self.assertEqual(json.loads(missing_cfg.stdout)["status"], "needs_attention")
+
+        bad_cfg_path = self.base / "bad.json"
+        bad_cfg_path.write_text('{"ek_notlar": "not-a-list"}', encoding="utf-8")
+        bad_cfg = self.run_cli("kontrol", "--vault", str(self.vault), "--config", str(bad_cfg_path), "--json", ok=False)
+        self.assertEqual(bad_cfg.returncode, 1)
+        self.assertEqual(json.loads(bad_cfg.stdout)["config"], "config_invalid_ek_notlar")
+
+
+if __name__ == "__main__":
+    unittest.main()
