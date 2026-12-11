@@ -255,7 +255,9 @@ klasörleri ise `jobs/skill-mirror` alanında kalır. `beyin.py parts` kayıttak
 `external/<ad>` kimliği ve `external` türüyle listeler; bu parçalar yukarıdaki tabloda değil, kayıtta
 durur. `beyin.py skill-remove` bir dış parçayı önce hiçbir şey yazmayan bir planla, sonra yalnız
 kayıttakiyle aynı kalan dosyalarını silerek ve her adımı geri alınabilir tutarak kaldırır
-(Değişmez 9 ve 10). Ayrıntı: [DIS-PARCALAR.md](DIS-PARCALAR.md).
+(Değişmez 9 ve 10). `beyin.py skill-off` ve `skill-on` bir dış parçayı hiçbir dosyasını silmeden
+kapatıp açar; durum kayıttadır (`"state": "off"`) ve `beyin.py parts` onu gösterir. Ayrıntı:
+[DIS-PARCALAR.md](DIS-PARCALAR.md).
 
 ## Yol haritası
 
