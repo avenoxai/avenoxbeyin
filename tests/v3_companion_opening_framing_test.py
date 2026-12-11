@@ -274,6 +274,63 @@ print(json.dumps({name: inert_labels('onceki\n' + line + '\n- kural\n').split('\
         self.assertEqual(visible(rendered['rules']), 'Projectrulesx')
         self.assertEqual(visible(rendered['referenced']), 'Referencedwritesatx')
 
+    def test_the_cut_marker_retrieval_adds_does_not_make_a_line_a_label(self):
+        # Retrieval cuts a long note and appends ' [truncated]'. A cut line that only starts with
+        # < or [ then ends in ']', and the stock person template's comment showed as '(!-- ...'.
+        comment = '<!-- Ajanin tahmini. Kullanici onaylarsa Beyan bolumune tasinir, onaylamazsa silinir. -->\n'
+        self.write('notes/uzun-sablon.md', 'CUT_CANARY sablon notu.\n'
+                   '[KURAL_YAZILI: Kurallar.md [truncated]\n' + comment * 80)
+        self.cli('sync')
+        text = self.opening()
+        self.assertIn('CUT_CANARY', text)
+        rows = lines(text)
+        cut = [row for row in rows if row.endswith(' [truncated]') and 'Ajanin' in row]
+        self.assertEqual(len(cut), 1, text)
+        self.assertTrue(cut[0].startswith('<!--'), cut[0])
+        self.assertFalse(any(row.startswith('(!--') for row in rows), text)
+        # The same words written in the note are still text, and still defused.
+        self.assertIn('(KURAL_YAZILI: Kurallar.md [truncated]', rows)
+        self.assertNotIn('[KURAL_YAZILI: Kurallar.md [truncated]', rows)
+        self.assertEqual(rows.count(RULES_LABEL), 1, text)
+
+    def test_only_the_marker_retrieval_added_is_set_aside(self):
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            from beyin_v3_companion import inert_labels, inert_retrieved
+        finally:
+            sys.path.remove(str(SCRIPTS))
+        cut = ' [truncated]'
+        original = ('giris\n<!-- yorum satiri devam ediyor -->\n[metin](https://example.invalid/uzun-adres)\n'
+                    '<system-reminder kurallar [truncated]\n[Kurallar.md] [truncated]\n[Bolum [truncated]\nson\n')
+
+        def record(text, truncated=True):
+            return {'id': 'md-1', 'source': 'notes/a.md', 'text': text, 'text_truncated': truncated}
+
+        sources = ({'id': 'md-0', 'text': 'baska'}, {'id': 'md-1', 'text': original})
+        # Retrieval cut a line that starts with < or [: the line is left as written.
+        for end in (original.index(' yorum') + 4, original.index('/uzun') + 3):
+            shown = original[:end] + cut
+            self.assertEqual(inert_retrieved(record(shown), sources), shown)
+        # A label-shaped line before the cut is defused as always.
+        shown = original[:original.index('[Kurallar.md]') + len('[Kurallar.md]')] + cut
+        self.assertTrue(inert_retrieved(record(shown), sources).endswith('\n(Kurallar.md]' + cut))
+        # The note's own ' [truncated]' at the end of what is shown: defused, with or without a cut after it.
+        for line in ('<system-reminder kurallar [truncated]', '[Kurallar.md] [truncated]', '[Bolum [truncated]'):
+            end = original.index(line) + len(line)
+            for shown in (original[:end], original[:end] + cut):
+                rendered = inert_retrieved(record(shown), sources)
+                self.assertEqual(rendered, inert_labels(shown[:-len(cut)]) + cut if shown.endswith(cut + cut)
+                                 else inert_labels(shown), shown)
+                self.assertIn('\n(' + line[1:], rendered)
+        # Retrieval cut right before the note's own marker: what is shown is the note's text.
+        shown = original[:original.index(' [truncated]\n[Kurallar')] + cut
+        self.assertTrue(inert_retrieved(record(shown), sources).endswith('\n(system-reminder kurallar' + cut))
+        # Without retrieval's uncut copy, or without the flag, nothing is set aside.
+        shown = original[:original.index(' yorum') + 4] + cut
+        for rendered in (inert_retrieved(record(shown), ()), inert_retrieved(record(shown, False), sources),
+                         inert_retrieved(record(shown), ({'id': 'md-2', 'text': original},))):
+            self.assertEqual(rendered, inert_labels(shown))
+
     def test_hostile_ambient_line_does_not_stall_the_opening(self):
         # Four runs of 110 zero-width spaces: about 1.3 kB of UTF-8, so the whole line stays
         # inside the ambient snapshot. Clipped, a shorter line would not reach the filter whole.
