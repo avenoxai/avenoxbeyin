@@ -165,7 +165,22 @@ def part_for(path):
     return found[0] if found else None
 
 
-def status(vault):
+REAPPLY_COMMAND = 'beyin.py update --reapply'
+
+
+def pending_exclusions(state, excluded):
+    """Exclusion names set but not yet applied: doctor's pending_exclusions, from the install record."""
+    try:
+        record = json.loads((Path(state) / 'v3-install.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    installed = record.get('excluded_components') if isinstance(record, dict) else None
+    if not isinstance(installed, list):
+        installed = []
+    return sorted(set(excluded) ^ set(installed))
+
+
+def status(vault, state=None):
     """Each part with its current on/off state, from today's switches. Writes nothing."""
     vault = Path(vault)
     result = {'parts': [], 'groups': list(GROUPS)}
@@ -179,6 +194,11 @@ def status(vault):
     except (ValueError, OSError) as exc:
         person_template = None
         result['person_template_error'] = str(exc)
+    if state is not None and excluded is not None:
+        pending = pending_exclusions(state, excluded)
+        if pending:
+            result['pending_exclusions'] = pending
+            result['apply_command'] = REAPPLY_COMMAND
     switches = read_switches(vault)
     if switches['error']:
         result['parts_file_error'] = switches['error']
@@ -238,8 +258,11 @@ def format_human(result):
         lines.append(PARTS_FILE + ' içinde yok sayılanlar: ' + '; '.join(
             _shown(entry['name']) + ' (' + reasons.get(entry['reason'], entry['reason']) + ')'
             for entry in ignored[:SHOWN_NAMES]) + (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
-    lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir hariç tutma bir sonraki '
-                 'kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı beyin.py doctor '
-                 'pending_exclusions alanında gösterir. ' + PARTS_FILE + ' kararı kurulumda ve bir sonraki '
+    if result.get('pending_exclusions'):
+        lines.append('Bekleyen hariç tutma farkı: ' + ', '.join(_shown(name) for name in result['pending_exclusions']) +
+                     '. Önce bakmak için: ' + REAPPLY_COMMAND + ' --plan; uygulamak için: ' + REAPPLY_COMMAND + '.')
+    lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir hariç tutma kurulumda, '
+                 'güncellemede ya da aynı sürümde ' + REAPPLY_COMMAND + ' ile uygulanır, o zamana kadar '
+                 'bekleyen farkı beyin.py doctor pending_exclusions alanında gösterir. ' + PARTS_FILE + ' kararı kurulumda ve bir sonraki '
                  'kanca işçisi turunda uygulanır; kapatmak dosya silmez. Yollar --json çıktısında.')
     return '\n'.join(lines)

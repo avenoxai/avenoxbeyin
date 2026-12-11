@@ -2367,7 +2367,7 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "parts":
             _ensure_scripts_path()
             import beyin_v3_parts as parts
-            result = parts.status(vault)
+            result = parts.status(vault, state)
         elif args.command == "preferences":
             _ensure_scripts_path()
             import beyin_v3_preferences as preferences
@@ -2453,7 +2453,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 current_excluded = set(exclusions.read_exclusions(vault))
                 current_excluded.update(exclude_args)
                 current_excluded.difference_update(include_args)
-                exclusion_notice = 'Haric tutma tercihleri kaydedildi; bir sonraki kurulum ya da guncellemede uygulanir.'
+                exclusion_notice = ('Haric tutma tercihleri kaydedildi; kurulumda ya da guncellemede uygulanir. '
+                                    'Ayni surumde hemen uygulamak icin: beyin.py update --reapply (once --plan ile bakin).')
             else:
                 # A hand-edited typo must not block unrelated preference changes.
                 try:
