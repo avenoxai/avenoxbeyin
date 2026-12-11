@@ -273,6 +273,46 @@ class RuntimeReaderErrorTest(unittest.TestCase):
                     hermes.register(object(), vault=str(self.vault))
                 self.assertIn('(' + kind.__name__ + ')', logged.output[0])
 
+    def test_bridge_and_hermes_read_a_runtime_pin_saved_with_a_bom(self):
+        # beyin.py accepts a pin saved by Notepad or PowerShell 5 (s64); these two readers refused it.
+        import beyin_v3_bridge as bridge
+        spec = importlib.util.spec_from_file_location('error_reporting_hermes_bom',
+                                                      ROOT / 'template/.claude/scripts/beyin_v3_hermes.py')
+        hermes = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hermes)
+        state = (self.vault.parent / 'state').resolve()
+        (self.vault / '.beyin-runtime.json').write_bytes(
+            b'\xef\xbb\xbf' + json.dumps({'state': str(state)}).encode('utf-8'))
+        self.assertEqual(hermes._runtime(self.vault), state)
+        args = ['--vault', str(self.vault), '--harness', 'codex', '--project-root', str(self.project)]
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'stdin', io.StringIO()), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(bridge.main(args + ['--print-config']), 0, err.getvalue())
+        self.assertIn(json.dumps(str(state))[1:-1], out.getvalue())
+        seen = {}
+        with patch.object(bridge, 'uninstall_bridge', lambda harness, **kw: seen.update(kw) or {}), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(bridge.main(['--vault', str(self.vault), '--harness', 'codex', '--uninstall']), 0)
+        self.assertEqual(Path(seen['state']), state)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes are POSIX only')
+    def test_a_pipe_at_the_runtime_pin_never_blocks_the_bridge_or_hermes(self):
+        os.mkfifo(self.vault / '.beyin-runtime.json')
+        probe = ('import sys; sys.path.insert(0, sys.argv[1]); import importlib.util as u\n'
+                 's = u.spec_from_file_location("h", sys.argv[1] + "/beyin_v3_hermes.py"); h = u.module_from_spec(s)\n'
+                 's.loader.exec_module(h)\n'
+                 'try:\n    h._runtime(sys.argv[2])\nexcept OSError:\n    print("hermes refused")\n'
+                 'import beyin_v3_bridge as b\n'
+                 'sys.exit(b.main(["--vault", sys.argv[2], "--harness", "codex", "--project-root", sys.argv[3]]))\n')
+        try:
+            done = subprocess.run([sys.executable, '-c', probe, str(ROOT / 'template/.claude/scripts'),
+                                   str(self.vault), str(self.project)], input=b'{}', capture_output=True,
+                                  timeout=30, env=inherited_env())
+        except subprocess.TimeoutExpired:
+            self.fail('a pipe at .beyin-runtime.json blocked the reader')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.decode('utf-8').split(), ['hermes', 'refused', '{}'])
+
 
 class InstalledEntryErrorTest(unittest.TestCase):
     @classmethod

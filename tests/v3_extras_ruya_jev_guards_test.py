@@ -312,6 +312,57 @@ class RuyaJevGuardsTest(unittest.TestCase):
         self.assertEqual(stub.hits, [])
         self.assertEqual(list(vault.rglob("__pycache__")), [])  # the vault engine is loaded, not cached
 
+    def test_a_runtime_pin_saved_with_a_bom_still_names_the_vault_state(self):
+        # beyin.py accepts a .beyin-runtime.json saved by Notepad or PowerShell (UTF-8 BOM). Rüya used to
+        # fall back to the default state then, missing the pinned state's kill switch and secret list.
+        vault, state = self.install()
+        pin = vault / ".beyin-runtime.json"
+        pin.write_bytes(b"\xef\xbb\xbf" + pin.read_bytes())
+        (state / "secret-patterns.txt").write_text("OZEL-KASA-DEGERI-42\n", encoding="utf-8")
+        write_session(self.projects / "-home-u-kasa", "dddddddd4444", "kendi degerim OZEL-KASA-DEGERI-42 burada")
+        info = self.summary()
+        self.assertNotIn("OZEL-KASA-DEGERI-42", Path(info["yol"]).read_text(encoding="utf-8"))
+        self.preview(info)
+        stub = Stub(self)
+        (state / "jev.disabled").write_text("", encoding="utf-8")
+        result = self.send(info, stub.url)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("jev.disabled", result.stderr)
+        self.assertEqual(stub.hits, [])
+        (state / "jev.disabled").unlink()
+        result = self.send(info, stub.url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(stub.hits)
+        self.assertNotIn("OZEL-KASA-DEGERI-42", "\n".join(hit["body"] for hit in stub.hits))
+
+    def test_a_runtime_pin_that_cannot_be_read_stops_the_send_instead_of_guessing_the_state(self):
+        vault, state = self.install()
+        pin = vault / ".beyin-runtime.json"
+        good = pin.read_bytes()
+        (state / "jev.disabled").write_text("", encoding="utf-8")  # set in the pinned state only
+        stub = Stub(self)
+        damaged = [("bozuk", b'{"state": '), ("buyuk", good + b" " * (64 * 1024)), ("utf8-degil", b'\xff{}')]
+        if hasattr(os, "mkfifo"):
+            damaged.append(("boru", None))
+        for name, content in damaged:
+            with self.subTest(name):
+                pin.unlink()
+                if content is None:
+                    os.mkfifo(pin)  # never waited on
+                else:
+                    pin.write_bytes(content)
+                try:
+                    info = self.summary()
+                    result = self.run_script("jev_onele.py", "--onizle", info["yol"])
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    result = self.send(info, stub.url)  # the snapshot lacks the vault's own secret list too
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("gönderim yapılmadı", result.stderr)
+                finally:
+                    pin.unlink()
+                    pin.write_bytes(good)
+        self.assertEqual(stub.hits, [])
+
     # --- endpoint and redirects ---
 
     def test_endpoint_outside_the_core_rule_is_refused(self):

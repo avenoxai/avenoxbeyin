@@ -99,15 +99,49 @@ def _motor_yeri():
     return None, None
 
 
-def _kasa_durumu(kasa):
-    """beyin.py'nin bu kasa için kullandığı state klasörü (sabitlenmiş yol ya da varsayılan)."""
-    import beyin_v3
+RUNTIME_PIN_BYTES = 64 * 1024  # beyin.py ile aynı sınır; kurucu yüz bayt kadar yazar
+
+
+def _kurulum_ayari(kasa):
+    """Kasanın `.beyin-runtime.json` içeriği; dosya hiç yoksa None.
+
+    beyin.py'nin okuduğu gibi okunur (kullanim-paneli/panel.py `_runtime_pin` ile aynı biçim): yalnız
+    en çok RUNTIME_PIN_BYTES büyüklükte düz dosya; boru ya da aygıt okuyucuyu bekletmez; Not Defteri ya
+    da PowerShell'in eklediği UTF-8 BOM kabul edilir. Var olup okunamayan ya da çözülemeyen dosya
+    OSError ya da ValueError verir: state tahmin edilmez.
+    """
+    yol = kasa / ".beyin-runtime.json"
+    if not os.path.lexists(yol):
+        return None
+    if not stat.S_ISREG(os.stat(yol).st_mode):
+        raise OSError(".beyin-runtime.json normal bir dosya değil")
+    tanimlayici = os.open(yol, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+    with open(tanimlayici, "rb") as akis:
+        if not stat.S_ISREG(os.fstat(akis.fileno()).st_mode):
+            raise OSError(".beyin-runtime.json normal bir dosya değil")
+        veri = akis.read(RUNTIME_PIN_BYTES + 1)
+    if len(veri) > RUNTIME_PIN_BYTES:
+        raise ValueError(".beyin-runtime.json beklenenden büyük")
     try:
-        ham = json.loads((kasa / ".beyin-runtime.json").read_text(encoding="utf-8")).get("state")
-    except (OSError, ValueError, AttributeError):
-        ham = None
+        return json.loads(veri.decode("utf-8-sig"))
+    except RecursionError:  # çözücünün iç içe sınırını aşan dosya da bozuk JSON'dur
+        raise ValueError(".beyin-runtime.json geçerli JSON değil") from None
+
+
+def _kasa_durumu(kasa):
+    """beyin.py'nin bu kasa için kullandığı state klasörü (sabitlenmiş yol ya da varsayılan).
+
+    Ayar dosyası var ama okunamıyor ya da çözülemiyorsa hata verir; motor() durumu boş bırakır ve
+    Jev gönderimi reddedilir. Varsayılan state'e düşmek, sabitlenmiş state'teki acil kapatmayı
+    (jev.disabled) ve kasanın gizli değer listesini (secret-patterns.txt) atlatırdı.
+    """
+    import beyin_v3
+    ayar = _kurulum_ayari(kasa)
+    ham = ayar.get("state") if isinstance(ayar, dict) else None
     if isinstance(ham, str) and ham and "\0" not in ham and Path(ham).expanduser().is_absolute():
         return beyin_v3.resolve_state(kasa, Path(ham))
+    # Dosya yok ya da yol bu makinede mutlak değil (başka işletim sisteminden eşitlenmiş kasa):
+    # beyin.py de bu durumda makinenin varsayılan state klasörünü kullanır.
     return beyin_v3.default_state(kasa)
 
 

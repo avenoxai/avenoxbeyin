@@ -79,7 +79,9 @@ Sonra ajanına **"rüyaya başla"** de. Bir projenin ilk koşusu son 7 güne bak
   bulunamadan alınmış özetin önizlemesi ve gönderimi yapılmaz; motor yerindeyken yeni bir özet oluştur. Çekirdek Jev istemcisinin kuralları burada da
   geçerlidir: `BEYIN_JEV_DISABLE=1` ya da state klasöründeki `jev.disabled` gönderimi durdurur,
   `TYPESAFE_BASE_URL` yalnız https ya da bu makinedeki http olabilir, yönlendirme izlenmez. Kasanın
-  çekirdek motoru bulunamazsa gönderim yapılmaz. Örüntü taraması garanti değildir; önizlemeyi oku.
+  çekirdek motoru bulunamazsa gönderim yapılmaz. State klasörü kasanın `.beyin-runtime.json` dosyasından
+  beyin.py'nin okuduğu gibi okunur (BOM'lu dosya da); dosya var ama okunamıyorsa varsayılan state
+  tahmin edilmez, gönderim yapılmaz. Örüntü taraması garanti değildir; önizlemeyi oku.
   Açmadan önce [JEV.md](../../docs/v3/JEV.md) gizlilik bölümünü oku.
 - Paket içe aktarıldıktan sonra senindir. Güncelleme onu ezmez.
 

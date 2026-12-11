@@ -1562,6 +1562,30 @@ class _BridgeParser(argparse.ArgumentParser):
         raise _ParserExit(status)
 
 
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin_bytes(vault):
+    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader (a bridge hook without --state would otherwise wait until the client's timeout).
+    Raises OSError or ValueError. The caller decodes with utf-8-sig, so a UTF-8 BOM (Notepad,
+    PowerShell 5) is accepted, as the installer accepts it.
+    """
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+    return data
+
+
 def main(argv=None):
     """Return argument-error/help codes to embedders; unrelated runtime exits propagate.
 
@@ -1613,7 +1637,7 @@ def _main(argv=None):
             if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
                     try:
-                        rt = json.loads((vault_dir / '.beyin-runtime.json').read_text(encoding='utf-8'))
+                        rt = json.loads(_runtime_pin_bytes(vault_dir).decode('utf-8-sig'))
                         target_state = Path(rt['state'])
                     except Exception:
                         pass
@@ -1655,7 +1679,9 @@ def _main(argv=None):
         else:
             # A file that does not parse names itself (#587); the exception type is kept.
             try:
-                runtime = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
+                runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
+            except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+                raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
             except json.JSONDecodeError as exc:
                 raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
             except UnicodeDecodeError as exc:
