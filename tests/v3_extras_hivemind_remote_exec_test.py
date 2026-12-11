@@ -578,8 +578,8 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
 
     def test_the_settings_check_reads_the_repository_from_where_the_receiving_git_does(self):
         # The receiving git moves into the repository it opens (into a .git file's target) and reads
-        # its settings from there. The check runs its git there too, so any name that depends on the
-        # current folder means the same file to both.
+        # its settings from there. The check sends its git there too (git -C), so any name that depends
+        # on the current folder means the same file to both.
         self.setup_both()
         module = load("hivemind_remote_exec_cwd")
         real_run = module.subprocess.run
@@ -600,8 +600,12 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
             self.assertEqual(len(checks), 1)
             argv, cwd = checks[0]
             self.assertIn("--git-dir=.", argv)
-            self.assertIsNotNone(cwd)
-            return Path(cwd)
+            # git moves there itself (-C). Starting the process there would resolve a relative PATH
+            # entry inside the shared repository, where a planted "git" could run.
+            self.assertIsNone(cwd)
+            self.assertEqual(argv[1], "-C")
+            self.assertLess(argv.index("-C"), argv.index("--git-dir=."))
+            return Path(argv[2])
 
         self.assertTrue(checked_from(str(self.shared)).samefile(self.shared))
         self.addCleanup(os.chdir, os.getcwd())

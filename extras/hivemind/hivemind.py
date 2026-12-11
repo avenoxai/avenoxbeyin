@@ -527,9 +527,11 @@ def uzak_ayar_hooklari(tabanlar):
             continue
         try:
             # Push'u alan git gibi deponun içinden: geçerli klasöre göre çözülen her ad ikisine aynı dosyadır.
-            sonuc = subprocess.run(["git", "--git-dir=.", "config", "--show-scope", "--no-includes",
+            # Depoya git kendisi geçer (-C): süreç orada başlatılsaydı PATH'teki göreli bir girdi (".", boş)
+            # git'i paylaşılan deponun içinden çözer, oraya bırakılmış bir "git" dosyası çalışırdı.
+            sonuc = subprocess.run(["git", "-C", yol, "--git-dir=.", "config", "--show-scope", "--no-includes",
                                     "--get-regexp", AYAR_HOOKU], capture_output=True, env=git_ortami(),
-                                   timeout=GIT_SURESI, stdin=subprocess.DEVNULL, cwd=yol)
+                                   timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             return None
         if sonuc.returncode == 1 or (sonuc.returncode == 129 and eski_git()):
