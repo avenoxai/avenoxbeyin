@@ -25,8 +25,11 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 # A LAN or tailnet bind is guarded by the token alone: it must not be guessable.
 MIN_LAN_TOKEN_LENGTH = 24
 MIN_LAN_TOKEN_DISTINCT = 8
-# Example values shipped in older docs; a copied example is a public token.
-PLACEHOLDER_TOKENS = ("cok_gizli_parolaniz",)
+# Example values shipped in older docs; a copied example is a public token. Compared after
+# _placeholder_key(), so case, separators and Turkish letters do not hide one.
+PLACEHOLDER_TOKENS = ("cokgizliparolaniz",)
+# Placeholders that are a known token only when they are the whole value (`Bearer <token>`).
+PLACEHOLDER_WHOLE_TOKENS = ("token",)
 # Failed Bearer attempts per client address before a lockout, the window that counts them,
 # and the lockout itself. A credential is only counted when one was presented.
 AUTH_FAILURE_LIMIT = 5
@@ -144,22 +147,81 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
             counter += 1
 
 
+COMMAND_LINE_TOKEN_WARNING = (
+    "Token komut satirinda (--token) verildi: ayni bilgisayardaki diger hesaplar onu surec "
+    "listesinde okuyabilir. Daha guvenli iki yol: --token-file <dosya> (dosya yoksa guclu bir "
+    "token ile olusturulur) veya BEYIN_INGEST_TOKEN ortam degiskeni")
+
+
+def _placeholder_key(token: str) -> str:
+    """Letters and digits only, without accents, in lower case: 'ÇOK-Gizli Parolaniz' -> 'cokgizliparolaniz'."""
+    folded = unicodedata.normalize("NFKD", token)
+    return "".join(char for char in folded if char.isascii() and char.isalnum()).lower()
+
+
+def _unsendable(char: str) -> bool:
+    # A header line ends at CR or LF, so a line break never arrives. A character above U+00FF
+    # (s, g, i and I in their Turkish forms) has no one-byte form: browsers, Python and Android
+    # clients refuse to send it, and on 3.25.0 it authenticated from no client at all. Refusing
+    # these at start therefore breaks no setup that worked; everything else that authenticated
+    # on 3.25.0 still does.
+    return char in "\r\n" or ord(char) > 0xFF
+
+
+def _bearer_forms(token: str) -> tuple[bytes, ...]:
+    """Wire bytes of a valid Authorization header. Browsers and Python clients send a Latin-1
+    letter (u, o, c in their Turkish forms) as one byte, curl and Termux send its UTF-8 bytes."""
+    forms = [b"Bearer " + token.encode("utf-8", "surrogatepass")]
+    try:
+        forms.append(b"Bearer " + token.encode("latin-1"))
+    except UnicodeEncodeError:
+        pass
+    return tuple(forms)
+
+
 def token_problem(token: str, loopback: bool) -> str | None:
-    """Why a Bearer token cannot be used, or None. The message never repeats the token."""
-    if not all("!" <= char <= "~" for char in token):
-        # HTTP clients send header bytes as ASCII or Latin-1; a Turkish letter or a space
-        # could never match, and some clients refuse to send it at all.
-        return ("Ingest token'i yalniz ASCII harf, rakam ve isaretlerden olusabilir "
-                "(bosluk ve Turkce harf olmadan)")
+    """Why a Bearer token cannot be used, or None. The message never repeats the token.
+
+    Only a token that could never authenticate, or a known one on a network bind, is refused;
+    weaker setups that started on earlier releases get a warning from token_warnings()."""
+    if any(_unsendable(char) for char in token):
+        return ("Ingest token'i HTTP basliginda tasinamayan bir karakter iceriyor (Turkce s, g, i "
+                "harflerinin ozel bicimleri veya satir sonu): tarayici, Python ve Android istemcileri "
+                "onu gonderemez. Guclu bir token icin --token-file <dosya> verin, dosya yoksa olusturulur")
     if loopback:
         return None
-    lowered = token.lower()
-    if (len(token) < MIN_LAN_TOKEN_LENGTH or len(set(token)) < MIN_LAN_TOKEN_DISTINCT
-            or any(placeholder in lowered for placeholder in PLACEHOLDER_TOKENS)):
-        return (f"Yerel ag modunda ingest token'i en az {MIN_LAN_TOKEN_LENGTH} karakter ve tahmin edilemez "
-                "olmali; ornek token kullanilamaz. Guclu bir token icin --token-file <dosya> verin, "
-                "dosya yoksa olusturulur")
+    key = _placeholder_key(token)
+    if key in PLACEHOLDER_WHOLE_TOKENS or any(placeholder in key for placeholder in PLACEHOLDER_TOKENS):
+        # A value printed in the docs is known to everyone: on a network bind it is no token.
+        return ("Yerel ag modunda belgelerdeki ornek token kullanilamaz. Guclu bir token icin "
+                "--token-file <dosya> verin, dosya yoksa olusturulur")
     return None
+
+
+def token_warnings(token: str | None, loopback: bool) -> list[str]:
+    """Start-up warnings for a token that works but is weaker than it should be.
+    The messages never repeat the token."""
+    if not token:
+        return []
+    warnings = []
+    if getattr(token, "on_command_line", False):
+        warnings.append(COMMAND_LINE_TOKEN_WARNING)
+    if " " in token:
+        warnings.append("Token bosluk iceriyor: bazi telefon istemcileri basliktaki boslugu kirpar ve "
+                        "dogrulama basarisiz olur; bosluksuz bir token onerilir")
+    if any(char < " " or "\x7f" <= char <= "\x9f" for char in token):
+        warnings.append("Token kontrol karakteri (ornegin sekme) iceriyor: cogu telefon istemcisi ve "
+                        "tarayici onu gonderemez; yalniz harf, rakam ve isaretlerden olusan bir token onerilir")
+    if any(char > "\x9f" for char in token):
+        warnings.append("Token ASCII disi harf (ornegin u, o, c harflerinin Turkce bicimleri) iceriyor: tarayici, "
+                        "Python ve curl istemcileri onu gonderir, ama bazi telefon uygulamalari (Android, OkHttp) "
+                        "gonderemez; yalniz ASCII harf, rakam ve isaretlerden olusan bir token onerilir")
+    if not loopback and (len(token) < MIN_LAN_TOKEN_LENGTH or len(set(token)) < MIN_LAN_TOKEN_DISTINCT):
+        warnings.append(f"Yerel ag modunda token kisa veya tahmin edilebilir; en az {MIN_LAN_TOKEN_LENGTH} "
+                        "karakterlik rastgele bir token onerilir. Hatali denemeler adres basina sinirli, ama "
+                        "ayni agdaki bir cihaz zamanla tahmin edebilir. Guclu bir token icin --token-file "
+                        "<dosya> verin, dosya yoksa olusturulur")
+    return warnings
 
 
 class IngestHandler(BaseHTTPRequestHandler):
@@ -293,9 +355,12 @@ class IngestHandler(BaseHTTPRequestHandler):
                                       "message": "Too many failed Bearer token attempts; try again later"})
                 return
             auth_header = self.headers.get("Authorization")
-            # http.server reads header bytes as Latin-1: compare the bytes that were on the wire.
+            # http.server reads header bytes as Latin-1: compare the bytes that were on the wire,
+            # with every form a client may send them in. Each form is compared, none is skipped.
             presented = (auth_header or "").encode("latin-1", "replace")
-            token_valid = hmac.compare_digest(presented, b"Bearer " + self.token.encode("utf-8"))
+            token_valid = False
+            for expected in _bearer_forms(self.token):
+                token_valid = hmac.compare_digest(presented, expected) or token_valid
             if auth_header is not None:
                 self._record_auth(client, failed=not token_valid)
             if not token_valid:
@@ -619,11 +684,19 @@ def create_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token:
 def run_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: str | None = None):
     server = create_server(vault, host=host, port=port, token=token)
     auth_msg = " (Bearer token aktif)" if (token or os.environ.get("BEYIN_INGEST_TOKEN")) else " (Token korumasi yok - yerel ag)"
+    warnings = token_warnings(server.RequestHandlerClass.token, host in LOOPBACK_HOSTS)
+    for warning in warnings:
+        sys.stderr.write(f"[ingest-server] Uyari: {warning}\n")
+    sys.stderr.flush()
     print("=== İkinci Beyin Ingest Sunucusu Başlatıldı ===")
     print(f"Adres: http://{host}:{port}/ingest{auth_msg}")
     print(f"Kasa: {vault}")
     print("Gelen kutusu: hazir")
+    for warning in warnings:
+        print(f"Uyari: {warning}")
     print("Durdurmak için: Ctrl+C")
+    # A launch entry writes stdout to a log file: show the banner before serving, not at exit.
+    sys.stdout.flush()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
