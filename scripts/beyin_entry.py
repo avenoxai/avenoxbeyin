@@ -1818,7 +1818,14 @@ def human_result(result, command, installed_version=None):
             pruned = result.get('pruned', [])
             if not pruned:
                 return 'Temizlenecek eksik klasor bulunmadi; tum klasorler kasada mevcut.'
-            return 'Kasada bulunmayan ' + str(len(pruned)) + ' klasor kapsamdan cikarildi: ' + ', '.join(plain_text(f) for f in pruned)
+            invalid = result.get('pruned_invalid', [])
+            if not invalid:
+                return 'Kasada bulunmayan ' + str(len(pruned)) + ' klasor kapsamdan cikarildi: ' + ', '.join(plain_text(f) for f in pruned)
+            # An entry the scope reader skipped (#419) is named with the reason it was skipped.
+            lines = [str(len(pruned)) + ' girdi kapsamdan cikarildi:']
+            lines += ['  ' + plain_text(entry) + ' (gecersiz)' for entry in invalid]
+            lines += ['  ' + plain_text(f) + ' (kasada bulunamadi)' for f in result.get('pruned_missing', [])]
+            return '\n'.join(lines)
     elif command == 'bridge':
         status = result.get('status')
         harness = result.get('harness', 'bilinmiyor')
