@@ -370,14 +370,19 @@ def _edit(engine, snapshot, old, new):
 
 def reconcile(engine, *, on_write=None):
     """Re-read live files for every cell; report only divergent fields for choice."""
-    scopes = read_project_scopes(engine.root)
     with engine.store._connect() as db:
-        indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
-        records = (json.loads(row[0]) for row in db.execute('SELECT payload FROM records'))
+        if db.execute(
+            "SELECT 1 FROM records WHERE instr(payload, '\"workspace_homepage\"') > 0 LIMIT 1"
+        ).fetchone() is None:
+            return dict(updated=0, conflicts=[], warnings=[])
+        records = (json.loads(row[1]) for row in db.execute(
+            "SELECT id, payload FROM records WHERE instr(payload, '\"workspace_homepage\"') > 0"))
         pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
+        if not pages:
+            return dict(updated=0, conflicts=[], warnings=[])
+        indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
     result = dict(updated=0, conflicts=[], warnings=[])
-    if not pages:
-        return result
+    scopes = read_project_scopes(engine.root)
     superseded = engine.store._superseded_ids()
     for page in pages:
         try:
