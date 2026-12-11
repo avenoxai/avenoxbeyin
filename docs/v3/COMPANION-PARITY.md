@@ -267,13 +267,13 @@ Düzeltme dört parçadır:
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
   `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Tek istisna #1289: arşiv bir klasör derinde
-  olduğu için düz bir paragraf satırındaki tek satırlık `[metin](../yol)` ve `![alt](../yol)`
-  bağlantısının hedefine bir `../` daha eklenir; bağlantı arşivden aynı dosyaya gider, `#başlık`,
-  başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları
+  olduğu için düz bir paragraf satırındaki tek satırlık bağlantı ve görsellerin `../` veya
+  `./` ile başlayan hedeflerinin önüne `../` eklenir. Bağlantı arşivden aynı dosyaya gider.
+  Sorgu, `#başlık`, başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları
   ve satır içi kod, HTML ve HTML yorumları, `%%` yorumları ve matematik, alıntı blokları,
   girintili ya da liste içi kod, referans tanımları (`[x]: ../yol`), tablolar, dipnotlar, wiki
-  bağlantıları, URL'ler, `/` ve `#` ile başlayan hedefler, `../` ile başlamayan göreli hedefler
-  (`not.md`, `./not.md`) ve kasanın dışına çıkan hedefler. Paragrafında ya da dosyada
+  bağlantıları, URL'ler, `/` ve `#` ile başlayan hedefler, yalın göreli hedefler (`not.md`)
+  ve kasanın dışına çıkan hedefler. Paragrafında ya da dosyada
   ayrıştırması belirsiz bir yapı varsa bağlantı da olduğu gibi kalır. Arşiv `visibility: private` işaretlidir;
   otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Canlı dosyada
   arşiv yolunu gösteren tek bir satır kalır. Frontmatter, kod blokları, CRLF satır sonları

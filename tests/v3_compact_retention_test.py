@@ -203,8 +203,8 @@ c.compact(Path(sys.argv[2]), Path(sys.argv[3]), now=datetime(2026,10,26,tzinfo=t
         self.assertEqual(self.archive('Last-Session').read_bytes(), before)
 
     def test_recovery_utility_restores_delta_bytes(self):
-        base = oversized_threads()
-        version = base + 'Kurtarılacak 🧠 değişiklik\r\n'
+        base = oversized_threads() + '\r\nYerel kaynak: [not](./Note.md)\r\n'
+        version = base + 'Kurtarılacak 🧠 değişiklik [kaynak](./More.md)\r\n'
         for text in [base, version]:
             self.write('Threads.md', text)
             self.run_compact()
