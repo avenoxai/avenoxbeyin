@@ -115,8 +115,16 @@ KIRP_DESEN = re.compile(r'(?<![A-Za-z0-9])s[k]-[A-Za-z0-9_*\-]{6,}')  # hata met
 # Ctrl-C ile durdurulunca kurulur: yeni API isteği ya da yeni codex süreci başlatılmaz.
 KESILDI = threading.Event()
 # Sinyal işleyicisi için kilitsiz işaret: KESILDI.set() kendi kilidini alır, işleyici onun ortasına
-# gelirse aynı kilidi ikinci kez isteyip takılırdı.
-DURDURMA = {'basladi': False}
+# gelirse aynı kilidi ikinci kez isteyip takılırdı. sinyal: alınan ilk durdurma sinyali. ertele: koşu döngüsü
+# sürerken işleyici yükseltmez, yalnız işaret bırakır (calistir'a bak).
+DURDURMA = {'basladi': False, 'ertele': False, 'sinyal': None}
+
+
+def _durdurmayi_sifirla():
+    """Yeni komut: önceki durdurmanın izi kalmasın. Hiçbir durdurma işleyicisi kurulu değilken çağrılır (main'in
+    başı): işleyici KESILDI'nin kilidini alır, clear() o kilidi tutarken gelen sinyal takılırdı."""
+    KESILDI.clear()
+    DURDURMA.update(basladi=False, ertele=False, sinyal=None)
 
 
 class Sonlandirildi(KeyboardInterrupt):
@@ -722,8 +730,6 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
     cikti.runs.append(run)
     cikti.kaydet()
     results = []
-    KESILDI.clear()
-    DURDURMA['basladi'] = False
 
     def guvenli(job):
         """Beklenmeyen bir hata tek işi düşürür, bütün koşuyu değil."""
@@ -735,43 +741,42 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             return row
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, paralel))
-    futures, eski_isleyiciler, kesinti, durduruluyor = {}, {}, None, False
+    futures, eski_isleyiciler = {}, {}
+    # Koşu sürerken gelen durdurma (SIGTERM, SIGHUP, Ctrl-C) işleyicide ajanları hemen durdurur ama istisna
+    # yükseltmez: işareti bırakır, döngü onu kilit tutmadığı bir yerde görüp Sonlandirildi'yi kendisi yükseltir.
+    # İşleyiciden yükselen istisna ana iş parçacığını standart kütüphanenin bir kilidini aldığı anda yakalayabilir
+    # (havuzun semaforu, bir future'ın koşulu, Event): kilit bırakılmaz, işi biten iş parçacığı o kilitte takılır,
+    # havuz onu sonsuza dek bekler ve durdurulan koşu hiç bitmez.
+    DURDURMA['ertele'] = True
     try:
         eski_isleyiciler = _sonlandirmayi_yakala()
         futures = {pool.submit(guvenli, job): job for job in todo}
-        for future in cf.as_completed(futures):
-            row = future.result()
-            cikti.kaydet(row)
-            results.append(row)
-            rows_done += 1
-            tail = row.get('hata') or f"{row.get('sure_sn', 0)} sn" + (
-                f", {row['usd']} $" if row.get('usd') is not None else '')
-            print(f"  [{rows_done}/{len(todo)}] {row['id']}: {row['durum']} {temizle(tail)}", flush=True)
-    except KeyboardInterrupt:
-        durduruluyor = True
+        bekleyen = set(futures)
+        while bekleyen and DURDURMA['sinyal'] is None:
+            biten, bekleyen = cf.wait(bekleyen, timeout=0.2, return_when=cf.FIRST_COMPLETED)
+            for future in [f for f in futures if f in biten]:
+                row = future.result()
+                cikti.kaydet(row)
+                results.append(row)
+                rows_done += 1
+                tail = row.get('hata') or f"{row.get('sure_sn', 0)} sn" + (
+                    f", {row['usd']} $" if row.get('usd') is not None else '')
+                print(f"  [{rows_done}/{len(todo)}] {row['id']}: {row['durum']} {temizle(tail)}", flush=True)
+    except KeyboardInterrupt:  # işleyici kurulamadıysa Python'un kendi Ctrl-C'si
         durdur_hepsi()
-        try:  # terminal kapandıysa (SIGHUP) yazmak hata verir; temizlik yine sürmeli
-            print('durduruluyor: yeni istek gönderilmez, yolda olanlar bitince çıkılır. Biten işler kaydedilir, '
-                  'aynı komutla kalanlar üretilir', file=sys.stderr)
-        except (OSError, ValueError):
-            pass
         raise
     finally:
         try:
-            try:
-                pool.shutdown(wait=True, cancel_futures=True)
-            except KeyboardInterrupt as exc:
-                if durduruluyor:  # durdurma zaten sürüyordu: yolda olanı yeniden bekleme
-                    raise
-                # Başka bir hatadan sonra (kapanan stdout, dolu disk) işler beklenirken gelen durdurma:
-                # ajanları durdur, kalan kaydı yine yaz, sonra durdurmayı bildir.
-                kesinti = exc
-                durdur_hepsi()
-                for future in futures:
-                    future.cancel()  # yalnız başlamamış olanlar iptal olur
-                # Kesilen join, hala çalışan iş parçacığını bitmiş sayabilir (bpo-45274): ikinci bir shutdown
-                # beklemeden döner. Sonuçları işlerin kendisinden bekle.
-                cf.wait(futures)
+            if DURDURMA['basladi']:
+                try:  # terminal kapandıysa (SIGHUP) yazmak hata verir; temizlik yine sürmeli
+                    print('durduruluyor: yeni istek gönderilmez, yolda olanlar bitince çıkılır. Biten işler '
+                          'kaydedilir, aynı komutla kalanlar üretilir', file=sys.stderr)
+                except (OSError, ValueError):
+                    pass
+            # Bu bekleyişi ilk durdurma kesmez (ajanlar durduruldu, yolda olan API isteği biter); bir hatadan
+            # sonra (kapanan stdout, dolu disk) işler beklenirken gelen durdurma da ajanları durdurur ve
+            # aşağıda bildirilir. İkinci durdurma beklemeden çıkar (_hemen_cik).
+            pool.shutdown(wait=True, cancel_futures=True)
             kayitli = {id(r) for r in results}
             for future in futures:  # durdurma sırasında biten işler de manifest'e girsin
                 if future.done() and not future.cancelled():
@@ -785,8 +790,10 @@ def calistir(jobs, cikti, yol, paralel, force, worker, run_info):
             cikti.galeri()
         finally:
             _isleyicileri_geri_koy(eski_isleyiciler)
-        if kesinti is not None:
-            raise kesinti
+            DURDURMA['ertele'] = False
+            # Durdurma nereye denk gelirse gelsin (başka bir hatadan sonra da) çıkış kodu 128+n olur.
+            if DURDURMA['sinyal'] is not None:
+                raise Sonlandirildi(DURDURMA['sinyal'])
     made = sum(r['durum'] == 'tamam' for r in results)
     failed = sorted(r['id'] for r in results if r['durum'] == 'hata')
     print(f"bitti: {made} üretildi, {len(jobs) - len(todo)} atlandı, {len(failed)} hata, {run['sure_sn']} sn"
@@ -1018,7 +1025,12 @@ def _sonlandirmayi_yakala():
             _hemen_cik(signum)  # durdurma zaten sürüyor ve yine isteniyor: yolda olanı bekleme
         # Ajanları burada durdur: sinyal ana iş parçacığını hangi satırda yakalarsa yakalasın (bir hatadan
         # sonra işler beklenirken de) çocuklar sahipsiz kalmaz. durdur_hepsi kilit almadan önce işareti kurar.
+        DURDURMA['sinyal'] = signum  # istisna yutulsa da (aşağıda) main çıkış kodunu buradan bilir
         durdur_hepsi()
+        if DURDURMA['ertele']:  # koşu döngüsü: istisnayı kilit tutmayan bir yerde calistir yükseltir
+            return
+        # Döngü dışında (ön denetim) yükselt: bekleyen alt süreç beklemesini keser. Python bu istisnayı bir
+        # sonlandırıcının (weakref geri çağrısı, __del__) içine denk gelirse yutar; main yine 128+n döndürür.
         raise Sonlandirildi(signum)
     eski = {}
     for ad in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'):
@@ -1331,8 +1343,6 @@ def cmd_codex(args):
     # sonradan yazdığı hiçbir dosya (manifest, istek, kayıt, önizleme, galeri, görsel, referans kopyası) bir
     # ajanın yazabildiği yerde durmaz; ajanın oraya koyduğu bir bağlantı betiği dışarı yazdıramaz.
     kosu, kisitlar, ref_kopyalari, ref_hatalari = [], [], {}, {}
-    KESILDI.clear()
-    DURDURMA['basladi'] = False
     # Ön denetim de alt süreç başlatır: ona gelen durdurma da çocukları durdursun, geçici kopyaları silsin.
     eski_isleyiciler = _sonlandirmayi_yakala()
     try:
@@ -2077,12 +2087,28 @@ def main(argv=None):
     p.set_defaults(func=cmd_teslim)
 
     args = parser.parse_args(argv)
+    _durdurmayi_sifirla()
     try:
-        return args.func(args)
+        code = args.func(args)
     except Sonlandirildi as exc:
         return 128 + exc.signum
     except KeyboardInterrupt:
         return 130
+    except BaseException as exc:
+        if DURDURMA['sinyal'] is None:
+            raise
+        # Durdurmanın ardından gelen bir hata ya da çıkış (ön denetimde kesilen alt süreç vb.): kod durdurmayı söyler.
+        if not isinstance(exc, SystemExit):
+            try:
+                print(f'uret: durdurulurken {type(exc).__name__}', file=sys.stderr)
+            except (OSError, ValueError):
+                pass
+        return 128 + DURDURMA['sinyal']
+    if DURDURMA['sinyal'] is not None:
+        # Durdurma alındı ama istisnası Python'un yuttuğu bir yere düştü (weakref geri çağrısı, __del__: koşunun
+        # sonunda havuz ve iş parçacıkları toplanırken): koşu başarıyla bitmiş gibi görünmesin.
+        return 128 + DURDURMA['sinyal']
+    return code
 
 
 if __name__ == '__main__':
