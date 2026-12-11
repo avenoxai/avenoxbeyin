@@ -386,8 +386,14 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         with mock.patch.object(module, "git", spy), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(module.yayinla(kovan, "0" * 40, "main"), "belirsiz")
         self.assertEqual(len(seen), 2)
-        self.assertEqual(seen[0], seen[1])
-        return seen[0]
+        receiving, sending = seen
+        # One folder, two spellings: the receiving side's command goes through sh, so its path is
+        # written with '/' only; this side passes the native path as an argument. git for Windows
+        # takes both as the same absolute path (test_both_sides_run_hooks_from_the_folder_they_are_given).
+        self.assertNotIn("\\", receiving)
+        self.assertTrue(os.path.isabs(receiving) and os.path.isabs(sending), seen)
+        self.assertEqual(os.path.normcase(os.path.normpath(receiving)), os.path.normcase(os.path.normpath(sending)))
+        return sending
 
     def test_where_the_null_device_is_absolute_hooks_are_looked_up_there(self):
         # /dev/null cannot be turned into a folder by anyone, and nothing has to be removed after the
@@ -560,10 +566,13 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                     (self.shared / name).unlink()
                     if saved is not None:
                         (self.shared / name).write_bytes(saved)
-        # A .git file reached through a link is refused the same way.
+        # A .git file reached through a link is refused the same way. Its target is absolute: git for
+        # Windows resolves a relative one against the folder the push runs in when the address is
+        # written with '\' (test_a_relative_repository_pointer_is_resolved_as_git_does), and then could
+        # not even read the hive, so the refusal under test would never be reached.
         real = self.shared.with_name("gercek.git")
         self.shared.rename(real)
-        (self.base / "ortak" / "isaret").write_text("gitdir: gercek.git\n", encoding="utf-8")
+        (self.base / "ortak" / "isaret").write_text("gitdir: %s\n" % real, encoding="utf-8")
         self.link_or_skip("isaret", self.shared)
         self.refused_and_silent(self.a, "bağlantılı .git dosyası", real)
         self.shared.unlink()
@@ -614,8 +623,62 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         real = self.shared.with_name("gercek.git")
         self.shared.rename(real)
         self.shared.write_text("gitdir: gercek.git\n", encoding="utf-8")
-        self.assertTrue(checked_from(str(self.shared)).samefile(real))
+        # git puts a relative target after the address's last '/' (on Windows, see the next test).
+        self.assertTrue(checked_from(self.shared.as_posix()).samefile(real))
         self.assertEqual(self.ran(), "")
+
+    def test_a_relative_repository_pointer_is_resolved_as_git_does(self):
+        # git (read_gitfile) keeps an absolute target and puts a relative one after the last '/' of
+        # the path it opened; with no '/' it stays relative to the folder git runs in. On Windows an
+        # address written with '\' is such a path: git would open the target from the folder the push
+        # was started in, not from the shared folder, so the check cannot know which repository the
+        # receiving git reads. That pointer is refused. Absolute targets mean the same for both.
+        module = load("hivemind_remote_exec_gitfile")
+
+        class WindowsNames:
+            name = "nt"
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        def target(path, pointer, names=None):
+            with mock.patch.object(module, "depo_dosyasi", lambda *a, **k: b"gitdir: " + pointer.encode() + b"\n"), \
+                    mock.patch.object(module, "os", names or os):
+                return module.git_dosyasi_hedefi(path)
+
+        windows = WindowsNames()
+        self.assertIsNone(target("C:\\h\\kovan.git", "gercek.git", windows))
+        self.assertIsNone(target("C:/h\\kovan.git", "gercek.git", windows))
+        self.assertIsNone(target("ortak\\kovan.git", "..\\gercek.git", windows))
+        for path, expected in (("C:\\h\\kovan.git/.git", "C:/h/kovan.git/gercek.git"),
+                               ("C:/h/kovan.git", "C:/h/gercek.git")):
+            with self.subTest(path=path):
+                self.assertEqual(target(path, "gercek.git", windows).replace("\\", "/"), expected)
+        for pointer in ("D:/r/gercek.git", "D:\\r\\gercek.git", "\\\\sunucu\\pay\\gercek.git", "/r/gercek.git",
+                        "\\r\\gercek.git"):
+            with self.subTest(pointer=pointer):
+                self.assertEqual(target("C:\\h\\kovan.git", pointer, windows), pointer)
+        if os.name != "nt":  # '\' is part of a file name here
+            self.assertEqual(target("/h/a\\b", "gercek.git"), "/h/gercek.git")
+            self.assertEqual(target("/h/kovan.git", "/r/gercek.git"), "/r/gercek.git")
+
+    def test_both_sides_run_hooks_from_the_folder_they_are_given(self):
+        # The counterpart of every "nothing ran" check in this module: hooks put in the folder the pack
+        # hands to git do run, on this side (pre-push, native spelling) and on the receiving side
+        # (pre-receive, '/' spelling inside sh). So git takes each spelling as that folder, and a quiet
+        # run elsewhere is not a hooks path git could not use. On Windows both spellings differ.
+        self.setup_both()
+        module = load("hivemind_remote_exec_positive")
+        folder = self.base / "kendi-hooklari"
+        self.plant_in(folder, ("pre-push", "pre-receive"))
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(module, "hooksuz_klasor", lambda: str(folder)), \
+                contextlib.redirect_stderr(err):
+            commit = module.uc(self.a)
+            self.assertTrue(commit)
+            self.assertEqual(module.yayinla(self.a, commit, "denetim"), "tamam", err.getvalue())
+        self.assertEqual(sorted(self.ran().split()), ["pre-push", "pre-receive"])
 
     def test_a_plain_folder_in_front_of_the_repository_does_not_block_it(self):
         # git skips a candidate folder that is not a repository, whatever it holds; so does the check.

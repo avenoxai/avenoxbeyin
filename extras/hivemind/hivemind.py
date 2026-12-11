@@ -467,12 +467,23 @@ def ayarlari_duz_mu(git_klasoru):
 
 def git_dosyasi_hedefi(yol):
     """`.git` dosyasının (`gitdir: <yol>`) gösterdiği klasör, git'in okuduğu gibi; okunamazsa None. Dosya
-    bir bağlantıysa da None."""
+    bir bağlantıysa da None.
+
+    git (read_gitfile) mutlak yolu olduğu gibi alır; göreli yolu dosya yolunun son '/' işaretine kadarki
+    kısmına ekler, '/' yoksa geçerli klasöre göre çözer. Windows'ta '\\' ile yazılmış bir adreste bu, dosyanın
+    klasörü değil push'u başlatan sürecin klasörüdür: denetimle push'u alan git başka depoya bakabilir.
+    O durumda yol None olur, depoya yazılmaz."""
     veri = depo_dosyasi(yol, oku=True)
     if not veri or not veri.startswith(b"gitdir: "):
         return None
     hedef = yol_coz(veri[len(b"gitdir: "):].rstrip(b"\r\n"))
-    return os.path.join(os.path.dirname(yol), hedef) if hedef else None
+    if not hedef:
+        return None
+    if hedef.startswith("/") or (os.name == "nt" and (hedef.startswith("\\") or re.match(r"[A-Za-z]:", hedef))):
+        return hedef
+    if os.name == "nt" and "\\" in yol[yol.rfind("/") + 1:]:
+        return None
+    return os.path.join(os.path.dirname(yol), hedef)
 
 
 def git_acacagi_depo(taban):
