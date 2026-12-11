@@ -690,6 +690,55 @@ class AgentFolderTest(Base):
         self.assertEqual(list(tmpdir.iterdir()), [], "the run's temporary folders were left behind")
 
 
+class DeferredStopTest(Base):
+    """A Python signal handler runs in the main thread between two bytecodes, also right after the main thread
+    took a lock inside the standard library (the pool's semaphore, a future's condition, an Event's lock). An
+    exception raised from the handler there leaves the lock held: the worker that finishes next waits on it
+    forever, the pool waits for that worker, and the stopped run never ends (found by delivering the signal at
+    every such point of a run). While the run loop goes, the handler only stops the agents and leaves a mark;
+    the loop raises the stop itself, where it holds no lock."""
+
+    def test_the_handler_does_not_raise_while_the_run_loop_goes(self):
+        outcome = {}
+
+        def worker(job):
+            for sig in STOP_SIGNALS:  # one the run installed its handler for (an ignored one is left alone)
+                handler = signal.getsignal(sig)
+                if callable(handler) and "isleyici" in getattr(handler, "__qualname__", ""):
+                    break
+            else:
+                outcome["skip"] = True
+                return dict(uret.satir(job, "api"), durum="hata", hata="no handler")
+            outcome["signum"] = sig
+            try:
+                handler(sig, None)  # what the main thread would run at that bytecode
+            except BaseException as exc:  # noqa: B036 (the point of the test)
+                outcome["raised"] = exc
+            return dict(uret.satir(job, "api"), durum="hata", hata="stopped")
+
+        jobs = [{"id": "k1", "prompt": "desk", "refs": [], "model": "m", "size": "1536x1024", "quality": "high"}]
+        cikti = uret.Cikti(self.tmp / "o", "api")
+        def reset():
+            uret.KESILDI.clear()
+            uret.DURDURMA.update(basladi=False, ertele=False, sinyal=None)
+        reset()
+        self.addCleanup(reset)  # a stop in one test must not leak into the next
+        before = {s: signal.getsignal(s) for s in STOP_SIGNALS}
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            try:
+                result = uret.calistir(jobs, cikti, "api", 1, False, worker, {})
+            except uret.Sonlandirildi as exc:
+                result = exc
+        if outcome.get("skip"):
+            self.skipTest("every stop signal is ignored in this process")
+        self.assertNotIn("raised", outcome, "the stop handler raised while the run loop was going")
+        self.assertIsInstance(result, uret.Sonlandirildi, "the stop did not end the run as a stop")
+        self.assertEqual(result.signum, outcome["signum"])
+        self.assertEqual({s: signal.getsignal(s) for s in STOP_SIGNALS}, before, "the handlers were not restored")
+        rows = json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))["isler"]
+        self.assertEqual([(r["id"], r["durum"]) for r in rows], [("k1", "hata")])
+
+
 class ImmediateExitTest(Base):
     def test_the_immediate_exit_removes_the_reference_copies(self):
         # A second stop signal exits without the normal cleanup; the copied (possibly private) reference
