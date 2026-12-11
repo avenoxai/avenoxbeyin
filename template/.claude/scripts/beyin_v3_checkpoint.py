@@ -12,7 +12,7 @@ import stat
 from pathlib import Path
 
 from beyin_v3 import _trusted_record
-from beyin_v3_companion import directory as locate_companion, headings, thread_section
+from beyin_v3_companion import _LINE_START, directory as locate_companion, headings, thread_section
 from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
@@ -201,7 +201,7 @@ def _prepare_card(content, card, session, now):
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
     starts = headings(content, 2)
-    pattern = re.compile(rf"^## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
+    pattern = re.compile(_LINE_START + rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
     opening = next((match for start in starts if (match := pattern.match(content, start))), None)
     if opening:
@@ -215,7 +215,7 @@ def _prepare_card(content, card, session, now):
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     start = starts[0] if starts else len(content)
     preamble = content[:start]
-    if preamble and not preamble.endswith(newline * 2):
+    if preamble not in ("", "\ufeff") and not preamble.endswith(newline * 2):
         preamble += newline if preamble.endswith(newline) else newline * 2
     updated = preamble + card_text + (newline + content[start:] if starts else "")
     return updated, owner, marker, end, "prepend"

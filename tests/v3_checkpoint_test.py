@@ -116,6 +116,102 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn("İlk gövde.", last_session_text)
         self.assertIn("12345678", last_session_text)
 
+    def test_first_card_updates_in_place_after_a_bom(self):
+        path = self.comp / "Last-Session.md"
+        session = "123456789012345678901234"
+        first = {"card": {"label": "Original", "body": "First body"}, "now": "2026-11-22T10:00:00"}
+        updated = {"card": {"label": "Updated", "body": "Second body"}, "now": "2026-11-22T10:30:00"}
+        for bom in (b"", b"\xef\xbb\xbf"):
+            with self.subTest(bom=bool(bom)):
+                path.write_bytes(bom)
+                result = run_checkpoint(self.sync, self.vault, self.state, first, session=session)
+                self.assertEqual(result["steps"]["card"], "written")
+                first_bytes = path.read_bytes()
+                self.assertTrue(first_bytes.startswith(bom + b"## 2026-11-22 10:00"))
+
+                result = run_checkpoint(self.sync, self.vault, self.state, first, session=session)
+                self.assertEqual(result["steps"]["card"], "unchanged")
+                self.assertEqual(path.read_bytes(), first_bytes)
+
+                result = run_checkpoint(self.sync, self.vault, self.state, updated, session=session)
+                self.assertEqual(result["steps"]["card"], "written")
+                result_bytes = path.read_bytes().removeprefix(bom)
+                self.assertTrue(result_bytes.startswith(b"## 2026-11-22 10:30"))
+                self.assertEqual(result_bytes.count(b"<!-- beyin-checkpoint:"), 1)
+                self.assertNotIn(b"First body", result_bytes)
+                if bom:
+                    self.assertEqual(result_bytes, expected)
+                else:
+                    expected = result_bytes
+
+    def test_existing_first_card_and_sibling_keep_bom_and_crlf(self):
+        path = self.comp / "Last-Session.md"
+        session = "123456789012345678901234"
+        request = {"card": {"label": "Original", "body": "First body"}, "now": "2026-11-22T10:00:00"}
+        path.write_bytes(b"")
+        run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+        sibling = b"\r\n## 2026-11-20 10:00 - sibling\r\nSibling body\r\n"
+        original = b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n") + sibling
+        path.write_bytes(original)
+
+        result = run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+        self.assertEqual(result["steps"]["card"], "unchanged")
+        self.assertEqual(path.read_bytes(), original)
+
+        request["card"]["body"] = "Replacement body"
+        result = run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+        self.assertEqual(result["steps"]["card"], "written")
+        content = path.read_bytes()
+        self.assertTrue(content.startswith(b"\xef\xbb\xbf## 2026-11-22 10:00"))
+        self.assertTrue(content.endswith(sibling))
+        self.assertNotIn(b"\n", content.replace(b"\r\n", b""))
+        self.assertNotIn(b"First body", content)
+        self.assertEqual(content.count(b"<!-- beyin-checkpoint:"), 1)
+
+    def test_bom_does_not_hide_the_just_written_card_from_compaction(self):
+        path = self.comp / "Last-Session.md"
+        session = "synthetic-leading-card"
+        # The newer timestamp protects the sibling. Ownership must also protect our card.
+        sibling = "## 2026-11-25 12:00 · future · ffffffff\r\nFUTURE " + "x" * 1300 + "\r\n"
+        original = ("\ufeff" + sibling).encode()
+        path.write_bytes(original)
+        req = {"card": {"label": "fresh", "body": "FRESH " + "x" * 2000}, "now": "2026-11-21T10:05:00"}
+        preview = run_checkpoint(None, self.vault, self.state, req, session=session, dry_run=True)
+        self.assertEqual(preview["steps"]["compact"], "needs_rewrite")
+        self.assertEqual(path.read_bytes(), original)
+        for action in ("written", "unchanged"):
+            result = run_checkpoint(self.sync, self.vault, self.state, req, session=session)
+            self.assertEqual(result["steps"]["card"], action)
+            self.assertEqual(result["steps"]["compact"], "needs_rewrite")
+            live = path.read_bytes()
+            self.assertTrue(live.startswith(b"\xef\xbb\xbf## 2026-11-21"))
+            self.assertIn(b"FRESH", live)
+            self.assertTrue(live.endswith(sibling.encode()))
+
+    def test_bom_stays_live_when_the_first_card_moves(self):
+        from beyin_v3_compact import decisions, open_items, plan, relink_for_archive
+
+        older = "## 2026-11-20 12:00 · [earlier](../note.md) · 11111111\r\n"
+        body = "**Decision:** Keep\r\n**Open:** Follow up\r\n" + "x" * 500 + "\r\n"
+        newer = "## 2026-11-21 12:00 · latest · 22222222\r\nLatest\r\n"
+        text = "\ufeff" + older + body + newer
+        result = plan(text, "Last-Session.md", 200, "pointer")
+        self.assertTrue(result["live"].startswith("\ufeff" + newer))
+        self.assertEqual(result["archive"], older + body)
+        self.assertIn("[earlier](../../note.md)", relink_for_archive(result["archive"], text, "folder"))
+        self.assertEqual(decisions(text, result["moved_lines"]), [(older.strip(), "**Decision:** Keep")])
+        self.assertEqual(open_items(text, result["moved_lines"], datetime(2026, 11, 21)),
+                         [(older.strip(), "Follow up")])
+
+    def test_last_session_history_at_file_start_stays_out_of_the_opening_after_a_bom(self):
+        for heading in ("## Previous Sessions", "## Önceki oturumlar"):
+            for pointer in ("", "Arşiv: `Archive.md`\r\n"):
+                with self.subTest(heading=heading, pointer=bool(pointer)):
+                    text = heading + "\r\n" + pointer + "## 2026-11-01 12:00\r\nOLD_CARD\r\n"
+                    plain = excerpt("Last-Session.md", text)
+                    self.assertNotIn("OLD_CARD", plain)
+                    self.assertEqual(excerpt("Last-Session.md", "\ufeff" + text), plain)
+
     def test_card_updates_only_its_session_with_shared_prefix(self):
         card = self.comp / "Last-Session.md"
         card.write_text("# Son oturum\n", encoding="utf-8", newline="\n")

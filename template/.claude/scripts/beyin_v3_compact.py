@@ -438,6 +438,7 @@ def _relink_line(line, depth):
 
 def _relink_safe(source):
     """Line texts that sit, at every occurrence in `source`, on a plain paragraph line."""
+    source = source.removeprefix('\ufeff')
     lines = LINE.findall(source)
     if re.search(r'\r(?!\n)', source):
         return set()  # A bare CR is a line ending this scan does not see.
@@ -594,7 +595,10 @@ def blocks(lines, name):
 
 def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None):
     """Decide what moves. Returns None when nothing can move (the file needs a rewrite)."""
-    lines = LINE.findall(text)
+    # A leading BOM belongs to the live file, never to the first card. Let the
+    # checkpoint owner and any headings in its body be parsed just as in a plain file.
+    prefix = '\ufeff' if text.startswith('\ufeff') else ''
+    lines = LINE.findall(text[len(prefix):])
     parsed = blocks(lines, name)
     marker_lines = {i for i, line in enumerate(lines) if THREAD_CHECKPOINT_MARKER.fullmatch(line)} if name == 'Threads.md' else set()
     chars = len(text) - sum(len(lines[i]) for i in marker_lines)
@@ -686,7 +690,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             live.extend(lines[i] for i in span if i in marker_lines)
         else:
             live.extend(lines[i] for i in span)
-    live = ''.join(live)
+    live = prefix + ''.join(live)
     if not histories:
         live = (live if not live or live.endswith('\n') else live + newline) + newline + ADDED_HISTORY[name] + newline + newline + pointer_line
     if archive and not archive[-1].endswith('\n'):
@@ -732,7 +736,7 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
 
 def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
     """(card heading, decision line) pairs among the moved lines, in file order."""
-    lines = LINE.findall(text)
+    lines = LINE.findall(text.removeprefix('\ufeff'))
     rows = _moved_card_lines(lines, set(moved_lines), checkpoint_cards)
     return [(heading, line) for index, heading, line in rows if pattern.match(lines[index])]
 
@@ -776,7 +780,7 @@ def open_items(text, moved_lines, now):
 
     An undated card cannot be placed in that window and carries nothing."""
     first = (now.date() - timedelta(days=OPEN_CARRY_DAYS)).isoformat()
-    lines = LINE.findall(text)
+    lines = LINE.findall(text.removeprefix('\ufeff'))
     moved = set(moved_lines)
     found = []
     for index, heading, line in _moved_card_lines(lines, moved, checkpoint_cards=True):
