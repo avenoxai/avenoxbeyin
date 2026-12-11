@@ -6,6 +6,7 @@ another local account). http://localhost is therefore dialed as 127.0.0.1, then 
 listens there; any other name is refused. Offline: loopback servers only, and name resolution is
 faked so that a lookup of localhost would answer with a documentation (TEST-NET-3) address.
 """
+import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+import zlib
 
 from v3_package_helpers import windows_runtime_env
 
@@ -28,6 +30,16 @@ KEY = 'MARKERLOCALHOSTKEY'
 NOTE = 'MARKERLOCALHOSTNOTE'
 
 
+def tiny_png(width=4, height=2):
+    """A valid RGB PNG, so the cover pack can finish a run against the stub bridge."""
+    def chunk(kind, data):
+        return len(data).to_bytes(4, 'big') + kind + data + zlib.crc32(kind + data).to_bytes(4, 'big')
+    header = width.to_bytes(4, 'big') + height.to_bytes(4, 'big') + bytes([8, 2, 0, 0, 0])
+    raw = b''.join(b'\x00' + b'\x80\x40\x20' * width for _ in range(height))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(raw))
+            + chunk(b'IEND', b''))
+
+
 def serve(test, family, host, port, hits, label):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -35,8 +47,12 @@ def serve(test, family, host, port, hits, label):
             body = json.loads(self.rfile.read(size) or b'{}')
             hits.append(dict(who=label, auth=self.headers.get('Authorization', ''), body=json.dumps(body),
                              host=self.headers.get('Host', '')))
-            data = json.dumps(dict(answers={name: dict(type='score', score=1.5) for name in body.get('questions', {})},
-                                   usage=dict(input_tokens=4, output_tokens=1))).encode()
+            if '/images/' in self.path:  # the cover pack's API call: answer with an image
+                data = json.dumps(dict(data=[dict(b64_json=base64.b64encode(tiny_png()).decode())], size='4x2')).encode()
+            else:
+                data = json.dumps(dict(answers={name: dict(type='score', score=1.5)
+                                                for name in body.get('questions', {})},
+                                       usage=dict(input_tokens=4, output_tokens=1))).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(data)))
@@ -278,12 +294,16 @@ class KapakApiUrlTest(unittest.TestCase):
         import importlib.util
         import io
         root = Path(__file__).resolve().parents[1]
+        # uret.py builds its openers at import time and urllib reads *_PROXY then, as in the real CLI;
+        # so the module is imported under the same environment the run uses.
+        run_env = {'OPENAI_API_KEY': KEY, **windows_runtime_env(), **(env or {})}
         previous = sys.dont_write_bytecode
         sys.dont_write_bytecode = True
         try:
             spec = importlib.util.spec_from_file_location('kapak_uretimi_uret_localhost', root / 'extras/kapak-uretimi/uret.py')
             uret = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(uret)
+            with patch.dict(os.environ, run_env, clear=True):
+                spec.loader.exec_module(uret)
         finally:
             sys.dont_write_bytecode = previous
         hits = []
@@ -298,7 +318,7 @@ class KapakApiUrlTest(unittest.TestCase):
         folder = Path(tmp.name)
         (folder / 'temel.txt').write_text('Sakin bir masa.\n', encoding='utf-8')
         err = io.StringIO()
-        with patch.dict(os.environ, {'OPENAI_API_KEY': KEY, **windows_runtime_env(), **(env or {})}, clear=True), \
+        with patch.dict(os.environ, run_env, clear=True), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             try:
                 code = uret.main(['api', '--prompts', str(folder / 'temel.txt'), '--out', str(folder / 'o'),
@@ -310,6 +330,7 @@ class KapakApiUrlTest(unittest.TestCase):
     def test_localhost_api_url_is_dialed_as_loopback_without_a_lookup(self):
         lookups, dials = hijack_resolution(self)
         code, err, hits = self.run_api('http://localhost:%d/v1')
+        self.assertEqual(code, 0, err)
         self.assertEqual(lookups, [])
         self.assertTrue(dials)
         self.assertEqual(set(dials), {'127.0.0.1'})
@@ -324,6 +345,7 @@ class KapakApiUrlTest(unittest.TestCase):
                                                                          ALL_PROXY=proxy, all_proxy=proxy))
         self.assertEqual(proxy_hits, [])
         self.assertEqual([hit['who'] for hit in hits], ['bridge'])
+        self.assertEqual(code, 0, err)
 
     def test_other_local_names_are_refused_before_any_call(self):
         for url in ('http://sub.localhost:%d/v1', 'http://localhost.localdomain:%d/v1'):
