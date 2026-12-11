@@ -1927,6 +1927,13 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     skill.add_argument("--origin", help="Where the folder came from, kept as data in .beyin-imports.json (bounded)")
     skill.add_argument("--allow-large", dest="allow_large", action="store_true",
                        help="Accept a folder past the review bounds (2000 entries, 64 MiB, depth 24)")
+    remove = sub.add_parser("skill-remove", help="Remove one imported outside skill: a read-only plan, then --apply")
+    remove.add_argument("--name", required=True)
+    remove_mode = remove.add_mutually_exclusive_group()
+    remove_mode.add_argument("--plan", action="store_true",
+                             help="Read-only plan (also without a flag): what would be deleted, kept and moved")
+    remove_mode.add_argument("--apply", dest="apply_sha256", metavar="PLAN_SHA256",
+                             help="Remove as the plan with this plan_sha256 showed; refused if anything changed")
     ingest = sub.add_parser("ingest", help="Ingest one JSON record or a JSON list")
     ingest.add_argument("--file", default="-", help="JSON input path, or - for stdin")
     note = sub.add_parser("note-create", help="Create a semantic Markdown source without overwriting")
@@ -2265,7 +2272,8 @@ def main(argv=None, return_result=False, outside_check=True):
         read_only_doctor = args.command == "doctor"
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
         skill_plan = args.command == "skill-import" and args.plan
-        if skill_plan or context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
+        removal_plan = args.command == "skill-remove" and args.apply_sha256 is None
+        if skill_plan or removal_plan or context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -2309,7 +2317,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3 as engine
         else:
             # The advisor switch reads and writes one small file; it needs no index or sync engine.
-            engine = load_engine() if not context_selftest and not skill_plan and args.command not in ("parts", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") else None
+            engine = load_engine() if not context_selftest and not skill_plan and args.command not in ("parts", "skill-remove", "jev", "project-scope", "ingest-server", "bridge", "chat-trace", "mutation-queue", "devices", "workspace", "lint", "moc", "triage", "feedback", "checkpoint", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") else None
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
@@ -3081,6 +3089,10 @@ def main(argv=None, return_result=False, outside_check=True):
             _ensure_scripts_path()
             import beyin_v3_imports as imports
             result = imports.review(args.source, name=args.name, vault=vault, allow_large=args.allow_large)
+        elif removal_plan:
+            result = load_skills().removal_plan(vault, args.name)
+        elif args.command == "skill-remove":
+            result = load_skills().remove_skill(vault, state, args.name, args.apply_sha256)
         elif args.command == "skill-import":
             result = load_skills().import_skill(vault, state, args.source, name=args.name,
                                                 expect_sha256=args.expect_sha256, origin=args.origin,
