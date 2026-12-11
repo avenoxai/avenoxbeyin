@@ -1887,12 +1887,16 @@ def recap_bounds_inverted(since, until):
 INGEST_TOKEN_FILE_MAX_BYTES = 4096
 
 
+class IngestCommandLineToken(str):
+    """A Bearer token that came from ingest-server --token. The server warns once at start that
+    other local accounts can read it in the process list; the token itself is never printed."""
+    on_command_line = True
+
+
 def ingest_token_on_argv(value: str):
-    """argparse type of ingest-server --token: refused. Every local account can read a running
-    process's argument list, so a token given there is not a secret. The value is never echoed."""
-    raise argparse.ArgumentTypeError(
-        "token komut satirinda verilemez, ayni bilgisayardaki diger hesaplar surec listesinde gorur; "
-        "--token-file <dosya> veya BEYIN_INGEST_TOKEN ortam degiskenini kullanin")
+    """argparse type of ingest-server --token: still accepted, so launch entries and scripts
+    written for earlier releases keep starting. The marker lets the server warn at start."""
+    return IngestCommandLineToken(value)
 
 
 def ingest_token_file(value: str) -> str:
@@ -2306,7 +2310,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
                                help="Read the Bearer token from a private file (created with a random token "
                                     "if missing), or from stdin with '-'; BEYIN_INGEST_TOKEN also works")
     ingest_server.add_argument("--token", dest="token", type=ingest_token_on_argv, metavar="TOKEN",
-                               help="Refused: other local accounts can read the command line; use --token-file")
+                               help="Works, with a warning: other local accounts can read the command line; "
+                                    "prefer --token-file or BEYIN_INGEST_TOKEN")
     bridge = sub.add_parser("bridge", help="Manage global lifecycle bridge configuration")
     bridge.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode", "openbot"), required=True)
     bridge.add_argument("--project-root", type=Path, action="append", help="Project root to bridge (repeatable)")

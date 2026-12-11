@@ -28,8 +28,9 @@ cat ~/.beyin-ingest-token   # telefona girilecek değer
 - Token dosyasını kasanın dışında tutun; kasa eşitlenen veya paylaşılan bir klasör olabilir.
 - Kendi dosyanızı kullanırsanız tek satırlık token yazın ve `chmod 600` ile yalnız size açın; macOS ve Linux'ta başka hesapların okuyabildiği dosya reddedilir.
 - Token ortam değişkeniyle de verilebilir: `BEYIN_INGEST_TOKEN`. `--token-file -` token'ı standart girişten tek satır olarak okur.
-- `--token <değer>` artık kabul edilmez: komut satırı aynı bilgisayardaki diğer hesaplara süreç listesinde görünür.
-- Yerel ağ modunda token en az 24 karakter olmalı, tahmin edilemez olmalı ve yalnız ASCII harf, rakam ve işaretlerden oluşmalı (boşluk ve Türkçe harf olmadan). Belgelerdeki örnek değerler reddedilir. Kendiniz üretmek isterseniz: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+- `--token <değer>` eski kurulumlar bozulmasın diye çalışmaya devam eder, ama sunucu açılışta bir kez uyarır: komut satırı aynı bilgisayardaki diğer hesaplara süreç listesinde görünür. Uyarı token'ı yazmaz. Bir launchd, systemd veya Görev Zamanlayıcı kaydında, takma adda ya da betikte `--token <değer>` varsa onu `--token-file <dosya>` ya da `BEYIN_INGEST_TOKEN` ile değiştirin.
+- Token yalnız ASCII harf, rakam ve işaretlerden oluşmalı; Türkçe harfli veya kontrol karakterli bir token hiçbir istemciden doğrulanamayacağı için reddedilir. Boşluklu token çalışır ama uyarı verir; bazı telefon istemcileri başlıktaki boşluğu kırpar.
+- Yerel ağ modunda belgelerdeki örnek değerler reddedilir. 24 karakterden kısa veya az çeşitli bir token çalışır ama açılışta uyarı verir; en az 24 karakterlik rastgele bir token önerilir. Kendiniz üretmek isterseniz: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
 - Aynı adresten bir dakika içinde 5 hatalı token denemesi o adresi 5 dakika kilitler (HTTP 429); bu sürede doğru token da beklemek zorundadır.
 
 > [!TIP]
@@ -124,7 +125,7 @@ Mobil veya harici cihazlardan toplanan girdiler `000-Inbox/` klasöründe biriki
 1. `python3 beyin.py triage` çalıştırarak gelen kutusunda kaç kaynak olduğunu ve en eskilerini görün.
 2. Ajanınıza `"Gelen kutusundakileri işle"` veya `"beyin-yakala"` diyerek ham kayıtların kalıcı `knowledge/` notlarına ve görevlere dönüştürülmesini sağlayın.
 
-Güvenlik: yerel ağda dinleme güçlü bir Bearer token gerektirir. Token yalnız Authorization başlığıyla kabul edilir; URL sorgusuna ve komut satırına yazılmaz. Hatalı token denemeleri adres başına sınırlanır. Bağlantı başına 5 saniye okuma zaman aşımı uygulanır.
+Güvenlik: yerel ağda dinleme bir Bearer token gerektirir; örnek token reddedilir, zayıf token uyarı verir. Token yalnız Authorization başlığıyla kabul edilir, URL sorgusuna yazılmaz; komut satırında verilen token uyarıyla kabul edilir. Hatalı token denemeleri adres başına sınırlanır. Bağlantı başına 5 saniye okuma zaman aşımı uygulanır.
 
 Tokensiz loopback modunda Origin taşıyan tarayıcı yazma istekleri ve cross-site Fetch Metadata reddedilir; yerel CLI yakalamaları çalışır. Tarayıcı CORS erişimi token korumalı mod gerektirir.
 

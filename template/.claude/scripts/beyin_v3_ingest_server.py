@@ -144,22 +144,49 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
             counter += 1
 
 
+COMMAND_LINE_TOKEN_WARNING = (
+    "Token komut satirinda (--token) verildi: ayni bilgisayardaki diger hesaplar onu surec "
+    "listesinde okuyabilir. Daha guvenli iki yol: --token-file <dosya> (dosya yoksa guclu bir "
+    "token ile olusturulur) veya BEYIN_INGEST_TOKEN ortam degiskeni")
+
+
 def token_problem(token: str, loopback: bool) -> str | None:
-    """Why a Bearer token cannot be used, or None. The message never repeats the token."""
-    if not all("!" <= char <= "~" for char in token):
-        # HTTP clients send header bytes as ASCII or Latin-1; a Turkish letter or a space
-        # could never match, and some clients refuse to send it at all.
+    """Why a Bearer token cannot be used, or None. The message never repeats the token.
+
+    Only a token that could never authenticate, or a known one on a network bind, is refused;
+    weaker setups that started on earlier releases get a warning from token_warnings()."""
+    if not all(" " <= char <= "~" for char in token):
+        # HTTP clients send header bytes as ASCII or Latin-1; a Turkish letter or a control
+        # character could never match, and some clients refuse to send it at all.
         return ("Ingest token'i yalniz ASCII harf, rakam ve isaretlerden olusabilir "
-                "(bosluk ve Turkce harf olmadan)")
+                "(Turkce harf ve kontrol karakteri olmadan)")
     if loopback:
         return None
     lowered = token.lower()
-    if (len(token) < MIN_LAN_TOKEN_LENGTH or len(set(token)) < MIN_LAN_TOKEN_DISTINCT
-            or any(placeholder in lowered for placeholder in PLACEHOLDER_TOKENS)):
-        return (f"Yerel ag modunda ingest token'i en az {MIN_LAN_TOKEN_LENGTH} karakter ve tahmin edilemez "
-                "olmali; ornek token kullanilamaz. Guclu bir token icin --token-file <dosya> verin, "
-                "dosya yoksa olusturulur")
+    if any(placeholder in lowered for placeholder in PLACEHOLDER_TOKENS):
+        # A value printed in the docs is known to everyone: on a network bind it is no token.
+        return ("Yerel ag modunda belgelerdeki ornek token kullanilamaz. Guclu bir token icin "
+                "--token-file <dosya> verin, dosya yoksa olusturulur")
     return None
+
+
+def token_warnings(token: str | None, loopback: bool) -> list[str]:
+    """Start-up warnings for a token that works but is weaker than it should be.
+    The messages never repeat the token."""
+    if not token:
+        return []
+    warnings = []
+    if getattr(token, "on_command_line", False):
+        warnings.append(COMMAND_LINE_TOKEN_WARNING)
+    if " " in token:
+        warnings.append("Token bosluk iceriyor: bazi telefon istemcileri basliktaki boslugu kirpar ve "
+                        "dogrulama basarisiz olur; bosluksuz bir token onerilir")
+    if not loopback and (len(token) < MIN_LAN_TOKEN_LENGTH or len(set(token)) < MIN_LAN_TOKEN_DISTINCT):
+        warnings.append(f"Yerel ag modunda token kisa veya tahmin edilebilir; en az {MIN_LAN_TOKEN_LENGTH} "
+                        "karakterlik rastgele bir token onerilir. Hatali denemeler adres basina sinirli, ama "
+                        "ayni agdaki bir cihaz zamanla tahmin edebilir. Guclu bir token icin --token-file "
+                        "<dosya> verin, dosya yoksa olusturulur")
+    return warnings
 
 
 class IngestHandler(BaseHTTPRequestHandler):
@@ -619,11 +646,19 @@ def create_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token:
 def run_server(vault: Path, host: str = "127.0.0.1", port: int = 8484, token: str | None = None):
     server = create_server(vault, host=host, port=port, token=token)
     auth_msg = " (Bearer token aktif)" if (token or os.environ.get("BEYIN_INGEST_TOKEN")) else " (Token korumasi yok - yerel ag)"
+    warnings = token_warnings(server.RequestHandlerClass.token, host in LOOPBACK_HOSTS)
+    for warning in warnings:
+        sys.stderr.write(f"[ingest-server] Uyari: {warning}\n")
+    sys.stderr.flush()
     print("=== İkinci Beyin Ingest Sunucusu Başlatıldı ===")
     print(f"Adres: http://{host}:{port}/ingest{auth_msg}")
     print(f"Kasa: {vault}")
     print("Gelen kutusu: hazir")
+    for warning in warnings:
+        print(f"Uyari: {warning}")
     print("Durdurmak için: Ctrl+C")
+    # A launch entry writes stdout to a log file: show the banner before serving, not at exit.
+    sys.stdout.flush()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -92,22 +92,69 @@ class Base(unittest.TestCase):
 
 
 class CommandLineTokenTest(Base):
-    def test_token_value_on_the_command_line_is_refused_without_echo(self):
-        marker = 'ARGV-MARKER-' + secrets.token_hex(8)
+    def start_cli(self, *token_args):
+        port = free_port()
+        out = (self.root / 'server.out').open('w', encoding='utf-8')
+        err = (self.root / 'server.err').open('w', encoding='utf-8')
+        self.addCleanup(out.close)
+        self.addCleanup(err.close)
         proc = subprocess.Popen([sys.executable, str(CLI), '--vault', str(self.vault), 'ingest-server',
-                                 '--host', '127.0.0.1', '--port', str(free_port()), '--token', marker],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.root)
-        try:
-            out, err = proc.communicate(timeout=90)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            self.fail('ingest-server started with the token on its command line')
-        self.assertEqual(proc.returncode, 2, err)
+                                 '--host', '127.0.0.1', '--port', str(port), *token_args],
+                                stdout=out, stderr=err, env=self.env, cwd=self.root)
+
+        def stop():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=30)
+        self.addCleanup(stop)
+        deadline = time.monotonic() + 90
+        while True:
+            self.assertIsNone(proc.poll(), (self.root / 'server.err').read_text(encoding='utf-8'))
+            try:
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    self.fail('server did not start')
+                time.sleep(0.1)
+        return port, stop
+
+    def test_token_value_on_the_command_line_still_starts_with_a_warning(self):
+        # Launch entries and scripts written for 3.25.0 pass --token <value>: the server must
+        # still start and authenticate, and say once that the value shows in the process list.
+        marker = 'ARGV-MARKER-' + secrets.token_hex(8)
+        port, stop = self.start_cli('--token', marker)
+        self.assertEqual(post(port, 'not-' + marker), 401)
+        self.assertEqual(post(port, marker), 201)
+        self.assertEqual(len(self.inbox_files()), 1)
+        stop()
+        out = (self.root / 'server.out').read_text(encoding='utf-8')
+        err = (self.root / 'server.err').read_text(encoding='utf-8')
         self.assertNotIn(marker, out + err)
-        self.assertIn('--token-file', err)
-        self.assertEqual(self.inbox_files(), [])
+        warning = ingest_server.COMMAND_LINE_TOKEN_WARNING
+        self.assertIn('--token-file', warning)
+        self.assertIn('BEYIN_INGEST_TOKEN', warning)
+        self.assertIn('surec listesinde', warning)
+        self.assertEqual(err.count(warning), 1, err)
+        self.assertEqual(out.count('Uyari: ' + warning), 1, out)
+
+    def test_token_from_a_file_or_the_environment_gets_no_command_line_warning(self):
+        token = secrets.token_urlsafe(32)
+        path = self.token_file(token)
+        args = cli.parser(embedded=True).parse_args(
+            ['--vault', str(self.vault), 'ingest-server', '--token-file', str(path)])
+        self.assertEqual(ingest_server.token_warnings(args.token, loopback=False), [])
+        self.assertEqual(ingest_server.token_warnings(token, loopback=True), [])
+        argv = cli.parser(embedded=True).parse_args(
+            ['--vault', str(self.vault), 'ingest-server', '--token', token])
+        self.assertEqual(argv.token, token)
+        self.assertEqual(ingest_server.token_warnings(argv.token, loopback=True),
+                         [ingest_server.COMMAND_LINE_TOKEN_WARNING])
 
     def test_token_file_authenticates_the_real_server(self):
         token = secrets.token_urlsafe(32)
@@ -193,22 +240,75 @@ class CommandLineTokenTest(Base):
 
 
 class TokenStrengthTest(Base):
-    WEAK = ('1', '0000', 'COK_GIZLI_PAROLANIZ', 'cok_gizli_parolaniz-2026-telefon-icin',
-            'a' * 40, 'ab' * 20, 'kisa-ama-karisik-9')
+    PLACEHOLDERS = ('COK_GIZLI_PAROLANIZ', 'cok_gizli_parolaniz-2026-telefon-icin')
+    # Short or low-variety tokens started on 3.25.0; they now start with a warning, and the
+    # lockout bounds online guessing.
+    WEAK = ('1', '0000', 'a' * 40, 'ab' * 20, 'kisa-ama-karisik-9')
 
-    def test_non_loopback_bind_refuses_weak_or_placeholder_tokens(self):
+    def test_non_loopback_bind_refuses_placeholder_tokens(self):
         with patch.object(ingest_server, 'IngestServer', NoBind):
-            for weak in self.WEAK:
-                with self.subTest(token=weak):
+            for placeholder in self.PLACEHOLDERS:
+                with self.subTest(token=placeholder):
                     with self.assertRaises(ValueError) as caught:
-                        ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=weak)
-                    self.assertNotIn(weak, str(caught.exception))
-                with self.subTest(env=weak), patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': weak}):
+                        ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=placeholder)
+                    self.assertNotIn(placeholder.lower(), str(caught.exception).lower())
+                with self.subTest(env=placeholder), patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': placeholder}):
                     with self.assertRaises(ValueError):
                         ingest_server.create_server(self.vault, host='0.0.0.0', port=8484)
             strong = secrets.token_urlsafe(32)
             server = ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=strong)
             self.assertEqual(server.RequestHandlerClass.token, strong)
+            self.assertEqual(ingest_server.token_warnings(strong, loopback=False), [])
+
+    def test_non_loopback_bind_starts_with_a_warning_for_weak_tokens(self):
+        with patch.object(ingest_server, 'IngestServer', NoBind):
+            for weak in self.WEAK:
+                with self.subTest(token=weak):
+                    server = ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=weak)
+                    self.assertEqual(server.RequestHandlerClass.token, weak)
+                    warnings = ingest_server.token_warnings(weak, loopback=False)
+                    self.assertEqual(len(warnings), 1)
+                    self.assertIn('--token-file', warnings[0])
+                    if len(weak) >= 4:
+                        self.assertNotIn(weak, warnings[0])
+                    self.assertEqual(ingest_server.token_warnings(weak, loopback=True), [])
+                with self.subTest(env=weak), patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': weak}):
+                    server = ingest_server.create_server(self.vault, host='0.0.0.0', port=8484)
+                    self.assertEqual(server.RequestHandlerClass.token, weak)
+
+    def test_token_with_a_space_starts_with_a_warning_and_authenticates(self):
+        token = 'iki kelime ' + secrets.token_urlsafe(24)
+        warnings = ingest_server.token_warnings(token, loopback=True)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('bosluk', warnings[0])
+        self.assertNotIn(token, warnings[0])
+        with patch.object(ingest_server, 'IngestServer', NoBind):
+            ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=token)
+        server = ingest_server.create_server(self.vault, host='127.0.0.1', port=0, token=token)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        self.assertEqual(post(server.server_address[1], token), 201)
+
+    def test_start_banner_and_stderr_carry_each_warning_once_without_the_token(self):
+        class Served(NoBind):
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+
+        token = cli.ingest_token_on_argv('kisa 0000')
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(ingest_server, 'IngestServer', Served), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ingest_server.run_server(self.vault, host='0.0.0.0', port=8484, token=token)
+        warnings = ingest_server.token_warnings(token, loopback=False)
+        self.assertEqual(len(warnings), 3)
+        for warning in warnings:
+            self.assertEqual(err.getvalue().count(warning), 1)
+            self.assertEqual(out.getvalue().count('Uyari: ' + warning), 1)
+        self.assertNotIn(str(token), out.getvalue() + err.getvalue())
 
     def test_non_ascii_token_is_refused_instead_of_never_matching(self):
         turkish = 'GİZLİ-şifre-2026-telefon-anahtari-uzun'
