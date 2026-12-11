@@ -378,7 +378,11 @@ class StateOutsideVaultByIdentityTest(InstallerCase):
                                      encoding='utf-8', env=self.env, cwd=str(self.base), timeout=600)
                 self.assertEqual(cli.returncode, 1, cli.stdout)
                 self.assertIn('--state must be outside the vault', cli.stderr)
-                self.assertIn('state outside vault required', self.refused(vault, state))
+                # Either installer check may answer first: Windows paths compare without letter case, so
+                # the migration guard's spelling check already refuses there; on macOS the file
+                # identity check in the install does. Both refuse before anything is written.
+                self.assertIn(self.refused(vault, state), ('Existing vault and state outside vault required',
+                                                           'migration state must be outside vault'))
                 with self.assertRaisesRegex(ValueError, 'outside vault'):
                     beyin_v3_skills.sync_skills(vault, state)
                 project = self.base / ('proje-' + label)

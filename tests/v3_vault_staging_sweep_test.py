@@ -37,6 +37,34 @@ HOUR = 3600
 PRIVATE = 'GIZLI-PLAN-GOVDESI'
 
 
+def _age_windows_link(path, when):
+    """Set a Windows symbolic link's own write and access times, not its target's."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.SetFileTime.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME),
+                                     ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME))
+    kernel32.SetFileTime.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    file_write_attributes, share_all, open_existing = 0x100, 0x7, 3
+    open_reparse_point, backup_semantics = 0x00200000, 0x02000000
+    handle = kernel32.CreateFileW(str(path), file_write_attributes, share_all, None, open_existing,
+                                  open_reparse_point | backup_semantics, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        ticks = int(when * 10_000_000) + 116444736000000000  # 100 ns steps since 1601-01-01
+        stamp = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+        if not kernel32.SetFileTime(handle, None, ctypes.byref(stamp), ctypes.byref(stamp)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 class VaultStagingSweepTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='v3-staging-sweep-')
@@ -88,7 +116,15 @@ class VaultStagingSweepTest(unittest.TestCase):
     @staticmethod
     def age(path, seconds):
         past = time.time() - seconds
-        os.utime(path, (past, past), follow_symlinks=False)
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(path, (past, past), follow_symlinks=False)
+        elif os.path.islink(path):
+            _age_windows_link(path, past)  # os.utime has no follow_symlinks=False on Windows
+        else:
+            os.utime(path, (past, past))  # not a link: nothing to follow
+        # The sweep reads lstat times: the entry itself, never a link's target, must now be old.
+        if os.lstat(path).st_mtime > past + 60:
+            raise AssertionError('could not age ' + str(path))
 
     def age_tree(self, path, seconds):
         if path.is_dir() and not path.is_symlink():

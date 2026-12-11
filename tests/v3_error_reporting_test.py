@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from v3_hook_reconcile_test import decoded_command
 from v3_package_helpers import inherited_env, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -288,7 +289,14 @@ class RuntimeReaderErrorTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with patch.object(sys, 'stdin', io.StringIO()), redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(bridge.main(args + ['--print-config']), 0, err.getvalue())
-        self.assertIn(json.dumps(str(state))[1:-1], out.getvalue())
+        # Every hook command names the state from the pin. On Windows a command is
+        # powershell.exe -EncodedCommand <base64 of UTF-16LE>, so it is decoded first.
+        config = json.loads(out.getvalue())
+        commands = [decoded_command(hook['command']) for groups in config['hooks'].values()
+                    for group in groups for hook in group['hooks']]
+        self.assertTrue(commands, out.getvalue())
+        for command in commands:
+            self.assertIn(str(state), command)
         seen = {}
         with patch.object(bridge, 'uninstall_bridge', lambda harness, **kw: seen.update(kw) or {}), \
                 redirect_stdout(io.StringIO()):
