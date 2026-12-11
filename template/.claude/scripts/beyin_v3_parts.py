@@ -169,9 +169,12 @@ REAPPLY_COMMAND = 'beyin.py update --reapply'
 
 
 def pending_exclusions(state, excluded):
-    """Exclusion names set but not yet applied: doctor's pending_exclusions, from the install record."""
+    """Exclusion names set but not yet applied: doctor's pending_exclusions, from the install record.
+
+    As in doctor, a missing record applies no exclusion; an unreadable one is left to doctor."""
+    path = Path(state) / 'v3-install.json'
     try:
-        record = json.loads((Path(state) / 'v3-install.json').read_text(encoding='utf-8'))
+        record = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     except (OSError, ValueError):
         return []
     installed = record.get('excluded_components') if isinstance(record, dict) else None

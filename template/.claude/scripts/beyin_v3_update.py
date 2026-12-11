@@ -723,30 +723,54 @@ def _update_record(vault, state, installed):
     return record
 
 
-def _reapply_backup(record, operations):
+def _reapply_backup(vault, state, record, operations):
     """The last update record with this reapply folded in, so rollback still lands on the release
-    before that update. A path the record holds keeps its old side and takes the new content; any
-    other path takes its content before the reapply as its old side."""
+    before that update, and the paths whose rollback will stop on a conflict.
+
+    A path the record holds keeps its old side and takes the new content; any other path takes its
+    content before the reapply as its old side. A recorded file the user changed after the update
+    takes, as its old side, what rollback would have restored at this moment (the user's edits
+    merged into a settings file). When rollback would have stopped on it instead, its line stays
+    as it is, so rollback still stops there and overwrites nothing. The conflicts named are every
+    recorded path rollback would stop on after this reapply, edited ones it leaves alone included."""
     if record is None:
-        return None
+        return None, []
     changes = {(item['scope'], item['name']): item for item in operations}
-    merged = []
+    merged, conflicts = [], []
     for item in record['operations']:
         change = changes.pop((item['scope'], item['name']), None)
-        merged.append(item if change is None else
-                      dict(item, new=change['new'], new_mode=change.get('new_mode', item.get('new_mode'))))
+        if change is None:
+            merged.append(item)
+            path = _destination(vault, state, item)
+            try:
+                _rollback_restore(item, path.read_bytes() if path.exists() else None)
+            except ValueError:
+                conflicts.append(item['name'])
+            continue
+        before = decode(change['old'])
+        update = dict(item, new=change['new'], new_mode=change.get('new_mode', item.get('new_mode')))
+        if not unchanged(before, decode(item['new'])):
+            try:
+                restore = _rollback_restore(item, before)
+            except ValueError:
+                merged.append(item)
+                conflicts.append(item['name'])
+                continue
+            if restore != decode(item['old']):
+                update.update(old=encode(restore), old_mtime=None)
+        merged.append(update)
     stamp = [item for item in merged if item['scope'] == 'vault' and item['name'] == '.beyin-version']
     merged = [item for item in merged if item not in stamp] + list(changes.values()) + stamp
-    return dict(record, operations=merged)
+    return dict(record, operations=merged), sorted(conflicts)
 
 
-def _reapply_report(status, version_name, plan, trust_review, files, record_changed, record):
+def _reapply_report(status, version_name, plan, trust_review, files, record_changed, record, conflicts):
     report = {'status': status, 'reapply': True, 'current_version': version_name, 'version': version_name,
               'files': files, 'install_record_changed': record_changed,
               'trust_review_files': trust_review, 'trust_review_required': bool(trust_review),
               'excluded_components': plan['manifest'].get('excluded_components', []),
               'preserved_excluded': plan.get('preserved_excluded', []),
-              'rollback': 'previous' if record is not None else 'none'}
+              'rollback': 'previous' if record is not None else 'none', 'rollback_conflicts': conflicts}
     if record is not None:
         report['rollback_version'] = record.get('from_version')
     if plan.get('removed'):
@@ -759,19 +783,27 @@ def _reapply(vault, state, stage, manifest, preview):
     if preview:
         plan, trust_review, files, operations, record_changed = _reapply_changes(stage, vault, state, manifest)
         record = _update_record(vault, state, installed)
+        conflicts = _reapply_backup(vault, state, record, operations)[1]
         report = _reapply_report('plan' if operations else 'noop', installed, plan, trust_review, files,
-                                 record_changed, record)
+                                 record_changed, record, conflicts)
         return dict(report, runtime_schema=manifest.get('runtime_schema', 1),
                     package_migrations=manifest.get('migrations', []))
     with locked(vault, state):
+        pending = state / 'update-journal.json'
+        finished = json.loads(pending.read_text(encoding='utf-8')).get('direction') if pending.exists() else None
         _recover_locked(vault, state)
         installed = current_version(vault)
         if manifest['version'] != installed:
-            raise ValueError(REAPPLY_MISMATCH.format(installed=installed, package=manifest['version']))
+            message = REAPPLY_MISMATCH.format(installed=installed, package=manifest['version'])
+            if finished is not None:
+                # The recovery above did write: say so instead of a bare refusal.
+                message += '; an interrupted ' + str(finished) + ' was finished first'
+            raise ValueError(message)
         plan, trust_review, files, operations, record_changed = _reapply_changes(stage, vault, state, manifest)
         record = _update_record(vault, state, installed)
+        backup, conflicts = _reapply_backup(vault, state, record, operations)
         if not operations:
-            return _reapply_report('noop', installed, plan, trust_review, files, record_changed, record)
+            return _reapply_report('noop', installed, plan, trust_review, files, record_changed, record, conflicts)
         stamp = vault / '.beyin-version'
         # Verified, never rewritten: the journal keeps an update's shape, stamp last.
         operations.append({'scope': 'vault', 'name': '.beyin-version', 'old': encode(stamp.read_bytes()),
@@ -780,10 +812,10 @@ def _reapply(vault, state, stage, manifest, preview):
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'update', 'from_version': installed,
                    'to_version': installed, 'operations': operations, 'migration_plan': None,
                    'migration_backup': encode(marker.read_bytes() if marker.exists() else None),
-                   'reapply': {'backup': _reapply_backup(record, operations[:-1])}}
+                   'reapply': {'backup': backup}}
         atomic(state / 'update-journal.json', jbytes(journal))
         _apply(vault, state, journal)
-    return _reapply_report('reapplied', installed, plan, trust_review, files, record_changed, record)
+    return _reapply_report('reapplied', installed, plan, trust_review, files, record_changed, record, conflicts)
 
 
 def update(vault, state, package=None, check=False, *, preview=False, reapply=False):
@@ -907,6 +939,25 @@ def _merge_json(base, current, target):
     return jbytes(merge(json.loads(base), json.loads(current), json.loads(target)))
 
 
+def _rollback_restore(item, actual):
+    """What rollback writes back for one record line, given the file's bytes now.
+
+    The recorded old bytes, or for a supported settings file the user's later edits merged onto
+    them; any other later edit is a conflict. Raises before anything is written."""
+    restore = decode(item['old'])
+    # Optional note templates become user data as soon as they are seeded.
+    # Preserve edits (and deletions) through rollback just like companion notes.
+    if item.get('scope') == 'vault' and item['name'] == '📋 Templates/Kisi.md':
+        restore = actual
+    if not unchanged(actual, decode(item['new']), restore):
+        if actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
+            restore = _merge_json(decode(item['new']), actual, restore)
+        else:
+            raise ValueError('rollback conflict: changed managed file ' + item['name'] +
+                             (' (deleted)' if actual is None else ' (content differs)'))
+    return restore
+
+
 def rollback(vault, state):
     vault, state = roots(vault, state)
     with locked(vault, state):
@@ -931,17 +982,7 @@ def rollback(vault, state):
         for item in original['operations']:
             path = _destination(vault, state, item)
             actual = path.read_bytes() if path.exists() else None
-            restore = decode(item['old'])
-            # Optional note templates become user data as soon as they are seeded.
-            # Preserve edits (and deletions) through rollback just like companion notes.
-            if item.get('scope') == 'vault' and item['name'] == '📋 Templates/Kisi.md':
-                restore = actual
-            if not unchanged(actual, decode(item['new']), restore):
-                if actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
-                    restore = _merge_json(decode(item['new']), actual, restore)
-                else:
-                    raise ValueError('rollback conflict: changed managed file ' + item['name'] +
-                                     (' (deleted)' if actual is None else ' (content differs)'))
+            restore = _rollback_restore(item, actual)
             operations.append(dict(item, old=encode(actual), new=encode(restore), old_mode=item.get('new_mode'), new_mode=item.get('old_mode'),
                                    # A merged settings file holds edits made after the update: keep its new mtime.
                                    new_mtime=item.get('old_mtime') if restore == decode(item['old']) else None))

@@ -256,6 +256,16 @@ class ReapplyTest(unittest.TestCase):
         doctor = self.beyin('--human', 'doctor').stdout.decode('utf-8')
         self.assertIn('update --reapply', doctor)
 
+    def test_parts_and_doctor_agree_without_an_install_record(self):
+        self.exclude(SKILL)
+        record = self.state / 'v3-install.json'
+        record.rename(self.state / 'v3-install.json.aside')
+        try:
+            self.assertEqual(self.beyin_json('parts')['pending_exclusions'], [SKILL])
+            self.assertEqual(self.pending(), [SKILL])
+        finally:
+            (self.state / 'v3-install.json.aside').rename(record)
+
     def test_off_parts_file_is_not_written_by_a_reapply(self):
         self.updated()
         companion = self.vault / '🔮 850-Companion'
@@ -274,10 +284,14 @@ class ReapplyTest(unittest.TestCase):
         self.fresh()
         for step in steps:
             step()
-        return tree(self.vault), (self.state / 'v3-install.json').read_bytes()
+        return self.installed_state()
+
+    def installed_state(self):
+        # Digests, not bytes: a failing comparison of the whole record would stall in difflib.
+        return tree(self.vault), hashlib.sha256((self.state / 'v3-install.json').read_bytes()).hexdigest()
 
     def assert_previous_release(self, expected):
-        self.assertEqual((tree(self.vault), (self.state / 'v3-install.json').read_bytes()), expected)
+        self.assertEqual(self.installed_state(), expected)
         self.assertEqual(self.version(), '3.0.0')
         self.assertFalse((self.state / 'last-update.json').exists())
         doctor = self.beyin_json('doctor')
@@ -332,7 +346,17 @@ class ReapplyTest(unittest.TestCase):
         self.rolled_back()
         self.assert_previous_release(expected)
 
-    def test_without_an_update_record_reapply_writes_no_rollback_record(self):
+    def test_a_fresh_install_record_makes_rollback_an_uninstall(self):
+        # A fresh install writes its own record (from 0.0.0): rollback after a reapply uninstalls.
+        self.exclude(SKILL)
+        plan = self.plan(self.same)
+        self.assertEqual((plan['rollback'], plan['rollback_version']), ('previous', '0.0.0'))
+        self.reapply(self.same)
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'uninstalled')
+        self.assertFalse((self.vault / '.beyin-version').exists())
+
+    def test_after_a_rollback_reapply_writes_no_rollback_record(self):
+        # The only state without a record: a rollback deleted it.
         self.scenario(self.updated, self.rolled_back)
         self.assertFalse((self.state / 'last-update.json').exists())
         self.exclude(SKILL)
@@ -425,6 +449,128 @@ class ReapplyTest(unittest.TestCase):
             connection.close()
         self.assertEqual(tree(self.vault), before)
         self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_reapply_does_not_rewrite_the_version_stamp(self):
+        self.updated()
+        stamp = self.vault / '.beyin-version'
+        stamp.write_bytes(b'3.0.1\r\n')
+        self.exclude(SKILL)
+        self.assertEqual(self.reapply()['status'], 'reapplied')
+        self.assertEqual(stamp.read_bytes(), b'3.0.1\r\n')
+
+    def test_a_record_of_another_vault_is_refused_without_writes(self):
+        self.updated()
+        path = self.state / 'last-update.json'
+        record = json.loads(path.read_text(encoding='utf-8'))
+        record['vault'] = str(self.root / 'another vault')
+        path.write_text(json.dumps(record), encoding='utf-8', newline='\n')
+        self.exclude(SKILL)
+        before = self.both()
+        for preview in (True, False):
+            with self.subTest(preview=preview), self.assertRaisesRegex(ValueError, 'does not belong'):
+                self.module.update(self.vault, self.state, self.next, preview=preview, reapply=True)
+            self.assertEqual(self.both(), before)
+
+    def test_a_reapply_never_runs_the_v2_cutover(self):
+        self.updated()
+        self.exclude(SKILL)
+        self.interrupted()
+        calls = []
+
+        class Cutover:
+            @staticmethod
+            def finalize_migration(*args):
+                calls.append(args)
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def guard(*args):
+            yield Cutover, {}
+
+        with patch.object(self.module, '_migration_guard', guard):
+            self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'recovered')
+        self.assertEqual(calls, [])
+        record = json.loads((self.state / 'last-update.json').read_text(encoding='utf-8'))
+        self.assertEqual((record['from_version'], record['to_version']), ('3.0.0', '3.0.1'))
+
+    def test_a_recovery_before_a_mismatch_is_reported_not_hidden(self):
+        # An update to 3.0.1 stopped part way: the stamp still says 3.0.0, so the 3.0.0 package
+        # passes the first check; the reapply finishes the update first and then refuses.
+        def crash(phase, index=None):
+            if phase == 'after_replace' and index == 1:
+                raise OSError('Synthetic update interruption')
+        with patch.object(self.module, 'transaction_hook', side_effect=crash):
+            with self.assertRaises(OSError):
+                self.module.update(self.vault, self.state, self.next)
+        self.assertEqual(self.version(), '3.0.0')
+        done = self.beyin('--human', 'update', '--reapply', '--package', self.same, code=1)
+        text = done.stderr.decode('utf-8')
+        self.assertEqual(self.version(), '3.0.1')
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertNotIn('Hiçbir şey yazılmadı', text)
+        self.assertIn('tamamlandı', text)
+        self.assertIn('3.0.1', text)
+
+    # Bulgu 1: a file the user changed after the update ------------------------------------------
+    def user_hook(self):
+        path = self.vault / '.agents/hooks.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['user-own'] = {'SessionStart': [{'type': 'command', 'command': 'echo user'}]}
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8', newline='\n')
+
+    def user_paragraph(self):
+        path = self.vault / 'AGENTS.md'
+        path.write_bytes(path.read_bytes() + b'\nZZMARKER user paragraph outside the block.\n')
+
+    def test_a_user_key_in_a_merged_settings_file_survives_like_without_reapply(self):
+        hooks = self.vault / '.agents/hooks.json'
+        self.scenario(self.updated, self.user_hook, lambda: self.exclude('harnesses/antigravity'), self.rolled_back)
+        expected = hooks.read_bytes()
+        self.assertIn('user-own', json.loads(expected))
+        self.scenario(self.updated, self.user_hook, lambda: self.exclude('harnesses/antigravity'))
+        plan = self.plan()
+        self.assertEqual(plan['rollback_conflicts'], [])
+        self.reapply()
+        self.assertNotIn('beyin-v3', json.loads(hooks.read_bytes()))
+        self.rolled_back()
+        self.assertEqual(hooks.read_bytes(), expected)
+
+    def test_a_user_paragraph_stops_rollback_like_without_reapply(self):
+        agents = self.vault / 'AGENTS.md'
+        self.scenario(self.updated, self.user_paragraph, lambda: self.exclude('agents_block'))
+        before = self.both()
+        with self.assertRaises(ValueError) as expected:
+            self.module.rollback(self.vault, self.state)
+        self.assertEqual(self.both(), before)
+        self.scenario(self.updated, self.user_paragraph, lambda: self.exclude('agents_block'))
+        plan = self.plan()
+        self.assertEqual(plan['rollback_conflicts'], ['AGENTS.md'])
+        human = self.beyin('--human', 'update', '--reapply', '--plan', '--package', self.next).stdout.decode('utf-8')
+        self.assertEqual(len([line for line in human.splitlines() if 'AGENTS.md' in line and 'rollback' in line.lower()]), 1)
+        result = self.reapply()
+        self.assertEqual(result['rollback_conflicts'], ['AGENTS.md'])
+        self.assertIn(b'ZZMARKER', agents.read_bytes())
+        for _ in range(2):  # a second reapply keeps the conflict, never the overwrite
+            self.exclude(KIRO)
+            self.assertEqual(self.reapply()['rollback_conflicts'], ['AGENTS.md'])
+        before = self.both()
+        with self.assertRaises(ValueError) as actual:
+            self.module.rollback(self.vault, self.state)
+        self.assertEqual(str(actual.exception), str(expected.exception))
+        self.assertIn('rollback conflict: changed managed file AGENTS.md', str(actual.exception))
+        self.assertEqual(self.both(), before)
+        self.assertIn(b'ZZMARKER', agents.read_bytes())
+
+    def test_a_user_change_and_two_reapplies_still_roll_back_the_merged_file(self):
+        hooks = self.vault / '.agents/hooks.json'
+        self.scenario(self.updated, self.user_hook, lambda: self.exclude('harnesses/antigravity', SKILL),
+                      self.rolled_back)
+        expected = tree(self.vault)
+        self.scenario(self.updated, self.user_hook, lambda: self.exclude('harnesses/antigravity'), self.reapply,
+                      lambda: self.exclude(SKILL), self.reapply, self.rolled_back)
+        self.assertEqual(tree(self.vault), expected)
+        self.assertIn('user-own', json.loads(hooks.read_bytes()))
 
     def test_parallel_reapplies_are_serialized(self):
         self.updated()

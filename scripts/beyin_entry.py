@@ -917,12 +917,15 @@ def reapply_text(result):
     if result.get('install_record_changed') and not result.get('files'):
         lines.append('Yalnız kurulum kaydı ' + ('güncellenecek.' if plan else 'güncellendi.'))
     if result.get('trust_review_files'):
-        lines.append('Kanca onayı gerek' + ('ecek: ' if plan else 'iyor: ') + ', '.join(result['trust_review_files']))
+        lines.append(trust_review_line(result['trust_review_files']))
     if result.get('rollback') == 'previous':
         previous = result.get('rollback_version')
-        lines.append('Geri dönüş: ' + command + ' beyin.py rollback ' +
-                     ('kurulumu geri alır' if previous in (None, '0.0.0') else plain_text(previous) + ' sürümüne döner') +
+        lines.append('Geri dönüş: "' + command + ' beyin.py rollback" ' +
+                     ('kurulumu geri alır' if previous in (None, '0.0.0') else 'önceki sürüme (' + plain_text(previous) + ') döner') +
                      '; bu yeniden uygulama da onunla geri alınır.')
+        if result.get('rollback_conflicts'):
+            lines.append('Rollback şu dosyalarda çakışmayla durur, çünkü güncellemeden sonra değiştirdiniz; dosyaya dokunmaz: ' +
+                         ', '.join(plain_text(name) for name in result['rollback_conflicts']) + '.')
     else:
         lines.append('Geri alma kaydı yok: geri dönmek için ayarı eski haline getirin (' + command +
                      ' beyin.py preferences --include-component ya da --exclude-component) ve yeniden uygulayın.')
@@ -937,9 +940,14 @@ def reapply_error_text(message):
         return None
     installed, _, rest = message[len(prefix):].partition(', package ')
     package = rest.partition(';')[0]
-    return ('Yeniden uygulama yalnız kurulu sürümün paketiyle çalışır: kurulu ' + plain_text(installed) + ', paket ' +
-            plain_text(package) + '. Önce güncelleyin ya da ' + plain_text(installed) +
-            ' paketini --package ile verin. Hiçbir şey yazılmadı.')
+    finished = rest.rpartition('; an interrupted ')[2].partition(' was finished first')[0] if ' was finished first' in rest else None
+    text = ('Yeniden uygulama yalnız kurulu sürümün paketiyle çalışır: kurulu ' + plain_text(installed) + ', paket ' +
+            plain_text(package) + '. Önce güncelleyin ya da ' + plain_text(installed) + ' paketini --package ile verin.')
+    if finished is None:
+        return text + ' Hiçbir şey yazılmadı.'
+    names = {'update': 'güncelleme', 'rollback': 'geri alma', 'uninstall': 'kaldırma'}
+    return ('Önce yarım kalan ' + names.get(finished, 'işlem') + ' tamamlandı; kurulu sürüm artık ' +
+            plain_text(installed) + '. ' + text)
 
 
 def human_result(result, command, installed_version=None):
