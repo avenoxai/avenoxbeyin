@@ -8,7 +8,9 @@ order than the phrase's, so the wallet check fails in document order. Reading th
 from the numbers failed five review rounds (numbers inside keys, a number one level above
 the word, two numbered groups in one request), so it is not done: a run of twelve list words
 or more that is numbered, laid out as a card, or made of one word per key or record is masked
-whole, without the check, exactly as 3.25.0 masked it. The differential property below
+whole, without the check, exactly as 3.25.0 masked it. In a request, a number between the
+values of a run (a number field of a record, a number key one level above a row, numbers
+between the words of an array) counts like a digit between the words of a text run. The differential property below
 generates such layouts from independent choices and checks that every phrase 3.25.0 masked
 in them is masked here. Phrases come from fixed seeds and hold no funds.
 """
@@ -79,6 +81,18 @@ def sorted_keys(mapping):
     return json.loads(json.dumps(mapping, sort_keys=True))
 
 
+def card_rows(words):
+    """(row number, left word, right word) of a two-column card."""
+    half = len(words) // 2
+    return [(i + 1, words[i], words[i + half]) for i in range(half)]
+
+
+def card_order(words):
+    """(number, word) in the order a two-column card is read row by row."""
+    return [(n + k * (len(words) // 2), w)
+            for n, a, b in card_rows(words) for k, w in enumerate((a, b))]
+
+
 TEXT = {
     'a two-column card, row by row': card,
     'a two-column card as a Markdown table': table,
@@ -112,6 +126,28 @@ FACTS = {
         {'n': n, 'w': w} for n, w in sorted((str(i + 1), w) for i, w in enumerate(words))]},
     'a small numbered map next to the phrase map': lambda words: {
         'tags': {'1': 'music', '2': 'video', '3': 'travel'}, 'words': sorted_map(words)},
+    # Review 6: the row number as a sibling value (an int or a decimal string, which is not
+    # read as a word), or as a key one level above a row of two words.
+    'records with an int row number and a row string': lambda words: {'card': [
+        {'row': n, 'words': f'{a} {b}'} for n, a, b in card_rows(words)]},
+    'records with a string row number and a row string': lambda words: {'card': [
+        {'row': str(n), 'words': f'{a} {b}'} for n, a, b in card_rows(words)]},
+    'records with an int row number after a row list': lambda words: {'card': [
+        {'words': [a, b], 'row': n} for n, a, b in card_rows(words)]},
+    'a number key above a record with a row string': lambda words: {'card': {
+        str(n): {'words': f'{a} {b}'} for n, a, b in card_rows(words)}},
+    'a number key above a record with a row list': lambda words: {'card': {
+        str(n): {'row': [a, b]} for n, a, b in card_rows(words)}},
+    'a flat array, string numbers between the words': lambda words: {'card': [
+        part for n, a, b in card_rows(words)
+        for part in (str(n), a, str(n + len(words) // 2), b)]},
+    'a flat array, int numbers between the words': lambda words: {'card': [
+        part for n, a, b in card_rows(words) for part in (n, a, n + len(words) // 2, b)]},
+    'records with an int number and a one-word list, in card order': lambda words: {'card': [
+        {'n': n, 'w': [w]} for n, w in card_order(words)]},
+    'records with a string number and a one-word list, sorted as strings': lambda words: {
+        'card': [{'n': n, 'w': [w]} for n, w in sorted(
+            (str(i + 1), w) for i, w in enumerate(words))]},
 }
 
 
@@ -204,6 +240,15 @@ class NumberedPhraseTest(unittest.TestCase):
                 for words in lists[:20]:
                     self.assertIsNotNone(secret_field({'facts': {
                         f'k{i}': w for i, w in enumerate(words)}}, self.state, ''))
+                    # A number between two halves of the list is a list number (review 6).
+                    self.assertIsNotNone(secret_field({'facts': {
+                        'tags': words[:size // 2], 'count': 3, 'labels': words[size // 2:]}},
+                        self.state, ''))
+                # A number before or after the list is not between its words: still checked.
+                framed = sum(secret_field({'facts': {'year': 2024, 'tags': words, 'count': 3}},
+                                          self.state, '') is not None for words in lists)
+                self.assertEqual(framed, sum(secret_field({'facts': {'tags': words}}, self.state, '')
+                                             is not None for words in lists))
         # Fewer than twelve entries leave the rest of the run to the check.
         self.assertIsNone(secret_field({'facts': {
             'tags': ['music', 'video', 'travel', 'health', 'family', 'work', 'home', 'food',
@@ -293,17 +338,36 @@ def request_case(rng, words):
     """A numbered or keyed phrase in a request: (facts, paths of the phrase words)."""
     prefix = rng.choice(KEY_PREFIXES)
     pad, as_strings = rng.random() < 0.5, rng.random() < 0.5
-    shape = rng.choice(('value', 'record', 'records', 'numbered rows', 'rows'))
+    shape = rng.choice(('value', 'record', 'records', 'numbered rows', 'rows',
+                        'number field', 'number key above a row', 'numbers between'))
+    # Review 6: the number as an int or as a string, the row as one string or a list, the
+    # number field before or after the row.
+    as_int, row_string, number_first = (rng.random() < 0.5 for _ in range(3))
+
+    def label(text):
+        return int(text) if as_int else text
 
     def numbered(chosen):
         labels, order = numbers(len(chosen), pad, as_strings)
+        half = (len(chosen) + 1) // 2
+        rows = [chosen[i:i + 1] + chosen[i + half:i + half + 1] for i in range(half)]
+        if shape == 'numbers between':
+            # A flat array, each word after its number, read row by row as on the card.
+            return [part for i in range(half) for k in (i, i + half) if k < len(chosen)
+                    for part in (label(labels[k]), chosen[k])]
+        if shape in ('number field', 'number key above a row'):
+            labels, order = numbers(half, pad, as_strings)
+            cells = [' '.join(row) if row_string else row for row in rows]
+            if shape == 'number key above a row':
+                return {prefix + labels[i]: ({'words': cells[i]} if row_string else {'row': cells[i]})
+                        for i in order}
+            return [({'row': label(labels[i]), 'words': cells[i]} if number_first
+                     else {'words': cells[i], 'row': label(labels[i])}) for i in order]
         if shape == 'record':
             return {prefix + labels[i]: {'word': chosen[i]} for i in order}
         if shape == 'records':
             return [{'n': labels[i], 'w': chosen[i]} for i in order]
         if shape in ('numbered rows', 'rows'):
-            half = (len(chosen) + 1) // 2
-            rows = [chosen[i:i + 1] + chosen[i + half:i + half + 1] for i in range(half)]
             if shape == 'rows':
                 return rows
             labels, order = numbers(half, pad, as_strings)

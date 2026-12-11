@@ -990,19 +990,31 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     therefore masked whole, as 3.25.0 did, when it holds twelve list words or more from
     entries: a value under a key that carries a number (`"7"`, `word7`, `kelime_07`, or a
     row under such a key), a one-word value of a map or of a record, or a one-word cell of a
-    row (a list inside a list). The numbers themselves are not read.
+    row (a list inside a list). It is also masked whole when a number stands between its
+    first and last string in document order, as a digit between the words of a text run
+    does (see _PHRASE_LAYOUT): a number value, a string that is only a number, or a key that
+    carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
+    `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
     # (path, item, named: under a label key, numbered: under a key with a number, in_list: an
     # element of a list, entry: a one-word string here is an entry of a map, record or row)
-    leaves, stack = [], [((), value, False, False, False, False)]
+    # marks: numbers met so far in document order (number values, number-only strings, keys
+    # with a number); each leaf keeps the count met up to it.
+    leaves, stack, marks = [], [((), value, False, False, False, False)], 0
     while stack:
         path, item, named, numbered, in_list, entry = stack.pop()
+        marks += numbered
         if isinstance(item, str):
             bare = item.strip()
             if bare and not bare.isdecimal():
-                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1)))
+                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1),
+                               marks))
+            elif bare:
+                marks += 1
+        elif isinstance(item, (int, float)) and not isinstance(item, bool):
+            marks += 1
         elif isinstance(item, dict):
             stack.extend(((*path, name), child,
                           named or (isinstance(name, str) and bool(_PHRASE_LABEL.search(name))),
@@ -1016,10 +1028,10 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     if len(leaves) < 2:
         return []
     starts, offset = [], 0
-    for _, text, _, _ in leaves:
+    for leaf in leaves:
         starts.append(offset)
-        offset += len(text) + 1
-    joined = '\n'.join(text for _, text, _, _ in leaves)
+        offset += len(leaf[1]) + 1
+    joined = '\n'.join(leaf[1] for leaf in leaves)
     positions = []
     probe = _without_format(joined, positions)
 
@@ -1033,14 +1045,18 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             index += 1
 
     def whole(start, end):
-        entries = 0
+        entries, first, last = 0, None, None
         for index, low, high in touched(start, end):
-            _, text, named, entry = leaves[index]
+            _, text, named, entry, _ = leaves[index]
             if named:
                 return True
             if entry:
                 entries += len(_PHRASE_TOKEN.findall(text, low, high))
-        return entries >= _PHRASE_MIN_WORDS
+            first = index if first is None else first
+            last = index
+        # A number between the first and the last string of the run.
+        return entries >= _PHRASE_MIN_WORDS or (
+            first is not None and leaves[last][4] > leaves[first][4])
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
             for match in _RECOVERY_PHRASE.finditer(probe, whole)]
