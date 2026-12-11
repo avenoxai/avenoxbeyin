@@ -89,7 +89,7 @@ def ayarlar():
     try:
         adres = adres_kurali(os.environ.get("TYPESAFE_BASE_URL", "https://api.typesafe.ai"))
     except ValueError:
-        sys.exit("TYPESAFE_BASE_URL kabul edilmedi: yalnız https ya da bu makinedeki (127.0.0.1, localhost) "
+        sys.exit("TYPESAFE_BASE_URL kabul edilmedi: yalnız https ya da bu makinedeki (localhost, 127.0.0.1, [::1]) "
                  "http adresi olabilir; kullanıcı adı, sorgu ve parça içeremez. Gönderim yapılmadı.")
     return key, adres, acici(adres)  # açıcı yönlendirmeyi reddeder; anahtar başka adrese gitmez
 

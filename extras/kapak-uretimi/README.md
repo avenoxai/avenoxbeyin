@@ -67,6 +67,11 @@ bir örnek iş: [ornek](ornek/).
   Özel ya da başkasına ait görselleri referans verirken (API ve Codex yolu) bunu bil.
 - Anahtar yalnız `OPENAI_API_KEY` ortam değişkeninden okunur. Hiçbir dosyaya, loga ya da manifest'e
   yazılmaz; API'nin hata mesajındaki anahtar parçaları da silinir. Anahtarı sohbete yapıştırma.
+- `--api-url` https olmalıdır; düz http yalnız bu makinedeki bir test sunucusu için kabul edilir:
+  `http://localhost:<port>`, `http://127.0.0.1:<port>` ya da `http://[::1]:<port>`. `localhost` adı hiç
+  çözülmez (hosts dosyası ya da DNS onu başka yere gösterebilir); istek önce 127.0.0.1'e, orada dinleyen
+  yoksa [::1]'e gider. Bu yerel istekler tanımlı proxy'yi kullanmaz, yönlendirme izlenmez. Başka adlar
+  (`ornek.localhost`, `localhost.localdomain` dahil) düz http ile reddedilir.
 - Codex yolu ajanı `workspace-write` ile çalıştırır: ajanın kabuk komutları yalnız o işe ayrılmış geçici
   bir klasöre yazabilir (geçici klasörün geri kalanı ve `/tmp` dahil değil), ağa çıkamaz. Görseli çıktı
   klasörüne betik kopyalar; ajanın klasörüne koyduğu bağlantı ya da düz olmayan dosya kabul edilmez. Betiğin
