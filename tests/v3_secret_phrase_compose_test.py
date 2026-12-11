@@ -5,8 +5,9 @@ character references are dropped or decoded before any rule runs. The phrase det
 see the same text everywhere it decides something: the words of a run, the list numbers of a
 card (written as `&#49;` or with a zero-width character after them), the one-word entries of a
 map, and the label key above a list. A passphrase is a secret name, and a run of list words
-named one is masked whole like a named recovery phrase. Phrases come from fixed seeds and
-hold no funds.
+named one is masked whole like a named recovery phrase. A list number counts in any digit
+glyph that str.isdigit() accepts (superscript, circled, parenthesized), in a key, in a value
+of its own and in text. Phrases come from fixed seeds and hold no funds.
 """
 from pathlib import Path
 import hashlib
@@ -182,6 +183,103 @@ class ComposedPhraseTest(unittest.TestCase):
                                   self.state, '') is not None for words in lists)
         self.assertEqual(hidden, plain)
         self.assertLess(plain, len(lists) * 0.15)
+
+
+SUPERSCRIPT = dict(zip('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹'))
+
+
+def superscript(n):
+    return ''.join(SUPERSCRIPT[d] for d in str(n))
+
+
+def circled(n):
+    # Only the circled digits 0 to 9 are digits for isdigit(); ⑩ and up are numbers.
+    return ''.join('⓪' if d == '0' else chr(0x2460 + int(d) - 1) for d in str(n))
+
+
+def parenthesized(n):
+    return ''.join('⓪' if d == '0' else chr(0x2474 + int(d) - 1) for d in str(n))
+
+
+GLYPHS = {'superscript': superscript, 'circled': circled, 'parenthesized': parenthesized,
+          'superscript as a reference': lambda n: ref(superscript(n))}
+
+GLYPH_FACTS = {
+    'row lists under numbered keys': lambda w, g: {g(i): [a, b] for i, (a, b) in enumerate(rows(w), 1)},
+    'row strings under numbered keys': lambda w, g: {g(i): f'{a} {b}' for i, (a, b) in enumerate(rows(w), 1)},
+    'keys sorted as strings': lambda w, g: json.loads(json.dumps(
+        {f'word{g(i)}': x for i, x in enumerate(w, 1)}, sort_keys=True)),
+    'numbers between the rows of an array': lambda w, g: [
+        x for i, (a, b) in enumerate(rows(w), 1) for x in (g(i), a, b)],
+    'records with a row number': lambda w, g: [
+        {'row': g(i), 'words': f'{a} {b}'} for i, (a, b) in enumerate(rows(w), 1)],
+}
+GLYPH_TEXT = {
+    'card, number before each row': lambda w, g: '\n'.join(
+        f'{g(i)} {a} {b}' for i, (a, b) in enumerate(rows(w), 1)),
+    'card, both columns numbered': lambda w, g: '\n'.join(
+        f'{g(i)}. {a} {g(i + len(w) // 2)}. {b}' for i, (a, b) in enumerate(rows(w), 1)),
+}
+
+
+class DigitGlyphTest(unittest.TestCase):
+    """Review 7 nit 1: a key numbered with a digit outside ASCII was missed (47 of 50 at 12
+    words) because the numbered-key test looked for \\d only. The same holds for a value
+    that is only such a number and for a list number in text."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name) / 'state'
+
+    def test_the_digit_class_is_what_isdigit_accepts(self):
+        import re
+        import beyin_v3_secrets as secrets
+        digit = re.compile(secrets._PHRASE_DIGIT)
+        self.assertEqual([hex(code) for code in range(0x110000)
+                          if bool(digit.fullmatch(chr(code))) != chr(code).isdigit()], [])
+
+    def test_a_card_numbered_with_digit_glyphs_is_refused(self):
+        from beyin_v3_jev import _safe
+        store = types.SimpleNamespace(state_dir=self.state)
+        for glyph, number in GLYPHS.items():
+            for name, make in GLYPH_FACTS.items():
+                for size in (12, 24):
+                    with self.subTest(glyph=glyph, shape=name, size=size):
+                        missed = [seed for seed in SEEDS if secret_field(
+                            {'text': 'Not.', 'metadata': {'facts': make(phrase(size, seed), number)}},
+                            self.state, '') is None]
+                        self.assertEqual(missed, [])
+                        with self.assertRaises(Exception):
+                            _safe(store, {'facts': make(phrase(size, 0), number)})
+
+    def test_a_text_card_numbered_with_digit_glyphs_is_masked(self):
+        for glyph, number in GLYPHS.items():
+            for name, make in GLYPH_TEXT.items():
+                for size in (12, 24):
+                    with self.subTest(glyph=glyph, shape=name, size=size):
+                        missed = []
+                        for seed in SEEDS:
+                            words = phrase(size, seed)
+                            text = make(words, number)
+                            if self.visible(redact(text, self.state)[0], words):
+                                missed.append(seed)
+                        self.assertEqual(missed, [])
+
+    def visible(self, text, words):
+        out = text.lower()
+        return [x for x in words if len(x) > 4 and x not in 'redacted' and x in out]
+
+    def test_a_footnote_mark_on_a_word_does_not_make_a_list_whole(self):
+        # A superscript glued to a word is part of that word, as a digit is: the word is not
+        # a list word, and a plain list keeps its checked rate.
+        rng = random.Random(7107)
+        vocabulary = [w for w in WORDS if len(w) <= 6]
+        lists = [rng.sample(vocabulary, 12) for _ in range(150)]
+        plain = sum(redact(' '.join(words), self.state)[1] > 0 for words in lists)
+        marked = sum(redact(' '.join(words[:5] + [words[5] + '¹'] + words[6:]), self.state)[1] > 0
+                     for words in lists)
+        self.assertLessEqual(marked, plain)
 
 
 if __name__ == '__main__':

@@ -374,8 +374,15 @@ _URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
 _PHRASE_WORD = r"(?<![^\W_])(?:[a-z]{3,8}|[A-Z][a-z]{2,7}|[A-Z]{3,8})(?![^\W_])"
 _PHRASE_FILL = r"""(?:[^\S\r\n]|[,;./|"'`()\[\]*+•–—·◦▪#-]){0,16}"""
 _PHRASE_QUOTE = r"(?:[^\S\r\n]{0,16}>){0,8}"
+# A list number may be written in any digit glyph, as str.isdigit() reads one: a decimal
+# digit (\d) or a superscript, subscript, circled, parenthesized or full-stop digit (¹, ₁,
+# ①, ⑴, ⒈, ❶). These are the characters isdigit() accepts beyond \d.
+_PHRASE_DIGIT = (r"[\d\u00b2\u00b3\u00b9\u1369-\u1371\u19da\u2070\u2074-\u2079\u2080-\u2089"
+                 r"\u2460-\u2468\u2474-\u247c\u2488-\u2490\u24ea\u24f5-\u24fd\u24ff\u2776-\u277e"
+                 r"\u2780-\u2788\u278a-\u2792\U00010a40-\U00010a43\U00010e60-\U00010e68"
+                 r"\U00011052-\U0001105a\U0001f100-\U0001f10a]")
 _PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHRASE_FILL
-               + r"){0,2}(?:\d{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
+               + r"){0,2}(?:" + _PHRASE_DIGIT + r"{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
 _PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
 _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 # A numbered list or a card: a list number before or after a word (`13. `, `| 13 | `,
@@ -385,8 +392,7 @@ _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 # it (a card in two columns typed row by row, numbers sorted as strings: 1, 10, 11, 2, ...).
 # A run laid out like this is masked whole, as 3.25.0 did, without the check and without
 # reading the numbers.
-_PHRASE_LAYOUT = re.compile(r"\d|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
-_PHRASE_DIGIT = re.compile(r"\d")
+_PHRASE_LAYOUT = re.compile(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
 _PHRASE_MIN_WORDS = 12
 _BIP39_WORDS = None
 # A recovery-phrase label (English or Turkish) shortly before a run, or an object key on the
@@ -1220,9 +1226,10 @@ def recovery_phrase_paths(value, sequences=(list, tuple)):
 
 
 def _numbered_key(name):
-    """True for an object key that carries a number (`7`, `"7"`, `word7`, `kelime_07`)."""
+    """True for an object key that carries a number (`7`, `"7"`, `word7`, `kelime_07`), in
+    any digit glyph (`¹`, `①`)."""
     return (isinstance(name, (int, float)) and not isinstance(name, bool)) or (
-        isinstance(name, str) and bool(_PHRASE_DIGIT.search(name)))
+        isinstance(name, str) and any(c.isdigit() for c in name))
 
 
 def recovery_phrase_spans(value, sequences=(list, tuple)):
@@ -1263,7 +1270,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             bare = item.strip()
             if len(bare) <= 64:
                 bare = _without_format(bare).strip()
-            if bare and not bare.isdecimal():
+            if bare and not bare.isdigit():
                 leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1),
                                marks))
             elif bare:
