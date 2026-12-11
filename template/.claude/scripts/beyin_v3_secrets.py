@@ -254,11 +254,14 @@ _PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHR
                + r"){0,2}(?:\d{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
 _PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
 _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
-# The list number right before a word (`13. `, `| 13 | `, `"13": "`), read at the end of the
-# gap in front of it. A backup card in two columns typed row by row, or a map whose keys were
-# sorted as strings (1, 10, 11, 2, ...), gives the phrase order only through these numbers.
-_PHRASE_NUMBER = re.compile(r"(?<!\d)(\d{1,3})[\"']?:?" + _PHRASE_FILL + r"\Z")
-_PHRASE_NUMBER_REACH = 24
+# A numbered list or a card: a list number before or after a word (`13. `, `| 13 | `,
+# `"13": "`, `shift (1)`), table cells, or a column gap (a tab, or two spaces or more)
+# between two words of a line; indentation and trailing spaces are not a column. The wallet
+# check needs the words in the order the wallet wrote them, and such a layout does not keep
+# it (a card in two columns typed row by row, numbers sorted as strings: 1, 10, 11, 2, ...).
+# A run laid out like this is masked whole, as 3.25.0 did, without the check and without
+# reading the numbers.
+_PHRASE_LAYOUT = re.compile(r"\d|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
 _PHRASE_DIGIT = re.compile(r"\d")
 _PHRASE_MIN_WORDS = 12
 _BIP39_WORDS = None
@@ -275,7 +278,6 @@ _PHRASE_LABEL_REACH = 80
 _PHRASE_BIP39_SIZES = (12, 15, 18, 21, 24)
 _PHRASE_ELECTRUM_SIZES = (12, 13)
 _PHRASE_ELECTRUM_PREFIXES = ('01', '100', '101', '102')
-_PHRASE_NUMBERED_SIZES = frozenset(_PHRASE_BIP39_SIZES + _PHRASE_ELECTRUM_SIZES)
 _PHRASE_WINDOW_MASK = (1 << 11 * 24) - 1
 
 
@@ -376,78 +378,31 @@ def _phrase_ranges(words):
         start = stop + 1
 
 
-def _numbered_orders(text, tokens):
-    """The words of a range in the order of their list numbers, where that is not the
-    layout order: lists of token indexes, one per stretch of consecutive numbers (n, n+1,
-    ...) as long as a phrase. A phrase written with its numbers carries exactly its own
-    numbering, so only the whole stretch is a candidate (see _numbered_valid). A numbered
-    list already in layout order gives nothing (it is read as it stands); a word without a
-    number, or a repeated number, ends a stretch."""
-    numbered = []
-    for k, token in enumerate(tokens):
-        before = tokens[k - 1].end() if k else max(0, token.start() - _PHRASE_NUMBER_REACH)
-        number = _PHRASE_NUMBER.search(text, before, token.start())
-        if number:
-            numbered.append((int(number[1]), k))
-    numbered.sort()
-    stretch = []
-    for at, (number, k) in enumerate(numbered):
-        stretch.append(k)
-        if at + 1 == len(numbered) or numbered[at + 1][0] != number + 1:
-            if (len(stretch) in _PHRASE_NUMBERED_SIZES
-                    and stretch != list(range(stretch[0], stretch[0] + len(stretch)))):
-                yield stretch
-            stretch = []
-
-
-def _numbered_valid(words):
-    """True when the words, all of them, are one phrase that passes its wallet check."""
-    size, value, index = len(words), 0, _bip39_index()
-    for word in words:
-        value = value << 11 | index[word]
-    return ((size in _PHRASE_BIP39_SIZES and _bip39_valid(value, size))
-            or (size in _PHRASE_ELECTRUM_SIZES and _electrum_valid(words)))
-
-
 class _RecoveryPhrase:
     """Shaped like a compiled pattern (finditer, subn), so the redaction loops scan it in
     raw and Cf-normalized text like every other rule."""
 
-    def finditer(self, text, labelled=None):
-        """A run of twelve list words or more is a phrase whole when a recovery-phrase label
-        is close before it (or labelled(start, end) says so), whatever its check; otherwise
-        each window of it that passes a wallet check is one (see _seed_spans), read in the
-        layout order and, when list numbers give another one, in the numbered order."""
+    def finditer(self, text, whole=None):
+        """A run of twelve list words or more is masked whole, whatever its check, when a
+        recovery-phrase label is close before it, when it is laid out as a numbered list or
+        a card (see _PHRASE_LAYOUT), or when whole(start, end) says so (a label key or one
+        word per entry in a request, see recovery_phrase_spans). Otherwise each window of it
+        that passes a wallet check is a phrase (see _seed_spans)."""
         for run in _PHRASE_RUN.finditer(text):
             words = [word.lower() for word in _PHRASE_TOKEN.findall(text, run.start(), run.end())]
             ranges = list(_phrase_ranges(words))
             if not ranges:
                 continue
             tokens = list(_PHRASE_TOKEN.finditer(text, run.start(), run.end()))
-            spans = []
             for start, stop in ranges:
                 first, last = tokens[start].start(), tokens[stop - 1].end()
                 if (_PHRASE_LABEL.search(text[max(0, first - _PHRASE_LABEL_REACH):first])
-                        or (labelled is not None and labelled(first, last))):
-                    spans.append((first, last))
+                        or _PHRASE_LAYOUT.search(text, first, last)
+                        or (whole is not None and whole(first, last))):
+                    yield _PhraseMatch(first, last)
                     continue
-                spans.extend((tokens[start + low].start(), tokens[start + high - 1].end())
-                             for low, high in _seed_spans(words[start:stop]))
-                if _PHRASE_DIGIT.search(text, first, last):
-                    for order in _numbered_orders(text, tokens[start:stop]):
-                        if _numbered_valid([words[start + k] for k in order]):
-                            spans.append((tokens[start + min(order)].start(),
-                                          tokens[start + max(order)].end()))
-            # A phrase read in the numbered order spans the rows it takes its words from, and
-            # can overlap one read in the layout order: merge them, in text order.
-            merged = []
-            for low, high in sorted(spans):
-                if merged and low <= merged[-1][1]:
-                    merged[-1][1] = max(merged[-1][1], high)
-                else:
-                    merged.append([low, high])
-            for low, high in merged:
-                yield _PhraseMatch(low, high)
+                for low, high in _seed_spans(words[start:stop]):
+                    yield _PhraseMatch(tokens[start + low].start(), tokens[start + high - 1].end())
 
     def subn(self, repl, text):
         parts, end, count = [], 0, 0
@@ -1014,14 +969,10 @@ def recovery_phrase_paths(value, sequences=(list, tuple)):
     return [[path for path, _, _ in run] for run in recovery_phrase_spans(value, sequences)]
 
 
-def _key_number(name):
-    """`7: ` for an object key that is a list number (`"7"` or 7, up to three digits), else
-    an empty string."""
-    if isinstance(name, int) and not isinstance(name, bool):
-        name = str(name)
-    if isinstance(name, str) and 0 < len(name) <= 3 and name.isascii() and name.isdigit():
-        return name + ': '
-    return ''
+def _numbered_key(name):
+    """True for an object key that carries a number (`7`, `"7"`, `word7`, `kelime_07`)."""
+    return (isinstance(name, (int, float)) and not isinstance(name, bool)) or (
+        isinstance(name, str) and bool(_PHRASE_DIGIT.search(name)))
 
 
 def recovery_phrase_spans(value, sequences=(list, tuple)):
@@ -1033,38 +984,42 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     order, one per line, and the phrase detector runs once over that text, whatever the
     nesting depth: a phrase is found across values, lists and maps, next to any number of
     sibling tags or enum values. An object key on the path of the values counts as a label
-    (`seed: [...]`). A number key (`"7"`, 7) is read in front of its value as a list number,
-    so a map whose keys were sorted as strings (1, 10, 11, 2, ...) is also read in the
-    numbered order.
+    (`seed: [...]`).
+    A list and a line keep the order their author gave them, so the wallet check can read
+    them; a map or a set of records does not (its keys may come sorted in any way). A run is
+    therefore masked whole, as 3.25.0 did, when it holds twelve list words or more from
+    entries: a value under a key that carries a number (`"7"`, `word7`, `kelime_07`, or a
+    row under such a key), a one-word value of a map or of a record, or a one-word cell of a
+    row (a list inside a list). The numbers themselves are not read.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
-    leaves, stack = [], [((), value, False, '')]
+    # (path, item, named: under a label key, numbered: under a key with a number, in_list: an
+    # element of a list, entry: a one-word string here is an entry of a map, record or row)
+    leaves, stack = [], [((), value, False, False, False, False)]
     while stack:
-        path, item, named, number = stack.pop()
+        path, item, named, numbered, in_list, entry = stack.pop()
         if isinstance(item, str):
             bare = item.strip()
             if bare and not bare.isdecimal():
-                # The key's number stands where a list number would, in front of a value that
-                # starts with a letter; any other value is read as before.
-                leaves.append((path, item, named, number if item[:1].isalpha() else ''))
+                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1)))
         elif isinstance(item, dict):
             stack.extend(((*path, name), child,
                           named or (isinstance(name, str) and bool(_PHRASE_LABEL.search(name))),
-                          _key_number(name))
+                          _numbered_key(name), False, True)
                          for name, child in reversed(item.items()))
         elif isinstance(item, sequences):
-            stack.extend(((*path, index), child, named, '')
+            # A list inside a list, or under a numbered key, is a row of a card.
+            row = in_list or numbered
+            stack.extend(((*path, index), child, named, False, True, row)
                          for index, child in reversed(list(enumerate(item))))
     if len(leaves) < 2:
         return []
-    starts, parts, offset = [], [], 0
-    for _, text, _, number in leaves:
-        offset += len(number)
+    starts, offset = [], 0
+    for _, text, _, _ in leaves:
         starts.append(offset)
-        parts.append(number + text)
         offset += len(text) + 1
-    joined = '\n'.join(parts)
+    joined = '\n'.join(text for _, text, _, _ in leaves)
     positions = []
     probe = _without_format(joined, positions)
 
@@ -1077,11 +1032,18 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
             yield index, max(start - starts[index], 0), min(end - starts[index], len(leaves[index][1]))
             index += 1
 
-    def labelled(start, end):
-        return any(leaves[index][2] for index, _, _ in touched(start, end))
+    def whole(start, end):
+        entries = 0
+        for index, low, high in touched(start, end):
+            _, text, named, entry = leaves[index]
+            if named:
+                return True
+            if entry:
+                entries += len(_PHRASE_TOKEN.findall(text, low, high))
+        return entries >= _PHRASE_MIN_WORDS
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
-            for match in _RECOVERY_PHRASE.finditer(probe, labelled)]
+            for match in _RECOVERY_PHRASE.finditer(probe, whole)]
 
 
 # The BIP39 English wordlist (2048 words, bitcoin/bips bip-0039/english.txt). Its

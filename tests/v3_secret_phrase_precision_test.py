@@ -3,7 +3,9 @@
 A wallet recovery phrase carries its own check: a BIP39 phrase has 12, 15, 18, 21 or 24
 words and a checksum over them, an Electrum seed a version prefix. An ordinary English
 word list (tags, enum values, a grocery list) made only of words from the BIP39 list
-usually has neither, so it stays text unless a recovery-phrase label stands next to it.
+usually has neither, so it stays text unless a recovery-phrase label stands next to it, or
+it is numbered, laid out as a card, or kept one word per key or record (twelve list words or
+more of those are masked whole, as in 3.25.0, see v3_secret_phrase_numbered_test).
 Every window of a phrase length is checked wherever it starts (recall comes first, see
 v3_secret_phrase_recall_test), so a longer list has more windows that can pass by chance:
 the share of ordinary lists still masked is measured here against the documented numbers
@@ -55,12 +57,20 @@ window winter work""".split()
 # windows of 12, so the share is about 1 - exp(-expected passing windows).
 STATED_SHARE = {12: 0.07, 16: 0.35, 20: 0.57, 24: 0.76, 40: 0.97}
 
+# Lists keep the order their author gave them, so the wallet check can tell them apart.
 ORDINARY_FACTS = (
     {'tags': TAGS},
     {'alisveris': GROCERY},
-    ENUM_FACTS,
     {'renkler': ['blue', 'green', 'yellow', 'orange', 'black', 'pink'],
      'malzeme': ['milk', 'bread', 'cheese', 'egg', 'apple', 'butter']},
+    # Fewer than twelve one-word entries next to a list: the run is still checked.
+    {'tags': TAGS[:8], 'status': 'open', 'area': 'health', 'size': 'small'},
+)
+# Twelve one-word entries or more of a map or of records have no order of their own (keys may
+# come sorted in any way), so, as in 3.25.0, they are masked whole: the accepted price of not
+# losing a phrase kept one word per key.
+ENTRY_FACTS = (
+    ENUM_FACTS,
     {f'bayrak_{n}': value for n, value in enumerate(['true', 'false', 'true', 'true', 'false',
                                                      'false', 'true', 'false', 'true', 'true',
                                                      'false', 'true'], 1)},
@@ -97,15 +107,22 @@ class RecoveryPhrasePrecisionTest(unittest.TestCase):
             with self.subTest(facts=facts):
                 self.assertIsNone(secret_field({'text': 'Not.', 'metadata': {'facts': facts}},
                                                self.state, ''))
-                # The advisor gate also reads the keys between the values; twelve enum keys
-                # on the list make 24 list words in a row there, which may pass by chance.
-                if facts is not ENUM_FACTS:
-                    _safe(store, {'facts': facts})
+                _safe(store, {'facts': facts})
                 result = self.engine.note_create(f'notes/liste-{n}.md', 'Not.\n',
                                                  metadata={'facts': facts})
                 self.assertEqual(result['redacted'], 0)
                 stored = (self.vault / result['source']).read_text(encoding='utf-8')
                 self.assertNotIn('[REDACTED]', stored)
+
+    def test_one_word_entries_of_maps_and_records_are_masked_as_before(self):
+        save(self.vault, {'secret_filter': True})
+        for n, facts in enumerate(ENTRY_FACTS):
+            with self.subTest(facts=facts):
+                self.assertIsNotNone(secret_field({'text': 'Not.', 'metadata': {'facts': facts}},
+                                                  self.state, ''))
+                result = self.engine.note_create(f'notes/girdi-{n}.md', 'Not.\n',
+                                                 metadata={'facts': facts})
+                self.assertGreaterEqual(result['redacted'], 1)
 
     def test_ordinary_tag_lists_are_masked_at_the_stated_rate(self):
         # A fixed corpus of tag lists, in a row, as a comma list and as a facts list: the
