@@ -603,7 +603,8 @@ def _within(seconds, function, *args, **kwargs):
     return value
 
 
-def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None):
+def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.0, transport=None, project=None,
+                 observer=None):
     """Per-turn hook path: strict local matches plus a loose lexical pool, judged in one call.
 
     Multiword strict queries require two shared words (one-word queries require one), so
@@ -616,6 +617,12 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     budget, so out of time means the strict result, never a later hook. The checks after the
     answer read only the records involved and fit in AUTO_RESERVE; only a source that changes
     during the call makes the strict pass run again.
+
+    observer (the optional embedding shadow, beyin_v3_embedding_index.HookShadow) only watches,
+    after the provider call has returned: called(advice, pool ids, strict ids, provider of the
+    settings this turn was gated with) and scored(scores, gate passed, thresholds, mode). It copies what it is given, its return values
+    are ignored and its failures are swallowed; nothing of it runs before or during the call, so
+    the request, the cache, the wait and the result are those of a call without it.
     """
     deadline = time.monotonic() + timeout_cap
 
@@ -798,6 +805,11 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     advice = client.evaluate(store.state_dir, query[:AUTO_PROMPT], cards, scope='project:' + project if project else 'auto', purpose='auto_context',
                              source_versions={k: _signature([r])[r['id']] for k, r in keys.items()},
                              transport=transport, timeout_cap=wait, source_guard=_source_guard(store, records, project))
+    if observer is not None:
+        try:
+            observer.called(advice, [r['id'] for r in keys.values()], set(known), mode.get('provider'))
+        except Exception:
+            pass
     # Reapply index-only permissions/scope/supersession too, even on transport failure.
     current = _eligible(store, project, ids={r['id'] for r in records})
     surviving = [current[r['id']] for r in records if r['id'] in current]
@@ -822,6 +834,11 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
              >= (bar['keep'] if r['id'] in known else bar['rescue']))]
     dropped = len([r for r in strict if r not in keep])
     rescued = len([r for r in keep if r['id'] not in known])
+    if observer is not None:
+        try:
+            observer.scored(dict(by_record), passed, dict(bar), advice['mode'])
+        except Exception:
+            pass
     # Laya never reaches `on` (client.SHADOW_ONLY); unmeasured thresholds would only log as well.
     client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',
                                            gate_passed=passed, dropped=dropped, rescued=rescued))

@@ -43,6 +43,8 @@ NOT_COVERED = {
     'ingest', 'note-read', 'feedback', 'goal', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',
     'jev-audit', 'jev-answer', 'history', 'project-scope', 'selftest', 'ingest-server', 'bridge',
     'learn', 'workspace', 'lint', 'moc', 'session-writes', 'session-undo', 'receipt-forget-preview',
+    # Settings and a derived index under state/; vault text is read only through the eligibility gates.
+    'embedding',
 }
 
 

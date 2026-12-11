@@ -2180,12 +2180,25 @@ def main(*, grant_origin=None):
                 if query and not inherited and (state / 'jev.json').exists():
                     remaining = HOOK_BUDGET - (time.monotonic() - started)
                     if remaining >= 0.8:
+                        # Optional embedding shadow (docs/v3/EMBEDDING.md): without embedding.json the
+                        # module is never imported. It only copies what the advisor did after its call
+                        # returned; finish() hands the turn to a detached process and does not wait.
+                        shadow = None
+                        if (state / 'embedding.json').exists():
+                            try:
+                                from beyin_v3_embedding_index import hook_shadow
+                                shadow = hook_shadow(store, query, project)
+                            except Exception:
+                                shadow = None
                         try:
                             from beyin_v3_jev import auto_context
                             context = auto_context(store, args.harness, query, context, budget_chars=limit,
-                                                   timeout_cap=min(2.0, remaining), project=project)
+                                                   timeout_cap=min(2.0, remaining), project=project,
+                                                   **({'observer': shadow} if shadow is not None else {}))
                         except Exception:
                             pass  # an advisor failure must never cost the local context
+                        if shadow is not None:
+                            shadow.finish(context)  # starts the measurement process; never raises
                 # Opt-in abstention (#909): matches that hold too few of the prompt's terms are
                 # withheld behind one short note instead of reading as an answer. Off by default.
                 # The denominator is capped like passage admission's, so a question inside a long,

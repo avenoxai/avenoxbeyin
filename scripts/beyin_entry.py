@@ -99,6 +99,146 @@ def missing_policy_paths(policy):
     return '; bulunamayan: ' + str(missing) if missing else ''
 
 
+EMBEDDING_REASONS = {
+    'jev_not_configured': 'Jev ayarli degil', 'jev_config_invalid': 'jev.json bozuk', 'jev_off': 'Jev kapali',
+    'jev_kill_switch': 'Jev acil kapatmasi acik', 'auto_context_disabled': 'Jev auto_context kapali',
+    'jev_key_missing': 'Jev anahtari yok', 'context_mode_not_turn': "context_mode 'turn' degil",
+    'index_missing': 'indeks yok (embedding index)', 'index_stale': 'indeks baska uc nokta/model icin',
+    'credentials_missing': 'OPENROUTER_API_KEY yok',
+    'jev_provider_local': 'Jev yerel Laya sunucusunu kullaniyor; istem uzak uca gonderilmez',
+    'budget_unavailable': 'gunluk sayac dosyasi okunamiyor',
+}
+EMBEDDING_EXCLUDED = {
+    'private': 'ozel', 'local_only': 'yerelde kalacak (remote_allowed/sensitivity)', 'remote_policy': '.beyin-remote.json',
+    'secret': 'sir taramasi', 'daily': 'daily/', 'receipts': 'receipts/', 'excluded_folder': 'haric klasor',
+    'superseded': 'yerine yenisi gelmis', 'not_eligible': 'guvenilmeyen/degismis/hassas klasor', 'empty': 'bos',
+}
+
+
+def embedding_lines(result):
+    """`embedding status|off|shadow`; reads only reported fields, never a key. ASCII Turkish like jev."""
+    lines = ['Embedding: ' + JEV_MODES.get(result.get('mode'), 'bilinmiyor') +
+             (' (kayitli: ' + JEV_MODES.get(result.get('saved_mode'), 'bilinmiyor') + ')' if result.get('kill_switch') else '') +
+             '; yalniz golge mod: teslim edilen baglam degismez']
+    if not result.get('config_valid', True):
+        lines.append('embedding.json bu surumde kullanilamiyor (' + ascii_text((result.get('diagnostics') or ['?'])[0]) +
+                     '); hicbir sey gonderilmez.')
+        return lines
+    if not result.get('configured'):
+        lines.append('Ayarlanmamis. Acmak icin: beyin.py embedding shadow (uzak) ya da --endpoint local.')
+        return lines
+    endpoint = result.get('endpoint') or {}
+    if endpoint.get('kind') == 'openrouter':
+        lines.append('Uc nokta: OpenRouter ' + ascii_text(endpoint.get('url')) + ' (model ' + ascii_text(endpoint.get('model')) +
+                     '; saglayici yalniz ' + ascii_text(', '.join((endpoint.get('provider_pin') or {}).get('only', []))) + ', ZDR)')
+        lines.append('Anahtar (OPENROUTER_API_KEY): ' + ('var' if result.get('key_present') else 'yok'))
+    else:
+        lines.append('Uc nokta: yerel ' + ascii_text(endpoint.get('url')) + ' (model ' + ascii_text(endpoint.get('model')) +
+                     '; anahtar gerekmez)')
+    index = result.get('index') or {}
+    if index.get('present') and index.get('notes'):
+        lines.append('Indeks: ' + str(index.get('notes')) + ' not; klasorler: ' + ascii_text(', '.join(index.get('folders') or [])) +
+                     ('' if index.get('matches_config') else ' (baska uc nokta/model icin; yeniden indeksle)'))
+    else:
+        lines.append('Indeks: yok; hook ve context --embedding hicbir istem gondermez. Kurmak icin: beyin.py embedding index --folder KLASOR')
+    recent = result.get('last_24h') or {}
+    lines.append('Son 24 saat: ' + str(recent.get('measured_turns', 0)) + ' olculen tur, ' + str(recent.get('query_requests', 0)) +
+                 ' sorgu, ' + str(recent.get('index_requests', 0)) + ' indeks istegi, ' + str(recent.get('degraded', 0)) + ' hata')
+    if recent.get('query_median_latency_ms') is not None:
+        lines.append('Sorgu suresi: ortanca ' + str(round(recent['query_median_latency_ms'])) + ' ms, p95 ' +
+                     str(round(recent.get('query_p95_latency_ms') or 0)) + ' ms')
+    if recent.get('measured_turns'):
+        lines.append('Adaylar (toplam): ' + str(recent.get('candidates', 0)) + ', Jev havuzunda ' + str(recent.get('in_jev_pool', 0)) +
+                     ', teslim edilenlerde ' + str(recent.get('in_delivered', 0)) + ', yeni ' + str(recent.get('new', 0)) +
+                     ', Jev puanladi ' + str(recent.get('jev_judged', 0)) + ', Jev kabul ederdi ' + str(recent.get('jev_accepted', 0)))
+    if recent.get('busy_turns'):
+        lines.append('Olculmeyen tur (ayni anda en cok 2 olcum sureci): ' + str(recent['busy_turns']))
+    if recent.get('cost'):
+        lines.append('Maliyet (OpenRouter bildirimi): ' + str(recent['cost']))
+    budget = result.get('budget_today') or {}
+    if budget:
+        lines.append('Bugunku istek: ' + (str(budget.get('calls')) if budget.get('calls') is not None else 'okunamiyor') +
+                     ' / ' + str(budget.get('limit')))
+    lines.append('Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali'))
+    shadow = result.get('hook_shadow')
+    if isinstance(shadow, dict):
+        if shadow.get('active'):
+            lines.append('Hook: Jev auto_context saglayicisini cagirdigi turlarda istem de embed edilir ve yalniz sayaclar kaydedilir.')
+        else:
+            lines.append('Hook: olcum yapmiyor (' + EMBEDDING_REASONS.get(shadow.get('reason'), ascii_text(shadow.get('reason'))) +
+                         '). Duzeltmek icin: ' + ascii_text(shadow.get('fix')))
+    if result.get('warning'):
+        if (result.get('budget_today') or {}).get('unavailable'):
+            lines.append('Uyari: embedding-budget.json okunamiyor ya da bozuk; hicbir sey gonderilmez (silmek bugunku sayaci sifirlar).')
+        elif result.get('key_present') is False:
+            lines.append('Uyari: OPENROUTER_API_KEY tanimli degil; hicbir sey gonderilmez.')
+        else:
+            lines.append('Uyari: ' + ascii_text(result['warning']))
+    index_file = result.get('index_file')
+    if isinstance(index_file, dict):
+        if index_file.get('deleted'):
+            lines.append('Indeks dosyasi silindi (embedding-index.sqlite3).')
+        elif index_file.get('kept'):
+            lines.append('Indeks dosyasi korundu; silmek icin: beyin.py embedding off --purge')
+    return lines
+
+
+def embedding_index_lines(result):
+    """`embedding index`: the preview (nothing sent) or what --apply sent."""
+    endpoint = result.get('endpoint') or {}
+    where = ('OpenRouter ' if endpoint.get('kind') == 'openrouter' else 'yerel ') + ascii_text(endpoint.get('url')) + \
+        ' (model ' + ascii_text(endpoint.get('model')) + ')'
+    lines = []
+    if result.get('action') == 'preview':
+        lines.append('Onizleme: hicbir sey gonderilmedi.')
+    lines += ['Klasorler: ' + ascii_text(', '.join(result.get('folders') or [])),
+              'Klasorlerdeki not: ' + str(result.get('notes_in_folders', 0)) + ', uygun: ' + str(result.get('eligible', 0)) +
+              ', degismemis: ' + str(result.get('unchanged', 0))]
+    excluded = result.get('excluded') or {}
+    if excluded:
+        lines.append('Gonderilmeyecek: ' + ', '.join(EMBEDDING_EXCLUDED.get(k, ascii_text(k)) + ' ' + str(v)
+                                                     for k, v in excluded.items()))
+    if result.get('action') == 'preview':
+        lines.append('Gonderilecek: ' + str(result.get('to_embed', 0)) + ' not, yaklasik ' + str(result.get('chars', 0)) +
+                     ' karakter, ' + str(result.get('requests', 0)) + ' istek -> ' + where)
+        if result.get('truncated_notes'):
+            lines.append(str(result['truncated_notes']) + ' notun yalniz ilk ' + str(result.get('note_chars_limit')) + ' karakteri gonderilir.')
+        if result.get('to_drop'):
+            lines.append('Indeksten silinecek (yerel): ' + str(result['to_drop']) + ' not')
+        send = result.get('send') or []
+        if send:
+            lines.append('Gonderilecek notlar:')
+            lines.extend('  ' + ascii_text(source) for source in send[:20])
+            if len(send) > 20:
+                lines.append('  +' + str(len(send) - 20) + ' not daha (tam liste: --json, "send").')
+        for code in result.get('blocked') or []:
+            lines.append('Uygulanamaz: ' + ascii_text(code))
+        if result.get('next'):
+            lines.append('Onaylamak icin: ' + ascii_text(result.get('next')))
+    else:
+        lines.append('Gonderildi: ' + str(result.get('embedded', 0)) + ' not, ' + str(result.get('chars_sent', 0)) +
+                     ' karakter, ' + str(result.get('http_requests', 0)) + ' istek -> ' + where +
+                     ('; saglayici: ' + ascii_text(', '.join(result['reported_providers'])) if result.get('reported_providers') else ''))
+        lines.append('Silinen (yerel): ' + str(result.get('dropped', 0)) + ', bekleyen: ' + str(result.get('pending', 0)) +
+                     (' (' + ascii_text(result.get('code')) + ')' if result.get('code') else ''))
+        if result.get('status') == 'stopped':
+            lines.append('Durduruldu (acil kapatma, embedding off ya da ayar degisti): ' + str(result.get('requests_not_sent', 0)) +
+                         ' istek gonderilmedi; gonderilenler indekste.')
+    return lines
+
+
+def embedding_context_lines(semantic):
+    """`context --embedding`: counters only; the records above are unchanged."""
+    lines = ['Embedding golge olcumu (sonuclar degismedi; adaylar listelenmez):']
+    if semantic.get('outcome') == 'measured':
+        lines.append(str(semantic.get('candidates', 0)) + ' aday; ' + str(semantic.get('in_results', 0)) +
+                     ' tanesi yukaridaki sonuclarda, ' + str(semantic.get('new', 0)) + ' tanesi degil' +
+                     ('; ilk aday sonuclarda' if semantic.get('top1_in_results') else ''))
+    for code in semantic.get('diagnostics') or []:
+        lines.append('Olculmedi: ' + ascii_text(code))
+    return lines
+
+
 def jev_lines(result):
     """Shared by the jev command and the doctor summary; reads only reported fields."""
     lines = []
@@ -998,6 +1138,10 @@ def human_result(result, command, installed_version=None):
         if not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
         return '\n'.join(lines + jev_lines(result))
+    if command == 'embedding':
+        if result.get('action') in ('preview', 'apply'):
+            return '\n'.join(embedding_index_lines(result))
+        return '\n'.join(embedding_lines(result))
     if command == 'jev-audit':
         audit = result.get('audit', {})
         lines = ['Jev auto_context denetimi: ' + ('acik' if audit.get('enabled') else 'kapali'),
@@ -1298,6 +1442,16 @@ def human_result(result, command, installed_version=None):
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
         if (jev.get('remote_policy') or {}).get('status') == 'error':
             lines.append('Uzak paylaşım kuralı (.beyin-remote.json) bozuk; düzeltilene kadar Jev isteği yapılmaz.')
+        embedding = result.get('embedding')
+        if isinstance(embedding, dict):
+            if embedding.get('config_valid') is False:
+                lines.append('Embedding ayarı (embedding.json) bu sürümde kullanılamıyor; hiçbir şey gönderilmez.')
+            elif embedding.get('mode', 'off') == 'off':
+                lines.append('Embedding gölge ölçümü: kapalı' + (' (acil kapatma açık)' if embedding.get('kill_switch') else '') + '.')
+            else:
+                lines.append('Embedding gölge ölçümü: açık (teslim edilen bağlam değişmez), indeks ' +
+                             str((embedding.get('index') or {}).get('notes', 0)) + ' not, son 24 saat ' +
+                             str((embedding.get('last_24h') or {}).get('measured_turns', 0)) + ' ölçülen tur')
         # Context-fill reminder (issue #685)
         ctx_fill = result.get('context_fill') or {}
         if ctx_fill.get('enabled'):
@@ -1734,6 +1888,8 @@ def human_result(result, command, installed_version=None):
         message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
+        if isinstance(result.get('embedding'), dict):
+            message += '\n\n' + '\n'.join(embedding_context_lines(result['embedding']))
     elif command == 'project-scope':
         action = result.get('action', 'list')
         if action == 'list':
