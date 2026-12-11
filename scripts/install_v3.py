@@ -1281,11 +1281,24 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     retired_foreign = []
     def foreign(name, event):
         return lambda path: retired_foreign.append({"file": name, "event": event, "path": path})
+
+    # A user edit outside a managed block passes the semantic check. It must still be the
+    # same input we merged, or the stale plan would silently discard that edit.
+    merge_inputs = {}
+
+    def read_for_merge(path, encoding="utf-8", missing=""):
+        raw = path.read_bytes() if path.exists() else None
+        merge_inputs.setdefault(path.resolve(), raw)
+        if raw is None:
+            return missing
+        # Preserve read_text's universal newlines while comparing the original bytes.
+        return io.StringIO(raw.decode(encoding), newline=None).read()
+
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and
     # many editors save JSON with a UTF-8 BOM, which json.loads refuses in a str (#336).
     for harness, name in (("claude", ".claude/settings.local.json"), ("codex", ".codex/hooks.json")):
         path = vault / name
-        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
         hooks = data.setdefault("hooks", {})
         for event, groups in list(hooks.items()):
             cleaned = []
@@ -1324,13 +1337,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
     if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(read_for_merge(path, "utf-8-sig"))
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
         add(".claude/settings.json", jbytes(data))
     path = vault / ".agents/hooks.json"
-    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
     data.pop("avenox-beyin", None)
     if "harnesses/antigravity" in user_excluded:
         data.pop("beyin-v3", None)
@@ -1349,7 +1362,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         data["beyin-v3"] = managed
         add(".agents/hooks.json", jbytes(data))
     cfg = vault / ".codex/config.toml"
-    text = cfg.read_text(encoding="utf-8") if cfg.exists() else ""
+    text = read_for_merge(cfg)
     section = re.search(r"(?m)^\[features\]\s*$", text)
     if section:
         end = re.search(r"(?m)^\[", text[section.end():])
@@ -1388,6 +1401,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if name == "CLAUDE.md" and path.resolve() == (vault / "AGENTS.md").resolve():
                 continue
             current_bytes = path.read_bytes()
+            merge_inputs[path.resolve()] = current_bytes
             text = current_bytes.decode("utf-8")
             outside = without_block(text)
             item = manifest.get("files", {}).get(name)
@@ -1413,7 +1427,7 @@ On an empty local context search, use a configured note-language hint to retry w
     else:
         for name in ("AGENTS.md", "CLAUDE.md"):
             path = vault / name
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            text = read_for_merge(path)
             if name == "CLAUDE.md":
                 # A CLAUDE.md symlinked to AGENTS.md was already planned through AGENTS.md.
                 if path.resolve() == (vault / "AGENTS.md").resolve(): continue
@@ -1429,23 +1443,29 @@ On an empty local context search, use a configured note-language hint to retry w
             text = re.sub(re.escape(START) + r".*?" + re.escape(END), lambda _: block, text, flags=re.S) if START in text else text.rstrip() + "\n\n" + block + "\n"
             add(name, text.encode())
     conflicts = []
+    preimage_hashes = {}
     for name in planned:
         item = manifest["files"].get(name)
         path = vault / name
         current = path.read_bytes() if path.exists() else None
+        current_hash = digest(current) if current is not None else None
+        if path in merge_inputs and current != merge_inputs[path]:
+            conflicts.append("Reinstall conflict: managed target changed during planning " + name)
+            continue
+        preimage_hashes[name] = current_hash
         # A managed file that already holds the planned bytes (line endings aside) has nothing to
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
         already = planned[name] is not None and line_endings_only(planned[name], current)
-        if item and not already and (current is None or digest(current) != item["installed_hash"]):
+        if item and not already and (current is None or current_hash != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
                 conflicts.append("Reinstall conflict: managed file changed " + name +
                                  " (" + conflict_case(current) + ")")
         elif not item and current is not None and not line_endings_only(planned[name], current):
             semantic = name in ("AGENTS.md", "CLAUDE.md", ".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json", ".codex/config.toml", ".beyin-version")
-            legacy = (digest(current) in legacy_skill_hashes.get(name, []) or
-                      stock_legacy_runner(name, digest(current), legacy_hashes.get(name)))
+            legacy = (current_hash in legacy_skill_hashes.get(name, []) or
+                      stock_legacy_runner(name, current_hash, legacy_hashes.get(name)))
             if not semantic and not legacy:
                 conflicts.append("Unmanaged file conflict " + name)
     if conflicts:
@@ -1475,8 +1495,10 @@ On an empty local context search, use a configured note-language hint to retry w
         if current is None:
             continue
         baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
-        if digest(current) == item["installed_hash"] or line_endings_only(baseline, current):
+        current_hash = digest(current)
+        if current_hash == item["installed_hash"] or line_endings_only(baseline, current):
             planned[name] = None if item["original"] is None else base64.b64decode(item["original"])
+            preimage_hashes[name] = current_hash
             removed.append(name)
         else:
             preserved_excluded.append(name)
@@ -1523,7 +1545,8 @@ On an empty local context search, use a configured note-language hint to retry w
                 kept = (wanted & ~0o077) | (wanted & stat.S_IMODE(info.st_mode) & 0o077)
                 if kept != wanted:
                     modes[name] = kept
-        plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed, "preserved_excluded": preserved_excluded}
+        plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,
+                "preserved_excluded": preserved_excluded, "preimage_hashes": preimage_hashes}
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
         return plan
