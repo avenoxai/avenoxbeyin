@@ -286,8 +286,12 @@ class RecoveryExitsTest(unittest.TestCase):
         self.assertFalse((self.state / 'update-journal.json').exists())
         # The journal holds the only copy of the bytes it recorded: kept, never deleted.
         self.assertEqual((self.state / result['abandoned_journal']).read_bytes(), pending)
-        doctor = run_python(self.vault / 'beyin.py', ['--json', 'update', '--check'], self.vault, self.env)
-        self.assertNotEqual(json.loads(doctor.stdout).get('status'), 'recovery_required')
+        # Checked against the local package: a bare `update --check` asks GitHub for the latest release,
+        # and a test must not depend on that answer (a rate-limited runner gets an error, not a status).
+        check = run_python(self.vault / 'beyin.py', ['--json', 'update', '--check', '--package', str(self.package)],
+                           self.vault, self.env)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertEqual(json.loads(check.stdout).get('status'), 'available')  # not 'recovery_required'
         # What is left is the documented reinstall conflict on those files, not a wedged journal.
         with self.assertRaisesRegex(ValueError, 'Reinstall conflict'):
             self.module.update(self.vault, self.state, self.package)
