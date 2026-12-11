@@ -7,7 +7,10 @@ for vault context but says which file is at fault, and a damaged preferences fil
 with a profile without losing the old bytes.
 """
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -252,6 +255,53 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
                     self.assertNotIn('Her şey yolunda', human)
                 finally:
                     path.unlink()
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes are POSIX only')
+    def test_a_pipe_under_a_vault_settings_name_never_stops_doctor_or_the_hooks(self):
+        # Opening a FIFO waits for a writer. doctor (s63 reads every vault settings file), the hooks,
+        # sync and context used to wait forever; now the file is named as damaged at once.
+        def bounded(script, args, payload=None):
+            try:
+                done = subprocess.run([sys.executable, str(script), *map(str, args)], cwd=self.vault,
+                                      env=self.env, capture_output=True, timeout=30,
+                                      input=json.dumps(payload).encode('utf-8') if payload is not None else None)
+            except subprocess.TimeoutExpired:
+                self.fail(f'{Path(script).name} {" ".join(map(str, args))} waited on the pipe')
+            return done.returncode, (done.stdout + done.stderr).decode('utf-8', errors='replace')
+
+        payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's63', 'cwd': str(self.vault),
+                   'prompt': 'where is the espresso machine ' + MARKER}
+        hook = (self.vault / '.claude/scripts/beyin_v3_hook.py',
+                ['--vault', self.vault, '--state', self.state, '--harness', 'claude'])
+        for name in ('.beyin-workspaces.json', '.beyin-daily-layout.json', '.beyin-preferences.json',
+                     '.beyin-projects.json', '.beyin-exclusions.json'):
+            with self.subTest(name):
+                path = self.vault / name
+                os.mkfifo(path)
+                try:
+                    code, out = bounded(self.vault / 'beyin.py', ['--json', 'doctor'])
+                    self.assertEqual(code, 0, out)
+                    report = json.loads(out)
+                    self.assertEqual(report['status'], 'needs_attention')
+                    if name == '.beyin-projects.json':
+                        self.assertEqual(report['project_scopes']['status'], 'error')
+                        self.assertIn(name, report['project_scopes']['error'])
+                    elif name == '.beyin-exclusions.json':
+                        self.assertIn(name, report['exclusions_error'])
+                    else:
+                        self.assertIn('regular', self.damaged(report, name)['reason'])
+                    code, out = bounded(*hook, payload=payload)
+                    self.assertEqual(code, 0, out)
+                    json.loads(out)  # the client still gets a valid hook answer
+                    if name == '.beyin-preferences.json':
+                        self.assertIn(name, out)
+                        self.assertNotIn(MARKER, out)
+                    for args in (['--json', 'sync'], ['--json', 'context', 'espresso'],
+                                 ['--json', 'preferences'], ['--json', 'parts']):
+                        bounded(self.vault / 'beyin.py', args)  # an answer or a named error, never a wait
+                finally:
+                    path.unlink()
+        self.assertEqual(self.beyin('--json', 'doctor')[0], 0)
 
     def test_damaged_sibling_setting_does_not_block_an_unrelated_change(self):
         (self.vault / '.beyin-person-template.json').write_bytes(b'{"schema": 1,')

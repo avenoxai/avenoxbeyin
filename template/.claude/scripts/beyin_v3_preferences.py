@@ -45,11 +45,33 @@ def preferences_path(vault):
     return path
 
 
+def read_settings_bytes(path):
+    """The bytes of a vault settings file (.beyin-*.json); a pipe, socket or device raises ValueError.
+
+    Opening a FIFO waits for a writer, so a pipe planted under a settings name used to stop doctor,
+    the hooks and sync until killed. Only a regular file is read; the open never blocks, and the
+    descriptor is checked again in case the name was swapped in between. A missing file and a folder
+    raise the OS error they always raised. Callers keep their own symlink rule and their own decoding.
+    """
+    path = Path(path)
+    message = path.name + ' must be a regular vault-local file'
+    mode = os.stat(path).st_mode
+    if stat.S_ISDIR(mode):
+        return path.read_bytes()  # raises the OS error a folder always gave (IsADirectoryError)
+    if not stat.S_ISREG(mode):
+        raise ValueError(message)
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(message)
+        return stream.read()
+
+
 def _load(path):
     """A settings file that does not parse names itself (#587); the exception type is kept."""
     try:
         # Decode first so an incomplete BOM still raises UnicodeDecodeError.
-        text = path.read_text(encoding='utf-8')
+        text = read_settings_bytes(path).decode('utf-8')
     except UnicodeDecodeError as exc:
         raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
                                  exc.reason + ' (' + path.name + ' is not UTF-8)') from None

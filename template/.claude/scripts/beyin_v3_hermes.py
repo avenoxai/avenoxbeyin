@@ -375,13 +375,39 @@ def _update_turns(state, sessions, session_id, platform=None, first=False, final
     return candidate
 
 
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin_bytes(vault):
+    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. Raises OSError or ValueError. The caller decodes with utf-8-sig, so a UTF-8 BOM
+    (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    """
+    import stat
+    path = os.path.join(vault, ".beyin-runtime.json")
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError(".beyin-runtime.json normal bir dosya degil")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+    with open(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError(".beyin-runtime.json normal bir dosya degil")
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError(".beyin-runtime.json beklenenden buyuk")
+    return data
+
+
 def _runtime(vault):
     """Resolve the state directory from the vault's installer-written runtime file."""
     runtime = Path(vault) / ".beyin-runtime.json"
     # A file that does not parse names itself (#587); the exception type, which register()
-    # logs, is kept.
+    # logs, is kept. A pipe at the name never blocks the Hermes host.
     try:
-        data = json.loads(runtime.read_text(encoding="utf-8"))
+        data = json.loads(_runtime_pin_bytes(vault).decode("utf-8-sig"))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError(runtime.name + " is not valid JSON: nested too deeply", "", 0) from None
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(runtime.name + " is not valid JSON: " + exc.msg, exc.doc, exc.pos) from None
     except UnicodeDecodeError as exc:

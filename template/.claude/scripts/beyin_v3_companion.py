@@ -1656,6 +1656,30 @@ def inert_labels(text):
     return _LABEL_LINE.sub(lambda match: match[1] + '(', text) if isinstance(text, str) else text
 
 
+# What retrieval appends where it cut a record (beyin_v3.CONTEXT_MARKER, unchanged since 3.x).
+_RETRIEVAL_CUT = ' [truncated]'
+
+
+def inert_retrieved(record, sources=()):
+    """inert_labels for a retrieved record's text, leaving out the cut marker retrieval added itself.
+
+    A cut line that starts with [ or < ends in ']' once ' [truncated]' follows it, so the label
+    rule used to change its first character (the person template's comment showed as '(!-- ...').
+    The marker is set aside only when retrieval's own uncut copy of the record (`sources`, in
+    rank order) shows the cut: the text before the marker is in that copy and the text with the
+    marker is not. ' [truncated]' written in the note is text like any other and is defused as
+    before; without the uncut copy nothing is set aside.
+    """
+    text = record.get('text')
+    if record.get('text_truncated') and isinstance(text, str) and text.endswith(_RETRIEVAL_CUT):
+        original = next((source.get('text') for source in sources
+                         if isinstance(source, dict) and source.get('id') == record.get('id')), None)
+        head = text[:-len(_RETRIEVAL_CUT)]
+        if isinstance(original, str) and head in original and text not in original:
+            return inert_labels(head) + _RETRIEVAL_CUT
+    return inert_labels(text)
+
+
 def one_line(text):
     """A value printed inside a one-line label (a source path, a person fact), never a new line."""
     return text.translate(_ONE_LINE)
@@ -2519,13 +2543,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             pass
     retrieval_used = 0
     retrieval_cap = retrieval_share if companion_clipped else remaining
+    uncut = getattr(ranked, 'sources', ())  # retrieval's copies before it cut a record to its share
     for record in ranked.get('records', []):
         if record['source'] in used:
             continue
         label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
-            addition = label + clip(inert_labels(record['text']), room)
+            addition = label + clip(inert_retrieved(record, uncut), room)
             extra += addition
             related_records.append(record)
             retrieval_used += len(addition)

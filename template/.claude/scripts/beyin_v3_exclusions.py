@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 
 # Never add a name here without a rollback plan: the vault-local .beyin-exclusions.json is read by
@@ -33,13 +34,32 @@ def exclusions_path(vault):
     return path
 
 
+def _regular_bytes(path):
+    """Bytes of a regular file; a pipe, socket or device raises ValueError instead of blocking the reader.
+
+    The rule of beyin_v3_preferences.read_settings_bytes. The installer loads this module by file
+    path, without the engine folder on sys.path, so it cannot import that one.
+    """
+    message = path.name + ' must be a regular vault-local file'
+    mode = os.stat(path).st_mode
+    if stat.S_ISDIR(mode):
+        return path.read_bytes()  # raises the OS error a folder always gave (IsADirectoryError)
+    if not stat.S_ISREG(mode):
+        raise ValueError(message)
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(message)
+        return stream.read()
+
+
 def read_exclusions(vault):
     path = exclusions_path(vault)
     if not path.exists():
         return []
     try:
         # Decode first so a truncated BOM still raises UnicodeDecodeError.
-        text = path.read_text(encoding='utf-8')
+        text = _regular_bytes(path).decode('utf-8')
         data = json.loads(text.removeprefix('\ufeff'))
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(path.name + ' is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None

@@ -76,7 +76,8 @@ def ayarlar():
         sys.exit("Kasanın çekirdek motoru (.claude/scripts) bulunamadı; sır taraması ve adres kuralı "
                  "olmadan gönderim yapılmaz.")
     if m["kasa"] and not m["durum"]:
-        sys.exit("Kasanın state klasörü bulunamadı; Jev acil kapatması okunamadığı için gönderim yapılmadı.")
+        sys.exit("Kasanın state klasörü bulunamadı (.beyin-runtime.json okunamadı ya da state yolu çözülemedi); "
+                 "Jev acil kapatması okunamadığı için gönderim yapılmadı. Ayrıntı için: beyin.py doctor")
     kaynak = (kaynak_adi(m["durum"]) if m["durum"]
               else "env" if os.environ.get("BEYIN_JEV_DISABLE") == "1" else None)
     if kaynak == "file":

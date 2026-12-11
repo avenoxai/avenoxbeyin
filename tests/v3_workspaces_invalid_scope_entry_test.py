@@ -18,6 +18,9 @@ sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
 
 import beyin_v3_projects as projects
 import beyin_v3_workspaces as workspaces
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.append(str(ROOT / "scripts"))
+from beyin_entry import human_result  # noqa: E402
 from v3_package_helpers import inherited_env
 
 BAD_ENTRIES = (
@@ -107,6 +110,40 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
                     self.assertEqual(self.scopes.read_bytes(), original)
                     self.assertFalse(registry.exists())
                 self.assertFalse((self.vault / "projects" / "omega").exists())
+
+    def test_the_prune_the_refusal_names_removes_the_entry_and_keeps_the_rest(self):
+        # The write paths say "fix it or run project-scope prune"; prune refused an empty or
+        # non-string project with the same error, so only a hand edit got the user out.
+        for label, folder, project in BAD_ENTRIES:
+            with self.subTest(entry=label):
+                self.scopes.write_text(
+                    '{\n  "folders": {\n    "notes/alpha": "alpha",\n    "notes/Gamma/": " Gamma proje ",\n'
+                    '    ' + json.dumps(folder) + ': ' + json.dumps(project) + '\n  },\n'
+                    '  "shared_unscoped": true\n}\n', encoding="utf-8")
+                kept = {"notes/alpha": "alpha", "notes/Gamma/": " Gamma proje "}
+                with self.assertRaisesRegex(ValueError, "project-scope prune"):
+                    workspaces.connect_source(self.vault, "alpha", "notes/gamma")
+                done = self.run_cli("project-scope", "prune")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                result = json.loads(done.stdout)
+                self.assertEqual(result["pruned"], [folder])
+                self.assertEqual(len(result["pruned_invalid"]), 1)
+                self.assertIn(repr(folder), result["pruned_invalid"][0])
+                saved = json.loads(self.scopes.read_text(encoding="utf-8"))
+                # Valid entries stay exactly as written: spelling, padding, order and the other key.
+                self.assertEqual(list(saved["folders"].items()), list(kept.items()))
+                self.assertIs(saved["shared_unscoped"], True)
+                human = human_result(result, "project-scope")
+                self.assertIn(repr(folder)[:20], human)
+                self.assertIn("gecersiz", human)
+                workspaces.connect_source(self.vault, "alpha", "notes/beta")
+                self.assertEqual(json.loads(self.scopes.read_text(encoding="utf-8"))["folders"]["notes/beta"], "alpha")
+        # A file the reader rejects as a whole is still never rewritten by prune.
+        self.scopes.write_text('{"folders": [], "shared_unscoped": false}', encoding="utf-8")
+        original = self.scopes.read_bytes()
+        done = self.run_cli("project-scope", "prune")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.scopes.read_bytes(), original)
 
     def test_deeply_nested_registry_fails_closed_as_an_invalid_registry(self):
         self.write_scopes("notes/gamma", "gamma")
