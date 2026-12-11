@@ -12,10 +12,11 @@ desteklenen bir yol haline getirmek:
 
 Hiçbir ayar yapmayan kullanıcı için bir şey değişmez: ayarsız kurulum bugünkü tam kurulumdur.
 
-**Durum.** Bu sürümde sözleşmenin ilk iki dilimi var: parça kaydı (`beyin_v3_parts.py`), salt
-okunur `beyin.py parts` komutu, kaydı gerçek kurulumla karşılaştıran sözleşme testleri ve iki
+**Durum.** Bu sürümde sözleşmenin ilk üç dilimi var: parça kaydı (`beyin_v3_parts.py`), salt
+okunur `beyin.py parts` komutu, kaydı gerçek kurulumla karşılaştıran sözleşme testleri, iki
 parçayı kapatan [`.beyin-parts.json`](#beyin-partsjson) dosyası (`seed/companion`,
-`jobs/skill-mirror`). Bu dosya olmayan kasada kurulum, güncelleme, rollback ve kanca davranışı
+`jobs/skill-mirror`) ve hariç tutma kararını sürüm beklemeden uygulayan
+`beyin.py update --reapply` ([UPDATE.md](UPDATE.md#aynı-sürümü-yeniden-uygulama)). Bu dosya olmayan kasada kurulum, güncelleme, rollback ve kanca davranışı
 değişmez. Aşağıda "hedef" diye işaretlenen maddeler sonraki dilimlerde gelir; sırası
 [Yol haritası](#yol-haritası) bölümünde.
 
@@ -83,7 +84,8 @@ ayrı bir iştir: kurulu kopyaların kaldırılması kendi planını ve rollback
 ## Değişmezler
 
 Sözleşmenin her dilimi bu kurallara uyar. İkincisi, üçüncüsü ve yedincisi bugün testle sabittir
-(`tests/v3_parts_contract_test.py`, `tests/v3_parts_file_test.py`). Birincisi için test, yalnız
+(`tests/v3_parts_contract_test.py`, `tests/v3_parts_file_test.py`); onuncusu hariç tutma adları için
+`tests/v3_update_reapply_test.py` ile. Birincisi için test, yalnız
 tanınmayan girdiler taşıyan ayar dosyasının kurulumu değiştirmediğini sınar; bir önceki sürümle
 karşılaştırma ve o sürüme rollback her dilimde elle koşulur.
 
@@ -104,7 +106,8 @@ karşılaştırma ve o sürüme rollback her dilimde elle koşulur.
    kapalı parçanın dosyasını yazmaz. Bugün bu kurulum ve güncelleme için `.beyin-exclusions.json`
    adları ve kişi şablonu ayarı için, kurulum ve kanca işçisi için de `.beyin-parts.json`
    parçaları için doğrudur. Rollback ise önceki sürümün dosyalarını geri getirir; güncellemenin
-   kaldırdığı hariç tutulmuş dosyalar da buna dahildir.
+   kaldırdığı hariç tutulmuş dosyalar da buna dahildir. Aynı sürümde `update --reapply` yapılmışsa
+   da rollback, yeniden uygulama hiç yapılmamış gibi önceki sürümün kurulu haline döner.
 5. **Kapalı ya da devralınmış parça hata değildir (hedef).** Doctor bunları ayrı bir bilgi
    bölümünde gösterir; sağlık durumu bozulmaz.
 6. **Eski sürümün okuduğu dosyaya yeni ad yazılmaz.** `.beyin-exclusions.json` ve
@@ -120,7 +123,9 @@ karşılaştırma ve o sürüme rollback her dilimde elle koşulur.
    hiçbir dosyayı silmez; yalnız Beyin'in kurduğu ve değişmemiş dosyalar kaldırılır.
 10. **Önce plan (hedef).** Parça durumunu değiştiren her komut önce hiçbir şey yazmayan bir
     plan gösterir; uygulama ya tamamlanır ya da hiç başlamamış gibi geri alınır. Sembolik bağ
-    üzerinden yazılmaz.
+    üzerinden yazılmaz. Bugün bu `.beyin-exclusions.json` adları için doğrudur:
+    `beyin.py update --reapply --plan` yalnız değişecek dosyaları gösterir ve hiçbir şey yazmaz,
+    uygulama güncellemenin journal'ı ve kurtarmasıyla yapılır (`tests/v3_update_reapply_test.py`).
 11. **Kancaya ölçülmemiş iş eklenmez (hedef).** Parça durumunu kancada okumak, gecikme bütçesi
     ölçülmeden girmez; okunamayan ayar dosyası kancayı durdurmaz.
 
@@ -128,9 +133,10 @@ karşılaştırma ve o sürüme rollback her dilimde elle koşulur.
 
 Bu dilimin kapsamı kasaya dokunan parçalardır. Güncel liste her zaman `beyin.py parts`
 çıktısıdır; aşağıdaki tablo onunla aynı kimlikleri ve anahtar metinlerini taşır (test bunu
-karşılaştırır). Komutun gösterdiği durum ayardır, kurulu hal değil: hariç tutma bir sonraki
-kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı `beyin.py doctor`
-`pending_exclusions` alanında gösterir. Her parçanın yolları `--json` çıktısındadır.
+karşılaştırır). Komutun gösterdiği durum ayardır, kurulu hal değil: hariç tutma kurulumda,
+güncellemede ya da aynı sürümde `beyin.py update --reapply` ile uygulanır. O zamana kadar
+bekleyen farkı `beyin.py doctor` `pending_exclusions` alanında, `beyin.py parts` de tek satırda
+uygulama komutuyla birlikte gösterir. Her parçanın yolları `--json` çıktısındadır.
 
 <!-- parts-table:start -->
 | Kimlik | Tür | Kasada dokunduğu yer | Anahtar |
@@ -289,8 +295,9 @@ durumu kaydedilir; kapatılabilir ve kaldırılabilir. Dış içerik güvenilmez
 Her dilim ayrı ve küçük bir PR'dır; sıra bağımlılığa göredir.
 
 1. Parça kaydı, `beyin.py parts`, sözleşme testleri.
-2. `.beyin-parts.json` ve ilk yeni anahtarlar: `seed/companion`, `jobs/skill-mirror` (bu dilim).
-3. Aynı sürümde uygulama: parça durumu değişince bir sonraki sürümü beklemeden uygulanması.
+2. `.beyin-parts.json` ve ilk yeni anahtarlar: `seed/companion`, `jobs/skill-mirror`.
+3. Aynı sürümde uygulama: `.beyin-exclusions.json` kararı değişince bir sonraki sürümü beklemeden
+   `beyin.py update --reapply` ile uygulanması (bu dilim).
 4. `hooks/claude` ve `hooks/codex` için kapalı ve devralındı durumları.
 5. Kasaya yazmayan kanca işlerinin kaydı ve iş başına anahtar.
 6. Doctor'da parça bölümü: kapalı ve devralınmış parçalar bilgi olarak.

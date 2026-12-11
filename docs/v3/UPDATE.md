@@ -296,12 +296,29 @@ Bu kontroller dağıtık cloud kilidi veya bütün harici uygulamalar için atom
 
 Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`, `launchers`, `agents_block`, `harnesses/antigravity`) kurulumda `--exclude-component` ile veya çalışma zamanında `beyin.py preferences --exclude-component <ad>` ile hariç tutabilir (`--include-component` ile geri açabilir).
 
-- `update` ve `install` sırasında hariç tutulan bileşenlere ait yönetilen ve değiştirilmemiş dosyalar diskten temizlenir ve manifestten düşürülür.
+- `update` ve `install` sırasında hariç tutulan bileşenlere ait yönetilen ve değiştirilmemiş dosyalar diskten temizlenir ve manifestten düşürülür. Yeni sürümü beklemeden uygulamak için `update --reapply` kullanılır (aşağıda).
 - Kullanıcı tarafından değiştirilmiş dosyalar asla silinmez, üzerine yazılmaz; korunur ve işlem özetinde bildirilir.
 - Kullanıcı ortak dosyalardaki (`AGENTS.md` veya `.agents/hooks.json`) V3 bölgelerini elle kaldırmışsa çakışma üretilmez.
 - Rollback yapıldığında önceki durum geri yüklenir; `.beyin-exclusions.json` dosyasındaki hariç tutma tercihleri korunur.
   BOM desteği olmayan eski sürümler dosyayı BOM'suz UTF-8 olarak bekler.
 - Hariç tutma dosyası okunamıyorsa işletim sistemi hatası korunur; geçersiz JSON veya UTF-8 hatası dosya adını belirtir. Okuma hataları dosyayı değiştirmez.
+
+## Aynı sürümü yeniden uygulama
+
+Hariç tutma kararını (`preferences --exclude-component` ya da `--include-component`) yeni bir sürüm beklemeden uygulamak için:
+
+```sh
+python3 beyin.py update --reapply --plan
+python3 beyin.py update --reapply
+```
+
+- **Ne zaman:** `doctor` `pending_exclusions` gösterdiğinde ya da `beyin.py parts` bekleyen farkı söylediğinde. Komut kurulu sürümün kurulum planını yeniden koşar; paket doğrulaması, kanca güven incelemesi, kilit, journal ve `recover` güncellemeyle aynıdır.
+- **Yalnız aynı sürüm:** Paketin sürümü kurulu sürümle aynı değilse komut hiçbir şey yazmadan durur. Önce `update` ile güncelle ya da kurulu sürümün paketini `--package` ile ver. `--package` verilmezse resmi stable release indirilir; o da kurulu sürüm değilse aynı şekilde durur.
+- **Plan bir farktır:** `--plan` yalnız eklenecek, değişecek ve kaldırılacak dosyaları, hariç tutulsa da kullanıcı değiştirdiği için korunacak dosyaları ve onay gerektiren kancaları gösterir. Kasaya da state klasörüne de yazmaz. Fark yoksa bunu söyler; uygulama da o zaman hiçbir şey yazmaz.
+- **Kullanıcı verisi:** Kurucunun kuralları geçerlidir: değişmemiş yönetilen dosya kaldırılır, değiştirilmiş dosya yerinde kalır, yerini aldığı kullanıcı dosyası geri yazılır. `.beyin-parts.json` parçaları her kanca işçisi turunda okunduğu için bu komutun konusu değildir; kapalı parça yeniden uygulamada da yazılmaz.
+- **Rollback ile ilişkisi:** Yeniden uygulama son güncellemenin geri alma kaydını (`last-update.json`) silmez, kendini ona katar. Sonra `rollback`, yeniden uygulama hiç yapılmamış gibi güncellemeden önceki sürümün kurulu haline döner; hariç tutma dosyası korunduğu için bir sonraki güncelleme kararı yine uygular. Yarıda kesilen bir yeniden uygulamayı `recover` tamamlar; `rollback` da önce onu tamamlar, sonra geri döner.
+- **Geri alma kaydı yoksa:** Hiç güncellenmemiş ya da rollback sonrası bir kurulumda kayıt yoktur ve yeniden uygulama kayıt uydurmaz; `rollback` "no update backup available" der. Geri dönmek için ayarı eski haline getirip yeniden uygula.
+- **Sınır:** Yarıda kalmış bir yeniden uygulamayı yalnız bu komutu taşıyan sürümün kodu doğru kurtarır. Daha eski bir paketin `install_v3.py` dosyası onu sıradan bir güncelleme gibi tamamlar ve geri alma kaydını bu yeniden uygulamanın kaydıyla değiştirir; önce kurulu `beyin.py recover` çalıştır.
 
 ## Geliştiriciler için paket üretimi
 
