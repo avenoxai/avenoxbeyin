@@ -249,7 +249,11 @@ Dışarıdan gelen bir skill ya da paket de bir parçadır: kimliği, dokunduğu
 durumu kaydedilir; kapatılabilir ve kaldırılabilir. Dış içerik güvenilmezdir; içe aktarma kod
 çalıştırmaz ve ağ kullanmaz. Bugün `skill-import` her içe aktarmayı kasa kökündeki
 `.beyin-imports.json` köken kaydına yazar; kayıt `core/runtime` alanındadır, içe aktarılan skill
-klasörleri ise `jobs/skill-mirror` alanında kalır. Ayrıntı: [DIS-PARCALAR.md](DIS-PARCALAR.md).
+klasörleri ise `jobs/skill-mirror` alanında kalır. `beyin.py parts` kayıttaki her içe aktarmayı
+`external/<ad>` kimliği ve `external` türüyle listeler; bu parçalar yukarıdaki tabloda değil, kayıtta
+durur. `beyin.py skill-remove` bir dış parçayı önce hiçbir şey yazmayan bir planla, sonra yalnız
+kayıttakiyle aynı kalan dosyalarını silerek ve her adımı geri alınabilir tutarak kaldırır
+(Değişmez 9 ve 10). Ayrıntı: [DIS-PARCALAR.md](DIS-PARCALAR.md).
 
 ## Yol haritası
 

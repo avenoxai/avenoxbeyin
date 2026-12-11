@@ -5,10 +5,11 @@ Bu belge, böyle bir öğenin Beyin kasasına nasıl gireceğini tarif eder. İ�
 bir parçadır ([PARTS.md](PARTS.md)): kimliği, dokunduğu yollar, kökeni ve durumu bilinir;
 kapatılabilir ve kaldırılabilir.
 
-**Durum.** Bu sürümde iki dilim var: içe aktarmadan önce çalışan, hiçbir şey yazmayan inceleme
-adımı (`beyin.py skill-import --source <klasör> --plan`) ve incelemeyle içe aktarmayı birbirine
-bağlayan sabitleme ve köken kaydı (`--expect-sha256`, `.beyin-imports.json`). "Hedef" diye
-işaretlenen maddeler sonraki dilimlerde gelir.
+**Durum.** Bu sürümde üç dilim var: içe aktarmadan önce çalışan, hiçbir şey yazmayan inceleme
+adımı (`beyin.py skill-import --source <klasör> --plan`), incelemeyle içe aktarmayı birbirine
+bağlayan sabitleme ve köken kaydı (`--expect-sha256`, `.beyin-imports.json`) ve içe aktarılanların
+listelenmesi ve kaldırılması (`beyin.py parts`, `beyin.py skill-remove`). "Hedef" diye işaretlenen
+maddeler sonraki dilimlerde gelir.
 
 ## Güven modeli
 
@@ -37,8 +38,9 @@ sayısı güven kanıtı değildir. Beyin bu yüzden şu kurallarla çalışır:
 7. **Kod taşıyan bileşen varsayılan kapalıdır (hedef).** Kanca, MCP sunucusu ve betik içeren
    paketlerde bu bileşenler kendiliğinden etkinleşmez; her biri tam komutu gösterilerek ayrı ayrı
    açılır.
-8. **Geri alınabilir (hedef).** İçe aktarılan öğe kaldırılabilir; kaldırma yalnız o öğenin
-   değişmemiş dosyalarını siler, kullanıcının değiştirdiği dosyayı bırakır.
+8. **Geri alınabilir.** İçe aktarılan öğe `skill-remove` ile kaldırılır; kaldırma yalnız o öğenin
+   kayıttakiyle aynı kalan dosyalarını siler, kullanıcının değiştirdiği ya da eklediği dosyayı
+   kökün yanındaki yedek klasörüne taşıyıp orada bırakır. Silmeden kapatıp yeniden açma hedeftir.
 
 Bu kurallar bir yalıtım katmanı değildir. İçe aktarılmış bir skill, onu çalıştıran istemcinin
 izinleriyle çalışır; istemci tarafındaki izin ve korumalı alan ayarları için
@@ -200,7 +202,7 @@ ekler. Dosya kasayla birlikte eşitlenir; durum klasöründe değildir.
 - Kayıttan okunan metin çıktıya girmeden önce kesilir, sonra kaçışlanır: eşitlenen bir kasada
   kurcalanmış bir kayıt da dış metin gibi okunur.
 - Aynı adla yeni bir içe aktarma ancak o skill köklerden kaldırıldıktan sonra mümkündür ve eski
-  girdinin yerine geçer.
+  girdinin yerine geçer. Kaldırmanın desteklenen yolu `skill-remove`'dur (aşağıda).
 
 **Sapma.** Kayıt sessizce güncellenmez: kasadaki skill sonradan düzenlenirse kayıt aynı kalır.
 Skill eşitlemenin durum klasöründe tuttuğu özet ayrıdır ve kayıt ona bağlı değildir. Adı kayıtlı bir
@@ -228,11 +230,115 @@ asıl kopya (`.agents/skills/<ad>`, bağ olmayan bir klasör) değilse ya da hi�
 kalır; o sürüm onu okumaz ve yazmaz. Yeniden güncelleyince kayıt kaldığı yerden kullanılır.
 Dosya hiçbir kurulum manifestinde olmadığı için güncelleme ve rollback ona dokunmaz.
 
+## Listeleme ve kaldırma
+
+```sh
+python3 beyin.py parts
+python3 beyin.py skill-remove --name ornek-skill
+python3 beyin.py skill-remove --name ornek-skill --apply <plan_sha256>
+```
+
+**Listeleme.** `beyin.py parts` köken kaydındaki her girdiyi bir parça olarak gösterir: kimlik
+`external/<kayıt anahtarı>`, tür `external`, durum `on`, yollar (üç kökte `<ad>/`), kayıttan
+`imported_at`, `pinned`, `tree_sha256` ve `origin`, ayrıca `roots` alanında her kökte ne durduğu
+(`missing`, `folder`, `link`, `other`, `unreadable`). Bu bakış yalnız `lstat` kullanır: özet
+hesaplamaz, sapmayı göstermez (onu `skill-import --plan` gösterir). Kayıttan gelen her metin kesilir
+ve kaçışlanır; anahtarı düz bir skill adı olmayan girdinin yolları boş, kökleri `null` kalır. İnsan
+çıktısı en çok 20 dış parçayı gösterir ve kalanları sayar; `--json` hepsini verir. Kayıt yoksa
+çıktı önceki sürümle bayt bayt aynıdır. Kayıt okunamıyorsa (bozuk, yeni sürüm, bağ) dış parçalar
+listelenmez ve `imports_error` alanı nedenini söyler; diğer parçalar etkilenmez.
+
+**Plan.** `skill-remove --name <ad>` bayraksız ya da `--plan` ile hiçbir şey yazmaz: kasaya, kayda
+ve durum klasörüne dokunmaz (durum klasörü yoksa oluşturmaz), ağ kullanmaz, kod çalıştırmaz.
+Yalnız köken kaydında girdisi olan ad kabul edilir. Geçersiz ad (`..`, `/` içeren, nokta ile
+başlayan), kullanıcının kendi skill'i, Beyin'in kurduğu skill'ler ve okunamayan kayıt hiçbir şey
+yazmadan reddedilir.
+
+| Alan | İçerik |
+| --- | --- |
+| `id` | Parça kimliği (`external/<kayıt anahtarı>`) |
+| `roots` | Her kök için durum (`missing`, `folder`, asıl kopyaya giden bağ `link` ya da aşağıdaki reddedilen durumlardan biri), gösterilen yol ve klasörün taşınacağı yedek klasörü (`moved_to`) |
+| `delete` | Silinecek dosyalar: kök, yol, boyut, sha256 |
+| `keep` | Korunacak dosyalar: kök, yol, nedeni (`reason`), okunabildiyse boyut ve sha256 |
+| `links` | Kaldırılacak bağlar |
+| `record_only` | Üç kökte de skill yoksa `true`: yalnız kayıt girdisi ve eşitlemenin taban çizgisindeki satırı silinir |
+| `removable`, `refused` | Planın uygulanıp uygulanamayacağı; uygulanamıyorsa kodlar ve yollar |
+| `plan_sha256` | Kök başına durumların, silinecek ve korunacak yolların ve özetlerinin, kayıt girdisinin alan ayrımlı özeti; `--apply` bunu ister |
+| `names_are_untrusted` | Her zaman `true`: yollar kasanın ve kaydın metnidir, veri olarak okunur |
+
+Plan dosya içeriği taşımaz: yalnız yollar (kaçışlı ve kesik), boyutlar, özetler ve kodlar.
+
+**Ne silinir, ne korunur.** Bir dosya ancak yolu kayıtta olduğu gibi duruyorsa ve boyutu ile
+sha256 özeti kayıttaki aynı yolun değerleriyle aynıysa silinir. Karar yalnız kayda dayanır;
+eşitlemenin durum klasöründeki taban çizgisine bakılmaz. Geri kalan her şey korunur:
+
+| Kod | Anlamı |
+| --- | --- |
+| `changed` | Kayıttaki dosya, baytları değişmiş |
+| `added` | Kayıtta olmayan dosya (kullanıcının eklediği) |
+| `unmatched_name` | Yolu kaçışlanarak ya da kesilerek gösteriliyor; kayıttaki kaçışlı ya da kesik bir yol hiçbir dosyayı adlandırmaz |
+| `link` | Sembolik bağ; izlenmez, arkasındaki klasöre girilmez |
+| `not_file` | Normal dosya değil |
+| `unreadable` | Okunamayan dosya ya da klasör |
+| `changed_after_plan` | Yalnız uygulamada: silmeden hemen önce yeniden okununca kayıttan farklı çıktı |
+| `delete_failed` | Yalnız uygulamada: silinemedi |
+
+Klasörler kayıtta yoktur; içi boşalan klasörler silinir.
+
+**Reddedilen kök durumları.** Bir kökte bunlardan biri varsa plan `removable: false` der ve
+`--apply` hiçbir şey yazmadan durur; kökü kullanıcı düzeltir, sonra planı yeniden alır:
+`link_other` (kasadaki başka bir klasöre bağ), `link_outside` (kasa dışına ya da boşa giden bağ; asıl
+kopyanın kendisi bağsa da bu ikisinden biri), `unreadable`, `not_folder`, `root_not_plain` (skill kökü
+ya da onu taşıyan klasör bağ ya da kasa dışında), `backup_folder` (kökün yanındaki yedek klasörü düz
+bir klasör değil). Sembolik bağ üzerinden hiçbir şey yazılmaz ve silinmez.
+
+**Korunanların yeri.** Korunan dosya skill kökünde bırakılmaz: yarım bir skill eşitlemede kalıcı
+çakışma olur ve istemciler onu yükleyebilir. Uygulama her kökteki klasörü önce yanındaki yedek
+klasörüne (`.agents/.skill-backups/` gibi) `.v3-removed-<ad>-<kimlik>` adıyla tek bir yeniden
+adlandırmayla taşır ve silmeyi orada yapar. Geriye dosya kalırsa klasör orada kalır, sonuç
+(`moved`, `left_in`, `kept`) yerini ve nedenini söyler; kalmazsa boş klasör silinir. Yedek
+klasörleri eşitlenmez ve istemcilerce yüklenmez; korunan bir dosyayı istersen elle geri taşırsın.
+
+**Sıra ve geri alma.** `--apply <plan_sha256>` önce planı yeniden hesaplar: uygulanamıyorsa ya da
+özet verilenle aynı değilse hiçbir şey yazmadan, durum klasörü yoksa onu da oluşturmadan durur.
+Sonra skill kilidini (durum klasöründeki `skills.sqlite3`) alır ve:
+
+1. Planı kilit altında yeniden hesaplar ve özeti karşılaştırır.
+2. Asıl kopyaya giden bağları hedeflerini yeniden doğrulayarak kaldırır, her kökteki klasörü yedek
+   klasörüne taşır.
+3. Köken kaydını bu girdi olmadan atomik yazar.
+4. Eşitlemenin taban çizgisindeki satırı siler ve işlemi kaydeder.
+
+2 ile 4 arasında bir hata olursa her adım ters sırayla geri alınır: klasörler geri taşınır, bağlar
+yeniden kurulur, kayıt eski baytlarına döner, taban çizgisindeki satır yerinde kalır; aynı plan
+yeniden uygulanabilir. Geri alma da başarısız olursa hata bunu açıkça söyler. Dosyalar ancak bundan
+sonra, taşınmış klasörün içinde silinir: her dosya silinmeden hemen önce bağ izlenmeden açılır ve
+özeti yeniden doğrulanır. Bu adımda bir hata olursa dosya yedek klasöründe kalır ve sonuç onu
+gösterir; yarım kalma veri kaybı yönünde değil, koruma yönündedir.
+
+Kaldırmadan sonra aynı ad yeniden içe aktarılabilir. Eşitleme kaldırılan adı geri getirmez, taze bir
+durum klasörüyle de: köklerde ondan bir şey kalmaz.
+
+**Bilinen sınırlar.**
+
+- Kilit makineye özeldir. Eşitlenen bir kasada başka bir makinede aynı anda çalışan içe aktarma ya
+  da eşitleme bu kilidi görmez. Diğer makinenin durum klasöründeki taban çizgisi satırı, oradaki
+  eşitleme adı hiçbir kökte bulamayınca kendiliğinden düşer.
+- Her dosya silinmeden hemen önce yeniden doğrulanır; doğrulama ile silme arasındaki kısa an ve üst
+  klasörlerin yer değiştirmesi gibi yarışlar kapsanmaz ("Eşzamanlı değişiklik" ile aynı sınır).
+- Yedek klasöründe kalan `.v3-removed-*` klasörleri kendiliğinden silinmez.
+- Adı görünmez karakter taşıyan ya da gösterim sınırını aşan dosyalar kayıtta kaçışlı ya da kesik
+  yazılır; değişmemiş olsalar da silinmez, yedek klasöründe kalır.
+- Kayıt yeniden yazılırken içe aktarmanın yazdığı biçime döner (girinti, ASCII kaçış); bilinmeyen
+  alanlar ve girdiler korunur.
+- Windows'ta başka bir programın açık tuttuğu dosya silinemez (`delete_failed`, yedek klasöründe
+  kalır); içinde açık dosya olan klasör taşınamazsa uygulama geri alınır.
+
 ## Hangi öğe nasıl girer
 
 | Öğe | Bugün | Hedef |
 | --- | --- | --- |
-| Tek skill klasörü (`SKILL.md` ve yanındaki dosyalar) | `skill-import` ile inceleme, sabitleme ve köken kaydıyla kopyalanır | Listeleme, kapatma, kaldırma |
+| Tek skill klasörü (`SKILL.md` ve yanındaki dosyalar) | `skill-import` ile inceleme, sabitleme ve köken kaydıyla kopyalanır; `beyin.py parts` içinde listelenir, `skill-remove` ile kaldırılır | Silmeden kapatma ve yeniden açma |
 | Birden çok skill taşıyan paket | Her skill klasörü ayrı ayrı | Paket düzenini tanıyıp skill'leri tek tek sunma |
 | Ajan tanımı (Markdown) | Yol yok | Yalnız metin dosyası olarak, kapalı başlayarak |
 | Kanca ya da MCP taşıyan paket | Yol yok | Kod taşıyan bileşenler içe aktarılmaz; listelenir. Etkinleştirme ayrı ve açık bir adımdır |
@@ -242,8 +348,9 @@ Dosya hiçbir kurulum manifestinde olmadığı için güncelleme ve rollback ona
 
 1. İnceleme adımı (`--plan`) ve bu belge (var).
 2. Sabitleme ve köken kaydı: `--expect-sha256`, içe aktarılanın kaynağı ve özetiyle kaydı (var).
-3. Dış parçaların listelenmesi, kapatılması ve kaldırılması.
-4. Yaygın paket düzenlerinin tanınması (çok skill'li paketler); kod taşıyan bileşenler listelenir, içe aktarılmaz.
-5. Ajan tanımları.
-6. Kanca taşıyan paketler: varsayılan kapalı, bileşen başına açık onay.
-7. İsteğe bağlı indirme paketi (`extras/`): sabit commit ya da özetle indirir, incelemeye verir.
+3. Dış parçaların listelenmesi (`beyin.py parts`) ve kaldırılması (`skill-remove`) (var).
+4. Dış parçaların silinmeden kapatılması ve yeniden açılması.
+5. Yaygın paket düzenlerinin tanınması (çok skill'li paketler); kod taşıyan bileşenler listelenir, içe aktarılmaz.
+6. Ajan tanımları.
+7. Kanca taşıyan paketler: varsayılan kapalı, bileşen başına açık onay.
+8. İsteğe bağlı indirme paketi (`extras/`): sabit commit ya da özetle indirir, incelemeye verir.
