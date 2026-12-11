@@ -88,6 +88,81 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(recovered['status'], report['status'])
         self.assertNotIn('Genel köprü yolları', self.cli(self.vault, 'doctor', '--human'))
 
+    def test_bom_global_settings_are_used_for_bridge_install_and_uninstall(self):
+        for harness, relative in (
+            ('claude', '.claude/settings.json'),
+            ('codex', '.codex/hooks.json'),
+            ('antigravity', '.gemini/config/hooks.json'),
+        ):
+            with self.subTest(harness=harness):
+                target = self.home / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                original = {'custom-setting': {'keep': True}}
+                target.write_text(json.dumps(original), encoding='utf-8-sig')
+
+                self.bridge(self.old, harness)
+                installed = json.loads(target.read_text(encoding='utf-8'))
+                self.assertEqual(installed['custom-setting'], original['custom-setting'])
+                self.assertIn('beyin-v3-bridge' if harness == 'antigravity' else 'hooks', installed)
+
+                target.write_text(json.dumps(installed), encoding='utf-8-sig')
+                result = json.loads(self.cli(self.old, 'bridge', '--harness', harness, '--uninstall'))
+                self.assertGreater(result['removed_count'], 0)
+                self.assertEqual(json.loads(target.read_text(encoding='utf-8'))['custom-setting'],
+                                 original['custom-setting'])
+
+    def test_doctor_reads_stale_bridge_paths_in_bom_global_settings(self):
+        for harness, relative in (
+            ('claude', '.claude/settings.json'),
+            ('codex', '.codex/hooks.json'),
+            ('antigravity', '.gemini/config/hooks.json'),
+            ('opencode', '.config/opencode/beyin-v3-bridge.json'),
+        ):
+            target = self.home / relative
+            self.bridge(self.old, harness)
+            target.write_text(target.read_text(encoding='utf-8'), encoding='utf-8-sig')
+
+        self.move()
+        before = snapshot(self.home)
+        report = json.loads(self.cli(self.vault, 'doctor'))
+        paths = report.get('global_bridge_paths', {})
+        self.assertEqual(paths.get('status'), 'stale', paths)
+        self.assertEqual({row['harness'] for row in paths['stale']}, {'claude', 'codex', 'antigravity', 'opencode'})
+        self.assertEqual(snapshot(self.home), before)
+
+    @unittest.skipUnless(shutil.which('node'), 'node is required to execute the OpenCode plugin')
+    def test_global_opencode_plugin_reads_bom_settings_without_broadening_scope(self):
+        from v3_bridge_test import OPENCODE_DRIVER
+
+        self.bridge(self.old, 'opencode')
+        folder = self.home / '.config/opencode'
+        settings = folder / 'beyin-v3-bridge.json'
+        plugin = folder / 'plugins/beyin-v3-bridge.js'
+        (plugin.parent / 'package.json').write_text('{"type":"module"}\n', encoding='utf-8')
+        raw = b'\xef\xbb\xbf' + settings.read_bytes()
+        settings.write_bytes(raw)
+        result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_DRIVER,
+                                 str(plugin), str(self.project), str(self.home)],
+                                capture_output=True, text=True, encoding='utf-8', env=self.env,
+                                cwd=self.root, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertTrue(data['allowed'])
+        self.assertEqual(data['blocked'], [])
+        self.assertEqual(data['child'], [])
+        self.assertEqual(settings.read_bytes(), raw)
+
+    def test_doctor_identifies_antigravity_bridge_owner_with_bom_hooks(self):
+        self.bridge(self.old, 'antigravity')
+        hooks = self.home / '.gemini/config/hooks.json'
+        hooks.write_text(hooks.read_text(encoding='utf-8'), encoding='utf-8-sig')
+        target = self.home / '.gemini/config/GEMINI.md'
+        target.write_text(self.legacy_pointer() + '\n', encoding='utf-8')
+        before = snapshot(self.home)
+        report = json.loads(self.cli(self.old, 'doctor'))
+        self.assertEqual(report['antigravity_pointer'], {'status': 'legacy_paths', 'owner': 'mine'})
+        self.assertEqual(snapshot(self.home), before)
+
     def test_custom_client_configuration_directories(self):
         for harness, key in (('claude', 'CLAUDE_CONFIG_DIR'), ('codex', 'CODEX_HOME')):
             self.env[key] = str(self.home / ('custom ' + harness))
