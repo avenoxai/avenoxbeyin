@@ -42,9 +42,11 @@ onu kullanıcının sayar (bilinen sınır).
 | `region` | Kullanıcının dosyası içinde Beyin'e ait bir bölge. | `agents_block`, `hooks/claude` |
 | `seed` | Kullanıcıya bırakılan başlangıç içeriği. Beyin onu yalnız yoksa yazar (companion notlarını yalnız ilk kurulumda); var olan dosyayı değiştirmez. | `seed/companion` |
 | `job` | Kanca ya da arka plan işçisinin koştuğu, kasaya yazan iş. | `jobs/skill-mirror` |
+| `external` | Dışarıdan içe aktarılan skill; köken kaydından (`.beyin-imports.json`) okunur, `skill-remove` ile kaldırılır. | `external/<ad>` |
 
-Sonraki dilimlerde iki tür daha eklenir: kasaya yazmayan kanca işleri (bağlam, hatırlatma,
-bildirim) ve dışarıdan içe aktarılan parçalar (bkz. [Dış parçalar](#dış-parçalar)).
+Dışarıdan içe aktarılan parçalar bugün `external` türüyle `beyin.py parts` çıktısında görünür (bkz.
+[Dış parçalar](#dış-parçalar)). Kasaya yazmayan kanca işleri (bağlam, hatırlatma, bildirim) için bir
+tür sonraki dilimlerde eklenir.
 
 **Durum.**
 
@@ -128,7 +130,7 @@ kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı `beyin.py
 <!-- parts-table:start -->
 | Kimlik | Tür | Kasada dokunduğu yer | Anahtar |
 | --- | --- | --- | --- |
-| `core/runtime` | core | `.claude/scripts/beyin_v3*.py`, `beyin.py`, `.beyin-runtime.json`, `.beyin-version`, `.beyin-exclusions.json` | yok (çekirdek) |
+| `core/runtime` | core | `.claude/scripts/beyin_v3*.py`, `beyin.py`, `.beyin-runtime.json`, `.beyin-version`, `.beyin-exclusions.json`, `.beyin-imports.json` (ve yazılırken yanındaki geçici `.beyin-imports-*`) | yok (çekirdek) |
 | `core/note-lock` | core | `.beyin-note-write/` | yok (çekirdek) |
 | `hooks/claude` | region | `.claude/settings.local.json`, `.claude/settings.json` (yalnız varsa) | henüz yok |
 | `hooks/codex` | region | `.codex/hooks.json`, `.codex/config.toml` | henüz yok |
@@ -247,7 +249,13 @@ Köprü ve Kapı'nın tek modelde birleşmesi tartışmasıyla birlikte ele alı
 
 Dışarıdan gelen bir skill ya da paket de bir parçadır: kimliği, dokunduğu yollar, kökeni ve
 durumu kaydedilir; kapatılabilir ve kaldırılabilir. Dış içerik güvenilmezdir; içe aktarma kod
-çalıştırmaz ve ağ kullanmaz. Ayrıntı: [DIS-PARCALAR.md](DIS-PARCALAR.md).
+çalıştırmaz ve ağ kullanmaz. Bugün `skill-import` her içe aktarmayı kasa kökündeki
+`.beyin-imports.json` köken kaydına yazar; kayıt `core/runtime` alanındadır, içe aktarılan skill
+klasörleri ise `jobs/skill-mirror` alanında kalır. `beyin.py parts` kayıttaki her içe aktarmayı
+`external/<ad>` kimliği ve `external` türüyle listeler; bu parçalar yukarıdaki tabloda değil, kayıtta
+durur. `beyin.py skill-remove` bir dış parçayı önce hiçbir şey yazmayan bir planla, sonra yalnız
+kayıttakiyle aynı kalan dosyalarını silerek ve her adımı geri alınabilir tutarak kaldırır
+(Değişmez 9 ve 10). Ayrıntı: [DIS-PARCALAR.md](DIS-PARCALAR.md).
 
 ## Yol haritası
 

@@ -121,8 +121,13 @@ class Base(unittest.TestCase):
             skills.import_skill(vault, state, source, name=name)
         except (ValueError, OSError):
             return plan, None
+        name = name or Path(source).resolve().name
         with contextlib.closing(sqlite3.connect(state / 'skills.sqlite3')) as db:
-            return plan, db.execute('SELECT hash FROM skills WHERE name=?', (name or Path(source).resolve().name,)).fetchone()[0]
+            baseline = db.execute('SELECT hash FROM skills WHERE name=?', (name,)).fetchone()[0]
+        # The skill mirror keeps its own digest (_tree); the import record keeps the review's (scan).
+        self.assertEqual(baseline, skills._tree(vault / '.agents/skills' / name, vault))
+        entry = json.loads((vault / imports.RECORD).read_text(encoding='ascii'))['imports'][imports.record_key(name)]
+        return plan, entry['tree_sha256']
 
 
 class AgreesWithImportTest(Base):
@@ -134,8 +139,9 @@ class AgreesWithImportTest(Base):
         if expected is not None:
             self.assertEqual(plan['importable'], expected, label)
         if recorded:
-            self.assertEqual(plan['tree_sha256'], recorded, label)
-            self.assertEqual(plan['tree_sha256'], skills._tree(Path(source).resolve(), Path(source).resolve()))
+            self.assertEqual(plan['tree_sha256'], recorded, label)  # one scan() for the plan and the record
+            self.assertEqual(plan['tree_sha256'], imports.scan(Path(source).resolve())['digest'])
+            self.assertEqual(plan['writes'][-1], imports.RECORD, 'the import record is a planned write')
             self.assertEqual([part_id for path in plan['part']['paths'] for part_id in parts.owners(path)],
                              ['jobs/skill-mirror'] * 3, 'today the skill mirror owns an imported folder')
         else:
@@ -157,6 +163,9 @@ class AgreesWithImportTest(Base):
         cases += [('root-file', ok, None, lambda v: write(v, {'.kiro/skills': 'x'}), False),
                   ('agents-file', ok, None, lambda v: write(v, {'.agents': 'x'}), False),
                   ('long-name', ok, 'a' * 256, None, False),
+                  ('damaged-record', ok, None, lambda v: write(v, {imports.RECORD: '{"version": 2}'}), False),
+                  ('known-record', ok, None, lambda v: write(v, {imports.RECORD: '{"version": 1, "imports": {}}'}),
+                   True),
                   ('long-name-roots', ok, 'b' * 256, lambda v: write(v, {'.agents/skills/x/SKILL.md': 'x'}), False)]
         if POSIX:
             linked = write(self.base / 'bagli', {'SKILL.md': skill_md(), 'gercek.txt': 'x'})
@@ -232,7 +241,7 @@ class NothingRunsTest(Base):
         tree_ = ast.parse(MODULE.read_text(encoding='utf-8'))
         imported = {alias.name for node in ast.walk(tree_) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module for node in ast.walk(tree_) if isinstance(node, ast.ImportFrom)}
-        self.assertEqual(imported, {'pathlib', 'errno', 'hashlib', 'json', 'os', 'stat', 'unicodedata',
+        self.assertEqual(imported, {'pathlib', 'errno', 'hashlib', 'json', 'os', 're', 'stat', 'unicodedata',
                                     'beyin_v3_managed'})
         names = {getattr(node, 'id', None) or getattr(node, 'attr', None) for node in ast.walk(tree_)}
         forbidden = {'subprocess', 'socket', 'urllib', 'importlib', 'http', 'ctypes', 'runpy', 'exec', 'eval',
@@ -361,14 +370,20 @@ class HostileTreeTest(Base):
         for source, bounds in ((many, {'MAX_ENTRIES': 20}), (deep, {'MAX_DEPTH': 3}), (heavy, {'MAX_TOTAL_BYTES': 1000})):
             result, codes = self.review(source, **bounds)
             self.assertIn('large_tree', codes)
+            # Past a bound the import refuses without --allow-large (M2), so the plan says so.
             self.assertEqual((result['importable'], result['tree_sha256'], result['totals']['complete']),
-                             (None, None, False))
+                             (False, None, False))
+            with mock.patch.multiple(imports, **bounds):
+                lifted = imports.review(source, allow_large=True)
+            self.assertIn('large_tree', {item['code'] for item in lifted['findings']})
+            self.assertEqual((lifted['importable'], lifted['tree_sha256'], lifted['totals']['complete']),
+                             (True, imports.scan(source, bounded=False)['digest'], True))
 
     def test_big_file_odd_skill_md_and_frontmatter(self):
         big = write(self.base / 'buyuk', {'SKILL.md': skill_md(), 'veri.bin': b'\0' * (imports.LARGE_FILE + 1)})
         result, codes = self.review(big)
         self.assertEqual(codes, {'large_file'})
-        self.assertEqual(result['tree_sha256'], skills._tree(big, big))
+        self.assertEqual(result['tree_sha256'], imports.scan(big)['digest'])
         for content in (b'---\nname: \xff\xfe\ndescription: x\n---\n', b'---\n' + b'a: b\n' * 60000,
                         b'baslik yok\n', b'---\nname: x\n---\n', b'\xff' * 10):
             source = write(self.base / ('fm' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
@@ -534,13 +549,13 @@ class ReadOnlyAndInstalledTest(Base):
                                                          '--source', source, '--plan'], vault, env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(missing.exists() or missing.is_symlink())
-        # Without --plan the import behaves as before: it copies, records the same digest, refuses a repeat.
+        # Without --plan the import behaves as before: it copies, records the plan's digest, refuses a repeat.
         self.assertIn('ruya', json.loads(beyin('--json', 'skill-import', '--source', ROOT / 'extras/ruya'))['synced'])
         human = beyin('--human', 'skill-import', '--source', ROOT / 'extras/gorsel-tasarim')
         self.assertNotIn('Dış skill incelemesi', human)  # the review's printer only takes a review
         self.assertTrue((vault / '.agents/skills/gorsel-tasarim/SKILL.md').is_file())
-        with contextlib.closing(sqlite3.connect(state / 'skills.sqlite3')) as db:
-            self.assertEqual(db.execute("SELECT hash FROM skills WHERE name='ruya'").fetchone()[0], plan['tree_sha256'])
+        recorded = json.loads((vault / imports.RECORD).read_text(encoding='ascii'))['imports']['ruya']['tree_sha256']
+        self.assertEqual(recorded, plan['tree_sha256'])
         done = run_python(vault / 'beyin.py', ['--json', 'skill-import', '--source', ROOT / 'extras/ruya'], vault, env)
         self.assertEqual(done.returncode, 1)
         error = json.loads(done.stderr or done.stdout)
