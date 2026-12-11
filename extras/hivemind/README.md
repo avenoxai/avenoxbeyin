@@ -66,6 +66,20 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   yazılır. Depoya konmuş bağlantılar (symlink), `.gitattributes` süzgeçleri (git-lfs dahil), alt
   modüller ve tuhaf dosya adları bu yüzden hiçbir şey çalıştırmaz ve hiçbir dosyana dokunmaz.
   Betik git'i hook'lar kapalı çalıştırır.
+- Kovan adresi bu makinedeki bir klasörse (tam yol ya da `file://`), gönderimi alan git de bu
+  makinede, senin kullanıcınla ve o deponun kendi ayarlarıyla çalışır. Betik onu deponun hook'ları
+  ve komut çalıştıran ayarları kapalı başlatır; kendi ayarlarında hook tanımı (git 2.54 ve sonrası)
+  ya da başka dosyadan ayar okuyan bir `include` satırı olan bir depoya hiç yazmaz ve nedenini söyler.
+  Denetlenen depo, git'in o adresten açacağı depodur (sondaki `/` ve eksik `.git` git'teki gibi
+  yorumlanır) ve ayarlar, gönderimi alan git'in okuduğu yerden, o deponun içinden okunur; orada bir
+  git deposu bulunamazsa ya da ayar dosyası (`config`, `config.worktree`, `commondir`) düz bir dosya
+  değilse ya da bir bağlantıysa (symlink) da yazmaz. Bu denetim ile git'in ayarları okuması arasında
+  yine de bir an var: bu makinede o klasöre yazabilen başka bir kullanıcı push'u izliyorsa ayar dosyasını
+  tam o anda değiştirmeyi güvenilir biçimde başarabilir ve senin kullanıcınla komut çalıştırır. Yerel
+  klasör kovanını yalnız senin adına komut çalıştırmasına izin vereceğin kişilerle paylaş.
+  Paylaşılan ya da eşitlenen bir klasörü (Dropbox, iCloud, Syncthing, ağ paylaşımı) kovan deposu
+  yapma; yerel klasörü yalnız senin yazabildiğin bir yerde kullan, karşı tarafla özel bir sunucu
+  deposu (ör. GitHub) üzerinden konuş.
 - Yalnız `konular/<konu>/<NNNN>-<ad>.md` ve `defter/<ad>.md` adına uyan düz dosyalar okunur;
   bağlantı, alt modül, alt klasör ve başka adlı girdiler atlanır ve sayısı söylenir. Bir mesajın en çok 64.000 baytı
   gösterilir, 1 MB'tan büyük dosya hiç okunmaz. Bir çağrıda en çok 20 mesaj, `durum` çıktısında en
@@ -355,7 +369,9 @@ bunları zorlamaz; iki tarafın koordinatörü uyar.
 
 Kovan adresi `https://`, `ssh://`, `kullanıcı@sunucu:yol` ya da yerel bir klasörün tam yolu
 olabilir. Şifresiz `http://`, içine parola yazılmış adres ve kullanıcı adı taşıyan `https://` adresi
-kabul edilmez. Kovandaki adın sonradan değiştirilemez.
+kabul edilmez. Kovandaki adın sonradan değiştirilemez. Yerel klasör yalnız senin yazabildiğin bir
+klasör olmalı; başkasının da yazabildiği bir klasör, gönderim sırasında bu makinede komut
+çalıştırabilir (bkz. "Teknik sınırlar").
 
 ## Protokol 1
 

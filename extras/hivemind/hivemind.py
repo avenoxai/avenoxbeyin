@@ -4,7 +4,10 @@ Ortak depoya "kovan" denir. Bu makinedeki kovan, kasanın dışında duran ve ç
 (bare) bir git klasörüdür; `kur` onu kendisi açar. Karşı tarafın dosyaları diske hiç açılmaz:
 mesajlar git nesnelerinden doğrudan okunur, yeni mesaj doğrudan nesne olarak yazılır. Bu yüzden
 depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar ve dosya adı oyunları
-bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz.
+bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz. Uzak depo bu makinedeki bir klasörse
+(tam yol ya da `file://`) push'u alan git de burada çalışır: betik onu o deponun hook'ları ve komut
+çalıştıran ayarları kapalı başlatır; git'in o adresten açacağı depoda hook tanımı ya da include varsa,
+ayar dosyası düz bir dosya değilse (bağlantı da) ya da orada bir depo bulunamazsa hiç yazmaz.
 
 Bu betik model çağırmaz. Ağa `git` ile çıkar; `guncelle` dışında yalnız kovanın uzak deposuna:
 `guncelle` paketin resmi deposundan indirir, kovana dokunmaz. `kur`, `durum`, `oku`, `anahtar`
@@ -95,6 +98,7 @@ Kullanım:
   python3 -I hivemind.py guncelle --kovan <klasör> [--dal <dal>]
 """
 import argparse
+import atexit
 import base64
 import getpass
 import hashlib
@@ -104,6 +108,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -114,6 +119,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -288,11 +294,277 @@ def git_ortami(ek=None):
     return ortam
 
 
+_hooksuz = []  # bu sürecin açtığı boş hook klasörü (yalnız göreli null aygıtı olan Windows'ta)
+
+
+def hooksuz_klasor():
+    """git'in hook arayacağı yer. `os.devnull` mutlaksa (POSIX: /dev/null) odur: orada kimse klasör açamaz.
+    Windows'ta o göreli 'nul' olur; git göreli yolu çalıştığı klasöre göre çözer (alıcı tarafta uzak deponun,
+    bu tarafta geçerli klasörün içi) ve orada 'nul' adlı bir klasör açan biri hook koyabilir. Orada bu sürecin
+    kendi açtığı, boş ve yalnız bu kullanıcıya açık bir klasörün mutlak yolu kullanılır; klasör süreç bitince
+    kaldırılır, çünkü süresi dolan bir push'un alıcısı hala çalışıyor olabilir."""
+    if os.path.isabs(os.devnull):
+        return os.devnull
+    if _hooksuz:
+        try:
+            bilgi = os.lstat(_hooksuz[0])
+            if (stat.S_ISDIR(bilgi.st_mode) and not os.listdir(_hooksuz[0])
+                    and (os.name == "nt" or (bilgi.st_uid == os.getuid() and not bilgi.st_mode & 0o077))):
+                return _hooksuz[0]
+        except OSError:
+            pass
+        try:
+            os.rmdir(_hooksuz[0])  # denetimden geçmeyen boş klasör birikmesin; dolu ya da bağlantıysa kalır
+        except OSError:
+            pass
+        _hooksuz.clear()
+    try:
+        _hooksuz.append(os.path.abspath(tempfile.mkdtemp(prefix="hivemind-hooksuz-")))
+    except OSError as hata:
+        raise Hata("geçici klasör açılamadı (%s)" % type(hata).__name__)
+    return _hooksuz[0]
+
+
+def hooksuz_kaldir():
+    """Açılan boş hook klasörünü süreç biterken kaldırır; içine bir şey konmuşsa bırakır."""
+    while _hooksuz:
+        try:
+            os.rmdir(_hooksuz.pop())
+        except OSError:
+            pass
+
+
+atexit.register(hooksuz_kaldir)
+
+
 def git_komutu(kovan):
     # Hook çalışmaz, alt modül izlenmez; kovan yolu açıkça verilir.
-    return ["git", "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + os.devnull, "-c", "core.quotepath=false",
+    return ["git", "--git-dir=" + str(kovan), "-c", "core.hooksPath=" + hooksuz_klasor(), "-c", "core.quotepath=false",
             "-c", "gc.auto=0", "-c", "fetch.recurseSubmodules=false", "-c", "submodule.recurse=false",
             "-c", "push.gpgSign=false", "-c", "push.recurseSubmodules=no", "-c", "core.bigFileThreshold=1m"]
+
+
+# Uzak depo bu makinedeki bir klasörse push'u alan `git receive-pack` burada, bu kullanıcıyla ve o
+# deponun kendi ayarlarıyla çalışır; yukarıdaki `-c` ayarları ona geçmez. Klasöre yazabilen biri oraya
+# hook ya da komut çalıştıran bir ayar koyabilir. Alıcı taraf bu yüzden hook'lar, alternatif depo
+# komutu, fsmonitor, çalışma ağacı güncellemesi, otomatik gc ve tembel indirme kapalı başlatılır.
+# Komut satırındaki `-c`, deponun ayar dosyasındaki (include'lar dahil) değerin önüne geçer. Komut `sh -c`
+# ile çalışır; hook klasörü mutlak, tırnaklı ve Windows'ta da '/' ile yazılır.
+def alici_komutu():
+    return ("GIT_NO_LAZY_FETCH=1 git -c core.hooksPath=%s -c core.alternateRefsCommand=true -c core.fsmonitor=false "
+            "-c receive.denyCurrentBranch=refuse -c receive.autogc=false -c protocol.allow=never receive-pack"
+            % shlex.quote(hooksuz_klasor().replace(os.sep, "/")))
+
+
+# Ayarla tanımlanan hook'ları (`hook.<ad>.command`, git 2.54 ve sonrası) kapatan genel bir anahtar yok;
+# deponun kendi ayarlarında böyle bir tanım varsa ona hiç yazılmaz. Başka dosyadan ayar okuyan bir satır
+# (`include`, `includeIf`) da reddedilir: koşullu olanı push'u alan git'te eşleşip denetimde eşleşmeyebilir,
+# kovan deposunun ise buna hiç ihtiyacı yok.
+AYAR_HOOKU = r"^(hook\..*\.(command|event)|include\..*|includeif\..*)$"
+_hook_uyarildi = []
+
+
+def file_adresi_yolu(adres):
+    """git'in `file://` adresinden açtığı klasör: adres önce çözülür, sunucu kısmı atlanır; yol yoksa None."""
+    try:
+        yol = os.fsdecode(urllib.parse.unquote_to_bytes(adres[len("file://"):]))
+    except ValueError:  # Windows'ta geçersiz UTF-8 kaçışı: git de bu yolu açamaz
+        return None
+    sunucu_sonu = 0  # git: `[..]` (önünde `kullanıcı@` olabilir) içindeki '/' sunucu adına aittir
+    kose = yol.find("@[") + 1 if "@[" in yol else 0
+    if yol[kose:kose + 1] == "[" and "]" in yol[kose:]:
+        sunucu_sonu = yol.index("]", kose)
+    if os.name == "nt":
+        if not yol.startswith("/") and not re.match(r"[A-Za-z]:", yol):
+            return "//" + yol  # file://sunucu/paylasim/yol bir ağ paylaşımıdır
+        if re.match(r"[A-Za-z]:", yol[sunucu_sonu:]):
+            return yol[sunucu_sonu:]
+    egik = yol.find("/", sunucu_sonu)
+    return yol[egik:] if egik >= 0 else None
+
+
+def yerel_uzak_yollari(adres):
+    """Adres bu makinedeki bir klasörse git'in onu açarken başladığı yol (sondaki '/' atılmış, '~' açılmış);
+    sunucu adresiyse None."""
+    if adres.startswith("file://"):
+        yol = file_adresi_yolu(adres) or ""
+        adaylar = [yol, yol[1:]] if re.match(r"/[A-Za-z]:", yol) else [yol]
+    elif "://" in adres:
+        return None
+    else:
+        # git'in kuralı: ilk ':' işaretinden önce '/' yoksa (ve Windows sürücü harfi değilse) adres ssh'tir.
+        iki_nokta, egik = adres.find(":"), adres.find("/")
+        surucu = os.name == "nt" and re.match(r"[A-Za-z]:", adres)
+        if iki_nokta >= 0 and not 0 <= egik < iki_nokta and not surucu:
+            return None
+        adaylar = [adres]
+    # git (enter_repo) önce sondaki '/' işaretlerini atar (tek '/' kalır), sonra '~' ile başlayanı açar.
+    adaylar = [yol.rstrip("/") or yol[:1] for yol in adaylar if yol]
+    return [os.path.expanduser(yol) if yol.startswith("~") else yol for yol in adaylar]
+
+
+AYAR_DOSYASI_SINIRI = 64 * 1024
+
+
+def depo_dosyasi(yol, oku=False, baglanti=False):
+    """Yoksa False; düzenli dosyaysa True (oku=True ise içeriği, en çok AYAR_DOSYASI_SINIRI bayt); FIFO, aygıt,
+    klasör, sınırdan büyük ya da bakılamayan bir şeyse None. Düzenli olmayanı hiç açmaz, FIFO'da beklemez.
+    `baglanti=False` ise bağlantı (symlink) da None: bir bağlantı, onu açan her süreç için başka bir dosyayı
+    gösterebilir (Linux'ta /proc/self/... açanın kendi klasörü, kendi dosyalarıdır); git bu dosyaları hiç
+    bağlantı olarak yazmaz."""
+    try:
+        bilgi = os.stat(yol) if baglanti else os.lstat(yol)
+        if not stat.S_ISREG(bilgi.st_mode):
+            return None
+        if not oku:
+            return True
+        fd = os.open(yol, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+                     | getattr(os, "O_BINARY", 0) | (0 if baglanti else getattr(os, "O_NOFOLLOW", 0)))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # bakış ile açış arasında değiştirilmiş
+            return None
+        veri = b""
+        while len(veri) <= AYAR_DOSYASI_SINIRI:
+            parca = os.read(fd, AYAR_DOSYASI_SINIRI + 1 - len(veri))
+            if not parca:
+                return veri
+            veri += parca
+        return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def yol_coz(veri):
+    """Dosyadan okunan yol; çözülemezse (Windows'ta geçersiz UTF-8) None: git de o yolu açamaz."""
+    try:
+        return os.fsdecode(veri)
+    except ValueError:
+        return None
+
+
+def ayarlari_duz_mu(git_klasoru):
+    """Bir FIFO ya da bağlantı, denetime bir ayar metni, push'u alan git'e başkasını verebilir. Deponun ayar
+    dosyaları (`config`, `config.worktree`) ve `commondir` yoksa ya da bağlantı olmayan düzenli dosyaysa True;
+    değilse False."""
+    ortak = depo_dosyasi(os.path.join(git_klasoru, "commondir"), oku=True)
+    if ortak is None:
+        return False
+    klasorler = [git_klasoru]
+    if ortak is not False:  # git: sondaki satır sonları atılır, göreli yol bu klasöre göre çözülür
+        hedef = yol_coz(ortak.rstrip(b"\r\n"))
+        if hedef is None:
+            return False
+        klasorler.append(os.path.join(git_klasoru, hedef))
+    return all(depo_dosyasi(os.path.join(klasor, ad)) is not None
+               for klasor in klasorler for ad in ("config", "config.worktree"))
+
+
+def git_dosyasi_hedefi(yol):
+    """`.git` dosyasının (`gitdir: <yol>`) gösterdiği klasör, git'in okuduğu gibi; okunamazsa None. Dosya
+    bir bağlantıysa da None."""
+    veri = depo_dosyasi(yol, oku=True)
+    if not veri or not veri.startswith(b"gitdir: "):
+        return None
+    hedef = yol_coz(veri[len(b"gitdir: "):].rstrip(b"\r\n"))
+    return os.path.join(os.path.dirname(yol), hedef) if hedef else None
+
+
+def git_acacagi_depo(taban):
+    """git'in `enter_repo` kuralı: ekler bu sırayla denenir, düzenli dosya ya da git deposu olan ilk aday
+    açılır. Push'u alan git o klasöre (`.git` dosyasıysa gösterdiği klasöre) geçer ve ayarlarını oradan
+    okur; dönen o klasördür. Hiçbir aday uymazsa "" (git de açamaz); bir aday denetlenemezse ya da ayar
+    dosyalarından biri bağlantı ya da düzenli olmayan bir dosyaysa None."""
+    for ek in ("/.git", "", ".git/.git", ".git"):
+        yol = taban + ek
+        try:
+            bilgi = os.stat(yol)
+        except (OSError, ValueError):
+            continue
+        if stat.S_ISREG(bilgi.st_mode):
+            hedef = git_dosyasi_hedefi(yol)
+            return hedef if hedef is not None and ayarlari_duz_mu(hedef) else None
+        if not stat.S_ISDIR(bilgi.st_mode):
+            continue
+        if not ayarlari_duz_mu(yol):
+            # git'e okutmadan önce: bir FIFO denetimi bekletir ya da ona başka metin verir. HEAD'i olmayan
+            # klasör git için depo değildir (is_git_directory); git onu da atlar.
+            try:
+                os.lstat(os.path.join(yol, "HEAD"))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                pass
+            return None
+        try:
+            sonuc = subprocess.run(["git", "--git-dir=" + yol, "rev-parse", "--git-dir"], capture_output=True,
+                                   env=git_ortami(), timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if not sonuc.returncode:
+            return yol
+        if b"not a git repository" not in sonuc.stderr:  # git_ortami LC_ALL=C verir: ileti İngilizce gelir
+            return None  # depo ama açılamıyor: denetlenemeyen depoya yazılmaz
+    return ""
+
+
+def eski_git():
+    """`config --show-scope` (git 2.26) öncesi bir git mi? O sürümler ayarla tanımlanan hook'u da bilmez."""
+    try:
+        sonuc = subprocess.run(["git", "version"], capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
+                               stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    surum = re.search(rb"git version (\d+)\.(\d+)", sonuc.stdout)
+    return bool(surum) and (int(surum.group(1)), int(surum.group(2))) < (2, 26)
+
+
+def gonderim_adresi(kovan):
+    """`git push origin`un gideceği adres (pushurl ve insteadOf uygulanmış); okunamazsa boş."""
+    try:
+        sonuc = subprocess.run(git_komutu(kovan) + ["remote", "get-url", "--push", "origin"], capture_output=True,
+                               env=git_ortami(), timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "" if sonuc.returncode else sonuc.stdout.decode("utf-8", errors="replace").strip()
+
+
+def uzak_ayar_hooklari(tabanlar):
+    """Yerel uzak deponun, git'in push sırasında açacağı deponun kendi ayarlarındaki hook ve include
+    anahtarları; denetlenemezse None. git'in açabileceği bir depo yoksa da None: denetlenemeyen depoya yazılmaz."""
+    bulunan, denetlendi = [], False
+    for taban in tabanlar:
+        yol = git_acacagi_depo(taban)
+        if yol is None:
+            return None
+        if not yol:
+            continue
+        try:
+            # Push'u alan git gibi deponun içinden: geçerli klasöre göre çözülen her ad ikisine aynı dosyadır.
+            # Depoya git kendisi geçer (-C): süreç orada başlatılsaydı PATH'teki göreli bir girdi (".", boş)
+            # git'i paylaşılan deponun içinden çözer, oraya bırakılmış bir "git" dosyası çalışırdı.
+            sonuc = subprocess.run(["git", "-C", yol, "--git-dir=.", "config", "--show-scope", "--no-includes",
+                                    "--get-regexp", AYAR_HOOKU], capture_output=True, env=git_ortami(),
+                                   timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if sonuc.returncode == 1 or (sonuc.returncode == 129 and eski_git()):
+            # 1: tanım yok (yolun bir depo olduğu yukarıda doğrulandı); 129: --show-scope'u bilmeyen eski git
+            denetlendi = True
+            continue
+        if sonuc.returncode:
+            return None
+        denetlendi = True
+        for satir in sonuc.stdout.decode("utf-8", errors="replace").splitlines():
+            kapsam, _, kalan = satir.partition("\t")
+            if kapsam in ("local", "worktree"):
+                bulunan.append(kalan.split(" ", 1)[0])
+    return bulunan if denetlendi else None
 
 
 def git(kovan, *arg, izin=False, girdi=None, ortam=None, sure_dolunca_dur=True, ham=False):
@@ -1153,7 +1425,27 @@ def yayinla(kovan, commit, hedef):
     "tamam": uzak depo kabul etti. "red": açıkça reddetti, bu deneme dalı değiştirmedi.
     "belirsiz": yanıt gelmedi ya da anlaşılmadı; uzak depo kabul etmiş de olabilir.
     """
-    sonuc = git(kovan, "push", "--porcelain", "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
+    ek = []
+    adres = gonderim_adresi(kovan)
+    yollar = yerel_uzak_yollari(adres)
+    if yollar is not None:
+        hooklar = uzak_ayar_hooklari(yollar)
+        if hooklar != []:
+            if not _hook_uyarildi:
+                _hook_uyarildi.append(True)
+                print("hivemind: " + (
+                    "kovanın uzak deposu bu makinedeki bir klasör ve kendi ayarlarında hook tanımı ya da başka "
+                    "dosyadan ayar okuyan bir include var (%s); bu ayar push sırasında bu makinede komut "
+                    "çalıştırabileceği için depoya yazılmadı. Kullanıcıya haber ver"
+                    % tek_satir(", ".join(hooklar[:3]), 120) if hooklar else
+                    "kovanın uzak deposu bu makinedeki bir klasör gibi görünüyor ama orada bir git deposu "
+                    "bulunamadı ya da ayarlarında hook olup olmadığı denetlenemedi; depoya yazılmadı. Kullanıcıya "
+                    "haber ver" if adres else
+                    "kovanın uzak deposunun adresi okunamadı; depoya yazılmadı. Biraz sonra yeniden dene"),
+                      file=sys.stderr)
+            return "red"
+        ek = ["--receive-pack=" + alici_komutu()]
+    sonuc = git(kovan, "push", "--porcelain", *ek, "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
                 sure_dolunca_dur=False)
     if sonuc is None:
         return "belirsiz"
@@ -1312,7 +1604,7 @@ def komut_kur(a):
         adres = adres_dogrula(a.adres)
         kovan.mkdir(parents=True, exist_ok=True)
         try:
-            subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "init", "-q", "--bare", str(kovan)],
+            subprocess.run(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), "init", "-q", "--bare", str(kovan)],
                            check=True, capture_output=True, env=git_ortami(), timeout=GIT_SURESI,
                            stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
@@ -2499,7 +2791,7 @@ def komut_guncelle(a):
 
     def calistir(*komut):
         try:
-            return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, *komut], capture_output=True,
+            return subprocess.run(["git", "-c", "core.hooksPath=" + hooksuz_klasor(), *komut], capture_output=True,
                                   env=git_ortami(), timeout=2 * GIT_SURESI, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as hata:
             raise Hata("git çalışmadı: " + type(hata).__name__)
