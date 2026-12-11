@@ -1,4 +1,4 @@
-"""Recovery phrases in a numbered or keyed layout: masked whole, as 3.25.0 did.
+"""Recovery phrases in a numbered or keyed layout: masked whole, as the plain run rule did.
 
 A backup card is often printed in two columns (1-12 | 13-24), and typed or OCR'd row by row,
 or as a Markdown table. A numbered map can have its keys sorted as strings (1, 10, 11, 12, 2,
@@ -8,10 +8,10 @@ order than the phrase's, so the wallet check fails in document order. Reading th
 from the numbers failed five review rounds (numbers inside keys, a number one level above
 the word, two numbered groups in one request), so it is not done: a run of twelve list words
 or more that is numbered, laid out as a card, or made of one word per key or record is masked
-whole, without the check, exactly as 3.25.0 masked it. In a request, a number between the
+whole, without the check, exactly as the plain run rule masked it. In a request, a number between the
 values of a run (a number field of a record, a number key one level above a row, numbers
 between the words of an array) counts like a digit between the words of a text run. The differential property below
-generates such layouts from independent choices and checks that every phrase 3.25.0 masked
+generates such layouts from independent choices and checks that every phrase the plain run rule masked
 in them is masked here. Phrases come from fixed seeds and hold no funds.
 """
 from pathlib import Path
@@ -225,8 +225,8 @@ class NumberedPhraseTest(unittest.TestCase):
 
     def test_a_numbered_or_keyed_list_is_masked_whole_like_before(self):
         # The price of reading no numbers: an ordinary list of twelve list words or more that
-        # is numbered, laid out as a card, or kept one word per key is masked whole, as in
-        # 3.25.0. A plain list of the same words is still told apart by the check.
+        # is numbered, laid out as a card, or kept one word per key is masked whole, as by
+        # the plain run rule. A plain list of the same words is still told apart by the check.
         rng = random.Random(1051)
         vocabulary = [w for w in WORDS if len(w) <= 6]
         for size in (12, 24):
@@ -383,7 +383,7 @@ def request_case(rng, words):
 
 
 class NumberedLayoutFloorTest(unittest.TestCase):
-    """Every phrase word 3.25.0 masked in a numbered or keyed layout is masked here."""
+    """Every phrase word the plain run rule masked in a numbered or keyed layout is masked here."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

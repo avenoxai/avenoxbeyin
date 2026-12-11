@@ -2,11 +2,12 @@
 
 A real phrase often sits next to other words that are also on the BIP39 list: a sibling tag
 list or enum values in the same facts, a short label without a colon ("Private key phrase"),
-a sentence after it ("Keep this paper copy safe"). 3.25.0 masked every run of twelve list
-words whole, so it caught all of these. The checksum rule must not lose any of them: every
+a sentence after it ("Keep this paper copy safe"). The plain run rule (the first form of
+this detector, never in a published release) masked every run of twelve list words whole,
+so it caught all of these. The checksum rule must not lose any of them: every
 window of a phrase length that passes a wallet check is a phrase, wherever it sits in a
 longer run, and the values of a request are read in order as one sequence. The differential
-property below checks that against the 3.25.0 rule at every offset. Recall is measured over
+property below checks that against the plain run rule at every offset. Recall is measured over
 many generated phrases; they come from fixed seeds and hold no funds.
 """
 from pathlib import Path
@@ -50,7 +51,7 @@ def electrum(size, rng):
 
 
 def base_ranges(text):
-    """Character ranges 3.25.0 masked: every stretch of twelve list words or more in a
+    """Character ranges the plain run rule masked: every stretch of twelve list words or more in a
     candidate run, whole, with no check."""
     listed = set(WORDS)
     for run in _PHRASE_RUN.finditer(text):
@@ -275,7 +276,7 @@ def phrases(rng):
 
 
 class RecoveryPhraseFloorTest(unittest.TestCase):
-    """The recall floor, by construction: every phrase 3.25.0 masked is masked here."""
+    """The recall floor, by construction: every phrase the plain run rule masked is masked here."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -320,7 +321,7 @@ class RecoveryPhraseFloorTest(unittest.TestCase):
                             phrase_paths = {('not',)}
                         else:
                             phrase_paths = {path for path in _leaf_paths(place(words))}
-                        # 3.25.0 read every value in order, one per line, and masked any
+                        # The plain run rule read every value in order, one per line, and masked any
                         # stretch of twelve list words or more.
                         leaves = list(_leaves(value))
                         joined = '\n'.join(text for _, text in leaves)
@@ -353,7 +354,7 @@ class RecoveryPhraseFloorTest(unittest.TestCase):
 
 
 def _leaves(value, path=()):
-    """(path, string) for every string value in document order, as 3.25.0 read them."""
+    """(path, string) for every string value in document order, as the plain run rule read them."""
     if isinstance(value, str):
         if value.strip() and not value.strip().isdecimal():
             yield path, value

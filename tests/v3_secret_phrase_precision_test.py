@@ -5,12 +5,13 @@ words and a checksum over them, an Electrum seed a version prefix. An ordinary E
 word list (tags, enum values, a grocery list) made only of words from the BIP39 list
 usually has neither, so it stays text unless a recovery-phrase label stands next to it, or
 it is numbered, laid out as a card, or kept one word per key or record (twelve list words or
-more of those are masked whole, as in 3.25.0, see v3_secret_phrase_numbered_test).
+more of those are masked whole, as the plain run rule did, see v3_secret_phrase_numbered_test).
 Every window of a phrase length is checked wherever it starts (recall comes first, see
 v3_secret_phrase_recall_test), so a longer list has more windows that can pass by chance:
 the share of ordinary lists still masked is measured here against the documented numbers
-(3.25.0 masked all of them). Only the phrase itself is masked, and a phrase split over two
-top-level request fields is named. All phrases are public test vectors and hold no funds.
+(the plain run rule, the first form of this detector, masked all of them). Only the phrase
+itself is masked, and a phrase split over two top-level request fields is named. All
+phrases are public test vectors and hold no funds.
 """
 from pathlib import Path
 import json
@@ -67,7 +68,7 @@ ORDINARY_FACTS = (
     {'tags': TAGS[:8], 'status': 'open', 'area': 'health', 'size': 'small'},
 )
 # Twelve one-word entries or more of a map or of records have no order of their own (keys may
-# come sorted in any way), so, as in 3.25.0, they are masked whole: the accepted price of not
+# come sorted in any way), so they are masked whole, as the plain run rule did: the price of not
 # losing a phrase kept one word per key.
 ENTRY_FACTS = (
     ENUM_FACTS,
@@ -126,7 +127,7 @@ class RecoveryPhrasePrecisionTest(unittest.TestCase):
 
     def test_ordinary_tag_lists_are_masked_at_the_stated_rate(self):
         # A fixed corpus of tag lists, in a row, as a comma list and as a facts list: the
-        # share taken for a phrase is the documented one (3.25.0 masked every one of them).
+        # share taken for a phrase is the documented one (the plain run rule masked every one of them).
         for size, stated in STATED_SHARE.items():
             rng = random.Random(105 + size)
             lists = [rng.sample(TAG_VOCABULARY, size) for _ in range(300)]

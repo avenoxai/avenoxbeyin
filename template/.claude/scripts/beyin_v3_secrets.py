@@ -390,8 +390,8 @@ _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
 # between two words of a line; indentation and trailing spaces are not a column. The wallet
 # check needs the words in the order the wallet wrote them, and such a layout does not keep
 # it (a card in two columns typed row by row, numbers sorted as strings: 1, 10, 11, 2, ...).
-# A run laid out like this is masked whole, as 3.25.0 did, without the check and without
-# reading the numbers.
+# A run laid out like this is masked whole, without the check and without reading the
+# numbers.
 _PHRASE_LAYOUT = re.compile(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
 _PHRASE_MIN_WORDS = 12
 _BIP39_WORDS = None
@@ -1244,7 +1244,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple)):
     (`seed: [...]`).
     A list and a line keep the order their author gave them, so the wallet check can read
     them; a map or a set of records does not (its keys may come sorted in any way). A run is
-    therefore masked whole, as 3.25.0 did, when it holds twelve list words or more from
+    therefore masked whole when it holds twelve list words or more from
     entries: a value under a key that carries a number (`"7"`, `word7`, `kelime_07`, or a
     row under such a key), a one-word value of a map or of a record, or a one-word cell of a
     row (a list inside a list). It is also masked whole when a number stands between its
