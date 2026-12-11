@@ -347,6 +347,56 @@ class ReferenceNameTest(Base):
         self.assertIn("cmd", rows[0]["hata"])
 
 
+# How long a stand-in agent works. Far longer than any wait in these tests: only the stop under test can end
+# it, so a slow or loaded machine cannot turn a stopped run into one whose agents finished on their own.
+# The cleanups kill what is left.
+AGENT_SECONDS = "600"
+STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, n))
+# Runs the command after it with SIGINT, SIGTERM and SIGHUP at their default action and not blocked.
+DEFAULT_STOP_SIGNALS = (
+    "import os, signal, sys\n"
+    "stop = [getattr(signal, n) for n in ('SIGINT', 'SIGTERM', 'SIGHUP')]\n"
+    "for sig in stop:\n"
+    "    signal.signal(sig, signal.SIG_DFL)\n"
+    "signal.pthread_sigmask(signal.SIG_UNBLOCK, stop)\n"
+    "os.execv(sys.argv[1], sys.argv[1:])\n")
+
+
+def spawn_stoppable(argv, **kwargs):
+    """Start a run the test will stop with a signal, in its own session, with the stop signals at their
+    default. A suite started under nohup ignores SIGHUP, one started in the background (`cmd &`) ignores
+    SIGINT, and an ignored or blocked signal stays so across exec. uret.py leaves an ignored signal alone on
+    purpose (nohup means: keep running when the terminal closes), so the run under test would never see the
+    signal and its agents would finish their work: exit 0 (how this test failed in a suite started that way).
+    A small launcher resets them and then becomes the run (exec: same pid, same process group)."""
+    return subprocess.Popen([sys.executable, "-c", DEFAULT_STOP_SIGNALS, *argv], stdin=subprocess.DEVNULL,
+                            start_new_session=True, **kwargs)
+
+
+def stop_leftovers(proc, pids):
+    """Cleanup: the run, then every agent it reported (read now, so agents found late are included)."""
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+    for pid in pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def call_pids(calls):
+    """Agent pids from the fake codex call records that can be read completely (a record being written
+    is skipped until it is whole)."""
+    pids = {}
+    for path in calls.glob("*.json") if calls.is_dir() else []:
+        try:
+            pids[path.stem] = json.loads(path.read_text(encoding="utf-8"))["pid"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return pids
+
+
 @unittest.skipIf(os.name == "nt", "sends POSIX signals to a process group")
 class StopTest(Base):
     def test_terminating_the_run_stops_its_codex_agents(self):
@@ -361,34 +411,25 @@ class StopTest(Base):
             (prompts / f"{name}.txt").write_text(f"thumbnail {name}\n", encoding="utf-8")
         codex = make_fake_codex(self.bin)
         out = Path(tempfile.mkdtemp(dir=self.tmp)) / "o"
-        env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP="40", PYTHONDONTWRITEBYTECODE="1")
+        env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP=AGENT_SECONDS, PYTHONDONTWRITEBYTECODE="1")
         for name in ("OPENAI_API_KEY", "KAPAK_CODEX_BIN", "KAPAK_CODEX_MODEL"):
             env.pop(name, None)
-        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--prompts", str(prompts),
-                                 "--out", str(out), "--codex-bin", str(codex), "--paralel", "2"],
-                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
-        pids = []
-
-        def cleanup():
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            for pid in pids:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-        self.addCleanup(cleanup)
+        proc = spawn_stoppable([sys.executable, str(PACK / "uret.py"), "codex", "--prompts", str(prompts),
+                                "--out", str(out), "--codex-bin", str(codex), "--paralel", "2"],
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         calls = state / "calls"
+        self.addCleanup(stop_leftovers, proc, lambda: call_pids(calls).values())
         deadline = time.monotonic() + 60
-        while len(list(calls.glob("*.json")) if calls.is_dir() else []) < 2:
+        while len(call_pids(calls)) < 2:  # both agents are running (each writes its record, then works)
             self.assertLess(time.monotonic(), deadline, "fake codex jobs did not start")
+            self.assertIsNone(proc.poll(), "uret.py ended before its agents started")
             time.sleep(0.05)
-        time.sleep(0.2)  # let the second record finish writing
-        pids += [json.loads(p.read_text(encoding="utf-8"))["pid"] for p in calls.glob("*.json")]
+        pids = sorted(call_pids(calls).values())
         os.killpg(proc.pid, signum)  # what `timeout`, a harness or a closed terminal does
-        proc.wait(timeout=60)
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail(f"the run kept going after {signal.Signals(signum).name}")
         self.assertEqual(proc.returncode, expected)
         deadline = time.monotonic() + 20
         alive = list(pids)
@@ -407,7 +448,7 @@ class StopTest(Base):
         # The state folder is baked in: agy gets a small environment (s103), FAKE_AGY_STATE does not reach it.
         script.write_text("import os, sys, time\nfrom pathlib import Path\n"
                           f"Path({str(state)!r}, str(os.getpid())).write_text('x')\n"
-                          "time.sleep(40)\n", encoding="utf-8")
+                          f"time.sleep({AGENT_SECONDS})\n", encoding="utf-8")
         agy = self.bin / "agy"
         agy.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
         agy.chmod(0o755)
@@ -419,29 +460,21 @@ class StopTest(Base):
                             PYTHONDONTWRITEBYTECODE="1")
         for name in ("OPENAI_API_KEY", "KAPAK_AGY_BIN", "KAPAK_AGY_MODEL"):
             env.pop(name, None)
-        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "agy", "--prompts", str(prompts),
-                                 "--out", str(out), "--agy-bin", str(agy), "--paralel", "2"],
-                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
-        pids = []
-
-        def cleanup():
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            for pid in pids:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-        self.addCleanup(cleanup)
+        proc = spawn_stoppable([sys.executable, str(PACK / "uret.py"), "agy", "--prompts", str(prompts),
+                                "--out", str(out), "--agy-bin", str(agy), "--paralel", "2"],
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(stop_leftovers, proc, lambda: [int(p.name) for p in state.iterdir()])
         deadline = time.monotonic() + 60
-        while len(list(state.iterdir())) < 2:
+        while len(list(state.iterdir())) < 2:  # each agent names a file after its pid when it starts
             self.assertLess(time.monotonic(), deadline, "fake agy jobs did not start")
+            self.assertIsNone(proc.poll(), "uret.py ended before its agents started")
             time.sleep(0.05)
-        pids += [int(p.name) for p in state.iterdir()]
+        pids = [int(p.name) for p in state.iterdir()]
         os.kill(proc.pid, signal.SIGTERM)  # the script only: the agents are in their own sessions
-        proc.wait(timeout=60)
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("the agy run kept going after SIGTERM")
         self.assertEqual(proc.returncode, 143)
         deadline = time.monotonic() + 20
         alive = list(pids)
@@ -455,58 +488,62 @@ class StopTest(Base):
     def test_a_signal_while_the_run_winds_down_after_an_error_still_stops_the_agents(self):
         # The reader of stdout went away (`uret.py codex ... | head`): the progress line fails, the run
         # waits for the agents still working, and then the harness sends SIGTERM.
-        state = self.tmp / "state2"
-        prompts = self.tmp / "prompts"; prompts.mkdir()
+        # Nothing outside the run shows the moment that progress line fails, so the signal goes a while after
+        # job a is recorded. On a stalled machine it can still come first: the run then takes the ordinary
+        # stop path (it prints "durduruluyor", which the error path never does), the other tests' case. The
+        # scenario is then run again with a longer wait instead of passing without having been tested.
+        for wait in (1.5, 6, 20):
+            if self.check_stop_after_error(wait):
+                return
+        self.fail("the stop always arrived before the progress line failed: the wind-down was never tested")
+
+    def check_stop_after_error(self, wait):
+        work = Path(tempfile.mkdtemp(dir=self.tmp))
+        state = work / "state"
+        prompts = work / "prompts"; prompts.mkdir()
         for name in ("a", "b"):
             (prompts / f"{name}.txt").write_text(f"thumbnail {name}\n", encoding="utf-8")
         codex = make_fake_codex(self.bin)
-        out = self.tmp / "o"
-        env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP="40", FAKE_CODEX_SLEEP_a="0",
+        out = work / "o"
+        env = inherited_env(FAKE_CODEX_STATE=str(state), FAKE_CODEX_SLEEP=AGENT_SECONDS, FAKE_CODEX_SLEEP_a="0",
                             PYTHONDONTWRITEBYTECODE="1")
         for name in ("OPENAI_API_KEY", "KAPAK_CODEX_BIN", "KAPAK_CODEX_MODEL"):
             env.pop(name, None)
         read_end, write_end = os.pipe()
         try:
-            proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--prompts", str(prompts),
-                                     "--out", str(out), "--codex-bin", str(codex), "--paralel", "2"],
-                                    env=env, stdout=write_end, stderr=subprocess.DEVNULL,
-                                    stdin=subprocess.DEVNULL, start_new_session=True)
+            with (work / "stderr.txt").open("wb") as stderr:
+                proc = spawn_stoppable([sys.executable, str(PACK / "uret.py"), "codex", "--prompts", str(prompts),
+                                        "--out", str(out), "--codex-bin", str(codex), "--paralel", "2"],
+                                       env=env, stdout=write_end, stderr=stderr)
         finally:
             os.close(write_end)
             os.close(read_end)  # nobody reads stdout any more
-        pids = []
-
-        def cleanup():
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            for pid in pids:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-        self.addCleanup(cleanup)
+        calls = state / "calls"
+        self.addCleanup(stop_leftovers, proc, lambda: call_pids(calls).values())
         deadline = time.monotonic() + 60
-        while not (out / "a.png").is_file() or not (state / "calls" / "b.json").is_file():
+        while not (out / "a.png").is_file() or "b" not in call_pids(calls):
             self.assertLess(time.monotonic(), deadline, "fake codex jobs did not run")
             self.assertIsNone(proc.poll(), "uret.py ended before the slow job finished")
             time.sleep(0.05)
-        time.sleep(0.2)
-        pids.append(json.loads((state / "calls" / "b.json").read_text(encoding="utf-8"))["pid"])
+        pid = call_pids(calls)["b"]
         while '"a"' not in _read(out / "manifest.json"):
             self.assertLess(time.monotonic(), deadline, "job a was not recorded")
             time.sleep(0.05)
-        time.sleep(1.5)  # the progress line for a hits the closed pipe; the run now waits for b
-        self.assertIsNone(proc.poll())
+        time.sleep(wait)  # the progress line for a hits the closed pipe; the run now waits for b
+        self.assertIsNone(proc.poll(), "the run ended while job b was still working")
         os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=60)
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("the run kept going after SIGTERM")
         deadline = time.monotonic() + 20
-        while _alive(pids[0]) and time.monotonic() < deadline:
+        while _alive(pid) and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertFalse(_alive(pids[0]), "the codex agent kept running after the run was stopped")
+        self.assertFalse(_alive(pid), "the codex agent kept running after the run was stopped")
         rows = {r["id"]: r["durum"] for r in json.loads(_read(out / "manifest.json"))["isler"]}
         self.assertEqual(rows, {"a": "tamam", "b": "hata"})
         self.assertFalse((out / "b.png").exists())
+        return "durduruluyor" not in _read(work / "stderr.txt")
 
     def test_a_second_signal_ends_the_run_without_waiting(self):
         # The API path has no child to kill: the first stop waits for the request in flight (up to
@@ -547,23 +584,22 @@ class StopTest(Base):
         prompts = work / "prompts"; prompts.mkdir()
         (prompts / "a.txt").write_text("thumbnail a\n", encoding="utf-8")
         env = inherited_env(OPENAI_API_KEY="sk-test-not-a-real-key", PYTHONDONTWRITEBYTECODE="1")
-        # A suite started in the background ignores SIGINT, and an ignored signal stays ignored across
-        # exec. A Python handler is reset to the default across exec, so install one for the spawn.
-        previous = signal.getsignal(signal.SIGINT)
-        signal.signal(signal.SIGINT, signal.default_int_handler)
-        try:
-            proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "api", "--prompts", str(prompts),
-                                     "--out", str(work / "o"), "--api-url",
-                                     f"http://127.0.0.1:{server.server_port}/v1", "--zaman-asimi", "90",
-                                     "--paralel", "1"],
-                                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    stdin=subprocess.DEVNULL, start_new_session=True)
-        finally:
-            if previous is not None:
-                signal.signal(signal.SIGINT, previous)
+        with (work / "stderr.txt").open("wb") as stderr:
+            proc = spawn_stoppable([sys.executable, str(PACK / "uret.py"), "api", "--prompts", str(prompts),
+                                    "--out", str(work / "o"), "--api-url",
+                                    f"http://127.0.0.1:{server.server_port}/v1", "--zaman-asimi", "90",
+                                    "--paralel", "1"],
+                                   env=env, stdout=subprocess.DEVNULL, stderr=stderr)
         self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
         self.assertTrue(posted.wait(60), "the request was not sent")
         os.killpg(proc.pid, signum)
+        # The second signal goes only once the run has taken the first (it says it is stopping). Two of the
+        # same signal sent before the run gets to its handler arrive as one.
+        deadline = time.monotonic() + 60
+        while "durduruluyor" not in _read(work / "stderr.txt"):
+            self.assertLess(time.monotonic(), deadline, "the run did not take the first signal")
+            self.assertIsNone(proc.poll(), "the first signal waits for the request in flight")
+            time.sleep(0.05)
         time.sleep(1)
         self.assertIsNone(proc.poll(), "the first signal waits for the request in flight")
         os.killpg(proc.pid, signum)
@@ -625,24 +661,26 @@ class AgentFolderTest(Base):
     def test_a_stop_during_the_checks_before_the_run_leaves_no_codex_behind(self):
         jobs = self.write_jobs({"id": "k1", "prompt": "desk"})
         tmpdir = self.tmp / "t"; tmpdir.mkdir()
-        environ = inherited_env(FAKE_CODEX_STATE=str(self.state), FAKE_CODEX_LIST_SLEEP="40",
+        environ = inherited_env(FAKE_CODEX_STATE=str(self.state), FAKE_CODEX_LIST_SLEEP=AGENT_SECONDS,
                                 PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmpdir), TEMP=str(tmpdir), TMP=str(tmpdir))
         for name in ("OPENAI_API_KEY", "KAPAK_CODEX_BIN", "KAPAK_CODEX_MODEL"):
             environ.pop(name, None)
-        proc = subprocess.Popen([sys.executable, str(PACK / "uret.py"), "codex", "--jobs", str(jobs), "--out",
-                                 str(self.tmp / "o"), "--codex-bin", str(make_fake_codex(self.bin))],
-                                env=environ, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
-        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
+        proc = spawn_stoppable([sys.executable, str(PACK / "uret.py"), "codex", "--jobs", str(jobs), "--out",
+                                str(self.tmp / "o"), "--codex-bin", str(make_fake_codex(self.bin))],
+                               env=environ, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         pid_file = self.state / "listing.pid"
+        self.addCleanup(stop_leftovers, proc, lambda: [int(_read(pid_file))] if _read(pid_file).strip() else [])
         deadline = time.monotonic() + 60
-        while not pid_file.is_file() or not pid_file.read_text():
+        while not _read(pid_file).strip():
             self.assertLess(time.monotonic(), deadline, "the listing did not start")
+            self.assertIsNone(proc.poll(), "uret.py ended before the listing started")
             time.sleep(0.05)
-        pid = int(pid_file.read_text())
-        self.addCleanup(lambda: _alive(pid) and os.kill(pid, signal.SIGKILL))
+        pid = int(_read(pid_file))
         os.killpg(proc.pid, signal.SIGTERM)  # what `timeout` or a harness does
-        proc.wait(timeout=60)
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("the run kept going after SIGTERM")
         self.assertEqual(proc.returncode, 143)
         deadline = time.monotonic() + 20
         while _alive(pid) and time.monotonic() < deadline:
