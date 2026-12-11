@@ -575,7 +575,19 @@ def print_selection(selected, stats, automatic_start, effective_start, preview):
         print("etkin başlangıç tarihi: %s" % effective_start)
 
 
+def utf8_output():
+    """Çıktı konsolun kod sayfasından bağımsız olarak UTF-8 olsun. Windows'ta boruya giden çıktı
+    ANSI kod sayfasını alır (İngilizce sistemde cp1252: İ ve ı yok); yazılamayan bir karakter
+    kaçış dizisi olur, içe aktarımı durdurmaz."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main():
+    utf8_output()
     args = arguments()
     rules = keyword_rules(args.exclude_keyword)
     try:

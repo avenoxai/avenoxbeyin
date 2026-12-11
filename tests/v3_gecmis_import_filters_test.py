@@ -23,6 +23,16 @@ from v3_package_helpers import ROOT, inherited_env
 
 SKILL = ROOT / 'template/.claude/skills/gecmis-import/SKILL.md'
 SETUP = ROOT / 'SETUP.md'
+# Runs a script with stdout and stderr in the given code page and strict errors, as Windows hands
+# them to a script whose output goes to a pipe: argv is <code page> <script> <script arguments>.
+PIPE_CODE_PAGE = (
+    'import runpy, sys\n'
+    'for stream in (sys.stdout, sys.stderr):\n'
+    '    stream.reconfigure(encoding=sys.argv[1], errors="strict")\n'
+    'script = sys.argv[2]\n'
+    'sys.argv = sys.argv[2:]\n'
+    'runpy.run_path(script, run_name="__main__")\n'
+)
 
 
 def skill_text():
@@ -70,13 +80,18 @@ class GecmisImportFiltersTest(unittest.TestCase):
     def run_import(self, export, *keywords, preview=False, name='conversations.json'):
         source = self.base / name
         source.write_text(json.dumps(export, ensure_ascii=False), encoding='utf-8')
-        command = [sys.executable, '-I', str(self.script), str(source), '--out-dir', str(self.out)]
+        # The agent captures the script's output through a pipe. On Windows a pipe gets the ANSI
+        # code page (cp1252 on an English system: no İ, no ı), and -I ignores PYTHONIOENCODING, so
+        # the streams are set to that code page here on every platform. The script must still
+        # answer in UTF-8.
+        command = [sys.executable, '-I', '-c', PIPE_CODE_PAGE, 'cp1252', str(self.script), str(source),
+                   '--out-dir', str(self.out)]
         for word in keywords:
             command += ['--exclude-keyword', word]
         if preview:
             command.append('--preview')
         result = subprocess.run(command, capture_output=True, timeout=120, cwd=str(self.base),
-                                env=inherited_env(PYTHONIOENCODING='utf-8'))
+                                env=inherited_env())
         return result.returncode, result.stdout.decode('utf-8'), result.stderr.decode('utf-8')
 
     def written(self):
@@ -134,6 +149,33 @@ class GecmisImportFiltersTest(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn('"ilaç": 1', out)
         self.assertIn('"hiçbiri": 0', out)
+        self.assertFalse(self.out.exists())
+
+    def test_output_never_fails_on_a_character_the_stream_cannot_hold(self):
+        """The streams a Windows pipe gives the script, in process: the output is UTF-8, and a
+        character no encoding can hold (a stray surrogate from a mis-decoded argument) is escaped,
+        never an error that ends the import."""
+        spec = importlib.util.spec_from_file_location('gecmis_import_streams', self.script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        source = self.base / 'conversations.json'
+        source.write_text(json.dumps([chatgpt('İlaç', 'x', 1735700000), chatgpt('Plan', 'y', 1735800000)]),
+                          encoding='utf-8')
+        raw_out, raw_err = io.BytesIO(), io.BytesIO()
+        stdout = io.TextIOWrapper(raw_out, encoding='cp1252', errors='strict', write_through=True)
+        stderr = io.TextIOWrapper(raw_err, encoding='cp1252', errors='strict', write_through=True)
+        argv = ['import', str(source), '--out-dir', str(self.out), '--preview',
+                '--exclude-keyword', 'ilaç', '--exclude-keyword', 'k\udcff']
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(sys, 'stdout', stdout), \
+                mock.patch.object(sys, 'stderr', stderr):
+            code = module.main()
+        stdout.flush()
+        stderr.flush()
+        out, err = raw_out.getvalue().decode('utf-8'), raw_err.getvalue().decode('utf-8')
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('ÖNİZLEME', out)
+        self.assertIn('"ilaç": 1', out)
+        self.assertIn('"k\\udcff": 0', out)
         self.assertFalse(self.out.exists())
 
     def test_write_stops_when_an_excluded_keyword_would_reach_daily(self):
