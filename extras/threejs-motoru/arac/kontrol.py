@@ -51,8 +51,8 @@ def calistir(komut, sure=20):
     if os.name == "nt":
         ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
-        sonuc = subprocess.run(komut, capture_output=True, text=True, timeout=sure, check=False,
-                               cwd=os.path.dirname(komut[0]) or None, env=ortam)
+        sonuc = subprocess.run(komut, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=sure,
+                               check=False, cwd=os.path.dirname(komut[0]) or None, env=ortam)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None, ""
     return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
