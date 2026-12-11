@@ -1,5 +1,6 @@
-"""Ingest server token hardening: the Bearer token stays off the command line, a LAN token is
-strong printable ASCII, and failed Bearer attempts are throttled. Synthetic tokens only."""
+"""Ingest server token hardening: safe forms keep the Bearer token off the command line, a token
+that could never authenticate or a known one on a LAN bind is refused, weaker setups that worked on
+3.25.0 start with a warning, and failed Bearer attempts are throttled. Synthetic tokens only."""
 import contextlib
 import importlib.util
 import io
@@ -43,6 +44,20 @@ def free_port():
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         return probe.getsockname()[1]
+
+
+def post_raw(port, header):
+    """POST with the Authorization header as the given wire bytes (None: no header)."""
+    body = b'{"text": "ham soket"}'
+    auth = b'' if header is None else b'Authorization: ' + header + b'\r\n'
+    request = (b'POST /ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n' + auth +
+               b'Content-Length: ' + str(len(body)).encode() + b'\r\nConnection: close\r\n\r\n' + body)
+    with socket.create_connection(('127.0.0.1', port), timeout=30) as conn:
+        conn.sendall(request)
+        data = b''
+        while chunk := conn.recv(65536):
+            data += chunk
+    return int(data.split(b' ', 2)[1])
 
 
 def post(port, token, text='mobil not'):
@@ -240,7 +255,11 @@ class CommandLineTokenTest(Base):
 
 
 class TokenStrengthTest(Base):
-    PLACEHOLDERS = ('COK_GIZLI_PAROLANIZ', 'cok_gizli_parolaniz-2026-telefon-icin')
+    PLACEHOLDERS = ('COK_GIZLI_PAROLANIZ', 'cok_gizli_parolaniz-2026-telefon-icin',
+                    # Retyped rather than copied: case, separators and Turkish letters do not hide it.
+                    'COK GIZLI PAROLANIZ', 'Cok-Gizli-Parolaniz', 'ÇOK_GIZLI_PAROLANIZ',
+                    # The docs show `Bearer <token>`: the bare word is no token either.
+                    '<token>', 'TOKEN')
     # Short or low-variety tokens started on 3.25.0; they now start with a warning, and the
     # lockout bounds online guessing.
     WEAK = ('1', '0000', 'a' * 40, 'ab' * 20, 'kisa-ama-karisik-9')
@@ -251,10 +270,18 @@ class TokenStrengthTest(Base):
                 with self.subTest(token=placeholder):
                     with self.assertRaises(ValueError) as caught:
                         ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=placeholder)
-                    self.assertNotIn(placeholder.lower(), str(caught.exception).lower())
+                    self.assertIn('belgelerdeki ornek token', str(caught.exception))
+                    if len(placeholder) > 5:  # 'token' is part of the message itself
+                        self.assertNotIn(placeholder.lower(), str(caught.exception).lower())
+                    # Loopback is reachable only from this computer: unchanged from 3.25.0.
+                    ingest_server.create_server(self.vault, host='127.0.0.1', port=8484, token=placeholder)
                 with self.subTest(env=placeholder), patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': placeholder}):
                     with self.assertRaises(ValueError):
                         ingest_server.create_server(self.vault, host='0.0.0.0', port=8484)
+            # The word alone is a placeholder, a token that contains it is not.
+            for fine in ('token-' + secrets.token_urlsafe(24), 'Gizli-Parola-' + secrets.token_hex(12)):
+                with self.subTest(fine=fine):
+                    ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=fine)
             strong = secrets.token_urlsafe(32)
             server = ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=strong)
             self.assertEqual(server.RequestHandlerClass.token, strong)
@@ -310,14 +337,66 @@ class TokenStrengthTest(Base):
             self.assertEqual(out.getvalue().count('Uyari: ' + warning), 1)
         self.assertNotIn(str(token), out.getvalue() + err.getvalue())
 
-    def test_non_ascii_token_is_refused_instead_of_never_matching(self):
-        turkish = 'GİZLİ-şifre-2026-telefon-anahtari-uzun'
-        with self.assertRaises(ValueError) as caught:
-            ingest_server.create_server(self.vault, host='127.0.0.1', port=0, token=turkish)
-        self.assertIn('ASCII', str(caught.exception))
-        with patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': turkish}):
-            with self.assertRaises(ValueError):
-                ingest_server.create_server(self.vault, host='127.0.0.1', port=0)
+    def test_token_that_could_never_authenticate_is_refused_instead_of_never_matching(self):
+        # A header line ends at a line break, and a letter above U+00FF has no one-byte form that
+        # browsers, Python or Android clients could send: these tokens got 401 from every client on
+        # 3.25.0, so refusing them at start breaks no setup that worked.
+        for never in ('GİZLİ-şifre-2026-telefon-anahtari-uzun', 'yumuşak-ğ-' + secrets.token_hex(12),
+                      'satir\nsonu-' + secrets.token_hex(12), 'satir\rbasi-' + secrets.token_hex(12)):
+            with self.subTest(token=never):
+                with self.assertRaises(ValueError) as caught:
+                    ingest_server.create_server(self.vault, host='127.0.0.1', port=0, token=never)
+                self.assertIn('tasinamayan bir karakter', str(caught.exception))
+                self.assertIn('--token-file', str(caught.exception))
+                self.assertNotIn(never, str(caught.exception))
+                with patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': never}):
+                    with self.assertRaises(ValueError):
+                        ingest_server.create_server(self.vault, host='127.0.0.1', port=0)
+
+    def serve(self, host_token):
+        server = ingest_server.create_server(self.vault, host='127.0.0.1', port=0, token=host_token)
+        server.RequestHandlerClass.auth_failures = None  # many wrong tries below; the lockout has its own test
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        return server.server_address[1]
+
+    def test_latin1_turkish_letters_keep_working_after_an_update(self):
+        # u, o, c with Turkish marks (and a, i, u with a circumflex) are Latin-1: on 3.25.0 a browser
+        # fetch or a Python client sent them as one byte each and authenticated. They must still start
+        # and authenticate; curl and Termux, which send UTF-8 bytes, now authenticate too.
+        token = 'Güçlü-Anahtar-Öykü-Çâîû-' + secrets.token_hex(6)
+        with patch.object(ingest_server, 'IngestServer', NoBind):
+            ingest_server.create_server(self.vault, host='0.0.0.0', port=8484, token=token)
+            with patch.dict(os.environ, {'BEYIN_INGEST_TOKEN': token}):
+                ingest_server.create_server(self.vault, host='0.0.0.0', port=8484)
+        for loopback in (True, False):
+            warnings = ingest_server.token_warnings(token, loopback=loopback)
+            self.assertEqual(len(warnings), 1, warnings)
+            self.assertIn('OkHttp', warnings[0])
+            self.assertNotIn(token, warnings[0])
+        port = self.serve(token)
+        self.assertEqual(post(port, token), 201)  # urllib: Latin-1 bytes, as a browser sends them
+        self.assertEqual(post_raw(port, b'Bearer ' + token.encode('latin-1')), 201)
+        self.assertEqual(post_raw(port, b'Bearer ' + token.encode('utf-8')), 201)  # curl, Termux
+        self.assertEqual(post(port, token.replace('ü', 'u')), 401)
+        self.assertEqual(post_raw(port, b'Bearer ' + token.encode('utf-8')[:-1]), 401)
+        self.assertEqual(post_raw(port, None), 401)
+        self.assertEqual(len(self.inbox_files()), 3)
+
+    def test_control_character_token_starts_with_a_warning_and_authenticates(self):
+        # A tab or another control character (not a line break) reached the server on 3.25.0 from
+        # a raw or Python client and authenticated.
+        for token in ('sekme\tli-' + secrets.token_hex(12), 'zil\x07-' + secrets.token_hex(12),
+                      'c1\x85-' + secrets.token_hex(12)):
+            with self.subTest(token=token):
+                warnings = ingest_server.token_warnings(token, loopback=True)
+                self.assertEqual(len(warnings), 1, warnings)
+                self.assertIn('kontrol karakteri', warnings[0])
+                self.assertNotIn(token, warnings[0])
+                port = self.serve(token)
+                self.assertEqual(post_raw(port, b'Bearer ' + token.encode('latin-1')), 201)
+                self.assertEqual(post_raw(port, b'Bearer x' + token.encode('latin-1')), 401)
 
 
 class ThrottleTest(Base):
@@ -349,7 +428,8 @@ class ThrottleTest(Base):
         port = self.serve(token)
         body = b'{"text": "ham soket"}'
         for header, expected in ((b'Bearer ' + token.encode('ascii'), b' 201 '),
-                                 (b'Bearer ' + token.encode('ascii') + 'ç'.encode('utf-8'), b' 401 ')):
+                                 (b'Bearer ' + token.encode('ascii') + 'ç'.encode('utf-8'), b' 401 '),
+                                 (b'Bearer ' + token.encode('ascii') + 'ç'.encode('latin-1'), b' 401 ')):
             request = (b'POST /ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n'
                        b'Authorization: ' + header + b'\r\nContent-Length: ' + str(len(body)).encode() +
                        b'\r\nConnection: close\r\n\r\n' + body)
