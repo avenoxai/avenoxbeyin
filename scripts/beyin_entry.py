@@ -1126,6 +1126,9 @@ def human_result(result, command, installed_version=None):
     if command == 'skill-remove' and 'plan_sha256' in result:
         from beyin_v3_imports import format_removal
         return format_removal(result)
+    if command in ('skill-off', 'skill-on') and 'plan_sha256' in result:
+        from beyin_v3_imports import format_switch
+        return format_switch(result)
     if command == 'companion-compact':
         lines = []
         for name, entry in result.get('files', {}).items():

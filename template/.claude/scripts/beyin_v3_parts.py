@@ -124,15 +124,21 @@ def external_parts(vault):
         entry = entry if isinstance(entry, dict) else {}
         source = entry.get('source') if isinstance(entry.get('source'), dict) else {}
         plain = imports._valid_name(key) and imports.record_key(key) == key
-        found.append({'id': 'external/' + (imports._again(key) or ''), 'kind': 'external',
-                      'paths': [root + '/skills/' + key + '/' for root in SKILL_ROOTS] if plain else [],
-                      'switch': 'none', 'group': None, 'state': 'on',
-                      'imported_at': imports._again(entry.get('imported_at')),
-                      'pinned': entry.get('pinned') if isinstance(entry.get('pinned'), bool) else None,
-                      'tree_sha256': imports._digest_text(entry.get('tree_sha256')),
-                      'origin': imports._again(source.get('origin')),
-                      'roots': {root + '/skills': _presence(Path(vault) / root / 'skills' / key)
-                                for root in SKILL_ROOTS} if plain else None})
+        off = entry.get('state') == 'off'  # only "off" is off: a value this version does not know reads as on
+        part = {'id': 'external/' + (imports._again(key) or ''), 'kind': 'external',
+                'paths': [root + '/skills/' + key + '/' for root in SKILL_ROOTS] if plain else [],
+                'switch': 'none', 'group': None, 'state': 'off' if off else 'on',
+                'imported_at': imports._again(entry.get('imported_at')),
+                'pinned': entry.get('pinned') if isinstance(entry.get('pinned'), bool) else None,
+                'tree_sha256': imports._digest_text(entry.get('tree_sha256')),
+                'origin': imports._again(source.get('origin')),
+                'roots': {root + '/skills': _presence(Path(vault) / root / 'skills' / key)
+                          for root in SKILL_ROOTS} if plain else None}
+        if off:  # skill-off: whether this machine holds the parked copy, and whether a copy is back in a root
+            part['parked'] = _presence(Path(vault) / SKILL_ROOTS[0] / '.skill-backups' /
+                                       (imports.PARK + imports.name_label(key))) if plain else None
+            part['unexpected_copy'] = any(value != 'missing' for value in part['roots'].values()) if plain else None
+        found.append(part)
     return found
 
 
@@ -169,7 +175,7 @@ def status(vault):
 
 def switch_text(part):
     if part['kind'] == 'external':
-        return 'skill-remove ile kaldırılır'
+        return 'skill-off ve skill-on ile kapatılıp açılır, skill-remove ile kaldırılır'
     if part['switch'] == 'person_template':
         return 'preferences --person-template'
     if part['switch'] == 'exclusion':
@@ -205,9 +211,15 @@ def format_human(result):
         lines += imports._part_of(['  ' + names[p['state']].ljust(label + 2) + p['id'] + '  ' + (
             ', '.join(root + ' ' + present[value] for root, value in p['roots'].items()) if p['roots'] else
             'yollar gösterilemiyor') + '; içe aktarma ' + (p['imported_at'] or 'zamanı bilinmiyor') +
-            (', sabitlenmiş' if p['pinned'] else '') for p in external], 'dış parça')
+            (', sabitlenmiş' if p['pinned'] else '') + (
+                '; park klasörü bu makinede ' + ('var' if p['parked'] == 'folder' else 'yok') +
+                ('; kökte beklenmeyen kopya var' if p['unexpected_copy'] else '') if p['state'] == 'off' else '')
+            for p in external], 'dış parça')
         lines.append('Bir dış parçayı kaldırmak için önce plan al: beyin.py skill-remove --name <ad> (hiçbir şey '
                      'yazmaz); kullanıcının değiştirdiği dosyalar silinmez.')
+        if any(p['state'] == 'off' for p in external):
+            lines.append('Kapalı bir dış parça: ' + switch_text(external[0]) + '; açmak için önce plan al: '
+                         'beyin.py skill-on --name <ad>.')
     lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir değişiklik bir sonraki '
                  'kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı beyin.py doctor '
                  'pending_exclusions alanında gösterir. Yollar --json çıktısında.')

@@ -200,6 +200,20 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
         if relocated:result['relocated_backups']=relocated
         existing=dict(db.execute('SELECT name, hash FROM skills').fetchall())
         root_names = [{p.name for p in root.iterdir() if not p.name.startswith('.')} for root in roots]
+        off = _off_keys(vault)
+        if off:
+            # skill-off: such a name is not the mirror's, wherever a copy of it turns up (a second machine,
+            # a fresh state folder, a hand copy). Never spread, never a baseline, never a conflict.
+            record_key = _imports().record_key
+            skipped = sorted({n for entries in root_names for n in entries if record_key(n) in off})
+            root_names = [entries - set(skipped) for entries in root_names]
+            stale = [n for n in existing if record_key(n) in off]
+            for n in stale:
+                existing.pop(n)
+            if stale:
+                db.executemany('DELETE FROM skills WHERE name=?', [(n,) for n in stale])
+            if skipped:
+                result['off'] = skipped
         names = set().union(*root_names)
         present = names.copy()
         aliases = {}
@@ -271,6 +285,20 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     return result
 
 
+def _off_keys(vault):
+    """Record keys of skills switched off. With no record nothing is read but one lstat; a record this
+    version cannot read skips nothing, so the mirror runs as it did before skill-off existed."""
+    if not os.path.lexists(vault / '.beyin-imports.json'):
+        return frozenset()
+    imports = _imports()
+    try:
+        data = imports.read_record(vault)
+    except (OSError, RuntimeError, ValueError):
+        return frozenset()
+    return frozenset(key for key, entry in ((data or {}).get('imports') or {}).items()
+                     if isinstance(entry, dict) and entry.get('state') == 'off')
+
+
 def _write_atomic(path, data):
     fd, temporary = tempfile.mkstemp(prefix='.beyin-imports-', dir=path.parent)
     try:
@@ -289,6 +317,8 @@ def _record(vault, imports, key, entry, fits):
     """Add one import to the record, atomically; return an undo that puts the previous bytes back."""
     path = vault / imports.RECORD
     data, previous = imports.load_record(vault)  # again, under the skill lock: a damaged record stops here
+    if imports.switched_off(data, fits[0]):
+        raise ValueError(OFF_REFUSED)
     if not imports.record_fits(data, *fits):
         raise ValueError('the import record ' + imports.RECORD + ' would grow past ' + imports._size_text() +
                          ' with this import; nothing was imported')
@@ -304,6 +334,10 @@ def _record(vault, imports, key, entry, fits):
             raise ValueError('skill import failed after ' + imports.RECORD + ' was written, and restoring it '
                              'failed too; remove the entry for this skill by hand') from exc
     return undo
+
+
+OFF_REFUSED = ('this skill is switched off (skill-off); run skill-on or skill-remove before importing it again; '
+               'nothing was written')
 
 
 def _imports():
@@ -337,6 +371,8 @@ def import_skill(vault, state, source, name=None, mode=None, *, expect_sha256=No
             raise ValueError('--origin holds what looks like a secret; nothing was written')
         origin = imports._escape(origin)[0]
     record_now = imports.read_record(vault)  # a damaged or newer record is never overwritten
+    if imports.switched_off(record_now, name):
+        raise ValueError(OFF_REFUSED)
     bounded = not allow_large
     scanned = imports.scan(source, bounded)
     if scanned['large'] and bounded:
@@ -415,13 +451,10 @@ def _root_state(vault, root, name, own_is_folder):
     return 'folder'
 
 
-def removal_plan(vault, name):
-    """The plan of `skill-remove --name <name>`; reads only, writes nothing anywhere.
-
-    ValueError when name is no outside skill this vault records (an invalid name, a skill Beyin installs,
-    a user's own skill, an unreadable record). Otherwise every root's state, the files the apply deletes
-    (recorded path, size and sha256 all equal), the files it keeps and why, and plan_sha256: the digest
-    of those actions and of the record entry, which --apply must name."""
+def _entry_for(vault, name, does):
+    """The name gates of skill-remove, skill-off and skill-on: (imports, vault, key, entry, shown name).
+    ValueError, writing nothing, for an invalid name, a skill Beyin installs (by case and Unicode form too),
+    a name the record does not hold (a user's own skill) and a record this version cannot read."""
     imports = _imports()
     from beyin_v3_parts import SKILLS
     if not isinstance(name, str) or not imports._valid_name(name) or (
@@ -429,14 +462,64 @@ def removal_plan(vault, name):
         raise ValueError('invalid skill name; nothing was written')
     folded = unicodedata.normalize('NFC', name).casefold()
     if any(folded == unicodedata.normalize('NFC', skill).casefold() for skill in SKILLS):
-        raise ValueError('Beyin installs this skill; skill-remove removes only imported skills; nothing was written')
+        raise ValueError('Beyin installs this skill; ' + does + ' only imported skills; nothing was written')
     vault = Path(vault).resolve()
     key = imports.record_key(name)
     entry = ((imports.read_record(vault) or {}).get('imports') or {}).get(key)
     if not isinstance(entry, dict):
-        raise ValueError('no imported skill by this name in ' + imports.RECORD + '; skill-remove removes only imported '
+        raise ValueError('no imported skill by this name in ' + imports.RECORD + '; ' + does + ' only imported '
                          'skills; nothing was written')
-    recorded, shown = imports._recorded_files(entry), imports._escape(name)[0]
+    return imports, vault, key, entry, imports._escape(name)[0]
+
+
+def _backups_plain(vault, root):
+    """The rule of _backup_root for vault/root/.skill-backups, asked without creating anything."""
+    backups = vault / root / BACKUP_DIR
+    try:
+        return not os.path.lexists(backups) or (_plain_dir(backups) and _inside(backups, vault))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _park_path(vault, root, name):
+    return vault / root / BACKUP_DIR / (_imports().PARK + _imports().name_label(name))
+
+
+def _park_state(vault, root, name):
+    """Where skill-off parks name beside root: missing, a plain folder, or what skill-on refuses."""
+    park = _park_path(vault, root, name)
+    try:
+        info = park.lstat()
+    except FileNotFoundError:
+        return 'missing'
+    except (OSError, RuntimeError, ValueError):
+        return 'unreadable'
+    if not _backups_plain(vault, root) or not _inside(vault / root, vault):
+        return 'backup_folder'
+    try:
+        if park.name not in os.listdir(park.parent):
+            return 'name_differs'
+    except OSError:
+        return 'unreadable'
+    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0) or not stat.S_ISDIR(info.st_mode):
+        return 'park_not_plain'
+    try:
+        with os.scandir(park):
+            pass
+    except OSError:
+        return 'unreadable'
+    return 'folder'
+
+
+def removal_plan(vault, name):
+    """The plan of `skill-remove --name <name>`; reads only, writes nothing anywhere.
+
+    ValueError when name is no outside skill this vault records (an invalid name, a skill Beyin installs,
+    a user's own skill, an unreadable record). Otherwise every root's state, the files the apply deletes
+    (recorded path, size and sha256 all equal), the files it keeps and why, and plan_sha256: the digest
+    of those actions and of the record entry, which --apply must name."""
+    imports, vault, key, entry, shown = _entry_for(vault, name, 'skill-remove removes')
+    recorded = imports._recorded_files(entry)
     roots, delete, keep, refused = {}, [], [], []
     own_state = _root_state(vault, imports.SKILL_ROOTS[0], name, False)
     for root in imports.SKILL_ROOTS:
@@ -448,37 +531,53 @@ def removal_plan(vault, name):
             delete += found_delete
             keep += found_keep
             moved_to = root + '/' + BACKUP_DIR + '/'
-            backups = vault / root / BACKUP_DIR
-            try:  # the rule of _backup_root, asked without creating anything
-                plain = not os.path.lexists(backups) or (_plain_dir(backups) and _inside(backups, vault))
-            except imports.FAILED:
-                plain = False
-            if not plain:
+            if not _backups_plain(vault, root):
                 refused.append({'code': 'backup_folder', 'path': moved_to})
         if state not in imports.REMOVABLE_STATES:
             refused.append({'code': state, 'path': label + '/' + shown})
         roots[label] = {'state': state, 'path': label + '/' + shown, 'moved_to': moved_to}
-    return {'id': 'external/' + key, 'name': shown, 'roots': roots, 'delete': delete, 'keep': keep,
+    parked = {}  # a skill switched off: its parked copies, on this machine, are what is removed
+    if entry.get('state') == 'off':
+        for root in imports.SKILL_ROOTS:
+            label = root + '/' + BACKUP_DIR + '/' + imports._escape(imports.PARK + imports.name_label(name))[0]
+            state = _park_state(vault, root, name)
+            if state == 'folder':
+                found_delete, found_keep = imports._classify(_park_path(vault, root, name), recorded, label)
+                delete += found_delete
+                keep += found_keep
+            elif state != 'missing':
+                refused.append({'code': state, 'path': label})
+            parked[label] = {'state': state, 'path': label,
+                             'moved_to': root + '/' + BACKUP_DIR + '/' if state == 'folder' else None}
+    plan = {'id': 'external/' + key, 'name': shown, 'roots': roots, 'delete': delete, 'keep': keep,
             'links': [item['path'] for item in roots.values() if item['state'] == 'link'],
-            'record_only': all(item['state'] == 'missing' for item in roots.values()),
+            'record_only': all(item['state'] == 'missing' for item in (*roots.values(), *parked.values())),
             'removable': not refused, 'refused': refused, 'record': imports.RECORD, 'state_writes': ['skills.sqlite3'],
-            'plan_sha256': imports.plan_digest(key, entry, roots, delete, keep), 'names_are_untrusted': True}
+            'plan_sha256': imports.plan_digest(key, entry, {**roots, **parked}, delete, keep),
+            'names_are_untrusted': True}
+    if parked:
+        plan['parked'] = parked
+    return plan
 
 
 def _forget_baseline(db, name):
-    """Step (d): the mirror's baseline row goes with the skill, committed with the removal."""
+    """Step (d): the mirror's baseline row goes with the skill, committed with the removal; so does the row
+    skill-off kept aside for it."""
     db.execute('DELETE FROM skills WHERE name=?', (name,))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills_off'").fetchone():
+        db.execute('DELETE FROM skills_off WHERE name=?', (name,))
     db.commit()
 
 
-def _held(plan, expected):
-    if not plan['removable']:
-        raise ValueError('skill-remove refuses this skill while a root is ' +
-                         ', '.join(sorted({item['code'] for item in plan['refused']})) +
-                         '; fix that root, then plan again; nothing was written')
+def _held(plan, expected, command='skill-remove'):
+    if not plan['removable' if 'removable' in plan else 'applicable']:
+        codes = ', '.join(sorted({item['code'] for item in plan['refused']}))
+        raise ValueError(command + ' refuses this skill while a root is ' + codes + '; fix that root, then plan again; '
+                         'nothing was written' if command == 'skill-remove' else
+                         command + ' refuses this skill (' + codes + '); see its plan; nothing was written')
     if plan['plan_sha256'] != expected:
         raise ValueError('the skill or its record is not what the plan showed (plan_sha256 differs); '
-                         'run skill-remove --plan again; nothing was written')
+                         'run ' + command + ' --plan again; nothing was written')
 
 
 def _relink(link, text):
@@ -513,50 +612,75 @@ def _restore(path, previous):
     _write_atomic(path, previous)
 
 
-def _set_aside(vault, name, plan, undo):
-    """Step (b): links to the vault's own copy go, each checked again; each plain copy moves whole, by one
-    rename, into its root's backup folder. Each undo is listed before its step, so a step cut short (an
-    interrupt included) is still put back; returns root -> moved folder."""
+def _changed(command):
+    return ValueError('a skill root changed during ' + command + '; nothing was ' +
+                      ('removed' if command == 'skill-remove' else 'changed'))
+
+
+def _unlink_links(vault, name, plan, undo, command):
+    """Links to the vault's own copy go, each checked again first; each undo listed before its unlink."""
     own = vault / '.agents/skills' / name
     for label, item in plan['roots'].items():
         if item['state'] == 'link':
             link = vault / label / name
             if not link.is_symlink() or _real(link) != own or not _plain_dir(own):
-                raise ValueError('a skill root changed during skill-remove; nothing was removed')
+                raise _changed(command)
             undo.append(functools.partial(_relink, link, os.readlink(link)))
             link.unlink()
+
+
+def _move_aside(vault, folder, new_name, undo, command):
+    """One plain copy, by one rename, into the backup folder beside it (made if needed); undo listed first,
+    so a step cut short (an interrupt included) is still put back. Returns where it went."""
+    backups = folder.parent.parent / BACKUP_DIR
+    undo.append(functools.partial(_unmake, backups, not os.path.lexists(backups),
+                                  not os.path.lexists(backups / '.gitignore')))
+    backup_root = _backup_root(folder.parent, vault)
+    if not _plain_dir(folder) or not _inside(folder, vault):
+        raise _changed(command)
+    destination = backup_root / new_name
+    if os.path.lexists(destination):
+        raise _changed(command)
+    undo.append(functools.partial(_move_back, destination, folder))
+    folder.rename(destination)
+    return destination
+
+
+def _set_aside(vault, name, plan, undo):
+    """Step (b): links to the vault's own copy go; each plain copy, and each parked copy of a skill that is
+    off, moves whole into its backup folder. Returns label -> moved folder."""
+    _unlink_links(vault, name, plan, undo, 'skill-remove')
     moved = {}
     for label, item in plan['roots'].items():
-        if item['state'] != 'folder':
-            continue
-        folder = vault / label / name
-        backups = folder.parent.parent / BACKUP_DIR
-        undo.append(functools.partial(_unmake, backups, not os.path.lexists(backups),
-                                      not os.path.lexists(backups / '.gitignore')))
-        backup_root = _backup_root(folder.parent, vault)
-        if not _plain_dir(folder) or not _inside(folder, vault):
-            raise ValueError('a skill root changed during skill-remove; nothing was removed')
-        label_name = name if len(name.encode('utf-8', 'surrogateescape')) <= 100 else \
-            hashlib.sha256(name.encode('utf-8', 'surrogateescape')).hexdigest()[:16]
-        destination = backup_root / (REMOVED + label_name + '-' + uuid.uuid4().hex)
-        undo.append(functools.partial(_move_back, destination, folder))
-        folder.rename(destination)
-        moved[label] = destination
+        if item['state'] == 'folder':
+            moved[label] = _move_aside(vault, vault / label / name, REMOVED + _imports().name_label(name) + '-' +
+                                       uuid.uuid4().hex, undo, 'skill-remove')
+    for label, item in (plan.get('parked') or {}).items():
+        if item['state'] == 'folder':
+            moved[label] = _move_aside(vault, _park_path(vault, label.split('/')[0], name), REMOVED +
+                                       _imports().name_label(name) + '-' + uuid.uuid4().hex, undo, 'skill-remove')
     return moved
 
 
-def _drop_entry(vault, imports, key, undo):
-    """Step (c): the record without this entry, atomically; its undo (the previous bytes) listed first."""
+def _rewrite_record(vault, imports, key, change, undo, command):
+    """The record with change(imports) applied to its entries, atomically; the undo (the previous bytes)
+    is listed before the write."""
     path = vault / imports.RECORD
     data, previous = imports.load_record(vault)
-    if data is None or key not in data['imports']:
-        raise ValueError('the import record changed during skill-remove; nothing was removed')
-    del data['imports'][key]
+    if data is None or not isinstance(data['imports'].get(key), dict):
+        raise ValueError('the import record changed during ' + command + '; nothing was ' +
+                         ('removed' if command == 'skill-remove' else 'changed'))
+    change(data['imports'])
     undo.append(functools.partial(_restore, path, previous))
     _write_atomic(path, imports.record_bytes(data))
 
 
-def _put_back(undo, exc):
+def _drop_entry(vault, imports, key, undo):
+    """Step (c): the record without this entry."""
+    _rewrite_record(vault, imports, key, lambda entries: entries.pop(key), undo, 'skill-remove')
+
+
+def _put_back(undo, exc, command='skill-remove'):
     failed = False
     for step in reversed(undo):  # every step is tried, even past a second interrupt: none is skipped
         try:
@@ -564,8 +688,9 @@ def _put_back(undo, exc):
         except BaseException:
             failed = True
     if failed:
-        raise ValueError('skill-remove failed and putting it back failed too: check the skill roots, the ' +
-                         REMOVED + '* folders in their ' + BACKUP_DIR + ' folders and .beyin-imports.json by hand') from exc
+        raise ValueError(command + ' failed and putting it back failed too: check the skill roots, the ' +
+                         REMOVED + '* and ' + _imports().PARK + '* folders in their ' + BACKUP_DIR +
+                         ' folders and .beyin-imports.json by hand') from exc
 
 
 def _open_folder(vault, parts):
@@ -714,24 +839,21 @@ def _prune(vault, folder):
             here.rmdir()
 
 
-def remove_skill(vault, state, name, plan_sha256):
-    """Remove one imported outside skill as removal_plan showed it (skill-remove --apply).
-
-    Nothing is written unless the plan is removable and plan_sha256 names it. Under the skill lock the
-    plan is made again and held to the digest; then (b) links go and copies move aside, (c) the record
-    loses the entry, (d) the baseline row goes and the transaction commits. A failure in (b) to (d) undoes
-    every step in reverse. Only then (e) deletes, inside the moved folders, the files still equal to the
-    record; whatever stays is reported with its place, never left in a skill root."""
+def _locked(vault, state, name, plan_sha256, make_plan, steps, command):
+    """What skill-remove, skill-off and skill-on share: the digest checked against a plan made before the
+    lock (a stale or refused plan opens nothing, not even the state folder), the plan made again under the
+    skill lock and held to it, then steps(db, plan, undo). A failure there undoes every listed step in
+    reverse, and an OSError, whose message carries local paths, is told by kind only. (plan, steps' value)."""
     vault = Path(vault).resolve()
     state = Path(state).resolve()
     if state.is_relative_to(vault):
         raise ValueError('skill state must be outside vault')
     imports = _imports()
     if not isinstance(plan_sha256, str) or len(plan_sha256) != 64 or not set(plan_sha256.lower()) <= imports.HEX:
-        raise ValueError('--apply must be the 64 hexadecimal characters of plan_sha256 from skill-remove --plan; '
-                         'nothing was written')
+        raise ValueError('--apply must be the 64 hexadecimal characters of plan_sha256 from ' + command +
+                         ' --plan; nothing was written')
     expected = plan_sha256.lower()
-    _held(removal_plan(vault, name), expected)  # a stale or refused plan opens nothing, not even state
+    _held(make_plan(vault, name), expected, command)
     db_path = state / 'skills.sqlite3'
     if db_path.is_symlink():
         raise ValueError('skill state database must not be a symlink')
@@ -740,24 +862,42 @@ def remove_skill(vault, state, name, plan_sha256):
     try:
         db.execute('CREATE TABLE IF NOT EXISTS skills(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
         db.execute('BEGIN IMMEDIATE')
-        plan = removal_plan(vault, name)  # (a) again, under the lock
-        _held(plan, expected)
+        plan = make_plan(vault, name)  # (a) again, under the lock
+        _held(plan, expected, command)
         undo = []
         try:
-            moved = _set_aside(vault, name, plan, undo)  # (b)
-            _drop_entry(vault, imports, imports.record_key(name), undo)  # (c)
-            _forget_baseline(db, name)  # (d)
+            done = steps(db, plan, undo)
         except BaseException as exc:
             with contextlib.suppress(sqlite3.Error):
                 db.rollback()
-            _put_back(undo, exc)
+            _put_back(undo, exc, command)
             if isinstance(exc, OSError):  # its message carries full local paths; say what failed, not where
-                raise ValueError('skill-remove failed (' + type(exc).__name__ + ', ' +
+                raise ValueError(command + ' failed (' + type(exc).__name__ + ', ' +
                                  errno.errorcode.get(exc.errno, 'no errno') + ') and every step was put back; '
-                                 'nothing was removed') from None
+                                 'nothing was ' + ('removed' if command == 'skill-remove' else 'changed')) from None
             raise
     finally:
         db.close()
+    return plan, done
+
+
+def remove_skill(vault, state, name, plan_sha256):
+    """Remove one imported outside skill as removal_plan showed it (skill-remove --apply).
+
+    Nothing is written unless the plan is removable and plan_sha256 names it. Under the skill lock the
+    plan is made again and held to the digest; then (b) links go and copies move aside, (c) the record
+    loses the entry, (d) the baseline row goes and the transaction commits. A failure in (b) to (d) undoes
+    every step in reverse. Only then (e) deletes, inside the moved folders, the files still equal to the
+    record; whatever stays is reported with its place, never left in a skill root."""
+    def steps(db, plan, undo):
+        moved = _set_aside(vault, name, plan, undo)  # (b)
+        _drop_entry(vault, _imports(), _imports().record_key(name), undo)  # (c)
+        _forget_baseline(db, name)  # (d)
+        return moved
+
+    imports = _imports()
+    vault = Path(vault).resolve()
+    plan, moved = _locked(vault, state, name, plan_sha256, removal_plan, steps, 'skill-remove')
     deleted, kept = [], [{'root': item['root'], 'path': item['path'], 'reason': item['reason']} for item in plan['keep']]
     for item in plan['delete']:  # (e) after the commit: a failure here leaves files aside, never lost
         reason = (_delete_by_descriptor(vault, moved[item['root']], item) if _DIR_FD else
@@ -773,4 +913,151 @@ def remove_skill(vault, state, name, plan_sha256):
             'roots': {label: item['state'] for label, item in plan['roots'].items()}, 'moved': shown,
             'left_in': [shown[label] for label, destination in moved.items() if os.path.lexists(destination)],
             'unlinked': plan['links'], 'deleted': deleted, 'kept': kept, 'record_only': plan['record_only'],
-            'record': imports.RECORD, 'plan_sha256': plan['plan_sha256'], 'names_are_untrusted': True}
+            'record': imports.RECORD, 'plan_sha256': plan['plan_sha256'], 'names_are_untrusted': True,
+            **({'parked': {label: item['state'] for label, item in plan['parked'].items()}} if 'parked' in plan else {})}
+
+
+# skill-off and skill-on (docs/v3/DIS-PARCALAR.md, "Kapatma ve açma"): nothing is deleted. Off, each copy
+# waits in its root's backup folder under .v3-off-<name> and the record says "state": "off"; the mirror
+# skips the name. The baseline row is kept aside in skills_off, so on gives the mirror back its verdict.
+TURNS = ('off', 'on')
+
+
+def switch_plan(vault, name, turn):
+    """The plan of `skill-off` (turn 'off') or `skill-on` (turn 'on') for name; reads only, writes nothing.
+
+    The name gates are skill-remove's. Every root's state and its park's, the folders that would move and
+    where, the links that would go, whether the record is rewritten, and plan_sha256: the digest of the
+    record entry, those states and every file of every folder that would move."""
+    if turn not in TURNS:
+        raise ValueError('turn must be off or on; nothing was written')
+    command = 'skill-' + turn
+    imports, vault, key, entry, shown = _entry_for(vault, name, command + ' works on')
+    off_now = entry.get('state') == 'off'
+    park_shown = imports._escape(imports.PARK + imports.name_label(name))[0]
+    own_state = _root_state(vault, imports.SKILL_ROOTS[0], name, False)
+    roots, moves, refused, hashed = {}, [], [], []
+    for root in imports.SKILL_ROOTS:
+        label = root + '/skills'
+        state = own_state if root == imports.SKILL_ROOTS[0] else _root_state(vault, root, name, own_state == 'folder')
+        park_state = _park_state(vault, root, name)
+        path, park = label + '/' + shown, root + '/' + BACKUP_DIR + '/' + park_shown
+        roots[label] = {'state': state, 'path': path, 'park': park, 'park_state': park_state}
+        try:  # a root or its skills folder that is there but no plain folder of the vault: never through it
+            plain = all(not os.path.lexists(step) or (_plain_dir(step) and _inside(step, vault))
+                        for step in (vault / root, vault / label))
+        except (OSError, RuntimeError, ValueError):
+            plain = False
+        if not plain and state != 'root_not_plain':
+            refused.append({'code': 'root_not_plain', 'path': label})
+        if turn == 'off':
+            if state not in imports.REMOVABLE_STATES:
+                refused.append({'code': state, 'path': path})
+            elif state == 'folder':
+                if not _backups_plain(vault, root):
+                    refused.append({'code': 'backup_folder', 'path': root + '/' + BACKUP_DIR + '/'})
+                elif park_state != 'missing':
+                    refused.append({'code': 'park_taken', 'path': park})
+                moves.append({'root': label, 'from': path, 'to': park})
+                hashed += imports._classify(vault / label / name, {}, label)[1]
+        elif off_now:
+            if state != 'missing':
+                refused.append({'code': 'root_taken', 'path': path})
+            if park_state == 'folder':
+                if not (vault / label).is_dir():
+                    refused.append({'code': 'root_not_plain', 'path': label})
+                moves.append({'root': label, 'from': park, 'to': path})
+                hashed += imports._classify(_park_path(vault, root, name), {}, park)[1]
+            elif park_state != 'missing':
+                refused.append({'code': park_state, 'path': park})
+    if turn == 'off':
+        if off_now and all(item['state'] == 'missing' for item in roots.values()):
+            refused = [{'code': 'already_off', 'path': None}]
+        elif own_state in ('missing', 'link'):
+            refused.append({'code': 'primary_missing', 'path': roots[imports.SKILL_ROOTS[0] + '/skills']['path']})
+    elif not off_now:
+        refused = [{'code': 'not_off', 'path': None}]
+    elif roots[imports.SKILL_ROOTS[0] + '/skills']['park_state'] == 'missing':
+        refused.append({'code': 'park_missing', 'path': roots[imports.SKILL_ROOTS[0] + '/skills']['park']})
+    digest = imports.plan_digest(turn + '\0' + key, entry, {label: {'state': item['state'] + '\0' + item['park_state']}
+                                                             for label, item in roots.items()}, [], hashed)
+    return {'id': 'external/' + key, 'name': shown, 'turn': turn, 'state': 'off' if off_now else 'on', 'roots': roots,
+            'moves': [{'from': item['from'], 'to': item['to']} for item in moves],
+            'links': [item['path'] for item in roots.values() if item['state'] == 'link'] if turn == 'off' else [],
+            'files': len(hashed), 'record_write': turn == 'on' or not off_now, 'applicable': not refused,
+            'refused': refused, 'record': imports.RECORD, 'state_writes': ['skills.sqlite3'],
+            'plan_sha256': digest, 'names_are_untrusted': True}
+
+
+def _switch_baseline(db, name, turn, restore):
+    """The mirror's baseline row: off moves it into skills_off, on moves it back when the copies it was
+    taken from are back (restore), so the mirror's next verdict is the one it had before off."""
+    if turn == 'off':
+        db.execute('CREATE TABLE IF NOT EXISTS skills_off(name TEXT PRIMARY KEY, hash TEXT NOT NULL)')
+        row = db.execute('SELECT hash FROM skills WHERE name=?', (name,)).fetchone()
+        db.execute('DELETE FROM skills_off WHERE name=?', (name,))
+        if row:
+            db.execute('INSERT INTO skills_off VALUES (?,?)', (name, row[0]))
+        db.execute('DELETE FROM skills WHERE name=?', (name,))
+    elif db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills_off'").fetchone():
+        row = db.execute('SELECT hash FROM skills_off WHERE name=?', (name,)).fetchone()
+        db.execute('DELETE FROM skills_off WHERE name=?', (name,))
+        if row and restore:
+            db.execute('INSERT OR REPLACE INTO skills VALUES (?,?)', (name, row[0]))
+    db.commit()
+
+
+def _move_in(vault, label, name, undo, command):
+    """skill-on for one root: its parked copy back into the root by one rename; undo listed first."""
+    park, skills_root = _park_path(vault, label.split('/')[0], name), vault / label
+    destination = skills_root / name
+    if (not all(_plain_dir(step) and _inside(step, vault) for step in (park.parent, park, skills_root))
+            or os.path.lexists(destination)):
+        raise _changed(command)
+    undo.append(functools.partial(_move_back, destination, park))
+    park.rename(destination)
+
+
+def switch_skill(vault, state, name, turn, plan_sha256):
+    """Switch one imported outside skill off or on as switch_plan showed it (skill-off/skill-on --apply).
+
+    Under the skill lock, held to the plan's digest. Off: links to the vault's own copy go, every plain copy
+    moves to its root's .skill-backups/.v3-off-<name>, the record entry gets "state": "off", the baseline
+    row is kept aside. On: every parked copy moves back, "state" leaves the entry, the baseline row comes
+    back. Nothing is deleted; a failure puts every step back in reverse."""
+    if turn not in TURNS:
+        raise ValueError('turn must be off or on; nothing was written')
+    command = 'skill-' + turn
+
+    def steps(db, plan, undo):
+        imports = _imports()
+        key = imports.record_key(name)
+        moved = []
+        if turn == 'off':
+            _unlink_links(vault, name, plan, undo, command)
+            for label, item in plan['roots'].items():
+                if item['state'] == 'folder':
+                    _move_aside(vault, vault / label / name, imports.PARK + imports.name_label(name), undo, command)
+                    moved.append({'from': item['path'], 'to': item['park']})
+            if plan['record_write']:
+                _rewrite_record(vault, imports, key, lambda entries: entries[key].__setitem__('state', 'off'),
+                                undo, command)
+            _switch_baseline(db, name, 'off', False)
+        else:
+            for label, item in plan['roots'].items():
+                if item['park_state'] == 'folder':
+                    _move_in(vault, label, name, undo, command)
+                    moved.append({'from': item['park'], 'to': item['path']})
+            _rewrite_record(vault, imports, key, lambda entries: entries[key].pop('state', None), undo, command)
+            # The baseline comes back only where the mirror can take it: with the shared copy and the Claude
+            # copy both back (copy mode). Missing mirror copies (links) are made again by the mirror.
+            restore = all(plan['roots'][root + '/skills']['park_state'] == 'folder' for root in imports.SKILL_ROOTS[:2])
+            _switch_baseline(db, name, 'on', restore)
+        return moved
+
+    vault = Path(vault).resolve()
+    plan, moved = _locked(vault, state, name, plan_sha256, lambda folder, skill: switch_plan(folder, skill, turn),
+                          steps, command)
+    return {'turned': turn, 'id': plan['id'], 'name': plan['name'], 'state': turn, 'moved': moved,
+            'unlinked': plan['links'], 'record': plan['record'], 'plan_sha256': plan['plan_sha256'],
+            'names_are_untrusted': True}
