@@ -186,7 +186,8 @@ class InstalledEntryJsonModeTest(unittest.TestCase):
     def test_installed_update_rollback_recover_usage_errors_touch_nothing(self):
         before = snapshot(self.vault), snapshot(self.state)
         for command, flags in (('update', ['--metadata-only']), ('rollback', ['--check']),
-                               ('recover', ['--nonexistent-flag'])):
+                               ('recover', ['--nonexistent-flag']), ('rollback', ['--reapply']),
+                               ('update', ['--reapply', '--check'])):
             with self.subTest(command=command):
                 result = subprocess.run(
                     [sys.executable, str(self.vault / 'beyin.py'), command, '--json', *flags],

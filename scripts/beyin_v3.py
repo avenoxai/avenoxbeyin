@@ -2367,7 +2367,7 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "parts":
             _ensure_scripts_path()
             import beyin_v3_parts as parts
-            result = parts.status(vault)
+            result = parts.status(vault, state)
         elif args.command == "preferences":
             _ensure_scripts_path()
             import beyin_v3_preferences as preferences
@@ -2453,7 +2453,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 current_excluded = set(exclusions.read_exclusions(vault))
                 current_excluded.update(exclude_args)
                 current_excluded.difference_update(include_args)
-                exclusion_notice = 'Haric tutma tercihleri kaydedildi; bir sonraki kurulum ya da guncellemede uygulanir.'
+                exclusion_notice = ('Haric tutma tercihleri kaydedildi; kurulumda ya da guncellemede uygulanir. '
+                                    'Ayni surumde hemen uygulamak icin: beyin.py update --reapply (once --plan ile bakin).')
             else:
                 # A hand-edited typo must not block unrelated preference changes.
                 try:
@@ -3069,7 +3070,13 @@ def main(argv=None, return_result=False, outside_check=True):
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return code
         elif args.command == "skill-sync":
-            result = load_skills().sync_skills(vault, state)
+            _ensure_scripts_path()
+            from beyin_v3_parts import PARTS_FILE, read_switches
+            if 'jobs/skill-mirror' in read_switches(vault)['off']:
+                result = {'status': 'off', 'part': 'jobs/skill-mirror', 'synced': [], 'conflicts': [],
+                          'note': 'jobs/skill-mirror ' + PARTS_FILE + ' ile kapalı; skill kökleri eşitlenmedi.'}
+            else:
+                result = load_skills().sync_skills(vault, state)
         elif skill_plan:
             _ensure_scripts_path()
             import beyin_v3_imports as imports

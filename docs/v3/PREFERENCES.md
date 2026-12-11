@@ -515,7 +515,9 @@ Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dos
 Dosya başında isteğe bağlı bir UTF-8 BOM bulunabilir.
 Salt okunur `beyin.py parts` her parçanın bu ayara göre açık mı kapalı mı olduğunu gösterir; parçaların kasadaki yolları `--json` çıktısındadır. Gösterilen kurulu hal değil ayardır: bekleyen fark `doctor` çıktısında `pending_exclusions` alanındadır ([parça sözleşmesi](PARTS.md)).
 
-Dosya vault ile eşitlendiğinde seçim öbür makineye de geçer. Her makine seçimi bir sonraki kurulumda veya daha yeni bir sürüme güncellenirken uygular. O zamana kadar `doctor` bekleyen farkı `pending_exclusions` alanında gösterir. Kurulum, hariç tutulan dosyalardan değişmemiş olanları kaldırır ve kullanıcının değiştirdiklerini korur. Ayrıntılar [çok makineli kullanım bölümünde](MULTI-MACHINE.md#ne-eşitlenir).
+Companion başlangıç notlarını (`seed/companion`) ve skill eşitlemeyi (`jobs/skill-mirror`) bu listeye yeni ad eklemeden, kasa kökündeki ayrı ve ileri uyumlu `.beyin-parts.json` dosyası kapatır ([biçimi ve rollback sınırı](PARTS.md#beyin-partsjson)).
+
+Dosya vault ile eşitlendiğinde seçim öbür makineye de geçer. Her makine seçimi bir sonraki kurulumda, daha yeni bir sürüme güncellenirken ya da aynı sürümde `beyin.py update --reapply` ile uygular. O zamana kadar `doctor` bekleyen farkı `pending_exclusions` alanında gösterir. Kurulum, hariç tutulan dosyalardan değişmemiş olanları kaldırır ve kullanıcının değiştirdiklerini korur. Ayrıntılar [çok makineli kullanım bölümünde](MULTI-MACHINE.md#ne-eşitlenir).
 
 ## Hermes platform tercihi (`hermes-platforms.json`)
 

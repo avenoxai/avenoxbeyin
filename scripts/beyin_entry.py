@@ -896,6 +896,60 @@ def update_conflict_text(message):
     return '\n'.join(lines)
 
 
+def reapply_text(result):
+    """Turkish view of `update --reapply`: what changes, what stays and the way back."""
+    command = 'py -3' if sys.platform == 'win32' else 'python3'
+    version = plain_text(result.get('version', '?'))
+    status = result.get('status')
+    if status == 'noop':
+        return 'Fark yok: kurulu dosyalar ayarla aynı, yazılacak bir şey yok (sürüm ' + version + ').'
+    plan = status == 'plan'
+    lines = [('Yeniden uygulama önizlemesi, sürüm ' + version + ' (hiçbir şey yazılmadı):') if plan
+             else 'Ayar kurulu sürüme yeniden uygulandı: ' + version]
+    labels = ({'added': 'Eklenecek', 'updated': 'Değişecek', 'removed': 'Kaldırılacak'} if plan
+              else {'added': 'Eklendi', 'updated': 'Değişti', 'removed': 'Kaldırıldı'})
+    for name, action in result.get('files', {}).items():
+        if action in labels:
+            lines.append(labels[action] + ': ' + plain_text(name))
+    for name in result.get('preserved_excluded', []):
+        lines.append(('Korunacak' if plan else 'Korundu') + ' (kullanıcı değiştirmiş, hariç tutulsa da silinmez): ' +
+                     plain_text(name))
+    if result.get('install_record_changed') and not result.get('files'):
+        lines.append('Yalnız kurulum kaydı ' + ('güncellenecek.' if plan else 'güncellendi.'))
+    if result.get('trust_review_files'):
+        lines.append(trust_review_line(result['trust_review_files']))
+    if result.get('rollback') == 'previous':
+        previous = result.get('rollback_version')
+        lines.append('Geri dönüş: "' + command + ' beyin.py rollback" ' +
+                     ('kurulumu geri alır' if previous in (None, '0.0.0') else 'önceki sürüme (' + plain_text(previous) + ') döner') +
+                     '; bu yeniden uygulama da onunla geri alınır.')
+        if result.get('rollback_conflicts'):
+            lines.append('Rollback şu dosyalarda çakışmayla durur, çünkü güncellemeden sonra değiştirdiniz; dosyaya dokunmaz: ' +
+                         ', '.join(plain_text(name) for name in result['rollback_conflicts']) + '.')
+    else:
+        lines.append('Geri alma kaydı yok: geri dönmek için ayarı eski haline getirin (' + command +
+                     ' beyin.py preferences --include-component ya da --exclude-component) ve yeniden uygulayın.')
+    if plan:
+        lines.append('Uygulamak için aynı komutu --plan olmadan çalıştırın.')
+    return '\n'.join(lines)
+
+
+def reapply_error_text(message):
+    prefix = 'reapply needs the installed release: installed '
+    if not isinstance(message, str) or not message.startswith(prefix) or ', package ' not in message:
+        return None
+    installed, _, rest = message[len(prefix):].partition(', package ')
+    package = rest.partition(';')[0]
+    finished = rest.rpartition('; an interrupted ')[2].partition(' was finished first')[0] if ' was finished first' in rest else None
+    text = ('Yeniden uygulama yalnız kurulu sürümün paketiyle çalışır: kurulu ' + plain_text(installed) + ', paket ' +
+            plain_text(package) + '. Önce güncelleyin ya da ' + plain_text(installed) + ' paketini --package ile verin.')
+    if finished is None:
+        return text + ' Hiçbir şey yazılmadı.'
+    names = {'update': 'güncelleme', 'rollback': 'geri alma', 'uninstall': 'kaldırma'}
+    return ('Önce yarım kalan ' + names.get(finished, 'işlem') + ' tamamlandı; kurulu sürüm artık ' +
+            plain_text(installed) + '. ' + text)
+
+
 def human_result(result, command, installed_version=None):
     status = result.get('status', '')
     if command == 'scheduled-check' and 'status' in result:
@@ -916,6 +970,8 @@ def human_result(result, command, installed_version=None):
     if result.get('error'):
         if command == 'update' and update_conflict_text(result.get('message')):
             return update_conflict_text(result['message'])
+        if command == 'update' and reapply_error_text(result.get('message')):
+            return reapply_error_text(result['message'])
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
                 ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
     if command == 'devices':
@@ -1375,7 +1431,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Hariç tutulan bileşenler: ' + ', '.join(plain_text(x) for x in result['excluded_components']) + '.')
         if result.get('pending_exclusions') or result.get('exclusions_pending'):
             lines.append('Hariç tutma değişikliği bekliyor (' + ', '.join(plain_text(x) for x in result.get('pending_exclusions', [])) +
-                         '): bir sonraki kurulum ya da güncellemede uygulanır.')
+                         '): kurulumda ya da güncellemede uygulanır; aynı sürümde hemen uygulamak için: ' +
+                         py_cmd + ' beyin.py update --reapply (önce --plan ile bakın).')
         if result.get('exclusions_error'):
             lines.append('.beyin-exclusions.json geçersiz; düzeltilene kadar güncelleme durur: ' + plain_text(result['exclusions_error']))
         hygiene = result.get('companion_hygiene') or {}
@@ -1685,6 +1742,8 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(update_lines(result))
     if result.get('verification') == 'metadata_only':
         return '\n'.join(update_lines(result) + ['Yalniz surum bilgisi kontrol edildi; paket kurulumu denenmedi.'])
+    if command == 'update' and result.get('reapply'):
+        return reapply_text(result)
     if command == 'update' and status == 'plan':
         lines = [f"Güncelleme önizlemesi {result['current_version']} -> {result['version']}"]
         labels = {'added': 'Eklenecek', 'updated': 'Değişecek', 'removed': 'Kaldırılacak'}
@@ -1838,6 +1897,8 @@ def human_result(result, command, installed_version=None):
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')))
+    if command == 'skill-sync' and status == 'off' and result.get('note'):
+        message += '\n' + plain_text(result['note'])
     if isinstance(result.get('evidence'), dict):
         # Receipt evidence (#967): the status word, so a terminal does not hide a partial or claim-only receipt.
         evidence_status = result['evidence'].get('status', 'unknown')
@@ -2070,9 +2131,12 @@ def main(argv=None):
             parser.add_argument('--package', type=Path)
             parser.add_argument('--metadata-only', action='store_true')
             parser.add_argument('--dismiss')
+            parser.add_argument('--reapply', action='store_true')
             args = parser.parse_args(argv)
-            if args.command != 'update' and (args.check or args.plan or args.package or args.metadata_only or args.dismiss is not None):
+            if args.command != 'update' and (args.check or args.plan or args.package or args.metadata_only or args.dismiss is not None or args.reapply):
                 parser.error('update options require the update command')
+            if args.reapply and (args.check or args.metadata_only or args.dismiss is not None):
+                parser.error('--reapply cannot use --check, --metadata-only or --dismiss')
             if args.metadata_only and (not args.check or args.package or args.dismiss is not None):
                 parser.error('--metadata-only requires --check and cannot use --package or --dismiss')
             if args.dismiss is not None and (args.check or args.plan or args.package):
@@ -2081,6 +2145,7 @@ def main(argv=None):
                 import beyin_v3_releases as releases
                 if args.metadata_only: result = releases.check(vault, state)
                 elif args.dismiss is not None: result = releases.dismiss(vault, state, args.dismiss)
+                elif args.reapply: result = updater.update(vault, state, args.package, preview=args.plan, reapply=True)
                 elif args.plan: result = updater.update(vault, state, args.package, preview=True)
                 else: result = updater.update(vault, state, args.package, args.check)
             elif args.command == 'rollback': result = updater.rollback(vault, state)
