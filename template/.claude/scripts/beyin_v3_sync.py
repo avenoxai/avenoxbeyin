@@ -70,12 +70,12 @@ def redact_secrets(text, state, *, preserve_status=False):
     return redact(text, state, preserve_status=preserve_status)
 
 
-def _recovery_phrase_paths(value):
+def _recovery_phrase_spans(value):
     if _MODULE_DIR not in sys.path:
         sys.path.insert(0, _MODULE_DIR)
-    from beyin_v3_secrets import recovery_phrase_paths
+    from beyin_v3_secrets import recovery_phrase_spans
     # Only the containers the facts walk rebuilds, so every path can be masked in place.
-    return recovery_phrase_paths(value, sequences=list)
+    return recovery_phrase_spans(value, sequences=list)
 
 
 def _hash(data):
@@ -770,14 +770,20 @@ class SyncEngine:
             protected['facts'] = _walk_facts(protected['facts'])
             # A recovery phrase split over the values (a list, a numbered map, one key per
             # word) is in no single string: the masked facts are read together once more, and
-            # every string a phrase touches is masked.
-            for run in _recovery_phrase_paths(protected['facts']):
-                for path in run:
-                    node = protected['facts']
-                    for part in path[:-1]:
-                        node = node[part]
-                    node[path[-1]] = '[REDACTED]'
+            # the part of every string a phrase covers is masked; the rest of a string stays.
+            covered = {}
+            for run in _recovery_phrase_spans(protected['facts']):
+                for path, start, end in run:
+                    covered.setdefault(path, []).append((start, end))
                 total_redacted += 1
+            for path, spans in covered.items():
+                node = protected['facts']
+                for part in path[:-1]:
+                    node = node[part]
+                text = node[path[-1]]
+                for start, end in sorted(spans, reverse=True):
+                    text = text[:start] + '[REDACTED]' + text[end:]
+                node[path[-1]] = text
 
         return self._refuse_or(metadata, protected, total_redacted)
 

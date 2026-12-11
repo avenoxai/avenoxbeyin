@@ -17,6 +17,8 @@ from pathlib import Path
 import base64
 import binascii
 import bisect
+import hashlib
+import hmac
 import json
 import re
 import unicodedata
@@ -357,7 +359,9 @@ _URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
 
 
 # A wallet recovery phrase (BIP39) is 12 to 24 words from a fixed list of 2048, and
-# whoever reads it holds the wallet. A run of at least twelve list words is masked whole.
+# whoever reads it holds the wallet. A run of at least twelve list words is a candidate.
+# The list holds many everyday English words, so a tag or enum list can form a run too;
+# a phrase is told apart by its own check (see _seed_spans) or by a label next to it.
 # A word may be lower, upper or title case (a phone keyboard capitalizes the first word
 # of every line). Between two words only list filler counts: spaces of any kind, the
 # separators , ; . / | and quotes, brackets, bullets and dashes (- * + • – — · ◦ ▪), up
@@ -370,12 +374,45 @@ _URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
 _PHRASE_WORD = r"(?<![^\W_])(?:[a-z]{3,8}|[A-Z][a-z]{2,7}|[A-Z]{3,8})(?![^\W_])"
 _PHRASE_FILL = r"""(?:[^\S\r\n]|[,;./|"'`()\[\]*+•–—·◦▪#-]){0,16}"""
 _PHRASE_QUOTE = r"(?:[^\S\r\n]{0,16}>){0,8}"
+# A list number may be written in any digit glyph: every character str.isdigit() accepts (a
+# decimal digit, \d, or a superscript, subscript, circled, parenthesized or full-stop digit:
+# ¹, ₁, ①, ⑴, ⒈, ❶), and the enclosed numbers above nine that a card numbered that way goes
+# on with (⑩ to ⑳, ⑽, ⒑, ⓫, ❿, ㉑ to ㊿).
+_PHRASE_DIGIT = (r"[\d\u00b2\u00b3\u00b9\u1369-\u1371\u19da\u2070\u2074-\u2079\u2080-\u2089"
+                 r"\u2460-\u249b\u24ea-\u24ff\u2776-\u2793\u3251-\u325f\u32b1-\u32bf"
+                 r"\U00010a40-\U00010a43\U00010e60-\U00010e68\U00011052-\U0001105a\U0001f100-\U0001f10a]")
 _PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHRASE_FILL
-               + r"){0,2}(?:\d{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
+               + r"){0,2}(?:" + _PHRASE_DIGIT + r"{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
 _PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
 _PHRASE_TOKEN = re.compile(_PHRASE_WORD)
+# A numbered list or a card: a list number before or after a word (`13. `, `| 13 | `,
+# `"13": "`, `shift (1)`), table cells, or a column gap (a tab, or two spaces or more)
+# between two words of a line; indentation and trailing spaces are not a column. The wallet
+# check needs the words in the order the wallet wrote them, and such a layout does not keep
+# it (a card in two columns typed row by row, numbers sorted as strings: 1, 10, 11, 2, ...).
+# A run laid out like this is masked whole, without the check and without reading the
+# numbers.
+_PHRASE_LAYOUT = re.compile(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
+_PHRASE_NUMBER = re.compile(_PHRASE_DIGIT + "+")
 _PHRASE_MIN_WORDS = 12
 _BIP39_WORDS = None
+# A recovery-phrase label (English or Turkish) shortly before a run, or an object key on the
+# way to its values, marks the whole run as a phrase without a check: a partial phrase or one
+# from a wallet with another check is still masked when it is named. A passphrase is a
+# secret name too (GPG_PASSPHRASE, passphrase:), and Algorand calls its 25-word recovery
+# phrase one. A Turkish key label (gizli or özel anahtar) is not a phrase label: "özel
+# anahtar kelimeler" are special keywords, and a private key is not a word list.
+_PHRASE_LABEL = re.compile(
+    r"(?i)(?<![^\W\d_])(?:mnemonic|seed|recovery|kurtarma|c[üu]zdan|wallet|metamask|trezor"
+    r"|(?:secret|backup)[\s_-]*(?:phrase|words)|pass[\s_-]*phrase)")
+_PHRASE_LABEL_REACH = 80
+# Every window of a phrase length inside a run is checked, wherever it starts: BIP39 has 12,
+# 15, 18, 21 or 24 words, an Electrum seed (same word list, its own check) 12, or 13 when an
+# older Electrum made it. A window holds at most the last 24 words, 11 bits each.
+_PHRASE_BIP39_SIZES = (12, 15, 18, 21, 24)
+_PHRASE_ELECTRUM_SIZES = (12, 13)
+_PHRASE_ELECTRUM_PREFIXES = ('01', '100', '101', '102')
+_PHRASE_WINDOW_MASK = (1 << 11 * 24) - 1
 
 
 class _PhraseMatch:
@@ -394,16 +431,68 @@ class _PhraseMatch:
         return self._span
 
 
+def _bip39_index():
+    """The list, word -> position (the 11 bits a word stands for)."""
+    global _BIP39_WORDS
+    if _BIP39_WORDS is None:
+        _BIP39_WORDS = {word: index for index, word in enumerate(_BIP39_ENGLISH.split())}
+    return _BIP39_WORDS
+
+
+def _bip39_valid(value, size):
+    """True when size words, read as one integer of 11 bits per word (the word's place on
+    the list), end in their BIP39 checksum: the last size/3 bits are the first bits of the
+    SHA-256 of the bits before them. A random word list passes once in 2 ** (size/3)."""
+    bits = size // 3
+    entropy = (value >> bits).to_bytes(size * 4 // 3, 'big')
+    return hashlib.sha256(entropy).digest()[0] >> (8 - bits) == value & ((1 << bits) - 1)
+
+
+def _electrum_valid(words):
+    """True when the words are an Electrum seed: the HMAC-SHA512 of the phrase, keyed
+    "Seed version", starts in hex with a seed-type prefix (01 standard, 100 segwit, 101 and
+    102 two-factor). Lower-case words joined by one space are Electrum's normal form of an
+    English phrase. A random word list passes about once in 200."""
+    digest = hmac.new(b'Seed version', ' '.join(words).encode(), hashlib.sha512).hexdigest()
+    return digest.startswith(_PHRASE_ELECTRUM_PREFIXES)
+
+
+def _seed_spans(words):
+    """Index ranges, within one run of list words (lower case), that hold a checked phrase.
+
+    Every window of a phrase length is checked at every offset of the run, so a phrase is
+    found however many other list words stand before or after it, in a sentence, a list or
+    next to sibling values. A window that fails every check is not a phrase. Each passing
+    window is masked, nothing around it: windows that overlap or touch are merged. Linear:
+    per word, one integer shift, five SHA-256 and two HMAC checks."""
+    index = _bip39_index()
+    windows, value = [], 0
+    for stop, word in enumerate(words, 1):
+        value = (value << 11 | index[word]) & _PHRASE_WINDOW_MASK
+        for size in _PHRASE_BIP39_SIZES:
+            if size > stop:
+                break
+            if _bip39_valid(value & ((1 << 11 * size) - 1), size):
+                windows.append((stop - size, stop))
+        for size in _PHRASE_ELECTRUM_SIZES:
+            if size <= stop and _electrum_valid(words[stop - size:stop]):
+                windows.append((stop - size, stop))
+    spans = []
+    for start, stop in sorted(windows):
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], stop)
+        else:
+            spans.append([start, stop])
+    return spans
+
+
 def _phrase_ranges(words):
     """Index ranges of twelve or more consecutive list words.
 
     The last word of a twelve-word window is checked first: a word that is not on the
     list rules out every window holding it, so prose costs about one lookup per twelve
     words."""
-    global _BIP39_WORDS
-    if _BIP39_WORDS is None:
-        _BIP39_WORDS = frozenset(_BIP39_ENGLISH.split())
-    listed = _BIP39_WORDS
+    listed = _bip39_index()
     start, total = 0, len(words)
     while start + _PHRASE_MIN_WORDS <= total:
         probe = start + _PHRASE_MIN_WORDS - 1
@@ -427,13 +516,30 @@ class _RecoveryPhrase:
     """Shaped like a compiled pattern (finditer, subn), so the redaction loops scan it in
     raw and Cf-normalized text like every other rule."""
 
-    def finditer(self, text):
+    def finditer(self, text, whole=None):
+        """A run of twelve list words or more is masked whole, whatever its check, when a
+        recovery-phrase label is close before it, when it is laid out as a numbered list or
+        a card (see _PHRASE_LAYOUT), or when whole(start, end) says so (a label key or one
+        word per entry in a request, see recovery_phrase_spans). Otherwise each window of it
+        that passes a wallet check is a phrase (see _seed_spans)."""
         for run in _PHRASE_RUN.finditer(text):
-            ranges = list(_phrase_ranges(_PHRASE_TOKEN.findall(text, run.start(), run.end())))
-            if ranges:
-                tokens = list(_PHRASE_TOKEN.finditer(text, run.start(), run.end()))
-                for start, stop in ranges:
-                    yield _PhraseMatch(tokens[start].start(), tokens[stop - 1].end())
+            words = [word.lower() for word in _PHRASE_TOKEN.findall(text, run.start(), run.end())]
+            ranges = list(_phrase_ranges(words))
+            if not ranges:
+                continue
+            tokens = list(_PHRASE_TOKEN.finditer(text, run.start(), run.end()))
+            for start, stop in ranges:
+                first, last = tokens[start].start(), tokens[stop - 1].end()
+                # A label made of list words (seed phrase, secret phrase, pass phrase) joins
+                # the run when only a space or a line break follows it: it is then its head.
+                if (_PHRASE_LABEL.search(text[max(0, first - _PHRASE_LABEL_REACH):first])
+                        or _PHRASE_LABEL.match(text, first)
+                        or _PHRASE_LAYOUT.search(text, first, last)
+                        or (whole is not None and whole(first, last))):
+                    yield _PhraseMatch(first, last)
+                    continue
+                for low, high in _seed_spans(words[start:stop]):
+                    yield _PhraseMatch(tokens[start + low].start(), tokens[start + high - 1].end())
 
     def subn(self, repl, text):
         parts, end, count = [], 0, 0
@@ -1071,22 +1177,23 @@ def secret_field(value, state, field, key=None):
     by reading all the values together once, see recovery_phrase_paths().
     """
     found = _secret_field(value, state, field, key)
-    if found or isinstance(value, str):
-        return found
-    runs = recovery_phrase_paths(value)
-    if not runs:
-        return None
-    # Name the innermost field that holds the whole phrase (the list, the map).
-    shared = runs[0][0]
-    for path in runs[0][1:]:
-        while path[:len(shared)] != shared:
-            shared = shared[:-1]
-    node = value
-    for part in shared:
-        field = (f'{field}[{part}]' if isinstance(node, (list, tuple))
-                 else (field + '.' if field else '') + (str(part) or "''"))
-        node = node[part]
-    return field
+    if found is None and not isinstance(value, str):
+        runs = recovery_phrase_paths(value)
+        if not runs:
+            return None
+        # Name the innermost field that holds the whole phrase (the list, the map).
+        shared = runs[0][0]
+        for path in runs[0][1:]:
+            while path[:len(shared)] != shared:
+                shared = shared[:-1]
+        node, found = value, field
+        for part in shared:
+            found = (f'{found}[{part}]' if isinstance(node, (list, tuple))
+                     else (found + '.' if found else '') + (str(part) or "''"))
+            node = node[part]
+    # A hit is never an empty name: a caller tests the answer for truth, and a phrase split
+    # over two top-level fields of a request has no field of its own.
+    return None if found is None else found or 'the request'
 
 
 def _secret_field(value, state, field, key=None):
@@ -1117,44 +1224,114 @@ def _secret_field(value, state, field, key=None):
 def recovery_phrase_paths(value, sequences=(list, tuple)):
     """Recovery phrases split over the string values of a structured value, as paths.
 
-    A phrase sent one word per list element, per numbered key or per object is in no
-    single string. Here every string value (object keys left out; an empty one, or one
-    that is only a number, is a list number and is skipped) is read in order, one per
-    line, and the phrase detector runs once over that text, whatever the nesting depth.
     Returns one list per phrase found, holding the path (a tuple of keys and indexes) of
-    every string the phrase touches; empty when there is none. Pure and linear."""
-    leaves, stack = [], [((), value)]
+    every string the phrase touches; empty when there is none. See recovery_phrase_spans()."""
+    return [[path for path, _, _ in run] for run in recovery_phrase_spans(value, sequences)]
+
+
+def _numbered_key(name):
+    """True for an object key that carries a number (`7`, `"7"`, `word7`, `kelime_07`), in
+    any digit glyph (`¹`, `①`, `⑫`, see _PHRASE_DIGIT)."""
+    return (isinstance(name, (int, float)) and not isinstance(name, bool)) or (
+        isinstance(name, str) and _PHRASE_NUMBER.search(name) is not None)
+
+
+def recovery_phrase_spans(value, sequences=(list, tuple)):
+    """Recovery phrases split over the string values of a structured value.
+
+    A phrase sent one word per list element, per numbered key or per object is in no
+    single string. Here every string value of the request (object keys left out; an empty
+    one, or one that is only a number, is a list number and is skipped) is read in document
+    order, one per line, and the phrase detector runs once over that text, whatever the
+    nesting depth: a phrase is found across values, lists and maps, next to any number of
+    sibling tags or enum values. An object key on the path of the values counts as a label
+    (`seed: [...]`).
+    A list and a line keep the order their author gave them, so the wallet check can read
+    them; a map or a set of records does not (its keys may come sorted in any way). A run is
+    therefore masked whole when it holds twelve list words or more from
+    entries: a value under a key that carries a number (`"7"`, `word7`, `kelime_07`, or a
+    row under such a key), a one-word value of a map or of a record, or a one-word cell of a
+    row (a list inside a list). It is also masked whole when a number stands between its
+    first and last string in document order, as a digit between the words of a text run
+    does (see _PHRASE_LAYOUT): a number value, a string that is only a number, or a key that
+    carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
+    `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
+    Returns one list per phrase found, holding (path, start, end) for every string the
+    phrase touches: the path is a tuple of keys and indexes, start:end the part of that
+    string the phrase covers. Empty when there is none. Pure and linear."""
+    # (path, item, named: under a label key, numbered: under a key with a number, in_list: an
+    # element of a list, entry: a one-word string here is an entry of a map, record or row)
+    # marks: numbers met so far in document order (number values, number-only strings, keys
+    # with a number); each leaf keeps the count met up to it.
+    leaves, stack, marks = [], [((), value, False, False, False, False)], 0
     while stack:
-        path, item = stack.pop()
+        path, item, named, numbered, in_list, entry = stack.pop()
+        marks += numbered
         if isinstance(item, str):
+            # Read as the probe reads it: an invisible character, a Markdown escape or a
+            # character reference turns neither a list number (`&#49;`, `1​`) nor an
+            # empty value into a word. Both are short; a long value is read in the probe.
             bare = item.strip()
-            if bare and not bare.isdecimal():
-                leaves.append((path, item))
+            if len(bare) <= 64:
+                bare = _without_format(bare).strip()
+            if bare and not _PHRASE_NUMBER.fullmatch(bare):
+                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1),
+                               marks))
+            elif bare:
+                marks += 1
+        elif isinstance(item, (int, float)) and not isinstance(item, bool):
+            marks += 1
         elif isinstance(item, dict):
-            stack.extend(((*path, name), child) for name, child in reversed(item.items()))
+            stack.extend(((*path, name), child,
+                          named or (isinstance(name, str)
+                                    and bool(_PHRASE_LABEL.search(_without_format(name)))),
+                          _numbered_key(name), False, True)
+                         for name, child in reversed(item.items()))
         elif isinstance(item, sequences):
-            stack.extend(((*path, index), child) for index, child in reversed(list(enumerate(item))))
+            # A list inside a list, or under a numbered key, is a row of a card.
+            row = in_list or numbered
+            stack.extend(((*path, index), child, named, False, True, row)
+                         for index, child in reversed(list(enumerate(item))))
     if len(leaves) < 2:
         return []
     starts, offset = [], 0
-    for _, text in leaves:
+    for leaf in leaves:
         starts.append(offset)
-        offset += len(text) + 1
-    joined = '\n'.join(text for _, text in leaves)
+        offset += len(leaf[1]) + 1
+    joined = '\n'.join(leaf[1] for leaf in leaves)
     positions = []
     probe = _without_format(joined, positions)
-    runs = []
-    for match in _RECOVERY_PHRASE.finditer(probe):
-        start, end = match.span()
+    # Where each leaf starts in the probe (the map back to the original only grows).
+    probe_starts = [bisect.bisect_left(positions, start) for start in starts] if positions else list(starts)
+    probe_starts.append(len(probe) + 1)
+
+    def touched(start, end):
+        """(leaf index, start, end in the leaf) for a span of the probe."""
         if positions:
             start, end = positions[start], positions[end - 1] + 1
         index = bisect.bisect_right(starts, start) - 1
-        paths = []
         while index < len(leaves) and starts[index] < end:
-            paths.append(leaves[index][0])
+            yield index, max(start - starts[index], 0), min(end - starts[index], len(leaves[index][1]))
             index += 1
-        runs.append(paths)
-    return runs
+
+    def whole(start, end):
+        entries, first, last = 0, None, None
+        for index, _, _ in touched(start, end):
+            _, _, named, entry, _ = leaves[index]
+            if named:
+                return True
+            if entry:
+                # Count the words as the probe shows them (`sh&#105;ft` is one word).
+                entries += len(_PHRASE_TOKEN.findall(
+                    probe, max(start, probe_starts[index]), min(end, probe_starts[index + 1] - 1)))
+            first = index if first is None else first
+            last = index
+        # A number between the first and the last string of the run.
+        return entries >= _PHRASE_MIN_WORDS or (
+            first is not None and leaves[last][4] > leaves[first][4])
+
+    return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
+            for match in _RECOVERY_PHRASE.finditer(probe, whole)]
 
 
 # The BIP39 English wordlist (2048 words, bitcoin/bips bip-0039/english.txt). Its
