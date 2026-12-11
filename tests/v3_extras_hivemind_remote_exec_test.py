@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -356,7 +357,9 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
 
         with mock.patch.object(os, "devnull", "nul"):  # what the pack sees while it loads
             module = load("hivemind_remote_exec_nul")
-        with mock.patch.object(module, "os", WindowsNames()):
+        self.addCleanup(module.hooksuz_kaldir)  # what the process does at exit
+        with mock.patch.object(module, "os", WindowsNames()), \
+                mock.patch.object(module.tempfile, "tempdir", str(self.base)):
             out, err = self.in_process(module, "servis", "--kovan", str(self.a), "--calis", "--bir-kez")
             self.assertIn("Gönderildi", out, err)
             draft = re.search(r"Taslak kimliği: ([0-9a-f]{8})\.",
@@ -366,9 +369,8 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
         self.assertEqual(len(self.remote_files()), 4)
         self.assertEqual(self.ran(), "")
 
-    def test_the_receiving_side_looks_for_hooks_only_in_a_private_empty_folder_removed_after_the_push(self):
-        self.setup_both()
-        module = load("hivemind_remote_exec_private")
+    def push_hooks_paths(self, module, kovan):
+        """The hooks folders a push to the local hive hands to both sides; the push itself counts as timed out."""
         seen, real_git = [], module.git
 
         def spy(kovan, *args, **kwargs):
@@ -376,27 +378,144 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                 receive = [arg for arg in args if arg.startswith("--receive-pack=")]
                 self.assertEqual(len(receive), 1)
                 words = shlex.split(receive[0][len("--receive-pack="):])
-                folders = [word.split("=", 1)[1] for word in words + module.git_komutu(kovan)
-                           if word.startswith("core.hooksPath=")]
-                self.assertEqual(len(folders), 2)
-                for folder in folders:
-                    self.assertTrue(os.path.isabs(folder), folder)
-                    self.assertTrue(os.path.isdir(folder) and not os.path.islink(folder), folder)
-                    self.assertEqual(os.listdir(folder), [])
-                    if os.name != "nt":
-                        info = os.stat(folder)
-                        self.assertEqual((info.st_uid, info.st_mode & 0o077), (os.getuid(), 0))
-                    seen.append(folder)
+                seen.extend(word.split("=", 1)[1] for word in words + module.git_komutu(kovan)
+                            if word.startswith("core.hooksPath="))
+                return None  # what git() returns when the client was stopped at the time limit
             return real_git(kovan, *args, **kwargs)
 
-        draft = re.search(r"Taslak kimliği: ([0-9a-f]{8})\.",
-                          self.hive(self.a, "yaz", "--dosya", "-", stdin="özel klasör").stdout).group(1)
-        with mock.patch.object(module, "git", spy):
-            out, err = self.in_process(module, "gonder", "--kovan", str(self.a), "--taslak", draft)
-        self.assertIn("Gönderildi", out, err)
+        with mock.patch.object(module, "git", spy), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(module.yayinla(kovan, "0" * 40, "main"), "belirsiz")
         self.assertEqual(len(seen), 2)
         self.assertEqual(seen[0], seen[1])
-        self.assertFalse(os.path.exists(seen[0]), "the folder is removed after the push")
+        return seen[0]
+
+    def test_where_the_null_device_is_absolute_hooks_are_looked_up_there(self):
+        # /dev/null cannot be turned into a folder by anyone, and nothing has to be removed after the
+        # push, so a receiving git that outlives a stopped push has no folder to be handed.
+        if not os.path.isabs(os.devnull):
+            self.skipTest("the null device is a relative name here; the next test covers it")
+        self.setup_both()
+        module = load("hivemind_remote_exec_devnull")
+        with mock.patch.object(module.tempfile, "mkdtemp", side_effect=AssertionError("no temp folder")):
+            self.assertEqual(self.push_hooks_paths(module, self.a), os.devnull)
+            self.assertEqual(module.hooksuz_klasor(), os.devnull)
+        self.assertEqual(self.ran(), "")
+
+    def test_without_an_absolute_null_device_hooks_are_looked_up_in_a_private_folder_kept_until_exit(self):
+        # Windows: the null device is the relative name 'nul'. A private empty folder is used instead;
+        # it stays while a receiving git started with it may still run, and goes when the process ends.
+        self.setup_both()
+        registered = []
+        with mock.patch.object(os, "devnull", "nul"), mock.patch("atexit.register", registered.append):
+            module = load("hivemind_remote_exec_private")
+        self.assertIn(module.hooksuz_kaldir, registered)
+
+        class WindowsNames:
+            devnull = "nul"
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        self.addCleanup(module.hooksuz_kaldir)
+        with mock.patch.object(module, "os", WindowsNames()), \
+                mock.patch.object(module.tempfile, "tempdir", str(self.base)):
+            folder = self.push_hooks_paths(module, self.a)
+            self.assertTrue(os.path.isabs(folder), folder)
+            self.assertTrue(os.path.isdir(folder) and not os.path.islink(folder), folder)
+            self.assertEqual(os.listdir(folder), [])
+            if os.name != "nt":
+                info = os.stat(folder)
+                self.assertEqual((info.st_uid, info.st_mode & 0o077), (os.getuid(), 0))
+            self.assertTrue(os.path.isdir(folder), "kept while the stopped push's receiving side may run")
+            self.assertEqual(module.hooksuz_klasor(), folder)
+            if os.name != "nt":
+                # A folder that no longer passes the check is removed before a new one is made, so a
+                # temp file system that reports other mode bits does not collect one folder per call.
+                os.chmod(folder, 0o755)
+                newer = module.hooksuz_klasor()
+                self.assertNotEqual(newer, folder)
+                self.assertFalse(os.path.exists(folder))
+                folder = newer
+            module.hooksuz_kaldir()
+            self.assertFalse(os.path.exists(folder))
+            self.assertEqual([p.name for p in self.base.glob("hivemind-hooksuz-*")], [])
+        self.assertEqual(self.ran(), "")
+
+    def serve_fifo(self, path, content):
+        """Turn `path` into a FIFO that hands `content` to every reader, as another user on this machine
+        could; returns a function that stops serving and puts the regular file back."""
+        original = path.read_bytes() if path.exists() else None
+        path.unlink(missing_ok=True)
+        os.mkfifo(path)
+        stop = threading.Event()
+
+        def server():
+            while not stop.is_set():
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError:
+                    stop.wait(0.005)
+                    continue
+                try:
+                    os.set_blocking(fd, True)
+                    os.write(fd, content)
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
+                stop.wait(0.005)
+
+        thread = threading.Thread(target=server, daemon=True)
+        thread.start()
+
+        def done():
+            stop.set()
+            thread.join(10)
+            path.unlink(missing_ok=True)
+            if original is not None:
+                path.write_bytes(original)
+        return done
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_a_shared_settings_file_that_is_not_a_regular_file_is_not_written_to(self):
+        # A FIFO hands each reader whatever its writer chooses: the check one text, the receiving git
+        # another. Such a repository is refused before anything reads it.
+        self.setup_both()
+        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
+        self.send(self.b, "merhaba")
+        config = (self.shared / "config").read_bytes()
+        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        stop = self.serve_fifo(self.shared / "config", config)
+        try:
+            out, err = self.sentinel(self.a)
+        finally:
+            stop()
+        self.assertNotIn("Gönderildi", out, err)
+        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        for name, content in (("config", config), ("config.worktree", b""), ("commondir", b".\n")):
+            with self.subTest(name=name):
+                stop = self.serve_fifo(self.shared / name, content)
+                try:
+                    self.refused_and_silent(self.a, "fifo " + name, self.shared)
+                finally:
+                    stop()
+        # The same through a .git file that points at the repository.
+        real = self.shared.with_name("gercek.git")
+        self.shared.rename(real)
+        self.shared.write_text("gitdir: gercek.git\n", encoding="utf-8")
+        stop = self.serve_fifo(real / "config", config)
+        try:
+            self.refused_and_silent(self.a, "fifo gitfile", real)
+        finally:
+            stop()
+        # With regular files again, the refused drafts and the acknowledgement go out.
+        out, err = self.sentinel(self.a)
+        self.assertIn("Gönderildi", out, err)
+        for draft in sorted(p.stem for p in (self.a / "hivemind-taslak").glob("*.json")):
+            self.hive(self.a, "gonder", "--taslak", draft)
+        listed = self.git(real, "ls-tree", "-r", "--name-only", "refs/heads/main").stdout.split()
+        self.assertEqual(listed, ["HIVEMIND.md"] + ["konular/hat/%04d-%s.md" % (n, "bora" if n == 1 else "ayse")
+                                                    for n in range(1, 7)])
         self.assertEqual(self.ran(), "")
 
     def test_a_server_address_is_pushed_to_as_before(self):

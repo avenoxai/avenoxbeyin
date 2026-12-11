@@ -7,7 +7,7 @@ depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar v
 bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz. Uzak depo bu makinedeki bir klasörse
 (tam yol ya da `file://`) push'u alan git de burada çalışır: betik onu o deponun hook'ları ve komut
 çalıştıran ayarları kapalı başlatır; git'in o adresten açacağı depoda hook tanımı ya da include varsa,
-ya da orada bir depo bulunamazsa hiç yazmaz.
+ayar dosyası düz bir dosya değilse ya da orada bir depo bulunamazsa hiç yazmaz.
 
 Bu betik model çağırmaz. Ağa `git` ile çıkar; `guncelle` dışında yalnız kovanın uzak deposuna:
 `guncelle` paketin resmi deposundan indirir, kovana dokunmaz. `kur`, `durum`, `oku`, `anahtar`
@@ -275,14 +275,17 @@ def git_ortami(ek=None):
     return ortam
 
 
-_hooksuz = []  # bu sürecin açtığı boş hook klasörü
+_hooksuz = []  # bu sürecin açtığı boş hook klasörü (yalnız göreli null aygıtı olan Windows'ta)
 
 
 def hooksuz_klasor():
-    """git'in hook arayacağı klasör: bu sürecin kendi açtığı, boş ve yalnız bu kullanıcıya açık bir klasörün
-    mutlak yolu. `os.devnull` Windows'ta göreli 'nul' olur; git göreli yolu çalıştığı klasöre göre çözer (alıcı
-    tarafta uzak deponun, bu tarafta geçerli klasörün içi) ve orada 'nul' adlı bir klasör açan biri hook
-    koyabilir. Var olmaması gereken sabit bir yolu da başkası açabilir; bu yüzden klasörü bu süreç açar."""
+    """git'in hook arayacağı yer. `os.devnull` mutlaksa (POSIX: /dev/null) odur: orada kimse klasör açamaz.
+    Windows'ta o göreli 'nul' olur; git göreli yolu çalıştığı klasöre göre çözer (alıcı tarafta uzak deponun,
+    bu tarafta geçerli klasörün içi) ve orada 'nul' adlı bir klasör açan biri hook koyabilir. Orada bu sürecin
+    kendi açtığı, boş ve yalnız bu kullanıcıya açık bir klasörün mutlak yolu kullanılır; klasör süreç bitince
+    kaldırılır, çünkü süresi dolan bir push'un alıcısı hala çalışıyor olabilir."""
+    if os.path.isabs(os.devnull):
+        return os.devnull
     if _hooksuz:
         try:
             bilgi = os.lstat(_hooksuz[0])
@@ -291,7 +294,11 @@ def hooksuz_klasor():
                 return _hooksuz[0]
         except OSError:
             pass
-        _hooksuz.clear()  # silinmiş ya da değişmiş: ona dokunulmaz, yenisi açılır
+        try:
+            os.rmdir(_hooksuz[0])  # denetimden geçmeyen boş klasör birikmesin; dolu ya da bağlantıysa kalır
+        except OSError:
+            pass
+        _hooksuz.clear()
     try:
         _hooksuz.append(os.path.abspath(tempfile.mkdtemp(prefix="hivemind-hooksuz-")))
     except OSError as hata:
@@ -300,7 +307,7 @@ def hooksuz_klasor():
 
 
 def hooksuz_kaldir():
-    """Açılan boş hook klasörünü kaldırır; içine bir şey konmuşsa bırakır."""
+    """Açılan boş hook klasörünü süreç biterken kaldırır; içine bir şey konmuşsa bırakır."""
     while _hooksuz:
         try:
             os.rmdir(_hooksuz.pop())
@@ -377,9 +384,66 @@ def yerel_uzak_yollari(adres):
     return [os.path.expanduser(yol) if yol.startswith("~") else yol for yol in adaylar]
 
 
+AYAR_DOSYASI_SINIRI = 64 * 1024
+
+
+def depo_dosyasi(yol, oku=False):
+    """Yoksa False; düzenli dosyaysa True (oku=True ise içeriği, en çok AYAR_DOSYASI_SINIRI bayt); FIFO, aygıt,
+    klasör, sınırdan büyük ya da bakılamayan bir şeyse None. Düzenli olmayanı hiç açmaz, FIFO'da beklemez."""
+    try:
+        if not stat.S_ISREG(os.stat(yol).st_mode):
+            return None
+        if not oku:
+            return True
+        fd = os.open(yol, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+                     | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # bakış ile açış arasında değiştirilmiş
+            return None
+        veri = b""
+        while len(veri) <= AYAR_DOSYASI_SINIRI:
+            parca = os.read(fd, AYAR_DOSYASI_SINIRI + 1 - len(veri))
+            if not parca:
+                return veri
+            veri += parca
+        return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def ayarlari_duz_mu(git_klasoru):
+    """Bir FIFO, denetime bir ayar metni, push'u alan git'e başkasını verebilir. Deponun ayar dosyaları
+    (`config`, `config.worktree`) ve `commondir` yoksa ya da düzenli dosyaysa True; değilse False."""
+    ortak = depo_dosyasi(os.path.join(git_klasoru, "commondir"), oku=True)
+    if ortak is None:
+        return False
+    klasorler = [git_klasoru]
+    if ortak is not False:  # git: sondaki satır sonları atılır, göreli yol bu klasöre göre çözülür
+        hedef = os.fsdecode(ortak.rstrip(b"\r\n"))
+        klasorler.append(os.path.join(git_klasoru, hedef))
+    return all(depo_dosyasi(os.path.join(klasor, ad)) is not None
+               for klasor in klasorler for ad in ("config", "config.worktree"))
+
+
+def git_dosyasi_hedefi(yol):
+    """`.git` dosyasının (`gitdir: <yol>`) gösterdiği klasör, git'in okuduğu gibi; okunamazsa None."""
+    veri = depo_dosyasi(yol, oku=True)
+    if not veri or not veri.startswith(b"gitdir: "):
+        return None
+    hedef = os.fsdecode(veri[len(b"gitdir: "):].rstrip(b"\r\n"))
+    return os.path.join(os.path.dirname(yol), hedef) if hedef else None
+
+
 def git_acacagi_depo(taban):
     """git'in `enter_repo` kuralı: ekler bu sırayla denenir, düzenli dosya ya da git deposu olan ilk aday
-    açılır. O aday; hiçbiri değilse "" (git de açamaz); bir aday denetlenemezse None."""
+    açılır. O aday; hiçbiri değilse "" (git de açamaz); bir aday denetlenemezse ya da ayar dosyalarından
+    biri düzenli dosya değilse None."""
     for ek in ("/.git", "", ".git/.git", ".git"):
         yol = taban + ek
         try:
@@ -387,9 +451,12 @@ def git_acacagi_depo(taban):
         except (OSError, ValueError):
             continue
         if stat.S_ISREG(bilgi.st_mode):
-            return yol
+            hedef = git_dosyasi_hedefi(yol)
+            return yol if hedef is not None and ayarlari_duz_mu(hedef) else None
         if not stat.S_ISDIR(bilgi.st_mode):
             continue
+        if not ayarlari_duz_mu(yol):
+            return None  # git'e okutmadan önce: bir FIFO denetimi bekletir ya da ona başka metin verir
         try:
             sonuc = subprocess.run(["git", "--git-dir=" + yol, "rev-parse", "--git-dir"], capture_output=True,
                                    env=git_ortami(), timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
@@ -1327,11 +1394,8 @@ def yayinla(kovan, commit, hedef):
                       file=sys.stderr)
             return "red"
         ek = ["--receive-pack=" + alici_komutu()]
-    try:
-        sonuc = git(kovan, "push", "--porcelain", *ek, "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
-                    sure_dolunca_dur=False)
-    finally:
-        hooksuz_kaldir()  # push'un hook klasörü push'la biter
+    sonuc = git(kovan, "push", "--porcelain", *ek, "origin", "%s:refs/heads/%s" % (commit, hedef), izin=True,
+                sure_dolunca_dur=False)
     if sonuc is None:
         return "belirsiz"
     if not sonuc.returncode:
