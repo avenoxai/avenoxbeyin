@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import contextlib
+import errno
 import functools
 import hashlib
 import os
@@ -10,6 +11,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import unicodedata
 import uuid
 
 
@@ -369,6 +371,12 @@ def import_skill(vault, state, source, name=None, mode=None, *, expect_sha256=No
 
 # skill-remove --apply (docs/v3/DIS-PARCALAR.md, "Listeleme ve kaldırma").
 REMOVED = '.v3-removed-'  # a removed skill's folder in its root's backup folder, with what was kept
+# Step (e) walks to each file by descriptors where the platform can (POSIX): every folder is opened
+# without following a link and the file is unlinked from the very folder whose entry was checked. Windows
+# has no dir_fd; there the walk goes by path, checked step by step (a known limit, DIS-PARCALAR.md).
+_DIR_FD = (hasattr(os, 'O_DIRECTORY') and hasattr(os, 'O_NOFOLLOW') and os.scandir in os.supports_fd
+           and all(call in os.supports_dir_fd for call in (os.open, os.stat, os.unlink, os.rmdir)))
+_DIR_FLAGS = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
 
 
 def _root_state(vault, root, name, own_is_folder):
@@ -387,6 +395,11 @@ def _root_state(vault, root, name, own_is_folder):
             return 'root_not_plain'
     except (OSError, RuntimeError, ValueError):
         return 'root_not_plain'
+    try:  # a file system that folds case or Unicode form finds another name: only this exact one counts
+        if name not in os.listdir(base / 'skills'):
+            return 'name_differs'
+    except OSError:
+        return 'unreadable'
     if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
         target = _real(folder) if stat.S_ISLNK(info.st_mode) else None
         if target is not None and own_is_folder and target == vault / '.agents/skills' / name:
@@ -414,7 +427,8 @@ def removal_plan(vault, name):
     if not isinstance(name, str) or not imports._valid_name(name) or (
             len(name) if os.name == 'nt' else len(name.encode('utf-8', 'surrogateescape'))) > imports.MAX_NAME_BYTES:
         raise ValueError('invalid skill name; nothing was written')
-    if name in SKILLS:
+    folded = unicodedata.normalize('NFC', name).casefold()
+    if any(folded == unicodedata.normalize('NFC', skill).casefold() for skill in SKILLS):
         raise ValueError('Beyin installs this skill; skill-remove removes only imported skills; nothing was written')
     vault = Path(vault).resolve()
     key = imports.record_key(name)
@@ -468,75 +482,151 @@ def _held(plan, expected):
 
 
 def _relink(link, text):
-    os.symlink(text, link, target_is_directory=True)
+    """Undo of a link removal: put it back only if it is gone."""
+    if not os.path.lexists(link):
+        os.symlink(text, link, target_is_directory=True)
 
 
-def _unmake(backup_root):
-    """Undo of a backup folder this removal had to create: its .gitignore, then the folder if empty."""
-    ignore = backup_root / '.gitignore'
-    if not ignore.is_symlink() and ignore.is_file() and ignore.read_bytes() == b'*\n':
+def _move_back(destination, folder):
+    """Undo of a move aside: only if the copy is there and its place is free."""
+    if os.path.lexists(destination) and not os.path.lexists(folder):
+        destination.rename(folder)
+
+
+def _unmake(backups, made_folder, made_ignore):
+    """Undo of what _backup_root made for this removal: its .gitignore, then the folder if it is empty."""
+    ignore = backups / '.gitignore'
+    if made_ignore and not ignore.is_symlink() and ignore.is_file() and ignore.read_bytes() == b'*\n':
         ignore.unlink()
-    backup_root.rmdir()
+    if made_folder and os.path.lexists(backups):
+        backups.rmdir()
+
+
+def _restore(path, previous):
+    """Undo of the record write: the previous bytes, only if the file no longer holds them."""
+    try:
+        with open(path, 'rb') as handle:
+            if handle.read(len(previous) + 1) == previous:
+                return
+    except FileNotFoundError:
+        pass
+    _write_atomic(path, previous)
 
 
 def _set_aside(vault, name, plan, undo):
     """Step (b): links to the vault's own copy go, each checked again; each plain copy moves whole, by one
-    rename, into its root's backup folder. Every step adds its undo; returns root -> moved folder."""
+    rename, into its root's backup folder. Each undo is listed before its step, so a step cut short (an
+    interrupt included) is still put back; returns root -> moved folder."""
     own = vault / '.agents/skills' / name
     for label, item in plan['roots'].items():
         if item['state'] == 'link':
             link = vault / label / name
             if not link.is_symlink() or _real(link) != own or not _plain_dir(own):
                 raise ValueError('a skill root changed during skill-remove; nothing was removed')
-            text = os.readlink(link)
+            undo.append(functools.partial(_relink, link, os.readlink(link)))
             link.unlink()
-            undo.append(functools.partial(_relink, link, text))
     moved = {}
     for label, item in plan['roots'].items():
         if item['state'] != 'folder':
             continue
         folder = vault / label / name
-        made = not os.path.lexists(folder.parent.parent / BACKUP_DIR)
+        backups = folder.parent.parent / BACKUP_DIR
+        undo.append(functools.partial(_unmake, backups, not os.path.lexists(backups),
+                                      not os.path.lexists(backups / '.gitignore')))
         backup_root = _backup_root(folder.parent, vault)
-        if made:
-            undo.append(functools.partial(_unmake, backup_root))
         if not _plain_dir(folder) or not _inside(folder, vault):
             raise ValueError('a skill root changed during skill-remove; nothing was removed')
         label_name = name if len(name.encode('utf-8', 'surrogateescape')) <= 100 else \
             hashlib.sha256(name.encode('utf-8', 'surrogateescape')).hexdigest()[:16]
         destination = backup_root / (REMOVED + label_name + '-' + uuid.uuid4().hex)
+        undo.append(functools.partial(_move_back, destination, folder))
         folder.rename(destination)
-        undo.append(functools.partial(destination.rename, folder))
         moved[label] = destination
     return moved
 
 
-def _drop_entry(vault, imports, key):
-    """Step (c): the record without this entry, atomically; returns the undo that puts the bytes back."""
+def _drop_entry(vault, imports, key, undo):
+    """Step (c): the record without this entry, atomically; its undo (the previous bytes) listed first."""
     path = vault / imports.RECORD
     data, previous = imports.load_record(vault)
     if data is None or key not in data['imports']:
         raise ValueError('the import record changed during skill-remove; nothing was removed')
     del data['imports'][key]
+    undo.append(functools.partial(_restore, path, previous))
     _write_atomic(path, imports.record_bytes(data))
-    return functools.partial(_write_atomic, path, previous)
 
 
 def _put_back(undo, exc):
     failed = False
-    for step in reversed(undo):
+    for step in reversed(undo):  # every step is tried, even past a second interrupt: none is skipped
         try:
             step()
-        except Exception:
+        except BaseException:
             failed = True
     if failed:
         raise ValueError('skill-remove failed and putting it back failed too: check the skill roots, the ' +
                          REMOVED + '* folders in their ' + BACKUP_DIR + ' folders and .beyin-imports.json by hand') from exc
 
 
-def _delete_one(vault, destination, item, imports):
-    """Step (e) for one file: its bytes read again, link not followed, right before the unlink.
-    None when it is gone, else why it stays."""
+def _open_folder(vault, parts):
+    """A descriptor for vault/parts, each folder opened from the one before without following a link."""
+    fd = os.open(vault, _DIR_FLAGS)
+    try:
+        for part in parts:
+            child = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _delete_by_descriptor(vault, destination, item):
+    """Step (e) on POSIX: the file is opened, hashed and unlinked inside the folder descriptor reached
+    from the vault without following links, and only while that entry is still the file that was read."""
+    rel = item['path'].split('/')
+    try:
+        folder = _open_folder(vault, destination.relative_to(vault).parts + tuple(rel[:-1]))
+    except (OSError, ValueError):
+        return 'changed_after_plan'  # gone, renamed or turned into a link: never entered, never deleted
+    try:
+        try:
+            fd = os.open(rel[-1], os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0) |
+                         getattr(os, 'O_CLOEXEC', 0), dir_fd=folder)
+        except OSError:
+            return 'changed_after_plan'
+        with open(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            own, size = hashlib.sha256(), 0
+            if stat.S_ISREG(info.st_mode):
+                while chunk := handle.read(1024 * 1024):
+                    own.update(chunk)
+                    size += len(chunk)
+        if not stat.S_ISREG(info.st_mode) or (size, own.hexdigest()) != (item['size'], item['sha256']):
+            return 'changed_after_plan'
+        try:
+            entry = os.stat(rel[-1], dir_fd=folder, follow_symlinks=False)
+        except OSError:
+            return 'changed_after_plan'
+        if (entry.st_dev, entry.st_ino) != (info.st_dev, info.st_ino):
+            return 'changed_after_plan'
+        try:
+            os.unlink(rel[-1], dir_fd=folder)
+        except FileNotFoundError:
+            return 'changed_after_plan'
+        except OSError:
+            return 'delete_failed'
+        return None
+    except OSError:
+        return 'changed_after_plan'
+    finally:
+        os.close(folder)
+
+
+def _delete_by_path(vault, destination, item, imports):
+    """Step (e) where there is no dir_fd (Windows): by path, each folder on the way checked, the bytes
+    read again with the link not followed, the entry's identity checked right before the unlink."""
     rel = item['path'].split('/')
     target = destination.joinpath(*rel)
     try:
@@ -549,21 +639,63 @@ def _delete_one(vault, destination, item, imports):
         if (size, own.hexdigest()) != (item['size'], item['sha256']) or _entry_identity(target) != (
                 info.st_dev, info.st_ino):
             return 'changed_after_plan'
-    except FileNotFoundError:
-        return None
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError):  # a file or folder that is gone is not one this removal deleted
         return 'changed_after_plan'
     try:
         target.unlink()
     except FileNotFoundError:
-        return None
+        return 'changed_after_plan'
     except OSError:
         return 'delete_failed'
     return None
 
 
-def _prune(folder):
-    """Remove the empty plain folders under folder, folder included; nothing behind a link is entered."""
+def _prune_at(fd):
+    """Remove the empty folders under the folder descriptor fd, never entering a link."""
+    with os.scandir(fd) as entries:
+        names = [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
+    for name in names:
+        try:
+            child = os.open(name, _DIR_FLAGS, dir_fd=fd)
+        except OSError:
+            continue
+        try:
+            _prune_at(child)
+        except (OSError, RecursionError):
+            pass
+        finally:
+            os.close(child)
+        with contextlib.suppress(OSError):
+            os.rmdir(name, dir_fd=fd)
+
+
+def _prune(vault, folder):
+    """Remove the empty plain folders under folder, folder included; nothing behind a link is entered,
+    and nothing at all when folder itself is no longer a plain folder."""
+    if _DIR_FD:
+        parts = folder.relative_to(vault).parts
+        try:
+            fd = _open_folder(vault, parts)
+        except (OSError, ValueError):
+            return
+        try:
+            _prune_at(fd)
+        except (OSError, RecursionError):
+            pass
+        finally:
+            os.close(fd)
+        with contextlib.suppress(OSError, ValueError):
+            parent = _open_folder(vault, parts[:-1])
+            try:
+                os.rmdir(parts[-1], dir_fd=parent)
+            finally:
+                os.close(parent)
+        return
+    try:
+        if not _plain_dir(folder):
+            return
+    except OSError:
+        return
     order, stack = [], [folder]
     while stack:
         here = stack.pop()
@@ -613,24 +745,29 @@ def remove_skill(vault, state, name, plan_sha256):
         undo = []
         try:
             moved = _set_aside(vault, name, plan, undo)  # (b)
-            undo.append(_drop_entry(vault, imports, imports.record_key(name)))  # (c)
+            _drop_entry(vault, imports, imports.record_key(name), undo)  # (c)
             _forget_baseline(db, name)  # (d)
         except BaseException as exc:
             with contextlib.suppress(sqlite3.Error):
                 db.rollback()
             _put_back(undo, exc)
+            if isinstance(exc, OSError):  # its message carries full local paths; say what failed, not where
+                raise ValueError('skill-remove failed (' + type(exc).__name__ + ', ' +
+                                 errno.errorcode.get(exc.errno, 'no errno') + ') and every step was put back; '
+                                 'nothing was removed') from None
             raise
     finally:
         db.close()
     deleted, kept = [], [{'root': item['root'], 'path': item['path'], 'reason': item['reason']} for item in plan['keep']]
     for item in plan['delete']:  # (e) after the commit: a failure here leaves files aside, never lost
-        reason = _delete_one(vault, moved[item['root']], item, imports)
+        reason = (_delete_by_descriptor(vault, moved[item['root']], item) if _DIR_FD else
+                  _delete_by_path(vault, moved[item['root']], item, imports))
         if reason:
             kept.append({'root': item['root'], 'path': item['path'], 'reason': reason})
         else:
             deleted.append({'root': item['root'], 'path': item['path']})
     for destination in moved.values():
-        _prune(destination)
+        _prune(vault, destination)
     shown = {label: imports._escape(destination.relative_to(vault).as_posix())[0] for label, destination in moved.items()}
     return {'removed': plan['id'], 'name': plan['name'],
             'roots': {label: item['state'] for label, item in plan['roots'].items()}, 'moved': shown,

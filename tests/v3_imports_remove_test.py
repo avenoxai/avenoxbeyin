@@ -14,6 +14,10 @@ import random
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
+import textwrap
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -358,14 +362,14 @@ class ApplyTest(Fixture):
     def test_a_failed_delete_stays_in_the_backup_and_is_reported(self):
         vault, state, _ = self.imported('silinemez')
         plan = skills.removal_plan(vault, 'silinemez')
-        real = Path.unlink
+        real = os.unlink
 
         def refuse(path, *args, **kwargs):
-            if path.name == 'b.md' and '.skill-backups' in path.parts:
+            if os.fspath(path).endswith('b.md'):
                 raise OSError(13, 'denied')
             return real(path, *args, **kwargs)
 
-        with mock.patch.object(Path, 'unlink', refuse):
+        with mock.patch('os.unlink', refuse):
             result = skills.remove_skill(vault, state, 'silinemez', plan['plan_sha256'])
         self.assertIn({'root': '.agents/skills', 'path': 'b.md', 'reason': 'delete_failed'}, result['kept'])
         self.assertEqual(files_under(vault / result['moved']['.agents/skills']), {'b.md': b'b'})
@@ -517,6 +521,373 @@ class LinkTest(Fixture):
         os.chmod(vault / '.kiro/skills/ornek', 0)
         self.addCleanup(os.chmod, vault / '.kiro/skills/ornek', 0o700)
         self.assert_refused(vault, state, trap, 'unreadable')
+
+
+def deletion_paths():
+    """Both ways step (e) walks to a file: by descriptors (dir_fd, POSIX) and by path (Windows)."""
+    return (('dir_fd', True), ('path', False)) if POSIX else (('path', False),)
+
+
+class DeletionTest(Fixture):
+    """Review D1, K1, K6: what step (e) deletes is the moved file itself, never something a link leads to."""
+
+    def after_commit(self, vault, action):
+        """Run action(moved folders) right after the commit, before any file is deleted."""
+        real = skills._forget_baseline
+
+        def hook(db, name):
+            real(db, name)
+            action(sorted(p for root in ('.agents', '.claude', '.kiro') if (vault / root / '.skill-backups').is_dir()
+                          for p in (vault / root / '.skill-backups').iterdir() if p.name.startswith('.v3-removed-')))
+        return mock.patch.object(skills, '_forget_baseline', hook)
+
+    @unittest.skipUnless(POSIX, 'symlinks')
+    def test_a_folder_swapped_for_a_link_is_not_entered(self):
+        for label, fd in deletion_paths():
+            with self.subTest(label):
+                trap = write(self.base / ('takas-tuzak-' + label), {'notlar/a.txt': 'a'})  # the recorded bytes
+                before = tree(trap)
+                vault, state, _ = self.imported('takas', 'copy', tag=label)
+                plan = skills.removal_plan(vault, 'takas')
+
+                def swap(moved):
+                    for folder in moved:
+                        os.rename(folder / 'notlar', folder / '.saklanan')
+                        (folder / 'notlar').symlink_to(trap / 'notlar', target_is_directory=True)
+
+                with self.after_commit(vault, swap), mock.patch.object(skills, '_DIR_FD', fd):
+                    result = skills.remove_skill(vault, state, 'takas', plan['plan_sha256'])
+                self.assertEqual(tree(trap), before)
+                for root in SKILL_ROOTS:
+                    self.assertIn({'root': root, 'path': 'notlar/a.txt', 'reason': 'changed_after_plan'}, result['kept'])
+                    self.assertNotIn({'root': root, 'path': 'notlar/a.txt'}, result['deleted'])
+                    moved = vault / result['moved'][root]
+                    self.assertEqual((moved / '.saklanan/a.txt').read_bytes(), b'a')
+
+    def test_a_missing_folder_is_not_reported_deleted(self):
+        """K1: a file the removal did not delete is never in `deleted`."""
+        for label, fd in deletion_paths():
+            with self.subTest(label):
+                vault, state, _ = self.imported('kayip', 'copy', tag=label)
+                plan = skills.removal_plan(vault, 'kayip')
+
+                def rename(moved):
+                    for folder in moved:
+                        os.rename(folder / 'notlar', folder / 'notlar-tasindi')
+
+                with self.after_commit(vault, rename), mock.patch.object(skills, '_DIR_FD', fd):
+                    result = skills.remove_skill(vault, state, 'kayip', plan['plan_sha256'])
+                for root in SKILL_ROOTS:
+                    self.assertIn({'root': root, 'path': 'notlar/a.txt', 'reason': 'changed_after_plan'}, result['kept'])
+                    self.assertEqual((vault / result['moved'][root] / 'notlar-tasindi/a.txt').read_bytes(), b'a')
+                    for item in result['deleted']:
+                        self.assertFalse(os.path.lexists(vault / result['moved'][item['root']] / item['path']))
+
+    def test_a_file_replaced_after_its_check_survives(self):
+        """K6: the entry about to be unlinked must be the one whose bytes were read."""
+        for label, fd in deletion_paths():
+            with self.subTest(label):
+                vault, state, _ = self.imported('kimlik', 'copy', tag=label)
+                plan = skills.removal_plan(vault, 'kimlik')
+                moved = []
+                done = []
+
+                def replace_once():
+                    if not done and moved:
+                        done.append(True)
+                        folder = next(p for p in moved if p.parent.parent.name == '.agents')
+                        (folder / 'b.tmp').write_bytes(b'yeni')
+                        os.replace(folder / 'b.tmp', folder / 'b.md')
+
+                real_stat, real_identity = os.stat, skills._entry_identity
+
+                def stat_hook(path, *args, dir_fd=None, follow_symlinks=True):
+                    if dir_fd is not None and path == 'b.md' and not follow_symlinks:
+                        replace_once()
+                    return real_stat(path, *args, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+                def identity_hook(path):
+                    if Path(path).name == 'b.md':
+                        replace_once()
+                    return real_identity(path)
+
+                with self.after_commit(vault, moved.extend), mock.patch.object(skills, '_DIR_FD', fd), \
+                        mock.patch('os.stat', stat_hook), mock.patch.object(skills, '_entry_identity', identity_hook):
+                    result = skills.remove_skill(vault, state, 'kimlik', plan['plan_sha256'])
+                self.assertTrue(done)
+                self.assertIn({'root': '.agents/skills', 'path': 'b.md', 'reason': 'changed_after_plan'}, result['kept'])
+                self.assertEqual((vault / result['moved']['.agents/skills'] / 'b.md').read_bytes(), b'yeni')
+
+    @unittest.skipUnless(POSIX, 'symlinks')
+    def test_pruning_never_follows_a_link(self):
+        for label, fd in deletion_paths():
+            with self.subTest(label):
+                trap = self.base / ('budama-tuzak-' + label)
+                (trap / 'bos/ic').mkdir(parents=True)
+                before = tree(trap)
+                vault, state, _ = self.imported('budama', 'copy', tag=label)
+                (vault / '.agents/skills/budama/disari').symlink_to(trap, target_is_directory=True)
+                plan = skills.removal_plan(vault, 'budama')
+                with mock.patch.object(skills, '_DIR_FD', fd):
+                    result = skills.remove_skill(vault, state, 'budama', plan['plan_sha256'])
+                self.assertEqual(tree(trap), before)
+                self.assertEqual(files_under(vault / result['moved']['.agents/skills']), {'disari': 'link'})
+
+    @unittest.skipUnless(POSIX, 'a racing process and symlinks')
+    def test_a_racing_link_never_reaches_outside_the_vault(self):
+        """D1 with a real race: another process keeps swapping the moved skill's subfolders for links to
+        an outside trap holding the very bytes the record names. The trap must stay byte for byte."""
+        rounds, folders, per = 300, 4, 60
+        files = {'SKILL.md': skill_md('y'), **{'s%d/x%d.md' % (k, j): 'ayni' for k in range(folders) for j in range(per)}}
+        trap = write(self.base / 'yaris-tuzak', {rel: data for rel, data in files.items() if rel != 'SKILL.md'})
+        before = tree(trap)
+        template, template_state = self.fresh('yaris-sablon')
+        skills.import_skill(template, template_state,
+                            write(self.base / 'yaris-paket' / 'y', files), mode='symlink')
+        digest = skills.removal_plan(template, 'y')['plan_sha256']
+        racer = self.base / 'yarisci.py'
+        racer.write_text(textwrap.dedent("""
+            import os, sys, time
+            backups, trap, folders, stop = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+            print('hazir', flush=True)
+            dest, deadline = None, time.time() + 5
+            while dest is None and time.time() < deadline and not os.path.exists(stop):
+                try:
+                    found = [n for n in os.listdir(backups) if n.startswith('.v3-removed-')]
+                except OSError:
+                    found = []
+                dest = os.path.join(backups, found[0]) if found else None
+            i = 0
+            while dest and not os.path.exists(stop) and os.path.lexists(dest):
+                k = i % folders
+                i += 1
+                sub, hold = os.path.join(dest, 's%d' % k), os.path.join(dest, '.h%d' % k)
+                try:
+                    os.rename(sub, hold)
+                except OSError:
+                    continue
+                try:
+                    os.symlink(os.path.join(trap, 's%d' % k), sub)
+                    os.unlink(sub)
+                finally:
+                    try:
+                        os.rename(hold, sub)
+                    except OSError:
+                        pass
+        """), encoding='utf-8', newline='\n')
+        hits, misreported, deleted = [], [], 0
+        for n in range(rounds):
+            work = self.base / ('yaris-%d' % n)
+            shutil.copytree(template.parent, work, symlinks=True, ignore=lambda folder, names: [
+                name for name in names if Path(folder) == template.parent and name not in (template.name, template_state.name)])
+            vault, state = work / template.name, work / template_state.name
+            stop = work / 'dur'
+            race = subprocess.Popen([sys.executable, '-I', str(racer), str(vault / '.agents/.skill-backups'), str(trap),
+                                     str(folders), str(stop)], stdout=subprocess.PIPE)
+            race.stdout.readline()
+            try:
+                result = skills.remove_skill(vault, state, 'y', digest)
+            finally:
+                stop.touch()
+                race.wait(timeout=30)
+                race.stdout.close()
+            deleted += len(result['deleted'])
+            misreported += [n for item in result['deleted']
+                            if os.path.lexists(vault / result['moved'][item['root']] / item['path'])][:1]
+            if tree(trap) != before:
+                hits.append(n)
+                shutil.rmtree(trap)
+                write(trap, {rel: data for rel, data in files.items() if rel != 'SKILL.md'})
+            shutil.rmtree(work)
+        self.assertEqual((hits, misreported), ([], []), 'rounds that deleted outside the vault; rounds that '
+                         'reported a file deleted that is still there')
+        self.assertGreater(deleted, 0)
+
+
+class LockAndUndoTest(Fixture):
+    """Review K3, K4, K5, K6: the second check under the lock, links checked again, every undo complete."""
+
+    def test_a_change_before_the_lock_is_caught_under_it(self):
+        vault, state, _ = self.imported('kilit')
+        plan = skills.removal_plan(vault, 'kilit')
+        real, calls = skills.removal_plan, []
+
+        def second_sees_a_change(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                (vault / '.agents/skills/kilit/b.md').write_text('arada', encoding='utf-8')
+            return real(*args)
+
+        with mock.patch.object(skills, 'removal_plan', second_sees_a_change):
+            with self.assertRaisesRegex(ValueError, 'nothing was written'):
+                skills.remove_skill(vault, state, 'kilit', plan['plan_sha256'])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((vault / '.agents/skills/kilit/b.md').read_text(encoding='utf-8'), 'arada')
+        self.assertIn('kilit', record(vault)['imports'])
+        self.assertIn('kilit', [row[0] for row in baseline(state)])
+
+    @unittest.skipUnless(POSIX, 'symlinks')
+    def test_a_link_is_checked_again_before_it_goes(self):
+        vault, state, _ = self.imported('bagli', 'symlink')
+        plan = skills.removal_plan(vault, 'bagli')
+        other = write(vault / 'Notlar/baska', {'SKILL.md': 'x'})
+        real, calls = skills.removal_plan, []
+
+        def retarget_after_second(*args):
+            calls.append(args)
+            found = real(*args)
+            if len(calls) == 2:
+                (vault / '.claude/skills/bagli').unlink()
+                (vault / '.claude/skills/bagli').symlink_to(other, target_is_directory=True)
+            return found
+
+        with mock.patch.object(skills, 'removal_plan', retarget_after_second):
+            with self.assertRaises(ValueError):
+                skills.remove_skill(vault, state, 'bagli', plan['plan_sha256'])
+        self.assertEqual(Path(os.path.realpath(vault / '.claude/skills/bagli')), other.resolve())
+        self.assertTrue((vault / '.agents/skills/bagli').is_dir())
+        self.assertIn('bagli', record(vault)['imports'])
+
+    def test_a_backup_folder_made_by_the_removal_is_undone(self):
+        """K3: a backup folder, or only its .gitignore, made by a removal that then fails, is gone again."""
+        vault, state, _ = self.imported('yedek')
+        shutil.rmtree(vault / '.kiro/.skill-backups')
+        (vault / '.claude/.skill-backups/.gitignore').unlink()
+        plan = skills.removal_plan(vault, 'yedek')
+        before = self.everything(vault, state)
+        with mock.patch.object(skills, '_write_atomic', side_effect=OSError(28, 'no space')):
+            with self.assertRaises(ValueError):
+                skills.remove_skill(vault, state, 'yedek', plan['plan_sha256'])
+        self.assertEqual(self.everything(vault, state), before)
+
+    def test_an_interrupt_right_after_a_step_is_undone(self):
+        """K4: each undo is listed before its step runs, so a step cut short is still put back."""
+        real_rename, real_unlink, real_replace = Path.rename, Path.unlink, os.replace
+        fired = []
+
+        def interrupt_once(hit):
+            if hit and not fired:
+                fired.append(True)
+                raise KeyboardInterrupt
+
+        def after_rename(path, target):
+            done = real_rename(path, target)
+            interrupt_once(Path(target).name.startswith('.v3-removed-'))
+            return done
+
+        def after_unlink(path, *args, **kwargs):
+            done = real_unlink(path, *args, **kwargs)
+            interrupt_once(path.parent.name == 'skills')
+            return done
+
+        def after_replace(source, target, *args, **kwargs):
+            done = real_replace(source, target, *args, **kwargs)
+            interrupt_once(Path(target).name == imports.RECORD)
+            return done
+
+        cases = [('rename', 'copy', mock.patch.object(Path, 'rename', after_rename)),
+                 ('record', 'copy', mock.patch('os.replace', after_replace))]
+        if POSIX:
+            cases.append(('link', 'symlink', mock.patch.object(Path, 'unlink', after_unlink)))
+        for label, mode, patcher in cases:
+            with self.subTest(label):
+                fired.clear()
+                vault, state, _ = self.imported('kesinti', mode, tag=label)
+                plan = skills.removal_plan(vault, 'kesinti')
+                before = self.everything(vault, state)
+                with patcher, self.assertRaises(KeyboardInterrupt):
+                    skills.remove_skill(vault, state, 'kesinti', plan['plan_sha256'])
+                self.assertTrue(fired)
+                self.assertEqual(self.everything(vault, state), before)
+                skills.remove_skill(vault, state, 'kesinti', plan['plan_sha256'])
+                self.assert_gone(vault, 'kesinti')
+
+    def test_errors_carry_no_local_path(self):
+        """K5: a failure in (b) to (d) is reported by kind, without the vault's path."""
+        vault, state, _ = self.imported('yol')
+        plan = skills.removal_plan(vault, 'yol')
+        before = self.everything(vault, state)
+
+        def denied(path, target):
+            raise PermissionError(13, 'Permission denied', str(path), None, str(target))
+
+        with mock.patch.object(Path, 'rename', denied), self.assertRaises(ValueError) as raised:
+            skills.remove_skill(vault, state, 'yol', plan['plan_sha256'])
+        message = str(raised.exception)
+        self.assertNotIn(str(self.base), message)
+        self.assertNotIn(self.base.name, message)
+        self.assertIn('PermissionError', message)
+        self.assertIn('EACCES', message)
+        self.assertEqual(self.everything(vault, state), before)
+
+    def test_a_path_recorded_twice_with_different_bytes_names_no_file(self):
+        vault, state, _ = self.imported('cift')
+        data = record(vault)
+        files = data['imports']['cift']['files']
+        files.append({'path': 'b.md', 'size': 1, 'sha256': hashlib.sha256(b'x').hexdigest()})
+        (vault / imports.RECORD).write_text(json.dumps(data), encoding='ascii')
+        plan = skills.removal_plan(vault, 'cift')
+        self.assertNotIn('b.md', {item['path'] for item in plan['delete']})
+        self.assertIn(('.agents/skills', 'b.md', 'added'), {(i['root'], i['path'], i['reason']) for i in plan['keep']})
+
+
+class NameAliasTest(Fixture):
+    """Review D2: a record key that names a skill only through case or Unicode folding reaches nothing."""
+
+    def case_insensitive(self, folder):
+        probe = folder / 'Harf-Denemesi'
+        probe.mkdir()
+        try:
+            return os.path.lexists(folder / 'harf-denemesi')
+        finally:
+            probe.rmdir()
+
+    def tampered(self, vault, key, folder_name):
+        """A record entry under key whose files are the bytes of the skill folder_name."""
+        data = record(vault) if (vault / imports.RECORD).exists() else {'version': 1, 'imports': {}}
+        files = [{'path': rel, 'size': len(body), 'sha256': hashlib.sha256(body).hexdigest()}
+                 for rel, body in sorted(files_under(vault / '.agents/skills' / folder_name).items())]
+        data['imports'][imports.record_key(key)] = {'name': imports._escape(key)[0], 'files': files}
+        (vault / imports.RECORD).write_text(json.dumps(data), encoding='ascii')
+
+    def test_beyin_skills_by_case_and_normal_form(self):
+        vault, state = self.fresh('beyin-harf')
+        for root in SKILL_ROOTS:
+            write(vault / root / 'beyin-doktor', {'SKILL.md': skill_md('beyin-doktor'), 'a.md': 'a'})
+        keys = ('Beyin-Doktor', 'BEYIN-DOKTOR', 'BEYIN', 'Veri-Cek', unicodedata.normalize('NFD', 'Beyin-Kontrol'))
+        for key in keys:
+            self.tampered(vault, key, 'beyin-doktor')
+        before = self.everything(vault, state)
+        for key in keys:
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, 'Beyin installs this skill'):
+                    skills.removal_plan(vault, key)
+                with self.assertRaises(ValueError):
+                    skills.remove_skill(vault, state, key, '0' * 64)
+        self.assertEqual(self.everything(vault, state), before)
+
+    def test_a_users_skill_is_not_reached_through_another_spelling(self):
+        for label, folder_name, key in (('harf', 'Notlarim', 'notlarim'),
+                                        ('nfd', 'çay', unicodedata.normalize('NFD', 'çay'))):
+            with self.subTest(label):
+                vault, state = self.fresh('takma-' + label)
+                for root in SKILL_ROOTS:
+                    write(vault / root / folder_name, {'SKILL.md': skill_md('x'), 'a.md': 'a'})
+                self.tampered(vault, key, folder_name)
+                own = {root: files_under(vault / root / folder_name) for root in SKILL_ROOTS}
+                plan = skills.removal_plan(vault, key)
+                aliased = os.path.lexists(vault / '.agents/skills' / key)
+                if aliased:  # this file system folds the name: the plan names the alias and refuses
+                    self.assertIs(plan['removable'], False)
+                    self.assertEqual({item['code'] for item in plan['refused']}, {'name_differs'})
+                    with self.assertRaisesRegex(ValueError, 'nothing was written'):
+                        skills.remove_skill(vault, state, key, plan['plan_sha256'])
+                else:  # nothing under that exact name: only the record entry can go
+                    self.assertTrue(plan['record_only'])
+                    skills.remove_skill(vault, state, key, plan['plan_sha256'])
+                self.assertEqual({root: files_under(vault / root / folder_name) for root in SKILL_ROOTS}, own)
+                if label == 'harf' and self.case_insensitive(vault):
+                    self.assertTrue(aliased)
 
 
 class RoundTripTest(Fixture):

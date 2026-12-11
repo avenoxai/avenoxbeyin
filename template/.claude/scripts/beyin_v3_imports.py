@@ -622,7 +622,8 @@ REMOVE_DOMAIN = b'beyin-remove-v1\0'
 REMOVABLE_STATES = frozenset(('missing', 'folder', 'link'))
 ROOT_TEXT = {'missing': 'yok', 'folder': 'klasör', 'link': 'asıl kopyaya bağ', 'link_other': 'başka bir klasöre bağ',
              'link_outside': 'kasa dışına ya da boşa giden bağ', 'unreadable': 'okunamadı', 'not_folder': 'klasör değil',
-             'root_not_plain': 'skill kökü ya da onu taşıyan klasör düz bir klasör değil'}
+             'root_not_plain': 'skill kökü ya da onu taşıyan klasör düz bir klasör değil',
+             'name_differs': 'bu ad kökte tam olarak yok; dosya sistemi başka yazılışlı bir adı buluyor'}
 REASON_TEXT = {'changed': 'kayıttakinden farklı', 'added': 'kayıtta yok', 'unmatched_name':
                'kayıttaki yolu kaçışlı ya da kesik, eşleştirilemez', 'link': 'sembolik bağ', 'not_file':
                'normal dosya değil', 'unreadable': 'okunamadı', 'changed_after_plan': 'plandan sonra değişti',
