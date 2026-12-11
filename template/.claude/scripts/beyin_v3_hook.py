@@ -97,6 +97,10 @@ WORKER_SPAWN_REFUSED_NOTE = (
 # Refusals that mean "this client may not write here", not "the sync failed": the existing index is
 # still readable afterwards. A full disk or an I/O error has its own failure path (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
+RECEIPT_LEARNING_GUIDANCE = (
+    " Add a separate line in the receipt summary using 'Öğrenilen: <one sentence>' or 'Learned: <one sentence>'. "
+    "If there was no lasting learning, use 'Öğrenilen: yok (<reason>)'."
+)
 RECEIPT_REMINDER = (
     "Files were edited in this session but no receipt was written after the edits. If the work is done, write one now: "
     'python3 beyin.py receipt --harness {harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH. '
@@ -104,6 +108,7 @@ RECEIPT_REMINDER = (
     "JSON alternative: python3 beyin.py receipt --file RECEIPT_JSON --harness {harness}. "
     "Receipt session={session}; use this value for --session or the JSON session field so the receipt closes this checkpoint. "
     "If the work produced a lasting learning, distill it under knowledge/concepts/ before the receipt and list that note in refs."
+    + RECEIPT_LEARNING_GUIDANCE
 )
 KNOWLEDGE_REMINDER = (
     "Learnings were reported in the receipt but no note under knowledge/ or 🧠 500-Knowledge/ was updated "
@@ -129,8 +134,9 @@ BRIDGE_RECEIPT_REMINDER = (
     '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}; a new concept also gets one line in '
     "knowledge/index.md through note-read and note-edit), 2) then receipt --harness {harness} --session {session} "
     '--event-id EVENT_ID --summary "Work result" --ref PATH --json, where PATH is that note or another existing '
-    "vault-relative source. Receipt session={session}. If the edits left nothing worth keeping or the user asked "
-    "for no memory, say so in one sentence instead."
+    "vault-relative source. Receipt session={session}."
+    + RECEIPT_LEARNING_GUIDANCE
+    + " If the edits left nothing worth keeping or the user asked for no memory, say so in one sentence instead."
 )
 HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
     "<task-notification>",

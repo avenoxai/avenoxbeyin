@@ -556,6 +556,26 @@ class HookInstallerTest(unittest.TestCase):
             self.lifecycle('PostToolUse', 'other-' + harness, harness)
             self.assertEqual(self.lifecycle('Stop', 'other-' + harness, harness), {})
 
+    def test_installed_stop_receipt_reminder_includes_learning_line(self):
+        self.install()
+        script = self.vault / '.claude/scripts/beyin_v3_hook.py'
+        note = self.vault / 'notes/synthetic.md'
+        note.parent.mkdir(exist_ok=True)
+        note.write_text('# Synthetic result\n', encoding='utf-8')
+        session = {'session_id': 'learning-reminder'}
+        edit = dict(session, hook_event_name='PostToolUse', tool_name='Write',
+                    tool_input={'file_path': str(note)})
+        self.assertEqual(self.invoke(edit, 'claude', script=script), {})
+
+        stop = self.invoke(dict(session, hook_event_name='Stop'), 'claude', script=script)
+        self.assertEqual(stop['decision'], 'block')
+        reason = stop['reason']
+        self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH', reason)
+        self.assertIn('separate line in the receipt summary', reason)
+        self.assertIn('Öğrenilen:', reason)
+        self.assertIn('Learned:', reason)
+        self.assertIn('Öğrenilen: yok (<reason>)', reason)
+
     def test_claude_context_mode_defers_receipt_once_and_keeps_retrieval(self):
         self.seed()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
