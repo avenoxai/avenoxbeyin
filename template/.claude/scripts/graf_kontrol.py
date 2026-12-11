@@ -37,7 +37,8 @@ YETIM_MUAF_YOL = {
 }
 # ------------------------------------------------------------------------------
 
-WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
+# A nested "[" starts the next candidate, so a long run of brackets is scanned in linear time.
+WIKILINK = re.compile(r"\[\[([^\[\]]+)\]\]")
 OBSIDIAN_COMMENT = re.compile(r"%%.*?%%", re.DOTALL)
 OPEN_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 KIRP = 10

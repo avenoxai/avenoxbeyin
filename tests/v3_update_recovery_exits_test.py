@@ -1,0 +1,360 @@
+"""An interrupted update always has a working exit and leaves nothing of its own behind.
+
+recover, rollback and a later update clean up the temp copies a killed writer left beside the
+managed files; a cutover whose receipt was already written finishes after a note changes;
+rollback cancels a pending journal whose target changed since, without touching that file;
+and cancelling an interrupted update keeps the backup of the previous successful one.
+"""
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import (ROOT, changed_runtime_release, install, isolated_env, rewrite_zip,
+                                run_python, snapshot)
+
+MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
+INSTALLER = ROOT / 'scripts/install_v3.py'
+
+
+def load_updater():
+    spec = importlib.util.spec_from_file_location('beyin_v3_update_recovery_exits_subject', MODULE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def release(version, marker):
+    """The shared 3.0.1 fixture, re-stamped as another version with one more runtime change."""
+    def change(files):
+        name = 'template/.claude/scripts/beyin_v3.py'
+        files[name] += ('\n# ' + marker + '\n').encode()
+        manifest = json.loads(files['manifest.json'])
+        manifest['files'][name] = hashlib.sha256(files[name]).hexdigest()
+        manifest['version'] = version
+        files['manifest.json'] = json.dumps(manifest).encode()
+    return change
+
+
+# Runs the real installer and stops the process for good at its last step, after the cutover
+# receipt, the version stamp and last-update.json are written: a closed terminal or power loss.
+KILLED_INSTALL = r'''
+import os, pathlib, runpy, sys
+real = pathlib.Path.unlink
+def unlink(self, *args, **kwargs):
+    if self.name == 'update-journal.json':
+        os._exit(137)
+    return real(self, *args, **kwargs)
+pathlib.Path.unlink = unlink
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+
+
+class RecoveryExitsTest(unittest.TestCase):
+    def setUp(self):
+        self.module = load_updater()
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-update-exits-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.vault = self.base / 'Synthetic Vault'
+        self.vault.mkdir()
+        self.state = self.base / 'runtime'
+        self.env = isolated_env(self.base / 'home')
+        self.note = self.vault / 'notes/Proje.md'
+        self.note.parent.mkdir()
+        self.note.write_text('# Proje\nSynthetic note recorded by the cutover.\n', encoding='utf-8')
+        self.package = self.base / 'release-3.0.1.zip'
+        self.package.write_bytes(changed_runtime_release())
+
+    def installed(self):
+        result = install(self.vault, self.state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+
+    def killed_install(self):
+        return subprocess.run([sys.executable, '-c', KILLED_INSTALL, str(INSTALLER), '--vault', str(self.vault),
+                               '--state', str(self.state), '--version', '3.0.0'],
+                              cwd=ROOT, env=self.env, capture_output=True, timeout=120)
+
+    def version(self):
+        return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
+
+    def journal(self):
+        return json.loads((self.state / 'update-journal.json').read_text(encoding='utf-8'))
+
+    def interrupted(self, package, stop):
+        """Run update until stop(index, name) answers True after a replacement, as a crash there."""
+        journal = self.state / 'update-journal.json'
+        def crash(phase, index=None):
+            if phase == 'after_replace':
+                name = json.loads(journal.read_text(encoding='utf-8'))['operations'][index]['name']
+                if stop(index, name):
+                    raise OSError('Synthetic interruption')
+        with patch.object(self.module, 'transaction_hook', side_effect=crash):
+            with self.assertRaises(OSError):
+                self.module.update(self.vault, self.state, package)
+        self.assertTrue(journal.exists())
+
+    # fuzz-update-rollback F2 ------------------------------------------------------------------
+
+    def leftover(self, folder):
+        fd, name = tempfile.mkstemp(dir=folder, prefix='.beyin-update-')
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(b'full copy of a managed file')
+        return Path(name)
+
+    def test_recover_rollback_and_update_remove_the_temp_copies_a_killed_writer_left(self):
+        self.installed()
+        self.interrupted(self.package, lambda index, name: index == 0)
+        folders = [self.vault, self.vault / '.claude/scripts', self.vault / '.agents/skills/beyin']
+        leftovers = [self.leftover(folder) for folder in folders]
+        # Not the updater's: a user note with the same prefix, a folder of that shape, the
+        # same name in a folder no managed file lives in, and a link that leads elsewhere.
+        outside = self.base / 'outside.txt'
+        outside.write_text('keep', encoding='utf-8')
+        kept = [self.vault / '.beyin-update-notes.md', self.vault / 'notes/.beyin-update-abcd1234']
+        for path in kept:
+            path.write_text('user text', encoding='utf-8')
+        folder = self.vault / '.claude/scripts/.beyin-update-fold1234'
+        folder.mkdir()
+        link = self.vault / '.beyin-update-link1234'
+        try:
+            link.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            link = None
+        self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'recovered')
+        self.assertEqual([path for path in leftovers if path.exists()], [])
+        for path in kept:
+            self.assertEqual(path.read_text(encoding='utf-8'), 'user text')
+        self.assertTrue(folder.is_dir())
+        if link is not None:
+            self.assertTrue(link.is_symlink())
+        self.assertEqual(outside.read_text(encoding='utf-8'), 'keep')
+        # rollback and a later update sweep the same folders.
+        for run in (lambda: self.module.rollback(self.vault, self.state),
+                    lambda: self.module.update(self.vault, self.state, self.package)):
+            stray = self.leftover(self.vault / '.claude/scripts')
+            run()
+            self.assertFalse(stray.exists())
+
+    # w2-update-migration F1 -------------------------------------------------------------------
+
+    def test_recover_finishes_a_cutover_whose_receipt_was_written_before_the_kill(self):
+        killed = self.killed_install()
+        self.assertEqual(killed.returncode, 137, killed.stderr.decode('utf-8', errors='replace'))
+        self.assertTrue((self.state / 'update-journal.json').exists())
+        receipt = json.loads((self.state / 'v2-migration.json').read_text(encoding='utf-8'))
+        self.assertEqual(receipt['status'], 'succeeded')
+        self.assertEqual(receipt['cutover_at'], self.journal()['migration_plan']['cutover_at'])
+        marker = (self.state / 'v2-migration.json').read_bytes()
+        # The user goes on writing before anyone retries.
+        self.note.write_text('# Proje\nEdited after the interrupted install.\n', encoding='utf-8')
+        result = run_python(self.vault / 'beyin.py', ['--json', 'recover'], self.vault, self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'recovered')
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertEqual(self.version(), '3.0.0')
+        self.assertEqual((self.state / 'v2-migration.json').read_bytes(), marker)
+        self.assertEqual(self.note.read_text(encoding='utf-8'), '# Proje\nEdited after the interrupted install.\n')
+        last = json.loads((self.state / 'last-update.json').read_text(encoding='utf-8'))
+        self.assertEqual(base64.b64decode(last['migration_result']), marker)
+        # And the installer rerun, the other documented exit, now has nothing left to resume.
+        self.installed()
+
+    def test_installer_rerun_finishes_a_cutover_whose_receipt_was_written_before_the_kill(self):
+        killed = self.killed_install()
+        self.assertEqual(killed.returncode, 137, killed.stderr.decode('utf-8', errors='replace'))
+        self.note.write_text('# Proje\nEdited after the interrupted install.\n', encoding='utf-8')
+        rerun = install(self.vault, self.state, self.env)
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertTrue(json.loads(rerun.stdout).get('install_resumed'))
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def crash_after_cutover_receipt(self):
+        """An update that cuts over again (its receipt was removed) and stops right after
+        writing the new receipt, before the journal records it."""
+        (self.state / 'v2-migration.json').unlink()
+        real, calls = self.module.atomic, []
+        def atomic(path, data):
+            if Path(path).name == 'update-journal.json':
+                calls.append(path)
+                if len(calls) == 2:
+                    raise OSError('Synthetic interruption after the cutover receipt')
+            return real(path, data)
+        with patch.object(self.module, 'atomic', atomic):
+            with self.assertRaises(OSError):
+                self.module.update(self.vault, self.state, self.package)
+        self.assertNotIn('migration_result', self.journal())
+        self.assertEqual(json.loads((self.state / 'v2-migration.json').read_text(encoding='utf-8'))['cutover_at'],
+                         self.journal()['migration_plan']['cutover_at'])
+
+    def test_update_journal_with_its_own_cutover_receipt_recovers_after_a_note_edit(self):
+        self.installed()
+        self.crash_after_cutover_receipt()
+        self.note.write_text('# Proje\nEdited after the interruption.\n', encoding='utf-8')
+        self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'recovered')
+        self.assertEqual(self.version(), '3.0.1')
+
+    def test_rollback_of_that_journal_removes_the_receipt_it_wrote(self):
+        self.installed()
+        self.crash_after_cutover_receipt()
+        result = self.module.rollback(self.vault, self.state)
+        self.assertEqual(result['status'], 'rolled_back')
+        self.assertEqual(self.version(), '3.0.0')
+        # Rolled back to before the cutover: a receipt left behind would let the next install
+        # skip its own cutover receipt and legacy state copy.
+        self.assertFalse((self.state / 'v2-migration.json').exists())
+
+    # w2-update-migration F3 -------------------------------------------------------------------
+
+    def test_cancelling_an_interrupted_update_keeps_the_previous_update_backup(self):
+        self.installed()
+        self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
+        backup = (self.state / 'last-update.json').read_bytes()
+        later = rewrite_zip(self.package, self.base / 'release-3.0.2.zip', release('3.0.2', 'later'))
+        self.interrupted(later, lambda index, name: index == 0)
+        result = self.module.rollback(self.vault, self.state)
+        self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.1'))
+        self.assertEqual((self.state / 'last-update.json').read_bytes(), backup)
+        result = self.module.rollback(self.vault, self.state)
+        self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.0'))
+        self.assertFalse((self.state / 'last-update.json').exists())
+
+    def test_cancelling_an_update_that_already_wrote_its_backup_consumes_that_backup(self):
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        later = rewrite_zip(self.package, self.base / 'release-3.0.2.zip', release('3.0.2', 'later'))
+        real = Path.unlink
+        def unlink(path, *args, **kwargs):
+            if path.name == 'update-journal.json':
+                raise OSError('Synthetic interruption before the journal is removed')
+            return real(path, *args, **kwargs)
+        with patch.object(Path, 'unlink', unlink):
+            with self.assertRaises(OSError):
+                self.module.update(self.vault, self.state, later)
+        self.assertEqual(json.loads((self.state / 'last-update.json').read_text())['to_version'], '3.0.2')
+        result = self.module.rollback(self.vault, self.state)
+        self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.1'))
+        # That backup described the very update just cancelled; nothing older is left to restore.
+        self.assertFalse((self.state / 'last-update.json').exists())
+
+    # w2-update-migration F2 -------------------------------------------------------------------
+
+    def scripts_ops(self):
+        return [operation['name'] for operation in self.journal()['operations']
+                if operation['name'].startswith('.claude/scripts/beyin_v3_') and operation['name'].endswith('.py')]
+
+    def test_rollback_cancels_a_pending_update_whose_targets_changed_since(self):
+        self.installed()
+        core = self.vault / '.claude/scripts/beyin_v3.py'
+        original = core.read_bytes()
+        seen = []
+        def stop(index, name):
+            if name.startswith('.claude/scripts/beyin_v3_') and name.endswith('.py'):
+                seen.append(name)
+            return len(seen) == 2
+        self.interrupted(self.package, stop)
+        pending = (self.state / 'update-journal.json').read_bytes()
+        written = seen[-1]
+        later = next(name for name in self.scripts_ops()[self.scripts_ops().index(written) + 1:]
+                     if name != '.claude/scripts/beyin_v3.py')
+        changed = {}
+        for name in (written, later):
+            path = self.vault / name
+            path.write_bytes(path.read_bytes() + b'\n# third version from another device\n')
+            changed[name] = path.read_bytes()
+        with self.assertRaises(ValueError) as raised:
+            self.module.recover(self.vault, self.state)
+        self.assertIn('managed target changed', str(raised.exception))
+        self.assertIn('beyin.py rollback', str(raised.exception))
+        result = run_python(self.vault / 'beyin.py', ['--json', 'rollback'], self.vault, self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = json.loads(result.stdout)
+        self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.0'))
+        self.assertEqual(result['kept_conflicts'], sorted(changed))
+        for name, data in changed.items():
+            self.assertEqual((self.vault / name).read_bytes(), data)
+        self.assertEqual(core.read_bytes(), original)
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        # The journal holds the only copy of the bytes it recorded: kept, never deleted.
+        self.assertEqual((self.state / result['abandoned_journal']).read_bytes(), pending)
+        doctor = run_python(self.vault / 'beyin.py', ['--json', 'update', '--check'], self.vault, self.env)
+        self.assertNotEqual(json.loads(doctor.stdout).get('status'), 'recovery_required')
+        # What is left is the documented reinstall conflict on those files, not a wedged journal.
+        with self.assertRaisesRegex(ValueError, 'Reinstall conflict'):
+            self.module.update(self.vault, self.state, self.package)
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_rollback_finishes_a_pending_rollback_whose_target_changed_since(self):
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        core = self.vault / '.claude/scripts/beyin_v3.py'
+        def crash(phase, index=None):
+            if phase == 'after_replace' and index == 0:
+                raise OSError('Synthetic rollback interruption')
+        with patch.object(self.module, 'transaction_hook', side_effect=crash):
+            with self.assertRaises(OSError):
+                self.module.rollback(self.vault, self.state)
+        self.assertEqual(self.journal()['direction'], 'rollback')
+        target = self.scripts_ops()[-1]
+        path = self.vault / target
+        path.write_bytes(path.read_bytes() + b'\n# third version\n')
+        changed = path.read_bytes()
+        result = self.module.rollback(self.vault, self.state)
+        self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.0'))
+        self.assertEqual(result['kept_conflicts'], [target])
+        self.assertEqual(path.read_bytes(), changed)
+        self.assertNotIn(b'Synthetic offline release change', core.read_bytes())
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_rollback_finishes_a_pending_rollback_whose_target_only_got_crlf_line_endings(self):
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        core = self.vault / '.claude/scripts/beyin_v3.py'
+        def crash(phase, index=None):
+            if phase == 'after_replace' and index == 0:
+                raise OSError('Synthetic rollback interruption')
+        with patch.object(self.module, 'transaction_hook', side_effect=crash):
+            with self.assertRaises(OSError):
+                self.module.rollback(self.vault, self.state)
+        self.assertEqual(self.journal()['direction'], 'rollback')
+        target = self.scripts_ops()[-1]
+        restore = base64.b64decode(next(item['new'] for item in self.journal()['operations']
+                                        if item['name'] == target))
+        path = self.vault / target
+        # git core.autocrlf or an editor on a synced device: line endings only, which is no edit.
+        path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        result = run_python(self.vault / 'beyin.py', ['--json', 'rollback'], self.vault, self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = json.loads(result.stdout)
+        self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.0'))
+        self.assertNotIn('kept_conflicts', result)
+        self.assertNotIn('abandoned_journal', result)
+        self.assertEqual(path.read_bytes(), restore)
+        self.assertNotIn(b'Synthetic offline release change', core.read_bytes())
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertEqual(list(self.state.glob('update-journal.abandoned-*')), [])
+        self.assertEqual(self.module.recover(self.vault, self.state)['status'], 'noop')
+
+    def test_rollback_of_a_finished_update_still_refuses_a_changed_file(self):
+        self.installed()
+        self.module.update(self.vault, self.state, self.package)
+        path = self.vault / '.claude/scripts/beyin_v3_hook.py'
+        path.write_bytes(path.read_bytes() + b'\n# user edit\n')
+        before = snapshot(self.vault)
+        with self.assertRaisesRegex(ValueError, 'rollback conflict: changed managed file'):
+            self.module.rollback(self.vault, self.state)
+        self.assertEqual(snapshot(self.vault), before)
+        self.assertTrue((self.state / 'last-update.json').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

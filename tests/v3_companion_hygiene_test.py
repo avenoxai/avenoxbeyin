@@ -35,6 +35,8 @@ COMPANION = '🔮 850-Companion'
 NOW = datetime(2026, 9, 25, 4, 30, tzinfo=timezone.utc)
 FILLER = 'Karar gerekçesi, kaynak bağlantısı ve açık kalan adım burada ayrıntılı olarak anlatılıyor. '
 RACE_OLD = 'OLD_CARD_CONTENT_MUST_REMAIN_RECOVERABLE'
+# An archive this command wrote starts private; compaction never appends to one that is not.
+PRIVATE_ARCHIVE = b'---\n{"kind": "note", "visibility": "private"}\n---\n'
 RACE_READY = float(os.environ.get('BEYIN_TEST_READY_TIMEOUT', '20'))
 RACE_PROBE = float(os.environ.get('BEYIN_TEST_BLOCK_PROBE_SECONDS', '3'))
 RACE_JOIN = float(os.environ.get('BEYIN_TEST_JOIN_TIMEOUT', '25'))
@@ -1095,11 +1097,12 @@ class CompactionRaceTest(unittest.TestCase):
 
     def test_a_concurrent_edit_restores_an_existing_archive_byte_for_byte(self):
         self.archive.parent.mkdir()
-        self.archive.write_bytes(b'# Kullanicinin arsivi\n')
+        user_archive = PRIVATE_ARCHIVE + b'# Kullanicinin arsivi\n'
+        self.archive.write_bytes(user_archive)
         with self.racing():
             result = compact_module.compact(self.vault, self.state, now=NOW)
         self.assertEqual(result['files']['Last-Session.md']['status'], 'conflict')
-        self.assertEqual(self.archive.read_bytes(), b'# Kullanicinin arsivi\n')
+        self.assertEqual(self.archive.read_bytes(), user_archive)
 
     def test_concurrent_call_archive_is_not_reverted_on_conflict(self):
         """#193: A conflicting compact must not roll back if the archive was modified by another caller."""
@@ -1132,7 +1135,7 @@ class CompactionRaceTest(unittest.TestCase):
                     self.archive.unlink()
                 if existing_archive:
                     self.archive.parent.mkdir(exist_ok=True)
-                    self.archive.write_text('# EXISTING_ARCHIVE_MARKER\n', encoding='utf-8')
+                    self.archive.write_bytes(PRIVATE_ARCHIVE + b'# EXISTING_ARCHIVE_MARKER\n')
 
                 slow_state = Path(self.tmp.name) / f'state-slow-{existing_archive}'
                 fast_state = Path(self.tmp.name) / f'state-fast-{existing_archive}'
@@ -1244,7 +1247,7 @@ class CompactionRaceTest(unittest.TestCase):
 
     def test_external_archive_edit_between_snapshot_and_prewrite_is_preserved(self):
         self.archive.parent.mkdir()
-        previous = b'# PREVIOUS\n'
+        previous = PRIVATE_ARCHIVE + b'# PREVIOUS\n'
         edited = previous + b'EXTERNAL_APPEND\n'
         self.archive.write_bytes(previous)
         original_read = Path.read_bytes
@@ -1431,14 +1434,14 @@ class CompactionRaceTest(unittest.TestCase):
                 main_line, project_line = notice.splitlines()
                 self.assertIn('Last-Session.md', main_line)
                 self.assertIn('fresh cards' if parallel else 'companion-compact', main_line)
-                self.assertIn('projects/demo/Threads.md is 8100 chars', project_line)
+                self.assertIn('"projects/demo/Threads.md" is 8100 chars', project_line)
                 self.assertIn('separate archive note', project_line)
                 self.assertNotIn('companion-compact', project_line)
 
         self.live.unlink()
         report = companion_module.hygiene(self.vault, self.state, include_projects=True)
         notice = companion_module.hygiene_notice(report)
-        self.assertIn('projects/demo/Threads.md is 8100 chars', notice)
+        self.assertIn('"projects/demo/Threads.md" is 8100 chars', notice)
         self.assertNotIn('companion-compact', notice)
 
     def test_project_handoff_notice_defers_archiving_during_parallel_sessions(self):
@@ -1452,7 +1455,7 @@ class CompactionRaceTest(unittest.TestCase):
         main_line, project_line = companion_module.hygiene_notice(report, parallel=True).splitlines()
         self.assertIn('Threads.md is 8100 chars', main_line)
         self.assertIn('companion-compact', main_line)
-        self.assertIn('projects/demo/Last-Session.md is 3100 chars', project_line)
+        self.assertIn('"projects/demo/Last-Session.md" is 3100 chars', project_line)
         self.assertIn('After other sessions finish', project_line)
         self.assertNotIn('companion-compact', project_line)
 

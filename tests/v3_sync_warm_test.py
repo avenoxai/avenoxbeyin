@@ -73,6 +73,9 @@ class LegacySyncEngine(subject.SyncEngine):
                     records[record['id']] = record
                 except (ValueError, OSError, UnicodeError) as exc:
                     warnings.append({'source': relative, 'reason': str(exc)})
+                    if subject._PRIVACY_REFUSAL.match(str(exc)):
+                        # The report's shape, not the scan: the engine types a refused privacy value.
+                        warnings[-1]['kind'] = 'privacy_refused'
         for id in sorted(duplicate):
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})

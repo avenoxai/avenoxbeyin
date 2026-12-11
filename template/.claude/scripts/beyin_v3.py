@@ -44,6 +44,13 @@ if _MODULE_DIR not in sys.path:
 RECENCY_ALIASES = ("updated", "modified", "last_modified", "date_modified")
 
 VALID_VISIBILITIES = ("public", "internal", "private")
+# Revisions are stored as SQLite INTEGER (signed 64-bit) and every edit adds one. The bound
+# leaves room for those increments and is also the largest integer JSON readers keep exact.
+MAX_REVISION = 2 ** 53 - 1
+# Readers decode and walk a stored record recursively, from stacks deeper than the one that
+# accepted it, and the JSON decoder's own limit moves with the Python version. A fixed bound,
+# far above any real frontmatter, keeps every stored record readable by every reader.
+MAX_RECORD_DEPTH = 64
 PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # A `private`/`gizli` flag is honored unless its value is an explicit no (fail closed):
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
@@ -332,10 +339,17 @@ def agent_sync_warnings(warnings):
     sync warnings (context, recap, history, note/task writes, receipts, doctor) reaches agents
     and carries the count instead, as it never names a `visibility: private` note. Without such
     a warning the list is returned as it was, so those outputs stay as released.
+
+    A privacy_refused warning names a note sync refused because its visibility or trust value
+    could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
+    meant to hide it. It stays in the list, counted and actionable, without its path.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
-    return kept, len(warnings) - len(kept)
+    withheld = len(warnings) - len(kept)
+    kept = [{key: value for key, value in w.items() if key != "source"}
+            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else w for w in kept]
+    return kept, withheld
 
 
 def _in_package_container(pinned: str) -> bool:
@@ -485,6 +499,22 @@ def _receipt_same_summary(indexed, summary):
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def load_json(text, **kwargs):
+    """json.loads for JSON read from a file in the vault (settings, sidecars, markers, note text).
+
+    Nesting past the decoder's limit raises RecursionError, a RuntimeError that the per-file
+    handlers written for malformed JSON never caught, so one small planted file stopped every
+    sync, context and hook. Here it is the json.JSONDecodeError (a ValueError) any other
+    malformed file gives, and each caller's own handler turns it into its usual warning.
+    Modules the installer loads by file path (exclusions, preferences, writelog) cannot import
+    this; a vault JSON reader there catches RecursionError in its own handler.
+    """
+    try:
+        return json.loads(text, **kwargs)
+    except RecursionError:
+        raise json.JSONDecodeError("JSON nested too deeply", "", 0) from None
 
 
 def _rejected_inference(record):
@@ -723,7 +753,8 @@ def resolve_supersedes(records):
 _WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 # A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
 # balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
-_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
+# The label holds no '[': a nested '[' opens the next candidate, so a line of brackets is read in linear time.
+_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\[\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
                             r"(?:\s+\"[^\"]*\")?\s*\)")
 
 
@@ -932,7 +963,7 @@ def read_project_scopes(vault_root):
         return None
     try:
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = load_json(path.read_text(encoding="utf-8-sig"))
     except (ValueError, OSError) as exc:
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
@@ -1407,7 +1438,7 @@ def _dictation_aliases(vault):
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError('query-aliases.json exceeds 64 KiB')
-    aliases = json.loads(raw)
+    aliases = load_json(raw)
     if not isinstance(aliases, dict) or not all(isinstance(word, str) and
             re.fullmatch(r'[a-z]{1,64}', _fold(word)) for pair in aliases.items() for word in pair):
         raise ValueError('query-aliases.json requires single-word dictation aliases')
@@ -1419,6 +1450,7 @@ TERM_DICTIONARY_CAP = 8          # words added per dictionary term, shared acros
 TERM_DICTIONARY_TOTAL_CAP = 16   # words added per query, whatever the number of terms
 TERM_DICTIONARY_MAX_BYTES = 65536
 TERM_DICTIONARY_MAX_LINES = 512
+TERM_DICTIONARY_MAX_PARTS = 32   # distinct terms kept per line; the expansion walks a line per term
 
 
 def _term_dictionary(records, superseded=frozenset()):
@@ -1426,7 +1458,8 @@ def _term_dictionary(records, superseded=frozenset()):
 
     One bounded read of the eligible record, so visibility and exclusion rules apply to it like
     any note. A retired (archived, superseded, ...) or superseded dictionary is ignored, the same
-    gates the default search applies to every note.
+    gates the default search applies to every note. A line keeps its first
+    TERM_DICTIONARY_MAX_PARTS distinct terms; a repeated term adds nothing, so it is dropped.
     """
     for record in records:
         if (record.get('source') == TERM_DICTIONARY_SOURCE and record.get('id') not in superseded
@@ -1445,9 +1478,21 @@ def _term_dictionary(records, superseded=frozenset()):
     for line in rows[:TERM_DICTIONARY_MAX_LINES]:
         line = line.strip()
         if line[:2] in ('- ', '* ') and '=' in line:
-            # Sorted: which words the caps keep must not depend on a process's set order.
-            parts = [sorted(_tokens(part) - STOPWORDS) for part in line[2:].split('=')]
-            lines.append([part for part in parts if part])
+            seen_raw, seen, parts = set(), set(), []
+            for raw_part in line[2:].split('='):
+                raw_part = raw_part.strip()
+                if raw_part in seen_raw:
+                    continue
+                seen_raw.add(raw_part)
+                # Sorted: which words the caps keep must not depend on a process's set order.
+                part = sorted(_tokens(raw_part) - STOPWORDS)
+                key = tuple(part)
+                if part and key not in seen:
+                    seen.add(key)
+                    parts.append(part)
+                    if len(parts) == TERM_DICTIONARY_MAX_PARTS:
+                        break
+            lines.append(parts)
     return lines
 
 
@@ -1461,14 +1506,20 @@ def _dictionary_expansion(dictionary, terms, by_term=None):
     taken = {}
     for parts in dictionary:
         for part in parts:
-            if terms.issuperset(part):
-                words = taken.setdefault(frozenset(part), {})
-                for other in parts:
-                    if other is part:
-                        continue
-                    for token in other:
-                        if len(words) < TERM_DICTIONARY_CAP and token not in terms:
-                            words[token] = None
+            if not terms.issuperset(part):
+                continue
+            words = taken.setdefault(frozenset(part), {})
+            # A full term reads no further: the cap ends the walk instead of only the additions.
+            for other in parts:
+                if len(words) >= TERM_DICTIONARY_CAP:
+                    break
+                if other is part:
+                    continue
+                for token in other:
+                    if token not in terms:
+                        words[token] = None
+                        if len(words) >= TERM_DICTIONARY_CAP:
+                            break
     expanded = dict.fromkeys(token for words in taken.values() for token in words)
     kept = set(list(expanded)[:TERM_DICTIONARY_TOTAL_CAP])
     if by_term is not None:
@@ -1749,6 +1800,45 @@ class ReadBudgetExceeded(Exception):
     """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
 
 
+def _spelling_key(text):
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
+def same_vault_spelling(bound, root):
+    """True when a recorded vault path and this one are the same folder spelled differently.
+
+    A case-insensitive or normalization-insensitive volume (APFS, NTFS) answers to `Kasa` and
+    `kasa`, or to the NFC and NFD forms of one name, and Path.resolve() keeps whichever spelling
+    it was given. Only letter case and Unicode form may differ, and the file system must agree
+    that both name one directory: a moved vault, or one reached through a link under another
+    name, still needs the installer's explicit --rebind-state."""
+    if bound == root:
+        return True
+    if not isinstance(bound, str) or not isinstance(root, str) or "\0" in bound:
+        return False
+    if _spelling_key(bound) != _spelling_key(root):
+        return False
+    try:
+        return os.path.samefile(bound, root)
+    except (OSError, ValueError):
+        return False
+
+
+def _check_record_depth(record, label="record"):
+    """ValueError when objects and lists nest deeper than MAX_RECORD_DEPTH (the record is level 1).
+
+    Iterative, so the answer does not depend on the caller's stack, and a self-referencing
+    value ends at the bound instead of looping.
+    """
+    stack = [(record, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_RECORD_DEPTH:
+            raise ValueError("%s nested too deeply (at most %d levels)" % (label, MAX_RECORD_DEPTH))
+        children = value.values() if isinstance(value, dict) else value
+        stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -1775,8 +1865,9 @@ class MemoryStore:
                 raise ValueError("read-only runtime is not initialized") from exc
             if not binding:
                 raise ValueError("read-only runtime is not bound to a vault")
-            if binding[0] != str(self.vault_root):
+            if not same_vault_spelling(binding[0], str(self.vault_root)):
                 raise ValueError("runtime belongs to another vault")
+            self.vault_binding = binding[0]
             return
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state_dir.chmod(0o700)
@@ -1800,11 +1891,14 @@ class MemoryStore:
             """)
             root = str(self.vault_root)
             binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-            if binding and binding[0] != root:
+            if binding and not same_vault_spelling(binding[0], root):
                 raise ValueError("runtime belongs to another vault")
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+            # The recorded spelling stays as it is: the bound logs and the installer's rebind
+            # carry that exact text, and a rewrite would flip it on every open from the other side.
+            self.vault_binding = binding[0] if binding else root
             # Stable across a supported vault move, distinct for a new index at the same path.
             # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
             before = db.total_changes
@@ -1881,6 +1975,7 @@ class MemoryStore:
     def _validate(self, record, *, _resolved_source=None):
         if not isinstance(record, dict):
             raise ValueError("record must be an object")
+        _check_record_depth(record)
         record = json.loads(_json(record))
         if not isinstance(record.get("id"), str) or not record["id"].strip():
             raise ValueError("record id required")
@@ -1941,8 +2036,8 @@ class MemoryStore:
         if not isinstance(record["facts"], dict):
             raise ValueError("facts must be an object")
         record.setdefault("revision", 1)
-        if type(record["revision"]) is not int or record["revision"] < 1:
-            raise ValueError("positive revision required")
+        if type(record["revision"]) is not int or not 1 <= record["revision"] <= MAX_REVISION:
+            raise ValueError("positive revision required (at most %d)" % MAX_REVISION)
         record, _, _ = normalize_privacy_metadata(record)
         record, _ = normalize_trust_metadata(record)
         record.setdefault("visibility", "internal")
@@ -2771,7 +2866,10 @@ class MemoryStore:
                 # Strictly below the last direct score, so no later tie-break can move one ahead of it.
                 ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
                 ranked += [(min(weight, ceiling), record) for weight, record in extra]
-                terms = terms | expanded
+                # Excerpt terms per record: a direct match keeps the excerpt of the words it matched,
+                # only a synonym-only note centers its excerpt on the synonyms.
+                wide = terms | expanded
+                terms = {record["id"]: terms if record["id"] in direct else wide for _, record in ranked}
         if mapped:
             typo_fixes.update(mapped)
             for source, targets in mapped.items():

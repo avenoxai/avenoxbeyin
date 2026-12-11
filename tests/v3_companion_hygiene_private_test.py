@@ -90,7 +90,7 @@ class HygienePrivateHandoffTest(unittest.TestCase):
     def test_marked_private_after_the_last_sync_is_withheld(self):
         self.handoff('Last-Session.md')
         self.cli('sync')
-        self.assertIn(f'{PROJECT}/Last-Session.md is', self.opening())
+        self.assertIn(f'{PROJECT}/Last-Session.md" is', self.opening())
         self.handoff('Last-Session.md', 'visibility: private')
         self.assertWithheld(self.opening())
 
@@ -109,7 +109,7 @@ class HygienePrivateHandoffTest(unittest.TestCase):
         (other / 'Threads.md').write_text('---\nvisibility: private\n---\n' + FILLER * 200, encoding='utf-8')
         self.cli('sync')
         opening = self.opening()
-        self.assertIn(f'Memory hygiene: {PROJECTS}/{PROJECT}/Last-Session.md is', opening)
+        self.assertIn(f'Memory hygiene: "{PROJECTS}/{PROJECT}/Last-Session.md" is', opening)
         self.assertNotIn('Diger-Proje', opening)
         self.assertIn('Memory hygiene: 1 private or untrusted handoff file is over', opening)
         doctor = self.cli('doctor')['companion_hygiene']

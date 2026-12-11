@@ -310,14 +310,20 @@ class InstalledEntryErrorTest(unittest.TestCase):
 
     def test_broken_preferences_file_is_named_by_the_installed_cli(self):
         self.broken('.beyin-preferences.json', b'{"auto_sync": }')
-        for command in ('doctor', 'preferences'):
-            with self.subTest(command=command):
-                done = self.run_entry('--json', command)
-                self.assertEqual(done.returncode, 1, done.stderr)
-                self.assertEqual(done.stdout, b'')
-                error = json.loads(done.stderr.decode('utf-8'))
-                self.assertEqual(error['error'], 'JSONDecodeError')
-                self.assertTrue(error['message'].startswith('.beyin-preferences.json is not valid JSON: '), error)
+        done = self.run_entry('--json', 'preferences')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout, b'')
+        error = json.loads(done.stderr.decode('utf-8'))
+        self.assertEqual(error['error'], 'JSONDecodeError')
+        self.assertTrue(error['message'].startswith('.beyin-preferences.json is not valid JSON: '), error)
+        self.assertIn('--profile', error['hint'])
+        # Doctor names the same file and its reason as one item and keeps reporting the rest.
+        done = self.run_entry('--json', 'doctor')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout.decode('utf-8'))
+        [item] = [item for item in report['damaged_files'] if item['file'] == '.beyin-preferences.json']
+        self.assertTrue(item['reason'].startswith('JSONDecodeError: .beyin-preferences.json is not valid JSON: '), item)
+        self.assertEqual(report['status'], 'needs_attention')
         self.assertEqual((self.vault / '.beyin-preferences.json').read_bytes(), b'{"auto_sync": }')
 
     def test_entry_point_errors_keep_real_characters_under_a_legacy_code_page(self):

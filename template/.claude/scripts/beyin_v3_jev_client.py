@@ -23,6 +23,7 @@
 """Bounded optional semantic advisor. Callers own source and scope eligibility."""
 import functools
 import hashlib
+import http.client
 import json
 import math
 import statistics
@@ -412,7 +413,49 @@ def _environment(config):
     return values
 
 
+# Names that skip the proxy (_opener).
 LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
+# Plain http only to loopback. A literal address is dialed as written. The name localhost is never
+# resolved (_dial_loopback): a hosts file, a search domain or a resolver could point it elsewhere,
+# and getaddrinfo often returns ::1 first, so a bridge on 127.0.0.1 only would leave [::1] on the
+# same port to another local account, which would then receive the key and the note excerpts.
+PLAIN_HTTP_HOSTS = ('127.0.0.1', '::1')
+# Where http://localhost goes: 127.0.0.1 first, [::1] only when nothing listens there.
+LOCALHOST_DIAL = ('127.0.0.1', '::1')
+
+
+def _localhost(host):
+    """The name localhost as written in a URL: any letter case, at most one trailing dot.
+    Other names (sub.localhost, localhost.localdomain) stay refused for plain http."""
+    return isinstance(host,str) and host.isascii() and host.lower() in ('localhost','localhost.')
+
+
+def _dial_loopback(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    """socket.create_connection for plain http: loopback only, and localhost without a lookup.
+
+    The Host header keeps the name the user wrote (http.client builds it from the URL), so a local
+    server sees the same request as before; only the address it is sent to is fixed here.
+    """
+    host,port=address
+    if host in PLAIN_HTTP_HOSTS:
+        return socket.create_connection((host,port),timeout,source_address)
+    if not _localhost(host):
+        raise OSError('endpoint_not_loopback')
+    try:
+        return socket.create_connection((LOCALHOST_DIAL[0],port),timeout,source_address)
+    except ConnectionRefusedError:
+        return socket.create_connection((LOCALHOST_DIAL[1],port),timeout,source_address)
+
+
+class _LoopbackHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection=_dial_loopback
+
+
+class _LoopbackHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_LoopbackHTTPConnection, req)
 
 
 def _endpoint(base):
@@ -423,7 +466,7 @@ def _endpoint(base):
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('endpoint_invalid')
     if not parsed.hostname or not (parsed.scheme=='https' or
-            parsed.scheme=='http' and parsed.hostname in LOOPBACK_HOSTS):
+            parsed.scheme=='http' and (parsed.hostname in PLAIN_HTTP_HOSTS or _localhost(parsed.hostname))):
         raise ValueError('endpoint_invalid')
     # Validate malformed ports as well.
     try:
@@ -445,8 +488,10 @@ def _opener(endpoint):
     urllib does not bypass 127.0.0.1 by default, so a local bridge call would otherwise carry
     note excerpts to the proxy host. Remote HTTPS endpoints keep the configured proxy.
     """
-    handlers = [_NoRedirect()]
-    if urllib.parse.urlsplit(endpoint).hostname in LOOPBACK_HOSTS:
+    # Plain http, also a URL the proxy step did not catch, only ever reaches loopback (_dial_loopback).
+    handlers = [_NoRedirect(), _LoopbackHTTP()]
+    host = urllib.parse.urlsplit(endpoint).hostname
+    if host in LOOPBACK_HOSTS or _localhost(host):
         handlers.append(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers)
 

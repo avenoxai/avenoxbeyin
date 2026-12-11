@@ -1057,8 +1057,10 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 if files[name].get('withheld'):
                     withheld += 1
                     continue
-                prefix = (f'Memory hygiene: {proj["directory"]}/{name} is {files[name]["chars"]} chars '
-                          f'(limit {files[name]["limit"]}). ')
+                # The project folder name is not the user's text: shown quoted on one line.
+                from beyin_v3_hygiene import display_name
+                prefix = (f'Memory hygiene: {display_name(proj["directory"] + "/" + name)} is '
+                          f'{files[name]["chars"]} chars (limit {files[name]["limit"]}). ')
                 if parallel and name == 'Last-Session.md':
                     prefix += 'Only edit your own card. After other sessions finish, '
                     lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
@@ -1258,7 +1260,11 @@ RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
 FENCE = re.compile(r'[ \t]{0,3}(`{3,}|~{3,})')
 # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
 # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
-SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
+# An unbracketed name is any run of Unicode word characters, hyphens and combining marks
+# (Şirket, İnşaat, decomposed text), with inner dots; a sentence-ending dot is not part of it.
+_SCOPE_NAME = r'[\w\-̀-ͯ]+(?:\.[\w\-̀-ͯ]+)*'
+SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*('
+                       + _SCOPE_NAME + r'(?:\s*,\s*' + _SCOPE_NAME + r')*))')
 
 
 def scope_key(value):
