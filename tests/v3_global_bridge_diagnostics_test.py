@@ -245,8 +245,10 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         hooks = self.home / '.gemini/config/hooks.json'
         command = json.loads(hooks.read_text(encoding='utf-8'))['beyin-v3-bridge']['PreInvocation'][0]['command']
         payload = {'conversationId': conversation, 'workspacePaths': [str(p) for p in workspaces], 'invocationNum': 0}
+        # The limit only guards against a hang. On a loaded Windows runner the first PowerShell start
+        # of this command has taken more than 60 s (the whole module of 13 tests takes about 200 s there).
         done = subprocess.run(command, shell=True, input=json.dumps(payload).encode('utf-8'),
-                              capture_output=True, env=self.env, cwd=hooks.parent, timeout=60)
+                              capture_output=True, env=self.env, cwd=hooks.parent, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout.decode('utf-8'))
 
