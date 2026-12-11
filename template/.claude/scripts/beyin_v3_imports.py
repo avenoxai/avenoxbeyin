@@ -724,10 +724,11 @@ def format_removal(result):
                      + ('silindi.' if applied else 'silinir.'))
     deleted = result['deleted'] if applied else result['delete']
     lines.append(('Silinen' if applied else 'Silinecek') + ' dosya (kayıttakiyle aynı): ' + str(len(deleted)) + '.')
-    lines += _part_of(['  ' + item['root'] + '/' + item['path'] for item in deleted], 'dosya')
+    lines += _part_of(['  ' + item['root'] + '/' + result['name'] + '/' + item['path'] for item in deleted], 'dosya')
     kept = result['kept'] if applied else result['keep']
     lines.append(('Korunan' if applied else 'Korunacak') + ' dosya: ' + str(len(kept)) + '.')
-    lines += _part_of(['  ' + item['root'] + '/' + item['path'] + ' (' + REASON_TEXT[item['reason']] + ')'
+    lines += _part_of(['  ' + item['root'] + '/' + result['name'] + '/' + item['path'] + ' (' +
+                       REASON_TEXT[item['reason']] + ')'
                        for item in kept], 'dosya')
     links = result['unlinked'] if applied else result['links']
     if links:

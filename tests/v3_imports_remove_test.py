@@ -298,6 +298,10 @@ class ApplyTest(Fixture):
                         self.assertEqual([p.name for p in (vault / root / '.skill-backups').iterdir()
                                           if p.name.startswith('.v3-removed-')], [])
                 self.assertIn(left, imports.format_removal(result))
+                for text, items in ((imports.format_removal(plan), plan['delete'] + plan['keep']),
+                                    (imports.format_removal(result), result['deleted'] + result['kept'])):
+                    for item in items:  # a person reads the whole path, the skill's name included
+                        self.assertIn('  ' + item['root'] + '/kalan/' + item['path'], text)
                 json.dumps(result)
 
     def test_an_unchanged_skill_leaves_nothing(self):
