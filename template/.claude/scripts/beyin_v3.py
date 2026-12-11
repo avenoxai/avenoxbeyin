@@ -944,6 +944,18 @@ def _scope_warning(message):
         pass
 
 
+def _settings_bytes(path):
+    """A vault settings file read as beyin_v3_preferences.read_settings_bytes reads it: a pipe or
+    device under the name raises ValueError instead of blocking the hook. A 3.25.1 copy of that
+    module beside this one (interrupted update, rollback) lacks the reader; the file is then read
+    as before."""
+    try:
+        from beyin_v3_preferences import read_settings_bytes
+    except ImportError:
+        return Path(path).read_bytes()
+    return read_settings_bytes(path)
+
+
 def read_project_scopes(vault_root):
     """None when the vault has no scope file: every gate keeps its exact-field behavior.
 
@@ -963,7 +975,7 @@ def read_project_scopes(vault_root):
         return None
     try:
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = load_json(path.read_text(encoding="utf-8-sig"))
+        data = load_json(_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError) as exc:
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:

@@ -17,6 +17,11 @@ from urllib.parse import quote
 from beyin_v3 import BLOCKED_SCOPE, _trusted_record, _status_allowed, read_project_scopes, record_scope, resolve_supersedes
 from beyin_v3_notes import NoteConflict, locked, source_path, require_utf8_values
 from beyin_v3_sync import atomic, parse, render
+try:
+    from beyin_v3_preferences import read_settings_bytes
+except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+    def read_settings_bytes(path):
+        return Path(path).read_bytes()
 
 # Reader capability used by rollback preflight; old readers lose dependency policy.
 HOMEPAGE_ROLLBACK_POLICY = 1
@@ -129,7 +134,7 @@ def scope_stamp(root):
     path = root / '.beyin-projects.json'
     if path.is_symlink():
         raise ValueError('project scope file must not be redirected')
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    return hashlib.sha256(read_settings_bytes(path)).hexdigest() if path.exists() else None
 
 
 def project_records(store, records, available=None):

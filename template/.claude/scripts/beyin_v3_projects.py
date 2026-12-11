@@ -8,6 +8,12 @@ import sys
 import tempfile
 import unicodedata
 
+try:
+    from beyin_v3_preferences import read_settings_bytes
+except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+    def read_settings_bytes(path):
+        return Path(path).read_bytes()
+
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
 
 
@@ -154,7 +160,7 @@ def read_project_scopes(vault_root):
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError, RecursionError) as exc:  # RecursionError: nested too deeply
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
@@ -191,8 +197,12 @@ def check_project_scopes(vault_root):
     except ImportError:  # a 3.25.0 beyin_v3.py beside this file: the handler below takes any error
         load_json = json.loads
     try:
-        data = load_json(path.read_text(encoding="utf-8-sig"))
+        data = load_json(read_settings_bytes(path).decode("utf-8-sig"))
     except Exception as exc:
+        if type(exc) is ValueError:  # a pipe, device or folder under this name: named, never waited on
+            return {"status": "error", "error": str(exc),
+                    "folders": {}, "shared_unscoped": False, "missing_folders": [],
+                    "duplicate_folders": [], "invalid_entries": [], "warnings": ["not_a_regular_file"]}
         return {"status": "error", "error": f"invalid JSON: {type(exc).__name__}",
                 "folders": {}, "shared_unscoped": False, "missing_folders": [],
                 "duplicate_folders": [], "invalid_entries": [], "warnings": ["invalid_json"]}
@@ -292,7 +302,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         raise ValueError('project scopes must be a regular vault-local file')
     if path.exists():
         # Never replace malformed user configuration with an empty object.
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
         if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
                 not isinstance(data.get('folders', {}), dict) or
                 not isinstance(data.get('shared_unscoped', False), bool)):
@@ -317,7 +327,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         data = {}
         if path.exists():
             try:
-                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
             except Exception as exc:
                 raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
             if not isinstance(data, dict):
@@ -346,7 +356,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         if not path.exists():
             raise ValueError(f"{PROJECT_SCOPES_FILE} does not exist")
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
         except Exception as exc:
             raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
         folders = data.get("folders", {})
@@ -367,7 +377,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         if not path.exists():
             return {"status": "ok", "action": "prune", "pruned": [], "message": f"{PROJECT_SCOPES_FILE} absent", "folders": {}}
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
         except Exception as exc:
             raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
         folders = data.get("folders", {})
