@@ -30,6 +30,29 @@ def _handler_threads():
     return [t for t in threading.enumerate() if 'process_request_thread' in t.name]
 
 
+class _WinsockShutdownSocket(socket.socket):
+    """shutdown() as Winsock does it for a socket another thread is reading.
+
+    The peer still gets FIN, but SD_RECEIVE signals nothing locally, so a
+    thread of this process blocked in select()/recv() on the socket sleeps on
+    until its own timeout. On Linux and macOS shutdown() wakes that thread.
+    """
+
+    def shutdown(self, how):
+        if how in (socket.SHUT_WR, socket.SHUT_RDWR):
+            super().shutdown(socket.SHUT_WR)
+
+
+def _winsock_shutdown():
+    accept = ingest_server.IngestServer.get_request
+
+    def get_request(server):
+        conn, address = accept(server)
+        return _WinsockShutdownSocket(conn.family, conn.type, conn.proto, fileno=conn.detach()), address
+
+    return patch.object(ingest_server.IngestServer, 'get_request', get_request)
+
+
 class IngestSlowClientTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-ingest-slow-')
@@ -312,6 +335,88 @@ class IngestSlowClientTest(unittest.TestCase):
             self.assertEqual(len(open_flood), ingest_server.MAX_CONNECTIONS_PER_ADDRESS)
             # Another address (the owner's phone) is served at once, while the
             # flood is inside its header deadline.
+            self.assertEqual(self._capture(port, 'other address capture'), 201)
+
+
+    def test_a_connection_whose_read_fails_unexpectedly_does_not_stop_the_server(self):
+        """The serving thread reads every connection's headers; an error there ends one connection only."""
+        port = self._start(token=TOKEN)
+        real_read = ingest_server.IngestServer._read_headers
+        failed = []
+
+        def read_headers(server, conn):
+            if not failed:
+                failed.append(conn)
+                raise RuntimeError('unexpected failure while reading one connection')
+            return real_read(server, conn)
+
+        with patch.object(ingest_server.IngestServer, '_read_headers', read_headers):
+            unlucky = self._connect(port)
+            deadline = time.monotonic() + 5
+            while not failed and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(failed, 'the first connection never reached the header reader')
+            deadline = time.monotonic() + 5
+            while not self._closed_by_server(unlucky) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(self._closed_by_server(unlucky), 'the failed connection was left open')
+            self.assertEqual(self._capture(port, 'okuma hatasından sonra gelen yakalama'), 201)
+
+    def test_caps_hold_where_shutdown_does_not_wake_a_reader(self):
+        # Windows CI, before the serving thread read headers itself: 20 handler
+        # threads at a cap of 16, and 40 for one address capped at 8, because
+        # each evicted connection kept its thread until the header deadline.
+        # What an attacker holds and whether a capture lands must not depend on
+        # how the platform wakes a thread blocked reading a closed socket.
+        with _winsock_shutdown(), \
+                patch.object(ingest_server, 'MAX_CONNECTIONS', 16, create=True):
+            port = self._start(token=TOKEN)
+            baseline = len(_handler_threads())
+            for _ in range(60):
+                try:
+                    self._connect(port)
+                except OSError:
+                    pass
+                time.sleep(0.005)
+            time.sleep(0.5)
+            held = len(_handler_threads()) - baseline
+            open_flood = [sock for sock in self.sockets if not self._closed_by_server(sock)]
+            self.assertLessEqual(held, 16, f'{held} handler threads for 60 idle tokenless connections')
+            self.assertLessEqual(len(open_flood), 16, f'the flood keeps {len(open_flood)} connections open')
+            # Inside the header deadline, with every slot taken by the flood.
+            self.assertEqual(self._capture(port, 'capture during the flood'), 201)
+
+    def test_address_cap_holds_where_shutdown_does_not_wake_a_reader(self):
+        flood_ports = set()
+
+        def address_key(client_address):
+            return 'lan-peer' if client_address[1] in flood_ports else 'phone'
+
+        with _winsock_shutdown(), \
+                patch.object(ingest_server.IngestServer, '_address_key', staticmethod(address_key)), \
+                patch.object(ingest_server.IngestServer, '_per_address_limited', staticmethod(lambda key: True)):
+            port = self._start(token=TOKEN)
+            baseline = len(_handler_threads())
+            flood = []
+            for _ in range(40):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self.sockets.append(sock)
+                sock.settimeout(5)
+                sock.bind(('127.0.0.1', 0))
+                flood_ports.add(sock.getsockname()[1])
+                try:
+                    sock.connect(('127.0.0.1', port))
+                    sock.sendall(b'POST /ingest HTTP/1.1\r\nHost: x\r\n')
+                except OSError:
+                    continue
+                flood.append(sock)
+                time.sleep(0.005)
+            time.sleep(0.5)
+            held = len(_handler_threads()) - baseline
+            open_flood = [sock for sock in flood if not self._closed_by_server(sock)]
+            self.assertLessEqual(held, ingest_server.MAX_CONNECTIONS_PER_ADDRESS,
+                                 f'one address holds {held} handler threads')
+            self.assertEqual(len(open_flood), ingest_server.MAX_CONNECTIONS_PER_ADDRESS)
             self.assertEqual(self._capture(port, 'other address capture'), 201)
 
 
