@@ -518,6 +518,145 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
                                                     for n in range(1, 7)])
         self.assertEqual(self.ran(), "")
 
+    def link_or_skip(self, target, path):
+        try:
+            os.symlink(target, path)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest("cannot make links here (%s)" % type(error).__name__)
+
+    def test_a_shared_settings_file_that_is_a_link_is_not_written_to(self):
+        # A link can name a different file for each process that opens it: on Linux a target under
+        # /proc/self/cwd is the current folder of whoever reads it, and the receiving git reads from
+        # inside the repository. git itself never makes these files links, so such a repository is
+        # refused before anything reads it.
+        self.setup_both()
+        self.assertEqual(self.sentinel(self.a)[0].count("nöbetçi ilk kez"), 1)
+        self.send(self.b, "merhaba")
+        config = self.shared / "config"
+        clean = config.read_bytes()
+        (self.shared / "kopya.cfg").write_bytes(clean)
+        (self.shared / "evil.cfg").write_bytes(clean + (
+            '[hook "x"]\n\tcommand = echo link >> \'%s\'\n\tevent = pre-receive\n\tevent = post-receive\n'
+            % self.marker.as_posix()).encode())
+        before = self.git(self.shared, "rev-parse", "refs/heads/main").stdout
+        config.unlink()
+        # Where /proc exists this is the exact plant; elsewhere the link names a clean copy.
+        self.link_or_skip("/proc/self/cwd/evil.cfg" if os.path.isdir("/proc/self/cwd") else "kopya.cfg", config)
+        out, err = self.sentinel(self.a)
+        self.assertNotIn("Gönderildi", out, err)
+        self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
+        self.assertEqual(self.ran(), "")
+        config.unlink()
+        config.write_bytes(clean)
+        (self.shared / "ortak").write_bytes(b".\n")
+        for name, target in (("config", "kopya.cfg"), ("config.worktree", "kopya.cfg"), ("commondir", "ortak")):
+            with self.subTest(name=name):
+                saved = (self.shared / name).read_bytes() if (self.shared / name).exists() else None
+                (self.shared / name).unlink(missing_ok=True)
+                self.link_or_skip(target, self.shared / name)
+                try:
+                    self.refused_and_silent(self.a, "bağlantı " + name, self.shared)
+                finally:
+                    (self.shared / name).unlink()
+                    if saved is not None:
+                        (self.shared / name).write_bytes(saved)
+        # A .git file reached through a link is refused the same way.
+        real = self.shared.with_name("gercek.git")
+        self.shared.rename(real)
+        (self.base / "ortak" / "isaret").write_text("gitdir: gercek.git\n", encoding="utf-8")
+        self.link_or_skip("isaret", self.shared)
+        self.refused_and_silent(self.a, "bağlantılı .git dosyası", real)
+        self.shared.unlink()
+        real.rename(self.shared)
+        # With regular files again, the refused drafts and the acknowledgement go out.
+        out, err = self.sentinel(self.a)
+        self.assertIn("Gönderildi", out, err)
+        for draft in sorted(p.stem for p in (self.a / "hivemind-taslak").glob("*.json")):
+            self.hive(self.a, "gonder", "--taslak", draft)
+        self.assertEqual(len(self.remote_files()), 7)
+        self.assertEqual(self.ran(), "")
+
+    def test_the_settings_check_reads_the_repository_from_where_the_receiving_git_does(self):
+        # The receiving git moves into the repository it opens (into a .git file's target) and reads
+        # its settings from there. The check runs its git there too, so any name that depends on the
+        # current folder means the same file to both.
+        self.setup_both()
+        module = load("hivemind_remote_exec_cwd")
+        real_run = module.subprocess.run
+        checks = []
+
+        def spy(argv, *args, **kwargs):
+            if "--get-regexp" in argv:
+                checks.append((list(argv), kwargs.get("cwd")))
+            return real_run(argv, *args, **kwargs)
+
+        def checked_from(address):
+            checks.clear()
+            with mock.patch.object(module.subprocess, "run", spy), \
+                    mock.patch.object(module, "gonderim_adresi", lambda kovan: address), \
+                    mock.patch.object(module, "git", lambda *a, **k: None), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(module.yayinla(self.a, "0" * 40, "main"), "belirsiz")
+            self.assertEqual(len(checks), 1)
+            argv, cwd = checks[0]
+            self.assertIn("--git-dir=.", argv)
+            self.assertIsNotNone(cwd)
+            return Path(cwd)
+
+        self.assertTrue(checked_from(str(self.shared)).samefile(self.shared))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.base)
+        self.assertTrue(checked_from(os.path.join("ortak", "kovan")).samefile(self.shared))
+        real = self.shared.with_name("gercek.git")
+        self.shared.rename(real)
+        self.shared.write_text("gitdir: gercek.git\n", encoding="utf-8")
+        self.assertTrue(checked_from(str(self.shared)).samefile(real))
+        self.assertEqual(self.ran(), "")
+
+    def test_a_plain_folder_in_front_of_the_repository_does_not_block_it(self):
+        # git skips a candidate folder that is not a repository, whatever it holds; so does the check.
+        if os.name == "nt":
+            self.skipTest("POSIX paths")
+        plain = self.shared.with_suffix("")
+        (plain / "config").mkdir(parents=True)
+        (plain / "config" / "a.txt").write_text("x", encoding="utf-8")
+        self.setup_both(str(plain))
+        self.send(self.a, "sade klasör önde")
+        self.assertEqual(len(self.remote_files()), 2)
+        (self.shared / ".git" / "config").mkdir(parents=True)
+        self.point_origin(self.a, str(self.shared))
+        self.send(self.a, "depo içinde başıboş klasör")
+        self.assertEqual(len(self.remote_files()), 3)
+        self.assertEqual(self.ran(), "")
+
+    def test_an_undecodable_repository_pointer_is_refused_without_a_traceback(self):
+        # On Windows a path read from a file must be valid UTF-8; a broken one is refused, not a crash.
+        module = load("hivemind_remote_exec_decode")
+
+        class WindowsDecoding:
+            @staticmethod
+            def fsdecode(value):
+                return value.decode("utf-8", "surrogatepass") if isinstance(value, bytes) else value
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+        common = self.shared / "commondir"
+        real = self.shared.with_name("gercek.git")
+        for label in ("commondir", "gitfile"):
+            with self.subTest(pointer=label):
+                if label == "commondir":
+                    common.write_bytes(b"\xff\n")
+                else:
+                    common.unlink()
+                    self.shared.rename(real)
+                    self.shared.write_bytes(b"gitdir: \xff\n")
+                with mock.patch.object(module, "os", WindowsDecoding()), \
+                        mock.patch.object(module, "gonderim_adresi", lambda kovan: str(self.shared)), \
+                        mock.patch.object(module, "git", side_effect=AssertionError("must not push")), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(module.yayinla(self.base, "0" * 40, "main"), "red")
+
     def test_a_server_address_is_pushed_to_as_before(self):
         module = load("hivemind_remote_exec_server")
         for address in ("https://example.invalid/kovan.git", "ssh://git@example.invalid/kovan.git",

@@ -7,7 +7,7 @@ depodaki bağlantılar, `.gitattributes` süzgeçleri, alt modüller, hook'lar v
 bu makinede hiçbir şey çalıştırmaz ve hiçbir dosyaya dokunmaz. Uzak depo bu makinedeki bir klasörse
 (tam yol ya da `file://`) push'u alan git de burada çalışır: betik onu o deponun hook'ları ve komut
 çalıştıran ayarları kapalı başlatır; git'in o adresten açacağı depoda hook tanımı ya da include varsa,
-ayar dosyası düz bir dosya değilse ya da orada bir depo bulunamazsa hiç yazmaz.
+ayar dosyası düz bir dosya değilse (bağlantı da) ya da orada bir depo bulunamazsa hiç yazmaz.
 
 Bu betik model çağırmaz. Ağa `git` ile çıkar; `guncelle` dışında yalnız kovanın uzak deposuna:
 `guncelle` paketin resmi deposundan indirir, kovana dokunmaz. `kur`, `durum`, `oku`, `anahtar`
@@ -387,16 +387,20 @@ def yerel_uzak_yollari(adres):
 AYAR_DOSYASI_SINIRI = 64 * 1024
 
 
-def depo_dosyasi(yol, oku=False):
+def depo_dosyasi(yol, oku=False, baglanti=False):
     """Yoksa False; düzenli dosyaysa True (oku=True ise içeriği, en çok AYAR_DOSYASI_SINIRI bayt); FIFO, aygıt,
-    klasör, sınırdan büyük ya da bakılamayan bir şeyse None. Düzenli olmayanı hiç açmaz, FIFO'da beklemez."""
+    klasör, sınırdan büyük ya da bakılamayan bir şeyse None. Düzenli olmayanı hiç açmaz, FIFO'da beklemez.
+    `baglanti=False` ise bağlantı (symlink) da None: bir bağlantı, onu açan her süreç için başka bir dosyayı
+    gösterebilir (Linux'ta /proc/self/... açanın kendi klasörü, kendi dosyalarıdır); git bu dosyaları hiç
+    bağlantı olarak yazmaz."""
     try:
-        if not stat.S_ISREG(os.stat(yol).st_mode):
+        bilgi = os.stat(yol) if baglanti else os.lstat(yol)
+        if not stat.S_ISREG(bilgi.st_mode):
             return None
         if not oku:
             return True
         fd = os.open(yol, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
-                     | getattr(os, "O_BINARY", 0))
+                     | getattr(os, "O_BINARY", 0) | (0 if baglanti else getattr(os, "O_NOFOLLOW", 0)))
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
@@ -417,33 +421,46 @@ def depo_dosyasi(yol, oku=False):
         os.close(fd)
 
 
+def yol_coz(veri):
+    """Dosyadan okunan yol; çözülemezse (Windows'ta geçersiz UTF-8) None: git de o yolu açamaz."""
+    try:
+        return os.fsdecode(veri)
+    except ValueError:
+        return None
+
+
 def ayarlari_duz_mu(git_klasoru):
-    """Bir FIFO, denetime bir ayar metni, push'u alan git'e başkasını verebilir. Deponun ayar dosyaları
-    (`config`, `config.worktree`) ve `commondir` yoksa ya da düzenli dosyaysa True; değilse False."""
+    """Bir FIFO ya da bağlantı, denetime bir ayar metni, push'u alan git'e başkasını verebilir. Deponun ayar
+    dosyaları (`config`, `config.worktree`) ve `commondir` yoksa ya da bağlantı olmayan düzenli dosyaysa True;
+    değilse False."""
     ortak = depo_dosyasi(os.path.join(git_klasoru, "commondir"), oku=True)
     if ortak is None:
         return False
     klasorler = [git_klasoru]
     if ortak is not False:  # git: sondaki satır sonları atılır, göreli yol bu klasöre göre çözülür
-        hedef = os.fsdecode(ortak.rstrip(b"\r\n"))
+        hedef = yol_coz(ortak.rstrip(b"\r\n"))
+        if hedef is None:
+            return False
         klasorler.append(os.path.join(git_klasoru, hedef))
     return all(depo_dosyasi(os.path.join(klasor, ad)) is not None
                for klasor in klasorler for ad in ("config", "config.worktree"))
 
 
 def git_dosyasi_hedefi(yol):
-    """`.git` dosyasının (`gitdir: <yol>`) gösterdiği klasör, git'in okuduğu gibi; okunamazsa None."""
+    """`.git` dosyasının (`gitdir: <yol>`) gösterdiği klasör, git'in okuduğu gibi; okunamazsa None. Dosya
+    bir bağlantıysa da None."""
     veri = depo_dosyasi(yol, oku=True)
     if not veri or not veri.startswith(b"gitdir: "):
         return None
-    hedef = os.fsdecode(veri[len(b"gitdir: "):].rstrip(b"\r\n"))
+    hedef = yol_coz(veri[len(b"gitdir: "):].rstrip(b"\r\n"))
     return os.path.join(os.path.dirname(yol), hedef) if hedef else None
 
 
 def git_acacagi_depo(taban):
     """git'in `enter_repo` kuralı: ekler bu sırayla denenir, düzenli dosya ya da git deposu olan ilk aday
-    açılır. O aday; hiçbiri değilse "" (git de açamaz); bir aday denetlenemezse ya da ayar dosyalarından
-    biri düzenli dosya değilse None."""
+    açılır. Push'u alan git o klasöre (`.git` dosyasıysa gösterdiği klasöre) geçer ve ayarlarını oradan
+    okur; dönen o klasördür. Hiçbir aday uymazsa "" (git de açamaz); bir aday denetlenemezse ya da ayar
+    dosyalarından biri bağlantı ya da düzenli olmayan bir dosyaysa None."""
     for ek in ("/.git", "", ".git/.git", ".git"):
         yol = taban + ek
         try:
@@ -452,11 +469,19 @@ def git_acacagi_depo(taban):
             continue
         if stat.S_ISREG(bilgi.st_mode):
             hedef = git_dosyasi_hedefi(yol)
-            return yol if hedef is not None and ayarlari_duz_mu(hedef) else None
+            return hedef if hedef is not None and ayarlari_duz_mu(hedef) else None
         if not stat.S_ISDIR(bilgi.st_mode):
             continue
         if not ayarlari_duz_mu(yol):
-            return None  # git'e okutmadan önce: bir FIFO denetimi bekletir ya da ona başka metin verir
+            # git'e okutmadan önce: bir FIFO denetimi bekletir ya da ona başka metin verir. HEAD'i olmayan
+            # klasör git için depo değildir (is_git_directory); git onu da atlar.
+            try:
+                os.lstat(os.path.join(yol, "HEAD"))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                pass
+            return None
         try:
             sonuc = subprocess.run(["git", "--git-dir=" + yol, "rev-parse", "--git-dir"], capture_output=True,
                                    env=git_ortami(), timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
@@ -501,9 +526,10 @@ def uzak_ayar_hooklari(tabanlar):
         if not yol:
             continue
         try:
-            sonuc = subprocess.run(["git", "--git-dir=" + yol, "config", "--show-scope", "--no-includes",
+            # Push'u alan git gibi deponun içinden: geçerli klasöre göre çözülen her ad ikisine aynı dosyadır.
+            sonuc = subprocess.run(["git", "--git-dir=.", "config", "--show-scope", "--no-includes",
                                     "--get-regexp", AYAR_HOOKU], capture_output=True, env=git_ortami(),
-                                   timeout=GIT_SURESI, stdin=subprocess.DEVNULL)
+                                   timeout=GIT_SURESI, stdin=subprocess.DEVNULL, cwd=yol)
         except (OSError, subprocess.SubprocessError):
             return None
         if sonuc.returncode == 1 or (sonuc.returncode == 129 and eski_git()):

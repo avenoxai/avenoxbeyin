@@ -71,9 +71,10 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
   ve komut çalıştıran ayarları kapalı başlatır; kendi ayarlarında hook tanımı (git 2.54 ve sonrası)
   ya da başka dosyadan ayar okuyan bir `include` satırı olan bir depoya hiç yazmaz ve nedenini söyler.
   Denetlenen depo, git'in o adresten açacağı depodur (sondaki `/` ve eksik `.git` git'teki gibi
-  yorumlanır); orada bir git deposu bulunamazsa ya da ayar dosyası (`config`, `config.worktree`,
-  `commondir`) düz bir dosya değilse de yazmaz. Bu denetim ile git'in ayarları okuması arasında yine
-  de bir an var: bu makinede o klasöre yazabilen başka bir kullanıcı push'u izliyorsa ayar dosyasını
+  yorumlanır) ve ayarlar, gönderimi alan git'in okuduğu yerden, o deponun içinden okunur; orada bir
+  git deposu bulunamazsa ya da ayar dosyası (`config`, `config.worktree`, `commondir`) düz bir dosya
+  değilse ya da bir bağlantıysa (symlink) da yazmaz. Bu denetim ile git'in ayarları okuması arasında
+  yine de bir an var: bu makinede o klasöre yazabilen başka bir kullanıcı push'u izliyorsa ayar dosyasını
   tam o anda değiştirmeyi güvenilir biçimde başarabilir ve senin kullanıcınla komut çalıştırır. Yerel
   klasör kovanını yalnız senin adına komut çalıştırmasına izin vereceğin kişilerle paylaş.
   Paylaşılan ya da eşitlenen bir klasörü (Dropbox, iCloud, Syncthing, ağ paylaşımı) kovan deposu
