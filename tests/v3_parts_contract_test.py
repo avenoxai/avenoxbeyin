@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unicodedata
 import unittest
+import unittest.mock
 
 from v3_package_helpers import INSTALLER, ROOT, inherited_env, isolated_env, run_python
 
@@ -125,6 +126,30 @@ class RegistryTest(unittest.TestCase):
                  '.claude/hooks/session-start.sh': 'legacy/v2-runners'}
         for path, expected in cases.items():
             self.assertEqual(parts.part_for(path), expected, path)
+
+    def test_the_import_record_and_its_temporary_file_belong_to_one_part(self):
+        """skill-import writes .beyin-imports.json through a temporary file beside it; both are core/runtime's."""
+        real = tempfile.mkstemp
+        made = []
+
+        def recorded(*args, **kwargs):
+            found = real(*args, **kwargs)
+            made.append(found[1])
+            return found
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            vault, source = base / 'vault', base / 'ornek'
+            vault.mkdir()
+            source.mkdir()
+            (source / 'SKILL.md').write_text('---\nname: ornek\ndescription: Ornek.\n---\n', encoding='utf-8')
+            with unittest.mock.patch.object(tempfile, 'mkstemp', side_effect=recorded):
+                skills.import_skill(vault, base / 'state', source)
+            written = [Path(name).relative_to(vault).as_posix() for name in made
+                       if Path(name).resolve().parent == vault]
+            self.assertTrue(written)
+            for path in written + ['.beyin-imports.json']:
+                self.assertEqual(parts.owners(path), ['core/runtime'], path)
 
     def test_documented_table_lists_the_registry(self):
         text = (ROOT / 'docs/v3/PARTS.md').read_text(encoding='utf-8')
