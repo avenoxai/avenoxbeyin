@@ -2119,7 +2119,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     compact = sub.add_parser("companion-compact", help="Move older Last-Session/Threads entries verbatim into a private archive; deletes nothing")
     compact.add_argument("--dry-run", action="store_true", help="Report what would move without writing")
     state_compact = sub.add_parser("state-compact", help="Drop event snapshots past retention and stale temp files "
-                                   "from local state, then VACUUM the index; never touches the vault")
+                                   "from local state, then VACUUM the index; in the vault it removes only leftover staging "
+                                   "copies of interrupted writes, never a note")
     state_compact.add_argument("--dry-run", action="store_true", help="Report what would be removed without writing")
     trace = sub.add_parser("chat-trace", help="Opt-in short conversation checkpoints; never saves transcripts")
     trace.add_argument("action", choices=("status", "on", "off", "write", "backfill"))
