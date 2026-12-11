@@ -615,10 +615,15 @@ class IngestServer(ThreadingHTTPServer):
                             # get_request, verify_request and process_request, as socketserver does.
                             self._handle_request_noblock()
                         elif key.data.sock in self._pending:
-                            self._read_headers(key.data)
+                            try:
+                                self._read_headers(key.data)
+                            except Exception:
+                                # This thread serves everyone: one connection's failure ends that
+                                # connection, never the loop.
+                                self._abandon_pending(key.data)
                     now = time.monotonic()
                     for conn in [c for c in self._pending.values() if c.deadline <= now]:
-                        self._drop_pending(conn)
+                        self._abandon_pending(conn)
                     self.service_actions()
         finally:
             self._selector = None
@@ -675,6 +680,13 @@ class IngestServer(ThreadingHTTPServer):
                 self._selector.unregister(conn.sock)
             except (KeyError, ValueError):
                 pass
+
+    def _abandon_pending(self, conn: _PendingConnection):
+        """_drop_pending for the serving loop itself: whatever closing this connection raises stays here."""
+        try:
+            self._drop_pending(conn)
+        except Exception:
+            pass
 
     def _drop_pending(self, conn: _PendingConnection, response: bytes | None = None):
         """Close a connection that has no thread; done by the serving thread itself."""

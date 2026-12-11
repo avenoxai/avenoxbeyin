@@ -338,6 +338,30 @@ class IngestSlowClientTest(unittest.TestCase):
             self.assertEqual(self._capture(port, 'other address capture'), 201)
 
 
+    def test_a_connection_whose_read_fails_unexpectedly_does_not_stop_the_server(self):
+        """The serving thread reads every connection's headers; an error there ends one connection only."""
+        port = self._start(token=TOKEN)
+        real_read = ingest_server.IngestServer._read_headers
+        failed = []
+
+        def read_headers(server, conn):
+            if not failed:
+                failed.append(conn)
+                raise RuntimeError('unexpected failure while reading one connection')
+            return real_read(server, conn)
+
+        with patch.object(ingest_server.IngestServer, '_read_headers', read_headers):
+            unlucky = self._connect(port)
+            deadline = time.monotonic() + 5
+            while not failed and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(failed, 'the first connection never reached the header reader')
+            deadline = time.monotonic() + 5
+            while not self._closed_by_server(unlucky) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(self._closed_by_server(unlucky), 'the failed connection was left open')
+            self.assertEqual(self._capture(port, 'okuma hatasından sonra gelen yakalama'), 201)
+
     def test_caps_hold_where_shutdown_does_not_wake_a_reader(self):
         # Windows CI, before the serving thread read headers itself: 20 handler
         # threads at a cap of 16, and 40 for one address capped at 8, because
