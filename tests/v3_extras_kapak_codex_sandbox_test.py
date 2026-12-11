@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import weakref
 import zlib
 
 from tests.v3_package_helpers import inherited_env
@@ -690,13 +691,14 @@ class AgentFolderTest(Base):
         self.assertEqual(list(tmpdir.iterdir()), [], "the run's temporary folders were left behind")
 
 
-class DeferredStopTest(Base):
-    """A Python signal handler runs in the main thread between two bytecodes, also right after the main thread
-    took a lock inside the standard library (the pool's semaphore, a future's condition, an Event's lock). An
-    exception raised from the handler there leaves the lock held: the worker that finishes next waits on it
-    forever, the pool waits for that worker, and the stopped run never ends (found by delivering the signal at
-    every such point of a run). While the run loop goes, the handler only stops the agents and leaves a mark;
-    the loop raises the stop itself, where it holds no lock."""
+class StopLandingTest(Base):
+    """Where a stop signal lands must not change how the run ends. A Python signal handler runs in the main
+    thread between two bytecodes: also right after the main thread took a lock inside the standard library
+    (the pool's semaphore, a future's condition, an Event's lock), and also inside a weakref callback or a
+    __del__. An exception raised from the handler at the first kind of point leaves the lock held, so the next
+    worker to finish waits on it forever, the pool waits for that worker and the stopped run never ends (or
+    ends with 1 on "release unlocked lock"); at the second kind Python swallows it and the run ends as if it
+    had finished, with 0. Both were found by delivering the signal at every such point of a run."""
 
     def test_the_handler_does_not_raise_while_the_run_loop_goes(self):
         outcome = {}
@@ -718,6 +720,7 @@ class DeferredStopTest(Base):
 
         jobs = [{"id": "k1", "prompt": "desk", "refs": [], "model": "m", "size": "1536x1024", "quality": "high"}]
         cikti = uret.Cikti(self.tmp / "o", "api")
+
         def reset():
             uret.KESILDI.clear()
             uret.DURDURMA.update(basladi=False, ertele=False, sinyal=None)
@@ -737,6 +740,37 @@ class DeferredStopTest(Base):
         self.assertEqual({s: signal.getsignal(s) for s in STOP_SIGNALS}, before, "the handlers were not restored")
         rows = json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))["isler"]
         self.assertEqual([(r["id"], r["durum"]) for r in rows], [("k1", "hata")])
+
+    def test_a_stop_python_swallowed_still_sets_the_exit_code(self):
+        # Outside the run loop the handler raises. When the signal lands in a weakref callback or a __del__
+        # (as the pool and its threads are collected right after the run), Python prints "Exception ignored"
+        # and carries on: the stopped run used to end with the code of a finished one, 0.
+        def command(args):
+            old = uret._sonlandirmayi_yakala()
+            try:
+                handler = next((h for h in map(signal.getsignal, STOP_SIGNALS)
+                                if callable(h) and "isleyici" in getattr(h, "__qualname__", "")), None)
+                if handler is None:
+                    return "skip"
+
+                class Collected:
+                    pass
+                thing = Collected()
+                ref = weakref.ref(thing, lambda _: handler(signal.SIGTERM, None))  # noqa: F841
+                del thing  # the callback runs here and its exception is swallowed
+                return 0
+            finally:
+                uret._isleyicileri_geri_koy(old)
+
+        unraisable = []
+        self.addCleanup(lambda: (uret.KESILDI.clear(), uret.DURDURMA.update(basladi=False, sinyal=None)))
+        with mock.patch.object(uret, "cmd_denetle", command), \
+                mock.patch.object(sys, "unraisablehook", unraisable.append):
+            code = uret.main(["denetle", str(self.tmp)])
+        if code == "skip":
+            self.skipTest("every stop signal is ignored in this process")
+        self.assertEqual(len(unraisable), 1, "the stop was not swallowed: the test no longer shows the case")
+        self.assertEqual(code, 128 + signal.SIGTERM)
 
 
 class ImmediateExitTest(Base):

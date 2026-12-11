@@ -115,14 +115,14 @@ KIRP_DESEN = re.compile(r'(?<![A-Za-z0-9])s[k]-[A-Za-z0-9_*\-]{6,}')  # hata met
 # Ctrl-C ile durdurulunca kurulur: yeni API isteği ya da yeni codex süreci başlatılmaz.
 KESILDI = threading.Event()
 # Sinyal işleyicisi için kilitsiz işaret: KESILDI.set() kendi kilidini alır, işleyici onun ortasına
-# gelirse aynı kilidi ikinci kez isteyip takılırdı. ertele: koşu döngüsü sürerken işleyici yükseltmez,
-# gelen sinyali 'sinyal'e yazar (calistir'a bak).
+# gelirse aynı kilidi ikinci kez isteyip takılırdı. sinyal: alınan ilk durdurma sinyali. ertele: koşu döngüsü
+# sürerken işleyici yükseltmez, yalnız işaret bırakır (calistir'a bak).
 DURDURMA = {'basladi': False, 'ertele': False, 'sinyal': None}
 
 
 def _durdurmayi_sifirla():
-    """Yeni koşu: önceki durdurmanın izi kalmasın. Bu koşunun işleyicisi kurulmadan önce çağrılır (işleyici
-    KESILDI'nin kilidini alır; clear() o kilidi tutarken gelen sinyal takılırdı)."""
+    """Yeni komut: önceki durdurmanın izi kalmasın. Hiçbir durdurma işleyicisi kurulu değilken çağrılır (main'in
+    başı): işleyici KESILDI'nin kilidini alır, clear() o kilidi tutarken gelen sinyal takılırdı."""
     KESILDI.clear()
     DURDURMA.update(basladi=False, ertele=False, sinyal=None)
 
@@ -938,7 +938,6 @@ def cmd_api(args):
     key = api_key()
     base = api_url_dogrula(args.api_url)
     durdur = threading.Event()
-    _durdurmayi_sifirla()
 
     def worker(job):
         row = satir(job, 'api')
@@ -1026,10 +1025,12 @@ def _sonlandirmayi_yakala():
             _hemen_cik(signum)  # durdurma zaten sürüyor ve yine isteniyor: yolda olanı bekleme
         # Ajanları burada durdur: sinyal ana iş parçacığını hangi satırda yakalarsa yakalasın (bir hatadan
         # sonra işler beklenirken de) çocuklar sahipsiz kalmaz. durdur_hepsi kilit almadan önce işareti kurar.
+        DURDURMA['sinyal'] = signum  # istisna yutulsa da (aşağıda) main çıkış kodunu buradan bilir
         durdur_hepsi()
         if DURDURMA['ertele']:  # koşu döngüsü: istisnayı kilit tutmayan bir yerde calistir yükseltir
-            DURDURMA['sinyal'] = signum
             return
+        # Döngü dışında (ön denetim) yükselt: bekleyen alt süreç beklemesini keser. Python bu istisnayı bir
+        # sonlandırıcının (weakref geri çağrısı, __del__) içine denk gelirse yutar; main yine 128+n döndürür.
         raise Sonlandirildi(signum)
     eski = {}
     for ad in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'):
@@ -1342,7 +1343,6 @@ def cmd_codex(args):
     # sonradan yazdığı hiçbir dosya (manifest, istek, kayıt, önizleme, galeri, görsel, referans kopyası) bir
     # ajanın yazabildiği yerde durmaz; ajanın oraya koyduğu bir bağlantı betiği dışarı yazdıramaz.
     kosu, kisitlar, ref_kopyalari, ref_hatalari = [], [], {}, {}
-    _durdurmayi_sifirla()
     # Ön denetim de alt süreç başlatır: ona gelen durdurma da çocukları durdursun, geçici kopyaları silsin.
     eski_isleyiciler = _sonlandirmayi_yakala()
     try:
@@ -1628,7 +1628,6 @@ def cmd_agy(args):
     if cmd_mi(binary):
         die('agy bir .cmd/.bat sarmalayıcısı: cmd.exe istek metnini bozabilir. agy.exe yolunu --agy-bin ile ver.')
     (cikti.out / 'kayit').mkdir(parents=True, exist_ok=True)
-    _durdurmayi_sifirla()
     brain = agy_brain()
     # Ajanın klasörü (agy'nin çalışma alanı, dosya düzenlemeleri orada sorusuz) her iş için boş bir geçici
     # klasördür: çıktı klasörü, kayıtlar ve kullanıcının dosyaları orada durmaz. Koşu bitince silinir.
@@ -2088,12 +2087,28 @@ def main(argv=None):
     p.set_defaults(func=cmd_teslim)
 
     args = parser.parse_args(argv)
+    _durdurmayi_sifirla()
     try:
-        return args.func(args)
+        code = args.func(args)
     except Sonlandirildi as exc:
         return 128 + exc.signum
     except KeyboardInterrupt:
         return 130
+    except BaseException as exc:
+        if DURDURMA['sinyal'] is None:
+            raise
+        # Durdurmanın ardından gelen bir hata ya da çıkış (ön denetimde kesilen alt süreç vb.): kod durdurmayı söyler.
+        if not isinstance(exc, SystemExit):
+            try:
+                print(f'uret: durdurulurken {type(exc).__name__}', file=sys.stderr)
+            except (OSError, ValueError):
+                pass
+        return 128 + DURDURMA['sinyal']
+    if DURDURMA['sinyal'] is not None:
+        # Durdurma alındı ama istisnası Python'un yuttuğu bir yere düştü (weakref geri çağrısı, __del__: koşunun
+        # sonunda havuz ve iş parçacıkları toplanırken): koşu başarıyla bitmiş gibi görünmesin.
+        return 128 + DURDURMA['sinyal']
+    return code
 
 
 if __name__ == '__main__':
