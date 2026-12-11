@@ -2257,9 +2257,12 @@ class MemoryStore:
         return weighted
 
     @staticmethod
-    def _by_weight(weighted):
+    def _by_weight(weighted, tie_priority_ids=frozenset()):
         weighted.sort(key=lambda item: (item[1].get("updated_at", ""), item[1]["id"]), reverse=True)
-        weighted.sort(key=lambda item: -item[0])
+        if tie_priority_ids:
+            weighted.sort(key=lambda item: (-item[0], item[1]["id"] not in tie_priority_ids))
+        else:
+            weighted.sort(key=lambda item: -item[0])
         return weighted
 
     @staticmethod
@@ -2298,7 +2301,7 @@ class MemoryStore:
     CLOSED_TASK_PENALTY = 50.0
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None, task_field_matches_only=frozenset()):
+                       factors=None, task_field_matches_only=frozenset(), *, due_tiebreak=False):
         """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
 
         A raw shared-term count favours whichever note has the largest vocabulary, so one long
@@ -2307,6 +2310,7 @@ class MemoryStore:
         listings, snapshots) weigh 0 and keep their previous updated_at order. factors scales
         the BM25 part of a record's weight only (opt-in dominant-project demotion); name, due
         and closed-task adjustments keep their size, so a negative weight is never raised.
+        In unscoped explicit search, due tasks break ties without changing the score.
         """
         total = len(term_counts)
         lengths = {rid: sum(counts.values()) for rid, counts in term_counts.items()}
@@ -2314,22 +2318,29 @@ class MemoryStore:
         frequency = {term: sum(1 for counts in term_counts.values() if term in counts) for term in terms}
         today_iso = str(today)[:10] if today else date.today().isoformat()
         weighted = []
+        due_ids = set()
+        # Equal BM25 contributions can occur in different orders. Preserve the tie
+        # across hash seeds on Python 3.11 without rounding distinct scores.
+        sum_terms = math.fsum if due_tiebreak else sum
         for _, record in ranked:
             counts = term_counts[record["id"]]
             norm = self.BM25_K1 * (1 - self.BM25_B + self.BM25_B * (lengths[record["id"]] / average if average else 0))
-            weight = sum(math.log((total - frequency[term] + 0.5) / (frequency[term] + 0.5) + 1) *
-                         counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
-                         for term in terms if counts.get(term))
+            weight = sum_terms(math.log((total - frequency[term] + 0.5) / (frequency[term] + 0.5) + 1) *
+                               counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
+                               for term in terms if counts.get(term))
             if factors and record["id"] in factors:
                 weight *= factors[record["id"]]
             if name_scores and record["id"] in name_scores:
                 weight += self.NAME_MATCH_WEIGHT * name_scores[record["id"]]
             if record["id"] not in task_field_matches_only and is_due_task(record, today_iso):
-                weight += self.DUE_BONUS
+                if due_tiebreak:
+                    due_ids.add(record["id"])
+                else:
+                    weight += self.DUE_BONUS
             elif allowed_statuses is None and _is_closed_task(record):
                 weight -= self.CLOSED_TASK_PENALTY
             weighted.append((weight, record))
-        return self._by_weight(weighted)
+        return self._by_weight(weighted, due_ids)
 
     # Unscoped explicit lookups (`beyin.py context` without --project, which passes
     # explicit=True; not strict, not a snapshot) can opt into two extra rules in the runtime
@@ -2736,7 +2747,8 @@ class MemoryStore:
         else:
             factors = None
             min_shared = 1
-            if explicit and project is None and not snapshot and not strict and query_terms:
+            unscoped_search = explicit and project is None and not snapshot and bool(query_terms)
+            if unscoped_search:
                 min_shared, dominant_weight = self._unscoped_settings()
                 if min_shared > 1 or dominant_weight < 1:
                     ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
@@ -2746,7 +2758,7 @@ class MemoryStore:
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors,
-                                         task_field_matches_only=field_only)
+                                         task_field_matches_only=field_only, due_tiebreak=unscoped_search)
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}
@@ -2765,7 +2777,7 @@ class MemoryStore:
                                     if not expanded.intersection(baseline)}
                 extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
                                             allowed_statuses=allowed_statuses,
-                                            task_field_matches_only=extra_field_only)
+                                            task_field_matches_only=extra_field_only, due_tiebreak=unscoped_search)
                 # Strictly below the last direct score, so no later tie-break can move one ahead of it.
                 ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
                 ranked += [(min(weight, ceiling), record) for weight, record in extra]
