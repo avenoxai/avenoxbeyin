@@ -2346,7 +2346,36 @@ def main(*, grant_origin=None):
             print(quiet(args.harness, locals().get("event") or args.event))
 
 
+def _option(argv, name):
+    """The value of a --name option as the installed hook command spells it, or None."""
+    for index, arg in enumerate(argv):
+        if arg == name and index + 1 < len(argv):
+            return argv[index + 1]
+        if arg.startswith(name + "="):
+            return arg[len(name) + 1:]
+    return None
+
+
+def run_installed():
+    """main() for a client; an import failure during an unfinished update or rollback is a quiet no-op.
+
+    An update or rollback replaces the runtime one file at a time. Until `beyin.py recover` finishes
+    an interrupted one, a module of one release can import a name the other release's module lacks.
+    The session then gets the answer that changes nothing, not a traceback; hook-error.json records
+    it, and the CLI and doctor name the recovery step. Without a pending journal nothing changes."""
+    try:
+        main()
+    except ImportError as exc:
+        argv = sys.argv[1:]
+        raw_state = _option(argv, "--state")
+        state = Path(raw_state).expanduser() if raw_state else None
+        if state is None or not state.is_absolute() or not os.path.lexists(state / "update-journal.json"):
+            raise
+        record_error(state, exc)
+        print(quiet(_option(argv, "--harness"), _option(argv, "--event")))
+
+
 if __name__ == "__main__":
     # Helpers import this adapter by name while a client runs it as a script.
     sys.modules.setdefault("beyin_v3_hook", sys.modules[__name__])
-    main()
+    run_installed()

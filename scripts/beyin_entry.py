@@ -948,6 +948,7 @@ def human_result(result, command, installed_version=None):
     if result.get('error'):
         if command == 'update' and update_conflict_text(result.get('message')):
             return update_conflict_text(result['message'])
+        result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
                 ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
     if command == 'devices':
@@ -1909,9 +1910,35 @@ def trust_review_line(files):
             '; '.join(TRUST_REVIEW[name] for name in changed) + '. Ardindan yeni oturum ac.')
 
 
+_RECOVERY_REQUIRED_HINT = ('Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. '
+                           'Kurtarmak icin: beyin.py recover')
+
+
+def with_recovery_hint(error):
+    """An import failure while an update or rollback journal is pending names the recovery step.
+
+    Files are replaced one at a time, so until recover finishes, a module of one release can import
+    a name the other release's module lacks. The CLI adds this itself; here it covers the modules
+    this entry imports and an older CLI. The state is the absolute one the installer pins."""
+    if not isinstance(error, dict) or error.get('error') not in ('ImportError', 'ModuleNotFoundError') or error.get('hint'):
+        return error
+    try:
+        config = read_runtime_pin(Path(__file__).resolve().parent)  # bounded, never blocks, BOM accepted
+        raw_state = config.get('state') if isinstance(config, dict) else None
+        state = Path(raw_state).expanduser() if isinstance(raw_state, str) and raw_state else None
+        import os
+        pending = state is not None and state.is_absolute() and os.path.lexists(state / 'update-journal.json')
+    except (OSError, ValueError, RuntimeError):
+        pending = False
+    if not pending:
+        return error
+    return dict({'status': 'recovery_required', 'command': 'beyin.py recover'}, **error, hint=_RECOVERY_REQUIRED_HINT)
+
+
 def print_error(error):
     """--json error on stderr with real characters as UTF-8 (#587), like the CLI's print_error.
     Kept here because a broken .beyin-runtime.json fails before the CLI module is loaded."""
+    error = with_recovery_hint(error)
     if hasattr(sys.stderr, 'reconfigure'):
         try:
             sys.stderr.reconfigure(encoding='utf-8')
