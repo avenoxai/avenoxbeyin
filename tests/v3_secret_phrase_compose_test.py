@@ -156,6 +156,22 @@ class ComposedPhraseTest(unittest.TestCase):
                     {'facts': {key: broken(phrase(12, seed))}}, self.state, '') is None]
                 self.assertEqual(missed, [])
 
+    def test_a_label_made_of_list_words_names_the_run_it_heads(self):
+        # seed, secret, pass and phrase are list words: with only a space, a dash or a line
+        # break after them, the label is the head of the run, and still names it.
+        for label in ('Seed phrase\n', 'seed phrase - ', 'Secret phrase\n', 'pass phrase ',
+                      'SEED PHRASE\n'):
+            for size in (12, 24):
+                with self.subTest(label=label, size=size):
+                    missed = []
+                    for seed in SEEDS:
+                        words = broken(phrase(size, seed))
+                        text = label + ' '.join(words)
+                        if (self.visible(redact(text, self.state)[0], words[1:])
+                                or secret_field({'text': text}, self.state, '') != 'text'):
+                            missed.append(seed)
+                    self.assertEqual(missed, [])
+
     def test_turkish_key_labels_and_keywords_do_not_name_a_list(self):
         # "Özel anahtar kelimeler" are special keywords; a key label is not a phrase label, so
         # a keyword list after it is masked only as often as the same list alone.

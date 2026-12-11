@@ -529,7 +529,10 @@ class _RecoveryPhrase:
             tokens = list(_PHRASE_TOKEN.finditer(text, run.start(), run.end()))
             for start, stop in ranges:
                 first, last = tokens[start].start(), tokens[stop - 1].end()
+                # A label made of list words (seed phrase, secret phrase, pass phrase) joins
+                # the run when only a space or a line break follows it: it is then its head.
                 if (_PHRASE_LABEL.search(text[max(0, first - _PHRASE_LABEL_REACH):first])
+                        or _PHRASE_LABEL.match(text, first)
                         or _PHRASE_LAYOUT.search(text, first, last)
                         or (whole is not None and whole(first, last))):
                     yield _PhraseMatch(first, last)
