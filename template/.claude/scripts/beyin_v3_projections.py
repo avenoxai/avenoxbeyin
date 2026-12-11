@@ -1438,13 +1438,20 @@ DISTILLATION_ROOTS = ('knowledge/', '🧠 500-Knowledge/', '500-Knowledge/')
 NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
+def is_distillation_path_excluded(relative):
+    """Exclude receipt views and legacy index seeds from knowledge counts."""
+    folded = relative.casefold()
+    return any(folded.startswith(item) if item.endswith('/') else folded == item
+               for item in NOT_DISTILLATION)
+
+
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
     # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
     # an old INDEX.MD or LOG.MD seed stays a seed.
     folded = relative.casefold()
     return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
-            not any(folded == item or folded.startswith(item) for item in NOT_DISTILLATION))
+            not is_distillation_path_excluded(relative))
 
 
 def _note_frontmatter(path):
