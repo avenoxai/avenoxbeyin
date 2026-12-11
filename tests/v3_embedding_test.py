@@ -401,7 +401,8 @@ class EndpointChoiceTest(Base):
     def test_the_default_endpoint_is_openrouter_written_explicitly(self):
         written = self.shadow()
         self.assertEqual(written, dict(version=1, mode='shadow', endpoint='openrouter'))
-        self.assertEqual(oct((self.state / settings.CONFIG_NAME).stat().st_mode & 0o777), '0o600')
+        if os.name != 'nt':  # Windows has no POSIX modes (as in v3_jev_client_test)
+            self.assertEqual(oct((self.state / settings.CONFIG_NAME).stat().st_mode & 0o777), '0o600')
 
     def test_a_key_in_the_environment_alone_changes_nothing(self):
         """No embedding.json: OPENROUTER_API_KEY in the environment or an env file sends nothing and
@@ -1252,12 +1253,17 @@ class KillMidRunTest(Base):
         preview = embedding_index.plan(self.store, config, ['notes'])
         preview.pop('_work')
         fake = FakeEmbeddings(delay=0.6)
+        arrived, lock = [], threading.Lock()
 
-        def later():
-            time.sleep(0.2)
-            action()
-        threading.Thread(target=later).start()
-        with patch.object(settings, '_transport', fake):
+        def transport(url, body, key, timeout):
+            # The stop comes when the whole first round is in the transport, i.e. past its last
+            # check (Windows CI: a stop 0.2 s after the start came before the first request).
+            with lock:
+                arrived.append(1)
+                if len(arrived) == embedding_index.INDEX_CONCURRENCY:
+                    action()
+            return fake(url, body, key, timeout)
+        with patch.object(settings, '_transport', transport):
             result = embedding_index.apply(self.store, config, ['notes'], preview['plan_id'])
         return preview, result, fake
 
@@ -1913,6 +1919,69 @@ class Round4Test(Base):
                     settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
         self.assertEqual((caught.exception.code, caught.exception.sent), ('http_rate_limited', True))
         self.assertEqual(settings._budget_calls(self.state), 1)
+
+
+class WindowsCiTest(Base):
+    """windows-latest CI (cebaa580): behaviour that only passed on POSIX by luck."""
+
+    def test_a_slowly_refused_address_leaves_time_for_the_next(self):
+        """Windows refuses a loopback connection only after ~2 s of retries: `localhost` (::1
+        first) with a server on 127.0.0.1 used up the whole 2 s request on the ::1 attempt."""
+        seen = []
+        server = served(answering(seen))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        settings.set_mode(self.state, 'shadow', endpoint='local', base_url=f'http://localhost:{port}/v1', model='m')
+        config = settings.load_config(self.state)
+        given, real = [], socket.create_connection
+
+        def connect(address, timeout=None, *a, **k):
+            given.append((address[0], timeout))
+            if address[0] == '::1':
+                time.sleep(min(timeout, 2.0))  # what Windows does before WSAECONNREFUSED
+                raise ConnectionRefusedError
+            return real(address, timeout, *a, **k)
+        with patch.object(socket, 'getaddrinfo', LocalFallbackTest.both(self, port)), \
+                patch.object(socket, 'create_connection', connect):
+            started = time.monotonic()
+            vectors, _ = settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=2)
+            elapsed = time.monotonic() - started
+        self.assertEqual((len(vectors), len(seen)), (1, 1))
+        self.assertEqual([address for address, _ in given], ['::1', '127.0.0.1'])
+        self.assertLessEqual(given[0][1], settings.LOCAL_CONNECT_TRY)
+        self.assertGreater(given[1][1], 1.0)                     # the last address gets the rest
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(settings._budget_calls(self.state), 1)
+
+    def test_a_reader_holding_the_target_delays_a_write_instead_of_failing_it(self):
+        """Windows: os.replace fails while another handle has the target open (a request reading
+        the budget file, a process reading embedding.json before each request)."""
+        source, target = self.root / 'source.json', self.root / 'target.json'
+        real, attempts = os.replace, []
+
+        def busy(a, b):
+            attempts.append(1)
+            if len(attempts) < 3:
+                error = PermissionError(13, 'in use')
+                error.winerror = 32
+                raise error
+            return real(a, b)
+        source.write_text('1')
+        with patch.object(settings.os, 'replace', busy):
+            settings._replace(source, target, windows=True)
+        self.assertEqual((len(attempts), target.read_text()), (3, '1'))
+        attempts.clear()
+        source.write_text('2')
+        with patch.object(settings.os, 'replace', busy), self.assertRaises(PermissionError):
+            settings._replace(source, target, windows=False)   # POSIX: a real EACCES, at once
+        self.assertEqual(len(attempts), 1)
+        # A refused write leaves no temporary copy behind.
+        before = sorted(p.name for p in self.state.iterdir())
+        with patch.object(settings, '_replace', lambda a, b: (_ for _ in ()).throw(PermissionError(13, 'in use'))):
+            with self.assertRaises(PermissionError):
+                settings._write_private(self.state, settings.BUDGET_NAME, dict(day='x', calls=1))
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), before)
 
 
 # ---------------------------------------------------------------------- human output

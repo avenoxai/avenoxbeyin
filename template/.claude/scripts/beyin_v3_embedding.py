@@ -311,16 +311,40 @@ def ready_to_send(config):
     return None
 
 
+def _replace(source, target, windows=None):
+    """os.replace, retried briefly only for a Windows sharing violation (WinError 5/32/33): there
+    a reader holding the target open for a moment (another request reading the budget file, a
+    process reading embedding.json before each request) makes the replace fail. Four retries,
+    225 ms in all, as beyin_v3_hook._safe_replace. On POSIX a PermissionError is raised at once."""
+    attempts = 5 if (os.name == 'nt' if windows is None else windows) else 1
+    for attempt in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as exc:
+            if attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            time.sleep(0.015 * (2 ** attempt))
+
+
 def _write_private(folder, name, value):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
     if path.is_symlink():
         raise ValueError('config_invalid')
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, delete=False) as handle:
-        os.chmod(handle.name, 0o600)
-        json.dump(value, handle, ensure_ascii=False)
         temporary = handle.name
-    os.replace(temporary, path)
+        os.chmod(temporary, 0o600)
+        json.dump(value, handle, ensure_ascii=False)
+    try:
+        _replace(temporary, path)
+    except BaseException:
+        # A refused replace must not leave its copy in the state folder.
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
     os.chmod(path, 0o600)
 
 
@@ -380,23 +404,29 @@ def _read_capped(response, limit):
     return raw
 
 
-def _pinned_connection(scheme, host, port, address, timeout):
+def _pinned_connection(scheme, host, port, address, timeout, connect_timeout=None):
     """An http.client connection to `host` that connects to `address` (the one that was checked),
-    not to whatever the name resolves to next. Imported here: the hook never loads http.client
-    or ssl for this module."""
+    not to whatever the name resolves to next. The connection itself may get a shorter wait
+    (`connect_timeout`) than the socket's later reads and writes (`timeout`). Imported here: the
+    hook never loads http.client or ssl for this module."""
     import http.client
+    wait = timeout if connect_timeout is None else connect_timeout
+
+    def connected():
+        sock = socket.create_connection((address, port), wait)
+        sock.settimeout(timeout)
+        return sock
     if scheme == 'https':
         import ssl
 
         class Pinned(http.client.HTTPSConnection):
             def connect(self):
-                sock = socket.create_connection((address, self.port), self.timeout)
-                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                self.sock = self._context.wrap_socket(connected(), server_hostname=self.host)
         return Pinned(host, port, timeout=timeout, context=ssl.create_default_context())
 
     class Pinned(http.client.HTTPConnection):
         def connect(self):
-            self.sock = socket.create_connection((address, self.port), self.timeout)
+            self.sock = connected()
     return Pinned(host, port, timeout=timeout)
 
 
@@ -417,6 +447,13 @@ def loopback_addresses(url):
     if not checked or not all(address.is_loopback for address in checked):
         raise EmbeddingError('local_endpoint_not_loopback')
     return addresses
+
+
+# A loopback connection is made by the kernel in well under a millisecond, and refused at once
+# on macOS and Linux. Windows refuses one only after retrying for about 2 s (Windows CI: the ::1
+# attempt of `localhost` used up a 2 s request before 127.0.0.1 was tried). So while another
+# checked address remains, one attempt waits at most this long; the last gets the rest.
+LOCAL_CONNECT_TRY = 0.25
 
 
 class _Write:
@@ -457,8 +494,14 @@ def _local_transport(url, body, timeout, addresses=None, write=None):
         raise EmbeddingError('local_endpoint_not_loopback')
     port = parsed.port or (443 if parsed.scheme == 'https' else 80)
     connection = None
-    for address in addresses:
-        candidate = _pinned_connection(parsed.scheme, parsed.hostname, port, address, timeout)
+    deadline = time.monotonic() + timeout
+    for position, address in enumerate(addresses):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        # Every address but the last gets at most LOCAL_CONNECT_TRY to connect (see there).
+        wait = remaining if position == len(addresses) - 1 else min(LOCAL_CONNECT_TRY, remaining)
+        candidate = _pinned_connection(parsed.scheme, parsed.hostname, port, address, timeout, wait)
         try:
             candidate.connect()
         except OSError:
