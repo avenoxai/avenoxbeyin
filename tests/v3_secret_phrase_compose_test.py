@@ -209,7 +209,11 @@ def superscript(n):
 
 
 def circled(n):
-    # Only the circled digits 0 to 9 are digits for isdigit(); ⑩ and up are numbers.
+    # ① to ㉔, as a card numbered this way is written (⑩ and up are not isdigit() digits).
+    return chr(0x2460 + n - 1) if n <= 20 else chr(0x3251 + n - 21)
+
+
+def circled_digits(n):
     return ''.join('⓪' if d == '0' else chr(0x2460 + int(d) - 1) for d in str(n))
 
 
@@ -217,7 +221,8 @@ def parenthesized(n):
     return ''.join('⓪' if d == '0' else chr(0x2474 + int(d) - 1) for d in str(n))
 
 
-GLYPHS = {'superscript': superscript, 'circled': circled, 'parenthesized': parenthesized,
+GLYPHS = {'superscript': superscript, 'circled': circled, 'circled digits': circled_digits,
+          'parenthesized': parenthesized,
           'superscript as a reference': lambda n: ref(superscript(n))}
 
 GLYPH_FACTS = {
@@ -248,12 +253,15 @@ class DigitGlyphTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name) / 'state'
 
-    def test_the_digit_class_is_what_isdigit_accepts(self):
+    def test_the_digit_class_is_what_isdigit_accepts_and_enclosed_numbers(self):
         import re
         import beyin_v3_secrets as secrets
         digit = re.compile(secrets._PHRASE_DIGIT)
+        enclosed = set(range(0x2460, 0x249c)) | set(range(0x24ea, 0x2500)) | set(
+            range(0x2776, 0x2794)) | set(range(0x3251, 0x3260)) | set(range(0x32b1, 0x32c0))
         self.assertEqual([hex(code) for code in range(0x110000)
-                          if bool(digit.fullmatch(chr(code))) != chr(code).isdigit()], [])
+                          if bool(digit.fullmatch(chr(code)))
+                          != (chr(code).isdigit() or code in enclosed)], [])
 
     def test_a_card_numbered_with_digit_glyphs_is_refused(self):
         from beyin_v3_jev import _safe
