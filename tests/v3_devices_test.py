@@ -32,6 +32,14 @@ def git(folder, *args):
     return done.stdout.strip()
 
 
+def git_subcommand(argv):
+    """The Git command and its arguments, after the global -C/-c options devices adds."""
+    index = 1
+    while index < len(argv) and argv[index] in ("-C", "-c"):
+        index += 2
+    return list(argv[index:])
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="beyin-devices-test-")).resolve()
@@ -852,7 +860,7 @@ class ComputersSyncTest(Base):
 
         for stalled_command in (("rev-parse", "--show-toplevel"), ("stash", "list")):
             def run_with_stall(args, *, timeout, **kwargs):
-                if tuple(args[5:7]) == stalled_command:
+                if tuple(git_subcommand(args)[:2]) == stalled_command:
                     self.assertLess(timeout, 1, stalled_command)
                     raise subprocess.TimeoutExpired(args, timeout)
                 return real_run(args, timeout=timeout, **kwargs)
@@ -871,7 +879,7 @@ class ComputersSyncTest(Base):
         real_run = subprocess.run
 
         def check_stash_env(args, *, env, **kwargs):
-            if args[5:7] == ["stash", "list"]:
+            if git_subcommand(args)[:2] == ["stash", "list"]:
                 self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
                 self.assertEqual(env.get("GIT_ALLOW_PROTOCOL"), "")
             return real_run(args, env=env, **kwargs)

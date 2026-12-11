@@ -6,7 +6,7 @@ Bu sunucu, **yerel-first ve mutlak mahremiyet** prensipleriyle tasarlanmıştır
 - **Tek yönlü (Append-only):** Dışarıdan gelen veriler doğrudan `000-Inbox/` (veya mevcut inbox) klasörüne zaman damgalı Markdown dosyaları olarak yazılır.
 - **Sıfır veri sızıntısı:** Sunucu kasa içindeki hiçbir dosyayı HTTP üzerinden dışarıya servis etmez. Yalnızca sağlık yoklaması (`GET /health`) ve veri alımı (`POST /ingest` veya `POST /yakala`) açıktır.
 - **Sıfır ek bağımlılık:** Python standart kütüphanesiyle (`http.server`) çalışır; pip veya ek paket gerektirmez.
-- **Sertleştirilmiş güvenlik:** Zamanlama saldırılarına karşı sabit zamanlı (`hmac.compare_digest`) token doğrulaması, 1MB üst sınır, frontmatter enjeksiyon koruması ve `untrusted: true` güven etiketi ile çalışır.
+- **Sertleştirilmiş güvenlik:** Zamanlama saldırılarına karşı sabit zamanlı (`hmac.compare_digest`) token doğrulaması, 1MB üst sınır, frontmatter enjeksiyon koruması ve güven etiketiyle çalışır: gelen her not `trust: untrusted` ve `untrusted: true` taşır, Beyin bu notları otomatik bağlama koymaz.
 
 ---
 

@@ -8,6 +8,7 @@ metnini saklamaz. Saf Python standart kütüphanesi kullanır.
 """
 import argparse
 from contextlib import contextmanager
+import hashlib
 import hmac
 import html
 import http.client
@@ -44,6 +45,12 @@ MAX_BODY = 64 * 1024
 MAX_SESSIONS = 16
 INGEST_EVERY = 60
 RUNNING = 'running.json'
+LAUNCH_FILES = 'ac-*.html'
+LINUX = sys.platform.startswith('linux')
+PROOF_LABEL = b'kullanim-paneli-kimlik\0'
+LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
+              '<meta http-equiv="refresh" content="0;url=/"><title>Kullanım Paneli</title></head>'
+              '<body><p><a href="/">Kullanım paneline geç</a></p></body></html>\n')
 STATIC_DIR = HERE / 'static'
 
 SECURITY_HEADERS = (
@@ -318,7 +325,19 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _fail(self, status, message):
         self._json(status, {'durum': 'hata', 'mesaj': message})
 
-    def _guard(self):
+    def _launch_navigation(self, url):
+        """Tek kullanımlık giriş bağlantısının üst düzey sayfa yüklemesi. CLI tarayıcıya bu
+        bağlantıya yönlendiren özel bir dosya verir; file:// sayfası site dışı gezinir. Oturumu
+        yalnız belirteç açtığı için bu tek gezinme her siteden gelebilir."""
+        return (url.path == '/' and 'token' in urllib.parse.parse_qs(url.query)
+                and (self.headers.get('Sec-Fetch-Mode') or '').strip().lower() == 'navigate'
+                and (self.headers.get('Sec-Fetch-Dest') or '').strip().lower() == 'document')
+
+    def _cross_site(self):
+        site = self.headers.get('Sec-Fetch-Site')
+        return site is not None and site.strip().lower() not in ('same-origin', 'none')
+
+    def _guard(self, launch=False):
         hosts = self.headers.get_all('Host') or []
         if len(hosts) != 1 or hosts[0].strip().lower() not in self._authorities():
             self._fail(403, 'Bu sunucu yalnız kendi yerel adresinden kullanılabilir')
@@ -327,8 +346,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if origin is not None and origin.strip().lower() not in {'http://' + a for a in self._authorities()}:
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
-        site = self.headers.get('Sec-Fetch-Site')
-        if site is not None and site.strip().lower() not in ('same-origin', 'none'):
+        if self._cross_site() and not launch:
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
         return True
@@ -366,9 +384,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         return body
 
     def do_GET(self):
-        if not self._guard():
-            return
         url = urllib.parse.urlsplit(self.path)
+        if not self._guard(self._launch_navigation(url)):
+            return
         if url.path == '/panel.css':
             ctype, text = _static('panel.css', 'text/css; charset=utf-8')
             self._send(200, text.encode('utf-8'), ctype)
@@ -382,6 +400,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if not url.path.startswith('/api/'):
             self._fail(404, 'Bulunamadı')
+            return
+        if url.path == '/api/kimlik':  # herhangi bir kimlik bilgisinden önce: sunucu kendini kanıtlar
+            nonce = urllib.parse.parse_qs(url.query).get('n', [''])[0]
+            if not 16 <= len(nonce) <= 128:
+                self._fail(400, 'Geçersiz kimlik sorusu')
+                return
+            self._json(200, {'kanit': server_proof(self.server.token, nonce)})
             return
         session = self._session()
         if not (session or self._bearer()):
@@ -407,11 +432,16 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._send(401, unlock_page(True).encode('utf-8'), 'text/html; charset=utf-8')
                 return
             self.server.launch_token = None
+            clear_launch_files(self.server.core.state)  # içlerindeki her belirteç artık geçersiz
             cookie = self.server.new_session()
             self.server.touch()
-            self._send(303, b'', 'text/plain; charset=utf-8', (
-                ('Set-Cookie', f'kullanim_paneli_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/'),
-                ('Location', '/')))
+            set_cookie = ('Set-Cookie', f'kullanim_paneli_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/')
+            if self._cross_site():
+                # Yönlendirme site dışı başlangıcı korur ve Strict çerez gitmez; sonraki yükleme bu
+                # sayfadan başladığı için aynı kökenlidir.
+                self._send(200, LAUNCH_HOP.encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
+                return
+            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', '/')))
             return
         session = self._session()
         if not session:
@@ -518,10 +548,49 @@ def clear_running(state, token=None):
         pass
 
 
-def _request(running, method, path, timeout=2.0):
+def server_proof(token, nonce):
+    """Kaydın belirtecini yalnız tutan sunucunun taze bir soruya verebileceği yanıt."""
+    return hmac.new(token.encode('utf-8'), PROOF_LABEL + nonce.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def _launch_page(url):
+    target = html.escape(url, quote=True)
+    return ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
+            '<meta name="referrer" content="no-referrer">'
+            f'<meta http-equiv="refresh" content="0;url={target}"><title>Kullanım Paneli</title></head>'
+            f'<body><p>Kullanım paneli açılıyor. Açılmazsa <a href="{target}" rel="noreferrer">bu bağlantıyı</a> '
+            'kullanın.</p></body></html>\n')
+
+
+def clear_launch_files(state):
+    for path in (Path(state) / 'kullanim-paneli').glob(LAUNCH_FILES):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def write_launch_file(state, url):
+    """Tek kullanımlık bağlantı komut satırına değil, yalnız bu kullanıcının okuyabildiği bir
+    dosyaya yazılır: Linux'ta tarayıcı başlatıcısının argümanlarını her yerel kullanıcı görür.
+    Açılacak file:// adresini döndürür; yeni bağlantı eskileri geçersiz kıldığı için eski
+    dosyalar silinir."""
+    folder = Path(state) / 'kullanim-paneli'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    clear_launch_files(state)
+    path = folder / f'ac-{secrets.token_hex(8)}.html'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    with os.fdopen(os.open(path, flags, 0o600), 'wb') as stream:
+        stream.write(_launch_page(url).encode('utf-8'))
+    return path.resolve().as_uri()
+
+
+def _request(running, method, path, timeout=2.0, bearer=True):
     connection = http.client.HTTPConnection(HOST, running['port'], timeout=timeout)
     try:
-        headers = {'Host': f"127.0.0.1:{running['port']}", 'Authorization': 'Bearer ' + running['token']}
+        headers = {'Host': f"127.0.0.1:{running['port']}"}
+        if bearer:  # yalnız belirteci tuttuğunu kanıtlamış bir dinleyiciye (alive)
+            headers['Authorization'] = 'Bearer ' + running['token']
         if method == 'POST':
             headers.update({'Content-Type': 'application/json', 'Content-Length': '2'})
         connection.request(method, path, body=b'{}' if method == 'POST' else None, headers=headers)
@@ -532,11 +601,16 @@ def _request(running, method, path, timeout=2.0):
 
 
 def alive(running):
+    """Dinleyici kaydın belirtecini tuttuğunu kanıtlarsa True; belirtecin kendisi gönderilmez,
+    böylece kirli bir çıkıştan sonra aynı portu tutan başka bir program ne belirteci alır ne de
+    panel yerine geçer."""
+    nonce = secrets.token_urlsafe(24)
     try:
-        status_code, _ = _request(running, 'GET', '/api/durum')
-        return status_code == 200
-    except (OSError, http.client.HTTPException):
+        status_code, body = _request(running, 'GET', '/api/kimlik?n=' + nonce, bearer=False)
+        proof = json.loads(body).get('kanit') if status_code == 200 else None
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
         return False
+    return isinstance(proof, str) and hmac.compare_digest(proof.encode(), server_proof(running['token'], nonce).encode())
 
 
 def launch_url(running):
@@ -577,32 +651,44 @@ def _manual_launch_help():
             'JSON adres alanı tek kullanımlık giriş bağlantısı içerir; paylaşmayın veya kaydetmeyin.')
 
 
+def _launch_file_help():
+    """Linux'ta state klasörü ~/.local altındadır ve snap paketli tarayıcı (Ubuntu'nun varsayılanı)
+    $HOME altındaki gizli klasörleri okuyamaz; WSL içinden Windows tarayıcısı file:///home adresini açamaz."""
+    if not LINUX:
+        return ''
+    return ('\nTarayıcı açılış dosyasına erişemezse (snap paketli tarayıcı ya da WSL içinden Windows tarayıcısı): '
+            + _manual_launch_help())
+
+
 def serve(core, port=None, open_browser=True, as_json=False):
     running = read_running(core.state)
     if running and alive(running):
         url = launch_url(running)
         display_url = f'http://127.0.0.1:{running["port"]}/'
         _say(as_json, {'durum': 'zaten_calisiyor', 'adres': url},
-             'Kullanım paneli zaten çalışıyor: ' + display_url + ('' if open_browser else '\n' + _manual_launch_help()))
+             'Kullanım paneli zaten çalışıyor: ' + display_url
+             + (_launch_file_help() if open_browser else '\n' + _manual_launch_help()))
         if open_browser:
-            webbrowser.open(url)
+            webbrowser.open(write_launch_file(core.state, url))
         return 0
     server = bind(core, port)
     try:
         write_running(core.state, server)
         url = f'http://127.0.0.1:{server.port}/?token={server.launch_token}'
+        launch = write_launch_file(core.state, url) if open_browser else None
         display_url = f'http://127.0.0.1:{server.port}/'
         _say(as_json, {'durum': 'basladi', 'adres': url},
              '\n'.join(('Kullanım paneli açıldı (yalnız bu bilgisayar, ham mesaj metni saklanmaz).',
                         ('Tarayıcıda açılıyor: ' + display_url + ' (tek kullanımlık bağlantı, terminallerde gösterilmiyor)'
-                         if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
+                         + _launch_file_help() if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
                         f'{IDLE_SECONDS // 60} dakika kullanılmazsa kapanır. Kapatmak için Ctrl+C ya da panel.py durdur.')))
     except BaseException:
         server.server_close()
         clear_running(core.state, server.token)
+        clear_launch_files(core.state)
         raise
-    if open_browser:
-        webbrowser.open(url)
+    if launch:
+        webbrowser.open(launch)
 
     def watchdog():
         while not stopped.wait(15):
@@ -619,6 +705,7 @@ def serve(core, port=None, open_browser=True, as_json=False):
         stopped.set()
         server.server_close()
         clear_running(core.state, server.token)
+        clear_launch_files(core.state)
     if not as_json:
         _say(False, None, 'Kullanım paneli kapandı.')
     return 0

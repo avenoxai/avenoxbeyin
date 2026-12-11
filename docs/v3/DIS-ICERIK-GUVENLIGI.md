@@ -102,6 +102,10 @@ görürsen uygulamadan önce kendin bak.
 
 Bir sayfanın özetini kasaya not olarak kaydedersen notun frontmatter'ına `trust: untrusted`
 ekle. Beyin böyle bir notu oturum açılışındaki ve aramadaki otomatik bağlama koymaz.
+`Trust: untrusted`, liste biçimi (`trust: [untrusted]`), `trusted: no` ya da `untrusted: true`
+yazımları da aynı sonucu verir; `sync` bu notları adıyla gösterip `trust: untrusted` yazımını önerir.
+Web Clipper kartı sayfanın başlığını, seçimini ve metnini taşıdığı için `yakala isle` öncesinde de
+sonrasında da otomatik bağlama girmez; işlenen kaynaktan çıkan dersler ayrı bilgi notlarında durur.
 
 Antigravity kullanıyorsan izin ön ayarlarına bak
 ([Agent permissions](https://antigravity.google/docs/permissions)). **Default** ön

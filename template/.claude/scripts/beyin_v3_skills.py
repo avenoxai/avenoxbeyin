@@ -4,12 +4,39 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import uuid
 
 
+def _real(path):
+    """Where path really leads, or None when that cannot be proven.
+
+    Vault content decides the links here. Every existing component is looked up (strict),
+    so a lookup the OS refuses (a name past the path limit, a loop, a link chain too long
+    for Python 3.11's recursion) fails closed instead of being joined as a plain name,
+    which can read as inside the vault while the OS follows the link out of it. Only a
+    missing component, which nothing can be reached through, is judged by its name.
+    """
+    try:
+        return Path(os.path.realpath(path, strict=True))
+    except FileNotFoundError:
+        pass
+    except (OSError, RuntimeError):
+        return None
+    try:
+        return Path(os.path.realpath(path))
+    except (OSError, RuntimeError):
+        return None
+
+
+def _inside(path, vault):
+    real = _real(path)
+    return real is not None and real.is_relative_to(vault)
+
+
 def _tree(path, vault):
-    if not path.resolve().is_relative_to(vault):
+    if not _inside(path, vault):
         raise ValueError('skill escapes vault')
     if not path.is_dir() or not (path / 'SKILL.md').is_file():
         raise ValueError('skill must contain SKILL.md')
@@ -28,43 +55,74 @@ BACKUP_DIR = '.skill-backups'
 PARKED = ('.v3-backup-', '.v3-skill-')
 
 
-def _backup_root(skills_root):
+def _plain_dir(path):
+    """A real folder, not a symlink or junction (Python 3.11 has no Path.is_junction())."""
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+
+
+def _backup_root(skills_root, vault):
+    """The backup folder beside a skills root, proven to be a real folder inside the vault.
+
+    It sits in vault content, which a shared or synced vault can shape. A link here would
+    carry parked skills and staged copies out of the vault, so it is refused, never followed.
+    """
     root = Path(skills_root).parent / BACKUP_DIR
-    root.mkdir(parents=True, exist_ok=True)
+    refused = ValueError('skill backup folder must be a plain folder inside the vault')
+    # The skills root can link back into the vault while its parent sits outside;
+    # nothing, not even an empty folder, is created there.
+    if not _inside(root.parent, vault):
+        raise refused
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        root.mkdir(exist_ok=True)
+    if not _plain_dir(root) or not _inside(root, vault):
+        raise refused
     # Backups pile up with every mirrored edit; keep them out of a versioned vault.
+    # Created only, never through an existing name: a planted link stays unwritten.
+    # Bytes through a binary descriptor: a Windows text-mode one would turn the line
+    # ending into CR CR LF, which git no longer reads as `*`.
     ignore = root / '.gitignore'
-    if not ignore.exists():
-        try: ignore.write_text('*\n', encoding='utf-8')
-        except OSError: pass
+    if not os.path.lexists(ignore):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        try:
+            with os.fdopen(os.open(ignore, flags, 0o644), 'wb') as handle:
+                handle.write(b'*\n')
+        except OSError:
+            pass
     return root
 
 
-def _relocate_parked(skills_root):
+def _relocate_parked(skills_root, vault):
     """Move backups and stale stages older releases left inside a skills root.
 
-    Renamed, never deleted: a backup is the user's reversible original.
+    Renamed, never deleted: a backup is the user's reversible original. Returns the moved
+    names and the names left in place because the backup folder is not safe to use.
     """
-    moved = []
+    moved, refused = [], []
     try: entries = [p for p in skills_root.iterdir() if p.name.startswith(PARKED)]
-    except OSError: return moved
+    except OSError: return moved, refused
     for entry in entries:
         if entry.is_symlink() or not entry.is_dir():
             continue
         try:
-            destination = _backup_root(skills_root) / entry.name
+            destination = _backup_root(skills_root, vault) / entry.name
             if destination.exists() or destination.is_symlink():
                 continue
             entry.rename(destination)
             moved.append(entry.name)
+        except ValueError:
+            refused.append(entry.name)
         except OSError:
             continue
-    return moved
+    return moved, refused
 
 
 def _copy(source, target, expected, vault, source_root=None):
     if target.exists() and _tree(target, vault) != expected:
         raise ValueError('skill changed concurrently')
-    backup_root = _backup_root(target.parent)
+    backup_root = _backup_root(target.parent, vault)
     stage = Path(tempfile.mkdtemp(prefix='.v3-skill-', dir=backup_root))
     try:
         shutil.copytree(source, stage, dirs_exist_ok=True)
@@ -105,7 +163,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
     state.mkdir(parents=True,exist_ok=True)
     roots=(vault/'.agents/skills',vault/'.claude/skills',vault/'.kiro/skills')
     for p in roots:
-        if not p.resolve().is_relative_to(vault):raise ValueError('skill root escapes vault')
+        if not _inside(p,vault):raise ValueError('skill root escapes vault')
         p.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(db_path,timeout=10)
     result={'synced':[],'conflicts':[],'unmanaged':[],'mode':mode}
@@ -122,7 +180,10 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
             # Only an accepted import can replace the stale baseline.
             db.execute('DELETE FROM skills WHERE name=?',(name,))
         # Under the lock, so two syncs never race for the same parked folder.
-        relocated=[name for root in roots for name in _relocate_parked(root)]
+        relocated=[]
+        for root in roots:
+            moved,refused=_relocate_parked(root,vault)
+            relocated+=moved;result['conflicts']+=refused
         if relocated:result['relocated_backups']=relocated
         existing=dict(db.execute('SELECT name, hash FROM skills').fetchall())
         root_names = [{p.name for p in root.iterdir() if not p.name.startswith('.')} for root in roots]
@@ -152,14 +213,14 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
             paths=[root / disk_names.get((root, name), name) for root in roots]
             try:
                 present=[p.exists() or p.is_symlink() for p in paths]
-                external=[exists and not p.resolve().is_relative_to(vault) for p,exists in zip(paths,present)]
+                external=[exists and not _inside(p,vault) for p,exists in zip(paths,present)]
                 if any(external):
                     # External project skills are intentionally outside this
                     # vault's ownership. Never traverse, copy, or mirror them.
                     # Matching links and one-sided links remain usable by
                     # their host without wedging the V3 source queue.
                     if (not any(exists and not outside for exists,outside in zip(present,external)) and
-                            len({p.resolve() for p,outside in zip(paths,external) if outside}) == 1):
+                            len({_real(p) for p,outside in zip(paths,external) if outside}) == 1):
                         result['unmanaged'].append(name)
                         continue
                     raise ValueError('external skill collides with managed skill')
