@@ -3,7 +3,8 @@
 A token written with Markdown escapes (ghp\\_..., sk\\-proj...), with a default-ignorable
 character inside it (U+034F COMBINING GRAPHEME JOINER, U+FE0F VARIATION SELECTOR-16,
 U+3164 HANGUL FILLER, a tag character) or a blank Braille cell (U+2800), or with a numeric
-HTML entity for its punctuation (&#95;) renders and copies as the same token. It must be
+HTML entity for its punctuation (&#95;) renders and copies as the same token. So does a
+label and value separated by a referenced blank (Şifre:&#32;, password:&#160;). It must be
 masked by the write filter, refused by the outside-the-vault check and refused by Jev's
 send gate, exactly as the plain token is. The mask covers the whole written form, and
 ordinary text that uses the same characters (snake\\_case in prose, an emoji with VS16,
@@ -31,9 +32,16 @@ PAT = 'github_pat_' + '11ABCDEFG0' + 'a1B2c3D4e5' * 8 + 'Xy'
 SLACK = 'xoxb-' + '1234567890-1234567890-' + 'abcdefghijABCDEFGHIJ1234'
 STRIPE = 'sk_live_' + 'Zq9Wm2Lp7Rt4Kx8Vb3Nc6Hd'
 AKIA = 'AKIA' + 'QW7ERT9YUI2OPAS4'
+# '~' is token punctuation: Azure AD client secrets (..8Q~..) and OpenShift sha256~ tokens.
+AZURE = 'abc8Q~' + 'Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1U'
+OPENSHIFT = 'sha256~' + 'Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7Ab3C'
 PW = 'Xy7kL9amN2pQ4zR8'
-TOKENS = (GHP, SK, PAT, SLACK, STRIPE, AKIA)
-ASSIGNMENTS = (('API_KEY=' + PW, PW), ('db.password = ' + PW, PW), ('Şifre: ' + PW, PW))
+TOKENS = (GHP, SK, PAT, SLACK, STRIPE, AKIA, AZURE, OPENSHIFT)
+ASSIGNMENTS = (('API_KEY=' + PW, PW), ('db.password = ' + PW, PW), ('Şifre: ' + PW, PW),
+               ('password: ' + PW, PW))
+# Numeric references for the blank between a label and its value. A space, tab or
+# no-break space renders as itself; a line break reference renders as a blank.
+BLANK_REFERENCES = ('&#32;', '&#x20;', '&#160;', '&#xA0;', '&#9;', '&#8199;', '&#10;', '&#13;&#10;')
 
 # Characters that render as nothing (or as a blank) and are not Unicode category Cf.
 INVISIBLE = ('\u034f', '\ufe0f', '\ufe00', '\u2800', '\u3164', '\u115f', '\u17b4', '\u180b',
@@ -50,17 +58,18 @@ def mid(value, ch):
 
 def markdown_escaped(text):
     # What an HTML-to-Markdown escaper and a careful writer produce; it renders unchanged.
-    return text.replace('_', '\\_').replace('-', '\\-').replace('.', '\\.')
+    # Pandoc's Markdown writer also escapes '~' (strikeout and subscript are on by default).
+    return text.replace('_', '\\_').replace('-', '\\-').replace('.', '\\.').replace('~', '\\~')
 
 
 def entity_encoded(text, *, hexadecimal=False):
-    table = {c: (f'&#x{ord(c):x};' if hexadecimal else f'&#{ord(c)};') for c in '_-.'}
+    table = {c: (f'&#x{ord(c):x};' if hexadecimal else f'&#{ord(c)};') for c in '_-.~'}
     return ''.join(table.get(c, c) for c in text)
 
 
 def all_punctuation_escaped(text):
     # A Markdown escape is valid before any ASCII punctuation; a JSON encoder escapes '/'.
-    return ''.join('\\' + c if c in '_-.:/+=' else c for c in text)
+    return ''.join('\\' + c if c in '_-.~:/+=' else c for c in text)
 
 
 def escape_between_references(text):
@@ -69,9 +78,9 @@ def escape_between_references(text):
     # assert_secret also checks the doubled backslash of the JSON form.
     out = []
     for i, c in enumerate(text):
-        before = i + 1 < len(text) and text[i + 1] in '_-.' and c not in '_-.'
-        after = i > 0 and text[i - 1] in '_-.' and c not in '_-.'
-        if c in '_-.':
+        before = i + 1 < len(text) and text[i + 1] in '_-.~' and c not in '_-.~'
+        after = i > 0 and text[i - 1] in '_-.~' and c not in '_-.~'
+        if c in '_-.~':
             out.append('\\' + c)
         elif before or after:
             out.append(f'&#{ord(c)};')
@@ -97,6 +106,8 @@ def hidden_forms(value):
     yield 'U+034F between every character', '\u034f'.join(value)
     yield 'escape after a zero-width space', mid(markdown_escaped(value), '\u200b')
     yield 'escape and joiner', mid(markdown_escaped(value), '\u034f')
+    for ref in BLANK_REFERENCES:
+        yield f'blanks as {ref}', value.replace(' ', ref)
 
 
 STAYS_TEXT = (
@@ -110,6 +121,9 @@ STAYS_TEXT = (
     'Boşluk\u2800ile\u3164ayrılmış kelimeler',
     '\u1100\u1161\u11a8 ve \u115f\u1160 ayrık Hangul',
     '\\- madde değil\n\\* yıldız değil\n1\\. sıra değil',
+    'Yaklaşık\\~5 dakika, \\~\\~eski fiyat\\~\\~ ve H\\~2\\~O',
+    'Fiyat:&#160;100&#32;TL, süre:&#9;3&#10;gün',
+    'password:&#32;&#42;&#42;&#42;&#42; ve Şifre:&#160;\\_\\_\\_\\_',
 )
 PEM_BODY = 'MIIEowIBAAKCAQEAq7xK2mN9pL4vR8tZ1wY6sB3dF5hJ0cA2eG4iQ7xK2mN9pL4vR8tZ'
 PEM = ('-----BEGIN RSA PRIVATE KEY-----\n' + PEM_BODY + '\n' + PEM_BODY[::-1]
@@ -147,6 +161,14 @@ class InvisibleNormalizationTest(unittest.TestCase):
         for line, value in ASSIGNMENTS:
             for _, text in hidden_forms(line):
                 self.assert_secret(text, value)
+
+    def test_a_referenced_blank_between_label_and_value_is_read(self):
+        for label in ('Şifre:', 'password:', 'API_KEY=', 'token:', 'db.password ='):
+            for ref in BLANK_REFERENCES:
+                with self.subTest(label=label, ref=ref):
+                    self.assert_secret(label + ref + PW, PW)
+        result = redact('Not: password:&#10;' + PW + '\nsonraki satır', self.state)
+        self.assertEqual(result, ('Not: [REDACTED]\nsonraki satır', 1))
 
     def test_escaped_url_and_bot_token_punctuation_is_read(self):
         # A colon, slash, plus or equals sign can be escaped too; PHP and some loggers write
@@ -221,7 +243,8 @@ class InvisibleNormalizationTest(unittest.TestCase):
         cli = [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                '--state', str(self.state), '--json', 'note-create']
         forms = {'escape': markdown_escaped(GHP), 'joiner': mid(SK, '\u034f'),
-                 'braille': mid(GHP, '\u2800'), 'entity': entity_encoded(SK)}
+                 'braille': mid(GHP, '\u2800'), 'entity': entity_encoded(SK),
+                 'tilde': markdown_escaped(AZURE), 'blank': 'Şifre:&#32;' + PW}
         for name, text in forms.items():
             with self.subTest(form=name):
                 payload = {'source': f'notes/{name}.md', 'text': 'Token notu\n\n' + text + '\n'}

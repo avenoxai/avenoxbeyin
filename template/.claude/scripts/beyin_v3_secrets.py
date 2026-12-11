@@ -4,7 +4,7 @@ Known patterns and safe custom literals are scanned in raw and normalized text
 (including code blocks), redacting the union of original spans. Normalization reads
 the text as a reader sees it: format and other default-ignorable characters, the
 blank Braille cell and Markdown escapes of token punctuation are dropped, and numeric
-character references for printable characters are decoded. This is not
+character references for printable characters and blanks are decoded. This is not
 exhaustive for combined boundary/interior obfuscations: normalization can remove
 a boundary while the raw pattern sees only part of an interrupted token.
 Arbitrary base64 is not decoded: an invisible character must not hide a secret,
@@ -686,14 +686,15 @@ _INVISIBLE = re.compile(
     '\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]')
 # A Markdown backslash escape of token punctuation next to a token character, another
 # escape or a character reference (ghp\_, sk\-proj, \-\-\-\-\-BEGIN, gh&#112;\_&#81;;
-# doubled as a JSON string holds it, https:\/\/ as some JSON encoders write it), an
+# doubled as a JSON string holds it, https:\/\/ as some JSON encoders write it; '~' as
+# Markdown writers escape it inside 8Q~ and sha256~ tokens), an
 # escaped ':' or '=' anywhere, and a numeric character reference (&#95;, &#x2d;, &#350;)
 # render as the bare character. The neighbours are read before any reference is decoded,
 # so ';' (a reference's end) and '&' (its start) count as token neighbours. A backslash
 # elsewhere (C:\Users, \n, a lone \- before a list item) is left alone.
 _ESCAPE_OR_ENTITY = re.compile(
-    r"(?<=[A-Za-z0-9;_.*/+=:-])\\{1,2}(?=[-_*./+])"
-    r"|\\{1,2}(?=[-_*./+][A-Za-z0-9&_.*/+=:\\-])"
+    r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
+    r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
     r"|\\{1,2}(?=[:=])"
     r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
 
@@ -707,10 +708,17 @@ def _entity_value(match):
     code = int(match[1]) if match[1] is not None else int(match[2], 16)
     if code >= 0x110000:
         return None
-    if _is_hidden(chr(code)):
+    c = chr(code)
+    if _is_hidden(c):
         return ''
-    # Whitespace and control references stay as written: they would move a line edge.
-    return chr(code) if chr(code).isprintable() and not chr(code).isspace() else None
+    # A blank renders as itself (a no-break space too). A line break reference renders as
+    # a blank inside a paragraph; it is read as a space, so no line edge moves. Other
+    # control references stay as written.
+    if c == '\t' or unicodedata.category(c) == 'Zs':
+        return c
+    if c.isspace():
+        return ' '
+    return c if c.isprintable() else None
 
 
 def _without_format(text, positions=None):
@@ -718,7 +726,8 @@ def _without_format(text, positions=None):
 
     Format (Cf) and other default-ignorable characters are dropped; then a Markdown
     escape of token punctuation is dropped and a numeric character reference for a
-    printable character is read as that character. positions receives the original index
+    printable character or a blank is read as that character (a line break reference as
+    a space). positions receives the original index
     of every probe character (a decoded reference maps to its '&') only when the
     probe differs from text. Linear in the text length.
     """
