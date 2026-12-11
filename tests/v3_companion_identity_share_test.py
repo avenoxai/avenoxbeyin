@@ -171,6 +171,59 @@ class NarrowOpeningTest(unittest.TestCase):
         engine.sync(full=True)
         engine.receipt('sonuc', 'Sentetik iş bitti. ' * 20, ['notes/sonuc.md'], 'claude')
 
+    def test_codex_extra_is_scoped_and_source_checked(self):
+        self.configure_codex(4500)
+        path = self.vault / '.codex/hooks.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(companion.codex_identity_bytes(self.vault, self.state), 6000)
+        self.assertEqual(companion.codex_identity_bytes(self.vault, self.state / 'other'), 0)
+        data['hooks']['SessionStart'] *= 2
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.assertEqual(companion.codex_identity_bytes(self.vault, self.state), 0)
+        self.configure_codex(4500)
+        store = runtime.MemoryStore(self.state, self.vault)
+        before = companion.opening_report(store, BUDGET)[1]['codex_identity']
+        self.assertGreater(before['separate_block_bytes'], 0)
+        (self.vault / '🔮 850-Companion/Core.md').write_text('unsynced', encoding='utf-8')
+        after = companion.opening_report(store, BUDGET)[1]['codex_identity']
+        self.assertEqual(after['separate_block_bytes'], 0)
+
+    def test_extra_counts_label_and_utf8_and_supports_soul(self):
+        records = [{'source': 'Companion/Soul.md', 'text': '🌟' * 8}]
+        report = {}
+        size = len('\n[Companion/Soul.md]\n'.encode()) + 32
+        self.assertEqual(companion.separate_identity(records, size - 1, report), records)
+        self.assertFalse(report)
+        self.assertEqual(companion.separate_identity(records, size, report), [])
+        self.assertEqual(len(report['identity_block'].encode()), size)
+
+    def configure_codex(self, limit):
+        import shlex
+        path = self.vault / '.codex/hooks.json'
+        path.parent.mkdir(exist_ok=True)
+        command = shlex.join(['python', str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
+                              '--vault', str(self.vault), '--state', str(self.state), '--harness', 'codex'])
+        handler = {'type': 'command', 'command': command, 'additionalContextLimit': limit}
+        path.write_text(json.dumps({'hooks': {'SessionStart': [{'hooks': [handler]}]}}), encoding='utf-8')
+
+    def test_codex_separate_identity(self):
+        self.configure_codex(4500)
+        for source in ('startup', 'resume', 'compact'):
+            text = self.hook_text('codex', BUDGET, source=source, session_id='extra-' + source)
+            self.assertEqual(text.count('KIMLIK_23'), 1)
+            self.assertEqual(text.count('KIMLIK_00'), 1)
+            self.assertIn('KART_YENI', text)
+            self.assertLessEqual(len(text.encode()), 16000)
+            self.assertGreater(len(text.encode()), 10000)
+        self.assertNotIn('KIMLIK_23', self.hook_text('claude', BUDGET))
+
+    def test_no_room_or_invalid_limit_keeps_the_default(self):
+        for limit in (0, 2500, 2501, True, '4500'):
+            self.configure_codex(limit)
+            text = self.hook_text('codex', BUDGET)
+            self.assertLessEqual(len(text.encode()), 10000)
+            self.assertNotIn('KIMLIK_23', text)
+
     def hook_text(self, harness, budget, **payload):
         companion.save_context(self.state, budget)
         output = io.StringIO()

@@ -2075,6 +2075,7 @@ def main(*, grant_origin=None):
                     notice += own_notice
                 except Exception:
                     own_notice, own_card = '', ''
+            identity_block = ''
             if event == 'SessionStart' or relevant(query):
                 # Claude Code and Antigravity send a working directory, not a project (#288, #403).
                 # A project found from it selects the project rules only: as a retrieval scope it
@@ -2097,14 +2098,20 @@ def main(*, grant_origin=None):
                 # The opening may carry its own machine-local budget (#140); never a vault preference.
                 opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars']))
                 limit = opening_limit
+                identity_bytes = 0
+                if args.harness == 'codex' and event == 'SessionStart':
+                    from beyin_v3_companion import codex_identity_bytes
+                    identity_bytes = codex_identity_bytes(vault, state)
+
                 def render_opening(budget):
                     report = {}
                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
                                                  query, receipt, warning, project=project, report=report,
-                                                 rules_project=rules_project, ambient_snapshot=not native_start)
-                    return rendered, report.get('related_records', [])
+                                                 rules_project=rules_project, ambient_snapshot=not native_start,
+                                                 identity_bytes=identity_bytes)
+                    return rendered, report.get('related_records', []), report.get('identity_block', '')
 
-                text, usage_records = render_opening(limit)
+                text, usage_records, identity_block = render_opening(limit)
                 if own_notice and own_card in text:
                     # The opening already shows the whole card: draw it again without the copy's
                     # reserved room, so the copy never costs the opening (#1409). Keep the first
@@ -2113,15 +2120,15 @@ def main(*, grant_origin=None):
                     # and without the copy the session would lose its open step.
                     kept = notice
                     notice = notice.replace(own_notice, '', 1)
-                    roomy, roomy_records = render_opening(limit)
+                    roomy, roomy_records, roomy_block = render_opening(limit)
                     if own_card in roomy and client_rebudget(args.harness, limit, notice + roomy) is None:
-                        text, usage_records = roomy, roomy_records
+                        text, usage_records, identity_block = roomy, roomy_records, roomy_block
                     else:
                         notice = kept
                 smaller = client_rebudget(args.harness, limit, notice + text)
                 if smaller is not None and smaller < limit:
                     limit = smaller
-                    text, usage_records = render_opening(limit)
+                    text, usage_records, identity_block = render_opening(limit)
                     if client_rebudget(args.harness, limit, notice + text) is not None:
                         # Protected sections can change the Unicode ratio after a
                         # render. Bound further work by bisecting integer budgets:
@@ -2132,13 +2139,15 @@ def main(*, grant_origin=None):
                         low, high, fitting, fitting_records = 0, limit, '', []
                         while high - low > 1 and time.monotonic() - started < HOOK_BUDGET / 2:
                             trial = (low + high) // 2
-                            candidate, candidate_records = render_opening(trial)
+                            candidate, candidate_records, candidate_block = render_opening(trial)
                             if client_rebudget(args.harness, trial, notice + candidate) is None:
                                 low, fitting, fitting_records = trial, candidate, candidate_records
+                                fitting_block = candidate_block
                             else:
                                 high = trial
                         if low:
                             limit, text, usage_records = low, fitting, fitting_records
+                            identity_block = fitting_block
                         else:
                             # No fitting render before the deadline (or a notice alone
                             # over the cap). Clip only vetted rendered text, without
@@ -2284,7 +2293,8 @@ def main(*, grant_origin=None):
             shown = fit_client(args.harness, (notice + text)[:limit])
             record_usage(usage_records if shown == notice + text else [])
             remember_notice(shown)
-            output = output_context(args.harness, event, shown)
+            # The base render still passes the original byte guard independently.
+            output = output_context(args.harness, event, shown + identity_block)
             print(json.dumps(output))
         else:
             print(json.dumps(reminder) if reminder else (json.dumps(output_context(args.harness, event, notice)) if notice else quiet(args.harness, event)))

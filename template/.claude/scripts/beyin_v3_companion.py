@@ -220,7 +220,8 @@ def opening_budget(state, context_chars):
 # - Codex: over 2,500 approximate tokens, ceil(UTF-8 bytes / 4), so 10,000 bytes, it shows a
 #   head and tail preview with the middle cut out (codex-rs/hooks/src/output_spill.rs). Its own
 #   per-hook additionalContextLimit lives in .codex/hooks.json, and editing that file drops the
-#   user's hook trust, so the hook keeps its text under the default instead.
+#   user's hook trust. The base render always respects the default. An explicitly enlarged
+#   SessionStart handler may carry one extra verified identity block after that render.
 # Clients without a known cap here keep their budget.
 CLIENT_TEXT_LIMITS = {'claude': (10000, 'utf-16'), 'codex': (10000, 'utf-8')}
 CLIENT_HEADROOM = 500
@@ -2080,8 +2081,46 @@ def project_rule_record(store, rules_project, budget=200000):
     return None
 
 
+def codex_identity_bytes(vault, state):
+    """Only the installed local SessionStart command may opt into extra room."""
+    from beyin_v3_bridge import hook_arguments
+    path = vault / '.codex/hooks.json'
+    try:
+        if path.is_symlink() or path.stat().st_size > 1024 * 1024:
+            return 0
+        groups = json.loads(path.read_text(encoding='utf-8-sig'))['hooks']['SessionStart']
+        limits = []
+        for group in groups:
+            for handler in group['hooks']:
+                command = handler.get('command', '')
+                if os.name == 'nt':
+                    command = handler.get('commandWindows', command)
+                args = hook_arguments(command)
+                if (len(args) == 8 and Path(args[1]) == vault / '.claude/scripts/beyin_v3_hook.py'
+                        and args[2::2] == ['--vault', '--state', '--harness']
+                        and Path(args[3]) == vault and Path(args[5]) == state and args[7] == 'codex'):
+                    limits.append(handler.get('additionalContextLimit'))
+        if len(limits) == 1 and type(limits[0]) is int and 2500 < limits[0] <= 4500:
+            return min(6000, (limits[0] - 2500) * 4)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError):
+        pass
+    return 0
+
+
+def separate_identity(records, room, report):
+    """Use only the verified snapshot. If it cannot fit whole, keep normal allocation."""
+    name = 'Core.md' if any(Path(r['source']).name == 'Core.md' for r in records) else 'Soul.md'
+    for record in records:
+        if Path(record['source']).name == name:
+            block = f"\n[{record['source']}]\n{record['text']}"
+            if record['text'].strip() and len(block.encode('utf-8')) <= room:
+                report['identity_block'] = block
+                return [r for r in records if r is not record]
+    return records
+
+
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2109,6 +2148,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                      source_directory=target.relative_to(store.vault_root).as_posix(),
                                      text_transform=lambda name, text: excerpt(name, text, project=rules_project))
     records = snapshot['records']
+    if harness == 'codex' and identity_bytes and report is not None:
+        records = separate_identity(records, identity_bytes, report)
     notice = ''
     missing = snapshot['missing_sources']
     kept = {name for name in IDENTITY if _is_file(target / name)}
@@ -2437,7 +2478,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 ranked = {'records': []}
     else:
         ranked = {'records': []}
-    used = {r['source'] for r in records}
+    used = {r['source'] for r in snapshot['records']}
     used |= shown_map
     for label, _, _ in sections:
         clean = label.strip()
@@ -2559,6 +2600,15 @@ def opening_report(store, budget, receipt=''):
         'identity_warn_share': IDENTITY_WARN_SHARE,
         'files': files,
     }
+    room = codex_identity_bytes(store.vault_root, store.state_dir)
+    if room:
+        extra = {}
+        context(store, budget, '0' * 24, 'codex', report=extra, identity_bytes=room)
+        opening['codex_identity'] = {
+            'budget_bytes': room,
+            'separate_block_bytes': len(extra.get('identity_block', '').encode('utf-8')),
+            'measurement': 'reference_opening',
+        }
     return rules, opening
 
 

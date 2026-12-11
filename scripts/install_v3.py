@@ -704,6 +704,13 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             def owned(raw):
                 data = json.loads(raw)
                 if name == ".agents/hooks.json": return data.get("beyin-v3")
+                if name == ".codex/hooks.json":
+                    # Treat only the bounded opening opt-in as user configuration.
+                    for group in data.get("hooks", {}).get("SessionStart", []):
+                        for handler in group.get("hooks", []):
+                            limit = handler.get("additionalContextLimit")
+                            if type(limit) is int and 2500 < limit <= 4500:
+                                handler.pop("additionalContextLimit")
                 managed = lambda h: managed_handler(h, previous, kept, vault, resolve=resolve)
                 return {event: [dict(group, hooks=[h for h in group.get("hooks", []) if managed(h)]) for group in groups if any(managed(h) for h in group.get("hooks", []))] for event, groups in data.get("hooks", {}).items() if any(managed(h) for group in groups for h in group.get("hooks", []))}
             if name == ".agents/hooks.json" and "harnesses/antigravity" in user_excluded and owned(current) is None:
@@ -1287,6 +1294,11 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         path = vault / name
         data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
         hooks = data.setdefault("hooks", {})
+        # A local opt-in belongs to this exact runner, never a foreign vault or user hook.
+        posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
+        opening_limits = [h.get("additionalContextLimit")
+                          for group in hooks.get("SessionStart", []) for h in group.get("hooks", [])
+                          if h.get("command") in (posix, windows)]
         for event, groups in list(hooks.items()):
             cleaned = []
             for group in groups:
@@ -1298,12 +1310,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 if remaining:
                     cleaned.append(dict(group, hooks=remaining))
             hooks[event] = cleaned
-        posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
         for event in ("SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PreCompact", "SessionEnd"):
             timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
             handler = {"type": "command", "command": windows if os.name == "nt" else posix, "timeout": timeout}
             if harness == "codex":
                 handler["commandWindows"] = windows
+                if (event == "SessionStart" and len(opening_limits) == 1
+                        and type(opening_limits[0]) is int and 2500 < opening_limits[0] <= 4500):
+                    handler["additionalContextLimit"] = opening_limits[0]
             group = {"hooks": [handler]}
             if event == "PostToolUse":
                 group["matcher"] = "Edit|Write|apply_patch|MultiEdit|NotebookEdit"
