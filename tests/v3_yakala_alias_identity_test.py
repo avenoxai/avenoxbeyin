@@ -143,7 +143,7 @@ class CapturedSourceIdentityTest(unittest.TestCase):
     def attach(self, relative, text):
         target = self.note(relative, text)
         card = self.vault / self.job['card_path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n[[' + relative + ']]\n', encoding='utf-8')
+        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + relative + ']]\n', encoding='utf-8')
         return target
 
     @unittest.skipIf(os.name == 'nt', 'POSIX case-insensitive lookup model')
@@ -153,7 +153,7 @@ class CapturedSourceIdentityTest(unittest.TestCase):
         alias = parent / 'DOSYALAR' / 'source.txt'
         self.note(actual.as_posix(), 'CAPTURED_INSTRUCTIONS_CANARY')
         card = self.vault / self.job['card_path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n[[' + alias.as_posix() + ']]\n', encoding='utf-8')
+        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + alias.as_posix() + ']]\n', encoding='utf-8')
         with case_alias((self.vault / alias).parent, (self.vault / actual).parent):
             self.assertEqual((self.vault / alias).resolve().parent.name, 'DOSYALAR')
             result = self.call('read_note', path=alias.as_posix())
@@ -167,7 +167,7 @@ class CapturedSourceIdentityTest(unittest.TestCase):
         alias = parent / 'DOSYALAR' / 'source.md'
         self.note(actual.as_posix(), '---\nvisibility: private\n---\nOWN_PRIVATE_ATTACHMENT')
         card = self.vault / self.job['card_path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n[[' + alias.as_posix() + ']]\n', encoding='utf-8')
+        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + alias.as_posix() + ']]\n', encoding='utf-8')
         with case_alias((self.vault / alias).parent, (self.vault / actual).parent):
             result = self.call('read_note', path=alias.as_posix())
         self.assertIn('OWN_PRIVATE_ATTACHMENT', result['text'])

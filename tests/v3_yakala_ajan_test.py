@@ -2495,7 +2495,7 @@ class AgentBridgeFilesTest(unittest.TestCase):
         for path in (raw, attached, unrelated, other_raw):
             self.note(path, '---\nvisibility: private\n---\nSource file text')
         card = self.vault / own['path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n- [[' + attached + ']]\n', encoding='utf-8')
+        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + attached + ']]\n', encoding='utf-8')
         for path in (raw, attached):
             with self.subTest(path=path):
                 self.assertIn('Source file text', self.call('read_note', path=path)['text'])

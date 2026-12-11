@@ -6,6 +6,20 @@ Capturing never touches the network: a card is one Markdown file in the inbox fo
 runs unless the user calls it; `kur` is the explicit opt-in for the hotkey and the
 SessionStart notice (state/yakala.json, outside the preferences schema so rollback stays safe).
 """
+import sys
+if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
+    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules.
+    sys.path.append(sys.path.pop(0))
+    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
+    sys.dont_write_bytecode = _bytecode
+    del _bytecode
 import argparse
 import ipaddress
 import socket
@@ -615,24 +629,38 @@ def find_inbox(vault, state=None):
     folder '📥 000-Inbox' included) already holds 'Yakala/', that one; else the starter folder
     when the vault has it; else the only top-level folder named like an inbox. Anything less
     certain is not guessed: the starter path is used, as before. An inbox is told by word; dot
-    folders, links, archives and kasa-class names are never picked.
+    folders, links (symlinks, junctions, also below the top level), archives and kasa-class names
+    are never picked. The fallback starter path may still be a link; writers refuse it then.
     """
     vault = Path(vault)
+
+    def real_folder(relative):  # every part a folder, none a link that may lead out of the vault
+        path = vault
+        for part in relative.split('/'):
+            path = path / part
+            try:
+                if path.is_symlink() or getattr(os.lstat(path), 'st_reparse_tag', 0) & 0x20000000 or \
+                        not path.is_dir():
+                    return False
+            except OSError:
+                return False
+        return True
+
     saved = _saved_inbox(vault, state)
     if saved:
         return saved
-    if (vault / DEFAULT_INBOX).is_dir():
+    if real_folder(DEFAULT_INBOX):
         return DEFAULT_INBOX  # in use: alone it is the one, beside another used inbox the starter wins
     try:
         with os.scandir(vault) as entries:
             names = sorted(entry.name for entry in entries if not entry.name.startswith('.') and
-                           not entry.is_symlink() and entry.is_dir() and _inbox_name(entry.name))
+                           entry.is_dir() and _inbox_name(entry.name) and real_folder(entry.name))
     except OSError:
         names = []
-    used = [name for name in names if (vault / name / CARDS).is_dir()]
+    used = [name for name in names if real_folder(name + '/' + CARDS)]
     if len(used) == 1:
         return used[0] + '/' + CARDS
-    if (vault / STARTER).is_dir():
+    if real_folder(STARTER):
         return DEFAULT_INBOX
     return names[0] + '/' + CARDS if len(names) == 1 else DEFAULT_INBOX
 
@@ -838,25 +866,86 @@ def pending(vault, state=None):
     return count
 
 
-def _local_only(folder):
-    """Raw text and captured files stay out of a versioned vault, whichever folder holds the cards."""
-    folder.mkdir(parents=True, exist_ok=True)
-    ignore = folder / '.gitignore'
-    if not ignore.exists():
+class _LinkedFolder(ValueError):
+    """A Yakala write folder that is a link (symlink, junction), not a folder, or outside the vault."""
+
+
+def _is_link(info):
+    """A symlink, or on Windows any name-surrogate reparse point (junction); cloud placeholders are not links."""
+    import stat
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+
+
+def _confined_folder(vault, folder):
+    """`folder` as a real directory inside the vault, created when missing; _LinkedFolder otherwise.
+
+    Every part from the vault down is checked without following it: a symlink or junction that a
+    synced, cloned or shared vault carries (`.ham`, `dosyalar`, the inbox itself) never takes a
+    Yakala write outside the vault or onto another note. The vault folder itself may be a link;
+    that is the user's choice. Pair it with a writer that never follows the last name
+    (`_atomic_text` replaces it, `_new_file` refuses it).
+    """
+    given = Path(folder)
+    base, target = Path(vault).absolute(), given.absolute()
+    try:
+        parts = target.relative_to(base).parts
+    except ValueError:
+        parts = ()
+    if not parts or '..' in parts:
+        raise _LinkedFolder('Yakala klasoru vault\'un icinde olmali: ' + str(given))
+    import stat
+    current = base
+    for part in parts:
+        current = current / part
         try:
-            ignore.write_text('*\n', encoding='utf-8', newline='\n')
+            info = os.lstat(current)
+        except FileNotFoundError:
+            try:
+                current.mkdir()
+            except FileExistsError:
+                pass
+            info = os.lstat(current)
+        if _is_link(info) or not stat.S_ISDIR(info.st_mode):
+            raise _LinkedFolder('Yakala klasoru sembolik bag veya junction olamaz, yazilmadi: ' +
+                                Path(*parts).as_posix())
+    root = base.resolve()
+    real = target.resolve()
+    if real != root and root not in real.parents:
+        raise _LinkedFolder('Yakala klasoru vault\'un disina cikiyor, yazilmadi: ' + Path(*parts).as_posix())
+    return given
+
+
+def _new_file(path):
+    """Create a new file for binary writing; an existing name, a dangling link included, is never followed."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    return os.fdopen(os.open(str(path), flags, 0o666), 'wb')
+
+
+def _local_only(vault, folder):
+    """Raw text and captured files stay out of a versioned vault, whichever folder holds the cards.
+
+    The folder is a real one inside the vault (`_confined_folder`); its `.gitignore` is created,
+    never written through a planted link.
+    """
+    _confined_folder(vault, folder)
+    ignore = folder / '.gitignore'
+    if not os.path.lexists(ignore):
+        try:
+            with _new_file(ignore) as stream:
+                stream.write(b'*\n')
         except OSError:
             pass
     return folder
 
 
 def _unique(path):
+    """A free name; a dangling link is not free (a write there would follow it)."""
     path = Path(path)
-    if not path.exists():
+    if not os.path.lexists(path):
         return path
     for number in range(2, 1000):
         candidate = path.with_name(path.stem + '-' + str(number) + path.suffix)
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
     raise ValueError('Ayni adla cok fazla dosya var: ' + path.name)
 
@@ -925,6 +1014,21 @@ class _WindowsCommitLock:
             _CAPTURE_LOCK.release()
 
 
+# Frontmatter list of the store files Yakala copied for a card. Only the host writes it: a Web
+# Clipper card's frontmatter is the template's fixed set, and captured text lives in the body.
+ATTACHED_FILES = 'ekli_dosyalar'
+
+
+def _attached_files(meta):
+    value = meta.get(ATTACHED_FILES) or []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
 def _capture_ids(meta):
     value = meta.get('yakalama_idleri') or []
     if isinstance(value, str):
@@ -948,6 +1052,7 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, 
 
 def _write_capture_card(path, meta, body, vault, copied):
     try:
+        _confined_folder(vault, Path(path).parent)  # a linked inbox never receives the card
         write_card(path, meta, body)
     except BaseException:
         if os.name == 'nt':
@@ -964,6 +1069,11 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     vault = Path(vault)
     if os.name == 'nt' and not vault.is_dir():
         raise ValueError('Vault bulunamadi; tasindiysa yeni konumunda yakala kur komutunu calistir: ' + str(vault))
+    # Text from native UTF-16 sources (window titles, accessibility names) may hold a lone surrogate
+    # half; the card is UTF-8, so such a half is replaced visibly instead of failing the save.
+    url, text, why, app, title, tool = (_extracted_unicode(value) for value in (url, text, why, app, title, tool))
+    if isinstance(extra_urls, (list, tuple)):
+        extra_urls = [_extracted_unicode(value) for value in extra_urls]
     url = (url or '').strip() or None
     text = (text or '').strip() or None
     if not url and text and re.fullmatch(r'https?://\S+', text):  # a copied link is a source, not a selection
@@ -977,6 +1087,11 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     extra_urls, local_urls = _extra_urls(url, extra_urls)
     why = (why or '').strip()
     files = [Path(f).expanduser() for f in files]
+    for source in files:
+        # A desktop reader hands over absolute paths; a relative one would depend on the working
+        # directory of the process (`/` for a login service), so it is never guessed.
+        if not source.is_absolute():
+            raise ValueError('Dosya yolu tam olmali: ' + str(source))
     if not (url or text or files):
         raise ValueError('Yakalanacak bir sey yok: URL, metin ya da dosya ver.')
     folder = inbox(vault, state)
@@ -1011,6 +1126,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                 copied = _capture_files(vault, folder, files)
                 if copied:
                     addition += '\n\n## Dosyalar\n\n' + '\n'.join('- [[' + item + ']]' for item in copied)
+                    card['meta'][ATTACHED_FILES] = _attached_files(card['meta']) + copied
                 if text or copied or merged_local or any(kind_of(value) == 'mail' for value in merged):
                     card['meta']['visibility'] = 'private'
                 if capture_id:
@@ -1030,7 +1146,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     # A page with an attached picture stays a link card, so `isle` still fetches it.
     kind = kind_of(url, () if url else files, app)
     if not title:
-        title = url or (files[0].name if files else _first_line(text))
+        title = _extracted_unicode(url or (files[0].name if files else _first_line(text)))
     copied = _capture_files(vault, folder, files)
     name = stamp.strftime('%Y-%m-%d-%H%M') + '-' + (url_slug(url) if url and title == url else slug(title))
     path = _unique(folder / (name + '.md'))
@@ -1051,6 +1167,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
         body += ['', '## Secim', '', _quote(text)]
     if copied:
         body += ['', '## Dosyalar', ''] + ['- [[' + item + ']]' for item in copied]
+        meta[ATTACHED_FILES] = copied
     if capture_id:
         meta['yakalama_idleri'] = [capture_id]
     _write_capture_card(path, meta, '\n'.join(body), vault, copied)
@@ -1107,8 +1224,13 @@ def _capture_files(vault, folder, files):
             target = None
             if not source.is_file():
                 raise ValueError('Dosya bulunamadi: ' + str(source))
-            target = _unique(_local_only(folder / FILES) / source.name)
-            shutil.copy2(source, target)
+            candidate = _unique(_local_only(vault, folder / FILES) / source.name)
+            with open(source, 'rb') as reader:
+                writer = _new_file(candidate)  # the copy2 result, without following a planted name
+                target = candidate  # created here: a failed capture may remove it
+                with writer:
+                    shutil.copyfileobj(reader, writer)
+            shutil.copystat(source, target)
             copied.append(target.relative_to(vault).as_posix())
         return copied
     except BaseException:
@@ -1146,10 +1268,30 @@ def _quote(text):
 # ---------------------------------------------------------------- extraction
 
 def _which(*names):
+    """The first of `names` found in an absolute PATH folder, as a full path; None without one.
+
+    `isle` runs from the vault root, so a program there must never be chosen: Windows (and
+    shutil.which there, even with path=) looks in the current folder before PATH, and an empty or
+    relative PATH entry does the same on every platform. Each absolute PATH folder is therefore
+    asked by full path and the current folder never is. The rule lives here and is not imported,
+    because the hotkey listener runs this file alone."""
+    windows = sys.platform == 'win32'
+    folders = []
+    for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
+        folder = folder.strip().strip('"') if windows else folder
+        if folder and os.path.isabs(folder) and folder not in folders:
+            folders.append(folder)
+    suffixes = [ext for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext]
     for name in names:
-        found = shutil.which(name)
-        if found:
-            return found
+        if windows and not any(name.lower().endswith(ext.lower()) for ext in suffixes):
+            candidates = [name + ext for ext in suffixes]  # 3.11's which() skips PATHEXT for a full path
+        else:
+            candidates = [name]
+        for folder in folders:
+            for candidate in candidates:
+                found = shutil.which(os.path.join(folder, candidate))
+                if found:
+                    return found
     return None
 
 
@@ -1199,15 +1341,77 @@ def _windows_safe_command(command):
     return command
 
 
-def _run(command, timeout, cwd=None):
+class _HelperOutputLimit(OSError):
+    """A helper wrote more than its `limit` and was stopped; `output` holds the text before it."""
+
+    def __init__(self, output):
+        super().__init__('Yardimci aracin ciktisi sinira ulasti.')
+        self.output = output
+
+
+def _head_text(data, encoding='utf-8', errors='replace', final=False):
+    """Text of a byte string cut at a limit; a character split at the cut is dropped, not replaced."""
+    import codecs
+    return codecs.getincrementaldecoder(encoding)(errors).decode(data, final=final)
+
+
+def _wait_bounded(process, timeout, out, limit):
+    """process.wait(timeout) that also returns True as soon as the file `out` grows past `limit`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if os.fstat(out.fileno()).st_size > limit:
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        try:
+            process.wait(timeout=min(0.05, left))
+            return os.fstat(out.fileno()).st_size > limit
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _posix_run_bounded(command, timeout, cwd, env, limit):
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
+                                   cwd=cwd, env=env, creationflags=NO_WINDOW)
+        try:
+            exceeded = _wait_bounded(process, timeout, out, limit)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+        out.seek(0)
+        err.seek(0)
+        if exceeded:
+            raise _HelperOutputLimit(_head_text(out.read(limit)))
+        return process.returncode, out.read().decode('utf-8', 'replace'), err.read(limit).decode('utf-8', 'replace')
+
+
+def _run(command, timeout, cwd=None, limit=None):
+    """(returncode, stdout, stderr) of one helper.
+
+    Without `cwd` the helper starts in a new empty private folder, never in the caller's: `isle`
+    runs from the vault root, and yt-dlp (yt-dlp.conf), npm (node_modules, .npmrc, package.json) and
+    Windows' own program and DLL search read files from the working folder. `limit` bounds stdout
+    in bytes: past it the helper is stopped and _HelperOutputLimit carries the text before it."""
     if os.name == 'nt':
         command = _windows_safe_command(command)
+    if cwd is None:
+        with tempfile.TemporaryDirectory(prefix='beyin-yakala-arac-', ignore_cleanup_errors=True) as private:
+            return _launch(command, timeout, private, limit)
+    return _launch(command, timeout, cwd, limit)
+
+
+def _launch(command, timeout, cwd, limit):
     env = dict(os.environ, PYTHONIOENCODING='utf-8', NO_COLOR='1')
     guard = getattr(_HELPER_NETWORK, 'guard', None)
     if guard is not None:  # a network helper inside `with _HelperNetwork()`
         env = _guarded_env(env, guard.url)
     if os.name == 'nt' and sys.platform == 'win32':
-        return _windows_run(command, timeout, cwd, env)
+        return _windows_run(command, timeout, cwd, env, **({'limit': limit} if limit is not None else {}))
+    if limit is not None:
+        return _posix_run_bounded(command, timeout, cwd, env, limit)
     result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
@@ -1280,10 +1484,11 @@ def _windows_resume(pid):
         kernel32.CloseHandle(snapshot)
 
 
-def _windows_run(command, timeout, cwd, env):
+def _windows_run(command, timeout, cwd, env, limit=None):
     import ctypes
     kernel32, job = _windows_job()
     process = None
+    exceeded = False
     try:
         # Files avoid inherited-pipe EOF waits when a helper leaves descendants behind.
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -1293,7 +1498,10 @@ def _windows_run(command, timeout, cwd, env):
                 if not kernel32.AssignProcessToJobObject(job, int(process._handle)):
                     raise ctypes.WinError(ctypes.get_last_error())
                 _windows_resume(process.pid)  # no helper code can run before assignment
-                process.wait(timeout=timeout)
+                if limit is None:
+                    process.wait(timeout=timeout)
+                else:
+                    exceeded = _wait_bounded(process, timeout, out, limit)
             finally:
                 kernel32.CloseHandle(job)
                 job = None
@@ -1303,7 +1511,10 @@ def _windows_run(command, timeout, cwd, env):
                     process.wait(timeout=5)
             out.seek(0)
             err.seek(0)
-            return process.returncode, out.read().decode('utf-8', 'replace'), err.read().decode('utf-8', 'replace')
+            if exceeded:
+                raise _HelperOutputLimit(_head_text(out.read(limit)))
+            return (process.returncode, out.read().decode('utf-8', 'replace'),
+                    err.read(-1 if limit is None else limit).decode('utf-8', 'replace'))
     finally:
         if job:
             kernel32.CloseHandle(job)
@@ -1398,9 +1609,16 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
         return None
     _safe_network_url(url)
     try:
-        with _HelperNetwork() as guard:  # Defuddle reads ALL_PROXY for the page and each redirect
+        # npm takes its project (node_modules, .npmrc, package.json) from the working folder or the
+        # first parent that has node_modules or package.json. A private folder holding only an empty
+        # node_modules ends that walk there, so no project in the vault or the temp folder's parent
+        # reaches npx; the user's own and global npmrc still apply. (`--prefix` would also move the
+        # global npmrc and put the temp path on a Windows batch command line.)
+        with tempfile.TemporaryDirectory(prefix='beyin-defuddle-', ignore_cleanup_errors=True) as project, \
+                _HelperNetwork() as guard:  # Defuddle reads ALL_PROXY for the page and each redirect
+            os.mkdir(os.path.join(project, 'node_modules'))
             code, out, _ = _run([found['npx'], '-y', DEFUDDLE, 'parse', '--json', '--markdown']
-                                + (['--lang', lang] if lang else []) + ['--', url], timeout=180)
+                                + (['--lang', lang] if lang else []) + ['--', url], timeout=180, cwd=project)
         if info is not None and guard is not None and guard.blocked:
             info['ag_engeli'] = True
         data = json.loads(out) if code == 0 else {}
@@ -1466,6 +1684,16 @@ def _spoken(data, recognised):
     return str(spoken) if spoken and LANGUAGE.fullmatch(str(spoken)) else None, dubbed
 
 
+def _ytdlp(executable, guard, *args):
+    """yt-dlp argv for `isle`. yt-dlp also takes options from config files, one of them in its
+    working folder; such a file could add --exec or a --proxy, and a --proxy outranks the guard's
+    ALL_PROXY. No config file is read, --exec is cleared and the guard is named on the command line.
+    A proxy the user set still applies: the guard chains to it. The guard address carries no secret;
+    if it ever gains a credential it must move off argv, which other local users can read."""
+    url = getattr(guard, 'url', None)
+    return [executable, '--ignore-config', '--no-exec', *(['--proxy', url] if isinstance(url, str) else []), *args]
+
+
 def youtube_tracks(url, found, workdir):
     """One yt-dlp metadata request: {'dil': spoken language or None, 'dublaj': bool, 'adaylar': [(track, automatic), ...]}.
 
@@ -1480,8 +1708,8 @@ def youtube_tracks(url, found, workdir):
         return None
     _safe_network_url(url)
     try:
-        with _HelperNetwork(system=True):
-            _, out, _ = _run([found['yt_dlp'], '--skip-download', '--no-playlist', '-J', '--', url], timeout=180)
+        with _HelperNetwork(system=True) as guard:
+            _, out, _ = _run(_ytdlp(found['yt_dlp'], guard, '--skip-download', '--no-playlist', '-J', '--', url), timeout=180)
         data = json.loads(out)
         if isinstance(data, dict) and isinstance(data.get('entries'), list):  # a playlist address: its first video
             data = data['entries'][0] if data['entries'] else None
@@ -1515,12 +1743,12 @@ def youtube_tracks(url, found, workdir):
 
 def via_subtitles(found, workdir, track, automatic):
     """One track per request: asking for every `-orig` track at once is what YouTube answers with HTTP 429."""
-    command = [found['yt_dlp'], '--load-info-json', str(Path(workdir) / YT_INFO), '--skip-download',
+    options = ['--load-info-json', str(Path(workdir) / YT_INFO), '--skip-download',
                '--write-auto-subs' if automatic else '--write-subs', '--sub-langs', track, '--sub-format', 'vtt',
                '-o', str(Path(workdir) / 'sub.%(ext)s')]
     try:
-        with _HelperNetwork(system=True):
-            _run(command, timeout=120)
+        with _HelperNetwork(system=True) as guard:
+            _run(_ytdlp(found['yt_dlp'], guard, *options), timeout=120)
         text = vtt_text((Path(workdir) / ('sub.' + track + '.vtt')).read_text(encoding='utf-8', errors='replace'))
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1563,8 +1791,9 @@ def via_audio(url, found, workdir, lang=None, problems=None):
     _safe_network_url(url)
     audio = Path(workdir) / 'ses'
     try:
-        with _HelperNetwork(system=True):
-            _run([found['yt_dlp'], '-f', 'bestaudio/best', '--no-playlist', '-o', str(audio) + '.%(ext)s', '--', url], timeout=900)
+        with _HelperNetwork(system=True) as guard:
+            _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist', '-o', str(audio) + '.%(ext)s', '--', url),
+                 timeout=900)
         files = sorted(Path(workdir).glob('ses.*'))
         if not files:
             return None
@@ -2064,6 +2293,22 @@ def _docx_reader():
     return module
 
 
+# Text taken from the attachments of one file card, all together: text files, what pdftotext prints and
+# DOCX text. A 9 KB PDF can inflate to gigabytes, and a synced or edited card can list it many times;
+# past this the start is kept and the card says the rest is for the agent to read.
+FILE_TEXT_LIMIT = 2 * 1024 * 1024
+FILE_CARD_SECONDS = 300  # all helper time for one file card; each PDF still has its own 120 s
+_card_clock = time.monotonic
+
+
+def _fit_text(text, budget):
+    """(text, bytes used, cut) for text kept within `budget` UTF-8 bytes."""
+    data = text.encode('utf-8', 'replace')
+    if len(data) <= budget:
+        return text, len(data), False
+    return _head_text(data[:budget]), budget, True
+
+
 def extract(vault, card, found, allow_audio=True, info=None, state=None):
     """Return (text, method, note). Prefer what is already captured, then the cheapest fetch."""
     meta, body = card['meta'], card['body']
@@ -2094,23 +2339,57 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         document_issues = []
         warnings = []
         vault_root = Path(vault).resolve()
+        budget, deadline = FILE_TEXT_LIMIT, _card_clock() + FILE_CARD_SECONDS
+        seen, skipped = set(), {}
+
+        def keep(path, text, cut=False):
+            nonlocal budget
+            text, used, over = _fit_text(text, budget)
+            # A source cut at the budget took all of it, even when the text kept is a few bytes shorter
+            # (CRLF and a BOM removed, a character split at the cut dropped): nothing more is opened or run.
+            budget = 0 if cut or over else budget - used
+            parts.append('## ' + path.name + '\n\n' + text)
+            if cut or over:
+                document_issues.append(path.name + ': output_text_limit')
+
         for link in re.findall(r'\[\[([^\]]+)\]\]', _section(body, 'Dosyalar')):
             path = _card_file(vault_root, card, link)
+            identity = path.stat()
+            identity = (identity.st_dev, identity.st_ino) if identity.st_ino else str(path)
+            if identity in seen:
+                continue  # a file listed again (or under another name) is read once
+            seen.add(identity)
+            left = deadline - _card_clock()
+            if budget <= 0 or left <= 0:
+                reason = 'output_text_limit' if budget <= 0 else 'time_limit'
+                skipped[reason] = skipped.get(reason, 0) + 1
+                continue
             if path.suffix.lower() in ('.md', '.txt', '.csv', '.json', '.html', '.srt', '.vtt'):
                 try:
-                    content = path.read_text(encoding='utf-8-sig')
+                    with path.open('rb') as source:
+                        data = source.read(budget + 1)
+                    cut = len(data) > budget
+                    content = _head_text(data[:budget], 'utf-8-sig', 'strict', final=not cut)
+                    content = content.replace('\r\n', '\n').replace('\r', '\n')  # as read_text did
                 except UnicodeDecodeError:
                     warnings.append(f'{path.name}: okunamadı (UTF-8)')
                 else:
-                    parts.append('## ' + path.name + '\n\n' + content)
+                    keep(path, content, cut)
             elif path.suffix.lower() == '.pdf' and found['pdftotext']:
+                cut = False
                 try:
-                    code, out, _ = _run([found['pdftotext'], '-layout', str(path), '-'], timeout=120)
-                    if code == 0 and out.strip():
-                        parts.append('## ' + path.name + '\n\n' + out)
-                        continue
+                    code, out, _ = _run([found['pdftotext'], '-layout', str(path), '-'], timeout=max(1, min(120, left)),
+                                        limit=budget)
+                except _HelperOutputLimit as stopped:  # a small PDF can inflate to gigabytes of text: keep the start
+                    code, out, cut = 0, stopped.output, True
                 except (OSError, subprocess.TimeoutExpired):
-                    pass
+                    code, out = None, ''
+                if code == 0 and out.strip():
+                    keep(path, out, cut)
+                    continue
+                if cut:  # the helper filled the rest of the budget with blank output
+                    budget = 0
+                    document_issues.append(path.name + ': output_text_limit')
             elif path.suffix.lower() == '.docx':
                 reader = _docx_reader()
                 if reader is None:
@@ -2119,11 +2398,13 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 with path.open('rb') as source:
                     result = reader.extract_docx(source.read(reader.MAX_SOURCE + 1))
                 if result['text']:
-                    parts.append('## ' + path.name + '\n\n' + result['text'])
+                    keep(path, result['text'])
                 if result['state'] != 'ready':
                     document_issues.append(path.name + ': ' + ', '.join(result['issues']))
             if path.suffix.lower() == '.pdf':
                 warnings.append(f'{path.name}: PDF metni çıkarılamadı')
+        for reason, count in skipped.items():
+            document_issues.append(f'okunmayan {count} dosya: {reason}')
         note = 'İçerik çıkarılamayan dosyalar: ' + '; '.join(warnings) + '. Dosyaları ajan doğrudan incelemeli.' if warnings else None
         if document_issues:
             detail = '; '.join(document_issues) + '; cikarilan metin eksik olabilir, kalan icerik icin dosyayi ajan incelesin.'
@@ -2160,10 +2441,8 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
 
 
 def _write_raw(path, text, encoding='utf-8', newline='\n'):
-    if os.name == 'nt':
-        _atomic_text(path, text, '.yakala-ham-')
-    else:
-        path.write_text(text, encoding=encoding, newline=newline)
+    """Replace `.ham/<id>.md` on every system: a planted link there is replaced, never written through."""
+    _atomic_text(path, text, '.yakala-ham-')
 
 
 def _extracted_unicode(text):
@@ -2220,7 +2499,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             meta.update({target: info[source] for source, target in (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
                          if info.get(source)})
             if text:
-                raw = _local_only(card['path'].parent / RAW) / (card['id'] + '.md')
+                raw = _local_only(vault, card['path'].parent / RAW) / (card['id'] + '.md')
                 header = ['---', 'tur: yakala-ham', 'kart: ' + json.dumps(entry['kart'], ensure_ascii=False),
                           'baslik: ' + json.dumps(meta.get('baslik') or '', ensure_ascii=False),
                           'url: ' + json.dumps(meta.get('url') or '', ensure_ascii=False),
@@ -2276,9 +2555,16 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                     entry.update(durum='hata', not_='Kart islenirken degisti; uzerine yazilmadi.')
                     entry['not'] = entry.pop('not_')
                 else:
+                    _confined_folder(vault, card['path'].parent)  # checked again right before writing
                     if raw_write:
+                        _confined_folder(vault, raw_write[0].parent)
                         _write_raw(*raw_write, encoding='utf-8', newline='\n')
                     write_card(card['path'], meta, body)
+        except _LinkedFolder as exc:  # one linked folder must not stop the queue; nothing was written
+            for key in ('ham', 'yontem', 'karakter'):
+                entry.pop(key, None)
+            entry.update(durum='hata')
+            entry['not'] = str(exc)[:200]
         except OSError as exc:
             if os.name != 'nt':
                 raise
@@ -2832,14 +3118,21 @@ def _mac_script_result(out, front):
 
 
 def _osascript(script, timeout=2.5, exact=False, args=()):
-    # Fixed script; optional data reaches its run handler only after the option terminator.
+    # Fixed script. Data never goes on argv (any local account reads it with ps, and a dialog lives
+    # while the user types): it becomes the string literals of a top-level `argv` list, and the
+    # whole script travels on stdin. A script given args reads `argv` without a run handler.
     if not isinstance(args, (tuple, list)) or any(not isinstance(arg, str) or '\x00' in arg for arg in args):
         return None
-    argv = ['/usr/bin/osascript', '-e', script]
+    argv, feed = ['/usr/bin/osascript', '-e', script], {'stdin': subprocess.DEVNULL}
     if args:
-        argv.extend(['--', *args])
+        literals = ('"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"' for arg in args)
+        try:
+            feed = {'input': ('set argv to {' + ', '.join(literals) + '}\n' + script).encode('utf-8')}
+        except UnicodeEncodeError:
+            return None
+        argv = ['/usr/bin/osascript', '-']
     try:
-        result = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        result = subprocess.run(argv, capture_output=True, timeout=timeout, **feed)
         if result.returncode:
             return None
         text = result.stdout.decode('utf-8', 'replace')
@@ -2878,12 +3171,30 @@ def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
             context.pop('url_imlec', None)
             context.pop('baslik_imlec', None)
     if bundle == 'com.apple.finder':
-        out = _osascript('tell application "Finder"\nset out to ""\nrepeat with f in (selection as alias list)\n'
-                         'set out to out & POSIX path of f & linefeed\nend repeat\nreturn out\nend tell')
-        paths = [line for line in (out or '').splitlines() if line and Path(line).is_file()]
+        out = _osascript('tell application "Finder"\nset picked to (selection as alias list)\n'
+                         'set out to (count of picked) as text\nrepeat with f in picked\n'
+                         'set out to out & linefeed & POSIX path of f\nend repeat\nreturn out\nend tell', exact=True)
+        paths = [path for path in _finder_selection(out) if Path(path).is_file()]
         if paths:
             context['dosyalar'] = paths[:20]
     return context
+
+
+def _finder_selection(out):
+    """Absolute paths of the Finder script's output; [] unless every selected item is accounted for.
+
+    A file name may hold a line feed or any other line separator, so the records are counted: the
+    script prints the item count first, then one LF before each POSIX path. A path holding a line
+    feed yields more records than items and drops the whole selection instead of a guess, and no
+    record is ever read relative to the working directory.
+    """
+    if not isinstance(out, str) or not out:
+        return []
+    count, *records = (out[:-1] if out.endswith('\n') else out).split('\n')  # osascript adds one LF
+    if not re.fullmatch(r'[0-9]{1,6}', count) or int(count) != len(records) or \
+            any(not record.startswith('/') or '\x00' in record for record in records):
+        return []
+    return records
 
 
 def _mac_reader_main(kind):
@@ -2930,10 +3241,14 @@ def windows_context(read_url=True):
                 size = wintypes.DWORD(1024)
                 path = ctypes.create_unicode_buffer(1024)
                 if kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size)):
-                    name = Path(path.value).stem
+                    name = _extracted_unicode(Path(path.value).stem)
             finally:
                 kernel32.CloseHandle(process)
-        context = {'uygulama': name, 'pencere': buffer.value, 'hwnd': int(window or 0), 'schema': 2, 'pid': pid.value, 'pano_sira': _clipboard_sequence()}
+        # A window title is raw UTF-16 (a page sets it through document.title): a lone surrogate half
+        # becomes U+FFFD here, before it crosses JSON to the window and is written as UTF-8.
+        title = _extracted_unicode(buffer.value)
+        context = {'uygulama': name, 'pencere': title, 'hwnd': int(window or 0), 'schema': 2,
+                   'pid': pid.value, 'pano_sira': _clipboard_sequence()}
         point = wintypes.POINT()
         if user32.GetPhysicalCursorPos(ctypes.byref(point)):
             context['imlec'] = [point.x, point.y]  # where the pointer was when the key went down
@@ -2941,7 +3256,7 @@ def windows_context(read_url=True):
             url = windows_browser_url(window, name)
             if url:
                 context['url'] = url
-                context['baslik'] = _win_page_title(buffer.value, name) or None
+                context['baslik'] = _win_page_title(title, name) or None
         return context
     except Exception:
         return {}
@@ -4030,7 +4345,7 @@ def _win_title(hwnd):
     user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
     title = ctypes.create_unicode_buffer(32768)
     user32.GetWindowTextW(hwnd, title, len(title))
-    return title.value
+    return _extracted_unicode(title.value)  # compared with the cleaned title windows_context recorded
 
 
 def windows_enrich(context, cancel=None):
@@ -5191,19 +5506,50 @@ def linux_browser_context(timeout=LINUX_BROWSER_TIMEOUT, cancel=None):
     return context
 
 
+# Clipboard targets a file manager offers for copied files. A web page can write any plain text to the
+# clipboard, but not these, so only they become a file list; `file://` lines in plain text stay text.
+LINUX_FILE_LIST_TYPES = ('text/uri-list', 'x-special/gnome-copied-files')
+
+
+def _linux_clipboard_files():
+    """Paths copied in a file manager; None when the clipboard holds no file list.
+
+    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
+    for a target). The offered targets are listed first, so plain text costs one extra call.
+    """
+    tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
+    if tool:
+        listing, read = [tool, '--list-types'], [tool, '--no-newline', '--type']
+    else:
+        tool = _which('xclip')
+        if not tool:
+            return None
+        read = [tool, '-o', '-selection', 'clipboard', '-t']
+        listing = read + ['TARGETS']
+    offered = set(_tool_text(listing).split())
+    kind = next((kind for kind in LINUX_FILE_LIST_TYPES if kind in offered), None)
+    if not kind:
+        return None
+    # One URI per line (CRLF in text/uri-list); a URI is percent-encoded, so no other separator counts.
+    lines = [line.strip(' \t') for line in re.split(r'\r?\n', _tool_text(read + [kind]))]
+    if kind == 'x-special/gnome-copied-files' and lines and lines[0] in ('copy', 'cut'):
+        lines = lines[1:]
+    paths = [_file_uri_path(line) for line in lines if line and not line.startswith('#')]
+    if not paths or not all(paths):
+        return None
+    return [path for path in paths if Path(path).is_file()]
+
+
 def _linux_clipboard_context():
-    """Portable fallback: one copied link, copied files or plain text."""
+    """Portable fallback: copied files, one copied link or plain text."""
+    files = _linux_clipboard_files()
+    if files is not None:
+        return {'dosyalar': files[:20]} if files else {}  # a folder is not a file to copy into the vault
     text = _linux_clipboard().strip()
     if not text:
         return {}
     if re.fullmatch(r'https?://\S+', text):
         return {'url': text}
-    # File managers copy files as a text/uri-list: one file:// URI per line, '#' lines are comments.
-    lines = [line.strip() for line in text.splitlines()]
-    paths = [_file_uri_path(line) for line in lines if line and not line.startswith('#')]
-    if paths and all(paths):
-        paths = [path for path in paths if Path(path).is_file()]
-        return {'dosyalar': paths[:20]} if paths else {}
     return {'metin': text}
 
 
@@ -6697,11 +7043,9 @@ def _context_line_popup(vault, state=None):
     return popup(vault, json.loads(line.decode('utf-8')), state, root=root)
 
 
-_MAC_FALLBACK_SCRIPT = ('on run argv\n'
-                        'return text returned of (display dialog (item 1 of argv) default answer "" '
+_MAC_FALLBACK_SCRIPT = ('return text returned of (display dialog (item 1 of argv) default answer "" '
                         'with title "Beyne at" buttons {"Vazgec", "Kaydet"} '
-                        'default button "Kaydet" cancel button "Vazgec")\n'
-                        'end run')
+                        'default button "Kaydet" cancel button "Vazgec")')
 
 
 def _popup_fallback(vault, context, state=None):
@@ -6887,6 +7231,37 @@ def saved_hotkey(state):
 
 # ---------------------------------------------------------------- hotkey listeners (macOS & Windows)
 
+WINDOW_CONTEXT_PIPE = 'BEYIN_YAKALA_BAGLAM_STDIN'  # set by the macOS listener: the context waits on stdin
+
+
+def _feed_window(stream, data):
+    """Off the hotkey callback: a large context must not stall the listener on a full pipe."""
+    try:
+        stream.write(data)
+    except OSError:
+        pass  # the window exited first
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _window_context(baglam):
+    """The context the listener handed over; otherwise the window reads it itself."""
+    if os.environ.pop(WINDOW_CONTEXT_PIPE, None) == '1':
+        try:  # never wait on a terminal: only a pipe carries the context
+            raw = b'' if sys.stdin.isatty() else sys.stdin.buffer.read(WIN_MESSAGE_LIMIT + 1)
+            context = json.loads(raw) if 0 < len(raw) <= WIN_MESSAGE_LIMIT else None
+        except (OSError, ValueError, AttributeError):
+            context = None
+        if isinstance(context, dict):
+            return context
+    if baglam:  # a listener copy from before the pipe keeps running until the next `kur`
+        return json.loads(baglam)
+    return gather_context()
+
+
 def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
     """Carbon RegisterEventHotKey: global, no Accessibility permission, standard library only."""
     import ctypes
@@ -6918,8 +7293,14 @@ def listen_mac(vault, script, keycode=11, modifiers=0x1000 | 0x800):
             context = mac_context()
             # Prefer the vault copy so an update reaches the window without reinstalling the listener.
             current = Path(vault) / '.claude/scripts' / Path(script).name
-            subprocess.Popen([sys.executable, str(current if current.is_file() else script), 'pencere', '--vault', str(vault), '--baglam', json.dumps(context)],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            # The page URL, title and Finder paths go over a pipe, never argv: any local account reads
+            # argv with ps while the window is open. The marker is in the environment, so a window from
+            # before the pipe (after a rollback) ignores it and reads the context itself.
+            window = subprocess.Popen([sys.executable, str(current if current.is_file() else script), 'pencere', '--vault', str(vault)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      start_new_session=True, env=dict(os.environ, **{WINDOW_CONTEXT_PIPE: '1'}))
+            threading.Thread(target=_feed_window, args=(window.stdin, json.dumps(context).encode('ascii')),
+                             daemon=True).start()
         except Exception:
             pass
         return 0
@@ -8326,6 +8707,8 @@ def clipper_template(inbox_path=None):
             {'name': 'yakalandi', 'value': '{{date|date:"YYYY-MM-DDTHH:mm:ssZ"}}', 'type': 'text'},
             {'name': 'arac', 'value': 'web-clipper', 'type': 'text'},
             {'name': 'visibility', 'value': 'internal', 'type': 'text'},
+            # The card carries a third-party page: keep it out of automatic context.
+            {'name': 'trust', 'value': 'untrusted', 'type': 'text'},
         ],
         'triggers': [],
     }
@@ -8508,6 +8891,13 @@ def _windows_link_hotkey(spec):
     return flags << 8 | key
 
 
+def _windows_powershell():
+    """Windows PowerShell by its absolute System32 path. A bare `powershell.exe` is looked up in the
+    current folder (usually the vault) before System32, so a file planted there would run instead."""
+    return os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'WindowsPowerShell',
+                        'v1.0', 'powershell.exe')
+
+
 def _windows_shortcut(path, target, arguments, hotkey=None):
     """Write a .lnk through the shell's own link object, which keeps every character.
 
@@ -8537,7 +8927,7 @@ def _windows_shortcut(path, target, arguments, hotkey=None):
     lines.append('$l.Save()')
     encoded = base64.b64encode('\n'.join(lines).encode('utf-16le')).decode('ascii')
     try:
-        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+        subprocess.run([_windows_powershell(), '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
                        check=True, capture_output=True, timeout=60, creationflags=NO_WINDOW)
         if not path.is_file() or not path.stat().st_size:
             raise OSError('Windows kisayol dosyasi olusturulamadi.')
@@ -8727,12 +9117,13 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         inbox_rel, left = previous, []  # one spelling for one folder (NFC typed for an NFD name, letter case)
     else:  # cards are never moved for the user; the ones still queued in the old folder are reported
         left = [card for card in cards(vault, folder=vault / previous) if card['meta'].get('durum') != 'islendi']
+    # A real folder inside the vault, no link on the way, or _LinkedFolder before the hotkey is touched.
+    folder = _confined_folder(vault, vault / inbox_rel)
     if hotkey and os.name == 'nt' and sys.platform == 'win32':
         _windows_stop_listener()
-    folder = vault / inbox_rel
-    folder.mkdir(parents=True, exist_ok=True)
     template = folder / (TEMPLATE_NAME.replace(' ', '-').lower() + '-web-clipper.json')
-    template.write_text(json.dumps(clipper_template(inbox_rel), ensure_ascii=False, indent='\t') + '\n', encoding='utf-8')
+    # Replaced, never written through: a link planted under this name is swapped for the file.
+    _atomic_text(template, json.dumps(clipper_template(inbox_rel), ensure_ascii=False, indent='\t') + '\n')
     script = Path(__file__).resolve()
     done = {'status': 'kuruldu', 'klasor': inbox_rel, 'web_clipper_sablonu': template.relative_to(vault).as_posix(),
             'kisayol': None, 'gonder_menusu': False, 'skill': []}
@@ -8742,24 +9133,57 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
     if (vault / 'beyin.py').is_file():
         prefix = 'python3 beyin.py yakala'
     elif vault in script.parents:
-        prefix = 'python3 ' + script.relative_to(vault).as_posix() + ' --vault .'
+        prefix = 'python3 ' + _shell_arg(script.relative_to(vault).as_posix()) + ' --vault .'
     else:
-        prefix = 'python3 "' + str(script) + '" --vault .'
+        prefix = 'python3 ' + _shell_arg(script) + ' --vault .'
+    # The folder name is vault content: shown on one line and outside no code span of the skill.
+    shown = ''.join(' ' if char == '`' or unicodedata.category(char) in ('Cc', 'Zl', 'Zp') else char
+                    for char in inbox_rel)
+    # One pass: neither replacement sees the other's output (the quoted engine path may hold the default name).
+    text = re.sub('python3 beyin\\.py yakala|📥 000-Inbox/Yakala',
+                  lambda found: prefix if found.group(0).startswith('python3') else shown, SKILL_MD)
+    # Written only into real folders inside the vault, the rule `kaldir` uses: a skill folder or
+    # SKILL.md that is a link (to another vault, the global skills, a missing file) is left alone.
+    import stat
+    canonical, agents_real, ours, skipped = vault / '.agents/skills/beyin-yakala', False, False, []
     for root in ('.agents', '.claude'):
-        skill = vault / root / 'skills/beyin-yakala/SKILL.md'
-        if skill.exists() and SKILL_MARK not in skill.read_text(encoding='utf-8', errors='ignore'):
-            continue  # the user's own skill with this name stays untouched
-        folder_skill = skill.parent
-        if root == '.claude' and not os.path.lexists(folder_skill) and _links_skills(folder_skill.parent):
-            try:  # vaults that keep one source under .agents and link it from .claude
-                folder_skill.symlink_to(Path('../../.agents/skills/beyin-yakala'), target_is_directory=True)
+        skills = vault / root / 'skills'
+        folder_skill = skills / 'beyin-yakala'
+        skill = folder_skill / 'SKILL.md'
+        if root == '.claude' and agents_real and os.path.lexists(folder_skill) and \
+                folder_skill.resolve() == canonical.resolve():
+            if ours:  # vaults that keep one source under .agents and link it from .claude
                 done['skill'].append(folder_skill.relative_to(vault).as_posix() + ' -> .agents')
-                continue
-            except OSError:
-                pass
-        folder_skill.mkdir(parents=True, exist_ok=True)
-        skill.write_text(SKILL_MD.replace('python3 beyin.py yakala', prefix).replace('📥 000-Inbox/Yakala', inbox_rel), encoding='utf-8', newline='\n')
+            continue
+        try:
+            if root == '.claude' and not os.path.lexists(folder_skill) and _links_skills(_confined_folder(vault, skills)):
+                if not ours:
+                    continue  # the one source under .agents is not Yakala's
+                try:
+                    folder_skill.symlink_to(Path('../../.agents/skills/beyin-yakala'), target_is_directory=True)
+                    done['skill'].append(folder_skill.relative_to(vault).as_posix() + ' -> .agents')
+                    continue
+                except OSError:
+                    pass
+            _confined_folder(vault, folder_skill)
+        except _LinkedFolder:
+            skipped.append(folder_skill.relative_to(vault).as_posix())
+            continue
+        agents_real = agents_real or root == '.agents'
+        try:
+            info = os.lstat(skill)
+        except FileNotFoundError:
+            info = None
+        if info is not None and (_is_link(info) or not stat.S_ISREG(info.st_mode)):
+            skipped.append(folder_skill.relative_to(vault).as_posix())
+            continue
+        if info is not None and SKILL_MARK not in skill.read_text(encoding='utf-8', errors='ignore'):
+            continue  # the user's own skill with this name stays untouched
+        _atomic_text(skill, text)
+        ours = ours or root == '.agents'
         done['skill'].append(skill.relative_to(vault).as_posix())
+    if skipped:
+        done['skill_atlandi'] = skipped
     if hotkey and sys.platform == 'darwin':
         # The listener runs from a copy outside the vault: a synced folder may evict the original.
         runner = state / 'yakala' / script.name
@@ -8882,7 +9306,10 @@ def uninstall(vault, state):
         if folder.parent.resolve() != folder.parent:
             continue
         if folder.is_symlink():
-            if root != '.agents' and folder.resolve() == canonical:
+            # Only a link to Yakala's own skill: one to the user's unmarked skill of this name stays.
+            mark = canonical / 'SKILL.md'
+            if root != '.agents' and folder.resolve() == canonical and mark.resolve() == mark and mark.is_file() and \
+                    SKILL_MARK in mark.read_text(encoding='utf-8', errors='ignore'):
                 folder.unlink()
                 removed.append(root + '/skills/beyin-yakala')
             continue
@@ -10891,7 +11318,7 @@ def _agent_executable(client, configured=None):
         found = supplied
     else:
         names = (client + '.exe', client + '.cmd', client) if windows else (client,)
-        found = next((value for name in names if (value := shutil.which(name))), None)
+        found = _which(*names)  # PATH folders only, never the current folder
     if not found:
         raise FileNotFoundError('Ajan istemcisi bulunamadi: ' + client)
     if windows and str(found).startswith(('\\\\', '//')):
@@ -10917,7 +11344,7 @@ def _agent_executable(client, configured=None):
     script = launcher.parent.joinpath('node_modules', *scripts[client])
     node_name = 'node.exe' if windows else 'node'
     sibling = launcher.with_name(node_name)
-    node_found = str(sibling) if sibling.is_file() else shutil.which(node_name)
+    node_found = str(sibling) if sibling.is_file() else _which(node_name)
     if not script.is_file() or not node_found:
         raise FileNotFoundError('Bilinen npm ajan duzeni ya da Node bulunamadi.')
     node = Path(node_found).absolute()
@@ -11207,7 +11634,40 @@ _AGENT_PRIVATE_WORDS = frozenset(('token', 'tokens', 'apikey', 'apikeys', 'passp
 
 
 def _agent_private_name(name):
-    return any(SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS for word in _name_words(name))
+    """Sensitive by word, also after the folding a case-insensitive volume does: `ſ` opens `s`,
+    `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as `secrets`/`Passwords`."""
+    folded = unicodedata.normalize('NFKC', str(name)).casefold()
+    return any(SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS
+               for spelling in (name, folded) for word in _name_words(spelling))
+
+
+def _agent_disk_parts(root, parts):
+    """The names the directory entries really carry for a vault-relative path.
+
+    A case-insensitive volume (APFS, NTFS, casefold ext4) opens `ſecrets/a.md` as `secrets/a.md`,
+    and Path.resolve keeps the caller's spelling on POSIX. Name rules judge the entry, never the
+    request: an exact entry keeps its name, any other spelling is matched by file identity.
+    """
+    current, names = Path(root).resolve(), []
+    for part in parts:
+        wanted = os.lstat(current / part)
+        found = None
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.name == part:
+                    found = part
+                    break
+                try:  # a filesystem without file identities (st_ino 0) never matches by identity
+                    if (found is None and wanted.st_ino and entry.inode() == wanted.st_ino and
+                            os.path.samestat(entry.stat(follow_symlinks=False), wanted)):
+                        found = entry.name
+                except OSError:
+                    continue
+        if found is None:
+            raise ValueError('The note name could not be matched to its directory entry.')
+        names.append(found)
+        current = current / found
+    return names
 
 
 def _agent_reparse(path):
@@ -11374,33 +11834,41 @@ def _agent_attachment_store(vault, parts, job=None, state=None, cache=None):
     return None
 
 
-def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None):
+def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None, listed=False):
+    """`listed`: the path was taken from a directory walk, so its names are the entries' own."""
     parts = _agent_parts(path)
     controls = ('AGENTS.md', 'CLAUDE.md', '.agents/skills/beyin-yakala/SKILL.md',
                 '.claude/skills/beyin-yakala/SKILL.md')
     card_parts = _agent_parts(job['card_path']) if job else []
 
-    def check_names(components):
+    def check_names(components, requested=(False, False)):
         special = '/'.join(components) in controls
         raw = bool(job) and list(components) == card_parts[:-1] + [RAW, job['card_id'] + '.md']
         source = bool(job) and (list(components) == card_parts or raw or
                                 list(components[:-1]) == card_parts[:-1] + [FILES])
+        # The entries' own spelling of the path already judged as this job's card keeps its exemption.
+        raw, source = raw or requested[0], source or requested[1]
         # Only source filenames are exempt; attachment links are checked below.
         if not special and (any(part.startswith('.') and not (raw and part == RAW) for part in components) or
                             any(_agent_private_name(part) for part in (components[:-1] if source else components))):
             raise ValueError('Hidden and sensitive notes are not available to this job.')
         if Path(components[-1]).suffix.lower() not in ('.md', '.txt'):
             raise ValueError('Only Markdown and plain-text notes can be read.')
-        return raw
+        return raw, source
 
-    raw = check_names(parts)
+    raw = check_names(parts)[0]
     target = _agent_checked_path(vault, parts)
     if not target.is_file():
         raise ValueError('Note is missing or is not a regular file.')
     # Windows resolves 8.3 aliases to their long names. Validate that spelling too;
     # a harmless-looking alias must not expose a hidden/sensitive real directory.
     canonical = target.resolve().relative_to(Path(vault).resolve()).parts
-    raw = check_names(canonical) or raw
+    resolved = check_names(canonical)
+    raw = resolved[0] or raw
+    # POSIX resolve keeps the caller's spelling, and a case-insensitive volume opens `ſecrets/`
+    # or `Paßwords/` as the real folder: judge the names the entries carry too (search walks them).
+    if not listed:
+        check_names(_agent_disk_parts(vault, canonical), resolved)
     if raw:
         _agent_read_note(_agent_checked_path(vault, card_parts), own=True)
     # Check the resolved store, including Windows 8.3/case aliases, while allowing an
@@ -11413,10 +11881,96 @@ def _agent_safe_note(vault, path, job=None, *, state=None, store_cache=None):
                 target.parent != store):
             raise ValueError('Only this card\'s attached text files are available.')
         card = _agent_checked_path(vault, card_parts)
-        body = _agent_read_note(card, own=True)
-        if path not in re.findall(r'\[\[([^\]\r\n]+)\]\]', body):
+        text = _agent_read_note(card, own=True)
+        if path not in _agent_card_attachments(text) or _agent_attachment_elsewhere(vault, card, target, text):
             raise ValueError('The requested file is not attached to this card.')
     return target
+
+
+_AGENT_FILES_HEADING = re.compile(r'## Dosyalar[ \t]*')
+_AGENT_FILES_LINK = re.compile(r'- \[\[([^\]\r\n]+)\]\][ \t]*')
+_AGENT_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
+
+
+def _agent_card_attachments(text, claims=False):
+    """Store files the host attached to a card.
+
+    The store is shared by every card in the folder, so a link in the body alone does not attach
+    a file. Yakala records what it copied in the `ekli_dosyalar` frontmatter list. A card written
+    before that list keeps its `- [[...]]` lines under `## Dosyalar` (captured text is quoted line
+    by line there), except a Web Clipper card: the page writes its body, headings included.
+    `claims`: every listed line counts, so a rival card's claim is never missed.
+    """
+    meta, body = _agent_card_text(text)
+    links = _attached_files(meta)
+    clipped = (str(meta.get('arac') or '').strip().casefold() == 'web-clipper' or
+               _CLIPPER_SECTION.search(body) is not None)
+    if clipped and not claims:
+        return links
+    inside = False
+    for line in body.splitlines():
+        if _AGENT_HEADING.match(line):
+            inside = bool(_AGENT_FILES_HEADING.fullmatch(line))
+        elif inside:
+            match = _AGENT_FILES_LINK.fullmatch(line)
+            if match:
+                links.append(match.group(1))
+    return links
+
+
+def _agent_card_text(text):
+    try:
+        return _parse_card_text(text)
+    except RecursionError as exc:  # frontmatter JSON nested too deep: no list can be read from it
+        raise ValueError('Card frontmatter could not be read.') from exc
+
+
+def _agent_capture_identity(meta):
+    """Host-written identity of a capture: a sync conflict copy or an Obsidian copy shares it."""
+    stamp = str(meta.get('yakalandi') or '').strip()
+    return (frozenset(_capture_ids(meta)),
+            (stamp, str(meta.get('url') or '').strip(), str(meta.get('baslik') or '').strip()) if stamp else None)
+
+
+def _agent_attachment_elsewhere(vault, card, target, text):
+    """True when another capture in this card's folder lists the same stored file.
+
+    Each capture copies its files under a fresh name and lists them on one card. A file another
+    capture claims was attached by it; a planted claim never opens its file. Identity, not
+    spelling, decides. A copy of this same capture is not a rival. Every card is checked, as
+    `cards()` reads them all; a card that cannot be read fails closed instead of losing its claim.
+    """
+    import stat
+    own, wanted = os.lstat(card), os.lstat(target)
+    ids, stamp = _agent_capture_identity(_agent_card_text(text)[0])
+    markers = (b'## Dosyalar', ATTACHED_FILES.encode('ascii'))
+    with os.scandir(Path(card).parent) as entries:
+        for entry in entries:
+            if entry.name.startswith('.') or Path(entry.name).suffix.lower() != '.md':
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or os.path.samestat(info, own):
+                    continue
+                with open(entry.path, 'rb') as handle:
+                    data = handle.read()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise ValueError('The attachment owner could not be verified.') from exc
+            if not any(marker in data for marker in markers):
+                continue  # a clipped page or a plain card: no claim, no decoding
+            other = data.decode('utf-8-sig', 'replace')
+            rival_ids, rival_stamp = _agent_capture_identity(_agent_card_text(other)[0])
+            if (ids & rival_ids) or (stamp is not None and stamp == rival_stamp):
+                continue
+            for link in _agent_card_attachments(other, claims=True):
+                try:
+                    if os.path.samestat(os.lstat(Path(vault).joinpath(*_agent_parts(link))), wanted):
+                        return True
+                except (OSError, ValueError):
+                    continue
+    return False
 
 
 def _agent_read_text(path, limit=_AGENT_NOTE_BYTES):
@@ -11457,16 +12011,19 @@ def _agent_yaml_scalar(raw):
     return value
 
 
-def _agent_read_note(path, own=False):
+def _agent_read_note(path, own=False, trust=None):
     """Honor explicit scalar privacy metadata, in addition to the filename/path deny rules.
 
     `visibility: private` keeps a note out of hook context (audience "internal"); it stays out of
     this job too, except for the job's own card, raw text, attachments and result notes (`own`).
     Accept canonical JSON frontmatter and bounded flat YAML, not a general YAML parser.
     Ambiguous/duplicate privacy metadata must not silently become an unrestricted note.
+    A first line sync reads as an opener (leading BOMs or whitespace) is refused, not read as body.
+    `trust`, a dict, receives `untrusted`: the note carries a marker the store keeps out of context.
     """
     text = _agent_read_text(path)
-    if text.startswith('---'):
+    first = _AGENT_FIRST_LINE.match(text).group(0)
+    if text.startswith('---') or first.lstrip('\ufeff').strip() == '---':
         if not re.match(r'\A---[ \t]*\r?\n', text):
             raise ValueError('Unsupported frontmatter opening delimiter.')
         closing = re.search(r'(?m)^---[ \t]*\r?$', text[3:])
@@ -11495,8 +12052,10 @@ def _agent_read_note(path, own=False):
             for line in text[3:end].splitlines():
                 if not line.strip() or line.lstrip().startswith('#'):
                     continue
-                if owner and re.match(r'^\s*-(?:\s|$)', line):  # YAML allows zero-indent items
-                    continue  # an item of that list; a policy key never owns one (empty value fails)
+                item = re.match(r'^\s*-(?:\s+(.*))?$', line) if owner else None  # YAML allows zero-indent items
+                if item:  # an item of that list; a policy key never owns one (empty value fails)
+                    pairs[-1][1].append(item.group(1) or '')
+                    continue
                 match = re.match(r'''^("(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[\w-]+):\s?(.*)$''', line)
                 if not match:
                     raise ValueError('Unsupported frontmatter cannot be safely read in the background.')
@@ -11511,7 +12070,7 @@ def _agent_read_note(path, own=False):
                 else:
                     # Non-policy flat metadata can contain the JSON arrays emitted by _dump.
                     # Keys still use the strict decoder so escapes cannot hide a privacy key.
-                    value = raw.strip()
+                    value = raw.strip() or []
                     owner = not value
                 pairs.append((key, value))
             metadata = unique(pairs)
@@ -11526,7 +12085,59 @@ def _agent_read_note(path, own=False):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
         if not own and (metadata.get('visibility') == 'private' or _agent_index_private(text)):
             raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
+        if trust is not None:
+            trust['untrusted'] = _agent_untrusted(metadata, text)
     return text
+
+
+# str.splitlines boundaries, as sync splits the first line of a note.
+_AGENT_FIRST_LINE = re.compile('[^\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]*')
+_AGENT_UNTRUSTED_YES = frozenset(('true', 'yes', '1', 'on', 'evet'))
+_AGENT_TRUSTED_NO = frozenset(('false', 'no', '0', 'off', 'hayir'))
+
+
+def _agent_marker_words(value):
+    """Folded items of a trust field: a scalar, a list or a flat YAML `[a, b]` list."""
+    if isinstance(value, str):
+        value = value.strip()
+        value = value[1:-1].split(',') if value.startswith('[') and value.endswith(']') else [value]
+    elif not isinstance(value, list):
+        value = [value]
+    words = []
+    for item in value:
+        if isinstance(item, bool):
+            item = 'true' if item else 'false'
+        elif isinstance(item, (int, float)):
+            item = str(item)
+        if not isinstance(item, str):
+            continue
+        item = re.split(r'\s+#', item.strip(), maxsplit=1)[0].strip()
+        if len(item) > 1 and item[0] == item[-1] and item[0] in '"\'':
+            item = item[1:-1]
+        words.append(unicodedata.normalize('NFKC', item).strip().casefold().replace('\u0307', '').translate(_TR_FOLD))
+    return words
+
+
+def _agent_untrusted(metadata, text):
+    """The untrusted markers the store keeps out of automatic context, read from the strict header:
+    `trust`, `status`/`durum` or `kind` untrusted, `trusted: false`, `untrusted: true`, an untrusted
+    source. A Yakala card holds captured page or app text, so it is untrusted too. Sync's own reading
+    of the note is asked as well, so a marker it learns to read is never labelled trusted here."""
+    def words(key):
+        return _agent_marker_words(metadata[key]) if key in metadata else []
+
+    if (any('untrusted' in words(key) for key in ('trust', 'status', 'durum', 'kind')) or
+            any(word in _AGENT_TRUSTED_NO for word in words('trusted')) or
+            any(word in _AGENT_UNTRUSTED_YES for word in words('untrusted')) or
+            any(word in ('untrusted', 'guvenilmeyen') for word in words('kaynak_guveni')) or
+            'yakala' in words('tur')):
+        return True
+    try:
+        from beyin_v3 import _untrusted
+        from beyin_v3_sync import parse
+        return bool(_untrusted(parse(text)[0]))
+    except (ImportError, TypeError, ValueError, AttributeError, RecursionError):
+        return False
 
 
 def _agent_index_private(text):
@@ -11618,17 +12229,18 @@ def _agent_note_search(vault, query, state=None):
             scanned += 1
             if scanned > 5000 or byte_count > 20 * 1024 * 1024:
                 return {'matches': matches, 'truncated': True, 'scanned': scanned - 1}
-            path = Path(directory) / name
+            path, trust = Path(directory) / name, {}
             try:
-                text = _agent_read_note(_agent_safe_note(vault, path.relative_to(vault).as_posix(),
-                                                       state=state, store_cache=store_cache))
+                text = _agent_read_note(_agent_safe_note(vault, path.relative_to(vault).as_posix(), state=state,
+                                                       store_cache=store_cache, listed=True), trust=trust)
             except (OSError, ValueError, UnicodeError):
                 continue
             byte_count += len(text.encode('utf-8'))
             at = _agent_search_fold(text).find(needle)
             if at >= 0 or needle in _agent_search_fold(name):
                 matches.append({'path': path.relative_to(vault).as_posix(),
-                                'snippet': text[max(0, at - 80):max(0, at - 80) + 300]})
+                                'snippet': text[max(0, at - 80):max(0, at - 80) + 300],
+                                'source_trust': 'untrusted' if trust.get('untrusted') else 'vault-data'})
                 if len(matches) == 30:
                     return {'matches': matches, 'truncated': True, 'scanned': scanned}
     return {'matches': matches, 'truncated': False, 'scanned': scanned}
@@ -13238,9 +13850,10 @@ def _agent_dispatch_tool(vault, state, job_id, name, arguments):
                          'otherwise complete with approval_required. Do not encode vault text into URLs.')
     if name == 'read_note':
         path = _agent_safe_note(vault, arguments['path'], job, state=state)
-        origin = _agent_note_origin(vault, path, job)
-        return {'path': arguments['path'], 'text': _agent_read_note(path, own=origin != 'vault'),
-                'source_trust': 'untrusted' if origin == 'source' else 'vault-data'}
+        origin, trust = _agent_note_origin(vault, path, job), {}
+        text = _agent_read_note(path, own=origin != 'vault', trust=trust)
+        return {'path': arguments['path'], 'text': text,
+                'source_trust': 'untrusted' if origin == 'source' or trust.get('untrusted') else 'vault-data'}
     if name == 'search_notes':
         return _agent_note_search(vault, arguments['query'], state=state)
     if name == 'fetch_source':
@@ -13908,6 +14521,9 @@ def human(result, command):
             lines.append('UYARI: ' + result['pano_uyarisi'])
         if command == 'kisayol':
             return '\n'.join(lines)
+        if result.get('skill_atlandi'):
+            lines.append('UYARI: skill yazilmadi (sembolik bag ya da vault disina cikan yol, dokunulmadi): ' +
+                         ', '.join(result['skill_atlandi']))
         if result.get('onceki_klasorde_kalan'):
             lines.append('UYARI: ' + str(result['onceki_klasorde_kalan']) + ' kart eski klasorde kaldi (' + result['onceki_klasor'] +
                          '); tasinmadi. Islenmeleri icin yeni klasore tasi: ' + result['klasor'])
@@ -14117,8 +14733,7 @@ def main(argv=None, vault=None, state=None):
                     os._exit(0)
                 return 0  # protocol endpoint, not a second JSON CLI response
         else:
-            context = json.loads(args.baglam) if getattr(args, 'baglam', None) else gather_context()
-            result = popup(vault, context, state)
+            result = popup(vault, _window_context(getattr(args, 'baglam', None)), state)
     elif command == 'dinle':
         if sys.platform == 'darwin':
             listen_mac(vault, Path(__file__).resolve(), args.keycode, args.mods)
@@ -14132,7 +14747,7 @@ def main(argv=None, vault=None, state=None):
             if re.match(r'^https?://', item) and not url:
                 url = item
             elif Path(item).expanduser().is_file():
-                files.append(item)
+                files.append(Path(item).expanduser().absolute())  # relative to where the command runs
             else:
                 texts.append(item)
         text = args.metin or ('\n'.join(texts) if texts else None)

@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
 """Project-local lifecycle adapter; persists metadata, never transcript text."""
+import sys
+if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
+    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
+    # serves only Beyin's own modules.
+    sys.path.append(sys.path.pop(0))
+    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    try:
+        import beyin_v3_import_guard
+        beyin_v3_import_guard.protect(sys.path[-1])
+    except ImportError:  # run alone, outside the installed folder
+        pass
+    sys.dont_write_bytecode = _bytecode
+    del _bytecode
 import argparse
 import errno
 import hashlib
@@ -993,10 +1007,16 @@ def drain_queue(vault, state, maintenance=False):
             recent = (gaps.get('receipt_coverage') or {}).get('last_7d') or {}
             result['recent_missing_receipts'] = recent.get('missing', 0)
             result['recent_no_observed_edit'] = recent.get('missing_no_observed_edit', recent.get('no_observed_edit', 0))
-        from beyin_v3_skills import sync_skills
-        skills = sync_skills(vault, state)
         # Skill mirroring owns no queued event, so its outcome is reported for
         # attention but never withholds acknowledgement of drained source events.
+        # A failure (a looping or broken skills root link in vault content, for
+        # one) is reported the same way instead of failing the whole drain.
+        try:
+            from beyin_v3_skills import sync_skills
+            skills = sync_skills(vault, state)
+        except Exception as exc:
+            skills = {"conflicts": ["skill-sync"]}
+            result = dict(result, skill_error=type(exc).__name__)
         if skills.get("conflicts"):
             result = dict(result, skill_conflicts=skills["conflicts"])
         if skills.get("unmanaged"):

@@ -732,10 +732,67 @@ def _project_companion_dirs(vault, state=None):
     return dirs
 
 
+# Front matter read to decide whether a handoff file is withheld; a longer one is withheld unread.
+FRONT_MATTER_READ = 65536
+
+
+def _front_matter_withheld(path):
+    """True when the file's own front matter keeps it out of automatic context, read now.
+
+    The index answers for the last sync; a note marked private or untrusted after it must not
+    wait for the next one. Missing front matter keeps the internal default. Front matter that
+    cannot be read or parsed has unknown visibility and is withheld like a private one."""
+    from beyin_v3 import _untrusted, effective_visibility
+    from beyin_v3_sync import parse
+    try:
+        with Path(path).open(encoding='utf-8', newline='') as source:
+            head = source.read(FRONT_MATTER_READ)
+        lines = head.splitlines(keepends=True)
+        if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+            return False
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
+        if end is None:
+            return True
+        meta, _ = parse(''.join(lines[:end + 1]))
+    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+        return True
+    return effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta)
+
+
+def _withheld_sources(vault, state, sources):
+    """Vault-relative companion files the opening must not name (F3, the #964 rule).
+
+    A file is withheld when the index keeps it out of default context (the visibility and
+    trust gate of _hidden_ref_sources, unreadable sources, excluded directories) or when its
+    current front matter does. Only over-limit files are asked, so a vault within its limits
+    costs no read. Any failure of the index read withholds every file asked about."""
+    sources = sorted(set(sources))
+    if not sources:
+        return set()
+    from beyin_v3_hygiene import sensitive_source
+    withheld = {source for source in sources if sensitive_source(source)}
+    if state is not None:
+        database = Path(state) / 'memory.sqlite3'
+        if database.is_file():
+            import sqlite3
+            from contextlib import closing
+            try:
+                from beyin_v3_projections import _hidden_ref_sources
+                with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+                    withheld |= _hidden_ref_sources(db, sources, vault)
+            except Exception:
+                return set(sources)
+    withheld |= {source for source in sources if source not in withheld
+                 and _front_matter_withheld(Path(vault) / source)}
+    return withheld
+
+
 def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False):
     """Read-only size report of the companion sources; limited files say whether they are over.
 
     If include_projects is True, also scan project directories that contain companion files.
+    An over-limit file the opening withholds (private, untrusted, excluded) carries
+    withheld=True; hygiene_notice counts it without a path and doctor still names it.
     """
     vault = Path(vault).resolve()
     target = directory(vault) if target is None else target
@@ -763,15 +820,23 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
             report['status'] = 'over_limit'
         return report
 
+    def mark_withheld(reports):
+        over = {(Path(r['directory']) / name).as_posix(): r['files'][name] for r in reports for name in r['over_limit']}
+        for source in _withheld_sources(vault, state, over):
+            over[source]['withheld'] = True
+
     # Main companion directory
     main_report = scan_dir(target, 'main')
     if not include_projects or main_report.get('status') == 'ambiguous_directory':
+        if main_report.get('status') != 'ambiguous_directory':
+            mark_withheld([main_report])
         return main_report
 
     project_dirs = _project_companion_dirs(vault, state=state)
     project_reports = []
     for pdir in project_dirs:
         project_reports.append(scan_dir(pdir, 'project'))
+    mark_withheld([main_report, *project_reports])
 
     # Combine reports
     combined = {
@@ -954,17 +1019,22 @@ def hygiene_notice(report, rules=None, *, parallel=False):
         rules = report['rules']
     lines = []
     if report and isinstance(report, dict):
+        # A file the opening withholds is counted, never named (#964): its path, like its body,
+        # stays out of automatic context. doctor, a local command, names it.
+        withheld = 0
         # Main companion directory over-limit files
         over = []
         for name in report.get('over_limit', []):
             # Skip project entries (they have directory/ prefix)
             if '/' not in name:
                 files = report.get('files', {})
-                if name in files:
+                if name in files and files[name].get('withheld'):
+                    withheld += 1
+                elif name in files:
                     over.append(f'{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
         if over:
             python = 'py -3' if sys.platform == 'win32' else 'python3'
-            if parallel and 'Last-Session.md' in report.get('over_limit', []):
+            if parallel and any(item.startswith('Last-Session.md is ') for item in over):
                 chars = report['files']['Last-Session.md']['chars']
                 suggested = ((chars + 999) // 1000) * 1000
                 if suggested <= LIMIT_RANGE[1]:
@@ -984,6 +1054,9 @@ def hygiene_notice(report, rules=None, *, parallel=False):
             for name in proj.get('over_limit', []):
                 if name not in files:
                     continue
+                if files[name].get('withheld'):
+                    withheld += 1
+                    continue
                 prefix = (f'Memory hygiene: {proj["directory"]}/{name} is {files[name]["chars"]} chars '
                           f'(limit {files[name]["limit"]}). ')
                 if parallel and name == 'Last-Session.md':
@@ -991,6 +1064,11 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                     lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
                 else:
                     lines.append(prefix + 'Move old entries verbatim to a separate archive note.\n')
+        if withheld:
+            noun = 'file is over its limit' if withheld == 1 else 'files are over their limits'
+            pronoun = 'it' if withheld == 1 else 'them'
+            lines.append(f'Memory hygiene: {withheld} private or untrusted handoff {noun}; '
+                         f'`beyin.py doctor --human` names {pronoun} locally.\n')
     if rules and rules.get('clipped'):
         share = rules.get('share', 0)
         chars = rules.get('chars', 0)
@@ -1145,7 +1223,10 @@ def without_v2_window(text):
 # A rule and the story of why it exists share one list item in the V2 format
 # (`- **kural:** ... **neden:** ...`). When the rules do not fit their share of the opening,
 # the reasons go first so more rules arrive whole (#177); the rule sentences stay verbatim.
-REASON = re.compile(r'(?:\n[ \t]*|[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
+# The blanks before the marker are taken from the start of their run only (`(?<![ \t])`): a
+# match found from inside a run would start earlier anyway, and retrying every offset of a long
+# run of blanks made one scan quadratic, long enough for the client to kill the opening hook.
+REASON = re.compile(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
                     r'.*?(?=\n[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#)|\n[ \t]*\n|\n?\Z)', re.S | re.I)
 
 
@@ -1175,7 +1256,9 @@ def without_reasons(text):
 
 RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
 FENCE = re.compile(r'[ \t]{0,3}(`{3,}|~{3,})')
-SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):\s*([^\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
+# A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
+# scanning to the end of the text again for every tag; rule_scopes strips the value itself.
+SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*([a-zA-Z0-9_\-]+(?:\s*,\s*[a-zA-Z0-9_\-]+)*))')
 
 
 def scope_key(value):
@@ -1258,36 +1341,29 @@ def rule_starts(text):
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
 PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
 ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+INLINE_RUN = re.compile(r'`+')
 
 
 def _inline_spans(line):
     """(start, end) of each Markdown inline code span (`...`, ``...``) on one line. A backtick
-    run with no run of the same length after it is a literal."""
-    spans, i, n = [], 0, len(line)
-    while i < n:
-        if line[i] != '`':
-            i += 1
-            continue
-        end = i
-        while end < n and line[end] == '`':
-            end += 1
-        j, close = end, None
-        while j < n:
-            if line[j] != '`':
-                j += 1
-                continue
-            k = j
-            while k < n and line[k] == '`':
-                k += 1
-            if k - j == end - i:
-                close = k
-                break
-            j = k
+    run with no run of the same length after it is a literal.
+
+    Each run's next run of the same length is found once, from the right, so a line of runs
+    that never close (lengths k, k-1, ..., 1) is not rescanned to its end for every opener."""
+    runs = [match.span() for match in INLINE_RUN.finditer(line)]
+    following, nearest = [None] * len(runs), {}
+    for index in range(len(runs) - 1, -1, -1):
+        size = runs[index][1] - runs[index][0]
+        following[index] = nearest.get(size)
+        nearest[size] = index
+    spans, index = [], 0
+    while index < len(runs):
+        close = following[index]
         if close is None:
-            i = end
+            index += 1
         else:
-            spans.append((i, close))
-            i = close
+            spans.append((runs[index][0], runs[close][1]))
+            index = close + 1
     return spans
 
 
@@ -1601,7 +1677,8 @@ OWN_CARD_HEADER = ("This session's own handoff card (after compaction; data, not
 
 
 # `beyin.py checkpoint` ends its card heading with a replay marker after the session digest.
-CHECKPOINT_HEADING_MARKER = re.compile(r'[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
+# Its blanks are taken from the start of their run only, as in REASON: linear on a long run.
+CHECKPOINT_HEADING_MARKER = re.compile(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
 
 
 def own_card_span(text, short):
@@ -1610,12 +1687,17 @@ def own_card_span(text, short):
         return None
     starts = headings(text, 2)
     for index, start in enumerate(starts):
-        line = CHECKPOINT_HEADING_MARKER.sub('', text[start:].split('\n', 1)[0].rstrip())
+        # Only the heading line, searched inside this card: looking past the card for every
+        # heading is quadratic. headings() also ends a line at '\r', U+2028 and the other
+        # splitlines() ends, so a card without '\n' takes its first such line.
+        end = starts[index + 1] if index + 1 < len(starts) else len(text)
+        stop = text.find('\n', start, end)
+        line = text[start:stop] if stop >= 0 else (text[start:end].splitlines() or [''])[0]
+        line = CHECKPOINT_HEADING_MARKER.sub('', line.rstrip())
         if not stamp(line) or not line.endswith('· ' + short):
             continue
         if index == 0:
             return None  # already the card the opening shows
-        end = starts[index + 1] if index + 1 < len(starts) else len(text)
         return text[start:end].rstrip()
     return None
 
