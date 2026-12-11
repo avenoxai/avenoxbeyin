@@ -138,9 +138,23 @@ tur bağlamı en fazla 9.500 karakterle üretilir (`context_chars` 12.000 olsa d
 tuttuğu için Codex oturumlarında bağlam aynı 9.500 karakter bütçesiyle üretilir, metin 10.000
 baytı geçerse bütçe orantılı küçültülüp yeniden üretilir. Süre bütçesi içinde sığan bir
 açılış bulunamazsa hook yeni kaynak okumadan eldeki metni sınırlar ve atlanan içeriği
-tam bir `[truncated: read source]` işaretiyle belirtir. Codex'in hook başına `additionalContextLimit` ayarı `.codex/hooks.json` içindedir ve bu dosyayı
-değiştirmek hook güvenini düşürdüğü için Beyin onu kullanmaz. Antigravity, OpenCode, Hermes ve
-OMP için böyle bir sınır ölçülmedi.
+tam bir `[truncated: read source]` işaretiyle belirtir. Antigravity, OpenCode, Hermes ve OMP için
+böyle bir sınır ölçülmedi.
+
+**Codex'te isteğe bağlı tam kimlik.** Varsayılan kurulum ek alan açmaz. Destekleyen Codex
+sürümlerinde `.codex/hooks.json` içindeki yalnızca Beyin'e ait `SessionStart` komutuna
+(`command` ile aynı düzeye) `"additionalContextLimit": 4500` ekleyebilirsin. Değişen komutu
+Codex CLI'da `/hooks` üzerinden inceleyip yeniden onayla. Onaylanana kadar Codex bu komutu
+atlayabilir. Aynı komut yeniden kurulurken ayar korunur. Kapatmak veya eski bir sürüme
+dönmek için bu alanı kaldırıp değişen komutu tekrar incele.
+
+2501 ile 4500 arasındaki tam sayılarda ek alan en fazla `min(6000, 4 × (limit − 2500))`
+UTF-8 baytıdır. Doğrulanmış Core.md (tek kimlik Soul.md ise o) kaynak başlığıyla birlikte
+sığarsa normal bütçeden çıkar ve aynı yanıtın sonunda bir kez gelir. Sığmazsa eski paylaşım
+kullanılır. Bu seçenek açılıştaki token kullanımını artırabilir. Normal mesaj sınırı değişmez.
+`doctor` JSON çıktısında `companion_opening.codex_identity.separate_block_bytes` örnek
+üretimde ayrılan bloğun boyutudur. Sıfır, ayrı blok oluşmadığı anlamına gelir.
+Bu ölçüm, istemcinin hook'u çalıştırdığını veya bağlamı teslim ettiğini kanıtlamaz.
 
 Açılışta hafıza dosyaları kırpılıyorsa sorgusuz seçilen ilgisiz bir not eklenmez; kalan
 bütçe kırpılan dosyalara döner. Dosyalar tam sığıyorsa en fazla 1.500 karakterlik bir
