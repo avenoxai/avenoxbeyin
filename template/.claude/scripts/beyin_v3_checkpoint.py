@@ -229,6 +229,29 @@ def _leads_file(content, owner):
         re.MULTILINE) is not None
 
 
+def _has_archived_card_owner(moves, owner, end):
+    from beyin_v3_compact import LINE, _checkpoint_ranges
+
+    for moved, _ in moves.values():
+        if end not in moved:
+            continue
+        # Older compactions could move the file's BOM with the first card or code fence.
+        lines = LINE.findall(moved.removeprefix("\ufeff"))
+        if any(saved_owner == owner for _, _, saved_owner in _checkpoint_ranges(lines, 0).values()):
+            return True
+    return False
+
+
+def _can_report_previous_card(content):
+    from beyin_v3_sync import parse
+    try:
+        metadata, _ = parse(content)
+    except (ValueError, TypeError):
+        return False
+    return (metadata.get("visibility", "internal") in ("internal", "public")
+            and metadata.get("remote_allowed", True) is True and _trusted_record(metadata))
+
+
 def _update_card(sync, source, card, session, now):
     previous = note_read(sync, source)
     content = previous["content"] or ""
@@ -238,16 +261,21 @@ def _update_card(sync, source, card, session, now):
         # card sits above it, it is still the handoff this call wrote: protect it again so the
         # retry neither archives it nor plans a different archive move than the first run.
         status = _confirm_replayed_note(sync, source, previous)
-        return status, owner if _leads_file(content, owner) else None
+        return status, owner if _leads_file(content, owner) else None, False
+    previous_card_archived = False
     if mode == "prepend":
         # Automatic compaction can move a completed card before its retry.
         note = sync.root / previous["source"]
         if content and (note.parent / ARCHIVE_DIRECTORY).is_dir():
             moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
             if any(marker in moved and end in moved for moved, _ in moves.values()):
-                return _confirm_replayed_note(sync, source, previous), None
+                return _confirm_replayed_note(sync, source, previous), None, False
+            # The existing replay lookup verifies move records. Share only one bit
+            # about this owner's prior card, without exposing the private archive.
+            previous_card_archived = bool(
+                session and _has_archived_card_owner(moves, owner, end) and _can_report_previous_card(content))
     status = _update_note(sync, source, previous, updated)
-    return status, owner if status == "written" else None
+    return status, owner if status == "written" else None, status == "written" and previous_card_archived
 
 
 def _prepare_threads(content, threads, session):
@@ -420,6 +448,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
     preview_overrides = {}
+    previous_card_archived = False
 
     # 1. Last-Session card update
     card_data = request.get("card")
@@ -463,7 +492,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         else:
             try:
                 last_session_rel = (companion_dir / "Last-Session.md").relative_to(vault).as_posix()
-                card_status, written_owner = _update_card(sync, last_session_rel, card_data, session, now_dt)
+                card_status, written_owner, previous_card_archived = _update_card(
+                    sync, last_session_rel, card_data, session, now_dt)
                 steps["card"] = card_status
                 if written_owner:
                     protected_owners.add(written_owner)
@@ -617,6 +647,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         "steps": steps,
         "session": session or "cli"
     }
+    if previous_card_archived:
+        response["previous_card_archived"] = True
     if review is not None:
         response["goal"] = review
     if evidence is not None:
