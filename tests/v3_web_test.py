@@ -1020,6 +1020,26 @@ class WebLifecycleTest(unittest.TestCase):
 
 
 class WebInstalledEntryTest(unittest.TestCase):
+    def test_standalone_web_status_follows_a_bom_runtime_pin(self):
+        with tempfile.TemporaryDirectory(prefix='v3-web-pin-') as tmp:
+            root = Path(tmp)
+            vault, state = root / 'vault', root / 'state'
+            vault.mkdir()
+            running = state / 'web' / web.RUNNING
+            running.parent.mkdir(parents=True)
+            running.write_text(json.dumps({'port': 1, 'token': 'synthetic'}), encoding='utf-8')
+            pin = vault / '.beyin-runtime.json'
+            config = json.dumps({'state': str(state)})
+            command = [sys.executable, str(SCRIPTS / 'beyin_v3_web.py'), '--vault', str(vault), '--json', 'durum']
+            env = isolated_env(root / 'home')
+            for encoding in ('utf-8', 'utf-8-sig'):
+                with self.subTest(encoding=encoding):
+                    pin.write_text(config, encoding=encoding)
+                    result = subprocess.run(command, cwd=vault, env=env, capture_output=True, timeout=25)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {'durum': 'calismiyor', 'eski_kayit': True})
+                    self.assertTrue(running.is_file())
+
     def test_installed_entry_runs_web_and_install_never_starts_or_wires_it(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
