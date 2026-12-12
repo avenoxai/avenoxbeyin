@@ -461,19 +461,24 @@ class SecretFilterTest(unittest.TestCase):
     def test_labelled_evm_private_key_is_redacted(self):
         """An EVM private key is 64 hex digits, with or without 0x. NAME=value forms were
         already masked; a space in place of the separator, the short privkey/priv_key names,
-        a _HEX suffix and the Turkish özel anahtar label left the key in the note. Only the
-        value is masked, so the label and any quote or backtick around the value stay."""
+        a _HEX suffix and the separator-free Turkish özel anahtar label left the key in the note.
+        The EVM rule masks just the value. Existing assignment rules still mask the full assignment."""
         key = 'a9e3'*8 + '7f1c'*8
         for label, value in (('privkey=', '0x' + key), ('priv_key: ', '0x' + key),
                              ('PRIV_KEY=', key), ('ETH_PRIVKEY=', '0x' + key),
                              ('PRIVATE_KEY_HEX=', '0x' + key), ('private key ', '0x' + key),
                              ('Private Key ', key), ('walletPrivKey = ', '0x' + key),
-                             ('özel anahtar: ', '0x' + key), ('Özel anahtarım ', '0x' + key),
-                             ('ÖZEL ANAHTAR: ', key), ('ozel anahtari ', '0x' + key)):
+                             ('özel anahtar ', '0x' + key), ('Özel anahtarım ', '0x' + key),
+                             ('ÖZEL ANAHTAR ', key), ('ozel anahtari ', '0x' + key)):
             for before, after in (('', ''), ('`', '`.'), ('"', '",'), ('', '.')):
                 text = f'{label}{before}{value}{after}'
                 with self.subTest(text=text[:24]):
                     self.assertEqual(redact(text, self.state), (f'{label}{before}[REDACTED]{after}', 1))
+        for label, value in (('özel anahtar: ', '0x' + key), ('ÖZEL ANAHTAR: ', key)):
+            for wrapper, suffix, expected in (('', '', ''), ('`', '.', '.'), ('"', ',', ','), ('', '.', '')):
+                with self.subTest(label=label, wrapper=wrapper, suffix=suffix):
+                    text = f'{label}{wrapper}{value}{wrapper}{suffix}'
+                    self.assertEqual(redact(text, self.state), ('[REDACTED]' + expected, 1))
         for text in (f'"privKey": "0x{key}"', f'{{\\"privkey\\": \\"0x{key}\\"}}',
                      f'Notes\nprivate key 0x{key}\nnext line'):
             with self.subTest(text=text[:24]):
