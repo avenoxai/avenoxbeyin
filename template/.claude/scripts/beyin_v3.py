@@ -1702,7 +1702,7 @@ def _query_roots(terms, frequency, ignored=frozenset()):
     return alternatives
 
 
-def _query_compounds(query, terms):
+def _query_compounds(query, terms, *, prefer_topic=False):
     """(terms, {term: joined stem}): a query's hyphenated names as alternatives (#430).
 
     A note counts a hyphenated name joined as well (_token_counts). In a query the joined
@@ -1723,8 +1723,12 @@ def _query_compounds(query, terms):
         if joined in written or joined not in terms:
             continue  # also written whole, already handled, or ignored like a project word
         terms.discard(joined)
-        part = next((part for part in map(_stem, parts) if part in terms and part not in alternatives), None)
-        if part is not None:
+        usable = [part for part in map(_stem, parts) if part in terms and part not in alternatives]
+        if usable:
+            # In explicit search "e" survives. Credit "eposta" to "posta"
+            # just as in strict search, not to the single-letter prefix.
+            topical = _strict_terms(usable) if prefer_topic else set()
+            part = next((term for term in usable if term in topical), usable[0])
             alternatives[part] = joined
     return terms, alternatives
 
@@ -2837,7 +2841,7 @@ class MemoryStore:
             if not terms and not scoped_listing and not snapshot:
                 return [], terms, count_cache, None
         else:
-            terms, compounds = _query_compounds(query, terms)
+            terms, compounds = _query_compounds(query, terms, prefer_topic=explicit)
         ranked = []
         vocabularies = {}
         term_counts = {}

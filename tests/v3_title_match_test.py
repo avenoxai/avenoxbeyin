@@ -84,9 +84,10 @@ class TitleMatchSearchTest(unittest.TestCase):
         for query, expected in (("Kuzey festivali piyano boyum", "piano"),
                                 ("Kuzey festivali e-posta doğrulama", "mail"),
                                 ("Kuzey festivali boyum boyun", "program")):
-            with self.subTest(query=query):
-                result = self.store.context_for("claude", query, strict=True)
-                self.assertEqual(result["records"][0]["id"], expected)
+            for options in ({"explicit": True}, {"strict": True}):
+                with self.subTest(query=query, options=options):
+                    result = self.store.context_for("claude", query, **options)
+                    self.assertEqual(result["records"][0]["id"], expected)
 
     def test_unavailable_complete_match_never_suppresses_a_title(self):
         self.ingest("hub", "River survey overview.", "topics/general.md", title="River survey")
