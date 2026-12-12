@@ -47,6 +47,12 @@ def default_state(vault: Path) -> Path:
 
 
 SOURCE_WRITE_COMMANDS = ("note-create", "note-edit", "homepage-create", "task-create", "task-update")
+WRITE_LOG_ENV = {
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+    "pi": "PI_SESSION_ID",
+    "codex": "CODEX_THREAD_ID",
+}
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
 RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 # Commands that add caller-supplied content to the vault. Run from a folder outside the vault
@@ -169,12 +175,13 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
 def raw_env_session(harness=None):
     """Session ID of the agent whose shell runs this command, as its hooks key it (#212).
 
-    Claude Code, Antigravity, and Pi export their real session ID to shell subprocesses. A receipt
+    Claude Code, Antigravity, Pi and Codex can export a session ID to shell subprocesses. A receipt
     names its client, so `--harness pi` or `--harness antigravity` reads that client's ID even when
     it runs inside a Claude Code shell and inherits the outer CLAUDE_CODE_SESSION_ID. Nothing is
     guessed in a plain shell.
     """
-    names = (("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "pi"
+    names = (("CODEX_THREAD_ID", "BEYIN_V3_SESSION_ID") if harness == "codex"
+             else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "pi"
              else ("ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID") if harness == "antigravity"
              else ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
@@ -208,11 +215,7 @@ def writes_source(args):
 
 def write_log_client():
     """Only one client identity may attribute a CLI write; nested client identities are ambiguous."""
-    clients = [(harness, os.environ.get(name)) for harness, name in (
-        ("claude", "CLAUDE_CODE_SESSION_ID"),
-        ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
-        ("pi", "PI_SESSION_ID"),
-    ) if os.environ.get(name)]
+    clients = [(harness, os.environ[name]) for harness, name in WRITE_LOG_ENV.items() if os.environ.get(name)]
     return clients[0] if len(clients) == 1 else None
 
 
@@ -2053,7 +2056,7 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     who = writes.add_mutually_exclusive_group(required=True)
     who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
     who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
-    who.add_argument("--harness", choices=["claude", "antigravity", "pi"],
+    who.add_argument("--harness", choices=tuple(WRITE_LOG_ENV),
                      help="This client's own session from the environment")
     who.add_argument("--source", help="Vault-relative note path: every session that wrote it")
     writes.add_argument("--client", help="With --session or --session-key: only this client's rows (claude, pi, codex, ...)")
@@ -3245,9 +3248,7 @@ def main(argv=None, return_result=False, outside_check=True):
             elif args.harness:
                 if client is not None:
                     raise ValueError("--harness already names the client; --client needs --session or --session-key")
-                env_name = {"claude": "CLAUDE_CODE_SESSION_ID", "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
-                            "pi": "PI_SESSION_ID"}[args.harness]
-                raw = os.environ.get(env_name)
+                raw = os.environ.get(WRITE_LOG_ENV[args.harness])
                 if not raw:
                     raise ValueError("no " + args.harness + " session ID in this environment")
                 key, client = write_log.session_key(raw, vault, state=state, harness=args.harness), args.harness
