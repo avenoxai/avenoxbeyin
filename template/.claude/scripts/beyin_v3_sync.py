@@ -2242,8 +2242,13 @@ class SyncEngine:
         excluded = applied_keys(index_exclusions(self.state, self.root)[0], EXCLUDED_DIRS)
         for index, ref in enumerate(event['refs']):
             parts = Path(ref).parts
+            if any(dir_key(name) in excluded for name in parts[:-1]):
+                # This receipt was submitted while reading this tree was forbidden.
+                # A future owner of the path cannot authorize the old summary.
+                projections.private_ref_marker(self, _hash(event['event_id']), index, '-')
+                continue
             if (scan_skips_file(parts[-1]) or stamped_copy(parts[-1]) or
-                    any(scan_skips_dir(name, sensitive_excluded) or dir_key(name) in excluded for name in parts[:-1])):
+                    any(scan_skips_dir(name, sensitive_excluded) for name in parts[:-1])):
                 continue
             try:
                 path = self._path(ref, existing=True)

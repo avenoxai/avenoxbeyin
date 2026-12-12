@@ -31,6 +31,7 @@ UNREADABLE_SOURCES_ROW = 'index_unreadable_sources'
 LAST_SYNC_WARNINGS_ROW = 'last_sync_warnings'
 RECEIPT_VIEW_SOURCES_ROW = 'receipt_view_sources'
 _PRIVACY_UNAVAILABLE = 'receipt_privacy_unavailable'
+_UNREADABLE_PRIVATE_REFS = 'receipt_private_markers_unreadable'
 # Shown in place of a summary whose receipt refers to a private or untrusted source: removing the
 # ref alone does not anonymize the summary, which usually describes that source.
 WITHHELD_SUMMARY = '[summary withheld: the receipt refers to a private or untrusted source]'
@@ -304,7 +305,9 @@ def _sync_private_refs(engine, db, events, names, warnings, persist):
     indexed = {(digest, index): proof for digest, index, proof in db.execute(
         'SELECT digest,position,proof FROM receipt_private_refs')}
     markers = {(match[1], int(match[2])) for name in names if (match := _PRIVATE_MARKER.fullmatch(name))}
-    if not indexed and not markers:
+    retry = _stored_names(db, _UNREADABLE_PRIVATE_REFS)
+    failed = set()
+    if not indexed and not markers and not retry:
         return
     present = {hashlib.sha256(event['event_id'].encode()).hexdigest() for event in events}
     for digest, index in sorted(indexed.keys() | markers):
@@ -313,20 +316,27 @@ def _sync_private_refs(engine, db, events, names, warnings, persist):
         proof = indexed.get((digest, index))
         # The immutable marker and receipt share a directory signature. A
         # full sync always revalidates both, as does the first scan on a device.
-        if proof is not None and (digest, index) in markers and getattr(engine, '_receipts_unchanged', False):
+        if (proof is not None and f'{digest}:{index}' not in retry and (digest, index) in markers and
+                getattr(engine, '_receipts_unchanged', False)):
             continue
         try:
-            saved = private_ref_marker(engine, digest, index, proof, persist=persist)
+            saved = private_ref_marker(engine, digest, index, None if proof == '?' else proof, persist=persist)
         except (ValueError, OSError, UnicodeError):
             # Keep hiding this claim, including in the views written by *this* sync.
             warnings.append({'source': f'receipts/{digest}.md.private-{index}.json',
                              'reason': 'private receipt provenance unavailable'})
-            saved = '-'
+            # Do not overwrite a valid identity on a temporary read failure.
+            # Keep a new device fail-closed even if the marker later disappears.
+            failed.add(f'{digest}:{index}')
+            if proof is None:
+                db.execute('INSERT INTO receipt_private_refs VALUES (?,?,?)', (digest, index, '?'))
+            continue
         if proof != saved:
             # A second device may have seen a different private version. Never
             # widen a local restriction using a conflicting synced marker.
             db.execute('INSERT OR REPLACE INTO receipt_private_refs VALUES (?,?,?)',
-                       (digest, index, saved if proof is None else '-'))
+                       (digest, index, saved if proof in (None, '?') else '-'))
+    _record_names(db, _UNREADABLE_PRIVATE_REFS, failed)
 
 
 def _published_identity(db, vault, ref):
@@ -355,16 +365,31 @@ def _published_identity(db, vault, ref):
     return _publication_identity(record)
 
 
-def protected_receipt_refs(db, events, vault, hidden=()):
+def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None):
     """Extra hidden refs by event id. Read-only and bounded to the caller's candidate batch."""
     blocked = defaultdict(set)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_private_refs'").fetchone():
+        # Readers can run before the first sync on a freshly upgraded device.
+        # Test marker existence for this bounded batch, without importing or writing it.
+        if vault is not None:
+            folder = Path(vault) / 'receipts'
+            for event in events:
+                digest = hashlib.sha256(event['event_id'].encode()).hexdigest()
+                for index, ref in enumerate(_event_refs(event)):
+                    try:
+                        (folder / f'{digest}.md.private-{index}.json').lstat()
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        pass
+                    blocked[event['event_id']].add(ref)
         return blocked
     if _stored_names(db, _PRIVACY_UNAVAILABLE):
         return {event['event_id']: set(_event_refs(event)) for event in events}
     if not db.execute('SELECT 1 FROM receipt_private_refs LIMIT 1').fetchone():
         return blocked
     by_hash = {hashlib.sha256(event['event_id'].encode()).hexdigest(): event for event in events}
+    failed = _stored_names(db, _UNREADABLE_PRIVATE_REFS)
     digests, published = list(by_hash), {}
     for start in range(0, len(digests), 500):
         chunk = digests[start:start + 500]
@@ -378,9 +403,13 @@ def protected_receipt_refs(db, events, vault, hidden=()):
             ref = refs[index]
             if ref in hidden:
                 continue  # Already withheld. Never read a private source to try to publish it.
-            if proof != '-' and ref not in published:
-                published[ref] = _published_identity(db, vault, ref)
-            if proof == '-' or published.get(ref) != proof:
+            if f'{digest}:{index}' in failed or proof in ('-', '?'):
+                blocked[event['event_id']].add(ref)
+                continue
+            if ref not in published:
+                if source_allowed is None or source_allowed(ref, reference=True):
+                    published[ref] = _published_identity(db, vault, ref)
+            if published.get(ref) != proof:
                 blocked[event['event_id']].add(ref)
     return blocked
 
@@ -636,7 +665,8 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     unresolved = set()
     hidden = (_hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault, unresolved=unresolved)
               if vault is not None else set())
-    protected = protected_receipt_refs(db, (event for _, _, event, _, _ in shown), vault, hidden)
+    protected = protected_receipt_refs(db, (event for _, _, event, _, _ in shown), vault, hidden,
+                                       source_allowed=source_allowed)
     items = []
     for stamp, source, event, day, refs in shown:
         if external_work_reason(event):

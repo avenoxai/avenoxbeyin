@@ -589,7 +589,8 @@ def collect_journey(
             candidates.append((filename, source, event, refs))
         hidden = _hidden_ref_sources(db, [ref for _, source, _, refs in candidates for ref in [source, *refs]])
         import beyin_v3_projections as projections
-        protected = (projections.protected_receipt_refs(db, (event for _, _, event, _ in candidates), vault, hidden)
+        protected = (projections.protected_receipt_refs(db, (event for _, _, event, _ in candidates), vault, hidden,
+                                                         source_allowed=allowed)
                      if hasattr(projections, 'protected_receipt_refs') else {})
         for filename, source, event, refs in candidates:
             if (event['event_id'] in protected or source in hidden or

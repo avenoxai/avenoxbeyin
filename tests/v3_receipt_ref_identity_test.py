@@ -235,6 +235,73 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.assert_hidden()
         self.assertTrue(list((self.vault / 'receipts').glob('*.private-*.json')))
 
+    def test_excluded_at_submission_stays_hidden_after_path_reuse(self):
+        ref = 'vendor/source.md'
+        path = self.vault / ref
+        path.parent.mkdir()
+        path.write_text(self.subject.render({'id': 'blocked', 'visibility': 'private'}, 'Body.'), encoding='utf-8')
+        config = self.state / 'index.json'
+        config.write_text(json.dumps({'schema': 1, 'excluded_dirs': ['vendor']}), encoding='utf-8')
+        original = Path.open
+
+        def protected_open(file, *args, **kwargs):
+            if file == path:
+                self.fail('No contents from an excluded source may be read to prove its visibility.')
+            return original(file, *args, **kwargs)
+
+        with patch.object(Path, 'open', protected_open):
+            self.engine.receipt(IDENT, SUMMARY, [OTHER, ref], 'codex', session='synthetic')
+        path.write_text('Different, public note.', encoding='utf-8')
+        config.unlink()
+        self.engine.sync()
+        self.assert_hidden()
+        self.engine.receipt('new-visible', CONTROL, [ref], 'codex')
+        self.assertIn(CONTROL, self.views())
+
+    def test_transient_marker_error_blocks_but_does_not_erase_existing_proof(self):
+        self.write(identity='stable')
+        self.submit()
+        self.write('public', identity='stable')
+        marker, = (self.vault / 'receipts').glob(DIGEST + '.md.private-*.json')
+        data = marker.read_bytes()
+        original = Path.open
+
+        def denied(file, *args, **kwargs):
+            if file == marker:
+                raise PermissionError('unavailable marker')
+            return original(file, *args, **kwargs)
+
+        with patch.object(Path, 'open', denied):
+            self.assertEqual(self.engine.sync(full=True)['status'], 'degraded')
+            self.assert_hidden()
+        self.assertEqual(self.engine.sync(full=True)['status'], 'succeeded')
+        self.assertIn(SUMMARY, self.views())
+        self.assertEqual(marker.read_bytes(), data)
+
+    def test_readers_respect_existing_markers_before_a_first_sync(self):
+        from beyin_v3_projections import latest_receipts, recent_receipts
+        self.write(identity='stable')
+        self.submit()
+        self.write('public', identity='unrelated')
+        self.engine.sync()
+        with self.engine.store._connect() as db:
+            db.execute('DROP TABLE receipt_private_refs')
+            db.execute('DROP TABLE IF EXISTS receipt_ref_origins')
+            self.assertNotIn(SUMMARY, json.dumps(list(latest_receipts(db, self.vault))))
+            self.assertNotIn(SUMMARY, json.dumps(recent_receipts(db, vault=self.vault)))
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='receipt_private_refs'").fetchone())
+
+    def test_current_ref_filter_runs_before_the_publication_exception(self):
+        from beyin_v3_projections import recent_receipts
+        self.write(identity='stable')
+        self.submit()
+        self.write('public', identity='stable')
+        self.engine.sync()
+        with self.engine.store._connect() as db, patch('beyin_v3_projections._published_identity') as verify:
+            data = recent_receipts(db, vault=self.vault, source_allowed=lambda path, **kw: path != REF)
+            self.assertNotIn(SUMMARY, json.dumps(data))
+            verify.assert_not_called()
+
     def test_installed_clients_and_forget(self):
         home = self.state.with_name('home')
         home.mkdir()
