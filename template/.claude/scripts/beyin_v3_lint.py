@@ -445,6 +445,7 @@ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None
     """Resolve a wikilink target to a vault-relative path.
 
     Supports exact path, parent-relative path, and Obsidian-style basename lookup.
+    Fallbacks retain their original choice and report the size of the candidate set.
     """
     if vault_index is None:
         vault_index = build_vault_index(vault_root)
@@ -493,7 +494,7 @@ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None
                           if ("/" + _norm_key(path)).endswith(suffix)),
                          key=lambda path: (path.count("/"), path))
         if matches:
-            return {"exists": True, "resolved_path": matches[0]}
+            return {"exists": True, "resolved_path": matches[0], "candidate_count": len(matches)}
         return {"exists": False, "resolved_path": None}
 
     # 4. Check basename lookup (Obsidian standard shortest path)
@@ -501,7 +502,7 @@ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None
     if k_stem in by_basename:
         candidates = by_basename[k_stem]
         if candidates:
-            return {"exists": True, "resolved_path": candidates[0]}
+            return {"exists": True, "resolved_path": candidates[0], "candidate_count": len(candidates)}
 
     return {"exists": False, "resolved_path": None}
 
@@ -528,6 +529,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
     target_set = set(target_files)
 
     broken_links = []
+    ambiguous_links = []
     withheld_count = 0
     withheld_index = {"by_rel": vault_index.get("withheld_by_rel", {}),
                       "by_basename": vault_index.get("withheld_by_basename", {})}
@@ -566,6 +568,14 @@ def lint_vault(vault_root, folder=None, *, state=None):
                     continue
             else:
                 res = resolve_wikilink(vault_root, file_target, source_file=rel_path, vault_index=vault_index)
+                # Count only visible fallback matches. The withheld lookup below never supplies candidates.
+                if rel_path in target_set and res.get("candidate_count", 0) > 1:
+                    ambiguous_links.append({
+                        "source": rel_path,
+                        "line": link["line"],
+                        "target": file_target[:MAX_RAW_LINK_CHARS],
+                        "candidate_count": res["candidate_count"],
+                    })
             # An attachment (image, PDF) unless a note itself has a dotted name ("Sürüm v1.2").
             if (not res["exists"] and Path(file_target).suffix
                     and not file_target.lower().endswith(".md")):
@@ -639,12 +649,14 @@ def lint_vault(vault_root, folder=None, *, state=None):
         if len(incoming_links[f]) == 0 and f not in orphans:
             unlinked.append(f)
 
-    lists = {"broken_links": broken_links, "orphans": sorted(orphans), "unlinked": sorted(unlinked)}
+    lists = {"broken_links": broken_links, "ambiguous_links": ambiguous_links,
+             "orphans": sorted(orphans), "unlinked": sorted(unlinked)}
     result = {
         "status": "ok" if not broken_links else "issues_found",
         "scanned_files_count": len(target_files),
         "total_links_count": all_extracted_count,
         "broken_links_count": len(broken_links),
+        "ambiguous_links_count": len(ambiguous_links),
         "withheld_targets_count": withheld_count,
         "orphan_count": len(orphans),
         "unlinked_count": len(unlinked),
@@ -653,21 +665,22 @@ def lint_vault(vault_root, folder=None, *, state=None):
     # Group full findings, not their first page: a noisy folder must not hide the
     # existence of findings elsewhere. Paths already passed the scan's privacy filter.
     folders = {}
+    # Preserve the existing folder summary shape for reports without ambiguous links.
+    categories = [name for name in lists if name != 'ambiguous_links' or ambiguous_links]
     for category, items in lists.items():
         for item in items:
-            source = item['source'] if category == 'broken_links' else item
+            source = item['source'] if isinstance(item, dict) else item
             folder_name = posixpath.dirname(source) or '.'
-            row = folders.setdefault(folder_name, {
-                'folder': folder_name, 'broken_links': 0, 'orphans': 0, 'unlinked': 0})
+            row = folders.setdefault(folder_name, {'folder': folder_name, **dict.fromkeys(categories, 0)})
             row[category] += 1
     rows = sorted(folders.values(),
-                  key=lambda row: (-sum(row[name] for name in lists), row['folder']))
+                  key=lambda row: (-sum(row[name] for name in categories), row['folder']))
     result['folder_counts'] = rows[:LINT_REPORT_LIMIT]
     if len(rows) > LINT_REPORT_LIMIT:
         remaining = rows[LINT_REPORT_LIMIT:]
         result['folder_counts_remaining'] = {
             'folders': len(remaining),
-            **{name: sum(row[name] for row in remaining) for name in lists},
+            **{name: sum(row[name] for row in remaining) for name in categories},
         }
     truncated = {name: len(items) - LINT_REPORT_LIMIT for name, items in lists.items()
                  if len(items) > LINT_REPORT_LIMIT}
