@@ -3493,7 +3493,9 @@ def optional_provider(enabled=False, factory=None):
 # created/modified are file dates beside updated_at, and the rest are defaults. Each costs every
 # delivered record its share of the budget, so the envelope leaves them out and the note text
 # keeps that room. A reader that needs a revision (task-update) reads it with `beyin.py context`.
-_BOOKKEEPING = ("source_sha256", "revision", "created", "modified", "visibility", "supersedes", "workspace_readers")
+# local_feedback is reserved for local votes and can never come from a note.
+_BOOKKEEPING = ("source_sha256", "revision", "created", "modified", "visibility", "supersedes", "workspace_readers",
+                "local_feedback")
 _DEFAULTS = {"kind": "note", "facts": {}, "project": None}
 
 
@@ -3520,10 +3522,21 @@ def render_context(context, budget_chars, prefix="", suffix=""):
     full = {r["id"]: r for r in records}
     wider = getattr(context, "wider", {})
     extensions = getattr(context, "extensions", {})
-    records = [_delivery_view(r) for r in records]
-    wider_views = {key: ([_delivery_view(r) for r in record] if isinstance(record, (list, tuple))
-                         else _delivery_view(record)) for key, record in wider.items()}
-    extension_views = {key: [_delivery_view(r) for r in choices] for key, choices in extensions.items()}
+
+    local_feedback = getattr(context, "local_feedback", {})
+
+    def delivery(record):
+        # Annotate before packing, so a warning is inseparable from the visible source.
+        view = _delivery_view(record)
+        verdict = local_feedback.get(record["id"])
+        if verdict in ("wrong", "stale"):
+            view["local_feedback"] = verdict
+        return view
+
+    records = [delivery(r) for r in records]
+    wider_views = {key: ([delivery(r) for r in record] if isinstance(record, (list, tuple))
+                         else delivery(record)) for key, record in wider.items()}
+    extension_views = {key: [delivery(r) for r in choices] for key, choices in extensions.items()}
     extra = {k: v for k, v in context.items() if k not in
              {"records", "citations", "used_chars", "budget_chars", "omitted_count", "truncated", "abstained", "stale_count"}}
     ctx_share = getattr(context, "share", "top")

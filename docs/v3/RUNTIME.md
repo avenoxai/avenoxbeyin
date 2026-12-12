@@ -90,7 +90,13 @@ eşleşmiyorsa komut hata verir. Geri bildirim notu düzenlemez, yerel sayacı a
 
 Kimliği kullanım veritabanında kayıtlı bir boş turun tekrarı, daha yeni bir turun
 geri bildirim hedefini silmez. Güncelleme, önceki sürümün kaydetmediği boş tur
-kimliklerini geriye dönük eklemez.
+kimliklerini geriye dönük eklemez. Bağlam kapalıysa geri bildirim ipucu gösterilmez.
+İpucu en fazla on eski yolu güncel görünürlük ve dizin dışlamalarına göre yeniden denetler.
+Aynı soruda yeni metin gelirse gösterim sayılır. İpucuyla verilen oy, önceki turda okunan
+sürüme gider.
+Kilit veya zaman sınırı nedeniyle son tur kaydedilemezse, yerel durum dizini yazılabildiği
+sürece o oturum için boş bir işaret dosyası bırakılır. Yeni bir tur kaydedilene kadar
+önceki kayda geri bildirim verilmez. Dosya adı oturum kimliğinin özetini kullanır.
 
 SessionStart, `wrong` ve `stale` sayısının toplamı `ok` sayısından büyük olan notları
 sayar ve tek satır ekler: `Notes marked wrong or stale more often than ok: N. List them with beyin.py feedback --list.`
@@ -104,8 +110,20 @@ indeks kaydı ile canlı dosya için ayrı ayrı en çok 512 KiB. Dosya okuması
 büyüyen bir dosya bütçeden fazla okunmaz. Bütçe aşılırsa, ya da işaretli notlardan biri
 bütün indeksi okuyan bir çalışma alanı ana sayfasıysa, satır hiç gösterilmez; eksik bir sayı verilmez.
 Elle çağrılan `feedback --list` bütçesizdir ve tam listeyi verir.
-Sayaçlar geri bildirimin zamanını ve notun o anki sürümünü tutmaz: sonraki bir düzeltme veya
-`ok` öncekinden ayırt edilemez, yalnız sayıların dengesi kullanılır. Not, sıralama ve arşiv değişmez.
+Bu sayılar geçmişi gösterir. Bir notu düzelttiğinizde eski oylar silinmez.
+
+Otomatik aramada bir notun **aynı sürümü** yeniden sunulduğunda, son açık olumsuz geri bildirim
+o kaydın yanında `local_feedback` alanında görünür. `wrong` yanlış, `stale` eski bilgi demektir.
+Ajan bu bilgiyi kullanmadan önce kaynağı kontrol etmelidir. Aynı sürüme verilen `ok` uyarıyı kaldırır.
+Not düzenlendiğinde, taşındığında veya aynı kimlikle yeniden yazıldığında eski işaret yeni sürüme
+taşınmaz. Sürüm bilgisi olmayan eski turlardan uyarı üretilmez. Tekrar sunulmak bir oy sayılmaz.
+
+Bu denetim, sıralama ve görünürlük denetimlerinden sonra, metin istemcinin bütçesine sığdırılırken
+çalışır. Notun kendisini ve açıkça çağrılan `context` sonuçlarını değiştirmez. Makineye özel
+`note-usage.sqlite3` içinde sunulan notun kimliği, yolu, revizyonu ve dosya özetinden bir parmak izi
+üretilir. En fazla 2.000 oturumun son teslimi ve 2.000 uyarı saklanır. Yeni kayıtlar istemi veya not
+metnini içermez. Dosya kilitliyse uyarı atlanır. Eski sürümle yazılan yeni bir tur önceki sürüm bağını
+geçersiz kılar. Geri alınmış istemciler uyarı göstermez ve yalnız geçmiş sayaçlarını günceller.
 
 Codex reports edits when its PostToolUse event names an editor matched by the installed hook. In code-mode hosts that report only the outer `exec` call, an inner `apply_patch` can change Markdown without opening the edit window. Receipt coverage can then undercount edits. Record a receipt explicitly after meaningful work. SessionStart context and the Stop event have separate triggers.
 
