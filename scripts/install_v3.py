@@ -1812,7 +1812,9 @@ On an empty local context search, use a configured note-language hint to retry w
         if sorted(user_excluded) != stored_excluded:
             exclusions.save_exclusions(vault, user_excluded)
     from beyin_v3_companion import initialize
-    companion = initialize(vault, state)
+    from beyin_v3_parts import read_switches
+    # A part switched off in .beyin-parts.json is not seeded; notes seeded earlier stay as they are.
+    companion = {'status': 'off'} if 'seed/companion' in read_switches(vault)['off'] else initialize(vault, state)
     result = {'status':'installed','files':len(planned),'trust_review_required':True,'kept_legacy':kept,
               'excluded_components': sorted(user_excluded),
               'removed': removed, 'preserved_excluded': preserved_excluded,

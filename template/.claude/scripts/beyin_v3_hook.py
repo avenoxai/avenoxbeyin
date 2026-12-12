@@ -1010,7 +1010,14 @@ def drain_queue(vault, state, maintenance=False):
     from beyin_v3_sync import SyncEngine
     pending = list((state / "hook-queue").glob("*.json"))
     try:
-        if (state / 'v3-install.json').exists():
+        # Read in the worker, once per run. A release caught half way (this module missing or broken)
+        # must still sync: the two optional parts then run as they do without the file.
+        try:
+            from beyin_v3_parts import read_switches
+            off = read_switches(vault)['off']
+        except Exception:
+            off = ()
+        if (state / 'v3-install.json').exists() and 'seed/companion' not in off:
             from beyin_v3_companion import initialize
             initialize(vault, state)
         engine = SyncEngine(vault, state)
@@ -1051,8 +1058,12 @@ def drain_queue(vault, state, maintenance=False):
         # A failure (a looping or broken skills root link in vault content, for
         # one) is reported the same way instead of failing the whole drain.
         try:
-            from beyin_v3_skills import sync_skills
-            skills = sync_skills(vault, state)
+            if 'jobs/skill-mirror' in off:
+                # Switched off: no copy, link or backup folder; copies made earlier stay as they are.
+                skills = {}
+            else:
+                from beyin_v3_skills import sync_skills
+                skills = sync_skills(vault, state)
         except Exception as exc:
             skills = {"conflicts": ["skill-sync"]}
             result = dict(result, skill_error=type(exc).__name__)
