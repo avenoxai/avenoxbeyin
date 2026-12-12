@@ -4018,7 +4018,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if harness != "manual" and payload.get("refs"):
                 try:
                     from beyin_v3_learning import receipt_advice
-                    advice = receipt_advice(payload["summary"], payload["refs"])
+                    advice = receipt_advice(sync, result)
                     if advice:
                         result["learning"] = advice
                 except Exception:

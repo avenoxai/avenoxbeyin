@@ -400,7 +400,7 @@ Yönetilen blok dışında `AGENTS.md` ya da `CLAUDE.md` içinde `knowledge/` kl
 
 ### Yeni oturuma kalan öğrenimleri gözden geçirme
 
-`Öğrenilen:` satırı eksik veya boşsa `receipt` komutu bir sonraki kayıt için örnek verir. Bir ders beyan edilmiş ama `refs` içinde kavram notu yolu yoksa `learn --review` komutunu önerir. İş kaydı geçerliliğini korur. Örnekteki `<tek cümle>` yer tutucusu, Markdown alıntısı, kod bloğu veya boş başlık ders sayılmaz. Otomatik inceleme özeti 16.384 karaktere kadar okur.
+`Öğrenilen:` satırı eksik veya boşsa `receipt` komutu bir sonraki kayıt için örnek verir. Bir ders beyan edilmiş ama `refs` içinde elle yazılmış bir kavram notu yoksa `learn --review` komutunu önerir. Otomatik üretilmiş notlar bu öneriyi kapatmaz. Komut öneriyi kaydedilmiş, görünür ve en fazla sekiz kaynaklı iş kaydından çıkarır. İş kaydı geçerliliğini korur. Örnekteki `<tek cümle>` yer tutucusu, Markdown alıntısı, kod bloğu veya boş başlık ders sayılmaz. Otomatik inceleme özeti 16.384 karaktere kadar okur.
 
 Yeni bir oturum açılırken son görünür iş kaydı, açıkça beyan edilmiş bir derse karşılık kavram notu göstermiyorsa ajan bir satırlık hatırlatma görür. Açılışta haftalık tarama yapılmaz. Aynı istemci ve oturum için gösterilen hatırlatma, bağlamın tekrarını önleyen yerel dosyada yalnızca `learning: true` olarak işaretlenir. Oturum sonu ve sıkıştırma bu işareti temizler. `BEYIN_V3_NO_RECEIPT_REMINDER=1` bu hatırlatmayı da kapatır.
 

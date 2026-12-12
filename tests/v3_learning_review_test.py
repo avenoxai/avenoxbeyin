@@ -66,6 +66,29 @@ class LearningReviewTest(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertTrue(hook._has_declared_learning(summary))
 
+    def test_only_meaningful_label_content_can_trigger_learning(self):
+        for text, kind in (
+                ('<!-- açıklama -->', 'empty_label'), ('\u200b\u200d\ufeff', 'empty_label'),
+                ('yok (rutin) <!-- açıklama -->', 'none'), ('**yok** (rutin)', 'none'),
+                ('_yok_ <!-- açıklama -->', 'bare_none'), ('<tek cümle> veya yok (gerekçe)', 'empty_label'),
+                ('<one sentence> or none (reason)', 'empty_label'), ('`ayar.ini`', 'declared'),
+                ('yok (rutin) ama `ayar` değişti.', 'declared'), ('Önce **kilit** al.', 'declared')):
+            with self.subTest(text=text):
+                self.assertEqual(learning.receipt_learning('Öğrenilen: ' + text)[0], kind)
+
+    def test_concept_checks_use_the_complete_header_and_only_the_generated_field(self):
+        ref = 'knowledge/concepts/scope.md'
+        padding = 'a' * 4200
+        for index, header in enumerate(('generated: true\npad: ' + padding, 'pad: ' + padding + '\ngenerated: true',
+                                        'caption: "is a generated: true phrase"')):
+            self.note(ref, '---\n' + header + '\n---\n# Kavram')
+            self.submit('header' + str(index), 'Öğrenilen: Tek satır', 'notes/a.md', ref)
+            expected = index < 2
+            self.assertEqual(self.review()['pending'], int(expected))
+            hint = {}
+            hook.receipt_context(self.vault, self.state, learning_review=hint)
+            self.assertEqual(bool(hint), expected)
+
     def test_review_groups_exact_claims_and_retains_scope_and_unrelated_lessons(self):
         lesson = 'Öğrenilen: Dosya kilidini önce al.'
         self.submit('old', lesson)
@@ -169,6 +192,42 @@ class LearningReviewTest(unittest.TestCase):
             result = learning.learning_review(self.vault, recent)
         self.assertEqual(result['reviewed'], 0)
         self.assertNotIn('CANARY', json.dumps(result))
+
+    def test_installed_receipt_advice_agrees_with_review_on_generated_and_private_refs(self):
+        self.note('knowledge/concepts/hidden.md', '---\nvisibility: private\n---\n# Özel')
+        installed = install(self.vault, self.state, self.env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+
+        def submit(name):
+            args = ['receipt', '--event-id', name, '--summary', 'Öğrenilen: Ortak ders',
+                    '--ref', 'notes/a.md', '--ref', 'knowledge/concepts/' + name + '.md', '--json']
+            result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        self.assertEqual(submit('auto')['learning']['reason'], 'no_concept_ref')
+        self.assertNotIn('learning', submit('real'))
+        self.assertNotIn('learning', submit('hidden'))
+        report = self.review()
+        self.assertEqual((report['reviewed'], report['with_concept_ref'], report['pending']), (2, 1, 1))
+
+    def test_receipt_advice_obeys_committed_attribution_live_gates_and_ref_bounds(self):
+        import beyin_v3_projections as projections
+        receipt = self.engine.receipt('accepted', 'Öğrenilen: Tek satır', ['notes/a.md'], 'claude')
+        self.assertEqual(learning.receipt_advice(self.engine, receipt)['reason'], 'no_concept_ref')
+        with mock.patch.object(projections, 'protected_receipt_refs', create=True, return_value={'accepted'}):
+            self.assertIsNone(learning.receipt_advice(self.engine, receipt))
+        with mock.patch.object(projections, '_hidden_ref_sources', return_value={'notes/a.md'}):
+            self.assertIsNone(learning.receipt_advice(self.engine, receipt))
+        manual = self.engine.receipt('manual', 'Yapıldı.', ['notes/a.md'], 'manual')
+        self.assertIsNone(learning.receipt_advice(self.engine, manual))
+        refs = ['notes/f%d.md' % i for i in range(9)]
+        for ref in refs:
+            self.note(ref, '# Örnek')
+        many = self.engine.receipt('many', 'Öğrenilen: Tek satır', refs, 'claude')
+        self.assertIsNone(learning.receipt_advice(self.engine, many))
+        self.note('notes/a.md', '---\nvisibility: private\n---\n# Örnek')
+        self.assertIsNone(learning.receipt_advice(self.engine, receipt))
 
     def test_installed_new_session_can_act_once_without_saving_claims(self):
         installed = install(self.vault, self.state, self.env)
