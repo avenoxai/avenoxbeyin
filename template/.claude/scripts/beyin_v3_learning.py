@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import errno
 import hashlib
 import io
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -282,8 +283,8 @@ def _check_source_trust(state: Path, source: str) -> None:
                 # Learning is an explicit CLI write, not a hook hot path. Compare all own
                 # identities so alternate path spelling cannot bypass private metadata.
                 target = _source_key(source)
-                rows = db.execute("SELECT payload FROM records").fetchall()
-                for (payload,) in rows:
+                # Stream the index. A later alias may be private even if an earlier match was public.
+                for (payload,) in db.execute("SELECT payload FROM records"):
                     rec = json.loads(payload)
                     identities = (_source_key(value) for value in (rec.get("id"), rec.get("source"))
                                   if isinstance(value, str) and value.strip())
@@ -397,7 +398,8 @@ def _ledger_lines(ledger, max_bytes):
         yield handle
 
 
-def _iter_candidates(state, session, status, scope, since, *, strict, include_cli_fallback, max_bytes=None):
+def _iter_candidates(state, session, status, scope, since, *, strict, include_cli_fallback,
+                     max_bytes=None, first_only=False):
     """Yield the rows list_candidates returns, one at a time; a failed read raises _LedgerReadError."""
     ledger = Path(state) / LEARNING_STATE_FILE
     if strict:
@@ -437,6 +439,13 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
                             continue
                 except Exception:
                     continue
+                if first_only:
+                    # The Stop hook asks only whether a match exists. Still drain the stream:
+                    # a late IO or UTF-8 failure must invalidate even the first matching row.
+                    for _ in f:
+                        pass
+                    yield item
+                    return
                 yield item
     except (OSError, UnicodeDecodeError) as exc:
         raise _LedgerReadError('learning candidate listing failed') from exc
@@ -460,7 +469,26 @@ def open_candidates_summary(state: Path, *, max_bytes: int = 512 * 1024) -> tupl
 def has_candidates(state: Path, session: str | None = None, scope: str | None = None,
                    since: float | None = None, status: str | None = "candidate") -> bool:
     """True if active candidates exist for this session (or overall), staged at or after `since`."""
-    return len(list_candidates(state, session=session, status=status, scope=scope, since=since)) > 0
+    try:
+        # Exhaust the iterator so a close-time read failure also invalidates the answer.
+        return bool(list(_iter_candidates(state, session, status, scope, since, strict=False,
+                                          include_cli_fallback=True, first_only=True)))
+    except _LedgerReadError:
+        return False
+
+
+def _resolution_match(line, target_session, source_keys):
+    try:
+        item = json.loads(line)
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(item, dict) or item.get("status") != "candidate"
+            or not _matches_session(item, target_session)):
+        return None
+    source = item.get("source")
+    if source_keys is not None and (not isinstance(source, str) or _source_key(source) not in source_keys):
+        return None
+    return item
 
 
 def resolve_candidates(state: Path, session: str | None = None, target_status: str = "distilled",
@@ -490,25 +518,29 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
     try:
         with _ledger_lock(ledger.parent):
             with open(ledger, "r", encoding="utf-8", newline="") as f:
+                if not strict:
+                    # Most receipts have nothing to resolve. Avoid buffering, rewriting and
+                    # syncing the entire ledger for a miss. Explicit CLI writes still probe IO.
+                    for first, line in enumerate(f):
+                        if _resolution_match(line, target_session, source_keys) is not None:
+                            break
+                    else:
+                        return 0
+                    # Same open file and writer lock. Replay only the unmatched prefix as raw text.
+                    f.seek(0)
+                    records.extend(islice(f, first))
                 for line in f:
-                    try:
-                        item = json.loads(line)
-                        if not isinstance(item, dict):
-                            records.append(line)
-                            continue
-                        matches = item.get("status") == "candidate" and _matches_session(item, target_session)
-                        if source_keys is not None:
-                            source = item.get("source")
-                            matches = matches and isinstance(source, str) and _source_key(source) in source_keys
-                        if matches:
-                            item["status"] = target_status
-                            item["resolved_at"] = datetime.now(timezone.utc).isoformat()
-                            count += 1
-                            records.append(json.dumps(item, ensure_ascii=False) + "\n")
+                    item = _resolution_match(line, target_session, source_keys)
+                    if item is not None:
+                        item["status"] = target_status
+                        item["resolved_at"] = datetime.now(timezone.utc).isoformat()
+                        try:
+                            line = json.dumps(item, ensure_ascii=False) + "\n"
+                        except (ValueError, TypeError):
+                            pass  # Preserve a malformed entry verbatim.
                         else:
-                            records.append(line)
-                    except (ValueError, TypeError):
-                        records.append(line)
+                            count += 1
+                    records.append(line)
             # Same byte-preserving resolver contract as the independent #493 fix.
             temp = ledger.parent / (ledger.name + ".tmp")
             with open(temp, "w", encoding="utf-8", newline="") as out:
