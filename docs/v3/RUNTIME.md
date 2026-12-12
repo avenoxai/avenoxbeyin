@@ -253,6 +253,12 @@ görmek için bayraksız `project-scope list` kullan.
   En çok bulgusu olan ilk 100 klasör listelenir, eşitlikte yol sırası kullanılır; kalan
   klasör ve bulgu sayıları `folder_counts_remaining` alanında tutulur. `--folder`
   kullanıldığında bu dağılım da yalnız seçilen tarama alanını kapsar.
+  Tam yol ve kaynak klasörüne göre eşleşme bulunamadığında, kısa ad veya yol sonu
+  birden çok görünür nota uyuyorsa `ambiguous_links` kaynak, satır, yazılan hedef
+  ve görünür aday sayısını (`candidate_count`) gösterir. Aday yolları listelenmez.
+  `ambiguous_links_count` tüm bu bağlantıları sayar. Bulgu varsa klasör özetinde de
+  `ambiguous_links` bulunur. Bu uyarı tek başına `status` değerini, seçilen hedefi
+  veya bağlantı grafiğini değiştirmez. Başlık denetimi seçilen hedefte sürer.
   Configured `index.json` exclusions omit notes from orphan and unlinked findings,
   including counts, folder summaries and truncated lists. The CLI reads the selected
   runtime state without creating it. Bare directory names match at any depth using
