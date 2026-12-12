@@ -235,6 +235,54 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.assert_hidden()
         self.assertTrue(list((self.vault / 'receipts').glob('*.private-*.json')))
 
+    def drop_provenance(self):
+        with self.engine.store._connect() as db:
+            db.execute('DROP TABLE IF EXISTS receipt_private_refs')
+            db.execute('DROP TABLE IF EXISTS receipt_ref_origins')
+        for marker in (self.vault / 'receipts').glob(DIGEST + '.md.private-*.json'):
+            marker.unlink()
+
+    def test_pre_upgrade_explicit_move_keeps_the_original_untrusted_snapshot(self):
+        self.write('internal', identity='stable', trust='untrusted')
+        self.submit()
+        self.note.rename(self.note.with_name('moved.md'))
+        self.engine.sync()
+        self.drop_provenance()
+        self.write('public', identity='replacement')
+        self.engine.sync()
+        self.assert_hidden()
+
+    def test_legacy_explicit_delete_and_rollback_writes_are_checked(self):
+        self.write(identity='stable')
+        self.submit()
+        self.note.unlink()
+        self.engine.sync()
+        self.drop_provenance()
+        # 3.25.2 may have written the receipt after a previous upgrade. The
+        # existence of a protection table does not date every receipt in it.
+        with self.engine.store._connect() as db:
+            db.execute('CREATE TABLE receipt_private_refs(digest TEXT, position INTEGER, proof TEXT NOT NULL, '
+                       'PRIMARY KEY(digest,position))')
+        self.write('public', identity='replacement')
+        self.engine.sync()
+        self.assert_hidden()
+        self.engine.receipt('new-owner', CONTROL, [REF], 'codex')
+        self.assertIn(CONTROL, self.views())
+        self.assert_hidden()
+
+    def test_public_identity_returns_after_a_different_private_note(self):
+        self.write('public', identity='initial')
+        self.submit()
+        self.write('private', identity='other')
+        self.engine.sync()
+        self.assert_hidden()
+        self.write('public', identity='other')
+        self.engine.sync()
+        self.assert_hidden()
+        self.write('public', identity='initial')
+        self.engine.sync()
+        self.assertIn(SUMMARY, self.views())
+
     def test_excluded_at_submission_stays_hidden_after_path_reuse(self):
         ref = 'vendor/source.md'
         path = self.vault / ref

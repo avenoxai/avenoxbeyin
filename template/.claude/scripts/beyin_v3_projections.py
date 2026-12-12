@@ -225,45 +225,85 @@ def _publication_identity(record):
     return hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
 
 
-def _index_private_refs(db, events, *, upgrade=False):
-    """Bind each private ref to its receipt, never to all future owners of the path."""
-    private = {}
+def _past_private_refs(db, refs, *, bounded=False):
+    """Only retired snapshots can identify a private source already moved by an older engine."""
+    from beyin_v3_index import dir_key
+    aliases, private = defaultdict(set), {}
+    for ref in refs:
+        aliases[dir_key(ref.replace('\\', '/'))].add(ref)
+    if not aliases:
+        return {}
+    # Moves with an explicit id are updates, not deletes. A path-derived id
+    # alone cannot find either the old name of such a note or its last record.
+    where = (" FROM events e WHERE e.event_type='delete' OR EXISTS "
+             "(SELECT 1 FROM events n WHERE n.record_id=e.record_id AND n.sequence>e.sequence)")
+    if bounded:
+        # The first opening can precede migration. Never let it decode unbounded
+        # history. In doubt withhold this batch until sync verifies the identities.
+        size = 'length(CAST(record AS BLOB))'
+        query = f'SELECT CASE WHEN {size}<=262144 THEN record END' + where + ' LIMIT 65'
+    else:
+        query = 'SELECT record' + where
+    for count, (payload,) in enumerate(db.execute(query)):
+        if bounded and (count >= 64 or payload is None):
+            return dict.fromkeys(refs, '-')
+        try:
+            row = load_json(payload)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get('source'), str):
+            continue
+        matches = aliases.get(dir_key(row['source'].replace('\\', '/')))
+        if matches and (effective_visibility(row) not in ('public', 'internal') or _untrusted(row)):
+            proof = _publication_identity(row)
+            for ref in matches:
+                private[ref] = proof if private.get(ref, proof) == proof else '-'
+    return private
+
+
+def _index_private_refs(db, events, origins, *, upgrade=False):
+    """Bind a private ref to its receipt, never to all future owners of the path."""
     refs = {ref for event in events for ref in _event_refs(event)}
+    private = _past_private_refs(db, refs) if upgrade else {}
     _hidden_ref_sources(db, refs, private=private)
-    if upgrade:
-        # An earlier release may already have synced a move. For path-derived
-        # ids the latest retained deletion is an indexed lookup, no history scan.
-        for ref in refs - private.keys():
-            if not ref.casefold().endswith('.md') or db.execute(
-                    'SELECT 1 FROM markdown_sources WHERE source=?', (ref,)).fetchone():
-                continue
-            ident = 'md-' + hashlib.sha256(ref.encode()).hexdigest()[:24]
-            row = db.execute('SELECT event_type,record FROM events WHERE record_id=? '
-                             'ORDER BY sequence DESC LIMIT 1', (ident,)).fetchone()
-            if row and row[0] == 'delete':
-                try:
-                    previous = load_json(row[1])
-                except (ValueError, TypeError):
-                    previous = None
-                if not isinstance(previous, dict) or (previous.get('source') == ref and (
-                        effective_visibility(previous) not in ('public', 'internal') or _untrusted(previous))):
-                    private[ref] = '-'
-    if private:
-        db.executemany('INSERT OR IGNORE INTO receipt_private_refs VALUES (?,?,?)',
-                       ((hashlib.sha256(event['event_id'].encode()).hexdigest(), index, private[ref])
-                        for event in events for index, ref in enumerate(_event_refs(event)) if ref in private))
+    if not private:
+        return
+    rows = []
+    for event in events:
+        digest = hashlib.sha256(event['event_id'].encode()).hexdigest()
+        # A different private owner must not be able to publish an earlier
+        # public receipt. Only the original observed id and contents can.
+        original = json.loads(origins[digest]) if origins.get(digest) not in (None, '{}') else {}
+        for index, ref in enumerate(_event_refs(event)):
+            if ref in private:
+                rows.append((digest, index, original.get(str(index), private[ref])))
+    db.executemany('INSERT OR IGNORE INTO receipt_private_refs VALUES (?,?,?)', rows)
+
+
+def _origin_table(db):
+    db.execute('CREATE TABLE IF NOT EXISTS receipt_ref_origins(digest TEXT PRIMARY KEY, proofs TEXT NOT NULL)')
 
 
 def prepare_receipt_privacy(db):
-    # Upgrade the *previous* snapshot before sync replaces any private rows. A new
-    # receipt about a replacement note must never inherit this previous snapshot.
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_private_refs'").fetchone():
+    # Run before sync replaces the previous source index. Re-upgrades may have
+    # new receipts even if a prior upgrade already created the protection table.
+    first = not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_private_refs'").fetchone()
+    if first:
         db.execute('CREATE TABLE receipt_private_refs(digest TEXT, position INTEGER, proof TEXT NOT NULL, '
                    'PRIMARY KEY(digest,position))')
-        # An older directory signature says nothing about these markers.
         db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
-        _index_private_refs(db, [json.loads(payload) for payload, in db.execute('SELECT payload FROM receipts')],
-                            upgrade=True)
+    _origin_table(db)
+    origins = dict(db.execute('SELECT digest,proofs FROM receipt_ref_origins'))
+    legacy = [ident for ident, in db.execute('SELECT id FROM receipts')
+              if first or hashlib.sha256(ident.encode()).hexdigest() not in origins]
+    if legacy:
+        events = []
+        for start in range(0, len(legacy), 500):
+            chunk = legacy[start:start + 500]
+            events.extend(json.loads(row[0]) for row in db.execute(
+                'SELECT payload FROM receipts WHERE id IN (' + ','.join('?' * len(chunk)) + ')', chunk))
+        _index_private_refs(db, events, origins, upgrade=True)
+    return origins
 
 
 _PRIVATE_MARKER = re.compile(r'([0-9a-f]{64})\.md\.private-([0-9]{1,10})\.json')
@@ -298,10 +338,17 @@ def private_ref_marker(engine, digest, index, proof, *, persist=True):
 
 
 def _sync_private_refs(engine, db, events, names, warnings, persist):
-    prepare_receipt_privacy(db)
+    origins = getattr(engine, '_receipt_origins', None)
+    if origins is None:
+        origins = prepare_receipt_privacy(db)
     if not events:
         return
-    _index_private_refs(db, events)
+    _index_private_refs(db, events, origins)
+    present = {hashlib.sha256(event['event_id'].encode()).hexdigest() for event in events}
+    unseen = present.difference(origins)
+    if unseen:
+        db.executemany('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
+                       ((digest, '{}') for digest in unseen))
     indexed = {(digest, index): proof for digest, index, proof in db.execute(
         'SELECT digest,position,proof FROM receipt_private_refs')}
     markers = {(match[1], int(match[2])) for name in names if (match := _PRIVATE_MARKER.fullmatch(name))}
@@ -309,7 +356,6 @@ def _sync_private_refs(engine, db, events, names, warnings, persist):
     failed = set()
     if not indexed and not markers and not retry:
         return
-    present = {hashlib.sha256(event['event_id'].encode()).hexdigest() for event in events}
     for digest, index in sorted(indexed.keys() | markers):
         if digest not in present:
             continue
@@ -373,9 +419,16 @@ def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None)
         # Test marker existence for this bounded batch, without importing or writing it.
         if vault is not None:
             folder = Path(vault) / 'receipts'
+            events = list(events)
+            prior = {}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+                prior = _past_private_refs(db, {ref for e in events for ref in _event_refs(e)}, bounded=True)
             for event in events:
                 digest = hashlib.sha256(event['event_id'].encode()).hexdigest()
                 for index, ref in enumerate(_event_refs(event)):
+                    if ref in prior:
+                        blocked[event['event_id']].add(ref)
+                        continue
                     try:
                         (folder / f'{digest}.md.private-{index}.json').lstat()
                     except FileNotFoundError:

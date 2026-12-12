@@ -186,12 +186,25 @@ marker withholds the affected claim and produces a sync warning. Run
 `python3 beyin.py sync --full` after restoring a backup or completing a file
 transfer. Index-only reads never create markers in the vault.
 
-On upgrade, the previous source index can still identify private references.
-For a missing note with a path-derived id, a retained private deletion snapshot
-also suffices. If the old path has already been reused and no evidence remains,
-the first visibility cannot be reconstructed. A rollback to 3.25.2 or an older
-device ignores the markers and can expose those summaries again. Upgrade all
-readers before reusing such paths. The original receipt itself stays unchanged.
+On upgrade, the previous index and retained note versions can identify private
+references, including explicit ids moved or deleted by an older version. The
+first read consults available markers before sync. If history exceeds its
+bounded check, run `sync --full` to complete migration. An older engine did
+not link each receipt to a note revision. If it wrote two receipts for the
+same path, first for a private note and later for a different public note,
+both older summaries may be withheld. Reconfirm the public work in a new
+receipt with a new event id. The original receipts stay unchanged.
+
+The local index records receipt hashes and, for explicitly public notes with
+stable ids, fingerprints of the submitted sources. If another private note
+temporarily takes the path, restoring the original public note restores its
+own claim. A receipt submitted under an excluded directory has no such proof
+and remains withheld without reading the excluded file.
+
+An upgrade cannot recover evidence already removed from both the source
+index and history. A rollback to 3.25.2 or an older device ignores the markers
+and can expose those summaries again. Upgrade all readers before reusing such
+paths. Run `sync --full` again after returning from an older version.
 
 Obsidian's graph labels every node by its file name; `aliases` and `title` do
 not change core graph labels, so receipt nodes still show the hash. That file

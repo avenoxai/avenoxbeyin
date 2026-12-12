@@ -1353,6 +1353,8 @@ class SyncEngine:
         if forgotten and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                     "AND name='receipt_private_refs'").fetchone():
             db.executemany('DELETE FROM receipt_private_refs WHERE digest=?', ((digest,) for digest in forgotten))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_ref_origins'").fetchone():
+                db.executemany('DELETE FROM receipt_ref_origins WHERE digest=?', ((digest,) for digest in forgotten))
         if forgotten and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                     "AND name='receipt_view_receipts'").fetchone():
             # The view quarantine keeps exact event ids; a forgotten one must not stay behind there.
@@ -1451,7 +1453,7 @@ class SyncEngine:
             db.execute('BEGIN IMMEDIATE')
             import beyin_v3_projections as projections
             if hasattr(projections, 'prepare_receipt_privacy'):  # interrupted upgrade
-                projections.prepare_receipt_privacy(db)
+                self._receipt_origins = projections.prepare_receipt_privacy(db)
             state_regression_warnings = []
             now_sec = int(time.time())
             stored_sync = db.execute("SELECT value FROM metadata WHERE key='last_sync_time'").fetchone()
@@ -2229,7 +2231,7 @@ class SyncEngine:
                 kept.append(link)
         return kept
 
-    def _protect_receipt_refs(self, event):
+    def _protect_receipt_refs(self, db, event):
         """Persist privacy before the receipt can be published or queued for recovery.
 
         The last index may be stale, or absent at the very first submission. Inspect
@@ -2240,6 +2242,7 @@ class SyncEngine:
             return
         from beyin_v3 import _untrusted, effective_visibility
         excluded = applied_keys(index_exclusions(self.state, self.root)[0], EXCLUDED_DIRS)
+        origins = {}
         for index, ref in enumerate(event['refs']):
             parts = Path(ref).parts
             if any(dir_key(name) in excluded for name in parts[:-1]):
@@ -2260,15 +2263,23 @@ class SyncEngine:
                     raise ValueError('source changed while reading receipt evidence')
                 metadata, body, _, _ = _parse_frontmatter(decode_utf8(raw))
                 record = dict(metadata, source=ref, text=body)
-                if effective_visibility(record) in ('public', 'internal') and not _untrusted(record):
-                    continue
+                visible = effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
                 record.setdefault('kind', 'note')
                 proof = projections._publication_identity(self.store._validate(record)) if record.get('id') else '-'
+                if visible:
+                    if proof != '-':
+                        origins[index] = proof
+                    continue
             except (ValueError, OSError, RecursionError):
                 proof = '-'  # A malformed or unreadable note cannot prove publication.
             saved = projections.private_ref_marker(self, _hash(event['event_id']), index, proof)
             if saved not in (proof, '-'):
                 raise ReceiptConflict('receipt privacy marker conflict')
+        # The empty mapping also records that this writer checked the refs.
+        if hasattr(projections, '_origin_table'):
+            projections._origin_table(db)
+            db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
+                       (_hash(event['event_id']), _json(origins)))
 
     def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
@@ -2326,7 +2337,7 @@ class SyncEngine:
                     raise ReceiptConflict('receipt source manually changed')
             else:
                 if not row:
-                    self._protect_receipt_refs(event)
+                    self._protect_receipt_refs(db, event)
                 self._intent(source, None, content, 'receipt', event)
         result = self.sync()
         referenced_ids = {self.source_ids.get(ref) for ref in refs}
