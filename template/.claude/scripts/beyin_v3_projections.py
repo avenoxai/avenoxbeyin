@@ -665,9 +665,15 @@ def current_receipt(db, vault, state, sessions=None):
         try:
             if path.stat().st_nlink != 1:
                 continue
+            limit = min(header_bytes, 16 * 1024)
             with open(path, 'rb') as handle:
-                raw = handle.read(min(header_bytes, 16 * 1024))
+                raw = handle.read(limit)
             header_bytes -= len(raw)
+            if len(raw) == limit:
+                # A clipped opening delimiter must never look like plain text.
+                raw, newline, _ = raw.rpartition(b'\n')
+                if not newline:
+                    continue
             text = raw.decode('utf-8-sig', errors='replace').replace('\r\n', '\n')
             # Normal receipts need no import of the Markdown parser. An incomplete
             # or malformed header cannot authorize the claim.
