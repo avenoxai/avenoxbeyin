@@ -31,10 +31,26 @@ import time
 import unicodedata
 
 from beyin_v3 import (
-    HARNESSES, STOPWORDS, _allowed_statuses, _detail_terms, _fold, _json, _link_topic, _link_weight,
-    _name_match_score, _query_compounds, _query_roots, _specific_names, _status_allowed,
+    HARNESSES, STOPWORDS, _allowed_statuses, _fold, _json,
+    _name_match_score, _query_compounds, _query_roots, _status_allowed,
     _strict_terms, _tokens, pack_context, pack_widened,
 )
+
+try:
+    from beyin_v3 import _detail_terms, _link_topic, _link_weight, _specific_names
+except ImportError:  # Interrupted update with a 3.25.2 core. Only ranking refinements are optional.
+    def _detail_terms(terms):
+        return frozenset()
+
+    def _specific_names(names, matches, wanted):
+        return names
+
+    def _link_topic(query, terms):
+        return query, frozenset()
+
+    def _link_weight(shared, link_terms):
+        return 1.0
+
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
 # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
