@@ -1912,8 +1912,11 @@ def thread_cards(text, brief=False):
         body = thread_prose(body)
         # A field can also follow another field without a blank line. Keep wrapped
         # lines with their field, rather than mistaking them for an older update.
-        fields = re.split(r'\n(?=[ \t]*(?:[-*+] )?(?:\*\*[^*\n]+\*\*|(?:Status|Durum|Next|Sonraki|Sıradaki)\b))', body,
-                          flags=re.I)
+        # A top-level history item is separate even without bold or a blank line.
+        # An indented item can still belong to the action above it.
+        fields = re.split(r'\n(?=[-*+][ \t]+(?:Geçmiş|History)[ \t]*:|'
+                          r'[ \t]*(?:[-*+] )?(?:\*\*[^*\n]+\*\*|(?:Status|Durum|Next|Sonraki|Sıradaki)\b))',
+                          body, flags=re.I)
         selected = [p.strip() for field in fields for p in re.split(r'\n[ \t]*\n', field)
                     if THREAD_FIELD.match(p)]
         has_next = any(THREAD_FIELD.match(p)[1].lower() not in ('status', 'durum') for p in selected)

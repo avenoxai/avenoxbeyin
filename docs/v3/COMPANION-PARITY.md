@@ -80,7 +80,11 @@ satır çiti kapatmaz; içindeki başlıklar yeni konu veya eski devir kartı sa
 `**Durum:**` ile `**Next step:**` / `**Sonraki adım:**` paragrafları varsa bunlar, devam
 satırlarıyla birlikte aynen alınır; kalın yazılmamış `Status:` / `Next:` alanları da tanınır.
 İlk durum ve sonraki adım alanı güncel karttır; sonraki tarihli geçmiş paragrafları bu kısa
-görünümü büyütmez. Ayrıntı paragrafı boş satırla ayrılır. Eski serbest
+görünümü büyütmez. Ayrıntı paragrafı boş satırla ayrılır. Açık bir sonraki adımı olan
+kartta satır başındaki `- Geçmiş:` veya `- History:` maddesi de boş satır olmasa bile
+ayrı sayılır (liste işareti `-`, `*` veya `+`). Bu geçmiş tam kartta kalır, kısa görünümde
+durum veya sonraki adımın payını büyütmez. Girintili devam satırlarını ayırmak için
+bu kural kullanılmaz. Eski serbest
 metin biçiminde ilk cümle ve bekleyen iş/hatırlatma belirten cümleler aynen seçilir.
 Alan daralırsa bu eski biçimden bir bekleyen adım cümlesi seçilir; başlıkların kendisi de
 sığamayacak kadar küçük bütçelerde bütün başlıkların görünmesi garanti edilmez.
