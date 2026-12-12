@@ -162,7 +162,7 @@ def _read_last_sync(state):
         return None
     if not isinstance(data, dict) or 'status' not in data:
         return None
-    return {key: data.get(key) for key in ('status', 'at', 'conflicts_count', 'pushed', 'rebased')
+    return {key: data.get(key) for key in ('status', 'at', 'conflicts_count', 'pushed', 'rebased', 'error_type')
             if key in data}
 
 
@@ -174,6 +174,8 @@ def _write_last_sync(state, result):
         'pushed': bool(result.get('pushed', False)),
         'rebased': bool(result.get('rebased', False)),
     }
+    if result.get('error_type'):
+        summary['error_type'] = result['error_type']
     _atomic(Path(state) / LAST_SYNC_FILE, json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
 
 
@@ -203,10 +205,14 @@ def doctor(state, vault=None):
         if last_sync is not None:
             result['last_sync'] = last_sync
         if vault is not None:
+            attrs = _gitattributes_summary(vault)
+            result['gitattributes'] = attrs
+            if attrs['archive_union_conflict']:
+                result.setdefault('warnings', []).append(_archive_union_warning())
             stash_count = _stash_count(vault)
             if stash_count > 0:
                 result['stash_count'] = stash_count
-                result['warnings'] = [_stash_warning(stash_count)]
+                result.setdefault('warnings', []).append(_stash_warning(stash_count))
     return result
 
 
@@ -545,6 +551,17 @@ def normalize(options, state):
     return {**stored, 'schema': 1, 'level': level, 'phone_sync': phone_sync}
 
 
+def _archive_union_scope():
+    return ('This check looks for rule lines in the root .gitattributes file. Verify the attributes Git applies '
+            'to a particular archive file with `git check-attr text merge -- <archive-file>`.')
+
+
+def _archive_union_warning():
+    return ('Remove `**/Arşiv/*.md merge=union` from .gitattributes and use `**/Arşiv/*.md -text` instead: '
+            'union merge deduplicates `<!-- /beyin-compact-v1 -->` closers and breaks archive verification '
+            '(see docs/v3/MULTI-MACHINE.md). ' + _archive_union_scope())
+
+
 def _plan_computers(vault, location, manual, warnings):
     comp = _computers_readiness(vault)
     if location['service'] or (Path(vault) / '.stfolder').exists():
@@ -560,12 +577,9 @@ def _plan_computers(vault, location, manual, warnings):
         if not comp['upstream']:
             manual.append('Track your remote branch: git branch --set-upstream-to=origin/' + (comp['branch'] or 'main'))
     attrs = comp['gitattributes']
-    scope = ('This check looks for rule lines in the root .gitattributes file. Verify the attributes Git applies '
-             'to a particular archive file with `git check-attr text merge -- <archive-file>`.')
+    scope = _archive_union_scope()
     if attrs['archive_union_conflict']:
-        warnings.append('Remove `**/Arşiv/*.md merge=union` from .gitattributes and use `**/Arşiv/*.md -text` instead: '
-                        'union merge deduplicates `<!-- /beyin-compact-v1 -->` closers and breaks archive verification '
-                        '(see docs/v3/MULTI-MACHINE.md). ' + scope)
+        warnings.append(_archive_union_warning())
     if not attrs['receipts_no_text'] or not attrs['archive_no_text'] or attrs['missing_union_rules']:
         manual.append('Add the recommended rules to .gitattributes (receipts/** -text, **/Arşiv/*.md -text, and '
                       'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). ' + scope)
@@ -866,7 +880,24 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             return result
         rebased = True
 
-    sync_out = sync_callback() if sync_callback is not None else None
+    try:
+        sync_out = sync_callback() if sync_callback is not None else None
+    except Exception as exc:
+        result = {
+            'status': 'sync_degraded',
+            'phase': 'local_sync',
+            'ahead_before': ahead_before,
+            'behind_before': behind_before,
+            'rebased': rebased,
+            'pushed': False,
+            'error_type': type(exc).__name__,
+            'message': str(exc)[:240],
+            'recovery_steps': [
+                'Run `beyin.py sync` to inspect and resolve local vault sync errors before pushing.',
+            ],
+        }
+        _write_last_sync(state, result)
+        return result
     sync_summary = _sync_summary(sync_out)
     if isinstance(sync_out, dict) and (sync_out.get('status') in ('conflict', 'degraded') or sync_out.get('conflicts')):
         result = {

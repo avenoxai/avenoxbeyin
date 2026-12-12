@@ -555,6 +555,12 @@ def doctor_attention_count(result):
         count += 1
     if isinstance(devices.get('stash_count'), int) and not isinstance(devices.get('stash_count'), bool) and devices['stash_count'] > 0:
         count += 1
+    gitattrs = devices.get('gitattributes') if isinstance(devices.get('gitattributes'), dict) else {}
+    if gitattrs.get('archive_union_conflict'):
+        count += 1
+    if gitattrs and (not gitattrs.get('exists') or not gitattrs.get('receipts_no_text')
+                     or not gitattrs.get('archive_no_text') or gitattrs.get('missing_union_rules')):
+        count += 1
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
         count += 1
@@ -1620,6 +1626,26 @@ def human_result(result, command, installed_version=None):
             if isinstance(stash_count, int) and not isinstance(stash_count, bool) and stash_count > 0:
                 lines.append('Çoklu cihaz uyarısı: Git stash içinde bekleyen ' + str(stash_count) +
                              ' kayıt var; senkron veya sıkıştırma öncesi `git stash list` ile kontrol edin.')
+            gitattrs = devices.get('gitattributes') if isinstance(devices.get('gitattributes'), dict) else {}
+            if gitattrs.get('archive_union_conflict'):
+                lines.append('Çoklu cihaz uyarısı: .gitattributes içinde `**/Arşiv/*.md merge=union` kuralı var; '
+                             'arşiv kapanışlarını bozabileceği için `**/Arşiv/*.md -text` kullanın '
+                             '(bkz. docs/v3/MULTI-MACHINE.md).')
+            if gitattrs and (not gitattrs.get('exists') or not gitattrs.get('receipts_no_text')
+                             or not gitattrs.get('archive_no_text') or gitattrs.get('missing_union_rules')):
+                if not gitattrs.get('exists'):
+                    lines.append('Çoklu cihaz uyarısı: .gitattributes dosyası eksik; önerilen kuralları ekleyin '
+                                 '(receipts/** -text, **/Arşiv/*.md -text ve Last-Session.md, Journal.md, '
+                                 'Kararlar.md için merge=union; bkz. docs/v3/MULTI-MACHINE.md).')
+                else:
+                    missing = []
+                    if not gitattrs.get('receipts_no_text'):
+                        missing.append('receipts/** -text')
+                    if not gitattrs.get('archive_no_text'):
+                        missing.append('**/Arşiv/*.md -text')
+                    missing.extend(plain_text(rule) for rule in (gitattrs.get('missing_union_rules') or []))
+                    lines.append('Çoklu cihaz uyarısı: .gitattributes içinde eksik kurallar var (' +
+                                 ', '.join(missing) + '); önerilen kuralları ekleyin (bkz. docs/v3/MULTI-MACHINE.md).')
         index_scope = result.get('index_exclusions') or {}
         lines += index_exclusion_lines(index_scope)
         hint = index_scope.get('vendored_hint') or {}
