@@ -504,6 +504,35 @@ class NoteEditTest(unittest.TestCase):
         self.assertTrue(set(self.vault.glob('.beyin-note-*')) <= {self.vault / LOCAL_DIRECTORY})
 
     @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_note_edit_accepts_google_drive_attributes_without_copying_them(self):
+        path = self.write()
+        drive = 'com.google.drivefs.item-id#S'
+        for key in (drive, 'com.apple.lastuseddate#PS'):
+            result = subprocess.run(['/usr/bin/xattr', '-w', key, 'beyin-synthetic', path], capture_output=True)
+            if result.returncode:
+                self.skipTest('fixture filesystem refused synthetic Google Drive attributes')
+        self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+        self.assertNotIn(drive, subprocess.check_output(['/usr/bin/xattr', path], text=True).splitlines())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_staged_note_with_its_own_drive_id_is_not_published(self):
+        from beyin_v3_note_metadata import NoteReplacementRefused, staged_note
+
+        path = self.write()
+        original = path.stat().st_ino
+        with staged_note(path, b'ALPHA\n', expected_exists=True) as publish:
+            staged, = self.vault.glob('.beyin-note-*/beyin-note-*.tmp')
+            result = subprocess.run(['/usr/bin/xattr', '-w', 'com.google.drivefs.item-id#S', 'synthetic', staged],
+                                    capture_output=True)
+            if result.returncode:
+                self.skipTest('fixture filesystem refused synthetic Google Drive attributes')
+            with self.assertRaisesRegex(NoteReplacementRefused, 'own Google Drive item id'):
+                publish()
+        self.assertEqual((path.stat().st_ino, path.read_bytes()), (original, b'alpha\nbeta\n'))
+        self.assertEqual(list(self.vault.glob('.beyin-note-*/*.tmp')), [])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
     def test_note_edit_refuses_oversized_darwin_access_label(self):
         from beyin_v3_note_metadata import _DarwinAttributes
 
@@ -643,6 +672,7 @@ class NoteEditTest(unittest.TestCase):
             class Fake:
                 system_managed = getattr(kind, 'system_managed', frozenset())
                 system_restamped = getattr(kind, 'system_restamped', frozenset())
+                provider_identity = getattr(kind, 'provider_identity', frozenset())
                 names = staticmethod(lambda fd: set(files[fd]))
                 get = staticmethod(lambda fd, name: files[fd][name])
                 set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
@@ -686,6 +716,25 @@ class NoteEditTest(unittest.TestCase):
                 _apply_permissions_and_attributes(api(_DarwinAttributes, {macl: b'L', other: b'1'}, {}), 1, 2, 0o600)
             with self.assertRaisesRegex(OSError, 'non-user'):
                 _apply_permissions_and_attributes(api(_LinuxAttributes, {macl: b'L'}, {}), 1, 2, 0o600)
+            # Google Drive's item id and macOS's last-used date are absent from the staged copy (#1411).
+            # Neither may be copied: a staged file carrying the note's Drive id is a second claimant to it.
+            drive, used = b'com.google.drivefs.item-id#S', b'com.apple.lastuseddate#PS'
+            staged = {provenance: b'B'}
+            _apply_permissions_and_attributes(
+                api(_DarwinAttributes, {provenance: b'A', drive: b'I', used: b'D'}, staged), 1, 2, 0o600)
+            self.assertEqual(staged, {provenance: b'B'})
+            with self.assertRaisesRegex(OSError, 'own Google Drive item id'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {drive: b'I'}, {drive: b'J'}), 1, 2, 0o600)
+            for name in (drive, used, b'com.google.drivefs.other'):
+                with self.subTest(name=name):
+                    # Not the original's: a staged note may not gain it. Other Drive names and Linux stay strict.
+                    with self.assertRaisesRegex(OSError, 'inherited different'):
+                        _apply_permissions_and_attributes(api(_DarwinAttributes, {}, {name: b'X'}), 1, 2, 0o600)
+                    with self.assertRaisesRegex(OSError, 'non-user'):
+                        _apply_permissions_and_attributes(api(_LinuxAttributes, {name: b'X'}, {}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(
+                    api(_DarwinAttributes, {drive: b'I', b'com.google.drivefs.other': b'X'}, {}), 1, 2, 0o600)
             # The exception is Darwin's alone.
             with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
                 _apply_permissions_and_attributes(
