@@ -358,6 +358,10 @@ veya uzak dosya sistemi için mutlak kalıcılık garantisi değildir. Windows't
 
 İnceleme model çağırmaz, aday defterini değiştirmez ve kalıcı not yazmaz. Kullanıcı hakkında bir gözlemi onaylamaz. [Doğrulama ve kavram notuna aktarma](PREFERENCES.md#yeni-oturuma-kalan-öğrenimleri-gözden-geçirme).
 
+### Aday kaynağını doğrulama
+
+`learn --candidate` ve `learn --list` komutları, bir kaynak belirtilmişse güncel dosyanın görünürlüğünü ve güven düzeyini son eşitlemedeki kayda ek olarak denetler. Kaynağın kasaya göre yolunu veya dizindeki yalın not kimliğini kullanabilirsiniz. Kimlik kullanırsanız dosyanın özeti de dizinle eşleşmelidir. Düzenlemeden sonra `sync` çalıştırın veya güncel dosyanın yolunu verin. Aynı kimliğe denk gelen yazımlardan biri özel ya da güvenilmezse kaynak kabul edilmez. Eşitleme yapılmamış olsa da artık özel olan, dışlanan, taşınan veya iç içe bir Git deposuna girmiş dosyaya dayanarak yeni aday eklenmez. Mevcut aday dosyadaki satırı silinmeden listeden gizlenir. Açık adayların listesi, ilgili bütün kimlikleri tek dizin taramasında denetler. Kaynak belirtilmemişse dosya denetimi uygulanmaz.
+
 ### Öğrenim adaylarını sonuçlandırma hataları
 
 Açık bir `learn --resolve distilled|discarded` isteğinde aday defterinin varlığını denetleme veya mevcut defteri okuma, kilitleme ya da yazma işlemi bir G/Ç hatasıyla başarısız olursa komut çıkış 1 verir. JSON hatası, özel dosya yolu veya defter içeriği yerine sabit `learning candidate resolution failed` mesajını taşır. Başarılı sonuçlandırma, hatasız tamamlanan eşleşmesiz istek ve defterin bulunmaması mevcut sonuçlarını ve çıkış 0 davranışını korur. Eşleşme bulunmasa da mevcut yeniden yazma adımı çalışır; bu adımın G/Ç hatası da çıkış 1 verir. İş kaydı sırasında otomatik aday takibi aynı oturum ve kaynakla eşleşen açık aday bulamazsa defteri yeniden yazmaz. Sonuçlandırma hatası kaydedilmiş işin durumunu değiştirmez. Defter biçimi korunur. Bir iş kaydı aynı oturumdaki bir kaynağa birden fazla kapsamda aday bulursa o kaynak için karar vermez. Aynı kayıtla anılan diğer kaynakların tek kapsamlı adaylarını sonuçlandırabilir.

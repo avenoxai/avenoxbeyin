@@ -94,6 +94,95 @@ class LearningStreamTest(unittest.TestCase):
         self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
         self.assertEqual(self.ledger.read_bytes(), content)
 
+    def test_live_source_rechecks_paths_ids_and_private_aliases_before_cli_writes_and_reads(self):
+        vault = self.root / 'vault'
+        (vault / 'notes').mkdir(parents=True)
+        path = vault / 'notes' / 'örnek.md'
+        original = '---\nid: sample-id\n---\n# Örnek\n'
+        path.write_text(original, encoding='utf-8')
+        env = isolated_env(self.root / 'home')
+        env['BEYIN_UPDATES_OFF'] = '1'
+        installed = install(vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+
+        def cli(*args):
+            return run_python(vault / 'beyin.py', [*args, '--json'], vault, env)
+
+        def stage(ref):
+            return cli('learn', '--candidate', 'PRIVATE_SENTINEL', '--source', ref, '--session', 'check')
+
+        self.assertEqual(cli('sync').returncode, 0)
+        self.assertEqual(stage('notes/örnek.md').returncode, 0)
+        self.assertEqual(stage('sample-id').returncode, 0)
+        self.assertEqual(cli('learn', '--candidate', 'Unsourced', '--session', 'check').returncode, 0)
+        before = self.ledger.read_bytes()
+        for header in ('visibility: private', 'trusted: false', 'visibility: unknown'):
+            path.write_text('---\nid: sample-id\n' + header + '\n---\n# Örnek\n', encoding='utf-8')
+            for ref in ('notes/örnek.md', 'sample-id', 'NOTES/ÖRNEK.MD', 'notes\\örnek.md'):
+                with self.subTest(header=header, ref=ref):
+                    blocked = stage(ref)
+                    self.assertNotEqual(blocked.returncode, 0)
+                    self.assertNotIn(b'PRIVATE_SENTINEL', blocked.stdout + blocked.stderr)
+                    self.assertNotIn(ref.encode('utf-8'), blocked.stdout + blocked.stderr)
+            shown = cli('learn', '--list', '--session', 'check')
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            self.assertNotIn(b'PRIVATE_SENTINEL', shown.stdout)
+            self.assertEqual([r['candidate'] for r in json.loads(shown.stdout)['candidates']], ['Unsourced'])
+        self.assertEqual(self.ledger.read_bytes(), before)
+        path.write_text(original, encoding='utf-8')
+        self.assertEqual(len(json.loads(cli('learn', '--list').stdout)['candidates']), 3)
+        path.write_text(original.replace('sample-id', 'replacement'), encoding='utf-8')
+        self.assertNotEqual(stage('sample-id').returncode, 0)
+        after = json.loads(cli('learn', '--list').stdout)['candidates']
+        self.assertNotIn('sample-id', [row['source'] for row in after])
+        path.unlink()
+        self.assertNotIn(b'PRIVATE_SENTINEL', cli('learn', '--list').stdout)
+        self.assertNotEqual(stage('sample-id').returncode, 0)
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_unindexed_and_excluded_notes_require_live_visibility_and_one_index_walk(self):
+        vault = self.root / 'vault'
+        folder = vault / 'Arşiv'
+        folder.mkdir(parents=True)
+        path = folder / 'seed.md'
+        path.write_text('---\nvisibility: private\n---\n# Seed', encoding='utf-8')
+        engine = SyncEngine(vault, self.state)
+        self.addCleanup(engine.store.close)
+        source = 'Arşiv/seed.md'
+        with self.assertRaises(ValueError):
+            learning.stage_candidate(self.state, 'a', 'Private', source, vault=vault)
+        self.assertFalse(self.ledger.exists())
+        path.write_text('# Seed', encoding='utf-8')
+        for i in range(4):
+            learning.stage_candidate(self.state, 'a', 'Visible ' + str(i), source, vault=vault)
+        self.assertEqual(engine.sync()['status'], 'succeeded')
+        with patch.object(sqlite3, 'connect', wraps=sqlite3.connect) as opened:
+            self.assertEqual(len(learning.list_candidates(self.state, vault=vault)), 4)
+            self.assertEqual(opened.call_count, 1)
+        (self.state / 'index.json').write_text(json.dumps({'excluded_dirs': ['Arşiv']}), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            learning.stage_candidate(self.state, 'a', 'Excluded', source, vault=vault)
+        self.assertEqual(learning.list_candidates(self.state, vault=vault), [])
+
+    def test_live_candidate_rejects_nested_checkout_and_invalid_header_without_leaking(self):
+        vault = self.root / 'vault'
+        folder = vault / 'notes'
+        folder.mkdir(parents=True)
+        path = folder / 'article.md'
+        path.write_text('# Normal', encoding='utf-8')
+        engine = SyncEngine(vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertEqual(engine.sync()['status'], 'succeeded')
+        marker = folder / '.git'
+        marker.write_text('gitdir: ../other', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            learning.stage_candidate(self.state, 's', 'Hidden', 'notes/article.md', vault=vault)
+        marker.unlink()
+        path.write_text('---\nvisibility: private\n', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            learning.stage_candidate(self.state, 's', 'Hidden', 'notes/article.md', vault=vault)
+        self.assertFalse(self.ledger.exists())
+
     def test_receipt_does_not_decide_between_scopes_for_the_same_source(self):
         vault = self.root / 'vault'
         (vault / 'notes').mkdir(parents=True)

@@ -95,8 +95,8 @@ def receipt_advice(sync, receipt):
         return {'reason': kind, 'hint': 'Sonraki iş kaydında ayrı bir satıra “Öğrenilen: <tek cümle>” '
                 'veya “Öğrenilen: yok (gerekçe)” yazın. Önceki kaydı değiştirmeyin.'}
     if kind == 'declared':
-        return {'reason': 'no_concept_ref', 'hint': 'Kavram notu belirtilmedi. Kalıcıysa '
-                'beyin.py learn --review ile kaynağı doğrulayın ve varsa aynı notu güncelleyin.'}
+        return {'reason': 'no_concept_ref', 'hint': 'Bu kayıtta kavram notu belirtilmedi. Ders kalıcıysa ve '
+                'daha sonra işlenmediyse python3 beyin.py learn --review ile kaynağı doğrulayın.'}
     return None
 
 
@@ -314,41 +314,107 @@ def _source_key(source: str) -> str:
     return unicodedata.normalize("NFC", posixpath.normpath(source.strip().replace("\\", "/"))).casefold()
 
 
-def _check_source_trust(state: Path, source: str) -> None:
-    """Validate that source is not marked private or untrusted."""
-    if not source:
-        return
+def _current_identity(root, record):
+    """Verify a bare note id after the live source gate. Bound growth during the read."""
+    from beyin_v3_recap import MAX_READ_BYTES
+    from beyin_v3_writelog import _regular_bytes
+    path = root / record['source']
+    try:
+        raw = _regular_bytes(path, min(path.stat().st_size, MAX_READ_BYTES))
+    except (OSError, ValueError):
+        return False
+    return hashlib.sha256(raw).hexdigest() == record.get('source_sha256')
+
+
+def _hidden_sources(state: Path, sources, *, vault=None) -> set[str]:
+    """One index walk for one or many sources, then live checks against a caller-bound vault.
+
+    Every indexed alias must pass. A public alias can never override a private one.
+    The lower-level API also supports callers with only a ledger and no bound vault.
+    """
+    targets = {_source_key(source) for source in sources if source}
+    if not targets:
+        return set()
+    hidden, note_ids = set(), set()
+    if vault is not None:
+        from beyin_v3 import inside_nested_checkout
+        from beyin_v3_projections import _plain_vault_file
+        from beyin_v3_recap import source_filter
+        root = Path(vault).resolve()
+        allowed = source_filter(root, state)
+        checked = set()
+
+        def live(ref):
+            if not isinstance(ref, str) or not ref:
+                return False
+            if ref not in checked:
+                if (not _plain_vault_file(root, ref) or inside_nested_checkout(root, root / ref)
+                        or not allowed(ref, reference=True)):
+                    return False
+                checked.add(ref)
+            return True
+
     db_path = Path(state) / "memory.sqlite3"
     if db_path.is_file():
         try:
             from contextlib import closing
             import sqlite3
+            from beyin_v3 import _untrusted, effective_visibility
             with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-                # Learning is an explicit CLI write, not a hook hot path. Compare all own
-                # identities so alternate path spelling cannot bypass private metadata.
-                target = _source_key(source)
-                # Stream the index. A later alias may be private even if an earlier match was public.
                 for (payload,) in db.execute("SELECT payload FROM records"):
                     rec = json.loads(payload)
                     identities = (_source_key(value) for value in (rec.get("id"), rec.get("source"))
                                   if isinstance(value, str) and value.strip())
-                    if target not in identities:
+                    matched = targets.intersection(identities)
+                    if not matched:
                         continue
-                    from beyin_v3 import _untrusted, effective_visibility
-                    if effective_visibility(rec) not in ("public", "internal") or _untrusted(rec):
-                        raise ValueError(f"source '{source}' is private or untrusted")
+                    if (effective_visibility(rec) not in ("public", "internal") or _untrusted(rec)
+                            or (vault is not None and not live(rec.get("source")))):
+                        hidden.update(matched)
+                    elif vault is not None and isinstance(rec.get("id"), str):
+                        ident = _source_key(rec["id"])
+                        if ident in matched:
+                            # The indexed id alone cannot authorize a different
+                            # file now occupying that path. Require sync after edits.
+                            if _current_identity(root, rec):
+                                note_ids.add(ident)
+                            else:
+                                hidden.add(ident)
         except ValueError:
             raise
-        except Exception as e:
-            raise ValueError(f"trust check failed: {e}")
+        except Exception as exc:
+            if vault is not None:
+                raise ValueError("learning source trust check failed") from exc
+            raise ValueError(f"trust check failed: {exc}") from exc
+    if vault is not None:
+        for source in sources:
+            if not source:
+                continue
+            ref = source.strip().replace("\\", "/")
+            key = _source_key(ref)
+            if key in hidden:
+                continue
+            # Resolve a bare note id via its indexed file, but always require a
+            # usable file for a path, including one that has not been synced yet.
+            if (key in note_ids and "/" not in ref and not ref.lower().endswith(".md")
+                    and not Path(ref).anchor and not os.path.lexists(root / ref)):
+                continue
+            if not live(ref):
+                hidden.add(key)
+    return hidden
+
+
+def _check_source_trust(state: Path, source: str, *, vault=None) -> None:
+    if source and _hidden_sources(state, [source], vault=vault):
+        raise ValueError("learning source is unavailable, private or untrusted")
 
 
 def stage_candidate(state: Path, session: str, candidate: str, source: str = "", scope: str = "global",
-                    *, deduplicate: bool = False) -> dict:
+                    *, deduplicate: bool = False, vault: Path | None = None) -> dict:
     """Stage a learning candidate into learning-state.jsonl."""
     state = Path(state)
     source = str(source).strip()
-    _check_source_trust(state, source)
+    _check_source_trust(state, source, vault=vault)
 
     cand_text = str(candidate).strip()
     if not cand_text:
@@ -401,7 +467,7 @@ def _matches_session(item: dict, target: str | None, *, include_cli_fallback: bo
 
 def list_candidates(state: Path, session: str | None = None, status: str = "candidate", scope: str | None = None,
                     since: float | None = None, *, strict: bool = False,
-                    include_cli_fallback: bool = True) -> list[dict]:
+                    include_cli_fallback: bool = True, vault: Path | None = None) -> list[dict]:
     """Read learning candidates matching session, status, and scope.
 
     Explicit CLI reads opt into IO errors; hook callers remain best effort.
@@ -411,8 +477,14 @@ def list_candidates(state: Path, session: str | None = None, status: str = "cand
     disables that fallback so it matches the resolver's session boundary.
     """
     try:
-        return list(_iter_candidates(state, session, status, scope, since, strict=strict,
-                                     include_cli_fallback=include_cli_fallback))
+        items = list(_iter_candidates(state, session, status, scope, since, strict=strict,
+                                      include_cli_fallback=include_cli_fallback))
+        if vault is None:
+            return items
+        items = [row for row in items if isinstance(row.get("source", ""), str)]
+        sources = {row.get("source", "") for row in items}
+        hidden = _hidden_sources(state, sources, vault=vault)
+        return [row for row in items if not row.get("source") or _source_key(row["source"]) not in hidden]
     except _LedgerReadError as exc:
         # A failed read never returns the rows read before it.
         if strict:

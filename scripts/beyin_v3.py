@@ -4076,11 +4076,12 @@ def main(argv=None, return_result=False, outside_check=True):
                                            scope=args.scope)
                 result = {"status": "succeeded", "resolved_count": count, "session": target_sess, "target_status": args.resolve}
             elif args.candidate:
-                result = stage_candidate(state, sess, args.candidate, source=args.source, scope=args.scope or "global")
+                result = stage_candidate(state, sess, args.candidate, source=args.source, scope=args.scope or "global",
+                                         vault=vault)
             elif args.list:
                 list_sess = None if getattr(args, "all", False) else (args.session or None)
                 result = {"candidates": list_candidates(state, session=list_sess, scope=args.scope, strict=True,
-                                                         include_cli_fallback=False)}
+                                                         include_cli_fallback=False, vault=vault)}
             else:
                 raise ValueError("one of --candidate, --list, or --resolve is required")
         elif args.command == "workspace":
