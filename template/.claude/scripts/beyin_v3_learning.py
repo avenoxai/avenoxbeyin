@@ -521,7 +521,7 @@ def has_candidates(state: Path, session: str | None = None, scope: str | None = 
         return False
 
 
-def _resolution_match(line, target_session, source_keys):
+def _resolution_match(line, target_session, source_keys, scope=None):
     try:
         item = json.loads(line)
     except (ValueError, TypeError):
@@ -529,18 +529,44 @@ def _resolution_match(line, target_session, source_keys):
     if (not isinstance(item, dict) or item.get("status") != "candidate"
             or not _matches_session(item, target_session)):
         return None
+    if scope is not None and item.get("scope", "global") != scope:
+        return None
     source = item.get("source")
     if source_keys is not None and (not isinstance(source, str) or _source_key(source) not in source_keys):
         return None
     return item
 
 
+def _receipt_rows(lines, target_session, source_keys):
+    """A receipt cites sources, not scopes. A source shared by scopes cannot choose one."""
+    groups = {}
+    for position, line in enumerate(lines):
+        item = _resolution_match(line, target_session, source_keys)
+        if item is None:
+            continue
+        scope = item.get("scope", "global")
+        if not isinstance(scope, str) or not scope.strip():
+            scope = None  # A malformed scope cannot be evidence either.
+        scopes = groups.setdefault(_source_key(item["source"]), {})
+        scopes.setdefault(scope, []).append(position)
+    selected = set()
+    for scopes in groups.values():
+        if len(scopes) == 1 and None not in scopes:
+            selected.update(next(iter(scopes.values())))
+    return selected
+
+
 def resolve_candidates(state: Path, session: str | None = None, target_status: str = "distilled",
-                       sources: list[str] | None = None, *, strict: bool = False) -> int:
+                       sources: list[str] | None = None, *, strict: bool = False, scope: str | None = None) -> int:
     """Mark candidates distilled or discarded; explicit CLI requests opt into IO errors.
 
-    The default remains best effort for receipt bookkeeping and existing callers.
+    A scope is exact here: a project decision cannot also resolve global rows.
+    Without a scope, receipts update only sources with unambiguous ownership.
     """
+    if scope is not None:
+        scope = scope.strip()
+        if not scope:
+            raise ValueError('learning scope cannot be empty')
     ledger = Path(state) / LEARNING_STATE_FILE
     if strict:
         # is_file suppresses more IO errors on newer Python versions. An explicit
@@ -562,19 +588,28 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
     try:
         with _ledger_lock(ledger.parent):
             with open(ledger, "r", encoding="utf-8", newline="") as f:
-                if not strict:
-                    # Most receipts have nothing to resolve. Avoid buffering, rewriting and
-                    # syncing the entire ledger for a miss. Explicit CLI writes still probe IO.
+                selected = None
+                if not strict and source_keys is not None and scope is None:
+                    # Keep only row positions on this pass. No buffering or rewriting
+                    # of unrelated text on a miss or a wholly ambiguous receipt.
+                    selected = _receipt_rows(f, target_session, source_keys)
+                    if not selected:
+                        return 0
+                    f.seek(0)
+                elif not strict:
                     for first, line in enumerate(f):
-                        if _resolution_match(line, target_session, source_keys) is not None:
+                        if _resolution_match(line, target_session, source_keys, scope) is not None:
                             break
                     else:
                         return 0
                     # Same open file and writer lock. Replay only the unmatched prefix as raw text.
                     f.seek(0)
                     records.extend(islice(f, first))
-                for line in f:
-                    item = _resolution_match(line, target_session, source_keys)
+                for position, line in enumerate(f):
+                    if selected is not None and position not in selected:
+                        records.append(line)
+                        continue
+                    item = _resolution_match(line, target_session, source_keys, scope)
                     if item is not None:
                         item["status"] = target_status
                         item["resolved_at"] = datetime.now(timezone.utc).isoformat()

@@ -2345,7 +2345,7 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     learn.add_argument("--list", action="store_true", help="List active candidates; --session limits the list to that session")
     learn.add_argument("--review", action="store_true", help="Read recent, source-checked receipt learning gaps without changing the vault or ledger")
     learn.add_argument("--resolve", choices=("distilled", "discarded"), default=None,
-                       help="Resolve candidates for session as distilled or discarded")
+                       help="Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope")
     learn.add_argument("--all", action="store_true", help="When resolving or listing, apply across all sessions")
     ws = sub.add_parser("workspace", help="Unified workspace registry management (RFC #368 P0-C)")
     ws.add_argument("action", choices=["list", "create", "inspect", "connect", "disconnect", "archive", "unarchive", "plan", "provision"],
@@ -4072,7 +4072,8 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 target_sess = sess
             if args.resolve:
-                count = resolve_candidates(state, session=target_sess, target_status=args.resolve, strict=True)
+                count = resolve_candidates(state, session=target_sess, target_status=args.resolve, strict=True,
+                                           scope=args.scope)
                 result = {"status": "succeeded", "resolved_count": count, "session": target_sess, "target_status": args.resolve}
             elif args.candidate:
                 result = stage_candidate(state, sess, args.candidate, source=args.source, scope=args.scope or "global")

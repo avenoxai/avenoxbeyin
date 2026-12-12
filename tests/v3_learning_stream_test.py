@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ
+from v3_package_helpers import clean_environ, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -93,6 +93,54 @@ class LearningStreamTest(unittest.TestCase):
         after = self.ledger.stat()
         self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
         self.assertEqual(self.ledger.read_bytes(), content)
+
+    def test_receipt_does_not_decide_between_scopes_for_the_same_source(self):
+        vault = self.root / 'vault'
+        (vault / 'notes').mkdir(parents=True)
+        for name in ('a', 'b'):
+            (vault / 'notes' / (name + '.md')).write_text(name, encoding='utf-8')
+        engine = SyncEngine(vault, self.state)
+        self.addCleanup(engine.store.close)
+        for scope, source in (('global', 'notes/a.md'), ('one', 'NOTES/A.md'), ('two', 'notes\\a.md')):
+            learning.stage_candidate(self.state, 'here', 'Same lesson', scope=scope, source=source)
+        before = self.ledger.read_bytes()
+        with patch.object(learning.os, 'replace', wraps=os.replace) as replace:
+            self.assertEqual(learning.resolve_candidates(self.state, 'here', sources=['notes/a.md']), 0)
+            replace.assert_not_called()
+        self.assertEqual(self.ledger.read_bytes(), before)
+        learning.stage_candidate(self.state, 'here', 'Other lesson', source='notes/b.md', scope='one')
+        learning.stage_candidate(self.state, 'there', 'Other session', source='notes/b.md', scope='two')
+        done = engine.receipt('ambiguous', 'Öğrenilen: yok (rutin)', ['notes/a.md', 'notes/b.md'],
+                              'claude', session='here')
+        self.assertEqual(done.get('candidates_resolved'), 1)
+        self.assertTrue(self.ledger.read_bytes().startswith(before))
+        self.assertEqual(len(learning.list_candidates(self.state, session='here')), 3)
+        self.assertEqual(len(learning.list_candidates(self.state, session='there')), 1)
+
+    def test_installed_explicit_scope_resolves_only_that_scope(self):
+        vault = self.root / 'vault'
+        vault.mkdir()
+        env = isolated_env(self.root / 'home')
+        env['BEYIN_UPDATES_OFF'] = '1'
+        installed = install(vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        for session in ('here', 'other'):
+            for scope in ('one', 'two', 'global'):
+                learning.stage_candidate(self.state, session, 'Candidate', scope=scope)
+        def resolve(scope, *options):
+            return run_python(vault / 'beyin.py', ['learn', '--resolve', 'discarded', '--scope', scope,
+                                                    *options, '--json'], vault, env)
+
+        self.assertNotEqual(resolve(' ', '--all').returncode, 0)
+        self.assertEqual(len(learning.list_candidates(self.state)), 6)
+        result = resolve('one', '--session', 'here')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['resolved_count'], 1)
+        self.assertEqual({item['scope'] for item in learning.list_candidates(self.state, 'here')},
+                         {'global', 'two'})
+        self.assertEqual(json.loads(resolve('two', '--all').stdout)['resolved_count'], 2)
+        self.assertEqual(sorted(item['scope'] for item in learning.list_candidates(self.state)),
+                         ['global', 'global', 'one'])
 
 
 if __name__ == '__main__':
