@@ -722,6 +722,8 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
 
 
 def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: Path | None = None) -> dict:
+    from beyin_v3_projections import is_distillation_path_excluded
+
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
     recent_items = []
@@ -766,6 +768,10 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                 if not _scan_allowed(file_path, vault, excluded) or file_path.suffix.lower() != '.md':
                     continue
 
+                rel = file_path.relative_to(vault).as_posix()
+                if is_distillation_path_excluded(rel):
+                    continue
+
                 f_key = _path_key(file_path)
                 if f_key in seen_files:
                     continue
@@ -773,11 +779,6 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
                 age, date_source = _note_age_and_source(file_path, now)
                 if age <= digest_days:
-                    try:
-                        rel = file_path.relative_to(vault).as_posix()
-                    except ValueError:
-                        rel = str(file_path)
-
                     title = ''
                     try:
                         with file_path.open(encoding='utf-8', errors='replace') as handle:

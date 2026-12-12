@@ -30,6 +30,12 @@ Kurucu ortak motoru, `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`,
 - Ortak skill kaynakları `.agents/skills` içindedir. Claude ve Kiro kendi proje kopyalarına erişir; kişisel skill çakışmaları gizlenmez.
 - Updater yalnız resmi stable release veya açıkça verilen yerel paketi kullanır. Yönetilen dosya yedekleri, kesinti journal'ı, checksum ve runtime ön kontrolleri uygulanır; başarılı sürüm kaydı en son yazılır.
 
+### Haftalık bilgi özeti
+
+Triage, son `--digest-days` gündeki (varsayılan 7) bilgi ve karar notlarını listeler.
+`doctor` gibi `knowledge/v3/` altındaki receipt görünümlerini, `knowledge/index.md`
+ve `knowledge/log.md` dosyalarını sayıma katmaz.
+
 ### Yeniden bakılacak notlar
 
 `python beyin.py triage --human` (ve JSON çıktısı), `review_at` tarihi gelmiş
