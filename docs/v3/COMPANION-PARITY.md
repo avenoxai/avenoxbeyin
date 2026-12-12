@@ -401,6 +401,17 @@ dosyalarında aynı çalışır. Sabitlenenler kural payının en fazla yarısı
 (dosyadaki sırayla, sığanlar); sığmayan işaretli maddeler normal kırpılır ve
 `doctor` bunları `pinned_omitted` alanında ve `--human` çıktısında bildirir.
 
+Aynı işaret açılan kimlik dosyasında da çalışır (#1239): `Core.md`, yalnız `Soul.md`
+tutan kasada `Soul.md`. `Core.md` yanındaki `Soul.md` üslup notu olarak kalır; oradaki
+işaret sabitlemez. Kural ve konu sayısı arttığında kimlik açılışta kısa bir baş ya da
+yalnız okuma işareti olarak gelebilir; işaretli kimlik maddeleri ise kurallardan sonra,
+en yeni devir kartı ve konu özetinden önce korunan çekirdeğe girer. Açılışta önce
+işaretli maddeler, ardından sığdığı kadar dosyanın başı gelir. Sabitlenen kimlik
+maddeleri bütçenin en fazla %10'unu kullanır (dosyadaki sırayla, sığanlar). Kurallar
+kimlik sabitlemesi yüzünden kırpılmaz. Sığmayan işaretli maddeleri `doctor`
+`companion_opening.files[<kimlik>].pinned_omitted` alanında sayar. İşaret yoksa açılış
+bugünkü gibidir.
+
 `doctor`, proje klasörlerindeki (`projects/`, `Projects/`, `Projeler/`, `projeler/`,
 `🏰 300-Projects/`, `300-Projects/` ve adı `-projects`, `-projeler`, `_projects` ya da
 `_projeler` ile biten kök klasörler altındaki `<proje>/Kurallar.md`, ayrıca proje kapsamı
